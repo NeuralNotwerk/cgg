@@ -297,6 +297,7 @@ pub fn detect_with_templates(
     entries.extend(channels::queue_entries(graph, facts));
 
     let declaration_roots = redirect_abstract_entries(graph, facts, &mut entries);
+    most_specific_rule(&mut entries, graph, &all, &evidence);
     dedup(&mut entries, graph);
     let mut coverage = evidence.into_coverage(&all, &entries, graph);
     deploy::add_coverage(&mut coverage, &entries, &unmatched, graph);
@@ -319,6 +320,9 @@ struct Detection {
     files_by_language: BTreeMap<String, u32>,
     /// (id, language, file) for every file that itself carries a marker.
     file_hits: HashSet<(String, String, FileId)>,
+    /// The members of `file_hits` a file holds only through a module it
+    /// `use`s ([`elixir_use_evidence`]), not by a marker of its own.
+    derived: HashSet<(String, String, FileId)>,
 }
 
 impl Detection {
@@ -736,6 +740,31 @@ impl Detection {
             }
         }
 
+        // A detected rule's fixed registration files (Rails'
+        // `config/routes/*.rb`, which `draw(:admin)` loads and which
+        // require nothing) carry its evidence: the path is the marker.
+        for r in all {
+            let paths = rules::registrar_paths_for(&r.id, &r.language);
+            if paths.is_empty() || !hits.contains_key(&(r.id.clone(), r.language.clone()))
+            {
+                continue;
+            }
+            for f in facts.iter().filter(|f| f.language == r.language) {
+                let path = normalize_path(&f.path_below_root());
+                if paths.iter().any(|g| path_matches(&path, g)) {
+                    file_hits.insert((r.id.clone(), r.language.clone(), f.file));
+                }
+            }
+        }
+
+        // An Elixir module that `use`s one of the tree's own modules runs
+        // that module's `__using__` macro, which is where a Phoenix app
+        // writes `use Phoenix.Router` (`use MyAppWeb, :router`): the used
+        // module's evidence is the user's.
+        let derived = elixir_use_evidence(facts, &mut file_hits);
+        // A Dart `part` file shares its library's imports.
+        dart_part_evidence(facts, &mut file_hits);
+
         // Files the walker classified but that produced no facts still
         // count toward per-language totals.
         for fr in graph.files.values() {
@@ -748,6 +777,7 @@ impl Detection {
             hits,
             files_by_language,
             file_hits,
+            derived,
         }
     }
 
@@ -755,6 +785,19 @@ impl Detection {
     fn file_carries(&self, id: &str, language: &str, file: FileId) -> bool {
         self.file_hits
             .contains(&(id.to_string(), language.to_string(), file))
+    }
+
+    /// How closely `file` carries a rule's evidence: 2 its own marker, 1
+    /// only through a module it `use`s, 0 none.
+    fn evidence_tier(&self, id: &str, language: &str, file: FileId) -> u8 {
+        let key = (id.to_string(), language.to_string(), file);
+        if !self.file_hits.contains(&key) {
+            0
+        } else if self.derived.contains(&key) {
+            1
+        } else {
+            2
+        }
     }
 
     /// Whether `file` carries `rule`'s evidence for a marker written
@@ -917,6 +960,157 @@ impl Detection {
         cov.root_marks_only = entries.iter().filter(|e| !e.node).count() as u32;
         cov
     }
+}
+
+/// Copies each Dart library's framework evidence to its `part` files,
+/// which cannot import and share the library's imports. A part is tied to
+/// its library by either side: the library's `part 'x.dart'` or the
+/// part's `part of 'lib.dart'` (relative URIs, or the package's own
+/// `package:` URI; `part of name;` is not followed).
+fn dart_part_evidence(
+    facts: &[FileFacts],
+    file_hits: &mut HashSet<(String, String, FileId)>,
+) {
+    let dart: Vec<&FileFacts> = facts.iter().filter(|f| f.language == "dart").collect();
+    if !dart.iter().any(|f| {
+        f.imports
+            .iter()
+            .any(|i| i.kind == "part" || i.kind == "part-of")
+    }) {
+        return;
+    }
+    let by_path: HashMap<String, FileId> = dart
+        .iter()
+        .map(|f| (normalize_path(&f.path_in_tree()), f.file))
+        .collect();
+    let resolve = |f: &FileFacts, uri: &str| -> Option<FileId> {
+        let uri = uri.trim().trim_matches(|c| c == '"' || c == '\'');
+        // The package's own `package:app/x.dart` is its `lib/x.dart`,
+        // when exactly one file of the tree is.
+        if let Some(rest) = uri.strip_prefix("package:") {
+            let (_, below) = rest.split_once('/')?;
+            let tail = format!("lib/{below}");
+            let mut hits = by_path
+                .iter()
+                .filter(|(p, _)| p.as_str() == tail || p.ends_with(&format!("/{tail}")));
+            let first = hits.next()?;
+            return hits.next().is_none().then_some(*first.1);
+        }
+        if uri.contains(':') {
+            return None;
+        }
+        let path = normalize_path(&f.path_in_tree());
+        let dir = path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        by_path.get(&join_rel(dir, uri)?).copied()
+    };
+    // (part, library)
+    let mut parts: BTreeSet<(FileId, FileId)> = BTreeSet::new();
+    for f in &dart {
+        for imp in &f.imports {
+            match imp.kind.as_str() {
+                "part" => {
+                    if let Some(p) = resolve(f, &imp.path) {
+                        parts.insert((p, f.file));
+                    }
+                }
+                "part-of" => {
+                    if let Some(l) = resolve(f, &imp.path) {
+                        parts.insert((f.file, l));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut by_file: HashMap<FileId, Vec<(String, String)>> = HashMap::new();
+    for (id, lang, file) in file_hits.iter() {
+        if lang == "dart" {
+            by_file
+                .entry(*file)
+                .or_default()
+                .push((id.clone(), lang.clone()));
+        }
+    }
+    for (part, library) in parts {
+        if part == library {
+            continue;
+        }
+        for (id, lang) in by_file.get(&library).into_iter().flatten() {
+            file_hits.insert((id.clone(), lang.clone(), part));
+        }
+    }
+}
+
+/// How many in-tree `use` hops [`elixir_use_evidence`] follows: an app's
+/// `MyAppWeb` is one, a shared `MyApp.Schema` that `use`s another a
+/// second.
+const ELIXIR_USE_HOPS: usize = 3;
+
+/// Copies each Elixir file's framework evidence to the files that `use`
+/// a module it declares. `use M` expands `M.__using__/1` in the caller,
+/// so what that macro writes (`use Phoenix.Router`) is the caller's code.
+/// Only `use`: an `import` or `alias` of an in-tree module brings in its
+/// functions, never its own imports.
+fn elixir_use_evidence(
+    facts: &[FileFacts],
+    file_hits: &mut HashSet<(String, String, FileId)>,
+) -> HashSet<(String, String, FileId)> {
+    let mut derived: HashSet<(String, String, FileId)> = HashSet::new();
+    let mut declared: HashMap<&str, Vec<FileId>> = HashMap::new();
+    for f in facts.iter().filter(|f| f.language == "elixir") {
+        for imp in f.imports.iter().filter(|i| i.kind == "elixir-module") {
+            declared.entry(imp.path.as_str()).or_default().push(f.file);
+        }
+    }
+    if declared.is_empty() {
+        return derived;
+    }
+    // (user file, used module's files), each pair once.
+    let mut uses: BTreeSet<(FileId, FileId)> = BTreeSet::new();
+    for f in facts.iter().filter(|f| f.language == "elixir") {
+        for imp in f.imports.iter().filter(|i| i.kind == "use") {
+            for g in declared.get(imp.path.as_str()).into_iter().flatten() {
+                if *g != f.file {
+                    uses.insert((f.file, *g));
+                }
+            }
+        }
+    }
+    if uses.is_empty() {
+        return derived;
+    }
+    let mut by_file: HashMap<FileId, Vec<(String, String)>> = HashMap::new();
+    for (id, lang, file) in file_hits.iter() {
+        if lang == "elixir" {
+            by_file
+                .entry(*file)
+                .or_default()
+                .push((id.clone(), lang.clone()));
+        }
+    }
+    for _ in 0..ELIXIR_USE_HOPS {
+        let mut added = Vec::new();
+        for (user, used) in &uses {
+            for (id, lang) in by_file.get(used).into_iter().flatten() {
+                let key = (id.clone(), lang.clone(), *user);
+                if !file_hits.contains(&key) {
+                    added.push(key);
+                }
+            }
+        }
+        if added.is_empty() {
+            break;
+        }
+        for (id, lang, file) in added {
+            by_file
+                .entry(file)
+                .or_default()
+                .push((id.clone(), lang.clone()));
+            derived.insert((id.clone(), lang.clone(), file));
+            file_hits.insert((id, lang, file));
+        }
+    }
+    derived
 }
 
 /// The names a Python tree defines under each module name, for telling a
@@ -1227,22 +1421,37 @@ fn import_segments(path: &str) -> impl Iterator<Item = &str> {
 /// namespace with `::` or `\\` (`RubyLLM::Tool`, `\\Laravel\\Mcp\\Server\\Tool`).
 /// A bare or dotted name is too common to prove a framework.
 fn declares_qualified_base(f: &FileFacts, wanted: &[String]) -> bool {
-    let qualified: Vec<&str> = wanted
-        .iter()
-        .map(|w| w.trim_start_matches(['\\', ':']))
-        .filter(|w| w.contains("::") || w.contains('\\'))
-        .collect();
-    if qualified.is_empty() {
+    if !wanted.iter().any(|w| is_qualified(w)) {
         return false;
     }
-    let written = |b: &String| {
-        let b = b.trim().trim_start_matches(['\\', ':']);
-        qualified.iter().any(|w| w.eq_ignore_ascii_case(b))
-    };
+    let written = |b: &String| qualified_base_named(b, wanted);
     f.definitions
         .iter()
         .any(|d| d.base_types.iter().any(written))
         || f.classes.iter().any(|c| c.base_types.iter().any(written))
+}
+
+fn is_qualified(name: &str) -> bool {
+    let name = name.trim_start_matches(['\\', ':']);
+    name.contains("::") || name.contains('\\')
+}
+
+/// Whether `base`, as written, is one of the `wanted` bases spelled with
+/// its namespace (`RubyLLM::Tool`, `ActiveRecord::Migration[8.0]`, its
+/// arguments dropped): such a base names the framework itself, which is
+/// evidence wherever it is written.
+fn qualified_base_named(base: &str, wanted: &[String]) -> bool {
+    let b = base
+        .split(['[', '(', '<'])
+        .next()
+        .unwrap_or(base)
+        .trim()
+        .trim_start_matches(['\\', ':']);
+    is_qualified(b)
+        && wanted
+            .iter()
+            .filter(|w| is_qualified(w))
+            .any(|w| w.trim_start_matches(['\\', ':']).eq_ignore_ascii_case(b))
 }
 
 /// Whether an import path is, or is under, `prefix`.
@@ -3523,6 +3732,7 @@ fn match_base_types(
             !scoped
                 || implicitly_imported(&rule.language, base)
                 || rule.detect.iter().any(|p| import_matches(base, p))
+                || qualified_base_named(base, &rule.base_types)
                 || evidence.carries_for(rule, at, marker_head(base), imports)
         };
         let context = crate::names::split_last_segment(&node.qualified_name)
@@ -6863,6 +7073,71 @@ fn dedup(entries: &mut Vec<FrameworkEntry>, graph: &Graph) {
             e.framework.clone(),
             e.route.clone(),
         )
+    });
+}
+
+/// One site, two rules: where rules of one kind enter the same target
+/// from the same site (a `get "/x"` both Phoenix and Plug.Router read, a
+/// `[Theory]` both xUnit and NUnit name, a class whose base two rules
+/// list), the rules whose evidence the site's file carries win, and a
+/// rule enabled only by another file of the tree stands down. A file's
+/// own marker beats evidence it holds only through a module it `use`s
+/// (a Plug.Router module in a file that also `use`s a Phoenix helper).
+/// When every claimant, or none, carries it alike, all stay: nothing
+/// tells them apart.
+///
+/// Only built-in or user rules take part; entries from deployment
+/// templates, markup and the other non-rule sources keep their place.
+fn most_specific_rule(
+    entries: &mut Vec<FrameworkEntry>,
+    graph: &Graph,
+    all: &[FrameworkRule],
+    evidence: &Detection,
+) {
+    let rules: HashSet<(&str, &str)> = all
+        .iter()
+        .map(|r| (r.id.as_str(), r.language.as_str()))
+        .collect();
+    let language = |e: &FrameworkEntry| {
+        graph
+            .callables
+            .get(&e.target)
+            .map(|c| c.language.as_str())
+            .filter(|l| rules.contains(&(e.framework.as_str(), *l)))
+    };
+    let mut groups: HashMap<(CallableId, FileId, u32, &'static str), Vec<usize>> =
+        HashMap::new();
+    for (i, e) in entries.iter().enumerate() {
+        if language(e).is_some() {
+            groups
+                .entry((e.target, e.file, e.site_line, e.kind.slug()))
+                .or_default()
+                .push(i);
+        }
+    }
+    let mut stand_down: HashSet<usize> = HashSet::new();
+    for idxs in groups.values() {
+        let first = &entries[idxs[0]].framework;
+        if idxs.iter().all(|i| entries[*i].framework == *first) {
+            continue;
+        }
+        let tier = |i: &usize| {
+            let e = &entries[*i];
+            language(e).map_or(0, |l| evidence.evidence_tier(&e.framework, l, e.file))
+        };
+        let best = idxs.iter().map(tier).max().unwrap_or(0);
+        if best > 0 {
+            stand_down.extend(idxs.iter().filter(|i| tier(i) < best).copied());
+        }
+    }
+    if stand_down.is_empty() {
+        return;
+    }
+    let mut i = 0;
+    entries.retain(|_| {
+        let keep = !stand_down.contains(&i);
+        i += 1;
+        keep
     });
 }
 

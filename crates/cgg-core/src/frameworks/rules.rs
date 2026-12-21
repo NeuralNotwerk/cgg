@@ -26631,6 +26631,46 @@ pub const SPECS: &[RuleSpec] = &[
         handler_on_enclosing_owner: false,
     },
     RuleSpec {
+        // Symfony Serializer normalizers: the serializer calls them for
+        // every object it (de)normalizes. API Platform's row names the same
+        // interfaces; this one takes a Symfony app's own, in files that
+        // import the Serializer and not API Platform.
+        id: "symfony-serializer",
+        language: "php",
+        kind: TrustKind::Lifecycle,
+        detect: &["Symfony\\Component\\Serializer"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "NormalizerInterface",
+            "DenormalizerInterface",
+            "NormalizerAwareInterface",
+            "DenormalizerAwareInterface",
+            "EncoderInterface",
+            "DecoderInterface",
+        ],
+        methods: &[
+            "normalize",
+            "denormalize",
+            "supportsNormalization",
+            "supportsDenormalization",
+            "getSupportedTypes",
+            "setNormalizer",
+            "setDenormalizer",
+            "encode",
+            "decode",
+            "supportsEncoding",
+            "supportsDecoding",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
         id: "laravel-lifecycle",
         language: "php",
         kind: TrustKind::Lifecycle,
@@ -27321,7 +27361,18 @@ pub const SPECS: &[RuleSpec] = &[
             "active_job",
             "activejob",
         ],
-        detect_paths: NONE,
+        // Rails autoloads its models and controllers, which require
+        // nothing: their directories carry the evidence, in a tree that
+        // requires Rails somewhere (`detect_paths_need_import`).
+        detect_paths: &[
+            "app/models/",
+            "app/controllers/",
+            "app/jobs/",
+            "app/mailers/",
+            "app/channels/",
+            "app/lib/",
+            "lib/",
+        ],
         detect_calls: NONE,
         attributes: NONE,
         registrars: &[
@@ -28989,20 +29040,39 @@ pub fn harness_globals_rank(id: &str, language: &str) -> u8 {
 pub const IMPORT_SCOPED_ATTRIBUTES: &[&str] =
     &["java", "kotlin", "python", "javascript", "typescript"];
 
-/// Languages in which a file names what it uses through its own imports,
-/// so a bare registrar call (`tool({…})`, axum's `get(h)`) and a base type
-/// (`extends HttpServlet`, `impl Tool for X`) are a framework's only in a
-/// file carrying that framework's evidence: it imports a `detect` prefix,
-/// writes the name qualified under one, or (Python, JS/TS) imports the
-/// name from one of the tree's own modules that does. A base type found
-/// up the inheritance chain is judged in the file that declares it.
+/// Languages in which a framework's bare registrar call (`tool({…})`,
+/// axum's `get(h)`, Sinatra's `get "/x" do`) and base type (`extends
+/// HttpServlet`, `impl Tool for X`) are its only in a file carrying that
+/// framework's evidence: one import does not enable a rule tree-wide. The
+/// evidence is the file's own import of a `detect` prefix, the name
+/// written qualified under one, or the rule's marker path, and per
+/// language the unit the language shares imports across:
 ///
-/// Not Ruby (autoloading: no file imports what it uses), C# (implicit and
-/// `global using`s state a file's namespaces outside it), Dart (a `part`
-/// file shares its library's imports), Scala (package-object and
-/// enclosing-package imports), PHP (a class of the file's own namespace
-/// or the global one needs no `use`), nor the languages whose include or
-/// load is transitive (C, C++, Lua, Perl, Elixir, Clojure).
+/// - Python, JS/TS: a name imported from one of the tree's own modules
+///   that carries it (`from .celeryconf import app`).
+/// - Ruby, which autoloads: a `require`, a qualified base (`< Sinatra::
+///   Base`, `include Sidekiq::Job`, `< ActiveRecord::Migration[8.0]`),
+///   the rule's convention directory (`app/controllers/`, `app/models/`)
+///   or its registration files (`config/routes/`).
+///   A class deriving an in-tree base is judged where that base is
+///   declared, so `UsersController < ApplicationController` is Rails'.
+/// - Elixir: a module the file `use`s, whose `__using__` writes the
+///   framework's own `use` (`use MyAppWeb, :router`).
+/// - Dart: the library a `part of` file belongs to, whose imports it
+///   shares.
+/// - PHP: a class of the file's namespace needs no `use`, but the base
+///   chain reaches the file declaring it, which carries its own.
+///
+/// Not C# (implicit and `global using`s, and a project's `<Using
+/// Include>`, state a file's namespaces outside it), nor Scala (a file
+/// reaches a framework through an in-tree value, `import profile.api._`
+/// of a self-type, a package object or an enclosing package), nor C (a rule's
+/// verbs are its library's own prefixed functions, `g_signal_connect`,
+/// `xTaskCreate`, which nothing else defines, while its header often
+/// reaches a file through an SDK header outside the tree), nor the
+/// languages whose include or load is transitive (C++, Lua, Clojure).
+/// There the rules of one kind that claim the same site settle it by file
+/// evidence instead (`most_specific_rule` in `cgg_resolve::frameworks`).
 pub const FILE_SCOPED_EVIDENCE: &[&str] = &[
     "python",
     "javascript",
@@ -29012,6 +29082,13 @@ pub const FILE_SCOPED_EVIDENCE: &[&str] = &[
     "go",
     "rust",
     "swift",
+    "ruby",
+    "php",
+    "dart",
+    "elixir",
+    "perl",
+    "erlang",
+    "haskell",
 ];
 
 /// Languages in which every member of a test-harness base class (a
@@ -29842,6 +29919,13 @@ pub const POSIX_SIGNALS: &[&str] = &[
 pub fn detect_bases(rule_id: &str, language: &str) -> &'static [&'static str] {
     match (rule_id, language) {
         ("grape", "ruby") => &["Grape::API", "Grape::API::Instance"],
+        // A modular app, and Padrino's, which subclasses Sinatra's: the
+        // class's file carries the evidence a `require` would.
+        ("sinatra", "ruby") => &[
+            "Sinatra::Base",
+            "Sinatra::Application",
+            "Padrino::Application",
+        ],
         _ => &[],
     }
 }
@@ -29884,7 +29968,7 @@ pub fn string_targets_dotted(id: &str, language: &str) -> bool {
 /// Rails app requires `rails` (or `action_controller`) in
 /// `config/application.rb`.
 pub fn detect_paths_need_import(id: &str, language: &str) -> bool {
-    matches!((id, language), ("rails", "ruby"))
+    matches!((id, language), ("rails" | "rails-callbacks", "ruby"))
 }
 
 /// Files a rule's registrar verbs count in: Rails routes are drawn in
