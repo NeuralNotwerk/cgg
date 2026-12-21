@@ -143,6 +143,73 @@ pub struct ExtractCtx<'a> {
     /// `None` on the first extraction of every file; set only when the
     /// pipeline re-extracts a file that calls a wrapper found in it.
     wrappers: Option<&'a std::collections::HashMap<String, String>>,
+
+    /// The files the walker admitted, for an extractor that reads a file
+    /// other than the one it extracts (Angular's `templateUrl`). `None`
+    /// (`plain()`, a direct `extract` call) reads no other file.
+    tree_files: Option<&'a TreeFiles>,
+}
+
+/// The files of one run's walk, by lexically normalised path, with the
+/// run's roots canonicalised: what an extractor may read besides the file
+/// it extracts. `analyze` reads only the tree it was given, so a path
+/// naming a file the walker did not admit (outside the roots, ignored,
+/// denied, behind a symlink leaving the tree) reads nothing.
+#[derive(Debug, Default)]
+pub struct TreeFiles {
+    files: std::collections::HashSet<std::path::PathBuf>,
+    roots: Vec<std::path::PathBuf>,
+}
+
+impl TreeFiles {
+    /// The walked `files` under the input `roots`.
+    pub fn new(
+        files: impl IntoIterator<Item = std::path::PathBuf>,
+        roots: &[std::path::PathBuf],
+    ) -> Self {
+        Self {
+            files: files.into_iter().map(|p| lexical_normalize(&p)).collect(),
+            roots: roots
+                .iter()
+                .filter_map(|r| std::fs::canonicalize(r).ok())
+                .collect(),
+        }
+    }
+
+    /// The canonical path to read for `path` when it names a walked file
+    /// whose canonical path lies under a root; `None` otherwise.
+    pub fn admit(&self, path: &std::path::Path) -> Option<std::path::PathBuf> {
+        if !self.files.contains(&lexical_normalize(path)) {
+            return None;
+        }
+        let canon = std::fs::canonicalize(path).ok()?;
+        self.roots
+            .iter()
+            .any(|r| canon.starts_with(r))
+            .then_some(canon)
+    }
+}
+
+/// `path` with `.` dropped and `..` folded into the segment before it,
+/// without touching the file system (the walker's paths are not
+/// canonical: symlinks stay as written).
+fn lexical_normalize(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out: Vec<Component<'_>> = Vec::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => match out.last() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(c),
+            },
+            _ => out.push(c),
+        }
+    }
+    out.iter().collect()
 }
 
 /// The verb a registrar gates on, lowercased. A rule may name the
@@ -358,6 +425,7 @@ impl<'a> ExtractCtx<'a> {
             template: false,
             lombok: None,
             wrappers: None,
+            tree_files: None,
         }
     }
 
@@ -413,6 +481,21 @@ impl<'a> ExtractCtx<'a> {
     #[must_use]
     pub fn for_lombok(self, lombok: Option<&'a crate::lombok::LombokConfig>) -> Self {
         Self { lombok, ..self }
+    }
+
+    /// The same context, reading other files only among the walked ones
+    /// (see [`TreeFiles`]).
+    #[must_use]
+    pub fn with_tree_files(self, tree_files: &'a TreeFiles) -> Self {
+        Self {
+            tree_files: Some(tree_files),
+            ..self
+        }
+    }
+
+    /// The walked files an extractor may read besides its own file.
+    pub fn tree_files(&self) -> Option<&'a TreeFiles> {
+        self.tree_files
     }
 
     /// The same context with the registrar wrappers a file calls (see the
@@ -602,6 +685,7 @@ impl<'a> ExtractCtx<'a> {
             template: false,
             lombok: None,
             wrappers: None,
+            tree_files: None,
         }
     }
 

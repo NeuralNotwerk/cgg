@@ -22,6 +22,8 @@
 use std::path::Path;
 
 use cgg_core::{DefVariant, FileFacts, MarkupBinding};
+
+use crate::TreeFiles;
 use tree_sitter::{Node, Tree};
 
 /// Markup kind of the bindings this module records.
@@ -35,7 +37,13 @@ const MAX_TEMPLATE_BYTES: u64 = 2 * 1024 * 1024;
 const RENDER_EVENT: &str = "render";
 
 /// Records the Angular classes of a file that imports `@angular/core`.
-pub(crate) fn collect(tree: &Tree, source: &[u8], path: &Path, facts: &mut FileFacts) {
+pub(crate) fn collect(
+    tree: &Tree,
+    source: &[u8],
+    path: &Path,
+    tree_files: Option<&TreeFiles>,
+    facts: &mut FileFacts,
+) {
     if !facts
         .imports
         .iter()
@@ -84,7 +92,15 @@ pub(crate) fn collect(tree: &Tree, source: &[u8], path: &Path, facts: &mut FileF
             let Some(obj) = decorator_object(*d) else {
                 continue;
             };
-            read_metadata(obj, source, path, name, verb == "Component", facts);
+            read_metadata(
+                obj,
+                source,
+                path,
+                tree_files,
+                name,
+                verb == "Component",
+                facts,
+            );
         }
     }
 }
@@ -167,6 +183,7 @@ fn read_metadata(
     obj: Node,
     source: &[u8],
     path: &Path,
+    tree_files: Option<&TreeFiles>,
     class: &str,
     component: bool,
     facts: &mut FileFacts,
@@ -192,7 +209,7 @@ fn read_metadata(
                 let Some((rel, _)) = string_value(v, source) else {
                     continue;
                 };
-                let Some(text) = read_sibling(path, &rel) else {
+                let Some(text) = read_sibling(path, &rel, tree_files) else {
                     continue;
                 };
                 read_template(&text, 1, &members, &mut out);
@@ -246,13 +263,19 @@ fn members_of(facts: &FileFacts, class: &str) -> Vec<String> {
         .collect()
 }
 
-/// The `templateUrl` file, relative to the component's file.
-fn read_sibling(path: &Path, rel: &str) -> Option<String> {
+/// The `templateUrl` file, relative to the component's file: read only
+/// when the walk admitted it (`TreeFiles::admit`), so a URL climbing out of
+/// the tree, an ignored file or a symlink leaving the tree reads nothing.
+fn read_sibling(
+    path: &Path,
+    rel: &str,
+    tree_files: Option<&TreeFiles>,
+) -> Option<String> {
     let rel = rel.trim();
-    if rel.is_empty() || rel.contains("://") {
+    if rel.is_empty() || rel.contains("://") || Path::new(rel).is_absolute() {
         return None;
     }
-    let file = path.parent()?.join(rel.trim_start_matches("./"));
+    let file = tree_files?.admit(&path.parent()?.join(rel))?;
     if std::fs::metadata(&file)
         .map_or(true, |m| !m.is_file() || m.len() > MAX_TEMPLATE_BYTES)
     {
