@@ -17,6 +17,7 @@ pub mod angularjs;
 pub mod apex;
 pub mod audit_reconcile;
 pub mod bare_scope;
+pub mod base_declarations;
 pub mod c_macro_calls;
 pub mod channels;
 pub mod channels_bridges;
