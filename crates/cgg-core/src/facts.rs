@@ -414,6 +414,14 @@ pub struct DefRecord {
     /// language. Not copied onto the graph.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub impl_generics: String,
+
+    /// TypeScript: the return type annotation as written (`Channel<T>`
+    /// for `function f(): Channel<T>`, `Promise<Store>`), without the
+    /// colon. A local assigned from a bare call of the function
+    /// (`const c = f()`) is typed from it. Empty when none is written and
+    /// in every other language. Not copied onto the graph.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub declared_return: String,
 }
 
 impl DefRecord {
@@ -704,6 +712,13 @@ pub struct RefRecord {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub slot: String,
 }
+
+/// Ends a TypeScript call marker (`f() as ReturnType`) that the JS/TS
+/// plugin read off a computed annotation (`ReturnType<typeof f>`) rather
+/// than a bare call's value: the resolver reads `f`'s declared return type
+/// for it, and leaves it typed as the operator (`ReturnType`, which types
+/// nothing) when it cannot.
+pub const TS_DECLARED_CALL_MARKER: &str = " as ReturnType";
 
 /// Marks a [`RefRecord::arg_type`] that names a variable to be typed,
 /// not a type.

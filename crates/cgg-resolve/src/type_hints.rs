@@ -70,6 +70,14 @@ pub struct ReturnTypeIndex<'a> {
 pub struct TsClassIndex {
     members: HashMap<String, std::collections::HashSet<String>>,
     bases: HashMap<String, Vec<Option<String>>>,
+    /// TypeScript functions (not methods) by simple name: the return
+    /// annotation every one of that name agrees on
+    /// ([`cgg_core::DefRecord::declared_return`]), `None` once two
+    /// disagree or one declares none.
+    returns: HashMap<String, Option<String>>,
+    /// The workspace's own package names (`package.json` `name`): an
+    /// import from one is an import of tree code.
+    packages: std::collections::HashSet<String>,
 }
 
 impl TsClassIndex {
@@ -124,7 +132,19 @@ pub fn ts_class_index(all_facts: &[FileFacts]) -> TsClassIndex {
                 }
             }
         }
+        idx.packages.extend(f.packages.iter().cloned());
         for d in &f.definitions {
+            if d.variant == cgg_core::DefVariant::FreeFunction {
+                let ret = Some(d.declared_return.clone()).filter(|r| !r.is_empty());
+                idx.returns
+                    .entry(d.simple_name.clone())
+                    .and_modify(|e| {
+                        if *e != ret {
+                            *e = None;
+                        }
+                    })
+                    .or_insert(ret);
+            }
             let Some((owner, _)) = d.qualified_name.rsplit_once('.') else {
                 continue;
             };
@@ -1418,6 +1438,9 @@ pub fn propagate_types_with_fields(
     }
     if facts.language == "go" {
         drop_go_calls_through_locals(facts, &|f| return_types.go_result_fns.contains(f));
+    }
+    if facts.language == "typescript" {
+        settle_ts_call_locals(facts, &return_types.ts_classes);
     }
     // Pass 1: Extract type hints from definition signatures.
     //
@@ -5759,6 +5782,162 @@ fn drop_go_calls_through_locals(
     });
 }
 
+/// The function a TypeScript local's call marker names (`f()` for `const
+/// x = f()` or `ReturnType<typeof f>`, `await f()` under `await` or
+/// `Awaited<…>`), and whether the result is awaited.
+fn ts_call_marker(ty: &str) -> Option<(&str, bool)> {
+    let ty = ty
+        .strip_suffix(cgg_core::facts::TS_DECLARED_CALL_MARKER)
+        .unwrap_or(ty);
+    let (rest, awaited) = match ty.strip_prefix("await ") {
+        Some(r) => (r, true),
+        None => (ty, false),
+    };
+    let f = rest.strip_suffix("()")?;
+    (!f.is_empty()
+        && f.chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '$'))
+    .then_some((f, awaited))
+}
+
+/// TypeScript: a local (or `this.` field) the plugin recorded as a bare
+/// call's result ([`ts_call_marker`]) takes the class the function's
+/// return annotation names: the calling file's own functions of the name
+/// when it declares any, else, when the name is not imported from outside
+/// the tree, every TypeScript function of the name, which must agree.
+/// `Promise<T>` is `T` for an awaited result and nothing otherwise; a
+/// computed or non-class return types nothing. A local whose function is a
+/// value in scope (a parameter, a local) or whose return is unread is
+/// dropped, and keeps the untyped reading it had before.
+fn settle_ts_call_locals(facts: &mut FileFacts, ts: &TsClassIndex) {
+    if !facts
+        .local_types
+        .iter()
+        .any(|lt| ts_call_marker(&lt.type_name).is_some())
+    {
+        return;
+    }
+    let locals = crate::scope::FileLocals::build(facts);
+    let mut own: HashMap<&str, Option<&str>> = HashMap::new();
+    for d in &facts.definitions {
+        if d.variant == cgg_core::DefVariant::FreeFunction {
+            let ret = Some(d.declared_return.as_str()).filter(|r| !r.is_empty());
+            own.entry(d.simple_name.as_str())
+                .and_modify(|e| {
+                    if *e != ret {
+                        *e = None;
+                    }
+                })
+                .or_insert(ret);
+        }
+    }
+    // Where the file imports `f` from, when it does.
+    // Where the file imports `f` from and the name the module exports it
+    // under (`None` for a default or namespace import, whose function's
+    // own name the import does not say).
+    let import_of = |f: &str| {
+        facts.imports.iter().find_map(|imp| {
+            if imp.kind != "from-import" {
+                return (imp.kind == "import" && imp.alias == f)
+                    .then_some((imp.path.as_str(), None));
+            }
+            imp.alias.split(',').find_map(|a| {
+                let a = a.trim();
+                let (orig, local) = a
+                    .split_once(" as ")
+                    .map_or((a, a), |(o, l)| (o.trim(), l.trim()));
+                (local == f).then_some((imp.path.as_str(), Some(orig)))
+            })
+        })
+    };
+    // A specifier naming tree code: relative, a path alias, or a
+    // workspace package.
+    let in_tree = |path: &str| {
+        path.starts_with('.')
+            || path.starts_with('/')
+            || path.starts_with("@/")
+            || path.starts_with("~/")
+            || path.starts_with('#')
+            || ts.packages.iter().any(|p| {
+                path == p
+                    || path
+                        .strip_prefix(p.as_str())
+                        .is_some_and(|r| r.starts_with('/'))
+            })
+    };
+    let settled: Vec<Option<String>> = facts
+        .local_types
+        .iter()
+        .map(|lt| {
+            let (f, awaited) = ts_call_marker(&lt.type_name)?;
+            if locals.binds(f, lt.scope_byte) {
+                return Some(String::new());
+            }
+            let ret = match own.get(f) {
+                Some(r) => *r,
+                None => match import_of(f) {
+                    Some((path, Some(orig))) if in_tree(path) => {
+                        ts.returns.get(orig).and_then(|r| r.as_deref())
+                    }
+                    Some(_) => None,
+                    None => ts.returns.get(f).and_then(|r| r.as_deref()),
+                },
+            };
+            // Only a type the tree declares members on: an object-literal
+            // `type` alias or an outside type names no class whose methods
+            // the call could bind to, and keeps the untyped reading.
+            let ty = ret
+                .and_then(|r| ts_return_class(facts, r, awaited))
+                .filter(|t| ts.members.contains_key(t.rsplit('.').next().unwrap_or(t)));
+            // An annotation keeps its old, typeless reading.
+            let declared = lt
+                .type_name
+                .ends_with(cgg_core::facts::TS_DECLARED_CALL_MARKER);
+            Some(ty.unwrap_or_else(|| {
+                if declared {
+                    "ReturnType".to_string()
+                } else {
+                    String::new()
+                }
+            }))
+        })
+        .collect();
+    let mut settled = settled.into_iter();
+    facts
+        .local_types
+        .retain_mut(|lt| match settled.next().flatten() {
+            None => true,
+            Some(ty) if ty.is_empty() => false,
+            Some(ty) => {
+                lt.type_name = ty;
+                true
+            }
+        });
+}
+
+/// The class a TypeScript return annotation names for the call's value:
+/// `Promise<T>` (and `PromiseLike<T>`) is `T` when the call was awaited and
+/// nothing otherwise; anything else is read as a declaration's type is
+/// ([`js_module_class_type`]: one plain class, through `Readonly<…>`, never
+/// a computed type).
+fn ts_return_class(facts: &FileFacts, ret: &str, awaited: bool) -> Option<String> {
+    let ret = ret.trim();
+    let outer = ret.split('<').next().unwrap_or(ret).trim();
+    let ret = if matches!(outer, "Promise" | "PromiseLike") {
+        if !awaited {
+            return None;
+        }
+        let inner = ret[outer.len()..]
+            .trim()
+            .strip_prefix('<')?
+            .strip_suffix('>')?;
+        inner.trim()
+    } else {
+        ret
+    };
+    js_module_class_type(facts, ret).map(str::to_string)
+}
+
 /// Rust `let` bindings by name, each with the span of the innermost
 /// callable it was declared in, sorted by position. Built once per file.
 #[derive(Default)]
@@ -5947,7 +6126,23 @@ fn js_local_type<'a>(
     if reassigned {
         return None;
     }
-    js_plain_class_type(facts, &decl.type_name)
+    js_module_qualified_class(facts, &decl.type_name)
+        .or_else(|| js_plain_class_type(facts, &decl.type_name))
+}
+
+/// `ns.Svc`, constructed as `new ns.Svc()` where `ns` is a module the file
+/// imports (`import * as ns`, `const ns = require(…)`): kept as written,
+/// so the module pass looks the class up in the file `ns` names.
+fn js_module_qualified_class<'a>(facts: &FileFacts, written: &'a str) -> Option<&'a str> {
+    let (head, class) = written.split_once('.')?;
+    (is_plain_ident(head)
+        && is_plain_ident(class)
+        && class.starts_with(char::is_uppercase)
+        && facts
+            .imports
+            .iter()
+            .any(|imp| imp.kind == "import" && imp.alias == head && !imp.path.is_empty()))
+    .then_some(written)
 }
 
 /// A JS/TS declaration's type when it is one plain class name (`Svc`,
