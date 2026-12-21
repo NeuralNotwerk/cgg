@@ -11,6 +11,9 @@
 //! override. Edges are written `file:line -> file:line`.
 //!
 //! N/A rows:
+//! * Objective-C — one namespace per program: classes and protocols are
+//!   keyed by bare name, and a member overrides only the same selector
+//!   of the same kind (`-`/`+`).
 //! * Swift — no namespace below the module, and the tree records no
 //!   module (build target) boundaries, so classes stay keyed by bare
 //!   name; only the arity rule applies.
@@ -512,6 +515,52 @@ const ROWS: &[Row] = &[
         want: &[("Shapes.swift:1", "Shapes.swift:3")],
         not: &[("Shapes.swift:1", "Shapes.swift:2")],
     },
+    Row {
+        lang: "objc",
+        files: &[
+            // The superclass is declared in a header (read by the C plugin).
+            ("Kid.h", "@interface Kid : Base\n@end\n"),
+            (
+                "Base.m",
+                "@protocol Drawable <NSObject>\n- (void)draw;\n@optional\n- (void)glow;\n@end\n\
+                 @interface Base : NSObject <Drawable>\n@end\n\
+                 @implementation Base\n- (void)draw { }\n- (void)tap:(id)a with:(id)b { }\n+ (id)make { return nil; }\n@end\n",
+            ),
+            (
+                "Kid.m",
+                "#import \"Kid.h\"\n@implementation Kid\n- (void)draw { }\n- (void)tap:(id)a other:(id)b { }\n- (void)tap:(id)a with:(id)b { }\n+ (id)make { return nil; }\n@end\n",
+            ),
+            (
+                "Other.m",
+                "@interface Pen : NSObject\n@end\n@implementation Pen\n- (void)draw { }\n- (void)glow { }\n@end\n\
+                 @interface Base (Shiny) <Shiny>\n@end\n\
+                 @protocol Shiny\n- (void)shine;\n@end\n\
+                 @interface Sun : NSObject\n@end\n@interface Sun () <Shiny>\n@end\n\
+                 @implementation Sun\n- (void)shine { }\n@end\n",
+            ),
+        ],
+        want: &[
+            // protocol requirement -> adopter, and its subclass
+            ("Base.m:2", "Base.m:9"),
+            ("Base.m:2", "Kid.m:3"),
+            // superclass method -> override, through the header
+            ("Base.m:9", "Kid.m:3"),
+            ("Base.m:10", "Kid.m:5"),
+            // class methods override class methods
+            ("Base.m:11", "Kid.m:6"),
+            // a protocol a class extension adopts
+            ("Other.m:10", "Other.m:17"),
+        ],
+        not: &[
+            // a class that adopts nothing, sharing the selector
+            ("Base.m:2", "Other.m:4"),
+            ("Base.m:9", "Other.m:4"),
+            // an @optional requirement nobody in the chain implements
+            ("Base.m:4", "Other.m:5"),
+            // another selector with the same first keyword
+            ("Base.m:10", "Kid.m:4"),
+        ],
+    },
 ];
 
 #[test]
@@ -525,6 +574,7 @@ fn every_inheritance_language_has_a_row() {
         "java",
         "javascript",
         "kotlin",
+        "objc",
         "php",
         "python",
         "ruby",
@@ -535,6 +585,24 @@ fn every_inheritance_language_has_a_row() {
     ];
     want.sort();
     assert_eq!(langs, want);
+}
+
+/// The Objective-C fan-out is opt-in: without `--dynamic-dispatch` (or
+/// `--dead-code`) the graph carries none of it.
+#[test]
+fn objc_dispatch_is_opt_in() {
+    let row = ROWS.iter().find(|r| r.lang == "objc").unwrap();
+    let td = tempfile::TempDir::new().unwrap();
+    for (name, body) in row.files {
+        fs::write(td.path().join(name), body).unwrap();
+    }
+    let o = analyze(&RunOptions::new(vec![td.path().to_path_buf()])).expect("analyze");
+    assert!(
+        o.graph
+            .edges
+            .iter()
+            .all(|e| !e.resolver.as_str().starts_with("dispatch:"))
+    );
 }
 
 #[test]

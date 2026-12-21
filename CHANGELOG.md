@@ -24,6 +24,9 @@ says what changed under *Compatibility*.
   CLI's report), Node `unreferencedJson()` and `unreferencedText()`, and
   the C ABI's `unreferenced-json` and `unreferenced-text` render formats
   (no new function). The graph itself is unchanged.
+- **Node integer options were silently wrapped or truncated**: `fanoutCap:
+  -1` became 4294967295 and `1.5` became `1`. `hops`, `maxPaths`,
+  `fanoutCap` and `jobs` are range-checked now and refused otherwise.
 - `scripts/docs-check.py` check 15 holds Node's `AnalyzeOptions` to
   `RunOptions` as check 8 holds Python's keywords, with its own
   `NODE_DEFERRED_OPTIONS`, and fails on a key `build_options` never reads.
@@ -37,6 +40,16 @@ says what changed under *Compatibility*.
   form for a SQL API. Under `--externals`, a Groovy SQL call (with
   parentheses too) was counted twice, once as a `sql` site and once as
   the `groovy.sql`/`java.sql` site it is; it is now one `sql` site.
+- **Objective-C dispatch fan-out.** `--dynamic-dispatch` and `--dead-code`
+  added no Objective-C edges, so a subclass override called only through
+  its superclass (`[self area]` in `Shape` reaching `Circle`'s `area`)
+  and a protocol implementation were never linked. Objective-C now joins
+  the inheritance fan-out: a superclass method links to each override of
+  the same selector and kind, a protocol requirement to each adopter's
+  implementation, categories and class extensions add their protocols to
+  the class, and `@interface` relations written in `.h` headers (read as
+  C or C++) are read too. Edges are `dyn`, `low`; the default graph is
+  unchanged.
 
 ## [0.20.1] - 2026-12-20
 

@@ -557,7 +557,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Bash | `source ./file.sh` | — | Builtin filter; bats `@test` blocks are test-case callables | `.sh` `.bash` `.bats`, `PKGBUILD` |
 | Ruby | require/require_relative | — | initialize → Constructor; HAML and ERB views read as a class `Haml_<stem>` / `Erb_<stem>` whose `_render_template` holds the view's Ruby, calling the application's `app/helpers` modules (low, `rails-view-helper`) and the partials `render 'x'` names (`dispatch`, low, `rails-partial`), `!=`/`<%==`/`raw` lines flagged `unencoded-output` | `.rb` `.rake` `.gemspec`, `Gemfile`, `Rakefile`, `config.ru`, HAML `.haml`, ERB `.erb` `.rhtml` |
 | PHP | require_once/include | params | — | `.php` `.phtml` |
-| Objective-C | #import | — | Message expressions | `.m` `.mm` |
+| Objective-C | #import | — | Message expressions; superclass, protocol and category fan-out with `--dynamic-dispatch` (`@interface` relations read from `.h` headers too) | `.m` `.mm` |
 | R | library(), source(), `tar_source()` | — | `<-` and `=` assignment; only the R chunks of `.Rmd`/`.qmd` are read | `.r` `.R` `.Rmd` `.rmd` `.qmd` |
 | Swift | import Module | params, `let x: T`, `let x = T(…)`, `T.init(…)` locals | init → Constructor | `.swift` |
 | Lua | require('mod') | — | Colon method syntax | `.lua` |
@@ -2803,7 +2803,8 @@ know](#adding-a-framework-cgg-does-not-know).
 - Type inference is partial — handles parameters, constructors, return types,
   and (opt-in via `--dynamic-dispatch`) dispatch to known implementors and
   overrides: Rust traits, C++ virtuals, class inheritance in Python, Java, C#,
-  Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP, Ruby, Solidity and QL, Go interfaces
+  Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP, Ruby, Solidity and QL,
+  Objective-C superclasses, protocols and categories, Go interfaces
   (satisfied structurally) and Clojure protocols and multimethods; does not
   handle generics or fully dynamic typing, except a Rust type parameter
   with one non-marker trait bound, which is read as the bound (a struct
@@ -2861,10 +2862,12 @@ flight.
   implementation fan-out (`--dynamic-dispatch`) is wired for Rust traits,
   C++ virtual methods and member-pointer tables, class inheritance in
   Python, Java, C#, Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP,
-  Ruby, Solidity and QL, Go interfaces, and Clojure protocols and
-  multimethods; other interface-bearing plugins (Objective-C protocols)
-  still need the per-plugin capture. (Function-as-value capture covers 29
-  plugins.)
+  Ruby, Solidity and QL, Objective-C superclasses, protocols and
+  categories, Go interfaces, and Clojure protocols and multimethods.
+  An Objective-C protocol declared in a `.h` header has no callable (a
+  `.h` is read as C or C++), so only its adopters' overrides are linked,
+  and C++ classes inside `.mm` files are not extracted. (Function-as-value
+  capture covers 29 plugins.)
 - **File-system-routed frameworks.** Blazor puts the route in `.razor`
   markup cgg does not parse, so it is detected and reported as a gap
   rather than enumerated. (Next.js routes are read from the file layout

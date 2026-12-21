@@ -582,6 +582,32 @@ Left for later releases:
   carries `metrics.unresolved_calls` but not the records, which name
   callables the groups replaced; decide whether to map them onto groups.
 
+### Follow-ups from 0.20.2 (doc review, front ends, paren-less SQL, Objective-C dispatch; 2026-12-21)
+
+- **A guessed in-tree edge hides an `--externals` SQL site.** The
+  externals pass drops a SQL site whenever any in-tree edge sits on its
+  line (`in_tree_calls`). In a Grails service, a `medium` by-name guess
+  from `sessionFactory.currentSession.createNativeQuery(q)` to an
+  unrelated class's `createNativeQuery` hid the real `jpa` site once the
+  Groovy site moved to the method name. Either let only a `high` edge
+  suppress a SQL site (changes `--externals` in every language), or stop
+  the by-name guess through an untyped library-call receiver.
+- **Objective-C `[self m]` is `high` when a subclass overrides `m`.** The
+  default graph binds the caller's own class only; the other
+  `BARE_MEMBER_DISPATCH_LANGS` lower that to `medium` through
+  `self_call_doubts`. Objective-C should join them (default-graph change).
+- **Objective-C protocols declared only in a `.h`** have no callable, so
+  no protocol→implementation edge; and the dead-code `overrides_below`
+  evidence still matches Objective-C methods by first keyword only.
+- **C++ classes inside `.mm` files are not extracted** (the ObjC grammar
+  yields no node for `class A { … }`).
+- **cgg-taint-trace `global:` selectors**: the README says paths are
+  matched "up to three segments"; check against the engine's
+  `MAX_PATH_SEGMENTS` (four after the root) and the global-read reader.
+- **Node: a wrongly typed option element throws synchronously** from
+  `analyze()` (napi converts arguments before the promise exists) instead
+  of rejecting the promise.
+
 ### Requests from a library caller (2026-12-18, against 0.19.2; minor release)
 
 - **`--externals`: a chain through a member of another type keeps the

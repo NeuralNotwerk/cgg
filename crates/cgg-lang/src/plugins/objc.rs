@@ -48,6 +48,9 @@ impl LanguagePlugin for ObjcPlugin {
             macro_spans,
         };
         w.walk(tree.root_node());
+        // Superclasses, adopted protocols and protocol inheritance, for the
+        // dispatch fan-out (`cgg_resolve::dispatch`).
+        facts.view_refs.extend(interface_decls(source));
         // C function names in value positions (`sort_with(xs, compare)`), read
         // as the C plugin reads them (WS26).
         if ctx.reference_sites {
@@ -326,6 +329,32 @@ impl<'a> ObjcWalker<'a> {
             DefVariant::InherentMethod
         };
         let qn = self.qn(&name);
+        // A protocol requirement's qualified name carries no owner; record
+        // which protocol declares it.
+        let mut up = node.parent();
+        while let Some(p) = up {
+            if p.kind() == "protocol_declaration" {
+                let proto = p
+                    .children(&mut p.walk())
+                    .find(|c| c.kind() == "identifier")
+                    .map(|c| self.text(c).to_string())
+                    .unwrap_or_default();
+                if !proto.is_empty() {
+                    self.facts.view_refs.push(cgg_core::ViewRef {
+                        kind: OBJC_PROTOCOL_MEMBER_KIND.to_string(),
+                        name: proto,
+                        site_line: (node.start_position().row as u32) + 1,
+                        site_byte: node.start_byte() as u32,
+                        detail: String::new(),
+                    });
+                }
+                break;
+            }
+            if matches!(p.kind(), "class_interface" | "class_implementation") {
+                break;
+            }
+            up = p.parent();
+        }
         let (sl, el) = (
             (node.start_position().row as u32) + 1,
             (node.end_position().row as u32) + 1,
@@ -469,6 +498,172 @@ fn macro_methods(source: &[u8]) -> Vec<DefRecord> {
         }
         line_start = body_end.max(line_end) + 1;
     }
+    out
+}
+
+/// View ref kind: an `@interface` (class, category or extension) names
+/// its class (`name`) and, one per `detail` line, its superclass
+/// (`super X`) and the protocols it adopts (`adopts P`). Read only by the
+/// dispatch fan-out (`cgg_resolve::dispatch`), never by a resolver, so it
+/// cannot change the default graph.
+pub const OBJC_CLASS_KIND: &str = "objc-class";
+/// View ref kind: a `@protocol` declaration (`name`) and the protocols
+/// it extends (`adopts Q` lines).
+pub const OBJC_PROTOCOL_KIND: &str = "objc-protocol";
+/// View ref kind: a method requirement of the protocol `name`, at the
+/// requirement's own start byte (the callable the plugin records for it,
+/// whose qualified name carries no owner).
+pub const OBJC_PROTOCOL_MEMBER_KIND: &str = "objc-protocol-member";
+
+/// Records the `@interface`/`@protocol` relations of an Objective-C
+/// header the C or C++ plugin extracts (`.h`, which the detector never
+/// gives the Objective-C plugin). Nothing else of the header is read as
+/// Objective-C.
+pub(crate) fn record_header_decls(facts: &mut FileFacts, path: &Path, source: &[u8]) {
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("h"))
+    {
+        return;
+    }
+    if find(source, b"@interface", 0).is_none() && find(source, b"@protocol", 0).is_none()
+    {
+        return;
+    }
+    facts.view_refs.extend(interface_decls(source));
+}
+
+/// The [`OBJC_CLASS_KIND`] and [`OBJC_PROTOCOL_KIND`] view refs of every
+/// `@interface` and `@protocol` written in `source`, read from the text
+/// (comments and literals blanked) so a header the C grammar cannot parse
+/// is read the same as an `.m` file. A forward declaration
+/// (`@protocol P;`, `@class`) and the `@protocol(P)` expression are not
+/// declarations.
+pub fn interface_decls(source: &[u8]) -> Vec<cgg_core::ViewRef> {
+    let text = blank_comments_and_strings(source);
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    let skip_ws = |mut i: usize| {
+        while i < text.len() && text[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        i
+    };
+    let ident = |i: usize| {
+        let mut j = i;
+        while j < text.len() && is_ident(text[j]) {
+            j += 1;
+        }
+        (String::from_utf8_lossy(&text[i..j]).into_owned(), j)
+    };
+    // `<…>` from `open`: the names it lists and the index past `>`.
+    let angle = |open: usize| -> Option<(Vec<String>, usize, bool)> {
+        let mut depth = 0usize;
+        for (i, &b) in text.iter().enumerate().skip(open) {
+            match b {
+                b'<' => depth += 1,
+                b'>' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let inner = String::from_utf8_lossy(&text[open + 1..i]);
+                        // A generic argument (`NSString *`, `__kindof X`)
+                        // is a type, never a protocol list.
+                        let typed = inner.contains('*') || inner.contains("__kindof");
+                        let names = inner
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty() && s.bytes().all(is_ident))
+                            .collect();
+                        return Some((names, i + 1, typed));
+                    }
+                }
+                b';' | b'{' | b'@' => return None,
+                _ => {}
+            }
+        }
+        None
+    };
+    let line_of =
+        |at: usize| source[..at].iter().filter(|&&b| b == b'\n').count() as u32 + 1;
+    let mut out = Vec::new();
+    for (kw, kind) in [
+        (&b"@interface"[..], OBJC_CLASS_KIND),
+        (&b"@protocol"[..], OBJC_PROTOCOL_KIND),
+    ] {
+        let mut from = 0;
+        while let Some(at) = find(&text, kw, from) {
+            from = at + kw.len();
+            if text.get(from).is_none_or(|b| !b.is_ascii_whitespace())
+                || (at > 0 && is_ident(text[at - 1]))
+            {
+                continue;
+            }
+            let i = skip_ws(from);
+            let (name, mut i) = ident(i);
+            if name.is_empty() {
+                continue;
+            }
+            let mut lines: Vec<String> = Vec::new();
+            i = skip_ws(i);
+            if kind == OBJC_PROTOCOL_KIND {
+                // `@protocol P;` / `@protocol P, Q;` declare nothing.
+                if matches!(text.get(i), Some(b';' | b',')) {
+                    continue;
+                }
+                if text.get(i) == Some(&b'<')
+                    && let Some((names, _, _)) = angle(i)
+                {
+                    lines.extend(names.into_iter().map(|n| format!("adopts {n}")));
+                }
+            } else {
+                // `@interface Box<ObjectType> : NSObject`: type parameters.
+                if text.get(i) == Some(&b'<')
+                    && let Some((_, end, _)) = angle(i)
+                    && text.get(skip_ws(end)) == Some(&b':')
+                {
+                    i = skip_ws(end);
+                }
+                match text.get(i) {
+                    // A category or extension: `@interface C (Cat) <P>`.
+                    Some(b'(') => {
+                        let Some(close) = matching(&text, i) else {
+                            continue;
+                        };
+                        i = skip_ws(close + 1);
+                    }
+                    Some(b':') => {
+                        let (sup, j) = ident(skip_ws(i + 1));
+                        if !sup.is_empty() {
+                            lines.push(format!("super {sup}"));
+                        }
+                        i = skip_ws(j);
+                        // `: NSArray<NSString *>`: the superclass's type
+                        // arguments, then perhaps the protocol list.
+                        if text.get(i) == Some(&b'<')
+                            && let Some((_, end, typed)) = angle(i)
+                            && (typed || text.get(skip_ws(end)) == Some(&b'<'))
+                        {
+                            i = skip_ws(end);
+                        }
+                    }
+                    _ => {}
+                }
+                if text.get(i) == Some(&b'<')
+                    && let Some((names, _, typed)) = angle(i)
+                    && !typed
+                {
+                    lines.extend(names.into_iter().map(|n| format!("adopts {n}")));
+                }
+            }
+            out.push(cgg_core::ViewRef {
+                kind: kind.to_string(),
+                name,
+                site_line: line_of(at),
+                site_byte: at as u32,
+                detail: lines.join("\n"),
+            });
+        }
+    }
+    out.sort_by_key(|v| v.site_byte);
     out
 }
 
@@ -815,6 +1010,63 @@ mod tests {
         );
         assert_eq!(abstract_tags(&f, "area"), vec![true]);
         assert_eq!(abstract_tags(&f, "K::size"), vec![false]);
+    }
+
+    fn decls(src: &str) -> Vec<(String, String, String)> {
+        interface_decls(src.as_bytes())
+            .into_iter()
+            .map(|v| (v.kind, v.name, v.detail.replace('\n', ",")))
+            .collect()
+    }
+
+    /// Superclasses, adopted protocols, categories and protocol
+    /// inheritance are read from the text, headers' included; forward
+    /// declarations, `@protocol(P)` expressions and comments are not.
+    #[test]
+    fn interface_and_protocol_relations() {
+        let src = "// @interface Fake : Nope\n\
+                   @protocol Fwd;\n@class Z;\n\
+                   @protocol Drawable <NSObject, Shaped>\n- (void)draw;\n@end\n\
+                   @interface Shape : NSObject <Drawable>\n@end\n\
+                   @interface Box<ObjectType> : NSObject <NSCopying>\n@end\n\
+                   @interface Arr : NSArray<NSString *> <P>\n@end\n\
+                   @interface Shape (Fancy) <Sparkly>\n@end\n\
+                   @interface Shape ()\n@end\n\
+                   void f(void) { id p = @protocol(Drawable); }\n";
+        let got = decls(src);
+        let want =
+            |k: &str, n: &str, d: &str| (k.to_string(), n.to_string(), d.to_string());
+        assert_eq!(
+            got,
+            vec![
+                want(
+                    OBJC_PROTOCOL_KIND,
+                    "Drawable",
+                    "adopts NSObject,adopts Shaped"
+                ),
+                want(OBJC_CLASS_KIND, "Shape", "super NSObject,adopts Drawable"),
+                want(OBJC_CLASS_KIND, "Box", "super NSObject,adopts NSCopying"),
+                want(OBJC_CLASS_KIND, "Arr", "super NSArray,adopts P"),
+                want(OBJC_CLASS_KIND, "Shape", "adopts Sparkly"),
+                want(OBJC_CLASS_KIND, "Shape", ""),
+            ]
+        );
+    }
+
+    /// A protocol requirement, `@optional` or not, names its protocol.
+    #[test]
+    fn protocol_requirements_name_their_protocol() {
+        let f = extract(
+            "@protocol P\n- (int)area;\n@optional\n- (void)glow;\n@end\n\
+             @implementation K\n- (int)area { return 1; }\n@end\n",
+        );
+        let members: Vec<(&str, u32)> = f
+            .view_refs
+            .iter()
+            .filter(|v| v.kind == OBJC_PROTOCOL_MEMBER_KIND)
+            .map(|v| (v.name.as_str(), v.site_line))
+            .collect();
+        assert_eq!(members, vec![("P", 2), ("P", 4)]);
     }
 
     // WS22 gap 24: plain C calls are recorded as the C plugin records
