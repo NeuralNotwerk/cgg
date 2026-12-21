@@ -3,14 +3,14 @@
 //!
 //! cgg writes the graph; this crate reads it back and follows values
 //! through it. The graph may be a `-t json` document or a mermaid diagram
-//! cgg wrote, and the Python sources it names are reparsed from `root`.
+//! cgg wrote, and the source files it names are reparsed from `root`.
 //!
 //! The library follows cgg's own split. [`trace`] is the whole tool: it
 //! reads the graph, the rules and the sources, and returns a
 //! [`TraceOutcome`]. It writes nothing, prints nothing and never exits the
 //! process, so other programs can call it as they call `cgg::analyze`. The
 //! `cgg-taint-trace` binary, the `cgg.taint_trace` Python function and the
-//! Node `taintTrace` function are front ends over it.
+//! Node `taintTraceJson` function are front ends over it.
 //!
 //! ```no_run
 //! use cgg_taint_trace::{GraphSource, TraceOptions, trace};
@@ -209,7 +209,7 @@ pub struct TraceOutcome {
 }
 
 /// Trace every rule over the graph. Reads the graph, the rules file and
-/// the Python sources; writes nothing.
+/// the source files; writes nothing.
 pub fn trace(opts: &TraceOptions) -> Result<TraceOutcome> {
     validate(opts)?;
     let rules_text = match &opts.rules {
@@ -268,7 +268,7 @@ pub fn trace(opts: &TraceOptions) -> Result<TraceOutcome> {
 /// (Python, JavaScript and TypeScript, every opt-in edge kind on) and only
 /// the diagram's arrows are kept as edges. A `--locations` diagram
 /// narrows each arrow to the lines it lists. The engine also binds
-/// module-level names and `from` imports by itself, so a call of that
+/// Python module-level names and `from` imports by itself, so a call of that
 /// kind is followed whether or not an arrow names it.
 pub fn load_graph(text: &str, root: &Path, jobs: usize) -> Result<LoadedGraph> {
     let head = text.trim_start();

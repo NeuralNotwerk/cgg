@@ -3,8 +3,9 @@
 //! A thin shim over [`cgg_taint_trace::trace`]. The allocator, every write
 //! and the exit code live here; the library does none of them.
 //!
-//! Exit codes: 0 no finding, 3 findings (as `cgg --fail-on-dead`), 1 error,
-//! 2 bad arguments.
+//! Exit codes: 0 no finding (or any, with `--no-fail`), 3 findings (as
+//! `cgg --fail-on-dead`), 1 error (a selector or rules file the library
+//! rejects included), 2 a command line clap cannot parse.
 
 use std::fs;
 use std::io::{self, Write};
