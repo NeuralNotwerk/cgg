@@ -49,30 +49,48 @@ fn to_py_err(e: anyhow::Error) -> PyErr {
 #[pyclass(frozen, module = "cgg", from_py_object)]
 #[derive(Clone)]
 pub struct Callable {
+    /// Content-derived id, stable across runs; not a positional index.
+    /// `Edge.src` and `Edge.dst` hold these.
     #[pyo3(get)]
     id: u64,
+    /// Qualified name, owner and module path included, as `filter=` matches
+    /// it. Not unique: overloads and copies of one file can share it.
     #[pyo3(get)]
     qualified_name: String,
+    /// The bare name, without owner or module path.
     #[pyo3(get)]
     simple_name: String,
+    /// `"function"`, `"method"`, `"constructor"`, `"destructor"`,
+    /// `"closure"`, `"property"`, or `"group"` on a rolled-up graph.
     #[pyo3(get)]
     kind: &'static str,
+    /// Language id of the callable's file, as `languages()` lists it.
     #[pyo3(get)]
     language: String,
+    /// The owning file's id (match against `File.id`), not a path and not a
+    /// positional index — ids are content hashes.
     #[pyo3(get)]
     file: u64,
+    /// First line of the callable's span, 1-based and inclusive; see
+    /// `decl_start_line` for where its decorators start.
     #[pyo3(get)]
     start_line: u32,
+    /// Last line of the callable's span, 1-based and inclusive.
     #[pyo3(get)]
     end_line: u32,
     /// First line of the declaration counting leading decorators,
     /// attributes and annotations; `start_line` when there are none.
     #[pyo3(get)]
     decl_start_line: u32,
+    /// A one-line preview of the signature; may be empty.
     #[pyo3(get)]
     signature_hint: String,
+    /// The visibility the language wrote (`"pub"`, `"public"`,
+    /// `"internal"`), or `""` for the language's default.
     #[pyo3(get)]
     visibility: String,
+    /// Attributes, decorators and annotations on the callable, as written
+    /// (`"#[get]"`, `"@app.route"`, `"@Override"`).
     #[pyo3(get)]
     attributes: Vec<String>,
     /// The entries of `attributes` that are the language's own markers
@@ -118,12 +136,14 @@ pub struct RollupInfo {
     /// Distinct source files they came from.
     #[pyo3(get)]
     files: u32,
+    /// Language ids of the members.
     #[pyo3(get)]
     languages: Vec<String>,
     /// Calls between two members, dropped rather than drawn as a
     /// self-loop.
     #[pyo3(get)]
     internal_calls: u32,
+    /// Members the dead-code pass found no caller for.
     #[pyo3(get)]
     unreferenced_members: u32,
 }
@@ -242,12 +262,18 @@ impl Callable {
 #[pyclass(frozen, module = "cgg", skip_from_py_object)]
 #[derive(Clone)]
 pub struct Edge {
+    /// Id of the calling `Callable`.
     #[pyo3(get)]
     src: u64,
+    /// Id of the called `Callable`.
     #[pyo3(get)]
     dst: u64,
+    /// 1-based line of the call site in the caller's file; `0` on a
+    /// rolled-up edge, which has no single site.
     #[pyo3(get)]
     site_line: u32,
+    /// Byte offset of the call site in the caller's file; `0` on a
+    /// rolled-up edge.
     #[pyo3(get)]
     site_byte: u32,
     /// `"high"`, `"medium"` or `"low"`.
@@ -336,10 +362,13 @@ impl Edge {
 #[pyclass(frozen, module = "cgg", skip_from_py_object)]
 #[derive(Clone)]
 pub struct File {
+    /// Content-derived id; `Callable.file` holds it.
     #[pyo3(get)]
     id: u64,
+    /// The path as walked, `/`-separated on every platform.
     #[pyo3(get)]
     path: PathBuf,
+    /// The language id the file was analyzed as.
     #[pyo3(get)]
     language: String,
     /// How the language was decided, as `<method>:<detail>`: `extension:`,
@@ -347,10 +376,13 @@ pub struct File {
     /// `header-heuristic:` (`"extension:py"`, `"shebang:python3"`).
     #[pyo3(get)]
     detected_via: String,
+    /// BLAKE3 hash of the file's bytes, in hex.
     #[pyo3(get)]
     blake3: String,
+    /// File size in bytes.
     #[pyo3(get)]
     size_bytes: u64,
+    /// Line count.
     #[pyo3(get)]
     lines: u32,
     /// `"ok"` or `"error"`. `"error"` means tree-sitter recovered from a
@@ -409,28 +441,42 @@ impl File {
 #[pyclass(frozen, module = "cgg", skip_from_py_object)]
 #[derive(Clone)]
 pub struct Metrics {
+    /// Files the walk found.
     #[pyo3(get)]
     files_discovered: u64,
+    /// Files parsed and extracted.
     #[pyo3(get)]
     files_analyzed: u64,
+    /// Files skipped for any reason but a parse failure (ignored, binary,
+    /// minified, too deep, no language).
     #[pyo3(get)]
     files_skipped: u64,
+    /// Files skipped because they could not be parsed.
     #[pyo3(get)]
     files_errored: u64,
+    /// Callables in the whole analysis.
     #[pyo3(get)]
     callables: u64,
+    /// Edges in the whole analysis.
     #[pyo3(get)]
     edges: u64,
+    /// Edges whose caller and callee are in different files.
     #[pyo3(get)]
     cross_file_edges: u64,
+    /// Call sites no resolver bound.
     #[pyo3(get)]
     unresolved_calls: u64,
+    /// Call sites into the language's standard library.
     #[pyo3(get)]
     stdlib_calls: u64,
+    /// Call sites into code outside the tree and outside the standard
+    /// library.
     #[pyo3(get)]
     external_calls: u64,
+    /// Source bytes read.
     #[pyo3(get)]
     bytes_processed: u64,
+    /// Wall-clock time of the analysis, in milliseconds.
     #[pyo3(get)]
     wall_ms: f64,
 }
@@ -626,6 +672,7 @@ impl Graph {
         )
     }
 
+    /// Run-level counters for the whole analysis (see `Metrics`).
     #[getter]
     fn metrics(&self) -> Metrics {
         self.metrics.clone()
@@ -665,10 +712,12 @@ impl Graph {
         String::from_utf8(buf).ok()
     }
 
-    /// Trace Python, JavaScript and TypeScript taint over this graph (see
-    /// `cgg.taint_trace`). The
-    /// graph's paths are relative to `root`, by default the current
-    /// directory, as they were for `analyze`.
+    /// Trace Python, JavaScript and TypeScript taint over this graph. The
+    /// keywords are `cgg.taint_trace`'s, less `graph`, `graph_text` and
+    /// `jobs`. The graph's paths are relative to `root`, by default the
+    /// current directory, as they were for `analyze`. Returns
+    /// `{"report": <cgg.taint.v1 dict>, "format": "in-memory",
+    /// "notes": [...]}`.
     #[pyo3(signature = (
         *,
         root = None,
@@ -768,7 +817,9 @@ impl Graph {
         }))
     }
 
-    /// The full graph as JSON — byte-identical to `cgg -t json`.
+    /// The full graph as JSON — what `cgg -t json` writes, except the
+    /// per-run timings (`parse_ms`, `wall_ms`), which differ between any
+    /// two runs.
     fn to_json(&self, py: Python<'_>) -> String {
         py.detach(|| cgg::emit::graph_to_string(&self.inner, OutputFormat::Json))
     }
@@ -939,6 +990,48 @@ fn confidence_from_str(s: &str) -> PyResult<cgg_core::graph::Confidence> {
 /// `from_graph` replays a document written by an earlier `-t json` run
 /// instead of analyzing source. It takes no paths, so pass an empty list:
 /// `analyze([], from_graph="graph.json", rollup_by="module")`.
+///
+/// Keywords, each the CLI flag of the same name (defaults in brackets):
+///
+/// - `filter` (`--filter`, none): regexes, or `glob:` patterns, naming
+///   the callables to keep; `hops` sets how far around them.
+/// - `path_from`, `path_to` (none): one shortest call path between two
+///   callables, its own query; refused alongside `filter`, `since`,
+///   `hops`, `max_paths` or `report_unreferenced`.
+/// - `hops` (`-n`, `-1`): neighbourhood depth around each match; `-1`
+///   keeps the whole graph, `0` enumerates full call paths.
+/// - `max_paths` (`1000`): path cap per match when `hops=0`.
+/// - `fanout_cap` (`5`): most same-named candidates a duck-typed call may
+///   fan out to before it is dropped; `0` never guesses.
+/// - `report_unreferenced` (`False`): on the CLI, a list of the callables
+///   nothing calls replaces the graph; `Graph` does not carry that list.
+/// - `exclude_partial`, `exclude_glob`, `exclude_regex` (none): drop
+///   callables whose qualified name matches.
+/// - `lang` (all): language ids to analyze.
+/// - `jobs` (`0`): worker threads; `0` is half the physical cores.
+/// - `ignore_file` (none): an extra gitignore-syntax file.
+/// - `skip_minified` (`False`): skip minified JS/CSS.
+/// - `allow_dirs` (none): names to take off the built-in deny list
+///   (`vendor`, `build`, …; `--allow-dir`).
+/// - `include_external`, `include_stdlib` (`False`): add leaf nodes for
+///   calls into third-party code and the standard library.
+/// - `dynamic_dispatch`, `reference_edges`, `guess_unique_names`,
+///   `module_scope_calls`, `property_edges`, `shared_state_edges`
+///   (`False`): the opt-in edge kinds.
+/// - `entry_nodes`, `test_entries` (`True`): mint `<framework-entry>` and
+///   test-harness nodes.
+/// - `dead_code` (`False`): mark callables with no caller
+///   (`Callable.unreferenced`); `dead_code_confidence` (`"high"`) is the
+///   lowest band marked, and `include_tests`, `ignore_names`,
+///   `ignore_attributes` and `roots` shape the findings.
+/// - `since` (none): a git revspec whose changed callables join `filter`.
+/// - `rollup` (none), `rollup_by` (none), `rollup_format` (`"mermaid"`),
+///   `node_ids` (none), `locations` (`False`): see above; `node_ids` and
+///   `locations` matter here only for the rollup budget, and the renderers
+///   take them again.
+/// - `from_graph` (none): see above.
+/// - `externals` (none): `True`, `"all"`, `"process,native"` or a list of
+///   kinds; read the inventory with `Graph.externals`.
 #[pyfunction]
 #[pyo3(signature = (
     paths,
@@ -1192,7 +1285,15 @@ fn run_taint_trace<'py>(
 /// (`-t json` or mermaid). `languages` keeps only the languages named
 /// (`taint_trace_languages()` lists them); minified JavaScript is skipped
 /// unless `include_minified`. `report_sanitized` adds the flows a
-/// sanitizer stopped as `report["sanitized"]`.
+/// sanitizer stopped as `report["sanitized"]`. `no_name_fanout` binds no
+/// Python method call by name alone; `skip_uncertain` follows no graph edge
+/// cgg marks with one of the uncertainty causes named (`"name-only"`,
+/// `"candidates"`, … or `"all"`). A `graph` step carries the edge's
+/// `confidence` and, below `high`, `uncertain`; each finding's
+/// `certain_path` says whether its flow used only certain edges.
+/// `certain_pass` opts in to a second pass over certain edges only, run
+/// when the first hits a lossy cap or does not converge, adding the flows
+/// the caps cost (`report["stats"]["certain_pass"]`).
 ///
 /// `graph` is the file's path; pass `graph_text` instead for its text.
 /// `root` is the directory the graph's paths are relative to (the

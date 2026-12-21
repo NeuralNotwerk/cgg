@@ -46,21 +46,39 @@
 extern "C" {
 #endif
 
-/* Status codes. Reserved for future use by functions that return int32_t;
- * the pointer-returning functions below signal failure with NULL. */
+/**
+ * Status codes. Reserved for future use by functions that return int32_t;
+ * the pointer-returning functions below signal failure with NULL.
+ */
+/** Success. */
 #define CGG_OK                0
+/** A pointer argument was NULL, or a string was not valid UTF-8. */
 #define CGG_ERR_INVALID_ARG   1
+/** The options JSON did not parse, or named a key cgg does not have. */
 #define CGG_ERR_BAD_OPTIONS   2
+/** The analysis itself failed: a missing path, an unparsable filter. */
 #define CGG_ERR_ANALYSIS      3
+/** A panic was caught at the boundary. A bug in cgg; please report it. */
 #define CGG_ERR_PANIC         4
 
-/* An analyzed call graph. Opaque. */
+/**
+ * An analyzed call graph. Opaque.
+ *
+ * Returned by cgg_analyze(), released with cgg_graph_free(). Immutable
+ * once returned: render it as often as you like, from several threads at
+ * once.
+ */
 typedef struct cgg_graph cgg_graph;
 
-/* Library version, e.g. "0.6.0". Static storage — do not free. */
+/**
+ * Library version, e.g. "0.6.0".
+ *
+ * @return A NUL-terminated string in static storage. Never NULL. Do not
+ *         free it.
+ */
 const char *cgg_version(void);
 
-/*
+/**
  * Analyze a source tree.
  *
  * options_json is a JSON object; NULL or "{}" means defaults. "paths" is
@@ -88,35 +106,71 @@ const char *cgg_version(void);
  *     "externals":         true                // or "all", or ["process", "native"]
  *   }
  *
- * Returns NULL on failure. Free the result with cgg_graph_free().
+ * @param options_json NUL-terminated UTF-8 JSON, or NULL for defaults.
+ *                     Borrowed; cgg keeps no reference to it.
+ * @param err          NULL, or where to store an error message. Set to
+ *                     NULL on entry; on failure it receives an owned
+ *                     string you free with cgg_string_free().
+ * @return An owned graph, freed with cgg_graph_free(); NULL on failure
+ *         (bad UTF-8, bad or unknown option, failed analysis).
  */
 cgg_graph *cgg_analyze(const char *options_json, char **err);
 
-/*
- * Render a graph. format is "mermaid", "json", "dot" or "graphml" — or
- * "externals-json" / "externals-text" for the inventory of a run whose
- * options set "externals" (true, "all", or a list of kinds).
- * Does not consume the handle — every format is available from one analysis.
- * Returns NULL on failure. Free the result with cgg_string_free().
+/**
+ * Render a graph.
+ *
+ * Does not consume the handle: every format is available from one
+ * analysis.
+ *
+ * @param graph  A graph from cgg_analyze(), not yet freed. NULL fails.
+ * @param format "mermaid", "json", "dot" or "graphml"; or
+ *               "externals-json" / "externals-text" for the inventory of a
+ *               run whose options set "externals" (true, "all", or a list
+ *               of kinds). Any other name, or NULL, fails.
+ * @param err    NULL, or where to store an error message, as for
+ *               cgg_analyze().
+ * @return An owned NUL-terminated UTF-8 string, freed with
+ *         cgg_string_free(); NULL on failure.
  */
 char *cgg_graph_render(const cgg_graph *graph, const char *format, char **err);
 
-/*
+/**
  * Everything about the run that is not the graph, as one JSON object:
  * callables, edges, cross_file_edges, jobs, dead_code_marked, metrics,
  * notices. One call rather than an accessor per field, so a new counter
  * does not need a new symbol.
- * Returns NULL on failure. Free the result with cgg_string_free().
+ *
+ * @param graph A graph from cgg_analyze(), not yet freed. NULL fails.
+ * @param err   NULL, or where to store an error message, as for
+ *              cgg_analyze().
+ * @return An owned JSON string, freed with cgg_string_free(); NULL on
+ *         failure.
  */
 char *cgg_graph_meta(const cgg_graph *graph, char **err);
 
-/* Callables in the graph, or -1 if graph is NULL. */
+/**
+ * Callables in the graph.
+ *
+ * @param graph A graph from cgg_analyze(), not yet freed.
+ * @return The count, or -1 if graph is NULL.
+ */
 int64_t cgg_graph_callable_count(const cgg_graph *graph);
 
-/* Release a graph from cgg_analyze(). NULL is a no-op. */
+/**
+ * Release a graph from cgg_analyze().
+ *
+ * @param graph The graph to free, which must not be used again. NULL is a
+ *              no-op.
+ */
 void cgg_graph_free(cgg_graph *graph);
 
-/* Release a string from this library. NULL is a no-op. */
+/**
+ * Release a string from this library: a render, the metadata or an error
+ * message. Never call free(3) on them.
+ *
+ * @param s The string to free, which must not be used again. NULL is a
+ *          no-op. Never pass cgg_version()'s result.
+ */
 void cgg_string_free(char *s);
 
 #ifdef __cplusplus
