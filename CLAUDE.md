@@ -59,6 +59,12 @@ cargo test -p cgg-resolve
 # Run a single test by name
 cargo test -p cgg-lang python_shebang_beats_extension
 
+# cgg's (and cgg-taint-trace's) integration tests are ONE binary:
+# tests/integration.rs names every tests/*.rs file as a module
+# (autotests = false), so a new test file needs a `pub mod NAME;` line
+# there. Run one file's tests by module path:
+cargo test -p cgg --test integration resolve::
+
 # Run cgg against itself (sanity check) — this is also the README showcase
 # graph. `analyze_in_pool` is the pipeline body; `cgg::run` is a private
 # shim in main.rs and matches several test helpers of the same name.

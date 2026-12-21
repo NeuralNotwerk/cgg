@@ -9,6 +9,9 @@ homepage    = { workspace = true }
 keywords    = ["taint", "static-analysis", "call-graph", "security", "python"]
 rust-version = { workspace = true }
 readme      = "README.md"
+# One integration-test binary: tests/integration.rs names every file in
+# tests/ as a module (see its header for why).
+autotests   = false
 categories  = ["development-tools", "command-line-utilities"]
 default-run = "cgg-taint-trace"
 
@@ -22,6 +25,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "cgg-taint-trace"
 path = "src/main.rs"
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
 
 [dependencies]
 cgg         = { workspace = true }
