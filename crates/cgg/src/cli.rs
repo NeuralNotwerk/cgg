@@ -342,13 +342,14 @@ pub struct Cli {
     /// Include calls into third-party code as deduplicated leaf "exit
     /// nodes" — one node per external symbol, with each call site
     /// collapsed onto it. Off by default; the edges are tagged so
-    /// consumers can filter them.
+    /// consumers can filter them. Ignored under `--dead-code`; an error
+    /// with `--externals`, which replaces it.
     #[arg(long = "include-external", action = ArgAction::SetTrue)]
     pub include_external: bool,
 
     /// Include calls into the language standard library as deduplicated
-    /// leaf "exit nodes", same as `--include-external` but for the
-    /// stdlib bucket.
+    /// leaf "exit nodes", same as `--include-external` (and with the same
+    /// limits) but for the stdlib bucket.
     #[arg(long = "include-stdlib", action = ArgAction::SetTrue)]
     pub include_stdlib: bool,
 
@@ -403,10 +404,12 @@ pub struct Cli {
     /// → each implementation), tagged `dynamic`/low-confidence. Also
     /// fans class overrides out from inherited methods of the same name
     /// (Python, Java, C#, Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP,
-    /// Ruby), Go interface methods to the types that satisfy them, and
-    /// Clojure protocols and multimethods to their implementations. The exact call-site → declaration edge is always
-    /// emitted; this flag adds the over-approximated fan-out. Off by
-    /// default; `--dead-code` turns it on.
+    /// Ruby, Solidity, QL), Go interface methods to the types that satisfy
+    /// them, Kotlin `expect` declarations to their `actual`s, and Clojure
+    /// protocols and multimethods to their implementations. The exact
+    /// call-site → declaration edge is always emitted; this flag adds the
+    /// over-approximated fan-out. Off by default; `--dead-code` turns it
+    /// on.
     #[arg(long = "dynamic-dispatch", action = ArgAction::SetTrue)]
     pub dynamic_dispatch: bool,
 
@@ -419,9 +422,9 @@ pub struct Cli {
     /// tells you nothing you did not already know from reading the call.
     ///
     /// BEST EFFORT: entry nodes are INFERRED from framework markers, not
-    /// observed. Coverage is partial, and every run prints a table
-    /// naming which frameworks were recognised and which were seen but
-    /// not understood.
+    /// observed. Coverage is partial, and a run that detects any
+    /// framework prints a table naming which frameworks were recognised
+    /// and which were seen but not understood.
     #[arg(long = "no-entry-nodes", action = ArgAction::SetTrue)]
     pub no_entry_nodes: bool,
 
@@ -434,8 +437,11 @@ pub struct Cli {
     pub no_test_entries: bool,
 
     /// Print the framework-coverage table even when nothing was
-    /// recognised. By default the table is printed only when at least
-    /// one framework was detected; the gap list is never suppressed.
+    /// recognised, listing every framework seen with no rules and the
+    /// reason for each. By default the table is printed only when at
+    /// least one framework was detected, and a long "seen, no rules" list
+    /// is cut to a count and a few names; the gap count is never
+    /// suppressed. No effect with `--no-entry-nodes`.
     #[arg(long = "framework-coverage", action = ArgAction::SetTrue)]
     pub framework_coverage: bool,
 
@@ -449,7 +455,7 @@ pub struct Cli {
 
     /// Emit reference edges for functions passed by name as values
     /// (`register(handler)`), distinct from call edges and tagged
-    /// `reference`. Off by default.
+    /// `reference`. Off by default; `--dead-code` turns it on.
     #[arg(long = "reference-edges", action = ArgAction::SetTrue)]
     pub reference_edges: bool,
 
@@ -568,8 +574,9 @@ pub struct Cli {
     ///
     /// Only some plugins capture attributes; on the rest this matches
     /// nothing. The per-language capability table in the report names
-    /// which is which, and a run where nothing matched says so on
-    /// stderr with the current list.
+    /// which is which, and a run in which no callable carries any
+    /// attribute says so on stderr, naming the languages that capture
+    /// them.
     #[arg(long = "ignore-attributes", value_name = "PATTERN")]
     pub ignore_attributes: Vec<String>,
 
@@ -586,7 +593,7 @@ pub struct Cli {
     /// Defaults to a sidecar beside `-o`, named for the format:
     /// `<output>.deadcode.txt` or `<output>.deadcode.json`. With no
     /// `-o`, the text report goes to stderr and the JSON report needs
-    /// this flag.
+    /// this flag or `--no-graph`.
     #[arg(long = "dead-code-report", value_name = "FILE")]
     pub dead_code_report: Option<PathBuf>,
 
@@ -595,8 +602,10 @@ pub struct Cli {
     #[arg(long = "fail-on-dead", action = ArgAction::SetTrue)]
     pub fail_on_dead: bool,
 
-    /// Force a sidecar metrics file. Useful when `-t json` already
-    /// embeds the audit but an external tool wants a split file.
+    /// Write the audit document (see `--audit-format`) to FILE, instead
+    /// of the `-o` sidecar or, with no `-o`, of nothing. Useful when
+    /// `-t json` already embeds the audit but an external tool wants a
+    /// split file.
     #[arg(long = "metrics", value_name = "FILE")]
     pub metrics: Option<PathBuf>,
 
@@ -604,7 +613,10 @@ pub struct Cli {
     #[arg(short = 'v', long = "verbose", action = ArgAction::Count)]
     pub verbose: u8,
 
-    /// Silence everything except errors.
+    /// Silence everything except errors and the few warnings and notes
+    /// without which the output would mislead, such as a path query that
+    /// found no path, a flag that matched nothing, or files `--lang`
+    /// excluded.
     #[arg(short = 'q', long = "quiet", action = ArgAction::SetTrue)]
     pub quiet: bool,
 
@@ -702,11 +714,11 @@ pub enum AuditFormatArg {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub enum StackGraphsArg {
-    /// Run with 60-second timeout; fall back if exceeded.
+    /// Default. No effect, like every value.
     Auto,
-    /// Always run (no timeout).
+    /// No effect.
     On,
-    /// Skip entirely.
+    /// No effect.
     Off,
 }
 
