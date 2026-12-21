@@ -5962,7 +5962,10 @@ fn js_plain_class_type<'a>(facts: &FileFacts, written: &'a str) -> Option<&'a st
 /// member-preserving wrapper (`Readonly<Svc>`) as what it wraps and
 /// refusing a computed type (`ReturnType<typeof make>`,
 /// [`cgg_core::stdlib::TS_TYPE_OPERATORS`]), which names no class.
-fn js_module_class_type<'a>(facts: &FileFacts, written: &'a str) -> Option<&'a str> {
+pub(crate) fn js_module_class_type<'a>(
+    facts: &FileFacts,
+    written: &'a str,
+) -> Option<&'a str> {
     let mut ty = cgg_core::declared_type(&facts.language, written)?.trim();
     for _ in 0..4 {
         let Some((outer, rest)) = ty.split_once('<') else {

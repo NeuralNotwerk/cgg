@@ -1113,23 +1113,29 @@ pub fn link_file_with_cap(
             v.get(i).is_some_and(|&b| b < to)
         })
     };
-    // Handler-factory calls (`app.get("/x", makeHandler())`): at top
-    // level a binding has no edge to carry it, so it is reported apart.
+    // At top level a binding has no edge to carry it, so it is reported
+    // apart: every bound call (the dead-code pass credits its target),
+    // and a handler-factory call (`app.get("/x", makeHandler())`) also
+    // when its candidates were not narrowed.
     let factory_sites = facts.factory_call_sites();
     let top_level_binding = |ri: usize,
                              rref: &cgg_core::RefRecord,
                              targets: Vec<CallableId>,
-                             confidence: Confidence|
+                             confidence: Confidence,
+                             bound: bool|
      -> Option<crate::factories::TopLevelBinding> {
-        factory_sites
-            .contains(&ri)
-            .then(|| crate::factories::TopLevelBinding {
+        (bound || factory_sites.contains(&ri)).then(|| {
+            crate::factories::TopLevelBinding {
                 file: facts.file,
                 site_byte: rref.site_byte,
+                site_line: rref.site_line,
                 name: rref.name.clone(),
                 targets,
                 confidence,
-            })
+                bound,
+                exclusive: false,
+            }
+        })
     };
     for (ri, rref, macro_body) in facts
         .references
@@ -2126,6 +2132,7 @@ pub fn link_file_with_cap(
                             rref,
                             vec![def_ids[&(facts.file, *cand_idx)]],
                             confidence,
+                            true,
                         ));
                         out.unresolved.push(AuditUnresolvedCall::new(
                             None,
@@ -2314,6 +2321,7 @@ pub fn link_file_with_cap(
                             .map(|(i, _)| def_ids[&(facts.file, *i)])
                             .collect(),
                         Confidence::Medium,
+                        false,
                     ));
                 }
                 let mut rec = AuditUnresolvedCall::new(

@@ -546,11 +546,24 @@ fn rust_returned_types(graph: &Graph) -> HashSet<String> {
 /// `user_patterns` are `(pattern_label, matcher)` pairs supplied by the
 /// caller; matching is left to the caller so this module stays free of
 /// regex/glob policy.
+#[cfg(test)]
 pub(crate) fn discover(
     graph: &Graph,
     facts: &[FileFacts],
     user_matches: &[(String, CallableId)],
     framework_matches: &[(String, CallableId)],
+) -> RootSet {
+    discover_with(graph, facts, user_matches, framework_matches, &[])
+}
+
+/// [`discover`], with the top-level calls a resolver bound (see
+/// [`super::DeadCodeOptions::top_level_calls`]).
+pub(crate) fn discover_with(
+    graph: &Graph,
+    facts: &[FileFacts],
+    user_matches: &[(String, CallableId)],
+    framework_matches: &[(String, CallableId)],
+    top_level: &[crate::factories::TopLevelBinding],
 ) -> RootSet {
     let mut set = RootSet::default();
     let mut seen: HashSet<CallableId> = HashSet::new();
@@ -742,6 +755,18 @@ pub(crate) fn discover(
         ) || (lang == "asm" && u.src.is_none());
         top.then_some(lang)
     };
+    // A top-level value a resolver bound exclusively names its target: it
+    // is credited below, and the site credits nothing else by its name (a
+    // module-level `on_handoff=on_handoff` is the function, not a
+    // same-named method). A bound call keeps its by-name reading too,
+    // which stands in for the calls of that name no resolver binds; so
+    // does an assembly site, which is how it reaches the C functions the
+    // linker joins.
+    let bound_sites: HashSet<(cgg_core::FileId, u32, &str)> = top_level
+        .iter()
+        .filter(|b| b.exclusive)
+        .map(|b| (b.file, b.site_byte, b.name.as_str()))
+        .collect();
     let by_site: HashMap<(String, String), &AuditUnresolvedCall> = graph
         .unresolved
         .iter()
@@ -749,6 +774,11 @@ pub(crate) fn discover(
             let Some(lang) = top_site(u) else {
                 return Vec::new();
             };
+            if lang != "asm"
+                && bound_sites.contains(&(u.file, u.site_byte, u.name.as_str()))
+            {
+                return Vec::new();
+            }
             let linked: &[&str] = if lang == "asm" { ASM_LINKED_LANGS } else { &[] };
             linked
                 .iter()
@@ -778,6 +808,32 @@ pub(crate) fn discover(
                     &mut seen,
                 );
             }
+        }
+    }
+
+    // Module-level calls a resolver bound, in this file or through an
+    // import or include into another (a C# top-level `app.MapApi()`, a
+    // Python script's `main()` imported from a module, an R or Bash
+    // `source()`d function, a ScalaTest body): exactly the callables the
+    // call names. In input order.
+    for b in top_level {
+        let path = graph
+            .files
+            .get(&b.file)
+            .map(|f| f.path.display().to_string())
+            .unwrap_or_default();
+        for id in &b.targets {
+            if graph.callables.get(id).is_none_or(|n| n.synthetic) {
+                continue;
+            }
+            set.push(
+                graph,
+                *id,
+                RootKind::TopLevelInvocation,
+                "toplevel:invocation",
+                format!("called from module top level at {path}:{}", b.site_line),
+                &mut seen,
+            );
         }
     }
 
@@ -963,6 +1019,17 @@ pub(crate) fn discover(
             }
         }
     }
+
+    // --- Rule: a member of a well-known outside contract ---------------
+    //
+    // A member of a class deriving, directly or through the tree's own
+    // classes, from a standard-library or test-library type the tree does
+    // not declare (`cgg_core::stdlib::OUTSIDE_CONTRACTS`: Dart
+    // `Matcher.describe`, Java `Comparable.compareTo`, Python
+    // `logging.Handler.emit`) is called by that library. A contract member
+    // an ancestor the tree declares also declares is reached through that
+    // declaration's dispatch instead.
+    outside_contract_members(graph, facts, &mut set, &mut seen);
 
     // --- Remaining per-node rules ---------------------------------------
     for (id, node) in &graph.callables {
@@ -1327,6 +1394,74 @@ pub(crate) fn discover(
         v.sort();
     }
     set
+}
+
+/// Roots the members of well-known outside contracts (see the rule in
+/// [`discover_with`]), in callable order.
+fn outside_contract_members(
+    graph: &Graph,
+    facts: &[FileFacts],
+    set: &mut RootSet,
+    seen: &mut HashSet<CallableId>,
+) {
+    let langs: HashSet<&str> = cgg_core::stdlib::OUTSIDE_CONTRACTS
+        .iter()
+        .map(|(l, _, _)| *l)
+        .collect();
+    if !graph
+        .callables
+        .values()
+        .any(|c| langs.contains(c.language.as_str()))
+    {
+        return;
+    }
+    fn owner_of(c: &cgg_core::graph::CallableNode) -> Option<&str> {
+        crate::names::owner_from_qn(&c.qualified_name).map(crate::dispatch::type_stem)
+    }
+    let declared_members: HashSet<(&str, &str, &str)> = graph
+        .callables
+        .values()
+        .filter(|c| langs.contains(c.language.as_str()))
+        .filter_map(|c| {
+            owner_of(c).map(|o| (c.language.as_str(), o, c.simple_name.as_str()))
+        })
+        .collect();
+    let hierarchy = crate::dispatch::ClassHierarchy::build(facts);
+    for (id, node) in &graph.callables {
+        let lang = node.language.as_str();
+        if node.synthetic || !langs.contains(lang) {
+            continue;
+        }
+        let Some(owner) = owner_of(node) else {
+            continue;
+        };
+        let name = node.simple_name.as_str();
+        let ancestors = hierarchy.ancestors(lang, owner);
+        let mut contract: Option<&str> = None;
+        for a in ancestors.iter() {
+            if hierarchy.declares(lang, a) {
+                if declared_members.contains(&(lang, a.as_str(), name)) {
+                    contract = None;
+                    break;
+                }
+            } else if contract.is_none()
+                && cgg_core::stdlib::is_outside_contract_member(lang, a, name)
+            {
+                contract = Some(a.as_str());
+            }
+        }
+        let Some(base) = contract else {
+            continue;
+        };
+        set.push(
+            graph,
+            *id,
+            RootKind::LifecycleCallback,
+            "builtin:outside-contract",
+            format!("`{name}` fulfils `{base}`, which its library calls"),
+            seen,
+        );
+    }
 }
 
 /// Whether a callable carrying a [`CONTRACT_LIFECYCLE`] name sits where

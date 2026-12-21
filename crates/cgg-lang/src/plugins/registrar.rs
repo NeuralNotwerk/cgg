@@ -1275,8 +1275,21 @@ fn collect_value_refs(
         let label = slot_label(arg);
         let before = out.len();
         let fac_before = fac.len();
+        // An argument's keyword (`on_handoff=` in `on_handoff=on_handoff`,
+        // C# `tools:`, Swift/Kotlin/Dart labels) names a parameter, never
+        // a function: only the value it labels is a reference. A `pair`'s
+        // key stays (a Python dict may key by a function).
+        let keyword = label.filter(|_| {
+            matches!(
+                kind,
+                "keyword_argument" | "argument" | "value_argument" | "named_argument"
+            )
+        });
         let mut cursor = arg.walk();
         for child in arg.named_children(&mut cursor) {
+            if keyword.is_some_and(|k| k.id() == child.id()) {
+                continue;
+            }
             if let Some(s) = string_within(child, source) {
                 out.push(RefRecord {
                     property_read: false,

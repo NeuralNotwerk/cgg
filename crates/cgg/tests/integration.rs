@@ -114,6 +114,7 @@ pub mod sql_text_paren_less;
 pub mod sql_text_precision;
 pub mod sql_text_scripting;
 pub mod ssm;
+pub mod top_level_calls;
 pub mod user_rules;
 pub mod walker;
 

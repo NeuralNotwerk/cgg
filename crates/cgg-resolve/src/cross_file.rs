@@ -3601,18 +3601,11 @@ pub fn resolve(
 
             drop(_sp_imports);
             let _sp_refs = cgg_core::profile::span("xfile::ref-loop");
-            let factory_sites = facts.factory_call_sites();
-            for (ri, r, macro_body) in facts
+            for (r, macro_body) in facts
                 .references
                 .iter()
-                .enumerate()
-                .map(|(ri, r)| (ri, r, false))
-                .chain(
-                    facts
-                        .c_macro_body_refs
-                        .iter()
-                        .map(|r| (usize::MAX, r, true)),
-                )
+                .map(|r| (r, false))
+                .chain(facts.c_macro_body_refs.iter().map(|r| (r, true)))
             {
                 // A string literal that names a callable is never a call.
                 // §8 is explicit: string routing may lower confidence, it
@@ -3701,6 +3694,28 @@ pub fn resolve(
                             String::new(),
                             UnresolvedReason::ValueRefNoEnclosing,
                         ));
+                        // A bare name at module level (`on_handoff=
+                        // on_handoff`) is a binding of the module, never a
+                        // method: one free function the file declares
+                        // outside every other callable is what it names.
+                        if r.receiver_module.is_none()
+                            && let Some(target) = top_level_value_target(
+                                graph,
+                                facts,
+                                by_simple.get(&(lang.clone(), r.name.clone())),
+                            )
+                        {
+                            out.top_level.push(crate::factories::TopLevelBinding {
+                                file: facts.file,
+                                site_byte: r.site_byte,
+                                site_line: r.site_line,
+                                name: r.name.clone(),
+                                targets: vec![target],
+                                confidence: Confidence::Medium,
+                                bound: true,
+                                exclusive: true,
+                            });
+                        }
                         continue;
                     };
                     let Some(cands) = by_simple.get(&(lang.clone(), r.name.clone()))
@@ -3938,6 +3953,7 @@ pub fn resolve(
                 let mut refused_module: Option<String> = None;
                 let mut module_certain = false;
                 let mut by_name = false;
+                let mut instance_guess = false;
                 let super_recv = is_super_receiver(&lang, &r.receiver_hint);
                 let resolved = try_resolve_ref(
                     graph,
@@ -3994,6 +4010,7 @@ pub fn resolve(
                     &mut fanout_rec,
                     components,
                     &mut by_name,
+                    &mut instance_guess,
                 )
                 .and_then(|cids| {
                     if super_recv {
@@ -4307,6 +4324,7 @@ pub fn resolve(
                                     &mut n2,
                                     &mut None,
                                     components,
+                                    &mut false,
                                     &mut false,
                                 )
                             })
@@ -4752,7 +4770,9 @@ pub fn resolve(
                 let uncertain = match &resolved {
                     _ if confidence == Confidence::High => None,
                     _ if guessed => Some(Uncertainty::NameOnly),
-                    _ if untyped_fallback => Some(Uncertainty::GuessedType),
+                    _ if untyped_fallback || instance_guess => {
+                        Some(Uncertainty::GuessedType)
+                    }
                     Some(cids)
                         if cids.len() == 1
                             && by_name
@@ -4863,13 +4883,19 @@ pub fn resolve(
                         },
                     ));
                 } else if let Some(cids) = resolved {
-                    if enclosing.is_none() && factory_sites.contains(&ri) {
+                    // A call outside every callable has no edge to carry
+                    // its binding: reported apart, for handler factories
+                    // and the dead-code pass's top-level roots.
+                    if enclosing.is_none() {
                         out.top_level.push(crate::factories::TopLevelBinding {
                             file: facts.file,
                             site_byte: r.site_byte,
+                            site_line: r.site_line,
                             name: r.name.clone(),
                             targets: cids.clone(),
                             confidence,
+                            bound: true,
+                            exclusive: false,
                         });
                     }
                     if let Some(cands) = fanout_rec.take()
@@ -9996,6 +10022,9 @@ fn try_resolve_ref(
     components: &crate::components::ComponentRoots,
     // Set when the global by-name fallback (step 1d) bound the call.
     by_name: &mut bool,
+    // Set when the call bound through the type of a module-level
+    // instance that may be written again (a Python module global).
+    instance_guess: &mut bool,
 ) -> Option<Vec<CallableId>> {
     let copy_scope = CopyScope {
         caller_file,
@@ -10447,6 +10476,11 @@ fn try_resolve_ref(
                 }
                 return Some(cids);
             }
+            crate::modules::Scoped::Instance { cids, certain } => {
+                *module_certain = certain && cids.len() == 1;
+                *instance_guess = !certain;
+                return Some(cids);
+            }
             crate::modules::Scoped::Refused(module) => {
                 *refused_module = Some(module);
                 return None;
@@ -10471,7 +10505,8 @@ fn try_resolve_ref(
         && let Some(scoped) = libix.resolve_dart(caller_file, r, caller_qn)
     {
         match scoped {
-            crate::modules::Scoped::Bound { cids, certain } => {
+            crate::modules::Scoped::Bound { cids, certain }
+            | crate::modules::Scoped::Instance { cids, certain } => {
                 *module_certain = certain && cids.len() == 1;
                 return Some(cids);
             }
@@ -10498,7 +10533,8 @@ fn try_resolve_ref(
         && let Some(scoped) = libix.resolve_zig(caller_file, r)
     {
         match scoped {
-            crate::modules::Scoped::Bound { cids, certain } => {
+            crate::modules::Scoped::Bound { cids, certain }
+            | crate::modules::Scoped::Instance { cids, certain } => {
                 *module_certain = certain && cids.len() == 1;
                 return Some(cids);
             }
@@ -10528,7 +10564,8 @@ fn try_resolve_ref(
         && let Some(scoped) = libix.resolve_perl(r, caller_qn)
     {
         match scoped {
-            crate::modules::Scoped::Bound { cids, certain } => {
+            crate::modules::Scoped::Bound { cids, certain }
+            | crate::modules::Scoped::Instance { cids, certain } => {
                 *module_certain = certain && cids.len() == 1;
                 return Some(cids);
             }
@@ -10553,7 +10590,8 @@ fn try_resolve_ref(
         && let Some(scoped) = phpix.resolve(caller_file, r, caller_qn)
     {
         match scoped {
-            crate::modules::Scoped::Bound { cids, certain } => {
+            crate::modules::Scoped::Bound { cids, certain }
+            | crate::modules::Scoped::Instance { cids, certain } => {
                 *module_certain = certain && cids.len() == 1;
                 return Some(cids);
             }
@@ -10676,7 +10714,8 @@ fn try_resolve_ref(
         && let Some(scoped) = libix.resolve_elixir(caller_file, caller_qn, r)
     {
         match scoped {
-            crate::modules::Scoped::Bound { cids, .. } => {
+            crate::modules::Scoped::Bound { cids, .. }
+            | crate::modules::Scoped::Instance { cids, .. } => {
                 let found =
                     crate::intra_file::first_clause_per_arity(graph, &cids, r.arity);
                 *module_certain = found.len() == 1;
@@ -10705,7 +10744,8 @@ fn try_resolve_ref(
         && let Some(scoped) = libix.resolve_scala_receiver(caller_file, r)
     {
         match scoped {
-            crate::modules::Scoped::Bound { cids, certain } => {
+            crate::modules::Scoped::Bound { cids, certain }
+            | crate::modules::Scoped::Instance { cids, certain } => {
                 *module_certain = certain
                     && (cids.len() == 1 || one_method(graph, &cids, fanout_cap.max(1)));
                 return Some(cids);
@@ -13787,6 +13827,37 @@ pub(crate) fn enclosing_callable_id(
     by_span
         .get(&(facts.file, d.start_byte, d.end_byte))
         .copied()
+}
+
+/// The callable a bare value reference at module level of `facts` names:
+/// the one free function among `cands` that the file declares outside
+/// every other definition. `None` when there is not exactly one.
+fn top_level_value_target(
+    graph: &Graph,
+    facts: &FileFacts,
+    cands: Option<&Vec<CallableId>>,
+) -> Option<CallableId> {
+    let mut found = None;
+    for id in cands? {
+        let Some(c) = graph.callables.get(id) else {
+            continue;
+        };
+        if c.file != facts.file || c.kind != CallableKind::Function || c.synthetic {
+            continue;
+        }
+        let nested = facts.definitions.iter().any(|d| {
+            d.start_byte <= c.start_byte
+                && c.end_byte <= d.end_byte
+                && (d.start_byte, d.end_byte) != (c.start_byte, c.end_byte)
+        });
+        if nested {
+            continue;
+        }
+        if found.replace(*id).is_some() {
+            return None;
+        }
+    }
+    found
 }
 
 #[cfg(test)]

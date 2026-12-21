@@ -2123,6 +2123,237 @@ pub fn fn_defining_macro(name: &str, cpp: bool) -> Option<FnMacroNaming> {
 /// C and C++ type keywords and the standard library's type names: never a
 /// value, though a macro argument (`va_arg(ap, int)`, `luaM_newvector(L,
 /// n, int)`) puts one where a value stands (WS27).
+/// Well-known contracts declared outside every tree: a language's standard
+/// library types and the matcher and handler bases of its standard test and
+/// logging libraries, as `(language, base type, members)`. A member of a
+/// class deriving (directly or through the tree's own classes) from the base
+/// is called by the library through the contract, never by a call site of
+/// the tree (Dart `Matcher.describe`, Java `Comparable.compareTo`, Python
+/// `logging.Handler.emit`). A member ending in `*` is a prefix
+/// (`ast.NodeVisitor.visit_*`). Only standard-library and test-library
+/// types: framework bases are `rules.rs` base-type rows.
+pub const OUTSIDE_CONTRACTS: &[(&str, &str, &[&str])] = &[
+    // Dart core and package:matcher (the `test` package's matchers).
+    (
+        "dart",
+        "Matcher",
+        &["describe", "matches", "describeMismatch"],
+    ),
+    (
+        "dart",
+        "CustomMatcher",
+        &["featureValueOf", "describe", "describeMismatch"],
+    ),
+    (
+        "dart",
+        "FeatureMatcher",
+        &["typedMatches", "describe", "describeTypedMismatch"],
+    ),
+    ("dart", "Comparable", &["compareTo"]),
+    ("dart", "Iterator", &["moveNext", "current"]),
+    ("dart", "Iterable", &["iterator"]),
+    ("dart", "IterableBase", &["iterator"]),
+    ("dart", "ListBase", &["length", "[]", "[]="]),
+    ("dart", "MapBase", &["[]", "[]=", "keys", "remove", "clear"]),
+    // Java SE and Hamcrest (JUnit's matchers).
+    ("java", "Comparable", &["compareTo"]),
+    ("java", "Comparator", &["compare"]),
+    ("java", "Iterator", &["hasNext", "next", "remove"]),
+    ("java", "Iterable", &["iterator"]),
+    ("java", "AutoCloseable", &["close"]),
+    ("java", "Closeable", &["close"]),
+    ("java", "Thread", &["run"]),
+    ("java", "ThreadFactory", &["newThread"]),
+    ("java", "InvocationHandler", &["invoke"]),
+    ("java", "Supplier", &["get"]),
+    ("java", "Function", &["apply"]),
+    ("java", "BiFunction", &["apply"]),
+    ("java", "Consumer", &["accept"]),
+    ("java", "BiConsumer", &["accept"]),
+    ("java", "Predicate", &["test"]),
+    ("java", "UncaughtExceptionHandler", &["uncaughtException"]),
+    (
+        "java",
+        "TypeSafeMatcher",
+        &["matchesSafely", "describeTo", "describeMismatchSafely"],
+    ),
+    (
+        "java",
+        "BaseMatcher",
+        &["matches", "describeTo", "describeMismatch"],
+    ),
+    (
+        "java",
+        "Matcher",
+        &["matches", "describeTo", "describeMismatch"],
+    ),
+    (
+        "java",
+        "AbstractList",
+        &["get", "size", "set", "add", "remove"],
+    ),
+    ("java", "AbstractMap", &["entrySet", "get", "put", "remove"]),
+    ("java", "AbstractCollection", &["iterator", "size", "add"]),
+    // Kotlin stdlib (and the Java types Kotlin code implements).
+    ("kotlin", "Comparable", &["compareTo"]),
+    ("kotlin", "Comparator", &["compare"]),
+    ("kotlin", "Iterator", &["hasNext", "next"]),
+    ("kotlin", "Iterable", &["iterator"]),
+    ("kotlin", "AutoCloseable", &["close"]),
+    ("kotlin", "Closeable", &["close"]),
+    ("kotlin", "Thread", &["run"]),
+    ("kotlin", "AbstractList", &["get", "size"]),
+    ("kotlin", "AbstractIterator", &["computeNext"]),
+    // Scala library.
+    ("scala", "Ordered", &["compare"]),
+    ("scala", "Ordering", &["compare"]),
+    ("scala", "Iterator", &["hasNext", "next"]),
+    ("scala", "Iterable", &["iterator"]),
+    ("scala", "Runnable", &["run"]),
+    ("scala", "AutoCloseable", &["close"]),
+    // Groovy runs on the Java library.
+    ("groovy", "Comparable", &["compareTo"]),
+    ("groovy", "Comparator", &["compare"]),
+    ("groovy", "Iterator", &["hasNext", "next", "remove"]),
+    ("groovy", "Iterable", &["iterator"]),
+    ("groovy", "Closeable", &["close"]),
+    ("groovy", "Runnable", &["run"]),
+    // .NET base class library.
+    ("csharp", "IComparable", &["CompareTo"]),
+    ("csharp", "IComparer", &["Compare"]),
+    ("csharp", "IEquatable", &["Equals"]),
+    ("csharp", "IEqualityComparer", &["Equals", "GetHashCode"]),
+    ("csharp", "IEnumerable", &["GetEnumerator"]),
+    ("csharp", "IEnumerator", &["MoveNext", "Reset", "Current"]),
+    ("csharp", "IAsyncEnumerable", &["GetAsyncEnumerator"]),
+    ("csharp", "IAsyncEnumerator", &["MoveNextAsync", "Current"]),
+    ("csharp", "IAsyncDisposable", &["DisposeAsync"]),
+    ("csharp", "ICloneable", &["Clone"]),
+    ("csharp", "IFormattable", &["ToString"]),
+    ("csharp", "IConvertible", &["ToType", "ToString"]),
+    ("csharp", "IProgress", &["Report"]),
+    ("csharp", "IObserver", &["OnNext", "OnError", "OnCompleted"]),
+    ("csharp", "IObservable", &["Subscribe"]),
+    (
+        "csharp",
+        "JsonConverter",
+        &["Read", "Write", "CanConvert", "ReadJson", "WriteJson"],
+    ),
+    (
+        "csharp",
+        "TypeConverter",
+        &["CanConvertFrom", "CanConvertTo", "ConvertFrom", "ConvertTo"],
+    ),
+    // Swift standard library.
+    ("swift", "Equatable", &["=="]),
+    ("swift", "Hashable", &["hash", "=="]),
+    ("swift", "Comparable", &["<"]),
+    ("swift", "CustomStringConvertible", &["description"]),
+    (
+        "swift",
+        "CustomDebugStringConvertible",
+        &["debugDescription"],
+    ),
+    ("swift", "Sequence", &["makeIterator"]),
+    ("swift", "IteratorProtocol", &["next"]),
+    ("swift", "Encodable", &["encode"]),
+    ("swift", "Decodable", &["init"]),
+    ("swift", "Codable", &["encode", "init"]),
+    // TypeScript lib (an `implements` the checker holds to).
+    ("typescript", "Iterator", &["next", "return", "throw"]),
+    ("typescript", "AsyncIterator", &["next", "return", "throw"]),
+    ("typescript", "Iterable", &["[Symbol.iterator]"]),
+    // PHP's predefined interfaces.
+    (
+        "php",
+        "ArrayAccess",
+        &["offsetGet", "offsetSet", "offsetExists", "offsetUnset"],
+    ),
+    ("php", "Countable", &["count"]),
+    ("php", "IteratorAggregate", &["getIterator"]),
+    (
+        "php",
+        "Iterator",
+        &["current", "key", "next", "rewind", "valid"],
+    ),
+    ("php", "JsonSerializable", &["jsonSerialize"]),
+    ("php", "Serializable", &["serialize", "unserialize"]),
+    // Ruby core mixins.
+    ("ruby", "Comparable", &["<=>"]),
+    ("ruby", "Enumerable", &["each"]),
+    // Python standard library.
+    (
+        "python",
+        "Handler",
+        &["emit", "flush", "close", "handleError"],
+    ),
+    ("python", "StreamHandler", &["emit", "flush"]),
+    (
+        "python",
+        "Formatter",
+        &["format", "formatTime", "formatException"],
+    ),
+    ("python", "Filter", &["filter"]),
+    (
+        "python",
+        "JSONEncoder",
+        &["default", "encode", "iterencode"],
+    ),
+    ("python", "Thread", &["run"]),
+    (
+        "python",
+        "BaseRequestHandler",
+        &["handle", "setup", "finish"],
+    ),
+    (
+        "python",
+        "StreamRequestHandler",
+        &["handle", "setup", "finish"],
+    ),
+    (
+        "python",
+        "BaseHTTPRequestHandler",
+        &["do_*", "log_message", "handle"],
+    ),
+    (
+        "python",
+        "SimpleHTTPRequestHandler",
+        &["do_*", "log_message"],
+    ),
+    ("python", "HTMLParser", &["handle_*"]),
+    ("python", "NodeVisitor", &["visit_*", "generic_visit"]),
+    ("python", "NodeTransformer", &["visit_*", "generic_visit"]),
+    (
+        "python",
+        "Cmd",
+        &[
+            "do_*",
+            "help_*",
+            "complete_*",
+            "default",
+            "emptyline",
+            "precmd",
+            "postcmd",
+            "preloop",
+            "postloop",
+        ],
+    ),
+];
+
+/// Whether `member` of a class deriving from the outside `base` is a
+/// contract member the library calls ([`OUTSIDE_CONTRACTS`]).
+pub fn is_outside_contract_member(lang: &str, base: &str, member: &str) -> bool {
+    OUTSIDE_CONTRACTS
+        .iter()
+        .filter(|(l, b, _)| *l == lang && *b == base)
+        .any(|(_, _, members)| {
+            members.iter().any(|m| match m.strip_suffix('*') {
+                Some(prefix) => member.starts_with(prefix) && member.len() > prefix.len(),
+                None => *m == member,
+            })
+        })
+}
+
 /// TypeScript utility types whose value has the members of their first
 /// type argument (`Partial<Repo>` is read as `Repo`).
 pub const TS_MEMBER_PRESERVING_TYPES: &[&str] = &[

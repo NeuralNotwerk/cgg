@@ -1565,14 +1565,17 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // graph holds exactly what the call-site resolvers bound, and which
     // of those return a function written inside them. Only the
     // framework pass reads the answer.
+    // Calls outside every callable and what they bound: the file's own
+    // reading wins. Handler factories and the dead-code pass's top-level
+    // roots read them.
+    let top_level = cgg_resolve::factories::merge_top_level(
+        std::mem::take(&mut intra_top_level),
+        cf_out.top_level,
+    );
     let factory_targets = if opts.no_entry_nodes {
         cgg_resolve::factories::FactoryTargets::new()
     } else {
         let _s = cgg_core::profile::span("resolve::handler-factories");
-        let top_level = cgg_resolve::factories::merge_top_level(
-            std::mem::take(&mut intra_top_level),
-            cf_out.top_level,
-        );
         let bound = {
             let _s = cgg_core::profile::span("factories::bound");
             cgg_resolve::factories::bound_factories(&graph, &all_facts, &top_level)
@@ -2490,6 +2493,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 &all_facts,
                 &config,
                 &framework_roots,
+                &top_level,
                 &mut transcript,
             )?;
             // Proof, then audit — the order the pre-split path wrote them.
@@ -2518,6 +2522,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             &config,
             config_path.as_deref(),
             &framework_roots,
+            &top_level,
             &framework_markers(&framework_coverage),
             &mut transcript,
         )
@@ -3000,6 +3005,7 @@ fn dead_code_analysis(
     cfg: &deadcode::config::DeadCodeConfigFile,
     cfg_path: Option<&std::path::Path>,
     framework_roots: &[(String, CallableId)],
+    top_level: &[cgg_resolve::factories::TopLevelBinding],
     framework_markers: &[(String, String, String)],
     transcript: &mut Vec<Emission>,
 ) -> Result<DeadCodeOutcome> {
@@ -3065,6 +3071,7 @@ fn dead_code_analysis(
         // stops `Encoder.forward` and every private helper it calls from
         // being reported — the cascade the design measured.
         framework_roots: framework_roots.to_vec(),
+        top_level_calls: bound_top_level(top_level),
         framework_markers: framework_markers.to_vec(),
         ..Default::default()
     };
@@ -3262,6 +3269,14 @@ fn add_dispatch_fanout(graph: &mut Graph, all_facts: &[FileFacts], dead_mode: bo
     }
 }
 
+/// The top-level calls a resolver narrowed to their targets (see
+/// [`cgg_resolve::factories::TopLevelBinding::bound`]).
+fn bound_top_level(
+    top_level: &[cgg_resolve::factories::TopLevelBinding],
+) -> Vec<cgg_resolve::factories::TopLevelBinding> {
+    top_level.iter().filter(|b| b.bound).cloned().collect()
+}
+
 /// `--why-live`: the shortest path from a root proving a callable is
 /// live. A query, not a graph, so its answer replaces the output.
 fn why_live_proofs(
@@ -3270,6 +3285,7 @@ fn why_live_proofs(
     all_facts: &[FileFacts],
     cfg: &deadcode::config::DeadCodeConfigFile,
     framework_roots: &[(String, CallableId)],
+    top_level: &[cgg_resolve::factories::TopLevelBinding],
     transcript: &mut Vec<Emission>,
 ) -> Result<Vec<cgg_core::deadcode::LivenessProof>> {
     use cgg_resolve::deadcode::{DeadCodeOptions, why_live};
@@ -3285,6 +3301,7 @@ fn why_live_proofs(
         reference_edges: opts.reference_edges,
         dynamic_dispatch: opts.dynamic_dispatch,
         framework_roots: framework_roots.to_vec(),
+        top_level_calls: bound_top_level(top_level),
         ..Default::default()
     };
     let targets =
