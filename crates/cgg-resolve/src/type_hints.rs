@@ -629,13 +629,35 @@ pub fn settle_python_member_refs(
 /// (`using A = B; using B = C<int>;`) resolve up to eight levels; a cycle
 /// or a builtin target (`using Index = int;`) yields no entry.
 pub fn type_alias_index(all_facts: &[FileFacts]) -> HashMap<String, String> {
+    alias_index_of(all_facts, "cpp")
+}
+
+/// Kotlin's `typealias A = B<…>` → `B`, as [`type_alias_index`] reads
+/// C++'s: a local or return value declared `A` is a `B`. Kept apart from
+/// the C++ table, which C and C++ receivers read.
+pub fn kotlin_type_alias_index(all_facts: &[FileFacts]) -> HashMap<String, String> {
+    alias_index_of(all_facts, "kotlin")
+}
+
+fn alias_index_of(all_facts: &[FileFacts], language: &str) -> HashMap<String, String> {
     let mut raw: HashMap<String, String> = HashMap::new();
     for facts in all_facts {
-        if facts.language != "cpp" {
+        if facts.language != language {
             continue;
         }
         for a in &facts.type_aliases {
-            if let Some(stem) = alias_stem(&a.replacement) {
+            let target = if language == "kotlin" {
+                // `a.b.Foo<T>?`: the dotted path's last segment.
+                let t = a.replacement.split('<').next().unwrap_or("");
+                t.trim_end_matches('?')
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or("")
+                    .to_string()
+            } else {
+                a.replacement.clone()
+            };
+            if let Some(stem) = alias_stem(&target) {
                 raw.entry(a.name.clone()).or_insert(stem);
             }
         }
@@ -2095,8 +2117,9 @@ pub fn propagate_types_with_fields(
         facts.references[i].arg_type = ty;
     }
     for (i, ty) in rewrites {
-        // A local typed `Rect` is a `TRect` when `Rect` is an alias.
-        let ty = if facts.language == "cpp" {
+        // A local typed `Rect` is a `TRect` when `Rect` is an alias (C++
+        // `using`, Kotlin `typealias`; the caller passes each its own).
+        let ty = if matches!(facts.language.as_str(), "cpp" | "kotlin") {
             aliases.get(&ty).cloned().unwrap_or(ty)
         } else {
             ty

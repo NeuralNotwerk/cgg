@@ -281,9 +281,18 @@ impl<'a> KtWalker<'a, '_> {
                 return;
             }
             "object_literal" => {
+                // `object : PagingSource<…>() { override fun load… }`: the
+                // members implement the expression's supertypes, not the
+                // bases of the class it is written in.
+                self.bases.push(kotlin_bases(node, self.source));
                 self.implicit.push(String::new());
                 self.walk_children(node);
                 self.implicit.pop();
+                self.bases.pop();
+                return;
+            }
+            "type_alias" => {
+                self.record_type_alias(node);
                 return;
             }
             "call_expression" => {
@@ -333,6 +342,35 @@ impl<'a> KtWalker<'a, '_> {
             class_qn: self.qn(name),
             base_types: bases.to_vec(),
             line: (node.start_position().row as u32) + 1,
+        });
+    }
+
+    /// `typealias Base = PagingSource<Int, String>`, as (alias, aliased
+    /// type as written): a class declaring `: Base()` derives from the
+    /// aliased type, and a value declared `Base` is one.
+    fn record_type_alias(&mut self, node: Node) {
+        let mut c = node.walk();
+        let mut name = String::new();
+        let mut target = String::new();
+        let mut after_eq = false;
+        for child in node.children(&mut c) {
+            match child.kind() {
+                "type_identifier" if name.is_empty() && !after_eq => {
+                    name = self.text(child).to_string();
+                }
+                "=" => after_eq = true,
+                _ if after_eq && child.is_named() && target.is_empty() => {
+                    target = collapse_ws(self.text(child));
+                }
+                _ => {}
+            }
+        }
+        if name.is_empty() || target.is_empty() || name == target {
+            return;
+        }
+        self.facts.type_aliases.push(cgg_core::MacroAlias {
+            name,
+            replacement: target,
         });
     }
 
@@ -1109,6 +1147,42 @@ mod tests {
             &tree,
             src.as_bytes(),
         )
+    }
+
+    #[test]
+    fn typealias_is_recorded_with_its_target() {
+        let f = extract(
+            "package a\ntypealias Base = androidx.paging.PagingSource<Int, String>\n\
+             typealias Cb = (Int) -> Unit\nclass C : Base()\n",
+        );
+        let got: Vec<(&str, &str)> = f
+            .type_aliases
+            .iter()
+            .map(|a| (a.name.as_str(), a.replacement.as_str()))
+            .collect();
+        assert!(
+            got.contains(&("Base", "androidx.paging.PagingSource<Int, String>")),
+            "{got:?}"
+        );
+        assert!(got.iter().any(|(n, _)| *n == "Cb"), "{got:?}");
+    }
+
+    #[test]
+    fn object_expression_members_carry_its_own_bases() {
+        let f = extract(
+            "class Holder : Other() {\n  val s = object : Source<Int>() {\n\
+             \x20   override fun load() {}\n  }\n  fun keep() {}\n}\n",
+        );
+        let bases = |n: &str| {
+            f.definitions
+                .iter()
+                .find(|d| d.simple_name == n)
+                .unwrap_or_else(|| panic!("{n} not extracted"))
+                .base_types
+                .clone()
+        };
+        assert_eq!(bases("load"), vec!["Source<Int>".to_string()]);
+        assert_eq!(bases("keep"), vec!["Other".to_string()]);
     }
 
     #[test]

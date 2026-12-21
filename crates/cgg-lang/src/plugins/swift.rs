@@ -130,7 +130,12 @@ impl<'a> SwiftWalker<'a> {
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
                 let bases = swift_bases(node, self.source);
-                super::record_class_bases(self.facts, node, &name, &bases);
+                // By its full path (`Outer.Inner`), as its members' owner
+                // is written, so an `extension Outer.Inner` meets it.
+                if !name.is_empty() {
+                    let full = self.qn(&name);
+                    super::record_class_bases(self.facts, node, &full, &bases);
+                }
                 self.bases.push(bases);
                 if !name.is_empty() {
                     self.scope.push(name);
