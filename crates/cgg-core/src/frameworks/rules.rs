@@ -3634,6 +3634,19 @@ pub const SPECS: &[RuleSpec] = &[
             "EventPattern",
             "Sse",
             "SubscribeMessage",
+            // Nest 10's `@Search()` and WebDAV verbs.
+            "Search",
+            "Propfind",
+            "Proppatch",
+            "Mkcol",
+            "Copy",
+            "Move",
+            "Lock",
+            "Unlock",
+            // gRPC services (`@nestjs/microservices`).
+            "GrpcMethod",
+            "GrpcStreamMethod",
+            "GrpcStreamCall",
         ],
         registrars: NONE,
         base_types: NONE,
@@ -3685,6 +3698,119 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Nest's lifecycle hooks: `onModuleInit()` and its siblings, called by
+    // the container on every provider and controller implementing them.
+    RuleSpec {
+        id: "nestjs-lifecycle",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["@nestjs/common", "@nestjs/core"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "OnModuleInit",
+            "OnModuleDestroy",
+            "OnApplicationBootstrap",
+            "BeforeApplicationShutdown",
+            "OnApplicationShutdown",
+        ],
+        methods: &[
+            "onModuleInit",
+            "onModuleDestroy",
+            "onApplicationBootstrap",
+            "beforeApplicationShutdown",
+            "onApplicationShutdown",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // `@OnEvent("order.created")` listeners of `@nestjs/event-emitter`.
+    RuleSpec {
+        id: "nestjs-events",
+        language: "typescript",
+        kind: TrustKind::Queue,
+        detect: &["@nestjs/event-emitter"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["OnEvent"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Queue event listeners of `@nestjs/bull` (`@OnQueueActive()`, …) and
+    // `@nestjs/bullmq` (`@OnWorkerEvent("completed")`, `@OnQueueEvent`).
+    // The job handlers themselves (`@Process()`, `WorkerHost.process`)
+    // are bullmq channel consumers (`QUEUE_ENTRY_CONSUMERS`).
+    RuleSpec {
+        id: "nestjs-bull",
+        language: "typescript",
+        kind: TrustKind::Queue,
+        detect: &["@nestjs/bull", "@nestjs/bullmq"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &[
+            "OnQueueActive",
+            "OnQueueCompleted",
+            "OnQueueFailed",
+            "OnQueueProgress",
+            "OnQueueError",
+            "OnQueueWaiting",
+            "OnQueueStalled",
+            "OnQueuePaused",
+            "OnQueueResumed",
+            "OnQueueCleaned",
+            "OnQueueDrained",
+            "OnQueueRemoved",
+            "OnQueueEvent",
+            "OnGlobalQueueActive",
+            "OnGlobalQueueCompleted",
+            "OnGlobalQueueFailed",
+            "OnWorkerEvent",
+        ],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // `@nestjs/cqrs`: the bus calls `execute` on a command or query handler
+    // and `handle` on an event handler; a `@Saga()` property maps events.
+    RuleSpec {
+        id: "nestjs-cqrs",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["@nestjs/cqrs"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["Saga"],
+        registrars: NONE,
+        base_types: &[
+            "ICommandHandler",
+            "IQueryHandler",
+            "IEventHandler",
+            "IInferredCommandHandler",
+            "IInferredQueryHandler",
+        ],
+        methods: &["execute", "handle"],
+        string_targets: false,
+        node: false,
         gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
@@ -3827,7 +3953,13 @@ pub const SPECS: &[RuleSpec] = &[
         detect: &["@nestjs/graphql"],
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: &["Query", "Mutation", "Subscription", "ResolveField"],
+        attributes: &[
+            "Query",
+            "Mutation",
+            "Subscription",
+            "ResolveField",
+            "ResolveReference",
+        ],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
@@ -4533,6 +4665,31 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // Cloudflare Agents: `this.schedule(when, "method")` and
+    // `this.scheduleEvery(…)` run the named method of the agent later
+    // (`rules::JS_MEMBER_NAMING_CALLS`).
+    RuleSpec {
+        id: "cloudflare-agents-schedule",
+        language: "javascript",
+        kind: TrustKind::Schedule,
+        detect: &[
+            "agents",
+            "agents/mcp",
+            "@cloudflare/ai-chat",
+            "@cloudflare/think",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["this.schedule", "this.scheduleEvery"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: true,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "cloudflare-agents-lifecycle",
         language: "typescript",
@@ -4575,6 +4732,31 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         string_targets: false,
         node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Cloudflare Agents: `this.schedule(when, "method")` and
+    // `this.scheduleEvery(…)` run the named method of the agent later
+    // (`rules::JS_MEMBER_NAMING_CALLS`).
+    RuleSpec {
+        id: "cloudflare-agents-schedule",
+        language: "typescript",
+        kind: TrustKind::Schedule,
+        detect: &[
+            "agents",
+            "agents/mcp",
+            "@cloudflare/ai-chat",
+            "@cloudflare/think",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["this.schedule", "this.scheduleEvery"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: true,
+        node: true,
         gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
@@ -7336,12 +7518,12 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &["route", "ext"],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for hapi; routes are plain objects passed to server.route({ method, path, handler }) or arrays of them, so the handler is an object field rather than a call argument cgg can see. Grep for `server.route(` and read each object's handler and options.handler, plus every server.ext(...) lifecycle hook and the register() function of each plugin.",
+        gap: "cgg enters the `handler` (or `options.handler`) of each `server.route({ method, path, handler })` object, arrays of them included, routed by its `path`, and `server.ext(…)` lifecycle hooks. Not read: plugin `register` functions (`{ name, register }` objects handed to `server.register`) and handlers named by string (`handler: 'name'` server methods).",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -7353,12 +7535,12 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &["route", "ext"],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for hapi; routes are plain objects passed to server.route({ method, path, handler }) or arrays of them, so the handler is an object field rather than a call argument cgg can see. Grep for `server.route(` and read each object's handler and options.handler, plus every server.ext(...) lifecycle hook and the register() function of each plugin.",
+        gap: "cgg enters the `handler` (or `options.handler`) of each `server.route({ method, path, handler })` object, arrays of them included, routed by its `path`, and `server.ext(…)` lifecycle hooks. Not read: plugin `register` functions (`{ name, register }` objects handed to `server.register`) and handlers named by string (`handler: 'name'` server methods).",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -7370,12 +7552,26 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &[
+            "get",
+            "post",
+            "put",
+            "patch",
+            "delete",
+            "head",
+            "options",
+            "all",
+            "route",
+            "addHook",
+            "setErrorHandler",
+            "setNotFoundHandler",
+            "register",
+        ],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Fastify; entries are the handlers passed to fastify.get/post/put/patch/delete/head/options/all, the handler field of fastify.route({ method, url, handler }), and the callbacks passed to fastify.addHook('onRequest'|'preHandler'|...). They are almost always declared inside plugin functions of the form `async function (fastify, opts)` that are wired up by fastify.register — read each registered plugin module by hand.",
+        gap: "cgg enters the handlers passed to the verbs (`fastify.get('/x', h)`), the `handler` of `fastify.route({ method, url, handler })` (routed by its `url`), `addHook`, `setErrorHandler`/`setNotFoundHandler` callbacks and the plugin functions `register` loads, through a receiver named like a server (`fastify`, `app`, `server`, `instance`) outside files importing Fastify. Not read: `register` prefixes are joined only when the plugin is a `require`/function in place, and route `schema`/`preHandler` arrays.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -7387,12 +7583,26 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &[
+            "get",
+            "post",
+            "put",
+            "patch",
+            "delete",
+            "head",
+            "options",
+            "all",
+            "route",
+            "addHook",
+            "setErrorHandler",
+            "setNotFoundHandler",
+            "register",
+        ],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Fastify; entries are the handlers passed to fastify.get/post/put/patch/delete/head/options/all, the handler field of fastify.route({ method, url, handler }), and the callbacks passed to fastify.addHook('onRequest'|'preHandler'|...). They are almost always declared inside plugin functions of the form `async function (fastify, opts)` that are wired up by fastify.register — read each registered plugin module by hand.",
+        gap: "cgg enters the handlers passed to the verbs (`fastify.get('/x', h)`), the `handler` of `fastify.route({ method, url, handler })` (routed by its `url`), `addHook`, `setErrorHandler`/`setNotFoundHandler` callbacks and the plugin functions `register` loads, through a receiver named like a server (`fastify`, `app`, `server`, `instance`) outside files importing Fastify. Not read: `register` prefixes are joined only when the plugin is a `require`/function in place, and route `schema`/`preHandler` arrays.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -18334,12 +18544,25 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &[
+            "router.get",
+            "router.post",
+            "router.put",
+            "router.patch",
+            "router.delete",
+            "router.any",
+            "Route.get",
+            "Route.post",
+            "Route.put",
+            "Route.patch",
+            "Route.delete",
+            "Route.any",
+        ],
         base_types: NONE,
         methods: NONE,
-        string_targets: false,
+        string_targets: true,
         node: true,
-        gap: "cgg has no entry rules for AdonisJS. Routes live in start/routes.ts and name their handler as a TUPLE whose second element is a STRING method name -- `router.get('/users', [UsersController, 'index'])` -- or as a lazy dynamic import -- `router.get('/users', () => import('#controllers/users_controller'))` -- so the controller method has no textual caller; `router.resource('/posts', PostsController)` expands to seven such methods implicitly. Framework-invoked with no caller either: the `handle()` method of each `app/middleware/*.ts` class listed in start/kernel.ts, `app/exceptions/handler.ts`, event listeners registered by string in start/events.ts, and Ace commands (classes under commands/ with a static `commandName` and a `run()` method). Read start/routes.ts, start/kernel.ts and commands/ by hand.",
+        gap: "cgg enters the handlers of `router.get('/x', h)` and its verbs, an inline closure, and a controller tuple `[UsersController, 'index']` (`[Action]` alone names its `handle`), the class written by name or through a lazy-import const of the same name. Not read: v5 strings (`'UsersController.index'`), `router.resource('/posts', PostsController)` (seven implicit actions), middleware `handle()` methods listed in start/kernel.ts, event listeners registered by string in start/events.ts, and Ace commands (`run()` of classes under commands/).",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -18830,6 +19053,13 @@ pub const SPECS: &[RuleSpec] = &[
             "serial",
             "parallel",
             "fixme",
+            "each",
+            "for",
+            "skipIf",
+            "runIf",
+            "extend",
+            "globalSetup",
+            "globalTeardown",
         ],
         base_types: NONE,
         methods: NONE,
@@ -18887,6 +19117,9 @@ pub const SPECS: &[RuleSpec] = &[
             "serial",
             "parallel",
             "fixme",
+            "each",
+            "globalSetup",
+            "globalTeardown",
         ],
         base_types: NONE,
         methods: NONE,
@@ -18930,6 +19163,9 @@ pub const SPECS: &[RuleSpec] = &[
             "serial",
             "parallel",
             "fixme",
+            "mochaHooks",
+            "mochaGlobalSetup",
+            "mochaGlobalTeardown",
         ],
         base_types: NONE,
         methods: NONE,
@@ -19002,6 +19238,9 @@ pub const SPECS: &[RuleSpec] = &[
             "serial",
             "parallel",
             "fixme",
+            "extend",
+            "globalSetup",
+            "globalTeardown",
         ],
         base_types: NONE,
         methods: NONE,
@@ -19041,6 +19280,162 @@ pub const SPECS: &[RuleSpec] = &[
             "serial",
             "parallel",
             "fixme",
+            "each",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // AVA: `test("x", t => …)`, `test.serial`, `test.before`, and
+        // `test.after.always(…)` hooks. Test files import `ava`.
+        id: "ava",
+        language: "javascript",
+        kind: TrustKind::Test,
+        detect: &["ava"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "test",
+            "serial",
+            "before",
+            "after",
+            "beforeEach",
+            "afterEach",
+            "always",
+            "failing",
+            "only",
+            "skip",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // bun:test: Jest's verbs imported from `bun:test`, plus the
+        // curried `test.if(c)(…)`/`test.skipIf(c)(…)` modifiers.
+        id: "bun-test",
+        language: "javascript",
+        kind: TrustKind::Test,
+        detect: &["bun:test"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "describe",
+            "it",
+            "test",
+            "beforeAll",
+            "beforeEach",
+            "afterAll",
+            "afterEach",
+            "each",
+            "if",
+            "skipIf",
+            "todoIf",
+            "only",
+            "skip",
+            "failing",
+            "concurrent",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // node-tap: `t.test("x", t => …)` subtests and `t.before`/
+        // `t.teardown` hooks, through the `t`/`tap` receiver
+        // (`rules::HARNESS_RECEIVERS`).
+        id: "node-tap",
+        language: "javascript",
+        kind: TrustKind::Test,
+        detect: &["tap"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "test",
+            "before",
+            "beforeEach",
+            "after",
+            "afterEach",
+            "teardown",
+            "only",
+            "skip",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // QUnit: `QUnit.module("m", hooks => …)`, `QUnit.test("x", assert
+        // => …)` and `hooks.beforeEach(…)`, through the `QUnit`/`hooks`
+        // receivers. Usually a browser global: a `QUnit.test` call is
+        // evidence on its own.
+        id: "qunit",
+        language: "javascript",
+        kind: TrustKind::Test,
+        detect: &["qunit"],
+        detect_paths: NONE,
+        detect_calls: &["QUnit.test", "QUnit.module"],
+        attributes: NONE,
+        registrars: &[
+            "module",
+            "test",
+            "only",
+            "skip",
+            "each",
+            "before",
+            "beforeEach",
+            "afterEach",
+            "after",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Deno: `Deno.test("x", fn)` (a global) and `t.step("y", fn)`;
+        // `describe`/`it` from `@std/testing/bdd`.
+        id: "deno-test",
+        language: "javascript",
+        kind: TrustKind::Test,
+        detect: &["jsr:@std/testing", "@std/testing"],
+        detect_paths: NONE,
+        detect_calls: &["Deno.test"],
+        attributes: NONE,
+        registrars: &[
+            "test",
+            "step",
+            "describe",
+            "it",
+            "beforeAll",
+            "beforeEach",
+            "afterAll",
+            "afterEach",
+            "only",
+            "ignore",
         ],
         base_types: NONE,
         methods: NONE,
@@ -19088,6 +19483,13 @@ pub const SPECS: &[RuleSpec] = &[
             "serial",
             "parallel",
             "fixme",
+            "each",
+            "for",
+            "skipIf",
+            "runIf",
+            "extend",
+            "globalSetup",
+            "globalTeardown",
         ],
         base_types: NONE,
         methods: NONE,
@@ -19145,6 +19547,9 @@ pub const SPECS: &[RuleSpec] = &[
             "serial",
             "parallel",
             "fixme",
+            "each",
+            "globalSetup",
+            "globalTeardown",
         ],
         base_types: NONE,
         methods: NONE,
@@ -19188,6 +19593,9 @@ pub const SPECS: &[RuleSpec] = &[
             "serial",
             "parallel",
             "fixme",
+            "mochaHooks",
+            "mochaGlobalSetup",
+            "mochaGlobalTeardown",
         ],
         base_types: NONE,
         methods: NONE,
@@ -19265,6 +19673,9 @@ pub const SPECS: &[RuleSpec] = &[
             "serial",
             "parallel",
             "fixme",
+            "extend",
+            "globalSetup",
+            "globalTeardown",
         ],
         base_types: NONE,
         methods: NONE,
@@ -19304,6 +19715,162 @@ pub const SPECS: &[RuleSpec] = &[
             "serial",
             "parallel",
             "fixme",
+            "each",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // AVA: `test("x", t => …)`, `test.serial`, `test.before`, and
+        // `test.after.always(…)` hooks. Test files import `ava`.
+        id: "ava",
+        language: "typescript",
+        kind: TrustKind::Test,
+        detect: &["ava"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "test",
+            "serial",
+            "before",
+            "after",
+            "beforeEach",
+            "afterEach",
+            "always",
+            "failing",
+            "only",
+            "skip",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // bun:test: Jest's verbs imported from `bun:test`, plus the
+        // curried `test.if(c)(…)`/`test.skipIf(c)(…)` modifiers.
+        id: "bun-test",
+        language: "typescript",
+        kind: TrustKind::Test,
+        detect: &["bun:test"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "describe",
+            "it",
+            "test",
+            "beforeAll",
+            "beforeEach",
+            "afterAll",
+            "afterEach",
+            "each",
+            "if",
+            "skipIf",
+            "todoIf",
+            "only",
+            "skip",
+            "failing",
+            "concurrent",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // node-tap: `t.test("x", t => …)` subtests and `t.before`/
+        // `t.teardown` hooks, through the `t`/`tap` receiver
+        // (`rules::HARNESS_RECEIVERS`).
+        id: "node-tap",
+        language: "typescript",
+        kind: TrustKind::Test,
+        detect: &["tap"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "test",
+            "before",
+            "beforeEach",
+            "after",
+            "afterEach",
+            "teardown",
+            "only",
+            "skip",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // QUnit: `QUnit.module("m", hooks => …)`, `QUnit.test("x", assert
+        // => …)` and `hooks.beforeEach(…)`, through the `QUnit`/`hooks`
+        // receivers. Usually a browser global: a `QUnit.test` call is
+        // evidence on its own.
+        id: "qunit",
+        language: "typescript",
+        kind: TrustKind::Test,
+        detect: &["qunit"],
+        detect_paths: NONE,
+        detect_calls: &["QUnit.test", "QUnit.module"],
+        attributes: NONE,
+        registrars: &[
+            "module",
+            "test",
+            "only",
+            "skip",
+            "each",
+            "before",
+            "beforeEach",
+            "afterEach",
+            "after",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Deno: `Deno.test("x", fn)` (a global) and `t.step("y", fn)`;
+        // `describe`/`it` from `@std/testing/bdd`.
+        id: "deno-test",
+        language: "typescript",
+        kind: TrustKind::Test,
+        detect: &["jsr:@std/testing", "@std/testing"],
+        detect_paths: NONE,
+        detect_calls: &["Deno.test"],
+        attributes: NONE,
+        registrars: &[
+            "test",
+            "step",
+            "describe",
+            "it",
+            "beforeAll",
+            "beforeEach",
+            "afterAll",
+            "afterEach",
+            "only",
+            "ignore",
         ],
         base_types: NONE,
         methods: NONE,
@@ -29095,6 +29662,28 @@ pub fn container_attributes_for(id: &str, language: &str) -> &'static [&'static 
     }
 }
 
+/// JS/TS registrations whose strings name a member of the enclosing
+/// class, never a route: Cloudflare Agents' `this.schedule(60,
+/// "cleanup")` and `this.scheduleEvery(…)` call `this.cleanup()` later.
+/// Captured as `Class::member` string targets.
+pub const JS_MEMBER_NAMING_CALLS: &[&str] = &["this.schedule", "this.scheduleEvery"];
+
+/// Receivers a JS/TS test harness's block verbs are written through,
+/// beside the verbs themselves: node:test's and node-tap's `t.test(…)`
+/// subtests, `tap.test`, `QUnit.test`/`QUnit.module` and their `hooks.
+/// beforeEach(…)`, `Deno.test` and Playwright's `base.extend(…)` (the
+/// README's name for the imported `test`). Only as the first segment of
+/// a call that is otherwise all harness verbs (`registrar::admits`).
+pub const HARNESS_RECEIVERS: &[&str] = &["t", "tap", "QUnit", "hooks", "Deno", "base"];
+
+/// Harness verbs that modify a block verb and are never one alone:
+/// `test.each(t)(…)`, `it.for(t)(…)`, `test.skipIf(c)(…)`,
+/// `test.extend({…})`, AVA's `test.after.always(…)`. Bare, `each(xs, f)`
+/// is lodash's, not a test.
+pub const HARNESS_CHAINED_ONLY: &[&str] = &[
+    "each", "for", "skipIf", "runIf", "if", "todoIf", "extend", "always", "failing",
+];
+
 /// Whether a test harness injects its block verbs as globals, and how
 /// strongly a tree's evidence for it names the runner.
 ///
@@ -29701,8 +30290,9 @@ pub fn registrar_verbs_take_types(id: &str, language: &str) -> &'static [&'stati
 }
 
 /// Rules whose receiver-named registrars (`app.use`) corroborate a
-/// route-less call only in a file carrying the rule's own evidence: Koa,
-/// connect and i18next apps call `app.use(fn)` too.
+/// route-less call only in a file carrying the rule's own evidence (or
+/// importing an in-tree module that does): Koa, connect and i18next apps
+/// call `app.use(fn)` too.
 pub fn named_receivers_need_file_evidence(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
@@ -29765,10 +30355,19 @@ pub fn yields_in_files_importing(id: &str, language: &str) -> &'static [&'static
             "hono",
             "@hono",
             "elysia",
+            "fastify",
+            "@hapi/hapi",
         ],
-        ("koa", "javascript" | "typescript") => {
-            &["express", "restify", "polka", "hono", "@hono", "elysia"]
-        }
+        ("koa", "javascript" | "typescript") => &[
+            "express",
+            "restify",
+            "polka",
+            "hono",
+            "@hono",
+            "elysia",
+            "fastify",
+            "@hapi/hapi",
+        ],
         ("restify", "javascript" | "typescript") => &[
             "koa",
             "koa-router",
@@ -29779,6 +30378,8 @@ pub fn yields_in_files_importing(id: &str, language: &str) -> &'static [&'static
             "hono",
             "@hono",
             "elysia",
+            "fastify",
+            "@hapi/hapi",
         ],
         ("polka", "javascript" | "typescript") => &[
             "koa",
@@ -29790,6 +30391,8 @@ pub fn yields_in_files_importing(id: &str, language: &str) -> &'static [&'static
             "hono",
             "@hono",
             "elysia",
+            "fastify",
+            "@hapi/hapi",
         ],
         ("hono", "javascript" | "typescript") => &[
             "koa",
@@ -29800,6 +30403,8 @@ pub fn yields_in_files_importing(id: &str, language: &str) -> &'static [&'static
             "restify",
             "polka",
             "elysia",
+            "fastify",
+            "@hapi/hapi",
         ],
         ("elysia", "javascript" | "typescript") => &[
             "koa",
@@ -29811,6 +30416,34 @@ pub fn yields_in_files_importing(id: &str, language: &str) -> &'static [&'static
             "polka",
             "hono",
             "@hono",
+            "fastify",
+            "@hapi/hapi",
+        ],
+        ("fastify", "javascript" | "typescript") => &[
+            "express",
+            "koa",
+            "koa-router",
+            "@koa/router",
+            "koa-route",
+            "restify",
+            "polka",
+            "hono",
+            "@hono",
+            "elysia",
+            "@hapi/hapi",
+        ],
+        ("hapi", "javascript" | "typescript") => &[
+            "express",
+            "koa",
+            "koa-router",
+            "@koa/router",
+            "koa-route",
+            "restify",
+            "polka",
+            "hono",
+            "@hono",
+            "elysia",
+            "fastify",
         ],
         // Python's `x.add_route(…)` family: each claims the verb through
         // any receiver, so each yields to the others' files. FastAPI and
@@ -29926,6 +30559,23 @@ pub fn routeless_receiver_tokens(id: &str, language: &str) -> &'static [&'static
     }
 }
 
+/// Receivers a route-less `use(mw)` of a JS/TS router counts through,
+/// beside the ones its registrars name (`app.use`): a plain name holding
+/// one of these tokens as a word (`membersApp.use(auth)`,
+/// `adminRouter.use(limiter)`, `adminApi.use(mw)`; never `wrapper`), in a
+/// file carrying the rule's evidence, its own or through an in-tree
+/// module it imports (`const express = require('../shared/express')`).
+/// Empty: none beyond the registrars.
+pub fn routeless_use_receiver_tokens(
+    id: &str,
+    language: &str,
+) -> &'static [&'static str] {
+    match (id, language) {
+        ("express", "javascript" | "typescript") => &["app", "router", "api"],
+        _ => &[],
+    }
+}
+
 /// Router and route-group types a Go router hands a setup closure
 /// (`func(r chi.Router)`, `func(r martini.Router)`, `*gin.RouterGroup`,
 /// `*echo.Group`, `fiber.Router`): a closure taking one registers routes
@@ -29974,6 +30624,10 @@ pub fn router_receiver_tokens(id: &str, language: &str) -> &'static [&'static st
         ("express" | "restify" | "polka", "javascript" | "typescript") => {
             &["app", "router", "route", "server", "api"]
         }
+        ("fastify", "javascript" | "typescript") => {
+            &["fastify", "app", "server", "instance", "router", "api"]
+        }
+        ("hapi", "javascript" | "typescript") => &["server", "app", "router", "api"],
         _ => &[],
     }
 }
@@ -30134,7 +30788,9 @@ pub fn scope_slots(rule_id: &str, language: &str) -> &'static [&'static str] {
 pub fn string_targets_qualified(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
-        ("rails", "ruby") | ("laravel" | "codeigniter", "php")
+        ("rails", "ruby")
+            | ("laravel" | "codeigniter", "php")
+            | ("adonisjs", "typescript" | "javascript")
     )
 }
 

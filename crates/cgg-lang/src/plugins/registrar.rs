@@ -229,9 +229,23 @@ pub(crate) fn admits(ctx: &crate::ExtractCtx<'_>, context: &str) -> bool {
     if !ctx.is_harness_only_verb(verb) {
         return true;
     }
-    context
-        .split('.')
-        .all(|seg| ctx.is_harness_verb(seg.trim()))
+    // `t.test(…)`, `QUnit.test(…)`, `Deno.test(…)`: a harness receiver
+    // first, then nothing but harness verbs. A modifier (`each`, `skipIf`)
+    // is never the first verb: bare `each(xs, f)` is lodash's.
+    let mut segs = context.split('.').map(str::trim).peekable();
+    if segs
+        .peek()
+        .is_some_and(|s| cgg_core::frameworks::rules::HARNESS_RECEIVERS.contains(s))
+        && context.contains('.')
+    {
+        segs.next();
+    } else if segs
+        .peek()
+        .is_some_and(|s| cgg_core::frameworks::rules::HARNESS_CHAINED_ONLY.contains(s))
+    {
+        return false;
+    }
+    segs.all(|seg| ctx.is_harness_verb(seg))
 }
 
 /// Whether a call to a verb of [`cgg_core::frameworks::rules::NAMED_REGISTRATION_VERBS`]
@@ -336,10 +350,18 @@ pub(crate) fn is_registration_shape(call: Node, source: &[u8]) -> Option<String>
                 options_handlers(*n, 0, &mut found);
                 !found.is_empty()
             })
-            // An AngularJS dependency-injection array: `['$http', fn]`.
+            // An AngularJS dependency-injection array: `['$http', fn]`;
+            // hapi's array of route objects.
             || (n.kind() == "array" && {
                 let mut ac = n.walk();
-                n.named_children(&mut ac).any(|e| is_closure(e))
+                n.named_children(&mut ac).any(|e| {
+                    is_closure(e)
+                        || (e.kind() == "object" && {
+                            let mut found = Vec::new();
+                            options_handlers(e, 0, &mut found);
+                            !found.is_empty()
+                        })
+                })
             })
     });
     if !has_closure && trailing_block(call).is_none() {
@@ -385,7 +407,14 @@ pub(crate) fn inline_closures<'t>(call: Node<'t>) -> Vec<Node<'t>> {
             // is the function: `['$http', function Ctrl($http) {…}]`.
             if arg.kind() == "array" {
                 let mut ac = arg.walk();
-                out.extend(arg.named_children(&mut ac).filter(|e| is_closure(*e)));
+                for e in arg.named_children(&mut ac) {
+                    if is_closure(e) {
+                        out.push(e);
+                    } else if e.kind() == "object" {
+                        // hapi's `server.route([{ path, handler }, …])`.
+                        options_handlers(e, 0, &mut out);
+                    }
+                }
             }
             // Swift's labelled slot (`handler: { … }`).
             if arg.kind() == "value_argument" {
@@ -484,8 +513,18 @@ pub(crate) fn options_key_path(
     keys.reverse();
     let plain =
         |s: &String| !s.is_empty() && s.len() <= 60 && !s.contains(char::is_whitespace);
+    // The key a registration is the value of names it too: the Vercel AI
+    // SDK's `tools: { getWeather: tool({ execute }) }` is the tool
+    // `getWeather`.
+    let pair_key = || {
+        let up = call.parent().filter(|p| p.kind() == "pair")?;
+        up.child_by_field_name("value")
+            .filter(|v| v.id() == call.id())?;
+        key_text(up.child_by_field_name("key")?)
+    };
     let name = Some(name_arg_of(call, source))
         .filter(plain)
+        .or_else(|| pair_key().filter(plain))
         .or_else(|| Some(route_of(call, source)).filter(plain))
         .or_else(|| assigned_name(call, source).filter(plain));
     let root = name.unwrap_or_else(|| last_segment(verb).to_string());
@@ -689,6 +728,93 @@ fn class_method_pair(node: Node, source: &[u8]) -> Option<(String, String)> {
     }
 }
 
+/// A JS/TS controller tuple: `[UsersController, 'index']` (AdonisJS), or
+/// `[RenderHome]` alone, whose action is `handle`. The class is written
+/// by name (capitalised), never a lower-case middleware array (`[auth,
+/// handler]`).
+fn js_controller_tuple(node: Node, source: &[u8]) -> Option<(String, String)> {
+    if node.kind() != "array" {
+        return None;
+    }
+    let mut c = node.walk();
+    let items: Vec<Node> = node.named_children(&mut c).collect();
+    let class = items.first().filter(|n| n.kind() == "identifier")?;
+    let class = class.utf8_text(source).ok()?.trim().to_string();
+    if !class.starts_with(|c: char| c.is_ascii_uppercase()) {
+        return None;
+    }
+    let method = match items.as_slice() {
+        [_] => "handle".to_string(),
+        [_, m] if is_kind(*m, STRING_KINDS) => {
+            let m = unquote(m.utf8_text(source).ok()?);
+            if m.is_empty()
+                || !m
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+            {
+                return None;
+            }
+            m
+        }
+        _ => return None,
+    };
+    Some((class, method))
+}
+
+/// The route of the nearest route object (`object_route`) holding a
+/// handler minted inside `call`'s arguments.
+pub(crate) fn enclosing_object_route(
+    handler: Node,
+    call: Node,
+    source: &[u8],
+) -> Option<String> {
+    let mut cur = handler.parent()?;
+    while cur.id() != call.id() {
+        if let Some(r) = object_route(cur, source) {
+            return Some(r);
+        }
+        cur = cur.parent()?;
+    }
+    None
+}
+
+/// The route a JS/TS route object states: the `path` (hapi) or `url`
+/// (Fastify) of `{ method: 'GET', path: '/x', handler }`, a URL path
+/// beside a `method`, `handler` or `options` key.
+pub(crate) fn object_route(obj: Node, source: &[u8]) -> Option<String> {
+    if obj.kind() != "object" {
+        return None;
+    }
+    let mut path = None;
+    let mut routed = false;
+    let mut c = obj.walk();
+    for pair in obj.named_children(&mut c) {
+        if pair.kind() != "pair" {
+            continue;
+        }
+        let Some(key) = pair
+            .child_by_field_name("key")
+            .and_then(|k| k.utf8_text(source).ok())
+            .map(unquote)
+        else {
+            continue;
+        };
+        match key.as_str() {
+            "path" | "url" => {
+                path = pair
+                    .child_by_field_name("value")
+                    .filter(|v| is_kind(*v, STRING_KINDS))
+                    .and_then(|v| v.utf8_text(source).ok())
+                    .map(unquote)
+                    .filter(|p| p.starts_with('/'));
+            }
+            "method" | "handler" | "options" => routed = true,
+            _ => {}
+        }
+    }
+    path.filter(|_| routed)
+}
+
 /// Languages that construct an object with a bare call of its type
 /// (`Handler()`), where a capitalised callee is a type by convention.
 const CALL_CONSTRUCTS: &[&str] = &["python", "kotlin", "swift", "scala", "dart"];
@@ -798,6 +924,26 @@ fn php_enclosing_class(node: Node, source: &[u8]) -> Option<String> {
         if matches!(
             n.kind(),
             "class_declaration" | "trait_declaration" | "enum_declaration"
+        ) {
+            let name = n
+                .child_by_field_name("name")?
+                .utf8_text(source)
+                .ok()?
+                .trim();
+            return (!name.is_empty()).then(|| name.to_string());
+        }
+        cur = n.parent();
+    }
+    None
+}
+
+/// The JS/TS class a node sits in, by name; `None` in an anonymous class.
+fn js_enclosing_class(node: Node, source: &[u8]) -> Option<String> {
+    let mut cur = node.parent();
+    while let Some(n) = cur {
+        if matches!(
+            n.kind(),
+            "class_declaration" | "abstract_class_declaration" | "class"
         ) {
             let name = n
                 .child_by_field_name("name")?
@@ -1196,6 +1342,33 @@ pub(crate) fn capture(
     if route.is_empty() && http_verb {
         route = constant_route(call, source).unwrap_or_default();
     }
+    // `this.schedule(60, "cleanup")`: the string names a member of the
+    // enclosing class, not a route.
+    if matches!(ctx.language, "javascript" | "typescript")
+        && cgg_core::frameworks::rules::JS_MEMBER_NAMING_CALLS.contains(&context.trim())
+    {
+        if let Some(class) = js_enclosing_class(call, source) {
+            let mut c = args.walk();
+            for arg in args.named_children(&mut c) {
+                let Some(m) = string_within(arg, source).filter(|m| {
+                    m.chars()
+                        .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                }) else {
+                    continue;
+                };
+                out.push(RefRecord {
+                    name: format!("{class}::{m}"),
+                    receiver_hint: STRING_REF_HINT.to_string(),
+                    site_line: (arg.start_position().row as u32) + 1,
+                    site_byte: arg.start_byte() as u32,
+                    context: context.to_string(),
+                    ..RefRecord::default()
+                });
+                break;
+            }
+        }
+        return captured;
+    }
     // `add_route("GET", "/x", h)`: the method before the path is neither
     // the route nor a handler string.
     let mut method = leading_method_of(call, source);
@@ -1577,7 +1750,27 @@ pub(crate) fn name_arg_of(call: Node, source: &[u8]) -> String {
     let Some(args) = arguments_of(call) else {
         return String::new();
     };
-    keyed_name_in(args, source, 0).unwrap_or_default()
+    keyed_name_in(args, source, 0)
+        .or_else(|| keyed_by(call, source))
+        .unwrap_or_default()
+}
+
+/// The key a registration is the value of: the Vercel AI SDK's `tools: {
+/// getWeather: tool({ execute }) }` registers the tool `getWeather`.
+fn keyed_by(call: Node, source: &[u8]) -> Option<String> {
+    let pair = call.parent().filter(|p| p.kind() == "pair")?;
+    pair.child_by_field_name("value")
+        .filter(|v| v.id() == call.id())?;
+    let key = pair.child_by_field_name("key")?;
+    if !matches!(key.kind(), "property_identifier" | "string") {
+        return None;
+    }
+    let k = unquote(key.utf8_text(source).ok()?);
+    (!k.is_empty()
+        && k.len() <= 80
+        && k.chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.')))
+    .then_some(k)
 }
 
 pub(crate) fn keyed_name_in(node: Node, source: &[u8], depth: u8) -> Option<String> {
@@ -1962,8 +2155,32 @@ fn collect_value_refs(
             | "initializer_expression"
             | "collection_expression"
     ) {
+        // A route object (`server.route({ method, path, handler })`)
+        // routes what it holds by its own path.
+        let own_route;
+        let route = match (route.is_empty() && kind == "object")
+            .then(|| object_route(arg, source))
+            .flatten()
+        {
+            Some(r) => {
+                own_route = r;
+                own_route.as_str()
+            }
+            None => route,
+        };
         // `[C::class, 'method']` is one target, not two loose names.
-        if let Some((owner, method)) = class_method_pair(arg, source) {
+        // JS/TS: an AdonisJS tuple, a direct argument of a route verb only
+        // (`declarations: [AppComponent]` is a list of classes).
+        let pair = if matches!(ctx.language, "javascript" | "typescript") {
+            let route_verb = cgg_core::frameworks::rules::HTTP_ROUTE_VERBS
+                .contains(&last_segment(context.trim()).to_ascii_lowercase().as_str());
+            (depth == 0 && route_verb)
+                .then(|| js_controller_tuple(arg, source))
+                .flatten()
+        } else {
+            class_method_pair(arg, source)
+        };
+        if let Some((owner, method)) = pair {
             out.push(RefRecord {
                 property_read: false,
                 arg_labels: Vec::new(),
@@ -2189,6 +2406,29 @@ fn collect_value_refs(
         // wraps the handler whether or not the registration carries a
         // route (`g_idle_add(G_SOURCE_FUNC(cb), data)`).
         let macro_wrapper = is_macro_name(&callee);
+        // Express-style middleware built by a factory (`app.use(auth())`,
+        // `app.use(makeLogger(opts))`) carries no route: the call may
+        // still build the handler. Recorded as a factory only, top-level
+        // arguments only, with no descent into its own arguments.
+        if route.is_empty()
+            && depth == 0
+            && !macro_wrapper
+            && !callee.is_empty()
+            && matches!(ctx.language, "javascript" | "typescript")
+            && last_segment(context.trim()) == "use"
+        {
+            fac.push(HandlerFactory {
+                record: value_record(
+                    last_segment(&callee),
+                    line,
+                    arg.start_byte() as u32,
+                    context,
+                    route,
+                ),
+                end_byte: arg.end_byte() as u32,
+            });
+            return;
+        }
         if (route.is_empty() && !macro_wrapper) || depth >= MAX_WRAPPER_DEPTH {
             return;
         }

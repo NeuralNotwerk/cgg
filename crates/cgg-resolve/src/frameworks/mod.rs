@@ -837,6 +837,24 @@ impl Detection {
         false
     }
 
+    /// Whether `file` carries `rule`'s evidence, its own or through any
+    /// name it imports from one of the tree's modules (Ghost's `const
+    /// express = require('../shared/express')`).
+    fn carries_through_imports(
+        &self,
+        rule: &FrameworkRule,
+        file: FileId,
+        imports: &InTreeImports,
+    ) -> bool {
+        self.file_carries(&rule.id, &rule.language, file)
+            || imports
+                .names
+                .get(&file)
+                .into_iter()
+                .flatten()
+                .any(|n| self.carries_for(rule, file, n, imports))
+    }
+
     fn is_active(&self, id: &str, language: &str) -> bool {
         self.hits
             .contains_key(&(id.to_string(), language.to_string()))
@@ -1193,6 +1211,8 @@ impl OwnVocabulary {
 #[derive(Default)]
 struct InTreeImports {
     bound: HashMap<(FileId, String), Vec<(FileId, String)>>,
+    /// The local names each file binds through an in-tree import.
+    names: HashMap<FileId, Vec<String>>,
 }
 
 /// How many re-export hops [`InTreeImports`] follows.
@@ -1259,6 +1279,7 @@ impl InTreeImports {
                     if targets.is_empty() {
                         continue;
                     }
+                    out.names.entry(f.file).or_default().push(local.clone());
                     let e = out.bound.entry((f.file, local)).or_default();
                     for t in &targets {
                         if *t != f.file {
@@ -5116,6 +5137,46 @@ fn routeless_receiver_admits(rule: &FrameworkRule, context: &str, verb: &str) ->
     if tokens.is_empty() {
         return true;
     }
+    receiver_holds_token(tokens, context, verb)
+}
+
+/// Whether a route-less `use(mw)` is written through a receiver
+/// [`rules::routeless_use_receiver_tokens`] admits for `rule` (the caller
+/// still asks for the file's evidence).
+fn routeless_use_admits(rule: &FrameworkRule, context: &str, verb: &str) -> bool {
+    let tokens = rules::routeless_use_receiver_tokens(&rule.id, &rule.language);
+    if tokens.is_empty() || !verb.eq_ignore_ascii_case("use") {
+        return false;
+    }
+    let qualifier = call_qualifier(context, verb);
+    let name = qualifier.rsplit('.').next().unwrap_or(qualifier);
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+    {
+        return false;
+    }
+    // The token as a word of the name: `app`, `membersApp`, `app_v1`,
+    // `admin_router`, `apiRouter`; never `wrapper` or `mapper`.
+    tokens.iter().any(|t| {
+        let lower = name.to_ascii_lowercase();
+        if lower == *t {
+            return true;
+        }
+        let cap: String = t[..1].to_ascii_uppercase() + &t[1..];
+        name.ends_with(&cap)
+            || lower.ends_with(&format!("_{t}"))
+            || (lower.starts_with(t)
+                && name[t.len()..].chars().next().is_some_and(|c| {
+                    c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit()
+                }))
+    })
+}
+
+/// Whether the plain name a call is written through (never what a call
+/// returned) holds one of `tokens`, ignoring case.
+fn receiver_holds_token(tokens: &[&str], context: &str, verb: &str) -> bool {
     let qualifier = call_qualifier(context, verb);
     let last = qualifier.rsplit('.').next().unwrap_or(qualifier);
     if last.contains(['(', ')', '<', '>']) {
@@ -5601,6 +5662,8 @@ fn match_registrars(
                 && !(rules::routeless_in_framework_files(&rule.id, &rule.language)
                     && evidence.file_carries(&rule.id, &rule.language, f.file)
                     && routeless_receiver_admits(rule, &r.context, verb))
+                && !(routeless_use_admits(rule, &r.context, verb)
+                    && evidence.carries_through_imports(rule, f.file, imports))
             {
                 continue;
             }
@@ -5610,7 +5673,7 @@ fn match_registrars(
                 && r.route.is_empty()
                 && !receiverless
                 && rules::named_receivers_need_file_evidence(&rule.id, &rule.language)
-                && !evidence.file_carries(&rule.id, &rule.language, f.file)
+                && !evidence.carries_through_imports(rule, f.file, imports)
             {
                 continue;
             }
@@ -6092,6 +6155,16 @@ impl HarnessChoice {
                     f.imports
                         .iter()
                         .any(|i| r.detect.iter().any(|p| import_matches(&i.path, p)))
+                        // A harness that is a global of its own namespace
+                        // (`QUnit.test`, `Deno.test`) owns a file calling it.
+                        || rules::detect_calls_for(&r.id, &r.language)
+                            .iter()
+                            .filter_map(|c| c.split_once('.'))
+                            .any(|(recv, name)| {
+                                f.references.iter().any(|x| {
+                                    x.name == name && x.receiver_hint == recv
+                                })
+                            })
                 })
                 .map(|r| r.id.clone())
                 .collect();
