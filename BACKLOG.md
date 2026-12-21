@@ -582,7 +582,7 @@ Left for later releases:
   carries `metrics.unresolved_calls` but not the records, which name
   callables the groups replaced; decide whether to map them onto groups.
 
-### Follow-ups from 0.20.2 (doc review, front ends, paren-less SQL, Objective-C dispatch; 2026-12-21)
+### Follow-ups from 0.20.2 (2026-12-21)
 
 - **A guessed in-tree edge hides an `--externals` SQL site.** The
   externals pass drops a SQL site whenever any in-tree edge sits on its

@@ -200,8 +200,8 @@ The order in `analyze_in_pool` (`crates/cgg/src/lib.rs`, phase comments
    `--fanout-cap`.
 4. `ffi::link_ffi`: cross-language edges (PyO3, wasm-bindgen, napi, JNI,
    P/Invoke, `extern "C"`, asm).
-5. `descriptor::link_descriptors`: Smithy/Protobuf/GraphQL/OpenAPI/AsyncAPI
-   edges.
+5. `descriptor::link_descriptors`: Smithy/Protobuf/GraphQL/OpenAPI
+   declaration → implementation edges.
 6. `frameworks::detect`: entry points (`<framework-entry>` nodes; off with
    `--no-entry-nodes`), then client→server channel edges (HTTP, gRPC,
    queues, events, …).

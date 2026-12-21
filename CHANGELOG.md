@@ -10,6 +10,46 @@ says what changed under *Compatibility*.
 
 ## [0.20.2] - unreleased
 
+A documentation and front-end release. Thirteen reviewers checked every
+user-facing document and every in-code help text against the code and
+fixed what had drifted; the Python, Node and C bindings now carry hover
+docs for every public item; the Node module gains the options it was
+missing; Objective-C gets dispatch fan-out; and SQL calls written without
+parentheses are labelled.
+
+### Changed
+
+- **`cgg --help` and `cgg-taint-trace --help` match the code.** `--rollup`
+  described the 0.20.0 token estimate; `--include-external` and
+  `--include-stdlib` did not say `--dead-code` ignores them or that
+  `--externals` refuses them; `--reference-edges` did not say
+  `--dead-code` turns it on; `-q`, `--no-graph`, `--skip-minified`,
+  `--no-entry-nodes`, `--framework-coverage`, `--ignore-attributes`,
+  `--dead-code-report`, `--metrics` and the `--stack-graphs` values said
+  more or less than they do. cgg-taint-trace's report limitation now
+  says access paths are bounded to four segments after the root (it said
+  three), and its exit codes are described in full.
+- **IDE help for the bindings.** The Python stub (`_cgg.pyi`) had
+  docstrings on 9 of 72 items, so Pylance and PyCharm showed nothing on
+  hover; every public item now carries the Rust doc comment it mirrors,
+  and `crates/cgg-py/tests/test_stub_docs.py` fails if the two differ.
+  The Node typings gained JSDoc for 45 undocumented members (most
+  `analyze()` options, with their defaults), and every declaration in
+  `cgg.h` has a doc comment clangd shows. `Edge.via` documents
+  `property` and `dispatch` in both modules; Python `Callable.rollup`
+  and `RollupInfo` are in the stub.
+- **Documentation.** README, the bundled skills, the crate READMEs,
+  CLAUDE.md and the new `dev_docs/architecture.md` (the pipeline
+  reference, moved out of CLAUDE.md) were reviewed claim by claim against
+  the code: about 90 corrections, including the rollup ladder order, the
+  `--from-graph` refusals, the `--externals` report destination, limits
+  the code has since lifted (C macro-body calls, `impl` block bounds) and
+  figures re-measured on cgg's own source.
+- `scripts/graph-ab.py` and `scripts/compare-release.py` key their caches
+  by build identity (`cgg --version`), not binary bytes, so no copy or
+  rebuild of a build is run twice; `release.sh` files the release build's
+  timings under its version for the next release's baseline.
+
 ### Fixed
 
 - **The Node module had no `fanoutCap` or `reportUnreferenced` option**, so
@@ -50,6 +90,27 @@ says what changed under *Compatibility*.
   the class, and `@interface` relations written in `.h` headers (read as
   C or C++) are read too. Edges are `dyn`, `low`; the default graph is
   unchanged.
+
+### Compatibility
+
+- **Default graph:** unchanged by the Objective-C, front-end and SQL
+  changes on their changed-path A/Bs (26 Objective-C repos, 9 Groovy and
+  Scala SQL repos); a Groovy or Scala function calling a SQL API without
+  parentheses now carries its `sql-*` labels.
+- **`--dynamic-dispatch` / `--dead-code`:** Objective-C gains `dyn`
+  edges, so Objective-C dead findings drop (39 over the corpus's
+  Objective-C repos) and 16 move from `medium` to `low`.
+- **`--externals`:** a Groovy SQL call is one `sql` site instead of two.
+- **Node:** an out-of-range or fractional integer option now throws; a
+  single-string `ignoreAttributes` still works.
+
+### Performance
+
+RELEASE-PERF-PLACEHOLDER
+
+### Corpus
+
+RELEASE-CORPUS-PLACEHOLDER
 
 ## [0.20.1] - 2026-12-20
 
