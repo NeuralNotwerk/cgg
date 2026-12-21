@@ -483,3 +483,101 @@ fn ava_bun_tap_qunit_and_deno_harnesses() {
     assert_eq!(count("qunit"), 3, "{e:?}");
     assert_eq!(count("deno-test"), 2, "{e:?}");
 }
+
+/// Qualified names of every callable of a run over `dir`.
+fn callables(dir: &Path) -> Vec<String> {
+    let out = cgg()
+        .args(["-t", "json", "--jobs", "1"])
+        .arg(dir)
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_slice(&out.get_output().stdout).expect("json graph");
+    g["callables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|c| c["qualified_name"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+#[test]
+fn generic_fastify_and_hapi_verbs_register_only_with_their_evidence() {
+    // A Fastify app, and a plugin file that never imports Fastify but
+    // takes it as `fastify`: both register.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "server.ts",
+        "import Fastify from 'fastify';\n\
+         const app = Fastify();\n\
+         function plug() { return 1; }\n\
+         app.register(async (inst: any) => { plug(); });\n\
+         app.addHook('onRequest', async () => { plug(); });\n",
+    );
+    write(
+        tmp.path(),
+        "plugin.ts",
+        "function audit() { return 1; }\n\
+         export default async function (fastify: any, opts: any) {\n\
+           fastify.addHook('preHandler', async () => { audit(); });\n\
+         }\n",
+    );
+    let e = entries(tmp.path());
+    let fastify: Vec<_> = e
+        .iter()
+        .filter(|(n, _)| n.starts_with("network::fastify::"))
+        .collect();
+    assert!(
+        has(
+            &e,
+            "network::fastify::addhook(\"onRequest\")",
+            "handler_at_5"
+        ),
+        "{e:?}"
+    );
+    assert!(
+        has(
+            &e,
+            "network::fastify::addhook(\"preHandler\")",
+            "handler_at_3"
+        ),
+        "{e:?}"
+    );
+    assert!(
+        fastify.iter().any(|(_, t)| t == "handler_at_4"),
+        "the register callback: {e:?}"
+    );
+
+    // `register`, `addHook`, `ext` and `route` on other receivers, in
+    // files with no Fastify or hapi evidence, are ordinary calls: no
+    // closure is minted and no entry made, even beside a Fastify app.
+    write(
+        tmp.path(),
+        "hub.ts",
+        "export const hub = { register(f: any) { return f; }, addHook(n: string, f: any) { return f; }, ext(n: string, f: any) { return f; } };\n",
+    );
+    write(
+        tmp.path(),
+        "a.ts",
+        "import { hub } from './hub';\n\
+         function work(e: any) { return e; }\n\
+         hub.register((e: any) => work(e));\n\
+         hub.addHook('x', (e: any) => work(e));\n\
+         hub.ext('y', (e: any) => work(e));\n\
+         navigator.serviceWorker.register('/sw.js');\n",
+    );
+    let names = callables(tmp.path());
+    let minted: Vec<_> = names
+        .iter()
+        .filter(|n| n.starts_with("handler_at"))
+        .collect();
+    // server.ts's two closures and plugin.ts's one; none of a.ts's.
+    assert_eq!(minted.len(), 3, "{names:?}");
+    let e = entries(tmp.path());
+    assert!(
+        !e.iter()
+            .any(|(n, _)| n.contains("\"x\"") || n.contains("\"y\"")),
+        "{e:?}"
+    );
+}

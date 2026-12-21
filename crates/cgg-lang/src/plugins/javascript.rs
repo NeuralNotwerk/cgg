@@ -1297,7 +1297,8 @@ impl<'a> JsWalker<'a> {
                             && p.child_by_field_name("function")
                                 .is_some_and(|f| f.id() == call.id())
                     });
-                if (!modifier && super::registrar::admits(&self.ctx, &callee))
+                if (!modifier
+                    && super::registrar::admits_in(&self.ctx, &callee, self.source))
                     || super::registrar::curried_inner_admits(
                         &self.ctx,
                         call,
@@ -2848,7 +2849,7 @@ impl<'a> JsWalker<'a> {
         // from minting a synthesized handler per block — four thousand
         // of them on TypeORM, none of which any rule could use.
         if !cypress
-            && (!super::registrar::admits(&self.ctx, &context)
+            && (!super::registrar::admits_in(&self.ctx, &context, self.source)
                 || !super::registrar::named_registration_ok(
                     self.ctx.language,
                     &context,

@@ -30599,6 +30599,23 @@ pub fn builder_verbs(id: &str, language: &str) -> &'static [&'static str] {
     }
 }
 
+/// JS/TS rules whose registrar verbs are generic method names
+/// (`register`, `addHook`, `ext`, `this.schedule`): a call of a verb only
+/// these rules use is a registration only in a file carrying the rule's
+/// evidence, a module specifier of its `detect` quoted in the file or a
+/// receiver named for it (`fastify.register(…)` in a plugin file).
+/// Elsewhere `hub.register(cb)` is an ordinary call, and minting its
+/// closure would move the calls it makes off the function writing it.
+pub fn registrars_need_mint_evidence(id: &str, language: &str) -> bool {
+    matches!(
+        (id, language),
+        (
+            "fastify" | "hapi" | "cloudflare-agents-schedule",
+            "javascript" | "typescript"
+        )
+    )
+}
+
 /// Rules whose registrar verbs are DSL calls on an implicit receiver:
 /// a call written through a receiver is never one of them.
 pub fn registrars_bare_only(id: &str, language: &str) -> bool {

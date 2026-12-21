@@ -153,7 +153,7 @@ pub(crate) fn curried_inner_admits(
         return false;
     };
     let context: String = text.split_whitespace().collect();
-    admits(ctx, &context)
+    admits_in(ctx, &context, source)
 }
 
 /// The callee of a call node, across the grammars cgg links.
@@ -249,6 +249,98 @@ pub(crate) fn admits(ctx: &crate::ExtractCtx<'_>, context: &str) -> bool {
         return false;
     }
     segs.all(|seg| ctx.is_harness_verb(seg))
+}
+
+/// [`admits`], and for a JS/TS verb only evidence-gated rules use
+/// (`rules::registrars_need_mint_evidence`), the file carries one such
+/// rule's evidence ([`mint_evidence_ok`]).
+pub(crate) fn admits_in(
+    ctx: &crate::ExtractCtx<'_>,
+    context: &str,
+    source: &[u8],
+) -> bool {
+    admits(ctx, context) && mint_evidence_ok(ctx.language, context, source)
+}
+
+/// The rules of `language` whose verbs every user is evidence-gated,
+/// keyed by the lowercased verb. Empty outside JS/TS.
+fn evidence_gated_verbs(
+    language: &str,
+) -> Option<&'static Vec<(String, Vec<&'static cgg_core::frameworks::rules::RuleSpec>)>> {
+    use cgg_core::frameworks::{TrustKind, rules};
+    #[allow(clippy::type_complexity)]
+    static BY_LANG: std::sync::OnceLock<
+        std::collections::HashMap<
+            &'static str,
+            Vec<(String, Vec<&'static rules::RuleSpec>)>,
+        >,
+    > = std::sync::OnceLock::new();
+    BY_LANG
+        .get_or_init(|| {
+            let mut users: std::collections::HashMap<
+                (&'static str, String),
+                Vec<&'static rules::RuleSpec>,
+            > = std::collections::HashMap::new();
+            for spec in rules::SPECS {
+                if spec.kind == TrustKind::Test {
+                    continue;
+                }
+                for v in spec.registrars {
+                    let v = cgg_core::frameworks::split_registrar_slot(v).0;
+                    let verb = v
+                        .rsplit(['.', ':'])
+                        .next()
+                        .unwrap_or(v)
+                        .to_ascii_lowercase();
+                    let e = users.entry((spec.language, verb)).or_default();
+                    if !e.iter().any(|r| r.id == spec.id) {
+                        e.push(spec);
+                    }
+                }
+            }
+            let mut out: std::collections::HashMap<_, Vec<_>> =
+                std::collections::HashMap::new();
+            for ((lang, verb), rs) in users {
+                if rs
+                    .iter()
+                    .all(|r| rules::registrars_need_mint_evidence(r.id, r.language))
+                {
+                    out.entry(lang).or_default().push((verb, rs));
+                }
+            }
+            out
+        })
+        .get(language)
+}
+
+/// Whether `context`'s verb may register in this file: true unless every
+/// JS/TS rule using the verb needs evidence, and then only when the file
+/// quotes one of their `detect` specifiers (`from 'fastify'`,
+/// `require("@hapi/hapi")`) or the call's receiver is named by one
+/// (`fastify.register(…)`).
+pub(crate) fn mint_evidence_ok(language: &str, context: &str, source: &[u8]) -> bool {
+    let Some(gated) = evidence_gated_verbs(language) else {
+        return true;
+    };
+    let verb = last_segment(context).to_ascii_lowercase();
+    let Some((_, users)) = gated.iter().find(|(v, _)| *v == verb) else {
+        return true;
+    };
+    let root = context
+        .split(['.', '?', '('])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let text = String::from_utf8_lossy(source);
+    users.iter().any(|r| {
+        r.detect.iter().any(|d| {
+            root == *d
+                || ['\'', '"', '`']
+                    .iter()
+                    .any(|q| text.contains(&format!("{q}{d}")))
+        })
+    })
 }
 
 /// Whether a call to a verb of [`cgg_core::frameworks::rules::NAMED_REGISTRATION_VERBS`]
@@ -1306,7 +1398,7 @@ pub(crate) fn capture(
     // this gate every `foo(x)` in the tree pays for an argument scan and
     // contributes an inert record — measured on TypeORM that was the
     // whole of a 74% slowdown.
-    if !admits(ctx, context)
+    if !admits_in(ctx, context, source)
         || !named_registration_ok(ctx.language, context, call, source)
     {
         return captured;
@@ -1916,7 +2008,7 @@ pub(crate) fn capture_value_refs(
     // superset of this. Running both would duplicate every record.
     // So did a curried registration's outer call (`app.route("/x")(v)`),
     // on its inner call's turn.
-    if admits(ctx, context) || curried_inner_admits(ctx, call, source) {
+    if admits_in(ctx, context, source) || curried_inner_admits(ctx, call, source) {
         return Vec::new();
     }
     let Some(args) = arguments_of(call) else {
