@@ -401,6 +401,21 @@ fn is_std_type_local_trait_impl(lang: &str, qn: &str) -> bool {
     STD_CORE_TYPES.contains(&crate::names::normalize_owner(owner_raw))
 }
 
+/// One duck-typed fan-out as emitted ([`CrossFileOutput::fanout_sets`]).
+#[derive(Debug, Clone)]
+pub struct FanoutSet {
+    /// The calling callable.
+    pub src: CallableId,
+    pub site_byte: u32,
+    /// The called name.
+    pub name: String,
+    /// The receiver as written (`this.repo`, `gesture`), which the
+    /// facade/delegatee narrowing reads for which of the pair it names.
+    pub receiver: String,
+    /// The candidate set before the narrowing.
+    pub cands: Vec<CallableId>,
+}
+
 /// Output of the cross-file resolver.
 #[derive(Debug, Default)]
 pub struct CrossFileOutput {
@@ -410,7 +425,7 @@ pub struct CrossFileOutput {
     /// the candidate set before the facade/delegatee narrowing (fork.5),
     /// which runs as a post-pass once every file's edges exist — the
     /// delegating edge itself may be minted in this very pass.
-    pub fanout_sets: Vec<(CallableId, u32, String, Vec<CallableId>)>,
+    pub fanout_sets: Vec<FanoutSet>,
     /// Sites this pass saw but could not turn into an edge, and that no
     /// earlier pass recorded either. Currently only module-scope value
     /// references — see the `VALUE_REF_HINT` arm in [`resolve`].
@@ -4901,8 +4916,13 @@ pub fn resolve(
                     if let Some(cands) = fanout_rec.take()
                         && let Some(src) = enclosing
                     {
-                        out.fanout_sets
-                            .push((src, r.site_byte, r.name.clone(), cands));
+                        out.fanout_sets.push(FanoutSet {
+                            src,
+                            site_byte: r.site_byte,
+                            name: r.name.clone(),
+                            receiver: r.receiver_hint.clone(),
+                            cands,
+                        });
                     }
                     for cid in cids {
                         // A self-edge intra-file did not emit is a
@@ -5133,7 +5153,18 @@ pub fn resolve(
                 .or_default()
                 .insert(e.dst);
         }
-        for (src, site, _, recorded) in &out.fanout_sets {
+        let derived_by_base = derived_index_for(&bases_by_owner, |lang| {
+            RECEIVER_METHOD_LANGS.contains(&lang)
+        });
+        let keep = DelegateeKeep {
+            graph,
+            holds: &holds,
+            bases_by_owner: &bases_by_owner,
+            derived_by_base: &derived_by_base,
+            by_owner_method: &by_owner_method,
+        };
+        for fs in &out.fanout_sets {
+            let (src, site, recorded) = (&fs.src, &fs.site_byte, &fs.cands);
             let Some(bound) = emitted.get(&(*src, *site)) else {
                 continue;
             };
@@ -5154,12 +5185,7 @@ pub fn resolve(
                         *a != *b
                             && *a != *src
                             && targets.get(a).is_some_and(|ts| ts.contains(b))
-                            // Rust: a wrapper holding the delegatee's type as
-                            // a field (`struct Store { inner: Core }`,
-                            // `Store::start` calling `self.inner.start()`)
-                            // forwards; a receiver may hold either type,
-                            // so the delegatee keeps its edge.
-                            && !holds.wraps(graph, *a, *b)
+                            && !keep.stays(*a, *b, &fs.name, &fs.receiver)
                     })
                 })
                 .collect();
@@ -9548,14 +9574,15 @@ fn narrow_owner_paths(
         .collect()
 }
 
-/// The field types of each Rust struct, by bare owner name, for the
-/// facade/delegatee narrowing: from [`FileFacts::field_types`] and the
-/// `self.<field>` local types the plugin records for each method (read
-/// with the method's owner). Rust only: in the other receiver-method
-/// languages the exemption added as many wrong candidates as right ones
-/// (a test gesture holding a pointer), so they keep the narrowing.
+/// The fields each class (Rust struct, Go struct, …) holds, by bare owner
+/// name, for the facade/delegatee narrowing: type -> the field names that
+/// hold it. Read from [`FileFacts::field_types`] and the per-method
+/// `self.<field>` / `this.<field>` local types the plugins record, which
+/// carry inherited fields too (`type_hints::inherit_member_fields` runs
+/// before this pass).
 struct MemberFieldTypes {
-    by_owner: HashMap<(String, String), std::collections::HashSet<String>>,
+    by_owner:
+        HashMap<(String, String), HashMap<String, std::collections::HashSet<String>>>,
 }
 
 impl MemberFieldTypes {
@@ -9568,66 +9595,305 @@ impl MemberFieldTypes {
             .next()
             .unwrap_or(t)
             .trim()
+            .trim_end_matches(['?', '!'])
             .to_string()
     }
 
+    /// The receiver prefix a language's per-method field entries carry.
+    fn field_prefix(lang: &str) -> Option<&'static str> {
+        match lang {
+            "rust" | "python" | "swift" | "lua" => Some("self."),
+            "javascript" | "typescript" | "dart" | "groovy" => Some("this."),
+            "php" => Some("$this->"),
+            "cpp" => Some("this->"),
+            _ => None,
+        }
+    }
+
     fn build(facts: &[FileFacts]) -> Self {
-        let mut by_owner: HashMap<(String, String), std::collections::HashSet<String>> =
-            HashMap::new();
-        let mut add = |lang: &str, owner: &str, ty: &str| {
+        let mut by_owner: HashMap<
+            (String, String),
+            HashMap<String, std::collections::HashSet<String>>,
+        > = HashMap::new();
+        let mut add = |lang: &str, owner: &str, field: &str, ty: &str| {
             let (o, t) = (Self::bare(owner), Self::bare(ty));
             if !o.is_empty() && !t.is_empty() && o != t {
-                by_owner.entry((lang.to_string(), o)).or_default().insert(t);
+                by_owner
+                    .entry((lang.to_string(), o))
+                    .or_default()
+                    .entry(t)
+                    .or_default()
+                    .insert(receiver_word(field));
             }
         };
         for f in facts {
-            if f.language != "rust" {
+            let lang = f.language.as_str();
+            if !RECEIVER_METHOD_LANGS.contains(&lang) {
                 continue;
             }
             for ft in &f.field_types {
-                add(&f.language, &ft.owner, &ft.type_name);
+                let field = ft
+                    .field
+                    .strip_suffix(cgg_core::DEREF_SUFFIX)
+                    .unwrap_or(&ft.field);
+                add(lang, &ft.owner, field, &ft.type_name);
             }
+            let Some(prefix) = Self::field_prefix(lang) else {
+                continue;
+            };
+            // Outside Rust the entries sit at their method's start.
+            let starts: HashMap<u32, &cgg_core::DefRecord> = if lang == "rust" {
+                HashMap::new()
+            } else {
+                f.definitions.iter().map(|d| (d.start_byte, d)).collect()
+            };
             for lt in &f.local_types {
-                let Some(field) = lt.var_name.strip_prefix("self.") else {
+                let Some(field) = lt.var_name.strip_prefix(prefix) else {
                     continue;
                 };
-                if field.contains(['.', '#', '>'])
+                if field.is_empty()
+                    || field.contains(['.', '#', '>', '-'])
                     || lt.type_name.is_empty()
                     || lt.type_name.starts_with(cgg_core::ARG_VAR_PREFIX)
                 {
                     continue;
                 }
-                // The innermost definition holding the entry's scope.
-                let owner = f
-                    .definitions
-                    .iter()
-                    .filter(|d| {
-                        d.start_byte <= lt.scope_byte && lt.scope_byte < d.end_byte
-                    })
-                    .min_by_key(|d| d.end_byte - d.start_byte)
-                    .and_then(|d| owner_from_qn(&d.qualified_name));
-                if let Some(o) = owner {
-                    add(&f.language, o, &lt.type_name);
+                let def = if lang == "rust" {
+                    // The innermost definition holding the entry's scope.
+                    f.definitions
+                        .iter()
+                        .filter(|d| {
+                            d.start_byte <= lt.scope_byte && lt.scope_byte < d.end_byte
+                        })
+                        .min_by_key(|d| d.end_byte - d.start_byte)
+                } else {
+                    starts.get(&lt.scope_byte).copied()
+                };
+                if let Some(o) = def.and_then(|d| owner_from_qn(&d.qualified_name)) {
+                    add(lang, o, field, &lt.type_name);
                 }
             }
         }
         Self { by_owner }
     }
 
-    /// Whether `facade`'s owner holds a field of `delegatee`'s owner type.
-    fn wraps(&self, graph: &Graph, facade: CallableId, delegatee: CallableId) -> bool {
-        let owner = |id: CallableId| {
-            graph.callables.get(&id).and_then(|n| {
-                owner_from_qn(&n.qualified_name)
-                    .map(|o| (n.language.clone(), Self::bare(o)))
-            })
-        };
-        let (Some((lang, a)), Some((_, b))) = (owner(facade), owner(delegatee)) else {
+    /// The (normalized) names of the fields through which `owner` holds a
+    /// `held`.
+    fn fields(
+        &self,
+        lang: &str,
+        owner: &str,
+        held: &str,
+    ) -> Option<&std::collections::HashSet<String>> {
+        self.by_owner
+            .get(&(lang.to_string(), owner.to_string()))
+            .and_then(|m| m.get(held))
+    }
+}
+
+/// A receiver or field name reduced for comparison: its last segment,
+/// lowercased, with sigils, underscores and a C++ `m_` prefix dropped
+/// (`self._client` -> `client`, `$this->repo` -> `repo`).
+fn receiver_word(s: &str) -> String {
+    let s = s.trim().trim_end_matches(['?', '!', ')', '(']);
+    let last = s.rsplit(['.', '>', ':']).next().unwrap_or(s);
+    let last = last
+        .strip_prefix("m_")
+        .filter(|r| !r.is_empty())
+        .unwrap_or(last);
+    last.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Whether a receiver word names a class: the class name itself, its
+/// last words (`manager` for `EntityManager`), the class name with a
+/// prefix (`userRepository` for `Repository`), or a shortening of its
+/// last word (`userRepo` for `UserRepository`).
+fn receiver_names_class(word: &str, recv_raw: &str, class: &str) -> bool {
+    let c: String = class
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if word.len() < 3 || c.is_empty() {
+        return false;
+    }
+    if word == c {
+        return true;
+    }
+    if word.len() >= 4 && (c.ends_with(word) || word.ends_with(&c)) {
+        return true;
+    }
+    // The receiver's last camel/snake word, a prefix of the class's.
+    let last_word = |s: &str| -> String {
+        let s = s.rsplit(['.', '>', ':']).next().unwrap_or(s);
+        let mut start = 0;
+        let chars: Vec<(usize, char)> = s.char_indices().collect();
+        for w in chars.windows(2) {
+            let ((_, a), (i, b)) = (w[0], w[1]);
+            if (a.is_lowercase() && b.is_uppercase()) || a == '_' {
+                start = i;
+            }
+        }
+        s[start..]
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let (rw, cw) = (last_word(recv_raw), last_word(class));
+    rw.len() >= 4 && cw.len() > rw.len() && cw.starts_with(&rw)
+}
+
+/// The exemptions from the facade/delegatee narrowing: when a facade
+/// candidate's body calls a delegatee candidate, the delegatee still
+/// keeps its edge for the site when the receiver may hold the
+/// delegatee's type itself.
+struct DelegateeKeep<'a> {
+    graph: &'a Graph,
+    holds: &'a MemberFieldTypes,
+    bases_by_owner: &'a HashMap<(String, String), Vec<String>>,
+    derived_by_base: &'a HashMap<(String, String), Vec<String>>,
+    by_owner_method: &'a HashMap<(String, String, String), Vec<CallableId>>,
+}
+
+impl DelegateeKeep<'_> {
+    fn stays(
+        &self,
+        facade: CallableId,
+        delegatee: CallableId,
+        name: &str,
+        receiver: &str,
+    ) -> bool {
+        let (Some(fa), Some(de)) = (
+            self.graph.callables.get(&facade),
+            self.graph.callables.get(&delegatee),
+        ) else {
             return false;
         };
-        self.by_owner
-            .get(&(lang, a))
-            .is_some_and(|ts| ts.contains(&b))
+        if fa.language != de.language {
+            return false;
+        }
+        let lang = de.language.as_str();
+        let (Some(a), Some(b)) = (
+            owner_from_qn(&fa.qualified_name).map(MemberFieldTypes::bare),
+            owner_from_qn(&de.qualified_name).map(MemberFieldTypes::bare),
+        ) else {
+            return false;
+        };
+        if a == b {
+            return false;
+        }
+        let rust = lang == "rust";
+        let fields = self.holds.fields(lang, &a, &b);
+        // Rust: a wrapper holding the delegatee's type as a field
+        // (`struct Store { inner: Core }`, `Store::start` calling
+        // `self.inner.start()`) forwards; a receiver may hold either type,
+        // so the delegatee keeps its edge.
+        if rust && fields.is_some() {
+            return true;
+        }
+        // Elsewhere, and for every inherited delegatee, the receiver must
+        // name the delegatee's side and not the facade's class: a newtype
+        // wrapper and a controller holding a collaborator look alike (a
+        // test gesture holding a pointer, a repository holding an entity
+        // manager), and so do a mixin a pointer never mixes in and one
+        // its receiver's class does. `gesture.up()` stays on
+        // `TestGesture.up`; `pointer.up()` may run either.
+        let word = receiver_word(receiver);
+        if word.is_empty() || receiver_names_class(&word, receiver, &a) {
+            return false;
+        }
+        // The field the facade holds the delegatee in
+        // (`this.repo.save()` beside `Service.save` calling
+        // `this.repo.save()`), or the delegatee's class
+        // (`repository.save()`, `dataSource.manager.save()`).
+        if !rust
+            && let Some(fields) = fields
+            && (fields.contains(&word) || receiver_names_class(&word, receiver, &b))
+        {
+            return true;
+        }
+        // The facade calls `super.m()` and another class inherits `m`
+        // unchanged (a Dart mixin used twice, a Python base class): a
+        // receiver named for the delegatee's class or that inheritor
+        // (`script.log_info()` for a `Script(BaseScript)`) runs the
+        // delegatee itself.
+        self.inherited_unchanged(lang, &a, &b, name)
+            .is_some_and(|heirs| {
+                receiver_names_class(&word, receiver, &b)
+                    || heirs
+                        .iter()
+                        .any(|c| receiver_names_class(&word, receiver, c))
+            })
+    }
+
+    /// Whether the delegatee's class is an ancestor of the facade's (the
+    /// facade calls `super.m()`), and another class inherits `m` from it
+    /// without overriding it (a Dart mixin, a Python mixin or base class
+    /// used by several classes): a receiver of that class runs the
+    /// delegatee itself.
+    fn inherited_unchanged<'s>(
+        &'s self,
+        lang: &str,
+        facade: &str,
+        delegatee: &str,
+        m: &str,
+    ) -> Option<Vec<&'s str>> {
+        let key = |o: &str| (lang.to_string(), o.to_string());
+        let declares = |o: &str| {
+            self.by_owner_method.contains_key(&(
+                lang.to_string(),
+                o.to_string(),
+                m.to_string(),
+            ))
+        };
+        // The delegatee's class among the facade's ancestors (depth 8).
+        let mut seen: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut frontier = vec![facade.to_string()];
+        let mut found = false;
+        for _ in 0..8 {
+            let mut next = Vec::new();
+            for o in &frontier {
+                for b in self.bases_by_owner.get(&key(o)).into_iter().flatten() {
+                    if b == delegatee {
+                        found = true;
+                    }
+                    if seen.insert(b.clone()) {
+                        next.push(b.clone());
+                    }
+                }
+            }
+            if found || next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        if !found {
+            return None;
+        }
+        let heirs: Vec<&str> = self
+            .derived_by_base
+            .get(&key(delegatee))
+            .into_iter()
+            .flatten()
+            .filter(|c| {
+                c.as_str() != facade
+                    && !declares(c)
+                    // No other direct base of `c` declares `m` itself.
+                    && self
+                        .bases_by_owner
+                        .get(&key(c))
+                        .into_iter()
+                        .flatten()
+                        .all(|o| o == delegatee || !declares(o))
+            })
+            .map(String::as_str)
+            .collect();
+        (!heirs.is_empty()).then_some(heirs)
     }
 }
 
