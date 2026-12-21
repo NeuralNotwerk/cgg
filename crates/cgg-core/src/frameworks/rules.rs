@@ -28866,12 +28866,12 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg does not parse `.vue` single-file components, so their `<script setup>` bodies, their template event bindings (`@click=\"onSave\"`, `v-on:submit=\"...\"`) and their lifecycle hooks are invisible. In the `.ts`/`.js` files cgg does read, the Options-API hooks (`mounted() {}`, in a file importing Vue) and the callbacks handed to onMounted / onUnmounted / watch / watchEffect are enumerated under `vue-lifecycle`; a component object's `methods:` and `computed:` members (called from its template), `computed(...)` getters and Vue Router's `router.beforeEach` / `beforeEnter` guards are not. Enumerate every .vue file and every component's `methods` by hand.",
+        gap: "cgg does not parse `.vue` single-file components, so their `<script setup>` bodies, their template event bindings (`@click=\"onSave\"`, `v-on:submit=\"...\"`) and their lifecycle hooks are invisible. In the `.ts`/`.js` files cgg does read, the Options-API hooks (`mounted() {}`, `setup()`, `data()`, `render()`, in a file importing Vue) and the callbacks handed to onMounted / onUnmounted / watch / watchEffect are enumerated under `vue-lifecycle`; a component object's `methods:` and `computed:` members (called from its template), `computed(...)` getters and Vue Router's `router.beforeEach` / `beforeEnter` guards are not. Enumerate every .vue file and every component's `methods` by hand.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
-    // Vue's lifecycle: an Options-API hook (`mounted() {}`) by name in a
-    // file importing Vue, and the callback a Composition-API hook or
+    // Vue's lifecycle: an Options-API hook (`mounted() {}`, `setup()`,
+    // `data()`, `render()`) by name in a file importing Vue, and the callback a Composition-API hook or
     // watcher is handed (`onMounted(() => …)`, `watch(src, onChange)`),
     // called bare.
     RuleSpec {
@@ -28904,6 +28904,9 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         base_types: NONE,
         methods: &[
+            "setup",
+            "data",
+            "render",
             "beforeCreate",
             "created",
             "beforeMount",
@@ -28943,12 +28946,12 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg does not parse `.vue` single-file components, so their `<script setup>` bodies, their template event bindings (`@click=\"onSave\"`, `v-on:submit=\"...\"`) and their lifecycle hooks are invisible. In the `.js`/`.mjs` files cgg does read, the Options-API hooks (`mounted() {}`, in a file importing Vue) and the callbacks handed to onMounted / onUnmounted / watch / watchEffect are enumerated under `vue-lifecycle`; a component object's `methods:` and `computed:` members (called from its template), `computed(...)` getters and Vue Router's `router.beforeEach` / `beforeEnter` guards are not. Enumerate every .vue file and every component's `methods` by hand.",
+        gap: "cgg does not parse `.vue` single-file components, so their `<script setup>` bodies, their template event bindings (`@click=\"onSave\"`, `v-on:submit=\"...\"`) and their lifecycle hooks are invisible. In the `.js`/`.mjs` files cgg does read, the Options-API hooks (`mounted() {}`, `setup()`, `data()`, `render()`, in a file importing Vue) and the callbacks handed to onMounted / onUnmounted / watch / watchEffect are enumerated under `vue-lifecycle`; a component object's `methods:` and `computed:` members (called from its template), `computed(...)` getters and Vue Router's `router.beforeEach` / `beforeEnter` guards are not. Enumerate every .vue file and every component's `methods` by hand.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
-    // Vue's lifecycle: an Options-API hook (`mounted() {}`) by name in a
-    // file importing Vue, and the callback a Composition-API hook or
+    // Vue's lifecycle: an Options-API hook (`mounted() {}`, `setup()`,
+    // `data()`, `render()`) by name in a file importing Vue, and the callback a Composition-API hook or
     // watcher is handed (`onMounted(() => …)`, `watch(src, onChange)`),
     // called bare.
     RuleSpec {
@@ -28981,6 +28984,9 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         base_types: NONE,
         methods: &[
+            "setup",
+            "data",
+            "render",
             "beforeCreate",
             "created",
             "beforeMount",

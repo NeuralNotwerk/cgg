@@ -303,6 +303,11 @@ fn vue_lifecycle_hooks_and_composition_callbacks() {
             "export const Hooks = { Chart: { mounted() { draw(); } } };\nfunction draw() {}\n",
         ),
         (
+            "src/panel.ts",
+            "import { h } from 'vue';\n\
+             export default {\n  setup() { boot(); },\n  render() { return h('div'); },\n};\nfunction boot() {}\n",
+        ),
+        (
             "src/files.js",
             "import fs from 'fs';\nimport { ref } from 'vue';\n\
              export function follow(p) { fs.watch(p, () => { reload(); }); }\nfunction reload() {}\n",
@@ -311,6 +316,16 @@ fn vue_lifecycle_hooks_and_composition_callbacks() {
     let g = graph(tmp.path());
     assert!(
         entered(&g, "vue-lifecycle::mounted", "mounted"),
+        "{:?}",
+        g.entries
+    );
+    assert!(
+        entered(&g, "vue-lifecycle::setup", "setup"),
+        "{:?}",
+        g.entries
+    );
+    assert!(
+        entered(&g, "vue-lifecycle::render", "render"),
         "{:?}",
         g.entries
     );
