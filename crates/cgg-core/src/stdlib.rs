@@ -1925,6 +1925,33 @@ pub const BUILTIN_CONTAINER_TYPES: &[(&str, &[&str])] = &[
     ("typescript", &["Array", "String"]),
 ];
 
+/// Python modules whose types name no one concrete object of the module:
+/// `Any`, `Self` and type variables, protocols and ABCs
+/// (`collections.abc.Mapping`), and attribute bags (`SimpleNamespace`,
+/// `argparse.Namespace`, mocks) whose members the program sets itself. A
+/// parameter annotated with one of them may hold an in-tree object.
+pub const PY_OPEN_TYPE_MODULES: &[&str] = &[
+    "typing",
+    "typing_extensions",
+    "collections.abc",
+    "abc",
+    "types",
+    "argparse",
+    "unittest.mock",
+    "mock",
+];
+
+/// Whether `module` (a Python import path) is, or is inside, one of
+/// [`PY_OPEN_TYPE_MODULES`].
+pub fn is_py_open_type_module(module: &str) -> bool {
+    PY_OPEN_TYPE_MODULES.iter().any(|m| {
+        module == *m
+            || module
+                .strip_prefix(m)
+                .is_some_and(|rest| rest.starts_with('.'))
+    })
+}
+
 /// Whether `name` is one of `lang`'s [`BUILTIN_CONTAINER_TYPES`].
 pub fn is_builtin_container_type(lang: &str, name: &str) -> bool {
     lang_table(BUILTIN_CONTAINER_TYPES, lang).contains(&name)

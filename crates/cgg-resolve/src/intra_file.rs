@@ -909,6 +909,19 @@ struct FileClasses {
     bases: std::collections::HashMap<String, Vec<String>>,
     /// Classes with a class record of their own.
     recorded: std::collections::HashSet<String>,
+    /// Python classes with a base a call computes (`class
+    /// A(make_base())`): which class that is is known only at run time,
+    /// so a chain through one is open.
+    computed: std::collections::HashSet<String>,
+}
+
+/// A Python base the plugin recorded as the call that computes it
+/// (`make_base()`, `six.with_metaclass(M, B)`), not a class name. Not
+/// Kotlin or Scala, whose `Base()` is the base class's constructor, nor
+/// Ruby, whose computed bases (`Struct.new(:a)`, `Data.define(:a)`) are
+/// the library's classes, never one of the file's.
+fn is_computed_base(language: &str, b: &str) -> bool {
+    language == "python" && b.contains('(')
 }
 
 /// A type as written in a class header, reduced to its simple name:
@@ -929,8 +942,17 @@ impl FileClasses {
                 continue;
             }
             out.recorded.insert(name.clone());
+            if c.base_types
+                .iter()
+                .any(|b| is_computed_base(&facts.language, b))
+            {
+                out.computed.insert(name.clone());
+            }
             let bases = out.bases.entry(name).or_default();
             for b in &c.base_types {
+                if is_computed_base(&facts.language, b) {
+                    continue;
+                }
                 let b = class_simple_name(b);
                 if !b.is_empty() && !bases.iter().any(|x| x == b) {
                     bases.push(b.to_string());
@@ -948,8 +970,17 @@ impl FileClasses {
             if owner.is_empty() {
                 continue;
             }
+            if d.base_types
+                .iter()
+                .any(|b| is_computed_base(&facts.language, b))
+            {
+                out.computed.insert(owner.to_string());
+            }
             let bases = out.bases.entry(owner.to_string()).or_default();
             for b in &d.base_types {
+                if is_computed_base(&facts.language, b) {
+                    continue;
+                }
                 let b = class_simple_name(b);
                 if !b.is_empty() && b != owner && !bases.iter().any(|x| x == b) {
                     bases.push(b.to_string());
@@ -1914,10 +1945,12 @@ pub fn link_file_with_cap(
                         .collect();
                     (spans, fns)
                 });
+                // So is one a call computes (`class A(make_base())`).
                 let open_chain = classes.with_ancestors(caller_class).iter().any(|b| {
-                    local_spans
-                        .get(b.as_str())
-                        .is_some_and(|v| v.iter().any(|&(s, e)| s <= at && at < e))
+                    classes.computed.contains(b.as_str())
+                        || local_spans
+                            .get(b.as_str())
+                            .is_some_and(|v| v.iter().any(|&(s, e)| s <= at && at < e))
                         || (free_fns.contains(b.as_str()) && !classes.is_class(b))
                 });
                 if open_chain {
