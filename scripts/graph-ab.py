@@ -31,9 +31,14 @@ times out on is NAMED and excluded from the diff, never averaged in.
 Graph output is deterministic, so runs execute in parallel; this tool
 measures NOTHING about latency (scripts/compare-release.py does).
 
-Results are cached in $CGG_AB_CACHE (default target/ab-cache) by binary
-sha256 and repo state, so a binary already run on an unchanged repo is
-not run again; GRAPH_AB_NO_CACHE=1 bypasses the cache.
+Results are cached in $CGG_AB_CACHE (default target/ab-cache) by build
+identity and repo state, so a build already run on an unchanged repo is
+never run again, whichever copy or rebuild of it is passed: the identity
+is `cgg --version` (crates/cgg/build.rs stamps it: `X.Y.Z` for an
+official build, `X.Y.Z (dev g<commit>[+d<diff>])` for any other, the
+diff hash covering uncommitted and untracked sources), and the binary's
+sha256 only when the version cannot be read or predates the stamp
+(0.11.0). GRAPH_AB_NO_CACHE=1 bypasses the cache.
 
 Null test: run with OLD_BIN == NEW_BIN; every diff must be empty.
 """
@@ -46,6 +51,7 @@ import concurrent.futures as cf
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -121,6 +127,66 @@ def bin_sha(bin_):
         return _sha_cache[bin_]
 
 
+_key_cache: dict = {}
+_VERSION = re.compile(
+    r"cgg (\d+)\.(\d+)\.(\d+)(?: \(dev (g[0-9a-f]+(?:\+d[0-9a-f]+)?)\))?"
+)
+# The first release whose --version tells a dev build from an official one.
+_STAMPED_SINCE = (0, 11, 0)
+
+
+def version_key(version):
+    """Cache key for a `cgg --version` line, or None when it cannot be
+    trusted to name one build (unreadable, or older than the stamp)."""
+    m = _VERSION.fullmatch(version.strip())
+    if not m or tuple(int(x) for x in m.group(1, 2, 3)) < _STAMPED_SINCE:
+        return None
+    base = "cgg-{}.{}.{}".format(*m.group(1, 2, 3))
+    return f"{base}-{m.group(4)}" if m.group(4) else base
+
+
+def bin_key(bin_):
+    """The cache directory name for a binary: its build identity, so every
+    copy and rebuild of one source shares results; the content hash only
+    when the identity cannot be read."""
+    with _cache_lock:
+        if bin_ in _key_cache:
+            return _key_cache[bin_]
+    try:
+        v = subprocess.run(
+            [bin_, "--version"], capture_output=True, text=True, timeout=30, check=False
+        ).stdout
+    except Exception:  # noqa: BLE001
+        v = ""
+    key = version_key(v) or bin_sha(bin_)
+    with _cache_lock:
+        _key_cache[bin_] = key
+    return key
+
+
+_legacy: dict = {}
+
+
+def legacy_dirs(key):
+    """Cache directories written before entries were keyed by identity
+    (named by content hash, BUILD.json recording the version) that hold
+    the same build, so their results are reused rather than recomputed."""
+    with _cache_lock:
+        if not _legacy:
+            _legacy["_"] = []
+            for d in sorted(os.listdir(CACHE)) if os.path.isdir(CACHE) else []:
+                bj = os.path.join(CACHE, d, "BUILD.json")
+                if re.fullmatch(r"[0-9a-f]{20}", d) and os.path.exists(bj):
+                    try:
+                        with open(bj) as f:
+                            k = version_key(json.load(f).get("version", ""))
+                    except (OSError, ValueError):
+                        k = None
+                    if k:
+                        _legacy.setdefault(k, []).append(os.path.join(CACHE, d))
+        return list(_legacy.get(key, []))
+
+
 def bin_identity(bin_):
     """sha256 + `--version` (which carries the build's commit and diff
     fingerprint for any non-release build, crates/cgg/build.rs). Written
@@ -146,7 +212,8 @@ def bin_sha_full(bin_):
 
 def record_identity(bin_):
     ident = bin_identity(bin_)
-    d = os.path.join(CACHE, bin_sha(bin_))
+    ident["cache_key"] = bin_key(bin_)
+    d = os.path.join(CACHE, ident["cache_key"])
     os.makedirs(d, exist_ok=True)
     p = os.path.join(d, "BUILD.json")
     if not os.path.exists(p):
@@ -204,15 +271,24 @@ def run_repo(side, bin_, name, path, out, dead):
     state = None if os.environ.get("GRAPH_AB_NO_CACHE") else repo_state(path)
     cdir = None
     if state:
-        cdir = os.path.join(CACHE, bin_sha(bin_), f"{name}@{state}")
-        cg, cd = os.path.join(cdir, "g.json"), os.path.join(cdir, "dead.json")
-        if os.path.exists(cg) and (not dead or os.path.exists(cd)):
-            _link(cg, g)
-            if dead:
-                _link(cd, dj)
-            with open(log, "a") as f:
-                f.write(f"cache hit {cdir}\n")
-            return side, name, 0, 0
+        key = bin_key(bin_)
+        cdir = os.path.join(CACHE, key, f"{name}@{state}")
+        for src in [cdir] + [
+            os.path.join(d, f"{name}@{state}") for d in legacy_dirs(key)
+        ]:
+            cg, cd = os.path.join(src, "g.json"), os.path.join(src, "dead.json")
+            if os.path.exists(cg) and (not dead or os.path.exists(cd)):
+                _link(cg, g)
+                if dead:
+                    _link(cd, dj)
+                if src != cdir:  # adopt a legacy entry under the identity
+                    os.makedirs(cdir, exist_ok=True)
+                    _link(cg, os.path.join(cdir, "g.json"))
+                    if os.path.exists(cd):
+                        _link(cd, os.path.join(cdir, "dead.json"))
+                with open(log, "a") as f:
+                    f.write(f"cache hit {src}\n")
+                return side, name, 0, 0
     rc = run(bin_, [path, "-t", "json", "-o", g, "--jobs", "4"], log)
     rcd = 0
     if dead:
@@ -320,13 +396,24 @@ def main():
     t0 = time.time()
     status = collections.defaultdict(dict)
     jobs = []
+    same = ident["old"]["cache_key"] == ident["new"]["cache_key"]
+    if same:
+        print(
+            f"old and new are one build ({ident['old']['cache_key']}): running it once",
+            file=sys.stderr,
+            flush=True,
+        )
+    passes = [("old", "new")] if not same else [("old",), ("new",)]
     with cf.ThreadPoolExecutor(a.parallel) as ex:
-        for name, path in repos.items():
-            jobs.append(ex.submit(run_repo, "old", a.old, name, path, a.out, dead))
-            jobs.append(ex.submit(run_repo, "new", a.new, name, path, a.out, dead))
-        for j in cf.as_completed(jobs):
-            side, name, rc, rcd = j.result()
-            status[name][side] = (rc, rcd)
+        for sides in passes:
+            jobs = [
+                ex.submit(run_repo, side, getattr(a, side), name, path, a.out, dead)
+                for name, path in repos.items()
+                for side in sides
+            ]
+            for j in cf.as_completed(jobs):
+                side, name, rc, rcd = j.result()
+                status[name][side] = (rc, rcd)
     elapsed = time.time() - t0
 
     # Closed together after the diff loop below.

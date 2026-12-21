@@ -41,7 +41,6 @@ Usage: compare-release.py OLD_BIN NEW_BIN [--out report.json] [--limit N]
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.util
 import json
 import os
@@ -66,21 +65,12 @@ NO_CACHE = bool(os.environ.get("COMPARE_NO_CACHE"))
 
 
 def binary_ident(binary: Path) -> str:
-    """`cgg-X.Y.Z` for an official build (bare version), else the sha256."""
-    try:
-        v = subprocess.run(
-            [str(binary), "--version"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        ).stdout.strip()
-    except Exception:  # noqa: BLE001
-        v = ""
-    m = re.fullmatch(r"cgg (\d+\.\d+\.\d+)", v)
-    if m:
-        return f"cgg-{m.group(1)}"
-    return "sha-" + hashlib.sha256(binary.read_bytes()).hexdigest()[:20]
+    """The build's identity (graph-ab.py `bin_key`): `cgg-X.Y.Z` for an
+    official build, `cgg-X.Y.Z-g<commit>[+d<diff>]` for a dev build, so a
+    copy or rebuild of one source is never timed twice; the content hash
+    (`sha-…`) only when the version cannot be read."""
+    key = _graph_ab.bin_key(str(binary))
+    return key if key.startswith("cgg-") else f"sha-{key}"
 
 
 CORPUS = Path(os.environ.get("CGG_BENCH_DIR", "/storage/cgg-test_repos"))
