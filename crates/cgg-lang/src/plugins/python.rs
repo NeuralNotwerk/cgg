@@ -341,6 +341,9 @@ impl<'a> Walker<'a> {
                             .registrar_aliases
                             .get(&context)
                             .cloned()
+                            .or_else(|| {
+                                self.ctx.wrapper_registrar(&context).map(str::to_string)
+                            })
                             .unwrap_or(context);
                         let extra = super::registrar::capture(
                             &self.ctx,
@@ -733,6 +736,51 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// A `def` decorated by an in-tree registrar wrapper (`@route("/x")`
+    /// where `def route(path): def deco(f): app.add_url_rule(path,
+    /// view_func=f) …`; `crate::ExtractCtx::wrapper_registrar`) is handed
+    /// to the registrar the wrapper forwards to, with the decorator's
+    /// first string as its route.
+    fn record_wrapper_decorators(&mut self, def: Node, simple: &str) {
+        let Some(p) = def.parent().filter(|p| p.kind() == "decorated_definition") else {
+            return;
+        };
+        let mut c = p.walk();
+        let decos: Vec<Node> = p
+            .children(&mut c)
+            .filter(|d| d.kind() == "decorator")
+            .collect();
+        for d in decos {
+            let Some(expr) = d.named_child(0) else { continue };
+            let (callee, call) = match expr.kind() {
+                "call" => match expr.child_by_field_name("function") {
+                    Some(f) => (f, Some(expr)),
+                    None => continue,
+                },
+                _ => (expr, None),
+            };
+            let Some(registrar) = self
+                .ctx
+                .wrapper_registrar(self.text(callee))
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let route = call
+                .map(|c| super::registrar::route_of(c, self.source))
+                .unwrap_or_default();
+            self.facts.references.push(RefRecord {
+                name: simple.to_string(),
+                receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
+                site_line: (def.start_position().row as u32) + 1,
+                site_byte: def.start_byte() as u32,
+                context: registrar,
+                route,
+                ..Default::default()
+            });
+        }
+    }
+
     fn record_function(&mut self, node: Node) {
         let Some(name_node) = node.child_by_field_name("name") else {
             return;
@@ -786,6 +834,7 @@ impl<'a> Walker<'a> {
             self.record_declarative_types(node, &qn);
         }
 
+        self.record_wrapper_decorators(node, &simple);
         self.facts.definitions.push(DefRecord {
             simple_name: simple,
             qualified_name: qn,

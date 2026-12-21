@@ -1077,7 +1077,124 @@ pub(crate) fn capture(
             r.name_arg = name.clone();
         }
     }
+    // A module-level function handing one of its own parameters to this
+    // registrar is a registrar wrapper: its callers register through it.
+    if let Some((wrapper, params)) = enclosing_wrapper(ctx, call, source)
+        && out.iter().any(|r| {
+            r.receiver_hint == VALUE_REF_HINT
+                && r.receiver_module.is_none()
+                && r.slot != cgg_core::QUALIFIER_SLOT
+                && params.contains(&r.name)
+        })
+        && !admits(ctx, &wrapper)
+    {
+        captured.wrappers.push(cgg_core::ViewRef {
+            kind: crate::REGISTRAR_WRAPPER_KIND.to_string(),
+            name: wrapper,
+            site_line: (call.start_position().row as u32) + 1,
+            site_byte: call.start_byte() as u32,
+            detail: context.to_string(),
+        });
+    }
     captured
+}
+
+
+/// The module-level function a registrar call sits in, with its
+/// parameter names, in the languages whose wrappers are followed
+/// (Python, JS/TS, Go). `None` inside a method, a nested function or a
+/// closure, and at module level.
+fn enclosing_wrapper(
+    ctx: &crate::ExtractCtx<'_>,
+    call: Node,
+    source: &[u8],
+) -> Option<(String, Vec<String>)> {
+    let text = |n: Node| n.utf8_text(source).ok().map(|t| t.trim().to_string());
+    let mut cur = call.parent()?;
+    let (func, name) = loop {
+        match (ctx.language, cur.kind()) {
+            ("python", "function_definition") => {
+                let top = |f: Node| -> Option<bool> {
+                    let mut up = f.parent()?;
+                    if up.kind() == "decorated_definition" {
+                        up = up.parent()?;
+                    }
+                    Some(up.kind() == "module")
+                };
+                if top(cur)? {
+                    break (cur, text(cur.child_by_field_name("name")?)?);
+                }
+                // A decorator factory: `def route(path): def deco(f):
+                // app.add_url_rule(path, view_func=f)`. The inner
+                // function's parameter is the decorated function; the
+                // outer one is what a `def` is decorated with.
+                let outer = cur.parent().filter(|b| b.kind() == "block")?.parent()?;
+                if outer.kind() != "function_definition" || !top(outer)? {
+                    return None;
+                }
+                break (cur, text(outer.child_by_field_name("name")?)?);
+            }
+            ("python", "lambda" | "class_definition") => return None,
+            (
+                "javascript" | "typescript",
+                "function_declaration" | "generator_function_declaration",
+            ) => {
+                let up = cur.parent()?;
+                if !matches!(up.kind(), "program" | "export_statement") {
+                    return None;
+                }
+                break (cur, text(cur.child_by_field_name("name")?)?);
+            }
+            ("javascript" | "typescript", "arrow_function" | "function_expression" | "function") => {
+                // `const addRoute = (p, h) => app.get(p, h)` at module level.
+                let decl = cur.parent().filter(|p| p.kind() == "variable_declarator")?;
+                let list = decl.parent()?;
+                let top = list.parent()?;
+                if !matches!(list.kind(), "lexical_declaration" | "variable_declaration")
+                    || !matches!(top.kind(), "program" | "export_statement")
+                {
+                    return None;
+                }
+                break (cur, text(decl.child_by_field_name("name")?)?);
+            }
+            ("javascript" | "typescript", "method_definition" | "class_body") => return None,
+            ("go", "function_declaration") => {
+                break (cur, text(cur.child_by_field_name("name")?)?);
+            }
+            ("go", "method_declaration" | "func_literal") => return None,
+            ("python" | "javascript" | "typescript" | "go", _) => {}
+            _ => return None,
+        }
+        cur = cur.parent()?;
+    };
+    let params = func.child_by_field_name("parameters")?;
+    let mut names = Vec::new();
+    let mut c = params.walk();
+    for p in params.named_children(&mut c) {
+        match p.kind() {
+            "identifier" => names.extend(text(p)),
+            // Go `h, g http.HandlerFunc`: every name before the type.
+            "parameter_declaration" => {
+                let mut pc = p.walk();
+                names.extend(
+                    p.children_by_field_name("name", &mut pc)
+                        .filter_map(|n| text(n)),
+                );
+            }
+            // Python `h: Callable`, `h=None`; JS/TS `h: Handler`, `h = f`.
+            _ => {
+                let first = p
+                    .child_by_field_name("name")
+                    .or_else(|| p.child_by_field_name("pattern"))
+                    .or_else(|| p.child_by_field_name("left"))
+                    .or_else(|| p.named_child(0));
+                if let Some(n) = first.filter(|n| n.kind() == "identifier") {
+                    names.extend(text(n));
+                }
+            }
+        }
+    }
+    (!names.is_empty() && name.len() >= 3).then_some((name, names))
 }
 
 /// What [`capture`] records for one registration: the handler values and
@@ -1087,6 +1204,9 @@ pub(crate) fn capture(
 pub(crate) struct Captured {
     pub(crate) refs: Vec<RefRecord>,
     pub(crate) factories: Vec<HandlerFactory>,
+    /// The registrar wrapper the call sits in, if it is one
+    /// ([`crate::REGISTRAR_WRAPPER_KIND`]).
+    pub(crate) wrappers: Vec<cgg_core::ViewRef>,
 }
 
 impl Captured {
@@ -1094,6 +1214,7 @@ impl Captured {
     pub(crate) fn into_facts(self, facts: &mut cgg_core::FileFacts) {
         facts.references.extend(self.refs);
         facts.handler_factories.extend(self.factories);
+        facts.view_refs.extend(self.wrappers);
     }
 }
 

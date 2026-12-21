@@ -244,6 +244,13 @@ impl<'a> Walker<'a> {
                         format!("{}.{}", r.receiver_hint, r.name)
                     };
                     self.facts.references.push(r);
+                    // A call of an in-tree registrar wrapper registers
+                    // through the registrar it forwards to.
+                    let context = self
+                        .ctx
+                        .wrapper_registrar(&context)
+                        .map(str::to_string)
+                        .unwrap_or(context);
                     let extra =
                         super::registrar::capture(&self.ctx, node, self.source, &context);
                     extra.into_facts(self.facts);

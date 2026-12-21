@@ -390,7 +390,12 @@ impl<'a> JsWalker<'a> {
         };
         match self.registrar_aliases.get(&callee) {
             Some(target) => target.clone(),
-            None => callee,
+            // A call of an in-tree registrar wrapper registers through
+            // the registrar it forwards to.
+            None => match self.ctx.wrapper_registrar(&callee) {
+                Some(target) => target.to_string(),
+                None => callee,
+            },
         }
     }
 
