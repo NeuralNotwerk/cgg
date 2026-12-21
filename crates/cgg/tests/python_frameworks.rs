@@ -506,8 +506,9 @@ fn aiohttp_server_routes_views_middlewares_and_signals() {
     ]);
     let nodes = entry_nodes(&g);
     // a, b, c, d, e, f, mw, mw2, on_prepare, ItemView.get/.post (through
-    // `add_view` and the base): the route is the path, never the method.
-    assert_entries(&err, "aiohttp", "network", 13);
+    // `add_view`; the base's route-less match merges into that route): the
+    // route is the path, never the method.
+    assert_entries(&err, "aiohttp", "network", 11);
     assert_entries(&err, "aiohttp-signals", "lifecycle", 2);
     for want in [
         "aiohttp::get('/a')",

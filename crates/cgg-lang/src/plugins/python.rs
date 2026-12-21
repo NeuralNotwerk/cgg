@@ -653,6 +653,26 @@ impl<'a> Walker<'a> {
             let Some(rhs) = a.child_by_field_name("right") else {
                 continue;
             };
+            // A URLconf's `handler404 = views.not_found` (or the dotted
+            // string `"app.views.not_found"`) names the view Django calls
+            // for that error: a registration under the variable's name.
+            let error_view = (node.parent().is_some_and(|p| p.kind() == "module"))
+                .then(|| a.child_by_field_name("left"))
+                .flatten()
+                .filter(|l| l.kind() == "identifier")
+                .map(|l| self.text(l))
+                .filter(|l| {
+                    cgg_core::frameworks::rules::DJANGO_ERROR_HANDLERS.contains(l)
+                })
+                .map(str::to_string);
+            if let Some(context) = &error_view
+                && rhs.kind() == "string"
+            {
+                if let Some(r) = self.dotted_string_ref(rhs, context) {
+                    self.facts.references.push(r);
+                }
+                continue;
+            }
             if !matches!(
                 rhs.kind(),
                 "dictionary"
@@ -673,10 +693,42 @@ impl<'a> Walker<'a> {
             ) {
                 continue;
             }
-            let refs =
-                super::registrar::capture_value_position(&self.ctx, rhs, self.source, "");
+            let refs = super::registrar::capture_value_position(
+                &self.ctx,
+                rhs,
+                self.source,
+                error_view.as_deref().unwrap_or(""),
+            );
             self.facts.references.extend(refs);
         }
+    }
+
+    /// A string naming a callable by its dotted path (`"app.views.f"`),
+    /// as a value handed to `context`: `f` through the qualifier
+    /// `app.views`. `None` for a string that is not such a path.
+    fn dotted_string_ref(&self, string: Node, context: &str) -> Option<RefRecord> {
+        let text = self.text(string).trim();
+        let inner = text
+            .strip_prefix(['"', '\''])
+            .and_then(|t| t.strip_suffix(['"', '\'']))?;
+        let (qualifier, name) = inner.rsplit_once('.')?;
+        let ident = |s: &str| {
+            !s.is_empty()
+                && !s.starts_with(|c: char| c.is_ascii_digit())
+                && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+        };
+        if !ident(name) || !qualifier.split('.').all(ident) {
+            return None;
+        }
+        Some(RefRecord {
+            name: name.to_string(),
+            receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
+            receiver_module: Some(qualifier.to_string()),
+            site_line: (string.start_position().row as u32) + 1,
+            site_byte: string.start_byte() as u32,
+            context: context.to_string(),
+            ..Default::default()
+        })
     }
 
     /// Attribute reads that could run a property getter, when the run

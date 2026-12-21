@@ -304,8 +304,20 @@ pub fn detect_with_templates(
 
     let declaration_roots = redirect_abstract_entries(graph, facts, &mut entries);
     most_specific_rule(&mut entries, graph, &all, &evidence);
+    // Rules that matched something before dedup: one whose every match
+    // went to another rule's entry on the same handler (the `aws-lambda`
+    // name convention under a powertools decorator) is not a gap.
+    let matched: HashSet<(String, String)> = entries
+        .iter()
+        .filter_map(|e| {
+            graph
+                .callables
+                .get(&e.target)
+                .map(|c| (e.framework.clone(), c.language.clone()))
+        })
+        .collect();
     dedup(&mut entries, graph);
-    let mut coverage = evidence.into_coverage(&all, &entries, graph);
+    let mut coverage = evidence.into_coverage(&all, &entries, graph, &matched);
     deploy::add_coverage(&mut coverage, &entries, &unmatched, graph);
     FrameworkOutcome {
         entries,
@@ -871,6 +883,7 @@ impl Detection {
         all: &[FrameworkRule],
         entries: &[FrameworkEntry],
         graph: &Graph,
+        matched: &HashSet<(String, String)>,
     ) -> FrameworkCoverage {
         let mut cov = FrameworkCoverage::new();
 
@@ -936,6 +949,14 @@ impl Detection {
             r.entries > 0
                 || rules::harness_globals_rank(&r.id, &r.language) != 1
                 || !named_harness.contains(&r.language)
+        });
+        // A rule whose matches all merged into another rule's entries
+        // found its handlers; it just does not name them. Nor is a rule
+        // the table names as silent when empty a gap.
+        cov.recognised.retain(|r| {
+            r.entries > 0
+                || !(matched.contains(&(r.id.clone(), r.language.clone()))
+                    || rules::silent_when_empty(&r.id, &r.language))
         });
         let mut i = 0;
         while i < cov.recognised.len() {
@@ -1883,6 +1904,7 @@ fn match_attributes(
     let own_file_only = rules::attributes_need_file_evidence(&rule.id, &rule.language);
     let yields_to = rules::attributes_yield_to(&rule.id, &rule.language);
     let folded_marker = rules::path_attribute_folds_into_verb(&rule.id, &rule.language);
+    let route_keyword = rules::attribute_route_keyword(&rule.id, &rule.language);
     for (id, node) in &graph.callables {
         if node.language != rule.language || node.synthetic {
             continue;
@@ -1979,6 +2001,10 @@ fn match_attributes(
                     &attribute_positional_string(attr).unwrap_or_default(),
                     &node.simple_name,
                 )
+            } else if let Some(key) = route_keyword {
+                let path = attribute_keyed_string(attr, key)
+                    .unwrap_or_else(|| node.simple_name.clone());
+                format!("{verb}(\"{path}\")")
             } else {
                 match attribute_route_arg(attr).or_else(|| folded_path.clone().flatten())
                 {
@@ -2150,6 +2176,15 @@ fn attribute_keyed_name(attr: &str) -> Option<String> {
         None
     }
     scan(attribute_args(attr)?, 0)
+}
+
+/// The string an attribute passes under keyword `key` (`url_path="x"`).
+fn attribute_keyed_string(attr: &str, key: &str) -> Option<String> {
+    split_top_level_args(attribute_args(attr)?)
+        .into_iter()
+        .filter_map(split_keyed)
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| quoted(v))
 }
 
 /// The first string an attribute passes positionally (Java's implicit
@@ -7429,15 +7464,54 @@ fn dedup(entries: &mut Vec<FrameworkEntry>, graph: &Graph) {
     // registered on a test fixture is still how a request reaches it,
     // and "the test runner calls it" must not evict that.
     // Shapes of equal rank stand side by side.
+    //
+    // A route-less entry never evicts a routed one: `@login_required`
+    // over a view says nothing of where it is served, and the `path()`
+    // that does is the entry. The routed entry stands, and the route-less
+    // one of the same framework merges into it.
     let mut best: HashMap<(CallableId, bool), u8> = HashMap::new();
+    let mut best_routed: HashMap<(CallableId, bool), u8> = HashMap::new();
     for e in entries.iter() {
         let rank = shape_rank(e.shape);
-        best.entry((e.target, e.kind == TrustKind::Test))
+        let key = (e.target, e.kind == TrustKind::Test);
+        best.entry(key)
             .and_modify(|r| *r = (*r).min(rank))
             .or_insert(rank);
+        if !e.route.is_empty() {
+            best_routed
+                .entry(key)
+                .and_modify(|r| *r = (*r).min(rank))
+                .or_insert(rank);
+        }
     }
     entries.retain(|e| {
-        best.get(&(e.target, e.kind == TrustKind::Test)) == Some(&shape_rank(e.shape))
+        let key = (e.target, e.kind == TrustKind::Test);
+        let rank = shape_rank(e.shape);
+        if e.route.is_empty() {
+            best.get(&key) == Some(&rank)
+        } else {
+            best_routed.get(&key) == Some(&rank)
+        }
+    });
+    let mut weakest_routed: HashMap<(CallableId, String), u8> = HashMap::new();
+    for e in entries.iter().filter(|e| !e.route.is_empty()) {
+        let rank = shape_rank(e.shape);
+        weakest_routed
+            .entry((e.target, e.framework.clone()))
+            .and_modify(|r| *r = (*r).max(rank))
+            .or_insert(rank);
+    }
+    // Merged: a route-less entry of a routed one's own framework that
+    // outranks it (the decorator over a `path()` view), or that only says
+    // the handler's class declares a base the rule names, is that entry
+    // described without its route.
+    entries.retain(|e| {
+        !e.route.is_empty()
+            || weakest_routed
+                .get(&(e.target, e.framework.clone()))
+                .is_none_or(|r| {
+                    *r <= shape_rank(e.shape) && e.shape != EntryShape::BaseType
+                })
     });
 
     // Then one entry per (target, framework, route). Two rules can
@@ -8645,6 +8719,46 @@ mod tests {
         dedup(&mut v, &Graph::new());
         let got: Vec<&str> = v.iter().map(|e| e.framework.as_str()).collect();
         assert_eq!(got.len(), 2, "{got:?}");
+    }
+
+    // A route-less decorator over a routed view merges into the route of
+    // its own framework, and evicts no other framework's route.
+    #[test]
+    fn a_route_less_attribute_does_not_evict_a_route() {
+        let route = FrameworkEntry {
+            framework: "django".into(),
+            kind: TrustKind::Network,
+            shape: EntryShape::Registrar,
+            route: "path(\"x/\")".into(),
+            target: CallableId::new(7),
+            target_name: "views.v".into(),
+            evidence: "registrar".into(),
+            file: FileId::new(0),
+            site_line: 1,
+            node: true,
+        };
+        let mut deco = route.clone();
+        deco.shape = EntryShape::Attribute;
+        deco.route = String::new();
+        let mut v = vec![route.clone(), deco.clone()];
+        dedup(&mut v, &Graph::new());
+        let got: Vec<&str> = v.iter().map(|e| e.route.as_str()).collect();
+        assert_eq!(got, ["path(\"x/\")"]);
+        let mut other = deco;
+        other.framework = "celery".into();
+        let mut v = vec![route.clone(), other];
+        dedup(&mut v, &Graph::new());
+        assert_eq!(v.len(), 2, "{v:?}");
+        // A base-type entry beside a route of its framework at the same
+        // rank (a router's viewset method) merges too.
+        let mut routed = route;
+        routed.shape = EntryShape::BaseType;
+        let mut bare = routed.clone();
+        bare.route = String::new();
+        let mut v = vec![routed, bare];
+        dedup(&mut v, &Graph::new());
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(!v[0].route.is_empty());
     }
 
     #[test]
