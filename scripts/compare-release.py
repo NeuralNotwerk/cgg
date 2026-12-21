@@ -28,7 +28,10 @@ the MINIMUM is taken (interference only ever adds time).
 A binary is measured ONCE per repo state, never again: each build's
 latency, counts and dead-code findings are cached in
 $CGG_AB_CACHE/compare (default target/ab-cache/compare), keyed by the
-binary's identity (an official build's `cgg X.Y.Z`, else its sha256) and
+build's identity (graph-ab.py `bin_key`: `cgg-X.Y.Z` for an official
+build, `cgg-X.Y.Z-g<commit>[+d<diff>]` for a dev build, the sha256 only
+when the version is unreadable), so no copy or rebuild of one build is
+timed twice, and
 the repo's git HEAD + `git status`. The baseline release was measured by
 the previous release, so a release times only its own new build. The two
 sides' samples may come from different days; a per-repo delta is a

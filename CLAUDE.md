@@ -220,7 +220,8 @@ The order in `analyze_in_pool` (`crates/cgg/src/lib.rs`, phase comments
   `lib_api.rs::output_does_not_depend_on_worker_count`).
 - **`analyze` does no I/O** beyond reading source: no writes, no
   stdout/stderr, no `process::exit` (`lib_api.rs::analyze_writes_nothing`).
-  `emit.rs` is the only place a file descriptor is touched.
+  `emit.rs` is the only place the library touches a file descriptor
+  (`main.rs` also prints the `--profile` table to stderr).
 - **One rayon pool per call**, never a global pool. Analysis threads get a
   128 MiB stack, and files deeper than `MAX_TREE_DEPTH` are skipped as
   `TooDeep`, because a stack overflow cannot be caught.

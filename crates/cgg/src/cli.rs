@@ -206,15 +206,12 @@ pub struct Cli {
     /// output fits. A run that already fits is left completely alone, so
     /// this is safe to leave on in a wrapper script.
     ///
-    /// BUDGET IS AN ESTIMATE. cgg ships no tokenizer (it would cost more
-    /// than the rest of the binary), so the count is
-    /// `max(words * 2.5, bytes / 1.8)`. The divisor is measured, not a
-    /// rule of thumb: measured mermaid runs 1.76-2.14 bytes per token with
-    /// hashed node ids and 2.08-2.51 with numbered ones, because node ids
-    /// and `::`-dense names dominate it. It sits near the bottom of that
-    /// range deliberately, so the estimate is usually a bound with slack
-    /// rather than a midpoint you can land over (the densest documents
-    /// can under-count by about 2%).
+    /// BUDGET IS AN ESTIMATE. cgg ships no tokenizer vocabulary (it would
+    /// cost more than the rest of the binary). The rendered text is split
+    /// the way the `o200k_base` pre-tokenizer splits it, and each piece is
+    /// charged from a cost table fitted offline over 516 cgg outputs in
+    /// every format, then scaled up 6% so the estimate errs high: a bound
+    /// with slack rather than a midpoint you can land over.
     ///
     /// Every run that rolls up says so on stderr, in the graph itself,
     /// and in the audit log.

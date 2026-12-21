@@ -2,7 +2,7 @@
 """Fail the commit when README.md disagrees with the code.
 
 When this runs:
-  - Automatically on every commit, by `.githooks/pre-commit` (last step,
+  - Automatically on every commit, by `.githooks/pre-commit` (step 6 of 8,
     after all README patchers have run, so what it checks is the
     post-patch state).
   - Safe to run by hand from the repo root any time:

@@ -42,8 +42,8 @@ echo "[cgg pre-commit] cargo build --release -p cgg"
 cargo build --release -p cgg --quiet
 
 # Publish the freshly-built binary to a PATH location so anything else
-# on the system (agents, ad-hoc invocations, sibling repos like
-# neurosymbolic_kb) picks up the same code we're about to commit.
+# on the system (agents, ad-hoc invocations, sibling repos) picks up the
+# same code we're about to commit.
 # Honors CGG_INSTALL_DIR; defaults to ~/.local/bin which is on the
 # user's PATH. Uses `install` so the new binary appears atomically.
 # `-`, not `:-`: an explicitly empty CGG_INSTALL_DIR="" is the documented
