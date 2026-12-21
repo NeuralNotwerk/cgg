@@ -8,7 +8,7 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
-## [0.20.2] - unreleased
+## [0.20.2] - 2026-12-21
 
 A documentation and front-end release. Thirteen reviewers checked every
 user-facing document and every in-code help text against the code and
@@ -106,11 +106,33 @@ parentheses are labelled.
 
 ### Performance
 
-RELEASE-PERF-PLACEHOLDER
+On the changed paths, before release: the front-end and Node changes do
+not touch analysis (cgg's own source gives byte-identical `-t json`
+before and after); the paren-less SQL and Objective-C changes were run
+with `scripts/graph-ab.py` over the repos that reach them (9 Groovy and
+Scala SQL repos, 26 Objective-C repos).
+
+Release comparison against v0.20.1 (`scripts/compare-release.py`, all
+500 corpus repos, `--jobs 1`; 0.20.1's timings read from the cache its
+release left, only 0.20.2 timed): 604.3 s → 605.9 s (+0.3%), 105 repos
+faster, none past the max(10%, 1 s) runway. The median per-repo delta is
++4.8% (+16 ms), a fixed offset that is largest on the smallest repos and
+does not grow with repo size, so it reads as the two runs' machine state,
+not added work; the largest absolute change is zig-zig, 20.5 s → 21.5 s
+(+4.8%).
 
 ### Corpus
 
-RELEASE-CORPUS-PLACEHOLDER
+- Default graph: nodes, edges and entry points identical in all 500
+  repos.
+- `--dead-code`: findings changed only in the three Objective-C repos
+  with superclass or protocol overrides: app-sequelace-appkit 2,064 →
+  2,033, objc-afnetworking 103 → 96, app-simplenote-coredata 1,131 →
+  1,130.
+- `--externals=all`: app-openboxes-grails 73,029 → 72,967 sites and
+  app-streama-grails 18,071 → 18,070, the Groovy SQL double count
+  removed. One correct `jpa` site in app-openboxes-grails is now hidden
+  by a pre-existing by-name guessed edge on the same line (in BACKLOG).
 
 ## [0.20.1] - 2026-12-20
 

@@ -405,8 +405,9 @@ pub struct Cli {
     /// → each implementation), tagged `dynamic`/low-confidence. Also
     /// fans class overrides out from inherited methods of the same name
     /// (Python, Java, C#, Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP,
-    /// Ruby, Solidity, QL), Go interface methods to the types that satisfy
-    /// them, Kotlin `expect` declarations to their `actual`s, and Clojure
+    /// Ruby, Solidity, QL), Objective-C superclass, protocol and category
+    /// methods to each override or adopter of the same selector, Go
+    /// interface methods to the types that satisfy them, Kotlin `expect` declarations to their `actual`s, and Clojure
     /// protocols and multimethods to their implementations. The exact
     /// call-site → declaration edge is always emitted; this flag adds the
     /// over-approximated fan-out. Off by default; `--dead-code` turns it

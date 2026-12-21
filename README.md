@@ -173,7 +173,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | `--stack-graphs` | auto | No effect — accepted for compatibility (see Limitations) |
 | `--dead-code` | off | Report callables nothing appears to call. **Best effort — every finding is a hypothesis**. Turns on `--reference-edges` and `--dynamic-dispatch`, so the graph carries `ref` and `dyn` edges, and turns off `--include-external` / `--include-stdlib` |
 | `--dead-code-format` | text | `text` (ranked, agent-readable) or `json` (`cgg.deadcode.v1`). Sets the sidecar extension: `.deadcode.txt` / `.deadcode.json` |
-| `--dead-code-report` | sidecar | Force the report to a specific file. Without `-o`, `text` goes to stderr and `json` needs this flag |
+| `--dead-code-report` | sidecar | Force the report to a specific file. Without `-o`, `text` goes to stderr and `json` needs this flag or `--no-graph` (which sends it to stdout) |
 | `--dead-code-confidence` | high | Lowest confidence band to show; withheld counts always printed |
 | `--roots` | auto | Declared roots / accepted findings (TOML). Defaults to the nearest `cgg-deadcode.toml` |
 | `--write-roots` | off | Emit a baseline accepting every current finding, in place of the graph. Implies `--dead-code` |
@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(10097 callables, 33925 edges, 8853 cross-file, 1258ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(10097 callables, 33925 edges, 8853 cross-file, 1431ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -2013,9 +2013,11 @@ the corpus (the 0.20.0 CHANGELOG entry); recall was not measured:
 The languages with no SQL client, or whose query language is not SQL
 (Apex's SOQL), are listed with the reason in `cgg_core::stdlib::SQL_NA`.
 Not read: SQL query files (SQLDelight `.sq`, sqlc `query.sql`,
-HugSQL/YeSQL, MyBatis mapper XML), Groovy command calls without
-parentheses (`sql.execute q`), and a database client spawned from another
-language (`subprocess.run(["psql", "-c", …])`).
+HugSQL/YeSQL, MyBatis mapper XML), a Groovy command call without
+parentheses whose SQL is a bare variable (`sql.execute q`; with
+parentheses, `sql.execute(q)` is labelled `dynamic-sql:parameter`), and
+a database client spawned from another language
+(`subprocess.run(["psql", "-c", …])`).
 
 ## Framework entry points
 

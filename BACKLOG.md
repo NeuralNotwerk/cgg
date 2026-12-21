@@ -604,6 +604,9 @@ Left for later releases:
 - **cgg-taint-trace `global:` selectors**: the README says paths are
   matched "up to three segments"; check against the engine's
   `MAX_PATH_SEGMENTS` (four after the root) and the global-read reader.
+- **Groovy `sql.execute q`** (paren-less, SQL in a bare variable) gets
+  no label, while `sql.execute(q)` is `dynamic-sql:parameter`; the
+  0.20.2 command-expression reader only admits literal SQL text there.
 - **Node: a wrongly typed option element throws synchronously** from
   `analyze()` (napi converts arguments before the promise exists) instead
   of rejecting the promise.
