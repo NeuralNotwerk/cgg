@@ -11,7 +11,9 @@ or narrowed theirs and added the gaps they left, the same day; the
 0.19.2 fixes on `integrate/0192` on 2026-12-18. On 2026-12-21, against
 0.20.2 (`330d1204`), every bullet was re-audited for completion to ICD 203
 sourcing standards (code at HEAD plus a pinning test or a fixture run);
-completed bullets were deleted and partly done ones narrowed. When an item ships,
+completed bullets were deleted and partly done ones narrowed. The P0/P1
+round on `integrate/p0p1` (`484b1a08`) did the same for its items on
+2026-12-21, and added the gaps it left. When an item ships,
 delete its bullet here and describe it in `CHANGELOG.md`.
 Within each section the most impactful items come first.
 
@@ -48,73 +50,43 @@ Nix, Starlark, Fortran, VHDL/Verilog, Apex, QL, Lean, Kivy, Assembly.
 Wrong or missing edges in the default graph, in the most-written code.
 
 - Closures and lambdas belong to the enclosing function
-- TS/JS arrow functions passed at module scope get no callable node
-- TS locals assigned from a bare call are not typed from its declared
-  return type
-- Computed TS types on function locals and `this.` fields
-- An in-tree instance imported from another module keeps its by-name
-  reading
-- A package's `types`/`main` naming a build directory
-- Object-literal handlers are not callables; `.bind` handlers
-- `new ns.T()` fans out; TS `namespace` `import x = A.B`
-- Bound methods through untyped receivers [Python]
-- Builtin-container typing remainders; Keyword values credit by name;
-  Computed bases are not open chains [Python]
+- Namespace-qualified TS calls resolve nothing
+- Bound methods through untyped receivers; Builtin-container typing
+  remainders [Python]
 - Java/C# interface-typed receiver binding a lone in-file implementation
-- Typed receiver to an inherited method; Inherited field types; Bare
-  field names are not typed [Java]
-- `member_of_calling_class` ignores arity
-- Inherited lookup through an empty subclass
-- Generic and aliased bases; Bases split across declarations;
-  Member-less bases
-- Override edges into test subclasses
-- Overrides of outside contracts cap at `medium`
-- Facade narrowing drops field-held delegatees outside Rust
-- Top-level cross-file calls credit nothing
-- Per-file gating for the remaining languages
+- Java qualified local types are not recorded; Kotlin/Java locals copied
+  from a field stay untyped
 
 ### P1: the most-used T1 frameworks and test runners
 
 False dead code and missing entry points in the frameworks most T1
-projects use.
+projects use, and engine hardening every run depends on.
 
-- React; File-convention frameworks (Next.js and kin); Vue and Svelte;
-  Angular; NestJS
-- Express route-less `use` through other receivers; JS/TS registrar
-  shapes; Route objects and controller tuples
-- Test harness shapes [JS/TS]; AVA, bun:test, node-tap, QUnit, Deno.test
-- Web rule rows (Python); django CBV/DRF hooks; Rails `scope`/`namespace`
-  and Django `include` prefixes; A decorator entry evicts the `path()`
-  route
-- pytest and unittest gaps; celery signals and Task hooks; Library rule
-  rows (Python)
-- Spring implicit single-constructor injection; `spring-context` misses
-  container callbacks; Container callbacks (`servlet`, `spring`);
-  Class-level route prefixes and double nodes
-- JVM test rules miss documented shapes; Lombok `onConstructor`;
-  Persistence and service loading; Spring messaging and GraphQL;
-  `java-concurrent` misses executor callbacks; Non-Spring server
-  annotations
-- Android rows miss callbacks; No rows for Android adapters, listeners,
-  ViewModel, FCM
-- Stale rule gap text; Stale gap texts and headers; Stale test-rule
-  `gap` prose [Docs] — cgg tells users it cannot do what it does
-- Path-less registrations left; Path gates for registrars; Route
-  extraction in `route_for`; Registrar wrapper propagation; Constructed
-  handler objects; Curried registrars; String-named members
-- Cypress `overwrite` fan-out; JS/TS coincidental roots in vendored code
+- Files read outside the walked set (security hardening)
+- Vue component members and router guards; File-convention leftovers;
+  NestJS `@Injectable()` constructors are not rooted; Angular template
+  member paths
+- Route objects without a method [JS/TS]
+- Route extraction in `route_for`; Registrar wrappers beyond one level;
+  Constructed handler objects without a methods row; String-named
+  members outside PHP
+- `META-INF/services` provider files
+- Stale rule gap text [Docs] — cgg tells users it cannot do what it does
+- Copied JS libraries outside vendor directories still root by name
 
 ### P2: core resolution in T2
 
-- C#: `global using` hides frameworks; `global using` scope in the
-  resolver; C# `global using static`; Top-level statements have no
-  default callable; Accessors and ABP protected overrides read `medium`
-  dead; Attribute cap skips files with several outside namespaces
+- C#: Per-file gating left (C#, Scala, C, Ruby lib mixins); `global
+  using` hides frameworks; `global using` scope in the resolver; C#
+  `global using static`; Top-level statements have no default callable;
+  Accessors and ABP protected overrides read `medium` dead; Attribute cap
+  skips files with several outside namespaces
 - Go: `base_types` never match in Go; Interface-satisfaction matcher
   (Go); `/vN` module paths name the wrong package; Go struct-field
   function values carry no context
-- C++: Unqualified lookup in a member body; Typed lookups fall back to
-  by-name `guessed-type` for external types; No `ClassDecl` for C++;
+- C++: C++ lambda parameters are not typed; Unqualified lookup in a
+  member body; Typed lookups fall back to by-name `guessed-type` for
+  external types; No `ClassDecl` for C++;
   `T x;` makes no constructor edge; C++ field chains; Macro-made
   free-function callers; C++ namespace macros; `internal::` namespace
   functions
@@ -123,11 +95,10 @@ projects use.
   still misread; C-family value references; Ambiguous macro
   invocations; Include-copy edge cases; Includes through variables
 - PHP: PHP copies narrow by distance only; Untyped `$helper->describe()`
-  reaches nothing; PHP magic methods are never roots; PHP
-  `call_user_func`; Registrar arguments (PHP)
+  reaches nothing; PHP magic methods are never roots
 - Kotlin: A renamed import binds nothing; Same-package bare calls bind
   at `medium` only; Top-level `val` instances used from another file are
-  by-name; Kotlin `typealias`; Kotlin trailing lambda in arity
+  by-name; Kotlin `typealias` return types; Kotlin trailing lambda in arity
   narrowing; Kotlin getters, enclosing members, companions; `operator
   fun` members have no caller; `fun f() = 1 fun g()` on one line
 - Rust: `use` inside an inline `mod`; `XProxy::new(..).await?` locals
@@ -149,21 +120,23 @@ projects use.
   rule; eBPF and in-tree registration macros
 - PHP: Rule rows (PHP); Docblock annotations; codeception, behat;
   PHP/Ruby/C# tool registrations
-- Kotlin: General Kotlin lambdas and coroutine bodies; Kotest and Spek
-  are silent; Ktor modules named in `application.conf`
+- Kotlin: Kotlin framework-constructed classes; General Kotlin lambdas
+  and coroutine bodies; Kotest and Spek are silent; Ktor modules named
+  in `application.conf`
 - Rust: Rust test harness shapes; tonic matches only the qualified
   spelling; rocket misses `#[launch]`; Rule rows (Rust); Rust detection
   reads only `use`; RPC trait services, warp
-- Java registrar arguments; Java user `[[framework]]` registrars capture
-  no handler; Jakarta CDI observers; CDI observer methods
+- Java user `[[framework]]` registrars capture no handler; Jakarta CDI
+  observers; CDI observer methods
 
 ### P4: opt-in features over T1 and T2
 
 By feature use: `--externals` and SQL labels, then channels, then JSON
 consumers, then cgg-taint-trace.
 
-- `--externals` attribution errors; `--externals` guesses grow surer
-  with fewer visible imports; Member chains that cross libraries;
+- `--externals` attribution errors; Inline-closure hand-offs under
+  `--externals`; `--externals` guesses grow surer with fewer visible
+  imports; Member chains that cross libraries;
   Receiver-follower gaps; `--externals`: imported receivers left after
   0.19.4; `--externals`: a chain through a member of another type keeps
   the head's library; DB connection and cursor locals; Callback
@@ -175,10 +148,11 @@ consumers, then cgg-taint-trace.
   in-tree edge hides an `--externals` SQL site; SQL query files; Two SQL
   libraries in one file sharing a callee; Class-level JVM SQL
   annotations; Database clients spawned from another language
-- Channels: HTTP clients to Rails actions; tRPC server-side callers;
-  GraphQL gaps; gRPC-js and Connect servers; Queue gaps; JS queue
-  consumers; In-process event gaps; Node schedulers and job queues;
-  GraphQL and gRPC server rows still missing
+- Channels: Computed and registered mount prefixes; HTTP clients to
+  Rails actions; tRPC server-side callers; GraphQL gaps; gRPC-js and
+  Connect servers; Queue gaps; JS queue consumers; In-process event
+  gaps; Node schedulers and job queues; GraphQL and gRPC server rows
+  still missing
 - JSON consumers: JSON metrics after `--filter`/`-n`; Rolled-up JSON
   lists no unresolved records; The callee text (or span) on every call
   record; The language-marker classification is not in `-t json`
@@ -225,32 +199,37 @@ Assembly, in that order; resolution before frameworks within each.
 
 ## Wrong or overconfident edges (fix first)
 
-- **Cypress `overwrite` fan-out.** Since 0.19.2 `cy.x()` dispatches to
-  the registered handlers (`cypress-command`); a command overwritten in
-  several support files still fans out to every wrapper, and calls the
-  pass links leave no audit bucket entry.
+- **Cypress command calls leave no audit bucket entry.** A `cy.x()` the
+  `cypress-command` pass links has no unresolved-audit record of the pass
+  that bound it.
 - **Java/C# interface-typed receiver binding a lone in-file implementation.**
   A receiver typed by an interface may bind the one implementation in the
   calling file at `high` rather than the declaration; unmeasured, so check
-  on the corpus before deciding it is wrong.
-- **Per-file gating for the remaining languages.** In Ruby, PHP, C#, Dart,
-  Scala, Elixir, Perl, Erlang, Haskell and C, one import enables a rule
-  language-wide (rails takes Sinatra routes); prefer the most specific rule.
-- **Path-less registrations left.** 0.19.2 gates route-less middleware
-  per router (gin, echo, fiber, chi, polka, hono, Vapor `use:`); Socket.IO
-  `io.use(fn)` and Bull `process(fn)` still mint nothing, chi routes with
-  no method are not read, and `Cache::get('x')` still passes the gate.
-  Watch other route-less non-`use` verbs on the corpus.
+  on the corpus before deciding it is wrong. Not reproduced on fixtures
+  (field, `this.` field, cast, `var`), which bind the interface
+  declaration at `high` (P0 round, 2026-12-21); a corpus measurement is
+  still to do.
+- **Per-file gating left (C#, Scala, C, Ruby lib mixins).** Ruby, PHP,
+  Dart, Elixir, Perl, Erlang and Haskell are gated since the P0 round. C#
+  needs the project's `<Using Include>` and `global using`s (csproj,
+  props, SDK implicit usings) read as evidence; Scala needs in-tree value
+  imports (`import profile.api._` of a self-type) and package objects; C
+  rules' verbs are library-prefixed and their headers arrive through SDK
+  headers, so C may stay tree-scoped. Ruby still loses callbacks and
+  routes written in a module or block that a class mixes in or extends
+  (`included do … end` in `lib/` of a non-Rails layout, Padrino's
+  `App.controllers do`, grape-swagger's `DocMethods`): a class-chain unit
+  would recover them.
 - **Durable Objects without `extends`.** JS worker rules enter only the
   default export since 0.19.2; a Durable Object class that does not
   extend `DurableObject` is not entered.
-- **Rails `scope`/`namespace` and Django `include` prefixes.** HTTP
-  mounts (`http-mount`) join Go, Express, FastAPI/Flask, Laravel, ASP.NET
-  and NestJS prefixes; Rails `scope`/`namespace` paths, Django
-  `include()`, Fastify `register(…, { prefix })` and a nested blueprint
-  whose prefix is given only at `register_blueprint` are not joined, so
-  their routes match clients only by suffix. A computed mount links
-  nothing (ombi lost 43 true links, coolify 35).
+- **Computed and registered mount prefixes.** A computed mount
+  (`app.use(prefix + '/x', r)`, `url_prefix=f"/{v}"`) still links
+  nothing (ombi, coolify). hapi prefixes are recorded but inert, and a
+  Fastify `register(plugin, { prefix })` prefix for an in-file plugin
+  function is not applied. Rails `scope module:`/`controller:` with no
+  path and `scope "(:locale)"` are skipped. A routes file mounted at more
+  than one prefix keeps its local path in the entry name.
 - **CodeIgniter 3 `routes.php`** (`$route['x'] = 'c/m'`) is not read.
 - **devise-omniauth enters every public member** of the callbacks
   controller, not only provider actions.
@@ -258,21 +237,9 @@ Assembly, in that order; resolution before frameworks within each.
   not cap a dead finding as `implements-external-contract`.
 - **Mojolicious test callbacks.** 0.19.2 lost 3 `high` edges into Mojo
   test callbacks (`$t->get_ok` handlers); check whether they were right.
-- **Facade narrowing drops field-held delegatees outside Rust.** 0.19.1
-  exempts a delegatee whose type the facade's class holds as a field
-  (`MemberFieldTypes`) in Rust only. For the other `RECEIVER_METHOD_LANGS`
-  the exemption added ~14k `medium` edges on the corpus, about half wrong:
-  TypeORM `userRepo.save` → `EntityManager.save` is right, Flutter
-  `gesture.up` → `TestPointer::up` is wrong 1,946 times. It needs a way
-  to tell a newtype wrapper from a controller holding a collaborator
-  (this also covers the older typeorm `EntityManager.save` drop).
-- **Override edges into test subclasses.** `cross-file:override` (0.19.2)
-  links a dispatched own-member call to every override below, test
-  subclasses included; gate those to test callers.
-- **`member_of_calling_class` ignores arity.** A bare call to an
-  overloaded member of the calling class can bind the wrong overload.
-- **Inherited lookup through an empty subclass** stays `medium` where one
-  ancestor declares the member.
+- **Empty-subclass lookup in Ruby and Scala** stays `medium`: neither
+  types a receiver from construction, so the member-less class never
+  enters the lookup; PHP gives no edge either way.
 
 ### Found in the 0.15.1 matrix re-check (2026-12-04)
 
@@ -294,6 +261,17 @@ first touch.
   edges; 07 is shaped to one library; 08 adds a `--c-profile` mechanism
   and 09 depends on 07/08. The drafted review comments
   (`target/scratch/0191/pr42/review-comments.md`) are not yet posted.
+- **Files read outside the walked set.** Extraction still reads files
+  the walker never admitted: `plugins/markup.rs` reads the XAML/Razor
+  file beside a code-behind, `plugins/manifest.rs` looks up
+  `package.json` and `go.mod` up the directory chain, `plugins/rust.rs`
+  looks up `Cargo.toml` up the chain, and `cgg/src/lib.rs` `read_dir`s a
+  Salesforce LWC/Aura bundle directory. None of these passes the
+  walker's deny list, ignore files or symlink guards, and the chain
+  lookups can leave the scan root. Route them through the `TreeFiles`
+  gate (`cgg_lang::TreeFiles::admit`, threaded through `ExtractCtx`) that
+  Angular `templateUrl` reads use since the P0 round. Security hardening
+  for untrusted trees.
 - **Runtime HTTP servers not yet read**: JDK `createContext` handlers
   written as lambdas, `Deno.serve`/`Bun.serve`, Erlang `inets` `httpd`.
   Third-party Django signals are matched by name only.
@@ -317,12 +295,17 @@ first touch.
 - **`base_types` never match in Go.** Key Go methods by receiver type through
   `ClassDecl` embeds so base rows match; unblocks beego, revel, iris MVC,
   grpc-go/connect-go `Unimplemented*` embeds, photoview.
-- **Curried registrars.** When a registrar's callee is itself a call
-  (`mcp.tool()(f)`, `register_for_llm(d)(f)`, `app.route("/x")(view)`, Slack
-  `app.action(x)(fn)`), capture the outer arguments; Python first.
-- **Constructed handler objects.** Expand a construction in a registrar slot
-  like a type (Go `RegisterActivity(&Acts{})`, Java `SyncToolSpecification`,
-  `FunctionToolCallback`, C# `MapHub<T>()`); keep overrides live.
+- **AG2 `register_for_llm(d)(f)` needs a row.** Curried registrars are
+  read since the P0 round (JS/TS, Python, and any plugin calling
+  `registrar::capture`); AG2's curried registration has no rule row yet.
+- **Constructed handler objects without a methods row.** Since the P0
+  round an object constructed in place in a registrar argument (JS/TS
+  `new X()`, Java/C# `new X()`, Java `X.class`, Go `&X{}`, PHP
+  `X::class`, Python / Kotlin / Swift / Scala / Dart `X()`, Ruby `X.new`,
+  Rust `X::new()`) enters the methods its rule names. Rules with no
+  `methods` (socket-io, Spring AI `.tools(new X())`, Java
+  `SyncToolSpecification`, `FunctionToolCallback`) enter nothing; C#
+  `MapHub<T>()` (a type argument, not an argument) is not read.
 - **Closures and lambdas belong to the enclosing function (decision,
   2026-12-08).** A call inside a closure or lambda is the enclosing function's
   call; only a callback handed to a registrar gets a minted node
@@ -339,18 +322,19 @@ first touch.
   0.17.1 a site sees only the imports visible at it, so the sole-wildcard and
   sole-header guesses fire more often and at higher confidence than the
   evidence warrants; discount them when scoped imports narrowed the set.
-- **Path gates for registrars.** Ungated: Next.js/Remix/SvelteKit/Astro route
-  files, Jenkins `vars/*.groovy`, `build.zig`, Dash `layout`, GMod `GM:`,
-  Rack/Sidekiq middleware, Grails.
-- **Route extraction in `route_for`.** Package consts and `""` routes are
-  lost; chained `.route("/x")` and tide `app.at`/actix `web::resource` give
+- **Path gates for registrars.** Ungated: Jenkins `vars/*.groovy`,
+  `build.zig`, Dash `layout`, GMod `GM:`, Rack/Sidekiq middleware,
+  Grails. (Next.js, SvelteKit, Astro and Remix route files are file
+  routers since the P0 round.)
+- **Route extraction in `route_for`.** A route constant from another
+  file or package (`routes.Users`, `pkg.Path`) is not read; only a
+  same-file `const` is. Tide `app.at("/x").get(h)` is read by
+  `route_of`, but the tide rule has no registrar rows, so it mints
   nothing.
 - **Registrar capture in more plugins.** Scala, Dart, Groovy, F#, OCaml,
-  Haskell, Zig, R, Starlark, PowerShell, CMake capture nothing; Kotlin only
-  lambdas; also Java `Ctl::m`, C# `MapGet` lambdas, PHP `[$this,'m']`.
-- **Bases split across declarations.** Union bases per type: Swift `extension X`
-  and C# partial parts (EF `*.Designer.cs`, Blazor) match nothing; Kotlin
-  `object : Base {}` takes the enclosing bases; first record wins.
+  Haskell, Zig, R, Starlark, PowerShell, CMake capture nothing; Kotlin
+  only lambdas; C# `MapGet` lambdas. Java `Ctl::m` and PHP `[$this,'m']`
+  are done since the P0 round.
 - **`<init>` for attribute rows.** `<init>` works only on base/method rows, so
   Kotlin `init {}`, WorkManager `Worker`, Vaadin `@Route`, Kotest specs, Spring
   beans, JPA and AutoMapper constructors stay medium findings.
@@ -363,9 +347,10 @@ first touch.
 - **Includes through variables.** Resolve `$PSScriptRoot` dot-sources, `source
   "$DIR/x.sh"`, R `source(file.path(…))`; else bind a unique name at `medium` in
   files with no literal include (acme.sh: 0 cross-file edges).
-- **Top-level cross-file calls credit nothing.** A module-level
-  `no-candidate-in-file` call credits nothing in C# (eShop `MapCatalogApi`),
-  Python, F# Expecto, OCaml, Perl `.t`, Lua specs, R/Bash `source()`, ScalaTest.
+- **OCaml `M.f` qualified calls stay unresolved.** `Lib.add` is recorded
+  as one name and screened external, so a module-qualified top-level call
+  binds nothing; resolve the module path through the file's `open`s and
+  the tree's module files.
 - **`bin/` deny dir.** Deny `bin` only when it holds no registered source, so
   Cargo `src/bin`, Dart `bin/`, dune `bin/` (ocaml.org `main.ml`) and script
   dirs are analysed.
@@ -393,12 +378,19 @@ first touch.
 - **Class-level markers naming members.** Add a member filter to
   `container_attributes_for`: Haystack `@component` (`run`/`warm_up`), Swift
   attribute macros, C# `[GenerateJsonSchema]`, Rust `#[derive(Tool)]`.
-- **String-named members.** Root members a string names: LlamaIndex
-  `spec_functions = ["m"]`, Langroid `request = "m"`, langchainrb
-  `define_function :m`, `this.schedule(60, "cleanup")` (Mail-0/Zero).
-- **Registrar wrapper propagation.** When a helper's function parameter reaches
-  a registrar argument, treat the helper's call sites as registrations
-  (github-mcp-server `NewTool[In,Out]`, mcp-grafana `MustTool`); Go, TS, Python.
+- **String-named members outside PHP.** PHP `[$this, 'm']`,
+  `[self::class, 'm']`, `'C@m'` and `call_user_func` are read since the
+  P0 round. Still open: LlamaIndex `spec_functions = ["m"]`, Langroid
+  `request = "m"`, langchainrb `define_function :m`.
+- **Registrar wrappers beyond one level.** Since the P0 round a
+  module-level Python, JS/TS or Go function forwarding a parameter, as a
+  later argument of its own, to a registrar registers its callers'
+  arguments (Go parameters must be function- or handler-typed). Not
+  followed: a wrapper of a wrapper, a wrapper method (`s.addTool(...)`),
+  generic wrappers whose registrar rule needs file evidence in the
+  caller's file (mcp-go `MustTool` callers that never import mcp-go;
+  github-mcp-server `NewTool[In,Out]`), and HTTP-client verbs
+  (`axios.post(url, data)`) that make a data helper look like a wrapper.
 - **Typed fields: Scala owner-less methods.** Give Scala methods whose class
   header failed to parse an owner, so field-typed calls bind.
 - **Duplicate external bucket records for alias calls.** Under
@@ -415,9 +407,6 @@ first touch.
   minting plugin (JS/TS, Swift, Go, PHP, Ruby, Lua, Kotlin, Perl, Clojure) so
   two one-line blocks on one line (nested `it(…)`, Clojure nested routes) stop
   colliding.
-- **Generic and aliased bases.** Pin Python `Base[int | str]`, multi-line
-  `Base[...]` (proxmoxve coordinators) and TS `Base<A | B>` with tests; resolve
-  Kotlin `typealias` bases (mihon Paging sources).
 - **Method-name vocabulary.** Names carry no arity (Elixir `update/2`, eunit vs
   CT, ObjC `testX:`); `match_signature_methods` assumes type-first params, so
   Zig, Go, Rust, Kotlin, Swift, Scala, TS cannot use `signature_methods_for`.
@@ -438,9 +427,6 @@ first touch.
 - **APPS claims carry no language.** Let a claim name its language so a Swift
   twin cannot satisfy ObjC `uikit-*`/`xctest` claims, and Kotlin/Scala/Groovy/F#
   twins are checked.
-- **Member-less bases.** A base type with no members of its own (`EmptyBase:
-  XCTestCase` in Swift, Dart and C#; Ombi jobs) still needs its subclasses'
-  members matched.
 - **Provider-SDK gap rows.** Add detection-only rows with gap text for `openai`,
   `anthropic`, `google.genai` and boto3 Bedrock action groups; let a rule with
   matchers print a partial gap in the coverage table.
@@ -450,9 +436,12 @@ first touch.
 - **Path and config entry points for agents.** Default-export entries for
   `src/tools/*.ts` (xmcp, Raycast); read `langgraph.json` `graphs` and
   `auth.path` `file.py:attr` entries.
-- **One site, two rules.** `frameworks::dedup` keys on `(target, framework,
-  route)`, so two rule ids matching one site and target mint two entries; dedup
-  per site and target across framework ids.
+- **One site, two rules where both carry evidence.** Since the P0 round
+  the rule whose evidence the site's file carries wins
+  (`most_specific_rule`), and a file's own marker beats evidence held
+  through an Elixir `use`. A file that imports both frameworks still
+  mints both entries (a Plug.Router module beside `use
+  Phoenix.VerifiedRoutes`): decide by the enclosing module's own `use`s.
 
 - **Gaps the 0.15.1 matrix re-check found.** Build-output directories
   (`_build`, `.lake`, `zig-cache`, …) are not in the walker's deny list;
@@ -465,11 +454,6 @@ first touch.
   `class-bases` view refs that 0.19.1 reads for `super` in TS/JS, Dart
   and Swift do not feed `ClassDecl`, so `--dynamic-dispatch` fan-out for
   those languages is unchanged.
-- **Overrides of outside contracts cap at `medium`.** Dart
-  `Matcher.describe` and similar overrides whose contract the tree does
-  not declare lost their name-based roots in 0.19.1 and now read
-  `medium` dead (`implements-external-contract`); a table of well-known
-  outside contracts would root them.
 
 ### `cgg::analyze` as a library: externals gaps (2026-12-14, against `f884076b`)
 
@@ -522,13 +506,11 @@ reading the 0.18.1 facts. Same scope rule as the section above:
 deterministic facts only, computed inside `--externals`, default output
 unchanged.
 
-- **TS/JS arrow functions passed at module scope get no callable node.**
-  `hub.register((e: any) => e)` at module level produces no closure, so
-  its body is outside the graph (inside a function the closure exists).
-  Graph completeness, independent of externals. Separately, consider
-  listing a hand-off for an inline closure when its node exists
+- **Inline-closure hand-offs under `--externals`.** Consider listing a
+  hand-off for an inline closure passed to an external registrar
   (`bus.on('tick', (e) => e.id)`); today inline closures are excluded by
-  design.
+  design. (A module-level arrow is part of the module by the closure
+  model: its calls are `toplevel:invocation` roots.)
 - **Member chains that cross libraries** are named after the head's
   library: rxjs `subscribe` after Angular `MatDialog.open()`, std
   `Iterator::find` after `Url::query_pairs()`, vert.x core vs ext, gin
@@ -820,24 +802,9 @@ Left for later releases:
   lifecycle entries. They are real run-time hooks, so they are right as
   roots, but the framework is wrong. Require the rule's evidence for
   `connect` in the file, or add a `sphinx-extension` row.
-- **Web rule rows (Python).** fastapi `on_event`; flask/quart Blueprint `app_*`,
-  `teardown_appcontext`, `context_processor`, `register_error_handler`,
-  `@app.cli.command`; falcon `on_get_*`; robyn `on_connect`/`on_close`.
-- **django CBV/DRF hooks.** Root `get_queryset`, `get_context_data`,
-  `form_valid`, `get_success_url`, `dispatch`, `get_serializer_class`,
-  `perform_*`, `require_GET`/`_POST`, DRF `action`, `handler404 = "…"` strings.
 - **Cloud rule rows (Python).** azure-functions
   `generic_`/`kafka_`/`sql_`/`warm_up_`/dapr triggers; firebase v2 decorators;
   powertools `resolver`/`idempotent*`; dash `layout` in `register_page` modules.
-- **celery signals and Task hooks.** Per-signal `*.<signal>.connect` patterns
-  (`worker_ready`) and Task `on_failure`/`on_success`/`on_retry`/`after_return`
-  hooks (app-hypothesis-pyramid).
-- **Library rule rows (Python).** `atexit.register`, `Thread`/`Process.run`,
-  sqlalchemy `@validates`/`event.listen`, django-admin, Lightning, scrapy
-  callbacks, dramatiq, huey, apscheduler `add_listener`, `typer.run`.
-- **pytest and unittest gaps.** pytest `pytest_*` hooks and a `conftest.py`
-  detect path; unittest `setUpModule`, `tearDownModule`, `load_tests`,
-  `setUpTestData`, bases `SimpleTestCase`/`TransactionTestCase`/`APITestCase`.
 - **Detect-only Python rules.** Rows for sanic, pyramid (`includeme`,
   `@view_defaults`), bottle, gradio, nicegui, panel, streamlit, airflow,
   prefect, dagster; Tornado route tuples.
@@ -858,15 +825,15 @@ Left for later releases:
   `Tool.forward`/`setup`, `Toolkit` and `@tools.action`.
 - **Powertools Bedrock agents.** Add `tool` to the `aws-lambda-powertools`
   resolver attributes so `BedrockAgentResolver` `@app.tool` handlers enter.
-- **Bound methods through untyped receivers.** Bind a bound-method registrar
-  value through an untyped or subscript receiver (`add_node("p",
-  agents["e"].plan)`); 7 of 11 nodes unbound on app-gpt-researcher-langgraph.
+- **Bound methods through untyped receivers.** A bound-method registrar
+  value through a string-keyed subscript of a dict the same file builds
+  binds since the P0 round (`type_keyed_handlers`). Still unbound: a dict
+  built in another module, a non-literal key (`agents[name].run`), an
+  attribute chain (`self.agents.writer.run`) and a plain untyped
+  parameter (`add_node("x", agent.run)`, `run` ambiguous by name).
 - **SSM API steps.** `aws:invokeLambdaFunction`, `aws:executeAwsApi` and
   `aws:executeAutomation` steps should become externals or links to the in-tree
   Lambda/automation; API-only SSM documents are not read at all.
-- **A decorator entry evicts the `path()` route.** Keep or merge the `path()`
-  route when a decorator also matches; stop listing aws-lambda under "seen, no
-  rules" when powertools claimed `lambda_handler`.
 - **Queue route labels take any literal.** Take only a first positional literal,
   or no route for Queue/Schedule rules (huey `crontab(minute="0")`, rq
   `enqueue(f, "http://…")`, Airflow `@task.virtualenv(requirements=…)`).
@@ -906,76 +873,72 @@ Left for later releases:
 - **Small Python agent frameworks.** Burr `@action`, PocketFlow
   `Node.prep/exec/post`, Griptape `@activity`, Langroid `ToolMessage.handle`,
   Marvin `@marvin.fn`, Mirascope, Letta; Atomic Agents context providers.
-- **Keyword values credit by name.** A top-level `on_handoff=on_handoff` should
-  credit only the bound function, not the same-named `MyAgentHooks.on_handoff`.
-- **Builtin-container typing remainders.** 0.19.1 types `x = {}`/`list()`
-  locals as containers, and 0.19.2 `self.x = {}` fields; an untyped
-  parameter and `request.args` still reach in-tree methods by name.
-- **Computed bases are not open chains.** A class whose base is computed
-  (`class A(make_base())`) is treated as a closed chain for `self` reach.
+- **Builtin-container typing remainders.** `*args`/`**kwargs` are typed
+  and a call on one member of a dependency-typed parameter
+  (`request.args.get`) is external since the P0 round. Still open: an
+  *unannotated* parameter (Django `def view(request): request.GET.get`)
+  and a parameter defaulting to a container (`opts={}`, which a caller
+  may override) still reach in-tree methods by name in the dead-code
+  doubt (`name-matches-unresolved-site`); deeper chains off a
+  dependency-typed parameter are left alone because they may pass
+  through an attribute bag (`app.state.x`).
 
 ### JavaScript and TypeScript
 
-- **A package's `types`/`main` naming a build directory.** An import of a
-  workspace package whose `package.json` entry points into `dist/` or
-  `build/` finds no source file, so the call stays unvouched.
-- **An in-tree instance imported from another module keeps its by-name
-  reading** (`import { store } from "./db"` where `db` builds
-  `new Store()`); an external one is `external-module` since 0.19.0. Make
-  it a typed lookup (Python and Go the same).
-- **Computed TS types on function locals and `this.` fields**
-  (`ReturnType<…>`, `InstanceType<…>`, `Awaited<…>`) are typed as the
-  operator name; 0.19.0 refuses them only for module bindings
-  (`stdlib::TS_TYPE_OPERATORS`). Applying the refusal everywhere added
-  199 by-name edges, so it needs the declared-return reading first.
-- **TS locals assigned from a bare call are not typed from its declared
-  return type** (superset `const channel = getChannel()`).
-- **`new ns.T()` fans out.** A construction through a namespace import is not
-  read as the module's `T`, so the call fans out by name; bind it like
-  `ns.f()`.
-- **TS `namespace` `import x = A.B`.** The `import =` alias inside a
-  `namespace` is not resolved; read it as an alias of `A.B`.
-- **JS/TS coincidental roots in vendored code.** Some JS/TS root rules match by
-  coincidence in vendored files and hide findings there; identify them and gate
-  by file evidence or by excluding vendored files.
-- **JS/TS registrar shapes.** Root the method `schedule(…, "method")` names
-  (Cloudflare Agents); read slots two levels deep; Vercel AI tool names from
-  object keys; credit a renamed import used only as a module-level value.
-- **Route objects and controller tuples.** Read `path`/`url` from hapi
-  `server.route({…})` (arrays too) and fastify `route({ url, handler })`; pair
-  AdonisJS `router.get('/x', [Controller, 'index'])` like PHP.
-- **Object-literal handlers are not callables.** Mint key-path callables
-  (`'tasks.insert'`, `Query.author`); rows for `Meteor.methods`/`publish`,
-  Feathers services, `Bun.serve({ fetch })`, `createSlice` reducers.
+- **Namespace-qualified TS calls resolve nothing.** `A.B.f()` (and
+  `P.f()` through `import P = A.B`) into a `namespace A.B { export
+  function f() }` stays unresolved, even with one candidate in the same
+  file; bind it like a module member.
+- **Copied JS libraries outside vendor directories still root by name.**
+  `public/js/jquery.js`, `debug/simplemde.js` and other copies outside
+  `vendors/`/`third_party/` credit project callables by name from their
+  top-level code. Gating minified names was tried and surfaced hundreds
+  of noise findings inside the bundles; use license-file component
+  evidence (`ComponentRoots`, not yet passed to roots) instead.
+- **Route objects without a method.** hapi `server.route({ path,
+  handler })` (arrays too), Fastify `route({ url, handler })` and
+  AdonisJS `[Controller, 'index']` tuples are entries since the P0 round.
+  Not read: the route object's `method`, so a GET and a POST of one path
+  share the node `route("/users")`; AdonisJS v5 dotted strings
+  (`'UsersController.index'`) and `router.resource`; a Fastify
+  `register(plugin, { prefix })` prefix for an in-file plugin function.
 - **Cloud rule rows (JS/TS).** azure-functions v4 (verbs, `generic`, `sql`,
   `warmup`, `mcpTool`, `app.hook`) behind per-file gating; firebase v2
   (`onCallGenkit`, `onTaskDispatched`, `before*`, `onObject*`, alerts).
-- **React.** Add a base-typed row (`Component`, `PureComponent`; node false)
-  with `render` and class hooks; `react-hooks` has no methods; consider
-  `useReducer`, `useSyncExternalStore`, `useImperativeHandle` callbacks.
-- **Vue and Svelte.** Behind per-file gating: Options-API members (`setup`,
-  `mounted`, …), `onMounted`/`watch`/Svelte `onMount`/`onDestroy`; detect Svelte
-  5 `*.svelte.js`; `.vue` parsing is a minor release.
+- **React hook callbacks.** `react-hooks` stays gap-only. `useReducer`,
+  `useSyncExternalStore` and `useImperativeHandle` callbacks need no
+  registrar: named ones are credited by value reference, and inline ones
+  belong to the component (closure model). Revisit only if a corpus repo
+  shows a dead callback that is passed only to one of them.
+- **Vue component members and router guards.** A `defineComponent({...})`
+  object's `methods:`/`computed:` members (called from its template) and
+  `computed(fn)` getters are not entered. Vue Router `router.beforeEach`
+  and route `beforeEnter` guards are not entered either. Making
+  `defineComponent` a registrar would mint key-path callables and break
+  `this.x()` edges. This needs the object-literal handler work, and
+  `.vue`/`.svelte` parsing is a minor release.
 - **electron main process.** Add `webContents.on`, `win.on`,
   `globalShortcut.register`, `protocol.handle`, `autoUpdater.on`, Menu `click:`,
   `app.whenReady().then(fn)` with correct kinds (repro app-insights-feathers).
-- **NestJS.** `Search`, WebDAV verbs, `GrpcMethod`/`GrpcStream*`,
-  `ResolveReference`; a lifecycle row (`onModuleInit`: ghostfolio 11 dead);
-  new `nestjs-events`, `nestjs-bull`, `nestjs-cqrs`.
-- **Angular.** Split the `ng*` hooks into a methods-only row (ghostfolio 9
-  dead); `container_attributes_for` `@Component`/`@Injectable`/`@Pipe` so DI
-  constructors root; read inline `template:`/`host:`.
+- **NestJS `@Injectable()` constructors are not rooted.** Angular's
+  injector-built constructor rule is gated on `@angular/core`, and no
+  NestJS row roots a provider's constructor, so a constructor only Nest's
+  container calls can read dead.
+- **Angular template member paths.** Template bindings that call a member
+  through a pipe or a `$event` property path are not read.
 - **Detect-only JS/TS rules.** Rows for fastify (verbs, `addHook`, `register`,
   `setErrorHandler`), hapi `ext`, oak (app-edrys-oak 14 routes), meteor
   `publish`, hono `openapi`, loopback `@operation`.
-- **File-convention frameworks.** Next.js `generateViewport` and layouts; file
-  routers for Remix, SvelteKit, Astro (gap-only now); Nuxt `defineEventHandler`
-  registrar and `h3` detect; `.svelte`/`.vue`/`.astro` parsing is a minor.
-- **Test harness shapes.** Admit `test.each(t)(…)`, `describe.each`, `it.for`,
-  `test.skipIf(c)(…)`, node:test `t.test`, Playwright `test.extend`; root
-  `globalSetup`/`mochaHooks`; classify `.e2e-spec.ts` as tests.
-- **AVA, bun:test, node-tap, QUnit, Deno.test.** Add rows, with a receiver
-  allowance in `admits` for `QUnit.test`, `t.test`, `Deno.test`.
+- **File-convention leftovers.** Nitro handlers outside Nitro's server
+  directories (a bare h3 `app.use(defineEventHandler(...))`) get no
+  route. Nitro/Nuxt auto-imported `server/utils` functions are
+  unresolved, so their callers do not link. Nuxt `pages/`, `layouts/`
+  and `components/` are `.vue` files and stay invisible.
+  `.svelte`/`.vue`/`.astro` parsing is a minor release.
+- **`bun:test` detects `bun-serve`.** A file importing `bun:test` matches
+  the `bun-serve` row's `bun` detect prefix, so `bun-serve` shows as
+  "seen, no rules" in a tree whose only Bun import is `bun:test`. Match
+  `bun` as a whole specifier, or exclude `bun:test`.
 - **LangGraph.js.** Add an `@langchain/langgraph` row for `addNode`,
   `addConditionalEdges`, `task`, `entrypoint` and `createReactAgent`.
 - **FastMCP TS, tmcp, mcp-use, mcp-framework servers.** Add server rows for
@@ -988,11 +951,6 @@ Left for later releases:
   `invocationHandler`.
 - **VoltAgent, Inngest AgentKit, MS 365 Agents, LlamaIndex.TS, A2A JS.** Add
   rows; LlamaIndex `wf.handle([ev], fn)` needs the ambiguous-verb fix.
-- **Express route-less `use` through other receivers.** Recognise `use` on other
-  receiver names (`membersApp.use`) and factory-returned middleware.
-- **`.bind` handlers.** Make `app.get(p, ctl.m.bind(ctl))` an entry for `m`
-  (Palmr fastify controllers; today dead-code credit only); confirm by test that
-  `new CronJob(e, function hourly(){})` roots `hourly`.
 - **Deno and import specifiers.** Add `Deno.serve` to deno-http `detect_calls`;
   normalise `npm:express@4`, `jsr:@hono/hono`, `https://deno.land/x/…`
   specifiers once before prefix matching.
@@ -1039,45 +997,14 @@ Left for later releases:
 
 ### Java
 
-- **Android rows miss callbacks.** Activity: `ReactActivity` base, menus,
-  `onSupportNavigateUp`, `onKeyDown`; Fragment: `onCreatePreferences`,
-  `onActivityResult`; Service: TileService, `onInterrupt`, Wear tiles.
-- **No rows for Android adapters, listeners, ViewModel, FCM.** Node-false rows
-  for `RecyclerView.Adapter`, `BaseAdapter`, `OnClickListener`, `TextWatcher`,
-  `ViewModel.onCleared`, lifecycle observers, FCM.
-- **`spring-context` misses container callbacks.** Bases `ApplicationListener`,
-  `*Runner`, `InitializingBean`, `DisposableBean`, `SmartLifecycle`,
-  `BeanPostProcessor`, `*Aware`; root stereotype constructors.
-- **Non-Spring server annotations.** Quarkus, Micronaut, EJB
-  `Schedule`/`Timeout`, MicroProfile `@Incoming`/`@Outgoing`, `@ServerEndpoint`
-  hooks, JAX-RS `ExceptionMapper`/filters, `SchedulingConfigurer`.
-- **Lombok `onConstructor`.** `@AllArgsConstructor(onConstructor =
-  @__(@Inject))` / `onConstructor_` should put the injection marker on the
-  generated constructor so JSR-330/Spring DI rules root it.
-- **Spring implicit single-constructor injection.** `spring-di` roots
-  `@Autowired` only; a class's sole constructor, injected implicitly, is not
-  rooted.
-- **`java-concurrent` misses executor callbacks.** Add
-  `RecursiveTask`/`RecursiveAction`/`CountedCompleter.compute`, `newThread`,
-  `uncaughtException`, `rejectedExecution`; drop the `java.lang.Thread` prefix.
 - **`guice`, `dagger`, `jackson`, Gradle rows.** Guice
   `configure`/`configureServlets`, dagger `AssistedInject`, jackson `JsonKey`
   and serializers, Gradle `@Option`/`@OptionValues`, `WorkAction`/`ValueSource`.
-- **JVM test rules miss documented shapes.** JUnit 5.13 class hooks,
-  `DataPoints`, `suite`, JUnit 5 extensions, JUnit 4 `TestRule`, testng
-  listeners, cucumber `Default*Transformer`.
-- **Persistence and service loading.** Move `AttributeConverter` to
-  `jpa-lifecycle`; add `readExternal`/`writeExternal`, `@Serial`; read
-  `module-info.java` `provides` (patch) and `META-INF/services` (minor).
-- **Spring messaging and GraphQL.** Add `ConnectMapping`,
-  `MessageExceptionHandler`, `GraphQlExceptionHandler`,
-  `@SqsListener`/`@PulsarListener`/`@DltHandler`, Spring Cloud Stream.
-- **Container callbacks (`servlet`, `spring`).** Servlet `init`/`destroy`,
-  `ServletContainerInitializer`/`WebApplicationInitializer.onStartup`, attribute
-  listeners, `HandlerInterceptor` hooks, `HealthIndicator`.
-- **Class-level route prefixes and double nodes.** Fold `@Path` into the verb so
-  a JAX-RS method mints one entry; join the class
-  `@Path`/`@RequestMapping`/`@Controller` prefix into the entry's route.
+- **`META-INF/services` provider files.** ServiceLoader providers named
+  only in `META-INF/services/<interface>` are not read (a new file kind
+  for the walker and the Java plugin: a minor). A provider whose class
+  declares no constructor is an unresolved site in `module-info.java`
+  (as `new X()` of such a class is anywhere).
 - **Detect-only JVM rules.** Give rows to spring-integration, camel
   (`RouteBuilder.configure`), dropwizard, vaadin, kafka-streams, vertx
   (`AbstractVerticle` `start`/`stop`) and struts (Java, Kotlin).
@@ -1093,18 +1020,16 @@ Left for later releases:
 - **Embabel, AgentScope.** Add rows for GOAP
   `@Action`/`@AchievesGoal`/`@Condition` and `toolkit.registerTool(obj)`
   `@Tool`s.
-- **Java registrar arguments.** Capture `object_creation_expression`,
-  `class_literal` and method references as registrar arguments
-  (`VALUE_REF_REGISTRAR_LANGS` is Rust only), so `.tools(new X())` can be a row.
+- **Java qualified local types are not recorded.** `A.B x = …`
+  (`scoped_type_identifier`) records no local type
+  (`java::record_local_type`).
+- **Kotlin/Java locals copied from a field stay untyped.** `val x =
+  this.x!!` or `val d = d` (okhttp, mihon) hides the property, so the
+  receiver is `medium` (about 70 edges lost `high` this way in the P0
+  round). Type such a local from the member it copies.
 - **CDI observer methods.** Capture Java parameter annotations so a rule can
   enter `void m(@Observes T)` / `@ObservesAsync` (3 high dead on
   app-eddi-quarkus).
-- **Inherited field types.** Type a `protected` field a subclass inherits
-  (`BaseResource.datasetService`) through the in-tree base chain;
-  `record_member_fields` types own fields only (app-marquez-dropwizard: 34).
-- **Typed receiver to an inherited method.** `Group parent; parent.isVisible()`
-  inside `Gizmo.isVisible` (`Group extends Gizmo`) gets no edge, for locals and
-  fields (shatteredpd).
 - **FXML handlers (minor).** Add an FXML reader so `onAction="#onLoad"` roots
   the named controller method, like C#'s `markup_kinds_for` (Java, Kotlin).
 - **`akka` bases and Pekko.** Add `AbstractActorWithTimers`/`WithStash`,
@@ -1129,9 +1054,6 @@ Left for later releases:
 - **More Java agent SDKs.** Rows for Semantic Kernel Java
   `@DefineKernelFunction`, Spring AI `@AgentCoreInvocation`, A2A Java
   `AgentExecutor`, Solon AI `@ToolMapping`, Agents-Flex and Tools4AI `@ToolDef`.
-- **Bare field names are not typed.** C# types a bare field or property
-  receiver through `bare_name_reaches_field`; Java has no locals table, so
-  a bare `field.m()` cannot be told from a local and stays untyped.
 
 ### Kotlin
 
@@ -1151,9 +1073,10 @@ Left for later releases:
 - **Kotest and Spek are silent.** Add a detect-only `kotest` row (`io.kotest`,
   `org.spekframework`), then base types over `FunSpec`, `StringSpec`, … rooting
   the spec constructor as a test entry (ort: 342 spec files).
-- **Kotlin `typealias`.** Record `typealias A = B` in the Kotlin plugin and read
-  it in `type_hints::type_alias_index` (C++ only today), so aliased return types
-  and locals type their receivers (2 edges lost in WS35).
+- **Kotlin `typealias` return types.** A function declared to return an
+  alias (`fun make(): R`) still types `val x = make()` as `R`, not the
+  aliased class: map aliases in `build_return_type_map` /
+  `ReturnTypeIndex` as `kotlin_type_alias_index` does for declared locals.
 - **Kotlin trailing lambda in arity narrowing.** `accepts_arity` only counts;
   bind a trailing lambda to the last function-typed parameter so overloads
   ending in a defaulted lambda narrow to one (12 edges back to `high`).
@@ -1186,6 +1109,13 @@ Left for later releases:
 - **P3 Kotlin rows.** Vert.x CoroutineVerticle, Koin annotations, Kobweb,
   http4k, Javalin Kotlin DSL, Kord; the last three need registrar and lambda
   capture.
+- **Kotlin framework-constructed classes.** A Kotlin class extending an
+  Android component, a Spring callback interface or a JAX-RS provider
+  keeps its class-node (primary) constructor as a dead finding unless it
+  is a Spring stereotype: the framework constructs it, but no base-type
+  rule roots `<init>` for these rows. Java has no such finding (the
+  default constructor is implicit). Root the primary constructor of a
+  class whose base-type match is a host-constructed component.
 
 ### C\#
 
@@ -1384,13 +1314,8 @@ Left for later releases:
 - **PHP copies narrow by distance only.** `qn_copies_near` (0.17.1) reads
   packages before distance, but not PHP namespaces, so copies are settled
   by directory distance; read the namespace as the package.
-- **Registrar arguments (PHP).** Emit the class for `X::class` arguments
-  (Laravel `Route::get/resource`, Slim), add `__invoke` to `laravel.methods`; in
-  keyed arrays read only `=>` values (`'callback' => 'f'`, `'uses' => …`).
 - **PHP magic methods are never roots.** Add a root list (`__construct`,
   `__destruct`, `__toString`, `__call`, `__get`, …).
-- **PHP `call_user_func`.** Add `("call_user_func", 0)` and
-  `("call_user_func_array", 0)` to `PHP_CALLABLE_ARG_FUNCS`.
 - **PHP/Ruby/C# tool registrations.** Route a PHP tool by the name set earlier
   in a chain (Prism `Tool::as('w')->…->using(fn)`); enter mcp-ruby `class <<
   self` methods; enter C# `Create(_svc.M)`, `MapGrpcService<T>()`.
@@ -1601,6 +1526,10 @@ Left for later releases:
   lambdas.
 - **cpp-mcp and gopher-mcp.** Add one entries-only C++ row covering
   `server->registerTool(t, lambda)` for both (`mcp_server.h`).
+- **C++ lambda parameters are not typed.** `[](Other x) { x.m(); }`
+  inside a method falls back to the by-name fan-out (`medium`), because a
+  lambda is not a definition, so Strategy 1 never reads its typed
+  parameters.
 
 ### C
 
@@ -1797,9 +1726,14 @@ Left for later releases:
 - **Constructions are untyped and there is no external-head refusal**, so
   a call through a local or module-level instance of a library class fans
   out by name.
-- **Dart facade narrowing drops mixin delegatees.** Exempt a delegatee that is a
-  mixin member from facade/delegatee narrowing for untyped receivers
-  (dart-flutter loses 398 edges).
+- **Dart/Python mixin delegatees for anonymous receivers.** A delegatee
+  reached through `super` (a Dart mixin, a Python base) stays only when
+  another class inherits it unchanged *and* the receiver names the mixin
+  or that heir. Receivers that name neither (`thing.dispose()`) still
+  lose it. An unconditional exemption would add about 540 more
+  dart-flutter edges, mostly wrong (`pointer.move()` →
+  `ContainerRenderObjectMixin.move`). It needs typed receivers rather
+  than a wider exemption.
 - **`flutter` and `flame` enumerate nothing.** Base-typed node-false rows
   (`State`, `StatelessWidget`, `CustomPainter` lifecycles incl. `activate`;
   Flame `load`/`onHotReload`), a `bonfire` row; immich: 683.
@@ -2379,8 +2313,11 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
 - **Flutter channel handler on one line.** A Kotlin handler written
   `when (call.method) { "m" -> … }` on one line links nothing; `if
   (call.method == "m")` and a multi-line `when` both link.
-- **HTTP clients to Rails actions.** Rails routes carry no path, so HTTP clients
-  cannot link to them; derive `rails` entry paths from `config/routes.rb`.
+- **HTTP clients to Rails actions.** `resources`/`resource` routes and
+  `get 'x' => 'c#a'` in `config/routes.rb` are not expanded into action
+  paths, so a client links to a Rails action only through an explicit
+  verb route (`scope` and `namespace` paths are joined since the P0
+  round).
 - **tRPC server-side callers.** `createCaller(…)`/`caller.a.b()` and RSC
   `api.a.b()` with no verb should link to procedures.
 - **GraphQL gaps.** Add Saleor `perform_mutation`, graphql-ruby
@@ -2598,14 +2535,8 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
 
 ## Docs
 
-- **Stale rule gap text.** Many `gap:` strings are false (pytest "no entry
-  rules", rspec "cannot enumerate"); re-check ~65 ids against today's rows and
-  re-verify README/dev_docs rules line numbers and matrix section 10.
-- **Stale gap texts and headers.** Rewrite the `gap` of gradle-task, grails,
-  flutter-test, shelf, expecto, fsharp-nunit, scotty, xctest, go-testing, the
-  `go.rs` header and Rust `BLIND_SPOTS` in `deadcode/caps.rs`.
-- **Stale `kotlin-runtime` gap text.** rules.rs ~l.16374 still says the Kotlin
-  plugin records no value references; it does (WS26). Rewrite it.
-- **Stale test-rule `gap` prose.** Rewrite or empty the gap strings of `xctest`
-  (Swift, ObjC), `common-test`, `eunit`, `fsharp-nunit`, `go-testing` and
-  `cpp-test-macros`; `xctest` still says cgg has no XCTest rules.
+- **Stale rule gap text.** Re-check the remaining matcher-less `gap:`
+  strings not yet audited (catalyst, play, dream, opium, saturn, shiny,
+  plumber, julia-test, flux, powershell, zig, combine) against today's
+  rows, and re-verify the rules.rs line numbers cited in README/dev_docs
+  and in matrix sections 10 and 11 and the `rules-part-*.md` snapshots.
