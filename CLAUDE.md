@@ -79,7 +79,9 @@ cd crates/cgg-node && node --test tests/*.test.js
 # so a binary is never rerun on an unchanged repo (GRAPH_AB_NO_CACHE=1
 # bypasses it). compare-release.py caches timing the same way in
 # target/ab-cache/compare, keyed by `cgg-X.Y.Z` for an official build, so a
-# release times only its new build (COMPARE_NO_CACHE=1 bypasses it).
+# release times only its new build (COMPARE_NO_CACHE=1 bypasses it; nothing
+# sets it). release.sh passes --release-as X.Y.Z so the new (dev) build's
+# records are also filed under cgg-X.Y.Z for the next release's baseline.
 python3 scripts/graph-ab.py OLD_BIN NEW_BIN OUTDIR --repos a,b
 
 # What one opt-in flag costs: the same binary with and without it, paired,

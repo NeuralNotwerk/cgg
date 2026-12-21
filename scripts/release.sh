@@ -340,7 +340,8 @@ if [ "$SKIP_PERF" != 1 ] && [ -n "$BASELINE" ]; then
     if [ -x "$BASE_BIN" ]; then
         step "2b. corpus comparison (this is the slow part)"
         if python3 scripts/compare-release.py "$BASE_BIN" "$ROOT/target/release/cgg" \
-             --jobs 1 --full-corpus-release-scan --out "$OUT/compare.json" \
+             --jobs 1 --full-corpus-release-scan --release-as "$VERSION" \
+             --out "$OUT/compare.json" \
              > "$OUT/compare.log" 2>&1; then
             ok "corpus comparison"
             {

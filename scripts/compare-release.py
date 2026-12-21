@@ -209,6 +209,13 @@ def main() -> None:
         help="repos measured concurrently (1 for published numbers)",
     )
     ap.add_argument("--repos", default="", help="comma list of corpus dir names")
+    ap.add_argument(
+        "--release-as",
+        default="",
+        metavar="X.Y.Z",
+        help="the version NEW_BIN is about to ship as: its records are also "
+        "filed under cgg-X.Y.Z, where the next release's baseline looks",
+    )
     corpus_guard.add_flag(ap)
     args = ap.parse_args()
     corpus_guard.require(args, bool(args.repos), "compare-release.py", "--repos a,b,c")
@@ -221,6 +228,15 @@ def main() -> None:
         sys.exit("the two binaries are byte-identical — nothing to compare")
 
     old_ident, new_ident = binary_ident(old), binary_ident(new)
+    # The new build is timed before its tag exists, so it is a dev build
+    # keyed by sha. The next release reaches this version as an official
+    # build keyed `cgg-X.Y.Z`; file the records there too, or that release
+    # would time an unchanged version again. Reads stay by sha (exact), and
+    # a re-run at the same version overwrites, so the last run before the
+    # tag (the shipped build) is what the next release reads.
+    alias = f"cgg-{args.release_as}" if args.release_as else ""
+    if alias == new_ident:
+        alias = ""
     print(f"old: {old_ident}  new: {new_ident}  cache: {CACHE}", flush=True)
     tags = ctags_langs()
     repos = sorted(d for d in CORPUS.iterdir() if d.is_dir())
@@ -237,11 +253,20 @@ def main() -> None:
             return {"repo": name, "skipped": "budget"}
         state = repo_state(str(repo))
 
-        def side(binary: Path, ident: str, skipmin: bool) -> dict:
+        def promote(rec: dict, alias: str) -> None:
+            if alias and state and rec["ms"] == rec["ms"]:
+                out = CACHE / alias / f"{name}-{state}.json"
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text(
+                    json.dumps({k: v for k, v in rec.items() if k != "cached"})
+                )
+
+        def side(binary: Path, ident: str, skipmin: bool, alias: str = "") -> dict:
             path = CACHE / ident / f"{name}-{state}.json" if state else None
             if path and not NO_CACHE and path.exists():
                 rec = json.loads(path.read_text())
                 if not skipmin or "skipmin" in rec:
+                    promote(rec, alias)
                     rec["cached"] = True
                     return rec
             run(binary, repo, [])  # warm the page cache; discarded
@@ -264,10 +289,11 @@ def main() -> None:
             if path and rec["ms"] == rec["ms"]:  # never cache a timeout (nan)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(json.dumps(rec))
+            promote(rec, alias)
             return rec
 
         a = side(old, old_ident, False)
-        b = side(new, new_ident, True)
+        b = side(new, new_ident, True, alias)
         row = {
             "repo": name,
             "old_ms": a["ms"],
