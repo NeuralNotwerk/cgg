@@ -1,0 +1,142 @@
+//! Every integration test of the `cgg` crate, as one test binary.
+//!
+//! Each `tests/*.rs` file used to be its own binary: about a hundred links
+//! per build, and cargo runs test binaries one after another, so the
+//! suite's wall time was the sum of each file's slowest test. As modules
+//! of one binary they link once and every test runs in one parallel pool.
+//! The files stay where they are and keep their names; a test's path is
+//! now `FILE::test_name` (`cargo test -p cgg --test integration determinism::`
+//! runs what `--test determinism` used to).
+//!
+//! Adding a test file: create `tests/NAME.rs` and add `pub mod NAME;` below
+//! (`every_test_file_is_a_module_of_this_binary` fails until you do).
+//! The modules are `pub` so that a file's `pub` items stay exempt from
+//! the dead-code lint, as they were at the root of their own binary.
+
+pub mod angularjs;
+pub mod apex;
+pub mod audit_reconcile;
+pub mod bare_scope;
+pub mod base_declarations;
+pub mod c_macro_calls;
+pub mod channels;
+pub mod channels_bridges;
+pub mod channels_events;
+pub mod channels_gpu;
+pub mod channels_graphql;
+pub mod channels_http;
+pub mod channels_mobile;
+pub mod channels_queues;
+pub mod channels_realtime;
+pub mod channels_rpc;
+pub mod channels_shaders;
+pub mod channels_stomp;
+pub mod channels_trpc;
+pub mod cli;
+pub mod cli_surface;
+pub mod confidence;
+pub mod csharp_di;
+pub mod deep_nesting;
+pub mod deploy_templates;
+pub mod detect;
+pub mod detect_prefixes;
+pub mod determinism;
+pub mod dispatch_certainty;
+pub mod eex;
+pub mod entry_scoping;
+pub mod erb;
+pub mod externals;
+pub mod externals_ffi;
+pub mod externals_handles;
+pub mod externals_handoffs;
+pub mod externals_imported;
+pub mod externals_process;
+pub mod externals_receivers;
+pub mod externals_signals;
+pub mod facade_fields;
+pub mod field_receivers;
+pub mod file_routes;
+pub mod formats;
+pub mod frameworks;
+pub mod frameworks_apps_b;
+pub mod frameworks_dotnet_go;
+pub mod frameworks_false_entries;
+pub mod frameworks_false_entries_b;
+pub mod frameworks_jvm;
+pub mod frameworks_native;
+pub mod frameworks_perl_r_julia_ps;
+pub mod frameworks_ruby_php;
+pub mod frameworks_scripting;
+pub mod haml;
+pub mod handler_factories;
+pub mod inheritance_scope;
+pub mod inversify;
+pub mod java_lombok;
+pub mod jinja;
+pub mod jsp;
+pub mod jsx_components;
+pub mod kivy;
+pub mod known_names;
+pub mod lang_bindings;
+pub mod lib_api;
+pub mod link;
+pub mod module_scope;
+pub mod native_extraction_cfam;
+pub mod native_extraction_rustnix;
+pub mod native_misc;
+pub mod property_edges;
+pub mod python_agent_frameworks;
+pub mod python_frameworks;
+pub mod razor;
+pub mod receiver_copies;
+pub mod receiver_scope;
+pub mod resolve;
+pub mod rollup;
+pub mod root_spelling;
+pub mod rust_method_locals;
+pub mod rust_roots;
+pub mod scope_fixes_0192;
+pub mod scoped_imports;
+pub mod shared_state;
+pub mod since_security;
+pub mod skip_minified;
+pub mod sql;
+pub mod sql_text;
+pub mod sql_text_dotnet_go_php;
+pub mod sql_text_groups;
+pub mod sql_text_groups_jvm_dotnet;
+pub mod sql_text_groups_multiline;
+pub mod sql_text_groups_native_scripting;
+pub mod sql_text_jvm;
+pub mod sql_text_native;
+pub mod sql_text_paren_less;
+pub mod sql_text_precision;
+pub mod sql_text_scripting;
+pub mod ssm;
+pub mod user_rules;
+pub mod walker;
+
+/// Every `tests/*.rs` file must be a module above: with `autotests = false`
+/// cargo no longer builds a file it is not told about, so a new test file
+/// left out of this list would silently never run.
+#[test]
+fn every_test_file_is_a_module_of_this_binary() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let me = include_str!("integration.rs");
+    let mut missing = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+        if stem != "integration" && !me.contains(&format!("\npub mod {stem};\n")) {
+            missing.push(stem);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "tests/{}.rs not listed in tests/integration.rs: add `pub mod NAME;` for each",
+        missing.join(".rs, tests/")
+    );
+}

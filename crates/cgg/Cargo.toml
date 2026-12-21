@@ -9,6 +9,9 @@ homepage    = { workspace = true }
 keywords    = { workspace = true }
 rust-version = { workspace = true }
 readme      = "README.md"
+# One integration-test binary: tests/integration.rs names every file in
+# tests/ as a module (see its header for why).
+autotests   = false
 categories  = ["development-tools", "command-line-utilities", "visualization"]
 default-run = "cgg"
 
@@ -23,6 +26,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "cgg"
 path = "src/main.rs"
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
 
 [dependencies]
 cgg-core    = { workspace = true }
