@@ -21,6 +21,208 @@ Versioning: a new grammar, parse mechanism or language is a minor release
 Rule rows live in `crates/cgg-core/src/frameworks/rules.rs`; corpus repos
 and `APPS` claims in `scripts/benchmark.sh`.
 
+## Priority order (2026-12-21)
+
+A judgement call, not a measurement: every item below still has to be
+done, and this only says in what order. Three keys, applied in turn:
+
+1. **Language reach.** How much code is written and maintained in it.
+2. **How often a user hits it.** Core resolution (every file, every run)
+   before a popular framework's entry points, before a niche framework.
+3. **How widely the feature is used.** The default graph, then
+   `--dead-code`, then `--externals` and SQL labels, then client/server
+   channels, then cgg-taint-trace, then framework-coverage bookkeeping.
+
+Items are named by their bold lead; the section they live in is in
+brackets where the name alone is ambiguous. An item not named here falls
+at the end of its language's tier, in file order.
+
+**Language tiers.** T1: Python, JavaScript/TypeScript, Java. T2: C#, Go,
+C++, C, PHP, Kotlin, Rust. T3: Ruby, Swift, Bash, Dart, Scala, SQL,
+Objective-C, PowerShell, Groovy (Gradle, Jenkins), Lua, Elixir. T4: R,
+Haskell, Clojure, F#, OCaml, Perl, Julia, Erlang, Zig, Solidity, CMake,
+Nix, Starlark, Fortran, VHDL/Verilog, Apex, QL, Lean, Kivy, Assembly.
+
+### P0: core resolution in T1 and cross-cutting engine bugs
+
+Wrong or missing edges in the default graph, in the most-written code.
+
+- Closures and lambdas belong to the enclosing function
+- TS/JS arrow functions passed at module scope get no callable node
+- TS locals assigned from a bare call are not typed from its declared
+  return type
+- Computed TS types on function locals and `this.` fields
+- An in-tree instance imported from another module keeps its by-name
+  reading
+- A package's `types`/`main` naming a build directory
+- Object-literal handlers are not callables; `.bind` handlers
+- `new ns.T()` fans out; TS `namespace` `import x = A.B`
+- Bound methods through untyped receivers [Python]
+- Builtin-container typing remainders; Keyword values credit by name;
+  Computed bases are not open chains [Python]
+- Java/C# interface-typed receiver binding a lone in-file implementation
+- Typed receiver to an inherited method; Inherited field types; Bare
+  field names are not typed [Java]
+- `member_of_calling_class` ignores arity
+- Inherited lookup through an empty subclass
+- Generic and aliased bases; Bases split across declarations;
+  Member-less bases
+- Override edges into test subclasses
+- Overrides of outside contracts cap at `medium`
+- Facade narrowing drops field-held delegatees outside Rust
+- Top-level cross-file calls credit nothing
+- Per-file gating for the remaining languages
+
+### P1: the most-used T1 frameworks and test runners
+
+False dead code and missing entry points in the frameworks most T1
+projects use.
+
+- React; File-convention frameworks (Next.js and kin); Vue and Svelte;
+  Angular; NestJS
+- Express route-less `use` through other receivers; JS/TS registrar
+  shapes; Route objects and controller tuples
+- Test harness shapes [JS/TS]; AVA, bun:test, node-tap, QUnit, Deno.test
+- Web rule rows (Python); django CBV/DRF hooks; Rails `scope`/`namespace`
+  and Django `include` prefixes; A decorator entry evicts the `path()`
+  route
+- pytest and unittest gaps; celery signals and Task hooks; Library rule
+  rows (Python)
+- Spring implicit single-constructor injection; `spring-context` misses
+  container callbacks; Container callbacks (`servlet`, `spring`);
+  Class-level route prefixes and double nodes
+- JVM test rules miss documented shapes; Lombok `onConstructor`;
+  Persistence and service loading; Spring messaging and GraphQL;
+  `java-concurrent` misses executor callbacks; Non-Spring server
+  annotations
+- Android rows miss callbacks; No rows for Android adapters, listeners,
+  ViewModel, FCM
+- Stale rule gap text; Stale gap texts and headers; Stale test-rule
+  `gap` prose [Docs] — cgg tells users it cannot do what it does
+- Path-less registrations left; Path gates for registrars; Route
+  extraction in `route_for`; Registrar wrapper propagation; Constructed
+  handler objects; Curried registrars; String-named members
+- Cypress `overwrite` fan-out; JS/TS coincidental roots in vendored code
+
+### P2: core resolution in T2
+
+- C#: `global using` hides frameworks; `global using` scope in the
+  resolver; C# `global using static`; Top-level statements have no
+  default callable; Accessors and ABP protected overrides read `medium`
+  dead; Attribute cap skips files with several outside namespaces
+- Go: `base_types` never match in Go; Interface-satisfaction matcher
+  (Go); `/vN` module paths name the wrong package; Go struct-field
+  function values carry no context
+- C++: Unqualified lookup in a member body; Typed lookups fall back to
+  by-name `guessed-type` for external types; No `ClassDecl` for C++;
+  `T x;` makes no constructor edge; C++ field chains; Macro-made
+  free-function callers; C++ namespace macros; `internal::` namespace
+  functions
+- C: C/C++ type names read as function values; C file-scope
+  initializers naming another file's function; C/C++ value references
+  still misread; C-family value references; Ambiguous macro
+  invocations; Include-copy edge cases; Includes through variables
+- PHP: PHP copies narrow by distance only; Untyped `$helper->describe()`
+  reaches nothing; PHP magic methods are never roots; PHP
+  `call_user_func`; Registrar arguments (PHP)
+- Kotlin: A renamed import binds nothing; Same-package bare calls bind
+  at `medium` only; Top-level `val` instances used from another file are
+  by-name; Kotlin `typealias`; Kotlin trailing lambda in arity
+  narrowing; Kotlin getters, enclosing members, companions; `operator
+  fun` members have no caller; `fun f() = 1 fun g()` on one line
+- Rust: `use` inside an inline `mod`; `XProxy::new(..).await?` locals
+  are untyped; Rust by-name gate leftovers; Unwrap markers over a
+  method-chain `let`; Analogues in other languages [Rust crate scope]
+- Nested functions in Scala, Kotlin, Swift, Dart, Rust
+
+### P3: T2 frameworks and test runners
+
+- C#: ASP.NET pipeline members; C# harness attributes and fixtures;
+  Unity callbacks; App-model rows; Serialization and MVVM rows; Markup
+  and code-behind; Serverless and messaging rows
+- Go: Router and job rows (Go); robfig `Schedule`; connect-go, twirp,
+  go-zero, gogf, kitex
+- C++: gtest and gMock gaps; Catch2 and doctest cases do not enter;
+  Catch2 `TEMPLATE_TEST_CASE`; Unreal Engine; `GENERATED_BODY()`;
+  Class-naming registrars; wxWidgets, Drogon, godot-cpp, pybind11
+- C: Criterion and Unity cases do not enter; No Linux `EXPORT_SYMBOL`
+  rule; eBPF and in-tree registration macros
+- PHP: Rule rows (PHP); Docblock annotations; codeception, behat;
+  PHP/Ruby/C# tool registrations
+- Kotlin: General Kotlin lambdas and coroutine bodies; Kotest and Spek
+  are silent; Ktor modules named in `application.conf`
+- Rust: Rust test harness shapes; tonic matches only the qualified
+  spelling; rocket misses `#[launch]`; Rule rows (Rust); Rust detection
+  reads only `use`; RPC trait services, warp
+- Java registrar arguments; Java user `[[framework]]` registrars capture
+  no handler; Jakarta CDI observers; CDI observer methods
+
+### P4: opt-in features over T1 and T2
+
+By feature use: `--externals` and SQL labels, then channels, then JSON
+consumers, then cgg-taint-trace.
+
+- `--externals` attribution errors; `--externals` guesses grow surer
+  with fewer visible imports; Member chains that cross libraries;
+  Receiver-follower gaps; `--externals`: imported receivers left after
+  0.19.4; `--externals`: a chain through a member of another type keeps
+  the head's library; DB connection and cursor locals; Callback
+  hand-offs through another object; Hand-off gaps left by 0.19.0;
+  Native and process exit gaps; JS/TS renamed destructured `require`
+- SQL: Table read/write edges; Recover driver calls behind an error-only
+  import; Statement objects outside Python and JS/TS; Spring Data JPA
+  `@Modifying`; ActiveRecord in a file that never names it; A guessed
+  in-tree edge hides an `--externals` SQL site; SQL query files; Two SQL
+  libraries in one file sharing a callee; Class-level JVM SQL
+  annotations; Database clients spawned from another language
+- Channels: HTTP clients to Rails actions; tRPC server-side callers;
+  GraphQL gaps; gRPC-js and Connect servers; Queue gaps; JS queue
+  consumers; In-process event gaps; Node schedulers and job queues;
+  GraphQL and gRPC server rows still missing
+- JSON consumers: JSON metrics after `--filter`/`-n`; Rolled-up JSON
+  lists no unresolved records; The callee text (or span) on every call
+  record; The language-marker classification is not in `-t json`
+- cgg-taint-trace: library-qualified selectors; JS cross-module calls;
+  option to keep test code out; receiver sources pull in giant slices;
+  bodiless TS method declaration; `response_targets` by span only;
+  `global:` selectors; SQL sinks inside driver callbacks
+- Performance: `KindTable` in the other walkers; Handler-factory pass
+  leftovers; Celery `s`/`si` defeat the channel verb gate
+
+### P5: T3 languages, core before frameworks
+
+Ruby, Swift, Bash, Dart, Scala, SQL, Objective-C, PowerShell, Groovy,
+Lua and Elixir in that order; within each, resolution items first
+(e.g. Swift globals and call-result locals, Dart constructions, Scala
+local typing and imports, ObjC `[self m]` false `high`, Bash `$(...)`
+calls, Groovy imports and getter properties, Lua copies, Elixir `use
+M`), then the framework and test rows (Rails/RSpec gaps via Gemfile
+evidence, UIKit/SwiftUI/XCTest, Flutter, Phoenix/LiveView, Jenkins
+steps, Gradle tasks, Spock).
+
+### P6: T4 languages
+
+R, Haskell, Clojure, F#, OCaml, Perl, Julia, Erlang, Zig, Solidity,
+CMake, Nix, Starlark, Fortran, VHDL/Verilog, Apex, QL, Lean, Kivy and
+Assembly, in that order; resolution before frameworks within each.
+
+### P7: long tail in every tier
+
+- Detect-only and partial rows, Cloud rule rows, P2/P3 rows, niche
+  rows, and every AI-agent SDK row (Google ADK, AutoGen, Semantic
+  Kernel, LangGraph.js, MCP SDKs, …), T1 first.
+- `APPS` claims, `<init>` for attribute rows, coverage disclosure,
+  `main` rules print false gaps, twin rows drift, rule tests, APPS
+  claims carry no language, `registered_by` on tool entries.
+- Foreign-export markers, native-extension init rows, More
+  cross-language FFI links, Smithy/interface-language rows.
+- Tooling: `scripts/framework-coverage.py` has no `CGG_TOTAL_BUDGET`;
+  `bin/` deny dir; the misplaced `TS_MEMBER_PRESERVING_TYPES` comment;
+  Node option element throws synchronously.
+- Corpus additions, T1 repos first: they sharpen measurement but change
+  no output.
+- PR #42 stack: needs the user, not a priority slot.
+
 ## Wrong or overconfident edges (fix first)
 
 - **Cypress `overwrite` fan-out.** Since 0.19.2 `cy.x()` dispatches to
