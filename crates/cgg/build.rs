@@ -11,7 +11,10 @@
 //! - `0.11.0 (dev g1b88140)` — any other commit, clean;
 //! - `0.11.0 (dev g1b88140+d3f9a2c)` — uncommitted changes, where the
 //!   `d` part hashes the diff and untracked sources, so two different
-//!   interim builds of one commit never print the same identity.
+//!   interim builds of one commit never print the same identity;
+//! - `0.11.0 (dev g1b88140~iter)` — built in a checkout with any cargo
+//!   profile but `release` (`--profile iter`, debug), even at a tag: the
+//!   output is the same, the speed is not, so timing caches keep it apart.
 //!
 //! The version number stays the second word, so `awk '{print $2}'`
 //! readers (`upgrade-local.sh`, `perf-compare.sh`) are unaffected; the
@@ -54,6 +57,27 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CGG_OFFICIAL_BUILD");
     let official_env = std::env::var("CGG_OFFICIAL_BUILD").is_ok_and(|v| v == "1");
 
+    // The cargo profile this binary is built with: `OUT_DIR` is
+    // `<target>[/<triple>]/<profile>/build/<pkg>/out`. Any profile but
+    // `release` is stamped into a dev identity (`~iter`, `~debug`), so a
+    // fast iteration build never shares a timing-cache entry with the
+    // release build of the same source.
+    let profile = std::env::var("OUT_DIR")
+        .ok()
+        .and_then(|d| {
+            Path::new(&d)
+                .ancestors()
+                .nth(3)
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "release".into());
+    let tag = if profile == "release" {
+        String::new()
+    } else {
+        format!("~{profile}")
+    };
+
     let build = if official_env || !in_checkout {
         version.clone()
     } else {
@@ -83,7 +107,7 @@ fn main() {
         let dirty = !status.trim().is_empty();
         let tagged = git(&root, &["describe", "--exact-match", "--tags", "HEAD"])
             .is_some_and(|t| t.trim() == format!("v{version}"));
-        if tagged && !dirty {
+        if tagged && !dirty && tag.is_empty() {
             version.clone()
         } else if dirty {
             let diff = git(&root, &[&["diff", "HEAD"][..], &scope[..]].concat())
@@ -96,9 +120,9 @@ fn main() {
                     h ^= fnv(&b).rotate_left(17);
                 }
             }
-            format!("{version} (dev g{head}+d{:07x})", h & 0xfff_ffff)
+            format!("{version} (dev g{head}+d{:07x}{tag})", h & 0xfff_ffff)
         } else {
-            format!("{version} (dev g{head})")
+            format!("{version} (dev g{head}{tag})")
         }
     };
     println!("cargo:rustc-env=CGG_BUILD_VERSION={build}");

@@ -96,6 +96,9 @@ Write `target/scratch/<round>/brief.md`. It must say:
   graph-ab dirs, binaries) on `/scratch`, small deliverables under
   `/storage/cgg/target/scratch/<round>/`, the shared graph-ab cache left at
   its default. Never `~`, `/`, `/tmp`. Never bare `git stash`.
+- **Cached builds for iteration**: `cargo build --profile iter` (no LTO,
+  incremental, sccache) for every build and both sides of an A/B; never
+  `--release` while iterating. Release builds are fresh, in `release.sh`.
 - **cgg before and after**: map the code with cgg on cgg before editing;
   after building, run the new cgg over the changed functions (`--filter`,
   `-n 1`/`-n 2`, `--since integrate/<round>`) to see every caller reached

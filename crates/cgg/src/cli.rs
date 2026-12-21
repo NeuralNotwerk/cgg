@@ -26,7 +26,8 @@ use std::path::PathBuf;
 #[command(
     name = "cgg",
     // The build identity (`crates/cgg/build.rs`): an interim build prints
-    // `0.11.0 (dev g<commit>[+d<diff>])`, never the bare release version.
+    // `0.11.0 (dev g<commit>[+d<diff>][~<profile>])`, never the bare
+    // release version; `~<profile>` marks a non-release cargo profile.
     version = env!("CGG_BUILD_VERSION"),
     about = "Call graph generator — point at folders, get a graph.\n\n\
              USE THE DEFAULT MERMAID OUTPUT unless a program is parsing the result.\n\

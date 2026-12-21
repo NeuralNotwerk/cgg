@@ -146,7 +146,13 @@ if have gh; then
 else
     fail "gh not available — cannot check open PRs and fork branches"
 fi
-gate "build (release)"        cargo build --release -p cgg
+# The release binary is built fresh: no sccache and no artifacts left
+# by an earlier build. Iteration builds keep every cache (`cargo build
+# --profile iter`, sccache); the binary that is measured and shipped
+# does not. An empty RUSTC_WRAPPER overrides `build.rustc-wrapper`.
+rm -rf "$ROOT/target/release"
+gate "build (release, fresh)"  env RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER= \
+    cargo build --release -p cgg -p cgg-taint-trace
 gate "test (workspace)"       cargo test --workspace
 gate "clippy"                 cargo clippy --workspace --all-targets -- -D warnings
 gate "fmt"                    cargo fmt --all --check

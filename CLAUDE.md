@@ -42,6 +42,14 @@ behaviour it describes.
 # Build the CLI (workspace member `cgg`)
 cargo build --release -p cgg
 
+# Fast optimized build for iteration and focused A/Bs: release settings
+# without LTO, parallel + incremental codegen (~3 s rebuild after a
+# one-file change vs ~65 s for --release; same graph, ~4% slower run).
+# Binary in target/iter/; --version says `~iter`. Time iter against iter.
+# sccache (~/.config/sccache, on /scratch) caches crates for both; the
+# release build in scripts/release.sh is always fresh, without sccache.
+cargo build --profile iter -p cgg
+
 # Run the full test suite — this is what the pre-commit hook gates on
 cargo test --workspace
 
