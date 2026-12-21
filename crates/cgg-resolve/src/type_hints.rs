@@ -5881,7 +5881,12 @@ fn settle_ts_call_locals(facts: &mut FileFacts, ts: &TsClassIndex) {
                     None => ts.returns.get(f).and_then(|r| r.as_deref()),
                 },
             };
-            let ty = ret.and_then(|r| ts_return_class(facts, r, awaited));
+            // Only a type the tree declares members on: an object-literal
+            // `type` alias or an outside type names no class whose methods
+            // the call could bind to, and keeps the untyped reading.
+            let ty = ret
+                .and_then(|r| ts_return_class(facts, r, awaited))
+                .filter(|t| ts.members.contains_key(t.rsplit('.').next().unwrap_or(t)));
             // An annotation keeps its old, typeless reading.
             let declared = lt
                 .type_name

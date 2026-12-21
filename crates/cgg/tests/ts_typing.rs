@@ -126,6 +126,38 @@ fn a_bare_call_local_takes_the_declared_return_type() {
     );
 }
 
+/// A return type naming no class with members in the tree (an object
+/// `type` alias, a type parameter) types nothing: the call keeps its
+/// untyped by-name reading.
+#[test]
+fn a_return_type_naming_no_class_types_nothing() {
+    let files = [
+        (
+            "p.ts",
+            "export type Tabs = {\n    ctl(a: string): string;\n};\n\
+             export function createTabs(): Tabs {\n    return { ctl(a) { return a; } };\n}\n\
+             export function pick<T>(): T { return null as any; }\n\
+             export class Store { ctl() {} }\n",
+        ),
+        (
+            "u.ts",
+            "import { createTabs, pick } from './p';\n\
+             export function viaAlias() { const tabs = createTabs(); tabs.ctl('x'); }\n\
+             export function viaParam() { const s = pick(); s.ctl(); }\n",
+        ),
+    ];
+    let alias = callees(&files, "viaAlias");
+    assert!(
+        alias.iter().any(|(q, _, _)| q == "ctl"),
+        "alias return lost the by-name edge: {alias:?}"
+    );
+    let param = callees(&files, "viaParam");
+    assert!(
+        param.iter().any(|(q, _, _)| q == "Store.ctl"),
+        "type-parameter return typed the local: {param:?}"
+    );
+}
+
 #[test]
 fn an_imported_function_types_its_result_and_a_dependency_does_not() {
     let files = [
