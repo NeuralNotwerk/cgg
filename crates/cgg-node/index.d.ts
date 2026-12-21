@@ -202,14 +202,14 @@ export interface AnalyzeOptions {
   /**
    * Inventory the libraries the tree reaches outside itself and add
    * one leaf per library symbol to the full graph: `true` (third-party,
-   * system, native, process), `"all"`, `"process,native"` or
+   * system, native, process, sql), `"all"`, `"process,native"` or
    * `["process", "native"]`. Read the inventory with `externalsJson()`
    * / `externalsText()`.
    */
   externals?: boolean | string | Array<string>
   /**
    * Remove names from the walker's built-in deny list (`vendor`,
-   * `third_party`, …) for this run; `.git` stays denied.
+   * `build`, …) for this run; `.git` stays denied.
    */
   allowDirs?: Array<string>
   /**
@@ -292,8 +292,9 @@ export interface Edge {
   confidence: string
   /**
    * How the edge was established — `"direct"`, `"dynamic"`,
-   * `"reference"`, `"external"`, `"stdlib"`, `"ffi"`, `"descriptor"`
-   * or `"framework_entry"`. Filter on this to keep only edges you trust.
+   * `"reference"`, `"property"`, `"external"`, `"stdlib"`, `"ffi"`,
+   * `"descriptor"`, `"dispatch"` or `"framework_entry"`. Filter on this to
+   * keep only edges you trust.
    */
   via: string
   /**
@@ -393,7 +394,10 @@ export interface TaintTraceOptions {
   rules?: string
   /** A rules document as text, instead of `rules`. */
   rulesJson?: string
-  /** The graph as text (`-t json` or mermaid), instead of a path. */
+  /**
+   * The graph as text (`-t json` or mermaid), instead of a path;
+   * read by `taintTraceJson` only.
+   */
   graphText?: string
   /** Worker threads for a mermaid graph's reanalysis (0 = default). */
   jobs?: number

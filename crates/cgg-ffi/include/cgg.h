@@ -26,8 +26,9 @@
  *   Functions returning a pointer return NULL on failure and set *err to
  *   an owned message when err is non-NULL (free it with
  *   cgg_string_free). Pass NULL for err if you do not want the detail.
- *   Rust panics are caught at the boundary and reported, never unwound
- *   into your program.
+ *   Rust panics are caught at the boundary, never unwound into your
+ *   program: one during the analysis is reported through *err, one
+ *   anywhere else returns NULL (or -1) with *err left NULL.
  *
  * THREADS
  *   cgg_analyze() may be called concurrently. A cgg_graph is immutable

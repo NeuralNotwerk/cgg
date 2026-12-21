@@ -19,10 +19,12 @@ Via = Literal[
     "direct",
     "dynamic",
     "reference",
+    "property",
     "external",
     "stdlib",
     "ffi",
     "descriptor",
+    "dispatch",
     "framework_entry",
 ]
 Uncertainty = Literal[
@@ -85,6 +87,23 @@ class Callable:
     @property
     def unreferenced(self) -> Confidence | None:
         """Set if cgg found no caller. BEST EFFORT — a hypothesis, not a proof."""
+    @property
+    def rollup(self) -> RollupInfo | None:
+        """Set when this node is a rolled-up group; ``None`` otherwise."""
+
+class RollupInfo:
+    @property
+    def level(self) -> str: ...
+    @property
+    def members(self) -> int: ...
+    @property
+    def files(self) -> int: ...
+    @property
+    def languages(self) -> list[str]: ...
+    @property
+    def internal_calls(self) -> int: ...
+    @property
+    def unreferenced_members(self) -> int: ...
 
 class Edge:
     @property

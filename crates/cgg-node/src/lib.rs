@@ -108,12 +108,12 @@ pub struct AnalyzeOptions {
     pub from_graph: Option<String>,
     /// Inventory the libraries the tree reaches outside itself and add
     /// one leaf per library symbol to the full graph: `true` (third-party,
-    /// system, native, process), `"all"`, `"process,native"` or
+    /// system, native, process, sql), `"all"`, `"process,native"` or
     /// `["process", "native"]`. Read the inventory with `externalsJson()`
     /// / `externalsText()`.
     pub externals: Option<Either3<bool, String, Vec<String>>>,
     /// Remove names from the walker's built-in deny list (`vendor`,
-    /// `third_party`, …) for this run; `.git` stays denied.
+    /// `build`, …) for this run; `.git` stays denied.
     pub allow_dirs: Option<Vec<String>>,
     /// Bind calls written at module/file scope to a synthetic per-file
     /// caller. Off by default.
@@ -197,8 +197,9 @@ pub struct Edge {
     /// `"high"`, `"medium"` or `"low"`.
     pub confidence: String,
     /// How the edge was established — `"direct"`, `"dynamic"`,
-    /// `"reference"`, `"external"`, `"stdlib"`, `"ffi"`, `"descriptor"`
-    /// or `"framework_entry"`. Filter on this to keep only edges you trust.
+    /// `"reference"`, `"property"`, `"external"`, `"stdlib"`, `"ffi"`,
+    /// `"descriptor"`, `"dispatch"` or `"framework_entry"`. Filter on this to
+    /// keep only edges you trust.
     pub via: String,
     /// How many call sites this edge stands for. Always `1` unless the
     /// graph was rolled up, where one group-to-group edge folds many.
@@ -733,7 +734,8 @@ pub struct TaintTraceOptions {
     pub rules: Option<String>,
     /// A rules document as text, instead of `rules`.
     pub rules_json: Option<String>,
-    /// The graph as text (`-t json` or mermaid), instead of a path.
+    /// The graph as text (`-t json` or mermaid), instead of a path;
+    /// read by `taintTraceJson` only.
     pub graph_text: Option<String>,
     /// Worker threads for a mermaid graph's reanalysis (0 = default).
     pub jobs: Option<u32>,

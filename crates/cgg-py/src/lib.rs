@@ -96,13 +96,11 @@ pub struct Callable {
     /// a caller, which is not the same as there being none.
     #[pyo3(get)]
     unreferenced: Option<&'static str>,
-    /// Set when this node is a rolled-up group rather than a callable:
-    /// `{"level", "members", "files", "languages", "internal_calls",
-    /// "unreferenced_members"}`. `None` on an ordinary graph.
-    ///
-    /// A dict rather than a class: it exists only when `rollup=` was
-    /// passed, and a leaf class nothing else references is more surface
-    /// than the four counts justify.
+    /// Set when this node is a rolled-up group rather than a callable: a
+    /// `RollupInfo` with `level`, `members`, `files`, `languages`,
+    /// `internal_calls` and `unreferenced_members`. `None` on an ordinary
+    /// graph; it exists only when the graph was rolled up (`rollup=` or
+    /// `rollup_by=`).
     #[pyo3(get)]
     rollup: Option<RollupInfo>,
 }
@@ -256,8 +254,9 @@ pub struct Edge {
     #[pyo3(get)]
     confidence: &'static str,
     /// How the edge was established — `"direct"`, `"dynamic"`,
-    /// `"reference"`, `"external"`, `"stdlib"`, `"ffi"`, `"descriptor"`,
-    /// `"framework_entry"`. Filter on this to keep only edges you trust.
+    /// `"reference"`, `"property"`, `"external"`, `"stdlib"`, `"ffi"`,
+    /// `"descriptor"`, `"dispatch"`, `"framework_entry"`. Filter on this to
+    /// keep only edges you trust.
     #[pyo3(get)]
     via: &'static str,
     /// How many call sites this edge stands for. Always `1` unless the
@@ -343,7 +342,9 @@ pub struct File {
     path: PathBuf,
     #[pyo3(get)]
     language: String,
-    /// How the language was decided: extension, shebang, or header.
+    /// How the language was decided, as `<method>:<detail>`: `extension:`,
+    /// `shebang:`, `filename:`, `content:`, `header-content:` or
+    /// `header-heuristic:` (`"extension:py"`, `"shebang:python3"`).
     #[pyo3(get)]
     detected_via: String,
     #[pyo3(get)]
@@ -925,9 +926,10 @@ fn confidence_from_str(s: &str) -> PyResult<cgg_core::graph::Confidence> {
 
 /// Analyze one or more source trees and return the call graph.
 ///
-/// Mirrors the CLI flag-for-flag, with two renames: `entry_nodes=True`
+/// Mirrors the CLI's analysis flags, with two renames: `entry_nodes=True`
 /// rather than `--no-entry-nodes` and `test_entries=True` rather than
-/// `--no-test-entries`. Same defaults, no double negatives.
+/// `--no-test-entries`. Same defaults, no double negatives. Not exposed:
+/// `--write-roots`, `--why-live`, `--framework-coverage` and `--profile`.
 ///
 /// `rollup` and `rollup_by` take the same strings the CLI does
 /// (`rollup="100k"`, `rollup_by="file"`), and `rollup_format` names the
