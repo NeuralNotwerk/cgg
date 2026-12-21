@@ -59,7 +59,7 @@ touches X, verify Y."
 | Resolver phase order or new resolver | The pipeline ASCII diagram in `README.md` ("## How it works") matches the order in `cgg::analyze_in_pool` (`crates/cgg/src/lib.rs`). `CLAUDE.md`'s "Resolver order" list and the matching section of `dev_docs/architecture.md` match. |
 | FFI detection (new attribute / language) | The FFI bullet under "## How it works" in `README.md` lists it. |
 | Framework rules (`rules.rs`) | Every enumerating rule id is named in `scripts/benchmark.sh`'s `APPS` (or declared in `APPS_UNVERIFIED`) — `docs-check.py` fails otherwise. `skills/cgg-frameworks/SKILL.md`'s shape table and `[[framework]]` key list still match `FrameworkRule` in `crates/cgg-core/src/frameworks.rs`. |
-| Benchmark script (`scripts/benchmark.sh`) | Re-run `./scripts/benchmark.sh` and paste current numbers into the README benchmark table, via `scripts/update-readme-stats.sh` or `scripts/patch-readme-stats.py`. |
+| Benchmark script (`scripts/benchmark.sh`) | At release, re-run `./scripts/benchmark.sh --full-corpus-release-scan` (otherwise `--lang LANG` for the languages touched) and paste current numbers into the README benchmark table, via `scripts/update-readme-stats.sh` or `scripts/patch-readme-stats.py`. |
 | Anything about run cost or repeat runs | `skills/cgg/SKILL.md`'s "Performance and limits" section matches reality. It states there is **no cache** and no flag for one — every run re-parses from source. If that ever changes, that bullet is the first lie. |
 | Audit format (`json`/`jsonl` shape) | README "## Audit / metrics" matches; SKILL.md's audit-diagnosis recipe still works. |
 | A CLI flag that changes the graph | It is routed into `RunOptions` (`crates/cgg/src/options.rs`) **and** exposed as a `cgg-py` keyword argument, with the stub in `crates/cgg-py/python/cgg/_cgg.pyi` updated. `From<&Cli>` destructures with no `..` rest, so the compiler catches the first half; `docs-check.py` check 8 catches the second, unless you list the field in its `PY_DEFERRED_OPTIONS` with a reason. |
@@ -85,7 +85,8 @@ grep -c 'register(' crates/cgg-lang/src/plugins.rs
 
 # Benchmark corpus size — parse the array, don't count quoted lines.
 # `grep -c '^    "' scripts/benchmark.sh` counts APPS and everything
-# else too (555), not the 50 REPOS entries.
+# else too (566), not the 51 REPOS entries (50 languages plus the
+# combined `xv6 (c+asm)` row).
 python3 -c 'import re;t=open("scripts/benchmark.sh").read();m=re.search(r"REPOS=\(\s*\n(.*?)\n\)",t,re.S);print(sum(1 for l in m.group(1).splitlines() if l.strip().startswith(chr(34))))'
 
 # Every consistency invariant at once — the cheapest gate there is

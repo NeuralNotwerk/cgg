@@ -46,7 +46,7 @@ you are about to push.
 | self-analysis graph | `<!-- cgg:begin:self -->` … `:end:self` | `cgg ./crates --filter 'cgg::analyze_in_pool$' -n 1 -o self.mmd` then `scripts/update-readme-graphs.py … raw:self self.mmd` (verbatim — the README presents it as the literal output of the command printed above it) |
 | self-analysis stats | `<!-- cgg:begin:self-stats -->` … `:end:self-stats` | that same run's **stderr**, piped to `scripts/update-readme-stats.py` |
 | externals report | `<!-- cgg:begin:externals -->` … `:end:externals` | `cgg ./crates/cgg-walk --externals --no-graph -q --externals-report externals.txt` then `scripts/update-readme-graphs.py … text:externals externals.txt` (verbatim) |
-| benchmark table | the per-language table under `## Benchmark` | `scripts/benchmark.sh` (clones repos; multi-minute) then `scripts/update-readme-stats.sh` / `scripts/patch-readme-stats.py` |
+| benchmark table | the per-language table under `## Benchmark` | `scripts/benchmark.sh --lang LANG` per language touched, every row only at release (`--full-corpus-release-scan`; clones repos; multi-minute) then `scripts/update-readme-stats.sh` / `scripts/patch-readme-stats.py` |
 
 The showcase filter is `cgg::analyze_in_pool$` — **not** `cgg::run$`,
 which since the 0.6.0 library split is a shim in `main.rs` whose name
@@ -65,7 +65,8 @@ regenerated lines.
 
 The **benchmark table is NOT touched by the hook.** If your change could
 move per-language numbers (new language, resolver change, stdlib tuning,
-perf work), re-run `scripts/benchmark.sh` and patch the table. If it
+perf work), re-run `scripts/benchmark.sh --lang LANG` for each language
+it touches and patch the table. If it
 can't, say so explicitly in the push notes rather than shipping numbers
 you didn't re-measure — silent staleness reads as "freshly measured."
 
@@ -244,8 +245,8 @@ four releases shipped before this rule with no numbers at all.
 Generate the numbers, never estimate them:
 
 ```bash
-scripts/perf-compare.sh                 # vs the last `chore: release` commit
-scripts/perf-compare.sh <ref> <runs>    # explicit baseline / sample count (default 7)
+CGG_PERF_REPOS=a,b scripts/perf-compare.sh               # vs the last `chore: release` commit
+CGG_PERF_REPOS=a,b scripts/perf-compare.sh <ref> <runs>  # explicit baseline / sample count (default 7)
 ```
 
 It builds the baseline in a **separate git worktree**, so it works with
@@ -258,9 +259,11 @@ c-jq cpp-spdlog csharp-serilog swift-alamofire cpp-nlohmann-json` —
 totalling 1.8 seconds, or 0.7% of the corpus's 258s of work, and
 containing none of the repositories where 0.7.0's superlinear resolver
 paths lived; it would have reported *flat* for a fix that took
-`erlang-otp` from 3h40m to 24.5s. Set `REPOS=(...)` to override for a
-deliberate one-off. The cautionary history below is why. One of those
-nine, `c-jq`,
+`erlang-otp` from 3h40m to 24.5s. The whole corpus is a release-only
+scan now: without `--full-corpus-release-scan`, which only
+`scripts/release.sh` passes, the script exits 2 unless
+`CGG_PERF_REPOS=a,b` names the repos the change reaches. The
+cautionary history below is why. One of those nine, `c-jq`,
 is pathologically sensitive: 69 analyzed files with the largest being
 22% of the bytes, so wall time is the critical path of a single file and
 any scheduling change amplifies. It regresses in every paired trial at
@@ -497,7 +500,7 @@ bug themselves, after trusting a number cgg gave them, is not.
 ```bash
 # 1. build + regen autogen (§1) + validate claims (§2,§3)
 # 2. bump version if warranted (§4)
-scripts/perf-compare.sh                # §4a — paste into the CHANGELOG
+CGG_PERF_REPOS=a,b scripts/perf-compare.sh  # §4a — paste into the CHANGELOG
 cargo test --workspace                 # green (also gated by the hook)
 python3 scripts/docs-check.py          # exit 0 (also gated by the hook)
 git add -A

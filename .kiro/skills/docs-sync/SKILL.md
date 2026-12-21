@@ -85,7 +85,8 @@ grep -c 'register(' crates/cgg-lang/src/plugins.rs
 
 # Benchmark corpus size — parse the array, don't count quoted lines.
 # `grep -c '^    "' scripts/benchmark.sh` counts APPS and everything
-# else too (555), not the 50 REPOS entries.
+# else too (566), not the 51 REPOS entries (50 languages plus the
+# combined `xv6 (c+asm)` row).
 python3 -c 'import re;t=open("scripts/benchmark.sh").read();m=re.search(r"REPOS=\(\s*\n(.*?)\n\)",t,re.S);print(sum(1 for l in m.group(1).splitlines() if l.strip().startswith(chr(34))))'
 
 # Every consistency invariant at once — the cheapest gate there is

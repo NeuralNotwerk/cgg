@@ -7,8 +7,8 @@ description: Use the `cgg` call-graph CLI to map function-level call relationshi
 
 `cgg` is an offline, language-agnostic CLI that turns source code into
 a mermaid call graph in milliseconds. A typical library or service
-finishes in about a second (cgg's own `crates/`: 285 files
-analyzed, ~0.9 s); a large application takes a few seconds (NetBox:
+finishes in about a second (cgg's own `crates/`: 363 files
+analyzed, ~1.4 s); a large application takes a few seconds (NetBox:
 1,713 analyzed files, ~4.3 s). A really big tree — the Flutter SDK, say
 — runs for many minutes, so scope with a path argument rather than
 pointing it at a monorepo root. Output is plain text designed for
@@ -45,7 +45,7 @@ skill walks through it):
 ```bash
 # prebuilt, no toolchain: linux-x86_64, linux-aarch64, macos-arm64, windows-x64
 gh release download -R NeuralNotwerk/cgg -p '*linux-x86_64.tar.gz'
-# anything else compiles 48 tree-sitter grammars (Rust >= 1.85 + a C compiler):
+# anything else compiles 49 tree-sitter grammars (Rust >= 1.85 + a C compiler):
 cargo install cgg --locked
 ```
 
@@ -179,7 +179,7 @@ cgg --from-graph /tmp/graph.json --filter 'submit' -n 2
 
 Parsing dominates the wall clock and there is no cache, so a saved
 `-t json` graph is how you ask five questions for the price of one.
-On this repo: ~0.9 s to analyze, ~0.1 s per replay. `--filter`,
+On this repo: ~1.4 s to analyze, ~0.3 s per replay. `--filter`,
 `-n`, `--exclude-*` and `--rollup` all apply to the loaded document
 and give byte-identical output to running them against the tree.
 
@@ -224,9 +224,11 @@ jq '.edges | length' /tmp/graph.json
 
 JSON output is the format for CI gates and drift detection. Top-level
 keys are `schema`, `cgg_version`, `callables`, `files`, `edges`,
-`unresolved`, `file_audits`, `metrics`. `file_audits` is deprecated and
-always `[]`: the per-file records (including stdlib and external call
-sites) are the `file_analyzed` events of the audit sidecar `-o` writes.
+`unresolved`, `file_audits`, `metrics`, and `notices` (the document's
+caveats, such as synthesized entry nodes; absent when there are none).
+`file_audits` is deprecated and always `[]`: the per-file records
+(including stdlib and external call sites) are the `file_analyzed` events
+of the audit sidecar `-o` writes.
 Two shapes to get right before writing a jq expression:
 
 - **`callables` is an object keyed by stringified id, not an array** —
@@ -343,9 +345,9 @@ cgg . --externals=sql:write,sql:schema --no-graph  # only SQL that writes or cha
 The report lists each library (third-party, system, native, process,
 sql; `--externals=all` adds stdlib and unattributed) with its import sites,
 symbols, boundary callers and example branches from an entry point. The
-graph keeps only callables with a path to an external call, ending in
+graph keeps every callable and edge of the run and gains
 `<kind>::<library>::<symbol>` leaves (`<external>` for third-party, then
-`<system>`, `<native>`, `<process>`, `<stdlib>`, `<unattributed>`);
+`<system>`, `<native>`, `<process>`, `<sql>`, `<stdlib>`, `<unattributed>`);
 top-level call sites hang off `<toplevel>::<path>`. `--externals-format
 json` (`cgg.externals.v1`) needs `-o`, `--externals-report FILE` or
 `--no-graph`. Each call's attribution carries
@@ -478,9 +480,9 @@ It looks like this:
 ```text
 cgg::read_file
   LIVE (call path) — proof: 3 hop(s) from cgg::analyze [ExportedApi]
-   └→ cgg::analyze_hosted                          ./crates/cgg/src/lib.rs:183  direct / High
-   └→ cgg::analyze_in_pool                         ./crates/cgg/src/lib.rs:208  direct / High
-   └→ cgg::read_file                               ./crates/cgg/src/lib.rs:3420  direct / High
+   └→ cgg::analyze_hosted                          crates/cgg/src/lib.rs:183  direct / High
+   └→ cgg::analyze_in_pool                         crates/cgg/src/lib.rs:208  direct / High
+   └→ cgg::read_file                               crates/cgg/src/lib.rs:3690  direct / High
   weakest hop: High
 ```
 
@@ -576,7 +578,7 @@ callable renumbers everything after it. Quote the **labels** to the
 user, never the ids. Numbering is the mermaid default because the id
 repeats on every edge that touches its node, and a ten-character hash
 there costs context-window tokens for nothing — on cgg's own whole tree
-numbering cuts the mermaid from 1,089 KB to 829 KB, about a quarter fewer
+numbering cuts the mermaid from 1,417 KB to 1,081 KB, about a quarter fewer
 bytes and more than that in tokens.
 
 `--node-ids hash` swaps them for the graph's real ids
@@ -596,8 +598,8 @@ signatures are not affected.
 
 Note that only the *hash* form has that ambiguity. Numbered ids are
 unique by construction, so two callables that share a qualified name —
-overloads, or same-named helpers in different files (280 callables under
-82 shared names on cgg's own tree) — always get separate nodes. That is
+overloads, or same-named helpers in different files (358 callables under
+103 shared names on cgg's own tree) — always get separate nodes. That is
 why the qualified name is never itself the id.
 
 Each node is a callable, labeled with its fully-qualified name. Each
@@ -615,7 +617,7 @@ is used when the count is 1. When an edge also carries a `Via` tag the
 label slot holds both, space-separated: `-->|std 9x|`, `-->|ref 10x|`.
 JSON and GraphML still emit one edge per call site so programmatic
 consumers don't lose call-frequency information — `cgg ./crates
---filter 'cgg::analyze_in_pool$' -n 1` draws 270 mermaid arrows for 395
+--filter 'cgg::analyze_in_pool$' -n 1` draws 302 mermaid arrows for 443
 JSON edges. JSON carries
 `site_line`/`site_byte` on each edge (the file is the caller's, via
 `callables[src].file`). GraphML does not, unless you pass
@@ -674,8 +676,8 @@ silently guessing.
 
 ## Performance and limits
 
-- Most projects finish in about a second (cgg's own `crates/`: 285
-  files analyzed, ~0.9 s); a large application takes a few seconds
+- Most projects finish in about a second (cgg's own `crates/`: 363
+  files analyzed, ~1.4 s); a large application takes a few seconds
   (NetBox: 2,757 files discovered, 1,713 analyzed, ~4.3 s). Don't
   pre-optimize; just run it. On a very large tree, narrow the *path*
   you point it at — that is the only lever that matters, and

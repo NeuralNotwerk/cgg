@@ -17,7 +17,7 @@ work. Step 4 is the upstream offer, and has rules of its own.
 
 ## Step 0 — read the coverage table first
 
-cgg ships a built-in rule table (about 690 rule ids across 39
+cgg ships a built-in rule table (about 710 rule ids across 40
 languages, test harnesses and agent/MCP tool SDKs
 included), and **tells you which ones it
 recognised in your tree**.
@@ -507,8 +507,9 @@ Be honest rather than writing a rule that silently does nothing:
   `<framework-entry>::network::flask::route('/users/<int:uid>')`, and
   `@app.post("/users")` becomes `post('/users')`. But the verb is only
   there when the decorator name carries it; a `methods=["GET"]` keyword
-  is not decoded, and there is no structured `method` + `path` pair on
-  the entry to query.
+  is read only to match HTTP client requests to the route, never written
+  into the entry's name, and there is no structured `method` + `path`
+  pair on the entry to query.
 - **Base-type matching is by name, not by resolved type.** `base_types`
   is a real matcher, but it compares the declared base's last segment
   case-insensitively with generics stripped. `base_types = ["Module"]`
@@ -524,13 +525,15 @@ Be honest rather than writing a rule that silently does nothing:
   `--ignore-attributes` matched nothing prints the current one, and the
   dead-code report's capability table has an `attrs` column per
   language.
-- **Framework config files are used for detection, never parsed.**
+- **A rule's `detect_paths` files are used for detection, never parsed.**
   `detect_paths` can prove a framework is present from a path like
   `config/routes.rb` or `routes/web.php`, but nothing reads the routes
   declared inside them, so routing that exists only there is out of
-  reach. (Rails, Django and Laravel *are* recognised through their
-  registrar calls and string handler forms — check the coverage table
-  before writing a rule for them.)
+  reach for a rule. (Rails, Django and Laravel *are* recognised through
+  their registrar calls and string handler forms, and built-in readers
+  parse a few config formats themselves — `web.xml` and Spring XML,
+  `serverless.yml` and SAM/CloudFormation templates — so check the
+  coverage table before writing a rule for them.)
 
 ## Anti-patterns
 
