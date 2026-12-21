@@ -758,7 +758,17 @@ pub fn full_routes(
             if e.kind != TrustKind::Network {
                 return None;
             }
-            let (verb, path) = route_parts(&e.route)?;
+            // A verb marker with no path of its own (`@GET`, `@PostMapping`)
+            // serves its class's prefix.
+            let head;
+            let (verb, path) = match route_parts(&e.route) {
+                Some(parts) => parts,
+                None if e.route.is_empty() && e.shape == EntryShape::Attribute => {
+                    head = marker_verb(&e.evidence)?;
+                    (head.as_str(), "")
+                }
+                None => return None,
+            };
             if !HTTP_ROUTE_VERBS
                 .contains(&verb.rsplit('.').next()?.to_ascii_lowercase().as_str())
             {
@@ -832,6 +842,25 @@ pub fn full_routes(
             Some(format!("{verb}(\"{full}\")"))
         })
         .collect()
+}
+
+/// The marker an attribute entry was found by, as written without its
+/// sigil, arguments or qualifier (`GET` of `@javax.ws.rs.GET`), when it
+/// is a bare word; a moved entry's "(on `Iface.m`)" tail dropped.
+fn marker_verb(evidence: &str) -> Option<String> {
+    let evidence = match evidence.rsplit_once(" (on `") {
+        Some((head, _)) if moved_from(evidence).is_some() => head,
+        _ => evidence,
+    };
+    let key = evidence
+        .trim()
+        .trim_start_matches(['@', '['])
+        .split(['(', ']'])
+        .next()?
+        .trim();
+    let verb = key.rsplit('.').next()?;
+    (!verb.is_empty() && verb.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        .then(|| verb.to_string())
 }
 
 /// The one prefix of `set` no other one extends at its front (`/api/users`
