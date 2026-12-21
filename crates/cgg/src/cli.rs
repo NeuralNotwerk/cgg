@@ -193,8 +193,9 @@ pub struct Cli {
     pub report_unreferenced: bool,
 
     /// Suppress the call-graph output, leaving only the report a run was
-    /// asked for. `--dead-code --no-graph` prints the report and nothing
-    /// else; with `--dead-code-format json` the report takes stdout.
+    /// asked for. `--dead-code --no-graph` prints the report and the run
+    /// summary, no graph; with `--dead-code-format json` the report takes
+    /// stdout.
     #[arg(long = "no-graph")]
     pub no_graph: bool,
 
@@ -270,8 +271,8 @@ pub struct Cli {
     /// Test files are *always* walked, parsed and resolved, and a call
     /// from a test always counts as a caller — this flag does not widen
     /// analysis, it widens the report. Without it, findings categorised
-    /// `only-used-by-tests` and findings on test callables themselves
-    /// are withheld (and counted in the withheld total).
+    /// `only-used-by-tests` are withheld (and counted in the withheld
+    /// total), and findings on test callables themselves are left out.
     #[arg(long = "include-tests", action = ArgAction::SetTrue)]
     pub include_tests: bool,
 
@@ -282,8 +283,8 @@ pub struct Cli {
     pub ignore_file: Option<PathBuf>,
 
     /// Skip minified JS/CSS: `name.min.{js,mjs,cjs,css}`, or any file
-    /// with one of those extensions averaging over 2,000 bytes per
-    /// line. Off by default.
+    /// with one of those extensions whose first 8 KiB average over 2,000
+    /// bytes per line. Off by default.
     ///
     /// Bundled output carries no callable structure worth graphing and
     /// dominates wall time on a mixed-language tree, but it is still
@@ -702,11 +703,11 @@ pub enum AuditFormatArg {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub enum StackGraphsArg {
-    /// Run with 60-second timeout; fall back if exceeded.
+    /// No effect (formerly: run with a 60-second timeout).
     Auto,
-    /// Always run (no timeout).
+    /// No effect (formerly: always run).
     On,
-    /// Skip entirely.
+    /// No effect (formerly: skip).
     Off,
 }
 
