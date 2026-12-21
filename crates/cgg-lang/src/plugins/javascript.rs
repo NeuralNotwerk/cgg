@@ -2526,22 +2526,11 @@ impl<'a> JsWalker<'a> {
                     None => format!("handler_at_{line}"),
                 }
             });
-            // An object method (`reducers: { reset(state) {} }`) keeps its
-            // own name as its simple name, so a call by that name
-            // (`slice.actions.reset()`) still finds it; the key path is
-            // its qualified name.
-            let simple = if own_name.is_none() && closure.kind() == "method_definition" {
-                let qn_name = simple;
-                let short = closure
-                    .child_by_field_name("name")
-                    .map(|n| super::registrar::unquote(self.text(n)))
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| qn_name.clone());
-                (short, qn_name)
-            } else {
-                (simple.clone(), simple)
-            };
-            let (simple, qn_name) = simple;
+            // The key path is the simple name too, as `handler_at_<line>`
+            // was: a minted handler is reached through its registration,
+            // never by a bare-name guess (`el.data('k')` is not a Vue
+            // component's `data()`).
+            let qn_name = simple.clone();
             if own_name.is_none() {
                 let qn = self.qn(&qn_name);
                 let (sl, el) = line_range(closure);

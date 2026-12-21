@@ -55,7 +55,7 @@ use cgg_core::frameworks::{
 };
 use cgg_core::graph::{CallableKind, Graph};
 use cgg_core::ids::{CallableId, FileId};
-use cgg_core::{FileFacts, STRING_REF_HINT, VALUE_REF_HINT};
+use cgg_core::{DefVariant, FileFacts, RefRecord, STRING_REF_HINT, VALUE_REF_HINT};
 
 use crate::deadcode::roots::{attribute_key, attribute_string_arg, attribute_verb};
 
@@ -2603,15 +2603,27 @@ fn declared_result_type(signature: &str) -> Option<&str> {
     .then_some(ty)
 }
 
-/// A closure the plugin minted for a registration (`handler_at_<line>`).
+/// A closure the plugin minted for a registration, by its name
+/// (`handler_at_<line>`).
 fn is_minted_name(name: &str) -> bool {
     name.starts_with("handler_at_")
         || name.starts_with("closure_at_")
         || name.starts_with("async_at_")
-        // An options-object handler minted under its key path
-        // (`serve.fetch`, `cgg_lang` `registrar::options_key_path`): a
-        // handler value a registrar names is otherwise one segment.
-        || name.contains('.')
+}
+
+/// Whether registrar reference `r` names a closure the plugin minted for
+/// it: a `handler_at_<line>`-style name, or a handler written in place
+/// and minted under another name (an options-object handler named by its
+/// key path, `cgg_lang` `registrar::options_key_path`), whose synthetic
+/// definition starts at the reference's own site. Never inferred from the
+/// name's shape: `mw.Auth` handed to a route group is a real handler.
+fn is_minted_ref(f: &FileFacts, r: &RefRecord) -> bool {
+    is_minted_name(&r.name)
+        || f.definitions.iter().any(|d| {
+            d.start_byte == r.site_byte
+                && d.variant == DefVariant::NamedClosure
+                && d.attributes.iter().any(|a| a == "synthetic")
+        })
 }
 
 /// Registrar-shaped references for one language, bucketed by verb.
@@ -2768,7 +2780,7 @@ impl<'a> RegistrarIndex<'a> {
                 }
                 if r.receiver_hint == VALUE_REF_HINT
                     && !f.locals.is_empty()
-                    && !is_minted_name(&r.name)
+                    && !is_minted_ref(f, r)
                     && {
                         let l = locals
                             .get_or_insert_with(|| crate::scope::FileLocals::build(f));
@@ -5417,8 +5429,8 @@ fn match_registrars(
             // mw)`) runs once at setup to register the routes inside it;
             // only the group's other arguments serve requests.
             if is_value
-                && is_minted_name(&r.name)
                 && !r.name.starts_with("async_at_")
+                && is_minted_ref(f, r)
                 && rules::builder_verbs(&rule.id, &rule.language)
                     .iter()
                     .any(|b| b.eq_ignore_ascii_case(verb))
@@ -5429,7 +5441,7 @@ fn match_registrars(
             // func(r martini.Router) { … })`, `r.Route("/v1", func(r
             // chi.Router) { … })`): it adds routes, it serves none.
             if is_value
-                && is_minted_name(&r.name)
+                && is_minted_ref(f, r)
                 && index
                     .by_simple(&r.name, f.file)
                     .and_then(|id| graph.callables.get(&id))
@@ -5845,7 +5857,7 @@ fn match_registrars(
                 // A handler written in place is shape C, not B: the
                 // graph already reaches its body, and the node exists
                 // only to name the route.
-                let shape = if is_minted_name(&r.name) {
+                let shape = if is_minted_ref(f, r) {
                     EntryShape::Closure
                 } else {
                     EntryShape::Registrar
@@ -9608,6 +9620,73 @@ mod tests {
             .map(|e| e.target.as_u32())
             .collect();
         assert_eq!(sources, vec![1], "{:?}", out.entries);
+    }
+
+    /// A minted closure is told by its definition, never by a `.` in
+    /// the reference's name: a real handler or middleware whose value
+    /// reference keeps a qualifier (`mw.Auth`, `auth.check`) is entered as
+    /// before, while a handler minted under an options-object key path
+    /// (`group.handler`, `serve.fetch`) is still a closure.
+    #[test]
+    fn a_dotted_handler_name_is_not_a_minted_closure() {
+        let minted_def = |name: &str, byte: u32| DefRecord {
+            simple_name: name.into(),
+            qualified_name: name.into(),
+            variant: DefVariant::NamedClosure,
+            start_byte: byte,
+            attributes: vec!["synthetic".into()],
+            ..Default::default()
+        };
+        let routed = |name: &str, context: &str, line: u32, route: &str| RefRecord {
+            route: route.into(),
+            ..block_ref(name, context, line)
+        };
+
+        // Go, macaron: `m.Group("/api", func() {…}, mw.Auth)`. The group's
+        // own closure only registers routes; the middleware serves them.
+        let g = graph_with(vec![
+            node(0, "mw.Auth", "mw.Auth", "go"),
+            node(1, "group.handler", "group.handler", "go"),
+        ]);
+        let mut f = facts_with_import("go", "main.go", "gopkg.in/macaron.v1");
+        f.references.push(routed("mw.Auth", "m.Group", 3, "/api"));
+        f.references
+            .push(routed("group.handler", "m.Group", 4, "/api"));
+        f.definitions.push(minted_def("group.handler", 40));
+        let out = detect(&g, &[f], &[]);
+        let got: Vec<(u32, EntryShape)> = out
+            .entries
+            .iter()
+            .filter(|e| e.framework == "macaron")
+            .map(|e| (e.target.as_u32(), e.shape))
+            .collect();
+        assert_eq!(got, vec![(0, EntryShape::Registrar)], "{:?}", out.entries);
+
+        // JavaScript, express: `app.get("/a", auth.check)` is shape B; a
+        // closure minted under a key path at its own site is shape C.
+        let g = graph_with(vec![
+            node(0, "auth.check", "auth.check", "javascript"),
+            node(1, "route.handler", "route.handler", "javascript"),
+        ]);
+        let mut f = facts_with_import("javascript", "app.js", "express");
+        f.references.push(routed("auth.check", "app.get", 3, "/a"));
+        f.references
+            .push(routed("route.handler", "app.get", 4, "/b"));
+        f.definitions.push(minted_def("route.handler", 40));
+        let out = detect(&g, &[f], &[]);
+        let mut got: Vec<(u32, EntryShape)> = out
+            .entries
+            .iter()
+            .filter(|e| e.framework == "express")
+            .map(|e| (e.target.as_u32(), e.shape))
+            .collect();
+        got.sort_by_key(|(t, _)| *t);
+        assert_eq!(
+            got,
+            vec![(0, EntryShape::Registrar), (1, EntryShape::Closure)],
+            "{:?}",
+            out.entries
+        );
     }
 
     fn block_ref(name: &str, context: &str, line: u32) -> RefRecord {
