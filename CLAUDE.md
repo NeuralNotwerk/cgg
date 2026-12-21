@@ -56,7 +56,7 @@ cargo test -p cgg-lang python_shebang_beats_extension
 # shim in main.rs and matches several test helpers of the same name.
 ./target/release/cgg ./crates -t mermaid --filter 'cgg::analyze_in_pool$' -n 1
 
-# Doc/README consistency gate (also the last step of the pre-commit hook).
+# Doc/README consistency gate (also step 6 of the pre-commit hook).
 # Needs target/release/cgg to exist — it shells out to `cgg --help`.
 python3 scripts/docs-check.py
 
@@ -156,7 +156,8 @@ still block a release:
 ## Architecture
 
 Ten workspace crates. The core is a strict pipeline: data flows one
-direction, later crates depend on earlier ones, never the reverse. The four
+direction. Every other pipeline crate depends on `cgg-core`, `cgg-resolve` also on
+`cgg-lang`, and `cgg` drives the rest; no pipeline crate depends on `cgg`. The four
 front ends are translation layers over one entry point, and
 `cgg-taint-trace` is a separate tool on top of the graph.
 
@@ -205,10 +206,11 @@ The order in `analyze_in_pool` (`crates/cgg/src/lib.rs`, phase comments
    `--no-entry-nodes`), then client→server channel edges (HTTP, gRPC,
    queues, events, …).
 7. `dispatch::fanout`: interface → implementation edges (opt-in,
-   `--dynamic-dispatch`; inheritance fan-out also runs under `--dead-code`).
+   `--dynamic-dispatch`; `--dead-code` turns it on).
 8. `externals::inventory`: attributes every unresolved external/stdlib
-   site to a library and kind (opt-in, `--externals`). It writes nothing
-   back, so it cannot change an in-tree edge.
+   site to a library and kind (opt-in, `--externals`). It runs before 6
+   and 7, right after the audit reconciliation (`Phase 3e`). It writes
+   nothing back, so it cannot change an in-tree edge.
 
 ### Invariants
 
@@ -247,7 +249,7 @@ The order in `analyze_in_pool` (`crates/cgg/src/lib.rs`, phase comments
 ## Adding a new language
 
 1. Add the `tree-sitter-<lang>` crate to `[workspace.dependencies]` in `Cargo.toml`. If no crate is compatible with the workspace `tree-sitter` version (e.g. it pins an ancient `tree-sitter` and the deprecated `language()` API, as `tree-sitter-smithy` does), or none exists (Kivy KV), vendor the generated `parser.c` under `crates/cgg-lang/vendor/<lang>/`, compile it in `crates/cgg-lang/build.rs` (include `scanner.c` when the grammar has externals), and bind the raw `tree_sitter_<lang>()` C symbol via `tree_sitter_language::LanguageFn` (see `plugins/smithy.rs` and `plugins/kivy.rs`).
-2. Add a plugin module under `crates/cgg-lang/src/plugins/` implementing `LanguagePlugin` (id, extensions, shebangs, filenames, resolver_kind, ts_language, extract; optionally `parse_source`). After `&self`, `extract` takes `&ExtractCtx<'_>` — the per-run extraction switches (dead-code signals, user-supplied registrar verbs). These were process-globals through 0.5.0; they are threaded now so two analyses in one process cannot write each other's state. Do not reintroduce a global for them.
+2. Add a plugin module under `crates/cgg-lang/src/plugins/` implementing `LanguagePlugin` (id, extensions, ts_language, extract; optionally shebangs, filenames, signals, `parse_source`, `ts_language_for`). After `&self`, `extract` takes `&ExtractCtx<'_>` — the per-run extraction switches (dead-code signals, user-supplied registrar verbs). These were process-globals through 0.5.0; they are threaded now so two analyses in one process cannot write each other's state. Do not reintroduce a global for them.
 3. Register it with a `reg.register(Box::new(…))` line in `plugins::register_all` (`crates/cgg-lang/src/plugins.rs`). That function is what `PluginRegistry::with_v1_plugins` calls, and counting `register(` in that file is how `scripts/docs-check.py` derives the language count that README, the skills and `scripts/benchmark.sh` are checked against.
 4. If the language has cross-file semantics, extend `cgg-resolve::cross_file` to handle its import form.
 5. Add a benchmark entry in `scripts/benchmark.sh` and a matching row in `scripts/update-readme-stats.sh` `ENTRIES` — docs-check fails if the two disagree — then rerun to update README stats.
@@ -345,7 +347,7 @@ Sixteen check functions, called from `main()` in `scripts/docs-check.py`. The nu
 - **Python keyword parity (check 8)** — every `RunOptions` field must be reachable as a `cgg-py` keyword argument or be listed in `PY_DEFERRED_OPTIONS` with a reason. Note this covers Python only: nothing yet checks `cgg-node` or `cgg-ffi` for the same drift.
 - **Changelog (check 10)** — `CHANGELOG.md`'s newest `## [x.y.z]` entry must equal the workspace version, versions must strictly decrease with no patch gap inside a minor (unless declared with a `changelog:skipped x.y.z` comment), and every `vX.Y.Z` tag needs an entry.
 - **Skill publish claims (check 11)** — no `SKILL.md` under `skills/`, `.claude/skills/` or `.kiro/skills/` may call a channel unpublished while `.github/workflows/release.yml` publishes it. This is the only check that reads skill *prose*; checks 3 and 4 only count skills and read their language numbers, which is why three skill files kept telling readers npm was unpublished and that the GitHub releases carried no binaries for the whole of 0.7.0.
-- **Skill check-count claims (check 12)** — a skill stating how many checks this file has must match `def check_`. Adding a check means updating the skills that name the number.
+- **Skill check-count claims (check 12)** — a skill stating how many checks `docs-check.py` has must match its `def check_` count. Adding a check means updating the skills that name the number.
 - **npm binding-version parity (check 13)** — `crates/cgg-node/index.js` is generated by `napi build` and hardcodes the platform-package version it accepts; it must equal `package.json`'s, or `require()` throws on every platform. 0.8.4 shipped with it stale at 0.8.3.
 - **Publishable manifests (check 14)** — no Cargo manifest may carry a `[patch]` or `[replace]` section or a git dependency. Both are dropped or rejected when a crate is published, so the workspace would build while `cargo install cgg` failed for every user. Vendor the dependency instead (`crates/cgg-lang/vendor/`, as Smithy, Kivy, Lean 4 and QL do).
 - **Deliberate leaks (check 9)** — `Box::leak`, `.leak()` and `mem::forget` in the pipeline crates must be listed in `ALLOWED_LEAKS` with a reason. `analyze` is called in a loop by four front ends now, so "the process is about to exit" is no longer a justification. This check exists because `type_hints.rs` leaked ~161 bytes per call until 0.6.2.
