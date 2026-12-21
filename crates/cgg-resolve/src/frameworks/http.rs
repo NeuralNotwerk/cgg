@@ -705,7 +705,10 @@ fn served_routes(
 /// default export (`pages/api/x.ts`), which serves every method. A page
 /// component's route is a page, not something a client requests.
 fn file_routed(e: &FrameworkEntry) -> Option<(&str, &str)> {
-    if e.shape != EntryShape::ModulePath {
+    // A registration routed by its file (Nitro's `api/x.post.ts`):
+    // `rules::registrar_file_route_dirs`, which both JS languages share.
+    let by_file = !cgg_core::frameworks::rules::registrar_file_route_dirs(&e.framework, "typescript").is_empty();
+    if e.shape != EntryShape::ModulePath && !by_file {
         return None;
     }
     if let Some((m, p)) = e.route.split_once(' ')
@@ -713,6 +716,10 @@ fn file_routed(e: &FrameworkEntry) -> Option<(&str, &str)> {
         && method_word(m).is_some_and(|w| w == m)
     {
         return Some((m, p));
+    }
+    // A Nitro handler with no method suffix serves every method.
+    if by_file {
+        return e.route.starts_with('/').then_some(("all", e.route.as_str()));
     }
     (e.route.starts_with("/api/") && e.evidence.ends_with("exports `default`"))
         .then_some(("all", e.route.as_str()))

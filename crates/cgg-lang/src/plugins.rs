@@ -43,6 +43,7 @@ pub mod lean;
 pub mod lua;
 pub(crate) mod manifest;
 mod markup;
+pub(crate) mod angular;
 pub mod nix;
 pub mod objc;
 pub mod ocaml;

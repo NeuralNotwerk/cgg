@@ -223,7 +223,10 @@ pub(crate) fn last_segment(path: &str) -> &str {
 /// in a test file is a regex, not a test.
 pub(crate) fn admits(ctx: &crate::ExtractCtx<'_>, context: &str) -> bool {
     let verb = last_segment(context);
-    if !ctx.is_registrar_verb(verb) || ctx.verb_needs_its_receiver(context) {
+    if !ctx.is_registrar_verb(verb)
+        || ctx.verb_needs_its_receiver(context)
+        || ctx.verb_is_bare_only(context)
+    {
         return false;
     }
     if !ctx.is_harness_only_verb(verb) {

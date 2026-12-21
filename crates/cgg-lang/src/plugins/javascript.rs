@@ -2473,6 +2473,15 @@ impl<'a> JsWalker<'a> {
         {
             return;
         }
+        if curried.is_none()
+            && !self.ctx.bare_only_verb_admitted(
+                &context,
+                &self.facts.imports,
+                &self.facts.path,
+            )
+        {
+            return;
+        }
         let Some(mut route) = super::registrar::is_registration_shape(node, self.source)
         else {
             return;
