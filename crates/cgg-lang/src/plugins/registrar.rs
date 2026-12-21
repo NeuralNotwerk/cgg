@@ -233,15 +233,18 @@ pub(crate) fn admits(ctx: &crate::ExtractCtx<'_>, context: &str) -> bool {
     // first, then nothing but harness verbs. A modifier (`each`, `skipIf`)
     // is never the first verb: bare `each(xs, f)` is lodash's.
     let mut segs = context.split('.').map(str::trim).peekable();
-    if segs
-        .peek()
-        .is_some_and(|s| cgg_core::frameworks::rules::HARNESS_RECEIVERS.contains(s))
+    let js = matches!(ctx.language, "javascript" | "typescript");
+    if js
+        && segs
+            .peek()
+            .is_some_and(|s| cgg_core::frameworks::rules::HARNESS_RECEIVERS.contains(s))
         && context.contains('.')
     {
         segs.next();
-    } else if segs
-        .peek()
-        .is_some_and(|s| cgg_core::frameworks::rules::HARNESS_CHAINED_ONLY.contains(s))
+    } else if js
+        && segs.peek().is_some_and(|s| {
+            cgg_core::frameworks::rules::HARNESS_CHAINED_ONLY.contains(s)
+        })
     {
         return false;
     }
@@ -1381,8 +1384,9 @@ pub(crate) fn capture(
     // A curried test modifier's own arguments are its table or condition
     // (`it.each([{ send: f }])(…)`, `test.skipIf(c)(…)`), never handlers:
     // only the outer call's are.
-    let modifier = cgg_core::frameworks::rules::HARNESS_CHAINED_ONLY
-        .contains(&last_segment(context.trim()))
+    let modifier = matches!(ctx.language, "javascript" | "typescript")
+        && cgg_core::frameworks::rules::HARNESS_CHAINED_ONLY
+            .contains(&last_segment(context.trim()))
         && curried_outer(call).is_some();
     let mut cursor = args.walk();
     for arg in args.named_children(&mut cursor).filter(|_| !modifier) {
@@ -1764,7 +1768,10 @@ pub(crate) fn name_arg_of(call: Node, source: &[u8]) -> String {
 /// The key a registration is the value of: the Vercel AI SDK's `tools: {
 /// getWeather: tool({ execute }) }` registers the tool `getWeather`.
 fn keyed_by(call: Node, source: &[u8]) -> Option<String> {
-    let pair = call.parent().filter(|p| p.kind() == "pair")?;
+    // A JS/TS object's pair (a Python dict's sits in a `dictionary`).
+    let pair = call.parent().filter(|p| {
+        p.kind() == "pair" && p.parent().is_some_and(|o| o.kind() == "object")
+    })?;
     pair.child_by_field_name("value")
         .filter(|v| v.id() == call.id())?;
     let key = pair.child_by_field_name("key")?;
@@ -2164,9 +2171,11 @@ fn collect_value_refs(
         // A route object (`server.route({ method, path, handler })`)
         // routes what it holds by its own path.
         let own_route;
-        let route = match (route.is_empty() && kind == "object")
-            .then(|| object_route(arg, source))
-            .flatten()
+        let route = match (route.is_empty()
+            && kind == "object"
+            && matches!(ctx.language, "javascript" | "typescript"))
+        .then(|| object_route(arg, source))
+        .flatten()
         {
             Some(r) => {
                 own_route = r;
