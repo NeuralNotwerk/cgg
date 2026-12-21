@@ -55,6 +55,9 @@ pub struct ReturnTypeIndex<'a> {
     /// `(language, owner, member)` for the languages whose plugins record
     /// typed class fields ([`member_owner_index`]). Empty: no filtering.
     member_owners: std::collections::HashSet<(String, String, String)>,
+    /// `(language, class)` → the bases it names, for the same languages
+    /// ([`class_base_index`]): a member a base declares is the class's too.
+    member_bases: ClassBases,
     /// Rust methods by owner and name, with what each returns
     /// ([`rust_method_index`]).
     rust_methods: RustMethodIndex,
@@ -170,6 +173,12 @@ impl<'a> ReturnTypeIndex<'a> {
         self
     }
 
+    /// With the run's class bases ([`class_base_index`]).
+    pub fn with_member_bases(mut self, idx: ClassBases) -> Self {
+        self.member_bases = idx;
+        self
+    }
+
     /// Whether a class field's declared type `ty` can type a call of
     /// `member` in `language`: an in-tree type of that language declares
     /// `member` itself. Otherwise the call keeps its untyped reading: an
@@ -182,11 +191,31 @@ impl<'a> ReturnTypeIndex<'a> {
             return true;
         }
         let last = ty.rsplit(['.', ':', '\\']).next().unwrap_or(ty);
-        self.member_owners.contains(&(
-            language.to_string(),
-            last.to_string(),
-            member.to_string(),
-        ))
+        // The type itself, else an in-tree base of it (breadth first,
+        // depth 8): an inherited member is the type's too.
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut frontier: Vec<&str> = vec![last];
+        for _ in 0..8 {
+            let mut next: Vec<&str> = Vec::new();
+            for t in frontier {
+                if !seen.insert(t) {
+                    continue;
+                }
+                if self.member_owners.contains(&(
+                    language.to_string(),
+                    t.to_string(),
+                    member.to_string(),
+                )) {
+                    return true;
+                }
+                next.extend(self.member_bases.bases_of(language, t));
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        false
     }
 
     /// `return_types` maps `(language, function simple name)` to the
@@ -217,6 +246,7 @@ impl<'a> ReturnTypeIndex<'a> {
             kotlin_scoped: Default::default(),
             ts_classes: Default::default(),
             member_owners: Default::default(),
+            member_bases: Default::default(),
             rust_methods: Default::default(),
         }
     }
@@ -290,8 +320,13 @@ pub fn field_index(all_facts: &[FileFacts]) -> HashMap<String, HashMap<String, S
     let mut out: HashMap<String, HashMap<String, String>> = HashMap::new();
     for facts in all_facts {
         // Rust records enum variant payloads here, read only by
-        // `settle_rust_variant_bindings`.
-        if facts.language == "rust" {
+        // `settle_rust_variant_bindings`; the per-method field languages
+        // and JS/TS their classes' typed fields, read only by
+        // `inherit_member_fields`.
+        if facts.language == "rust"
+            || member_field_prefix(&facts.language).is_some()
+            || matches!(facts.language.as_str(), "javascript" | "typescript")
+        {
             continue;
         }
         for ft in &facts.field_types {
@@ -966,6 +1001,368 @@ pub fn member_owner_index(
         }
     }
     out
+}
+
+/// `(language, bare class name)` → the bare names of the bases it
+/// declares, for the languages whose plugins record typed class fields
+/// ([`member_field_prefix`]). Read from class records, from the bases
+/// each method carries, and from `class-bases` view refs (Dart, Swift),
+/// so a class declaring no member still links its chain. Same-named
+/// classes share a key, their bases unioned. A computed base (a call)
+/// names no class and is skipped.
+#[derive(Clone, Debug, Default)]
+pub struct ClassBases(HashMap<(String, String), Vec<String>>);
+
+impl ClassBases {
+    fn bases_of<'s>(
+        &'s self,
+        language: &str,
+        class: &str,
+    ) -> impl Iterator<Item = &'s str> {
+        self.0
+            .get(&(language.to_string(), class.to_string()))
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+    }
+
+    fn add(&mut self, language: &str, class: &str, base: &str) {
+        let base = base.trim();
+        if base.is_empty() || base.contains('(') {
+            return;
+        }
+        let bare = base.split(['<', '[']).next().unwrap_or(base).trim();
+        let bare = bare.rsplit(['.', ':', '\\']).next().unwrap_or(bare).trim();
+        if bare.is_empty() || bare == class {
+            return;
+        }
+        let slot = self
+            .0
+            .entry((language.to_string(), class.to_string()))
+            .or_default();
+        if !slot.iter().any(|b| b == bare) {
+            slot.push(bare.to_string());
+        }
+    }
+}
+
+/// The bare name of the class `d` is a member of, read as
+/// [`member_owner_index`] reads it.
+fn def_owner_bare(d: &cgg_core::DefRecord) -> Option<&str> {
+    let head = d.qualified_name.strip_suffix(d.simple_name.as_str())?;
+    let head = head.trim_end_matches(['.', ':', '\\', '>', '-', '#']);
+    head.rsplit(['.', ':', '\\']).find(|p| !p.is_empty())
+}
+
+/// How a method reaches a field of its class, in the languages whose
+/// fields [`inherit_member_fields`] reads: the per-method field languages
+/// ([`member_field_prefix`]), and Python and JS/TS, whose plugins record
+/// `self.`/`this.` fields per method of the class themselves.
+fn inherited_field_prefix(language: &str) -> Option<&'static str> {
+    member_field_prefix(language).or(match language {
+        "python" => Some("self."),
+        "javascript" | "typescript" => Some("this."),
+        // A Kotlin property is read by its bare name within its class's
+        // span ([`kotlin_properties`]).
+        "kotlin" => Some(""),
+        _ => None,
+    })
+}
+
+/// See [`ClassBases`].
+pub fn class_base_index(all_facts: &[FileFacts]) -> ClassBases {
+    let mut out = ClassBases::default();
+    for facts in all_facts {
+        let lang = facts.language.as_str();
+        if inherited_field_prefix(lang).is_none() {
+            continue;
+        }
+        for c in &facts.classes {
+            let class = c
+                .class_qn
+                .rsplit(['.', ':', '\\'])
+                .next()
+                .unwrap_or(&c.class_qn);
+            for b in &c.base_types {
+                out.add(lang, class, b);
+            }
+        }
+        for d in &facts.definitions {
+            if d.base_types.is_empty() {
+                continue;
+            }
+            let Some(class) = def_owner_bare(d) else {
+                continue;
+            };
+            for b in &d.base_types {
+                out.add(lang, class, b);
+            }
+        }
+        for v in &facts.view_refs {
+            if v.kind != cgg_lang::plugins::CLASS_BASES_KIND {
+                continue;
+            }
+            let class = v.name.rsplit(['.', ':']).next().unwrap_or(&v.name);
+            for b in v.detail.lines() {
+                out.add(lang, class, b);
+            }
+        }
+    }
+    out
+}
+
+/// A field a class inherits from an in-tree base is a field of the class:
+/// each method of a class (in the languages whose plugins record typed
+/// fields per method, [`member_field_prefix`]) also gets the typed fields
+/// its ancestors declare, as `<prefix><field>` local types, nearest
+/// ancestor first, never over a field the class or a nearer ancestor
+/// declares. So `this.datasetService.find()` in a subclass of the class
+/// declaring `protected DatasetService datasetService` is typed like a
+/// call through the class's own field.
+///
+/// A base is read by its bare name, so only a base whose name one class
+/// path declares (with fields that agree) contributes; a field two
+/// methods of one class read as different types contributes nothing.
+/// Run once, before type propagation.
+pub fn inherit_member_fields(all_facts: &mut [FileFacts], bases: &ClassBases) {
+    // (language, bare class) -> (class path, field -> type); `None` once
+    // two declarations disagree.
+    type Fields = Option<(String, HashMap<String, Option<String>>)>;
+    let mut fields: HashMap<(String, String), Fields> = HashMap::new();
+    for facts in all_facts.iter() {
+        let lang = facts.language.as_str();
+        let Some(prefix) = inherited_field_prefix(lang) else {
+            continue;
+        };
+        // Every class of the file, with or without typed fields, so a
+        // same-named class elsewhere is seen as a second declaration.
+        let mut per_class: HashMap<(&str, &str), HashMap<String, Option<String>>> =
+            HashMap::new();
+        let mut owners: HashMap<u32, (&str, &str)> = HashMap::new();
+        if lang == "kotlin" {
+            // A class is recorded as a constructor spanning its body,
+            // named by the class.
+            let classes: HashMap<(u32, u32), (&str, &str)> = facts
+                .definitions
+                .iter()
+                .filter(|d| d.variant == cgg_core::DefVariant::Constructor)
+                .map(|d| {
+                    (
+                        (d.start_byte, d.end_byte),
+                        (d.simple_name.as_str(), d.qualified_name.as_str()),
+                    )
+                })
+                .collect();
+            for &key in classes.values() {
+                per_class.entry(key).or_default();
+            }
+            for (name, ty, span) in kotlin_properties(facts) {
+                let Some(&key) = span.and_then(|sp| classes.get(&sp)) else {
+                    continue;
+                };
+                let slot = per_class.entry(key).or_default();
+                match slot.get(&name) {
+                    None => {
+                        slot.insert(name, Some(ty));
+                    }
+                    Some(Some(t)) if *t != ty => {
+                        slot.insert(name, None);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for d in &facts.definitions {
+            if lang == "kotlin" {
+                break;
+            }
+            if let Some(bare) = def_owner_bare(d)
+                && let Some((path, _)) =
+                    crate::names::split_last_segment(&d.qualified_name)
+            {
+                per_class.entry((bare, path)).or_default();
+                owners.insert(d.start_byte, (bare, path));
+            }
+        }
+        for ft in &facts.field_types {
+            let path = ft.owner.as_str();
+            let bare = path.rsplit(['.', ':', '\\']).next().unwrap_or(path);
+            if bare.is_empty() || lang == "python" {
+                continue;
+            }
+            let slot = per_class.entry((bare, path)).or_default();
+            match slot.get(&ft.field) {
+                None => {
+                    slot.insert(ft.field.clone(), Some(ft.type_name.clone()));
+                }
+                Some(Some(t)) if *t != ft.type_name => {
+                    slot.insert(ft.field.clone(), None);
+                }
+                _ => {}
+            }
+        }
+        // Python (and JS/TS, beside the records above) records its
+        // classes' fields per method.
+        if member_field_prefix(lang).is_none() && lang != "kotlin" {
+            for lt in &facts.local_types {
+                let Some(field) = lt.var_name.strip_prefix(prefix) else {
+                    continue;
+                };
+                if field.is_empty()
+                    || !field.chars().all(|c| c.is_alphanumeric() || c == '_')
+                    || lt.type_name.is_empty()
+                    || lt.type_name.starts_with(cgg_core::ARG_VAR_PREFIX)
+                {
+                    continue;
+                }
+                let Some(&key) = owners.get(&lt.scope_byte) else {
+                    continue;
+                };
+                let slot = per_class.entry(key).or_default();
+                match slot.get(field) {
+                    None => {
+                        slot.insert(field.to_string(), Some(lt.type_name.clone()));
+                    }
+                    Some(Some(t)) if *t != lt.type_name => {
+                        slot.insert(field.to_string(), None);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for ((bare, path), fs) in per_class {
+            match fields.entry((lang.to_string(), bare.to_string())) {
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(Some((path.to_string(), fs)));
+                }
+                std::collections::hash_map::Entry::Occupied(mut o) => {
+                    let keep = match o.get_mut() {
+                        Some((p, have)) if p == path => {
+                            for (f, t) in fs {
+                                match have.get(&f) {
+                                    None => {
+                                        have.insert(f, t);
+                                    }
+                                    Some(prev) if *prev != t => {
+                                        have.insert(f, None);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            true
+                        }
+                        _ => false,
+                    };
+                    if !keep {
+                        o.insert(None);
+                    }
+                }
+            }
+        }
+    }
+    for facts in all_facts.iter_mut() {
+        let lang = facts.language.clone();
+        let Some(prefix) = inherited_field_prefix(&lang) else {
+            continue;
+        };
+        let mut add: Vec<cgg_core::LocalType> = Vec::new();
+        // What the plugin recorded: never shadowed by an inherited field.
+        let existing: std::collections::HashSet<(u32, &str)> = facts
+            .local_types
+            .iter()
+            .map(|lt| (lt.scope_byte, lt.var_name.as_str()))
+            .collect();
+        // The fields each class gets from its ancestors, computed once.
+        let mut inherited_of: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        let kotlin = lang == "kotlin";
+        for d in &facts.definitions {
+            // Kotlin: once per class, at its span; elsewhere per method.
+            let class = if kotlin {
+                (d.variant == cgg_core::DefVariant::Constructor)
+                    .then_some(d.simple_name.as_str())
+            } else {
+                def_owner_bare(d)
+            };
+            let Some(class) = class else {
+                continue;
+            };
+            // A class name two declarations share has unioned bases: not
+            // one chain to read fields along.
+            if matches!(fields.get(&(lang.clone(), class.to_string())), Some(None)) {
+                continue;
+            }
+            let inherited = inherited_of.entry(class.to_string()).or_insert_with(|| {
+                let own: std::collections::HashSet<&str> = fields
+                    .get(&(lang.clone(), class.to_string()))
+                    .and_then(|f| f.as_ref())
+                    .map(|(_, fs)| fs.keys().map(String::as_str).collect())
+                    .unwrap_or_default();
+                let mut taken: std::collections::HashSet<String> =
+                    own.iter().map(|f| f.to_string()).collect();
+                let mut out: Vec<(String, String)> = Vec::new();
+                let mut seen: std::collections::HashSet<&str> =
+                    std::collections::HashSet::from([class]);
+                let mut frontier: Vec<&str> = bases.bases_of(&lang, class).collect();
+                for _ in 0..8 {
+                    let mut next: Vec<&str> = Vec::new();
+                    let mut level: Vec<(String, String)> = Vec::new();
+                    for b in frontier {
+                        if !seen.insert(b) {
+                            continue;
+                        }
+                        match fields.get(&(lang.clone(), b.to_string())) {
+                            // Two classes of the name: neither's fields
+                            // nor bases are known to be this one's.
+                            Some(None) => continue,
+                            Some(Some((_, fs))) => {
+                                let mut names: Vec<(&String, &Option<String>)> =
+                                    fs.iter().collect();
+                                names.sort();
+                                for (f, t) in names {
+                                    if taken.contains(f) {
+                                        continue;
+                                    }
+                                    // A field the declarations disagree on
+                                    // still hides the ones further up.
+                                    match t {
+                                        Some(t) => level.push((f.clone(), t.clone())),
+                                        None => {
+                                            taken.insert(f.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                        next.extend(bases.bases_of(&lang, b));
+                    }
+                    for (f, t) in level {
+                        if taken.insert(f.clone()) {
+                            out.push((f, t));
+                        }
+                    }
+                    if next.is_empty() {
+                        break;
+                    }
+                    frontier = next;
+                }
+                out
+            });
+            for (f, t) in inherited.iter() {
+                let var_name = format!("{prefix}{f}");
+                if existing.contains(&(d.start_byte, var_name.as_str())) {
+                    continue;
+                }
+                add.push(cgg_core::LocalType {
+                    var_name,
+                    type_name: t.clone(),
+                    scope_byte: d.start_byte,
+                    type_module: String::new(),
+                });
+            }
+        }
+        facts.local_types.extend(add);
+    }
 }
 
 /// The prefix a plugin records a class's typed fields under, per method
@@ -1769,6 +2166,27 @@ pub fn propagate_types_with_fields(
                 rewrites.push((i, ty.to_string()));
                 continue;
             }
+        }
+        // Java: a bare name no local, parameter or field of the file
+        // declares, which a field the calling class inherits from an
+        // in-tree base names (`datasetService.find()` for the base's
+        // `protected DatasetService datasetService`,
+        // [`inherit_member_fields`]). Java records no locals table, so an
+        // untyped local or lambda parameter of the name cannot be ruled
+        // out: the reading is a guess.
+        if facts.language == "java"
+            && let Some(enc) = enclosing
+            && rh.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && !local_type_map.contains_key(rh)
+            && !type_map.contains_key(&(enc.start_byte, rh))
+            && !facts.local_types.iter().any(|lt| lt.var_name == rh)
+            && let Some(&ty) =
+                self_field_map.get(&(enc.start_byte, format!("this.{rh}").as_str()))
+            && return_types.field_type_known(&facts.language, ty, &rref.name)
+        {
+            weak.insert(i);
+            rewrites.push((i, ty.to_string()));
+            continue;
         }
 
         // Strategy 3: explicit local variable type declarations. C++ looks
@@ -3221,6 +3639,55 @@ pub(crate) fn arity_range(sig: &str) -> Option<(u32, Option<u32>)> {
         }
     }
     Some((required, (!variadic).then_some(max)))
+}
+
+/// Whether a callable declared with `sig` provably cannot take `arity`
+/// arguments, read strictly: [`accepts_arity`] says no, the parameter
+/// list closes (a signature cut short proves nothing) and holds no
+/// comment, whose commas would be miscounted as parameters (a Kotlin
+/// constructor's KDoc'd properties). Used where a "no" removes every
+/// candidate rather than narrowing among them.
+pub(crate) fn rejects_arity(sig: &str, arity: u32) -> bool {
+    let Some((open, end)) = param_list_span(sig) else {
+        return false;
+    };
+    if matching_paren(sig.as_bytes(), open) != Some(end) {
+        return false;
+    }
+    let list = &sig[open..end];
+    // The parentheses read may be an attribute's (`@available(iOS 13, *)
+    // func f(…)`), not the parameter list.
+    let head = sig[..open].trim_end();
+    let word =
+        head.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '.');
+    // A list opening `using `/`implicit ` reads as Scala's compiler-
+    // supplied clause, which a Swift label (`using serializer: S`) is not.
+    // A Scala bound (`? <: Any`) reads as an open `<`, and a curried
+    // `f(a)(b)` takes more than its first list.
+    let inner = list.trim_start_matches('(').trim_start();
+    if list.contains("/*")
+        || list.contains("//")
+        || word.ends_with('@')
+        || inner.starts_with("using ")
+        || inner.starts_with("implicit ")
+        || list.contains("<:")
+        || list.contains(">:")
+        || sig[end + 1..].trim_start().starts_with('(')
+    {
+        return false;
+    }
+    accepts_arity(sig, arity) == Some(false)
+}
+
+/// Kotlin and Scala: an override inherits the default values its base
+/// declaration gives (`override fun update(t: T, read: Boolean)` takes
+/// `update(t)` when the interface declares `read: Boolean = false`), so
+/// its own parameter list does not bound the calls it takes.
+pub(crate) fn override_inherits_defaults(language: &str, sig: &str) -> bool {
+    matches!(language, "kotlin" | "scala")
+        && sig
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|w| w == "override")
 }
 
 /// Whether two declarations provably take no argument count in common:

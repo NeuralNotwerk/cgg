@@ -545,6 +545,16 @@ impl<'a> JsWalker<'a> {
         if fields.is_empty() {
             return;
         }
+        // The class's own record of its typed fields, read even when it
+        // declares no method: a subclass inherits them
+        // (`cgg_resolve::type_hints::inherit_member_fields`).
+        for (f, t) in &fields {
+            self.facts.field_types.push(cgg_core::FieldType {
+                owner: owner.to_string(),
+                field: f.clone(),
+                type_name: t.clone(),
+            });
+        }
         let methods: Vec<u32> = self.facts.definitions[first_def..]
             .iter()
             .filter(|d| {

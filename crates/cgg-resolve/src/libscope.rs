@@ -1007,6 +1007,7 @@ impl<'a> LibIndex<'a> {
         &self,
         file: FileId,
         r: &RefRecord,
+        fits: &dyn Fn(&[CallableId]) -> bool,
     ) -> Option<Scoped> {
         let here = self.scala_file_types.get(&file)?;
         let mut around: Vec<usize> = here
@@ -1022,7 +1023,10 @@ impl<'a> LibIndex<'a> {
             (e - s, s)
         });
         for t in around {
-            if let Some((cids, guessed)) = self.scala_member(t, &r.name) {
+            if let Some((cids, guessed)) = self
+                .scala_member_fitting(t, &r.name, fits)
+                .or_else(|| self.scala_member(t, &r.name))
+            {
                 return Some(Scoped::Bound {
                     certain: !guessed && cids.len() == 1,
                     cids,
@@ -1233,6 +1237,19 @@ impl<'a> LibIndex<'a> {
     /// `name` declared in type `t` or up its bases (breadth-first, depth
     /// 8): the callables, and whether a base was found only by name.
     fn scala_member(&self, t: usize, name: &str) -> Option<(Vec<CallableId>, bool)> {
+        self.scala_member_fitting(t, name, &|_| true)
+    }
+
+    /// [`Self::scala_member`], passing over a type whose members of the
+    /// name `fits` rejects (none can take the call's argument count) to
+    /// its bases: Scala resolves an overload among the members a class
+    /// declares and inherits.
+    fn scala_member_fitting(
+        &self,
+        t: usize,
+        name: &str,
+        fits: &dyn Fn(&[CallableId]) -> bool,
+    ) -> Option<(Vec<CallableId>, bool)> {
         let mut seen: HashSet<usize> = HashSet::new();
         let mut frontier: Vec<(usize, bool)> = vec![(t, false)];
         for _ in 0..8 {
@@ -1243,7 +1260,9 @@ impl<'a> LibIndex<'a> {
                 if !seen.insert(u) {
                     continue;
                 }
-                if let Some(cids) = self.scala_members.get(&u).and_then(|m| m.get(name)) {
+                if let Some(cids) = self.scala_members.get(&u).and_then(|m| m.get(name))
+                    && fits(cids)
+                {
                     for c in cids {
                         if !found.contains(c) {
                             found.push(*c);
