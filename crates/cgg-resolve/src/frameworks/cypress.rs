@@ -4,7 +4,9 @@
 //! around it. The JS/TS plugin records each literal registration as a
 //! `cypress-command` view ref (`cgg_lang::plugins::javascript::
 //! CYPRESS_COMMAND_KIND`) naming its handler; this pass links each call to
-//! every registered handler of its name, up to [`CAP`], as
+//! the handlers registered under its name that are in effect where it is
+//! (its own spec file's, else the support files' of the nearest Cypress
+//! project), up to [`CAP`], as
 //! `Via::Dispatch("cypress-command")` at `medium`: the name is a string
 //! key, and which support files a spec loads is configuration cgg does
 //! not read. The call never reaches a same-named method by name
@@ -48,6 +50,15 @@ fn imports_from_a_package(f: &FileFacts, name: &str) -> bool {
                 let item = item.trim();
                 item.rsplit(" as ").next().unwrap_or(item).trim() == name
             })
+    })
+}
+
+/// A spec file by its name (`login.cy.ts`, `a.spec.js`): one Cypress runs
+/// on its own. Files under `cypress/support/` are not.
+fn is_spec(f: &FileFacts) -> bool {
+    f.path.file_name().is_some_and(|n| {
+        cgg_core::testfile::classify_test_file(std::path::Path::new(n), &f.language)
+            .is_some()
     })
 }
 
@@ -100,8 +111,9 @@ pub fn command_edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
             .min_by_key(|(s, e, _)| e - s)
             .map(|(_, _, id)| *id)
     };
-    // Command name -> the handlers registered under it.
-    let mut handlers: BTreeMap<&str, BTreeSet<CallableId>> = BTreeMap::new();
+    // Command name -> the handlers registered under it, with the file
+    // that registers each.
+    let mut handlers: BTreeMap<&str, BTreeSet<(CallableId, FileId)>> = BTreeMap::new();
     for (f, v) in &regs {
         let target = if let Some(byte) = field(&v.detail, "closure") {
             let Ok(byte) = byte.parse::<u32>() else {
@@ -131,9 +143,68 @@ pub fn command_edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
             None
         };
         if let Some(t) = target {
-            handlers.entry(v.name.as_str()).or_default().insert(t);
+            handlers
+                .entry(v.name.as_str())
+                .or_default()
+                .insert((t, f.file));
         }
     }
+    // Cypress runs each spec file in isolation, after the support files: a
+    // registration in a spec (`overwrite("hubPublish", …)` inside one
+    // `*.cy.ts`) holds for the calls in that spec only, and replaces the
+    // support files' there. A call in any other file reaches the support
+    // files' registrations, those of the Cypress project nearest it first
+    // (a monorepo's packages each have their own).
+    let spec_files: BTreeSet<FileId> = facts
+        .iter()
+        .filter(|f| js(&f.language) && is_spec(f))
+        .map(|f| f.file)
+        .collect();
+    let dirs: BTreeMap<FileId, Vec<&str>> = facts
+        .iter()
+        .filter(|f| js(&f.language))
+        .map(|f| {
+            let p = if f.root_path.is_empty() {
+                f.path.to_str().unwrap_or("")
+            } else {
+                f.root_path.as_str()
+            };
+            let mut comps: Vec<&str> = p.split('/').collect();
+            comps.pop();
+            (f.file, comps)
+        })
+        .collect();
+    let shared = |a: FileId, b: FileId| -> usize {
+        match (dirs.get(&a), dirs.get(&b)) {
+            (Some(x), Some(y)) => x.iter().zip(y).take_while(|(p, q)| p == q).count(),
+            _ => 0,
+        }
+    };
+    let targets_for = |caller: FileId, regs: &BTreeSet<(CallableId, FileId)>| {
+        let own: Vec<CallableId> = regs
+            .iter()
+            .filter(|(_, file)| *file == caller && spec_files.contains(file))
+            .map(|(id, _)| *id)
+            .collect();
+        if !own.is_empty() {
+            return own;
+        }
+        let support: Vec<(CallableId, FileId)> = regs
+            .iter()
+            .filter(|(_, file)| !spec_files.contains(file))
+            .copied()
+            .collect();
+        let best = support
+            .iter()
+            .map(|(_, file)| shared(caller, *file))
+            .max()
+            .unwrap_or(0);
+        support
+            .into_iter()
+            .filter(|(_, file)| shared(caller, *file) == best)
+            .map(|(id, _)| id)
+            .collect()
+    };
     let resolver = ResolverId::new("cypress-command");
     let mut seen: BTreeSet<(CallableId, CallableId, u32)> = BTreeSet::new();
     let mut out = Vec::new();
@@ -145,16 +216,17 @@ pub fn command_edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
             if r.value_ref || receiver_head(&r.receiver_hint) != receiver {
                 continue;
             }
-            let Some(targets) = handlers.get(r.name.as_str()) else {
+            let Some(regs) = handlers.get(r.name.as_str()) else {
                 continue;
             };
+            let targets = targets_for(f.file, regs);
             if targets.len() > CAP {
                 continue;
             }
             let Some(src) = innermost(f.file, r.site_byte) else {
                 continue;
             };
-            for &dst in targets {
+            for &dst in &targets {
                 if dst != src && seen.insert((src, dst, r.site_byte)) {
                     out.push(CallEdge {
                         src,

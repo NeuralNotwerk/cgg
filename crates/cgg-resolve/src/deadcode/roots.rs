@@ -201,8 +201,14 @@ const LIFECYCLE: &[(&str, &[&str])] = &[
 ];
 
 /// Dunder / conventional names invoked by the language runtime.
-const DUNDER_LANGS: &[&str] =
-    &["python", "ruby", "php", "lua", "javascript", "typescript"];
+/// (Not JS/TS: no JavaScript runtime calls a `__name__` method, so one
+/// there is rooted only by a coincidence of spelling.)
+const DUNDER_LANGS: &[&str] = &["python", "ruby", "php", "lua"];
+/// Of [`CONVENTIONAL_METHODS`], the ones a JS/TS runtime or framework calls
+/// (`toString` by string conversion, `initialize` by Backbone's and
+/// Prototype's constructors); `equals`, `hashCode`, `Dispose` and `to_s`
+/// are other languages' contracts.
+const JS_CONVENTIONAL_METHODS: &[&str] = &["toString", "initialize"];
 const CONVENTIONAL_METHODS: &[&str] = &[
     "initialize",
     "to_s",
@@ -732,6 +738,22 @@ pub(crate) fn discover_with(
     // of its own file: it credits the same-named callables of its file,
     // not every callable of that name in the tree (WS26).
     let own_file_sites = own_file_value_sites(facts);
+    // JS/TS top-level code of a vendored file (a library copied into the
+    // tree) never calls the project's functions by name: its `$.each(…)`,
+    // `model.save()` credit the same-named callables of vendored files
+    // only, not every `each` and `save` of the tree.
+    let vendored: HashSet<cgg_core::FileId> = facts
+        .iter()
+        .filter(|f| {
+            matches!(f.language.as_str(), "javascript" | "typescript")
+                && is_vendored_js(if f.root_path.is_empty() {
+                    &f.path
+                } else {
+                    std::path::Path::new(&f.root_path)
+                })
+        })
+        .map(|f| f.file)
+        .collect();
     let own_file = |u: &AuditUnresolvedCall| {
         u.src.is_none()
             && own_file_sites.contains(&(u.file, u.site_byte, u.name.as_str()))
@@ -767,33 +789,46 @@ pub(crate) fn discover_with(
         .filter(|b| b.exclusive)
         .map(|b| (b.file, b.site_byte, b.name.as_str()))
         .collect();
-    let by_site: HashMap<(String, String), &AuditUnresolvedCall> = graph
-        .unresolved
-        .iter()
-        .flat_map(|u| {
-            let Some(lang) = top_site(u) else {
-                return Vec::new();
-            };
-            if lang != "asm"
-                && bound_sites.contains(&(u.file, u.site_byte, u.name.as_str()))
-            {
-                return Vec::new();
+    // A site of a project file wins over a vendored one of the same name
+    // (otherwise the last site of the name stands for all of them).
+    let mut by_site: HashMap<(String, String), &AuditUnresolvedCall> = HashMap::new();
+    for (key, u) in graph.unresolved.iter().flat_map(|u| {
+        let Some(lang) = top_site(u) else {
+            return Vec::new();
+        };
+        if lang != "asm" && bound_sites.contains(&(u.file, u.site_byte, u.name.as_str()))
+        {
+            return Vec::new();
+        }
+        let linked: &[&str] = if lang == "asm" { ASM_LINKED_LANGS } else { &[] };
+        linked
+            .iter()
+            .map(|l| ((l.to_string(), u.name.clone()), u))
+            .chain(std::iter::once(((lang, u.name.clone()), u)))
+            .collect::<Vec<_>>()
+    }) {
+        match by_site.entry(key) {
+            std::collections::hash_map::Entry::Occupied(mut e) => {
+                if vendored.contains(&e.get().file) || !vendored.contains(&u.file) {
+                    e.insert(u);
+                }
             }
-            let linked: &[&str] = if lang == "asm" { ASM_LINKED_LANGS } else { &[] };
-            linked
-                .iter()
-                .map(|l| ((l.to_string(), u.name.clone()), u))
-                .chain(std::iter::once(((lang, u.name.clone()), u)))
-                .collect::<Vec<_>>()
-        })
-        .collect();
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(u);
+            }
+        }
+    }
     if !by_site.is_empty() {
         for (id, node) in &graph.callables {
             if node.synthetic {
                 continue;
             }
             let key = (node.language.clone(), node.simple_name.clone());
-            if let Some(u) = by_site.get(&key) {
+            if let Some(u) = by_site.get(&key)
+                && (!vendored.contains(&u.file)
+                    || u.file == node.file
+                    || vendored.contains(&node.file))
+            {
                 let path = graph
                     .files
                     .get(&u.file)
@@ -823,7 +858,15 @@ pub(crate) fn discover_with(
             .map(|f| f.path.display().to_string())
             .unwrap_or_default();
         for id in &b.targets {
-            if graph.callables.get(id).is_none_or(|n| n.synthetic) {
+            let Some(n) = graph.callables.get(id).filter(|n| !n.synthetic) else {
+                continue;
+            };
+            // A vendored file's guess into the project (see `vendored`).
+            if vendored.contains(&b.file)
+                && n.file != b.file
+                && !vendored.contains(&n.file)
+                && b.confidence != cgg_core::graph::Confidence::High
+            {
                 continue;
             }
             set.push(
@@ -1304,7 +1347,11 @@ pub(crate) fn discover_with(
             || razor_view
             || haml_view
             || eex_view
-            || CONVENTIONAL_METHODS.contains(&node.simple_name.as_str())
+            || if matches!(lang, "javascript" | "typescript") {
+                JS_CONVENTIONAL_METHODS.contains(&node.simple_name.as_str())
+            } else {
+                CONVENTIONAL_METHODS.contains(&node.simple_name.as_str())
+            }
             || (DUNDER_LANGS.contains(&lang) && is_dunder(&node.simple_name))
         {
             set.push(
@@ -1498,6 +1545,29 @@ fn in_go_test_file(graph: &Graph, node: &cgg_core::graph::CallableNode) -> bool 
                 .file_name()
                 .is_some_and(|n| n.to_string_lossy().ends_with("_test.go"))
         })
+}
+
+/// Directories that hold JS/TS libraries copied into a tree (`vendor`
+/// itself is never walked).
+const JS_VENDOR_DIRS: &[&str] = &[
+    "vendors",
+    "third_party",
+    "third-party",
+    "thirdparty",
+    "bower_components",
+    "jspm_packages",
+    "web_modules",
+];
+
+/// A JS/TS file that is a library copied into the tree: under a
+/// [`JS_VENDOR_DIRS`] directory. (A minified copy of a project file, a
+/// `*.min.js` beside its source, calls what its source calls.)
+fn is_vendored_js(path: &std::path::Path) -> bool {
+    path.components().any(|c| {
+        c.as_os_str()
+            .to_str()
+            .is_some_and(|c| JS_VENDOR_DIRS.contains(&c))
+    })
 }
 
 fn is_dunder(name: &str) -> bool {

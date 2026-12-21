@@ -382,20 +382,48 @@ fn exports_naming(
             _ => None,
         }
     }
-    let Some(exports) = manifest.get("exports") else {
-        return Vec::new();
-    };
-    let entries: Vec<(String, &str)> = match exports {
-        serde_json::Value::Object(o) if o.keys().all(|k| k.starts_with('.')) => o
+    let entries: Vec<(String, &str)> = match manifest.get("exports") {
+        Some(serde_json::Value::Object(o)) if o.keys().all(|k| k.starts_with('.')) => o
             .iter()
             .filter_map(|(k, v)| target(v).map(|t| (k.clone(), t)))
             .collect(),
-        other => target(other)
+        Some(other) => target(other)
             .map(|t| vec![(".".to_string(), t)])
             .unwrap_or_default(),
+        None => Vec::new(),
     };
     let file = normalize_path(file);
     let mut out = Vec::new();
+    // An entry point inside a build directory (`"main": "dist/index.js"`,
+    // `"types": "./build/server.d.ts"`, an `exports` target under `dist/`)
+    // names no file of the tree: the source it is built from is the file
+    // the specifier stands for (`src/server.ts`, `server.ts`).
+    let mut roots: Vec<&str> = entries
+        .iter()
+        .filter(|(k, _)| k == ".")
+        .map(|(_, t)| *t)
+        .collect();
+    if roots.is_empty() {
+        for key in ["source", "types", "typings", "module", "main"] {
+            if let Some(t) = manifest.get(key).and_then(|v| v.as_str()) {
+                roots.push(t);
+            }
+        }
+    }
+    for (key, t) in entries
+        .iter()
+        .filter(|(k, _)| !k.contains('*'))
+        .map(|(k, t)| (k.as_str(), *t))
+        .chain(roots.iter().map(|t| (".", *t)))
+    {
+        if built_source_names(dir, t, &file) {
+            out.push(if key == "." {
+                name.to_string()
+            } else {
+                format!("{name}/{}", key.trim_start_matches("./"))
+            });
+        }
+    }
     for (key, t) in entries {
         if !is_local_target(t) {
             continue;
@@ -429,6 +457,42 @@ fn exports_naming(
     out.sort();
     out.dedup();
     out
+}
+
+/// Directories a package's build writes its output to.
+const BUILD_DIRS: &[&str] = &["dist", "build", "lib", "out", "esm", "cjs", "types"];
+
+/// Whether `file` is the source of the build output `target` (a manifest
+/// entry relative to `dir`): `target` lies under one or two build
+/// directories (`dist/`, `dist/esm/`), and `file`, extension aside, is
+/// the same path below `dir` or below `dir/src`.
+fn built_source_names(dir: &Path, target: &str, file: &Path) -> bool {
+    let mut rest = target.trim_start_matches("./");
+    let mut stripped = 0;
+    while stripped < 2
+        && let Some((head, tail)) = rest.split_once('/')
+        && BUILD_DIRS.contains(&head)
+    {
+        rest = tail;
+        stripped += 1;
+    }
+    if stripped == 0 || rest.is_empty() || rest.contains('*') {
+        return false;
+    }
+    let stem = [".d.ts", ".d.mts", ".d.cts", ".js", ".mjs", ".cjs", ".jsx"]
+        .iter()
+        .find_map(|e| rest.strip_suffix(e))
+        .unwrap_or(rest);
+    let Some(file_stem) = file
+        .to_str()
+        .and_then(|f| f.rsplit_once('.'))
+        .map(|(s, _)| Path::new(s).to_path_buf())
+    else {
+        return false;
+    };
+    [dir.join("src").join(stem), dir.join(stem)]
+        .iter()
+        .any(|c| normalize_path(c) == file_stem)
 }
 
 /// `.` and `..` resolved without touching the filesystem.

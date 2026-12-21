@@ -320,6 +320,74 @@ fn module_level_scope(decl: Node) -> Option<Node> {
     }
 }
 
+/// A TypeScript computed type a declaration's annotation names, read as
+/// what it stands for: `InstanceType<typeof C>` is `C`; `ReturnType<typeof
+/// f>` is the bare call `f()`, whose declared return type the resolver
+/// reads (`await f()` under `Awaited<…>`); `Awaited<Promise<T>>` and
+/// `Awaited<T>` are `T`. `None` for anything else, a qualified operand
+/// (`typeof ns.f`) included.
+fn ts_computed_type(written: &str) -> Option<String> {
+    let generic = |t: &str| -> Option<(String, String)> {
+        let t = t.trim();
+        let (outer, rest) = t.split_once('<')?;
+        let inner = rest.trim_end().strip_suffix('>')?;
+        Some((outer.trim().to_string(), inner.trim().to_string()))
+    };
+    let ident = |t: &str| {
+        !t.is_empty()
+            && t.chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+            && !t.starts_with(|c: char| c.is_ascii_digit())
+    };
+    let typeof_operand = |t: &str| {
+        t.strip_prefix("typeof ")
+            .map(str::trim)
+            .filter(|f| ident(f))
+            .map(str::to_string)
+    };
+    let (outer, inner) = generic(written)?;
+    match outer.as_str() {
+        "ReturnType" => typeof_operand(&inner).map(|f| format!("{f}()")),
+        "InstanceType" => typeof_operand(&inner),
+        "Awaited" => match generic(&inner) {
+            Some((o, i)) if o == "ReturnType" => {
+                typeof_operand(&i).map(|f| format!("await {f}()"))
+            }
+            Some((o, i)) if o == "Promise" => {
+                let t = i.split('<').next().unwrap_or(&i).trim();
+                ident(t).then(|| t.to_string())
+            }
+            Some(_) => None,
+            None => ident(&inner).then_some(inner),
+        },
+        _ => None,
+    }
+}
+
+/// The bare call a declaration's value is (`f(…)`, `await f(…)`), as the
+/// marker the resolver types from `f`'s declared return type: `f()` or
+/// `await f()`. `None` for any other value (a member call `a.f()` among
+/// them).
+fn bare_call_marker(value: Node, source: &[u8]) -> Option<String> {
+    let (call, awaited) = match value.kind() {
+        "await_expression" => (value.named_child(0)?, true),
+        _ => (value, false),
+    };
+    if call.kind() != "call_expression" {
+        return None;
+    }
+    let f = call.child_by_field_name("function")?;
+    if f.kind() != "identifier" || call.child_by_field_name("type_arguments").is_some() {
+        return None;
+    }
+    let name = std::str::from_utf8(&source[f.byte_range()]).ok()?;
+    Some(if awaited {
+        format!("await {name}()")
+    } else {
+        format!("{name}()")
+    })
+}
+
 pub(crate) struct JsWalker<'a> {
     source: &'a [u8],
     /// Per-run extraction switches; see `crate::ExtractCtx`.
@@ -357,9 +425,78 @@ pub(crate) struct JsWalker<'a> {
     /// an annotation), by index into `facts.module_types`: dropped after
     /// the walk when the binding is mutable and assigned again.
     constructed_module_types: Vec<usize>,
+    /// TypeScript `import P = A.B;` aliases: `(alias, target, span)`, the
+    /// span being the namespace body (or the file) the alias is declared
+    /// in. A name written through the alias is written through the target.
+    ns_aliases: Vec<(String, String, (usize, usize))>,
+}
+
+/// TypeScript `import P = A.B;` declarations at file or namespace level
+/// (not `import x = require(…)`): `(alias, target, span of the enclosing
+/// namespace body or file)`.
+fn collect_ns_aliases(
+    node: Node,
+    source: &[u8],
+    out: &mut Vec<(String, String, (usize, usize))>,
+) {
+    let mut c = node.walk();
+    for child in node.named_children(&mut c) {
+        match child.kind() {
+            "import_alias" => {
+                let mut ic = child.walk();
+                let parts: Vec<Node> = child.named_children(&mut ic).collect();
+                if let [alias, target] = parts.as_slice()
+                    && alias.kind() == "identifier"
+                    && matches!(target.kind(), "identifier" | "nested_identifier")
+                    && let (Ok(a), Ok(t)) = (
+                        std::str::from_utf8(&source[alias.byte_range()]),
+                        std::str::from_utf8(&source[target.byte_range()]),
+                    )
+                {
+                    let t: String = t.chars().filter(|c| !c.is_whitespace()).collect();
+                    out.push((a.to_string(), t, (node.start_byte(), node.end_byte())));
+                }
+            }
+            // A `namespace` statement parses as an expression statement.
+            "export_statement" | "ambient_declaration" | "expression_statement" => {
+                collect_ns_aliases(child, source, out)
+            }
+            "internal_module" | "module" => {
+                if let Some(body) = child.child_by_field_name("body") {
+                    collect_ns_aliases(body, source, out);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl<'a> JsWalker<'a> {
+    /// `P.x` written through a TypeScript `import P = A.B;` in scope at
+    /// `at`: `A.B.x`. Anything else is returned as written.
+    fn through_ns_alias(&self, written: &str, at: usize) -> String {
+        if self.ns_aliases.is_empty() {
+            return written.to_string();
+        }
+        let end = written
+            .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            .unwrap_or(written.len());
+        let (head, rest) = written.split_at(end);
+        if !(rest.is_empty() || rest.starts_with('.')) {
+            return written.to_string();
+        }
+        // The innermost declaration in scope.
+        match self
+            .ns_aliases
+            .iter()
+            .filter(|(a, _, (s, e))| a == head && *s <= at && at < *e)
+            .min_by_key(|(_, _, (s, e))| e - s)
+        {
+            Some((_, target, _)) => format!("{target}{rest}"),
+            None => written.to_string(),
+        }
+    }
+
     pub(crate) fn new(
         ctx: crate::ExtractCtx<'a>,
         source: &'a [u8],
@@ -379,6 +516,7 @@ impl<'a> JsWalker<'a> {
             assigned_names: std::collections::HashSet::new(),
             expando_names: std::collections::HashSet::new(),
             constructed_module_types: Vec::new(),
+            ns_aliases: Vec::new(),
         }
     }
 
@@ -491,9 +629,16 @@ impl<'a> JsWalker<'a> {
                     let Some(name) = m.child_by_field_name("name") else {
                         continue;
                     };
-                    let declared = m
-                        .child_by_field_name("type")
-                        .and_then(|a| type_of(a, self.source));
+                    // `ReturnType<typeof f>` and its kin (`ts_computed_type`).
+                    let computed = m.child_by_field_name("type").and_then(|a| {
+                        let raw =
+                            std::str::from_utf8(&self.source[a.byte_range()]).ok()?;
+                        ts_computed_type(raw.trim_start_matches(':').trim())
+                    });
+                    let declared = computed.or_else(|| {
+                        m.child_by_field_name("type")
+                            .and_then(|a| type_of(a, self.source))
+                    });
                     // `cache = new Cache()`.
                     let built = m
                         .child_by_field_name("value")
@@ -557,7 +702,9 @@ impl<'a> JsWalker<'a> {
         // The class's own record of its typed fields, read even when it
         // declares no method: a subclass inherits them
         // (`cgg_resolve::type_hints::inherit_member_fields`).
-        for (f, t) in &fields {
+        // A call marker (`f()`, from `ReturnType<typeof f>`) is settled per
+        // method by the resolver; it names no class here.
+        for (f, t) in fields.iter().filter(|(_, t)| !t.ends_with(')')) {
             self.facts.field_types.push(cgg_core::FieldType {
                 owner: owner.to_string(),
                 field: f.clone(),
@@ -597,6 +744,9 @@ impl<'a> JsWalker<'a> {
         if node.kind() == "program" && node.parent().is_none() {
             self.registrar_aliases =
                 super::registrar::file_aliases(&self.ctx, node, self.source);
+            if self.facts.language == "typescript" {
+                collect_ns_aliases(node, self.source, &mut self.ns_aliases);
+            }
             self.record_aura_object(node);
             if self.ctx.reference_sites {
                 self.capture_value_positions(node);
@@ -812,19 +962,53 @@ impl<'a> JsWalker<'a> {
                     "string" | "template_string" => return Some("String".to_string()),
                     _ => {}
                 }
-                Some(v)
+                let ctor = Some(v)
                     .filter(|v| v.kind() == "new_expression")
-                    .and_then(|v| v.child_by_field_name("constructor"))
-                    .filter(|c| c.kind() == "identifier")
-                    .map(|c| self.text(c).to_string())
+                    .and_then(|v| v.child_by_field_name("constructor"))?;
+                match ctor.kind() {
+                    "identifier" => Some(self.text(ctor).to_string()),
+                    // `new ns.Svc()` in a function: the class `ns` names,
+                    // which the resolver reads only through a module import
+                    // of `ns`. (A module binding of one stays untyped: the
+                    // module pass reads those across files.)
+                    "member_expression"
+                        if module_level_scope(node).is_none()
+                            && ctor
+                                .child_by_field_name("object")
+                                .is_some_and(|o| o.kind() == "identifier")
+                            && ctor
+                                .child_by_field_name("property")
+                                .is_some_and(|p| p.kind() == "property_identifier") =>
+                    {
+                        Some(self.text(ctor).to_string())
+                    }
+                    _ => None,
+                }
             };
+            // Inside a function: a computed annotation (`ReturnType<typeof
+            // f>`) or a bare call's result (`const c = getChannel()`), read
+            // by the resolver from the function's declared return type.
+            // (A module binding of either kind stays untyped.)
+            let in_function = module_level_scope(node).is_none();
             let (type_name, by_construction) = match annotated {
-                Some(t) => (t, false),
+                Some(t) => match ts_computed_type(&t).filter(|_| in_function) {
+                    Some(c) => (c, false),
+                    None => (t, false),
+                },
                 None => match constructed() {
                     Some(t) => (t, true),
-                    None => continue,
+                    None => match d
+                        .child_by_field_name("value")
+                        .filter(|_| in_function && self.facts.language == "typescript")
+                        .and_then(|v| bare_call_marker(v, self.source))
+                    {
+                        Some(t) => (t, true),
+                        None => continue,
+                    },
                 },
             };
+            // `let s: P.Svc`, `new P.Svc()` through `import P = A.B;`.
+            let type_name = self.through_ns_alias(&type_name, node.start_byte());
             if by_construction && mutable {
                 self.constructed_mutable.insert(var_name.clone());
             }
@@ -1181,8 +1365,24 @@ impl<'a> JsWalker<'a> {
             visibility: String::new(),
             attributes: preceding.0,
             decl_start: preceding.1,
+            declared_return: self.return_annotation(node),
             ..Default::default()
         });
+    }
+
+    /// A TypeScript function's return type annotation as written, without
+    /// the colon (`Promise<Store>` for `async function f(): Promise<Store>`);
+    /// empty when none is written.
+    fn return_annotation(&self, func: Node) -> String {
+        func.child_by_field_name("return_type")
+            .map(|t| {
+                self.text(t)
+                    .trim()
+                    .trim_start_matches(':')
+                    .trim()
+                    .to_string()
+            })
+            .unwrap_or_default()
     }
 
     fn record_method(&mut self, node: Node) {
@@ -1462,6 +1662,7 @@ impl<'a> JsWalker<'a> {
                 signature_hint: super::extract_signature(self.text(child)),
                 visibility: String::new(),
                 attributes: Vec::new(),
+                declared_return: self.return_annotation(value),
                 ..Default::default()
             });
         }
@@ -2335,6 +2536,19 @@ impl<'a> JsWalker<'a> {
         if name.is_empty() {
             return;
         }
+        // `P.f()` / `new P()` through `import P = A.B;`: `A.B.f()`.
+        let (name, recv) =
+            if self.ns_aliases.is_empty() || typed_receiver || shaped.is_some() {
+                (name, recv)
+            } else if recv.is_empty() {
+                let full = self.through_ns_alias(&name, node.start_byte());
+                match full.rsplit_once('.') {
+                    Some((r, n)) => (n.to_string(), r.to_string()),
+                    None => (name, recv),
+                }
+            } else {
+                (name, self.through_ns_alias(&recv, node.start_byte()))
+            };
         let context = if recv.is_empty() {
             name.clone()
         } else {

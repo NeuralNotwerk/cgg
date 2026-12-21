@@ -414,6 +414,14 @@ pub struct DefRecord {
     /// language. Not copied onto the graph.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub impl_generics: String,
+
+    /// TypeScript: the return type annotation as written (`Channel<T>`
+    /// for `function f(): Channel<T>`, `Promise<Store>`), without the
+    /// colon. A local assigned from a bare call of the function
+    /// (`const c = f()`) is typed from it. Empty when none is written and
+    /// in every other language. Not copied onto the graph.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub declared_return: String,
 }
 
 impl DefRecord {

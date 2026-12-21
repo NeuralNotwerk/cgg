@@ -2313,20 +2313,35 @@ impl FileModules {
             let mut certain = true;
             let mut ids = match &b.kind {
                 JsKind::Namespace => {
-                    let ids = ix.js_lookup(t, &rest, &r.name, 0, &mut seen);
+                    let mut ids = ix.js_lookup(t, &rest, &r.name, 0, &mut seen);
                     if ids.is_empty() {
                         // CommonJS: `require()` returns `module.exports`,
                         // which may be a class or an object.
-                        ix.js_lookup(
+                        ids = ix.js_lookup(
                             t,
                             &with_head("default", &rest),
                             &r.name,
                             0,
                             &mut seen,
-                        )
-                    } else {
-                        ids
+                        );
                     }
+                    if ids.is_empty() && rest.is_empty() && !constructed {
+                        // `new ns.Runner()`: the class's constructor, as
+                        // for `new Runner()` after a named import.
+                        for ctor in ctor_names {
+                            ids = ix.js_lookup(
+                                t,
+                                std::slice::from_ref(&r.name),
+                                ctor,
+                                0,
+                                &mut seen,
+                            );
+                            if !ids.is_empty() {
+                                break;
+                            }
+                        }
+                    }
+                    ids
                 }
                 JsKind::Default => {
                     let ids = ix.js_lookup(
@@ -2376,6 +2391,17 @@ impl FileModules {
             // property path, an instance, a class whose bases may hold the
             // method — keeps the resolver's other readings.
             Pick::Miss => {
+                if rest.is_empty()
+                    && !constructed
+                    && b.kind == JsKind::Namespace
+                    && b.targets
+                        .files
+                        .iter()
+                        .any(|(t, _)| ix.js_declares_class(*t, &r.name))
+                {
+                    // `new ns.Runner()` for a class with no constructor.
+                    return Some(Scoped::NoCtor);
+                }
                 let decisive = rest.is_empty()
                     && !constructed
                     && b.kind == JsKind::Namespace
