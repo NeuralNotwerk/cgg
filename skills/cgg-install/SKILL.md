@@ -17,8 +17,8 @@ Prebuilt tarballs are published for **linux-x86_64, linux-aarch64,
 macos-arm64 and windows-x64** only. Anything else — musl, Intel macOS,
 Windows on ARM — compiles.
 
-Compiling is ~130 crates, with 48 tree-sitter grammars (42 grammar
-crates plus 6 vendored) that compile C. Wall time is dominated by core
+Compiling is ~130 crates, with 49 tree-sitter grammars (44 grammar
+crates plus 5 vendored) that compile C. Wall time is dominated by core
 count: ~25 s on a 64-core host, several minutes on a laptop. Budget up
 to ~10 minutes and don't let the user cancel a build that looks stalled
 on a `tree-sitter-*` crate.
@@ -103,7 +103,7 @@ Notes:
   `--locked` will not fail here.
 - The binary lands in `~/.cargo/bin/cgg`.
 - Re-running this command upgrades to the latest release.
-- First-time build compiles 48 C grammars. Don't cancel.
+- First-time build compiles 49 C grammars. Don't cancel.
 
 ### 3a-prebuilt. The download install — try this before compiling
 
@@ -237,8 +237,8 @@ If the user *does* have the source tree, run cgg against itself:
 cgg ./crates --filter 'cgg::analyze_in_pool$' -n 1
 ```
 
-About 480 lines of mermaid (the 1-hop neighbourhood of the pipeline
-body, about two hundred nodes) plus a run summary and framework-coverage
+About 530 lines of mermaid (the 1-hop neighbourhood of the pipeline
+body, over two hundred nodes) plus a run summary and framework-coverage
 table on stderr means everything works.
 
 ## Step 6 — Offer to install the skills
