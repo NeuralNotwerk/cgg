@@ -262,6 +262,69 @@ fn angular_hooks_injection_and_template_bindings() {
     ));
 }
 
+/// `analyze` reads only the tree it was given: a `templateUrl` climbing
+/// out of the root, written absolute, or naming an in-tree symlink to a
+/// file outside it reads nothing, while an in-tree template still binds.
+#[test]
+fn angular_template_urls_never_leave_the_tree() {
+    let outer = tree(&[
+        (
+            "outside/secret.html",
+            "<button (click)=\"leak()\">x</button>\n",
+        ),
+        (
+            "outside/linked-target.html",
+            "<button (click)=\"viaLink()\">x</button>\n",
+        ),
+        (
+            "outside/absolute.html",
+            "<button (click)=\"viaAbsolute()\">x</button>\n",
+        ),
+        (
+            "root/src/ok.html",
+            "<button (click)=\"fine()\">x</button>\n",
+        ),
+    ]);
+    let abs = outer.path().join("outside/absolute.html");
+    let component = format!(
+        "import {{ Component }} from '@angular/core';\n\
+         @Component({{ selector: 'a-ok', templateUrl: './ok.html' }})\n\
+         export class OkComponent {{\n  fine() {{}}\n}}\n\
+         @Component({{ selector: 'a-up', templateUrl: '../../outside/secret.html' }})\n\
+         export class UpComponent {{\n  leak() {{}}\n}}\n\
+         @Component({{ selector: 'a-abs', templateUrl: '{}' }})\n\
+         export class AbsComponent {{\n  viaAbsolute() {{}}\n}}\n\
+         @Component({{ selector: 'a-link', templateUrl: './linked.html' }})\n\
+         export class LinkComponent {{\n  viaLink() {{}}\n}}\n",
+        abs.to_string_lossy().replace('\\', "/")
+    );
+    let root = outer.path().join("root");
+    fs::write(root.join("src/a.component.ts"), component).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        outer.path().join("outside/linked-target.html"),
+        root.join("src/linked.html"),
+    )
+    .unwrap();
+    let g = graph(&root);
+    assert!(
+        entered(&g, "angular-template::(click)", "OkComponent.fine"),
+        "{:?}",
+        g.entries
+    );
+    for leaked in [
+        "UpComponent.leak",
+        "AbsComponent.viaAbsolute",
+        "LinkComponent.viaLink",
+    ] {
+        assert!(
+            !g.entries.iter().any(|(_, d)| d == leaked),
+            "{leaked} bound from a file outside the tree: {:?}",
+            g.entries
+        );
+    }
+}
+
 /// The injector's decorators are Angular's only in a file importing
 /// Angular: a NestJS `@Injectable()` beside an Angular app is not.
 #[test]

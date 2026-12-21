@@ -437,6 +437,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let walk_started = Instant::now();
     let outcome = walk(&cfg).context("walking input paths")?;
     let walk_ms = walk_started.elapsed().as_secs_f64() * 1000.0;
+    // An extractor reading a file besides its own (Angular `templateUrl`)
+    // reads only one the walk admitted, under a root: never outside the
+    // tree it was given.
+    let tree_files = cgg_lang::TreeFiles::new(
+        outcome.candidates.iter().map(|c| c.path.clone()),
+        &opts.paths,
+    );
+    let extract_ctx = extract_ctx.with_tree_files(&tree_files);
 
     // --- Phase 2: detect + parse + extract --------------------------------
     let registry = PluginRegistry::with_v1_plugins();

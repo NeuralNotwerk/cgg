@@ -87,7 +87,7 @@ impl LanguagePlugin for TypeScriptPlugin {
         mark_module_augmentations(&mut out, tree.root_node(), source);
         // Angular: injector-constructed classes, and the members their
         // templates call.
-        super::angular::collect(tree, source, path, &mut out);
+        super::angular::collect(tree, source, path, ctx.tree_files(), &mut out);
         // Same passes the JavaScript plugin runs. They were missing
         // here, which meant TypeScript silently produced none of the
         // dead-code signals its `signals()` manifest now declares.
