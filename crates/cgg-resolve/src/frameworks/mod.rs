@@ -261,6 +261,11 @@ pub fn detect_with_templates(
                 match_container_attributes(graph, facts, rule, &evidence, &mut entries);
             }
             {
+                let _s =
+                    cgg_core::profile::span("frameworks::match-container-constructors");
+                match_container_constructors(graph, facts, rule, &evidence, &mut entries);
+            }
+            {
                 let _s = cgg_core::profile::span("frameworks::match-markup");
                 match_markup_bindings(graph, facts, rule, &mut entries);
             }
@@ -1877,10 +1882,27 @@ fn match_attributes(
     // to one per file: the rule whose evidence the file carries.
     let own_file_only = rules::attributes_need_file_evidence(&rule.id, &rule.language);
     let yields_to = rules::attributes_yield_to(&rule.id, &rule.language);
+    let folded_marker = rules::path_attribute_folds_into_verb(&rule.id, &rule.language);
     for (id, node) in &graph.callables {
         if node.language != rule.language || node.synthetic {
             continue;
         }
+        // JAX-RS `@GET @Path("/{id}")` is one handler at one route: the
+        // path marker gives the verb its path and mints nothing itself.
+        let folded_path: Option<Option<String>> = folded_marker.and_then(|p| {
+            let path_attr = node
+                .attributes
+                .iter()
+                .find(|a| attribute_verb(a).eq_ignore_ascii_case(p))?;
+            node.attributes
+                .iter()
+                .any(|a| {
+                    let v = attribute_verb(a);
+                    !v.eq_ignore_ascii_case(p)
+                        && matches_ci_or_pattern(&rule.attributes, v)
+                })
+                .then(|| attribute_route_arg(path_attr))
+        });
         if own_file_only && !evidence.file_carries(&rule.id, &rule.language, node.file) {
             continue;
         }
@@ -1927,6 +1949,23 @@ fn match_attributes(
             {
                 continue;
             }
+            if folded_path.is_some()
+                && folded_marker.is_some_and(|p| verb.eq_ignore_ascii_case(p))
+            {
+                continue;
+            }
+            // A Kotlin class's annotations sit on its class-node
+            // constructor; a route prefix there (`@Path("/items")`,
+            // `@RequestMapping`) is the class's, served by no handler.
+            if node.language == "kotlin"
+                && node.kind == CallableKind::Constructor
+                && rule.kind == TrustKind::Network
+                && rules::HTTP_PREFIX_ANNOTATIONS
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case(verb))
+            {
+                continue;
+            }
             if !file_imports
                 && !rule.detect.iter().any(|p| import_matches(key, p))
                 && !evidence.carries_for(rule, node.file, marker_head(key), imports)
@@ -1941,7 +1980,8 @@ fn match_attributes(
                     &node.simple_name,
                 )
             } else {
-                match attribute_route_arg(attr) {
+                match attribute_route_arg(attr).or_else(|| folded_path.clone().flatten())
+                {
                     Some(path) => format!("{verb}(\"{path}\")"),
                     None => String::new(),
                 }
@@ -2334,6 +2374,109 @@ fn match_container_attributes(
             } else {
                 format!("member of {attr} block")
             },
+            file: node.file,
+            site_line: node.start_line,
+            node: rule.node,
+        });
+    }
+}
+
+/// Constructors a framework calls because of an annotation on their class
+/// ([`rules::container_constructor_attributes_for`]): a Spring stereotype
+/// class is built by the container. Of a class's own constructors, the
+/// sole one is that constructor; among several, the one taking no
+/// arguments (what Spring falls back to when none is `@Autowired`). In
+/// Kotlin the class node is the primary constructor. Only in a file
+/// carrying the rule's evidence: `@Component` is also Dagger's and
+/// others' name.
+fn match_container_constructors(
+    graph: &Graph,
+    facts: &[FileFacts],
+    rule: &FrameworkRule,
+    evidence: &Detection,
+    out: &mut Vec<FrameworkEntry>,
+) {
+    let wanted: Vec<String> =
+        rules::container_constructor_attributes_for(&rule.id, &rule.language)
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    // (file, class name) -> (span, the attribute), in input order.
+    let mut classes: Vec<(FileId, &str, u32, u32, String)> = Vec::new();
+    for f in facts.iter().filter(|f| f.language == rule.language) {
+        if !evidence.file_carries(&rule.id, &rule.language, f.file) {
+            continue;
+        }
+        for c in &f.attributed_containers {
+            if let Some(a) = c.attributes.iter().find(|a| {
+                matches_ci_or_pattern(&wanted, attribute_key(a))
+                    || matches_ci_or_pattern(&wanted, attribute_verb(a))
+            }) {
+                classes.push((
+                    f.file,
+                    c.owner.as_str(),
+                    c.start_byte,
+                    c.end_byte,
+                    a.trim().to_string(),
+                ));
+            }
+        }
+    }
+    if classes.is_empty() {
+        return;
+    }
+    let mut by_class: BTreeMap<
+        usize,
+        Vec<(&CallableId, &cgg_core::graph::CallableNode)>,
+    > = BTreeMap::new();
+    for (id, node) in &graph.callables {
+        if node.language != rule.language || node.kind != CallableKind::Constructor {
+            continue;
+        }
+        // The class's own constructors are named after it; a nested
+        // class's lie in the span too, under their own name.
+        if let Some(i) = classes.iter().position(|(file, owner, s, e, _)| {
+            *file == node.file
+                && *s <= node.start_byte
+                && node.end_byte <= *e
+                && node.simple_name == *owner
+        }) {
+            by_class.entry(i).or_default().push((id, node));
+        }
+    }
+    for (i, mut ctors) in by_class {
+        let attr = &classes[i].4;
+        ctors.sort_by_key(|(_, n)| n.start_byte);
+        let primary = ctors.iter().find(|(_, n)| n.start_byte == classes[i].2);
+        let chosen = if rule.language == "kotlin" && primary.is_some() {
+            primary.copied()
+        } else if ctors.len() == 1 {
+            ctors.first().copied()
+        } else {
+            let no_args: Vec<_> = ctors
+                .iter()
+                .filter(|(_, n)| !declares_parameters(n))
+                .copied()
+                .collect();
+            (no_args.len() == 1).then(|| no_args[0])
+        };
+        let Some((id, node)) = chosen else {
+            continue;
+        };
+        if node.synthetic {
+            continue;
+        }
+        out.push(FrameworkEntry {
+            framework: rule.id.clone(),
+            kind: rule.kind,
+            shape: EntryShape::Attribute,
+            route: String::new(),
+            target: *id,
+            target_name: node.qualified_name.clone(),
+            evidence: format!("constructs a {attr} class"),
             file: node.file,
             site_line: node.start_line,
             node: rule.node,

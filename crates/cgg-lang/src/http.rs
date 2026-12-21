@@ -793,6 +793,12 @@ fn is_literal_prefix(run: &str) -> bool {
 }
 
 fn scan_literals(e: &str) -> Option<String> {
+    scan_literals_with(e, false)
+}
+
+/// [`scan_literals`], keeping a bare `{name}` in a literal as written when
+/// `keep_braces` (a JVM path template, where braces interpolate nothing).
+fn scan_literals_with(e: &str, keep_braces: bool) -> Option<String> {
     let chars: Vec<char> = e.chars().collect();
     let mut out = String::new();
     let mut any_literal = false;
@@ -817,7 +823,7 @@ fn scan_literals(e: &str) -> Option<String> {
                 } else {
                     flush(&mut run, &mut out);
                 }
-                let (content, next) = read_literal(&chars, i);
+                let (content, next) = read_literal(&chars, i, keep_braces);
                 out.push_str(&content);
                 any_literal = true;
                 i = next;
@@ -873,7 +879,7 @@ fn scan_literals(e: &str) -> Option<String> {
 
 /// A literal starting at `chars[start]` (its quote): its text with every
 /// interpolation `{}`, and the index after it.
-fn read_literal(chars: &[char], start: usize) -> (String, usize) {
+fn read_literal(chars: &[char], start: usize, keep_braces: bool) -> (String, usize) {
     let q = chars[start];
     let mut out = String::new();
     let mut i = start + 1;
@@ -901,7 +907,7 @@ fn read_literal(chars: &[char], start: usize) -> (String, usize) {
                 out.push_str("{}");
                 continue;
             }
-            '{' => {
+            '{' if !keep_braces => {
                 i = skip_balanced(chars, i, '{', '}');
                 out.push_str("{}");
                 continue;
@@ -1208,16 +1214,22 @@ static PATH_KEY: LazyLock<Regex> = LazyLock::new(|| {
 /// The path an annotation's arguments carry: a `path`/`value`/`url`
 /// argument, else the first string.
 fn annotation_path(args: &str) -> Option<String> {
+    annotation_path_with(args, false)
+}
+
+/// [`annotation_path`], keeping `{name}` template segments as written when
+/// `keep_braces`.
+fn annotation_path_with(args: &str, keep_braces: bool) -> Option<String> {
     if let Some(m) = PATH_KEY.find(args) {
         let v = split_top(&args[m.end()..], ',')[0];
-        if let Some(t) = scan_literals(v.trim()) {
+        if let Some(t) = scan_literals_with(v.trim(), keep_braces) {
             return Some(t);
         }
     }
     for a in split_top(args, ',') {
         let a = a.trim();
         if a.starts_with(['"', '\'', '`', '@', '$']) || a.starts_with("{\"") {
-            if let Some(t) = scan_literals(a.trim_start_matches('{')) {
+            if let Some(t) = scan_literals_with(a.trim_start_matches('{'), keep_braces) {
                 return Some(t);
             }
         }
@@ -1269,6 +1281,7 @@ fn class_prefix_and_clients(
     let anns = annotations(header);
     let jvm = matches!(language, "java" | "kotlin" | "scala");
     let mut prefix = String::new();
+    let mut chosen: Option<&str> = None;
     for (ann, args) in &anns {
         if !HTTP_PREFIX_ANNOTATIONS.contains(&ann.as_str()) {
             continue;
@@ -1285,12 +1298,19 @@ fn class_prefix_and_clients(
             continue;
         }
         prefix = p;
+        chosen = Some(args.as_str());
         break;
     }
     if !prefix.is_empty() {
+        // The route's name keeps a JVM template's `{id}` as written, like
+        // the method's own path; a client path compares `{}`.
+        let named = chosen
+            .filter(|_| jvm)
+            .and_then(|args| annotation_path_with(args, true))
+            .unwrap_or_else(|| prefix.clone());
         out.push(ViewRef {
             kind: PREFIX_KIND.into(),
-            name: prefix.clone(),
+            name: named,
             site_line: name.start_position().row as u32 + 1,
             site_byte: name.start_byte() as u32,
             detail: format!("class={class_name}"),

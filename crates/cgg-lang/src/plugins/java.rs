@@ -402,6 +402,49 @@ impl<'a> JavaWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            "provides_module_directive" => {
+                // `provides Iface with Impl, Other;` in module-info.java:
+                // ServiceLoader constructs each provider through its
+                // no-argument constructor, as `import a.Impl; … new Impl()`
+                // would, so it is read as that import and that call.
+                let mut c = node.walk();
+                let mut after_with = false;
+                for p in node.children(&mut c) {
+                    if p.kind() == "with" {
+                        after_with = true;
+                        continue;
+                    }
+                    if !after_with
+                        || !matches!(p.kind(), "identifier" | "scoped_identifier")
+                    {
+                        continue;
+                    }
+                    let path = self.text(p).split_whitespace().collect::<String>();
+                    let name = path.rsplit('.').next().unwrap_or("").to_string();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    if path.contains('.') {
+                        self.facts.imports.push(ImportRecord {
+                            scope: None,
+                            kind: "import".into(),
+                            path: path.clone(),
+                            alias: name.clone(),
+                            site_line: (p.start_position().row as u32) + 1,
+                            site_byte: p.start_byte() as u32,
+                        });
+                    }
+                    self.facts.references.push(RefRecord {
+                        name,
+                        receiver_hint: String::new(),
+                        site_line: (p.start_position().row as u32) + 1,
+                        site_byte: p.start_byte() as u32,
+                        arity: Some(0),
+                        ..Default::default()
+                    });
+                }
+                return;
+            }
             "object_creation_expression" => {
                 // `new ModelAndView("x", …)` in a view controller.
                 if self.in_view_controller()
