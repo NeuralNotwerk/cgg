@@ -826,7 +826,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     // Route mounts and groups written with a literal
                     // path, joined to the routes under them.
                     if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
-                        cgg_lang::http::collect_mounts(&bytes, &mut f);
+                        cgg_lang::http::collect_mounts(lang, &bytes, &mut f);
                     }
                     // tRPC routers and proxy calls (`cgg_lang::trpc`).
                     if cgg_lang::trpc::applies(lang, &bytes) && not_minified {
@@ -2289,7 +2289,16 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .collect();
     if !framework_out.entries.is_empty() {
         let _s = cgg_core::profile::span("post::entry-nodes");
-        synthesize_entry_nodes(&mut graph, &framework_out.entries, &mut stable_ids);
+        let full_routes = cgg_resolve::frameworks::http::full_routes(
+            &all_facts,
+            &framework_out.entries,
+        );
+        synthesize_entry_nodes(
+            &mut graph,
+            &framework_out.entries,
+            &full_routes,
+            &mut stable_ids,
+        );
     }
     // Client ↔ server links (`frameworks::channels`): a client call of a
     // protocol reaches the server handler serving the same key, across
@@ -4529,6 +4538,7 @@ fn nested_callable(
 fn synthesize_entry_nodes(
     graph: &mut Graph,
     entries: &[cgg_core::frameworks::FrameworkEntry],
+    full_routes: &[Option<String>],
     stable_ids: &mut StableIds,
 ) {
     use cgg_core::frameworks::FRAMEWORK_ENTRY_SENTINEL;
@@ -4541,11 +4551,20 @@ fn synthesize_entry_nodes(
     let mut sentinel: Option<FileId> = None;
     let mut edges: Vec<CallEdge> = Vec::new();
 
-    for entry in entries {
+    for (i, entry) in entries.iter().enumerate() {
         if !entry.node {
             continue;
         }
-        let qn = entry.node_name();
+        // Named by the whole path where the tree states it
+        // (`frameworks::http::full_routes`).
+        let qn = match full_routes.get(i).cloned().flatten() {
+            Some(route) => cgg_core::frameworks::FrameworkEntry {
+                route,
+                ..entry.clone()
+            }
+            .node_name(),
+            None => entry.node_name(),
+        };
         let node_id = if let Some(&id) = node_ids.get(&qn) {
             id
         } else {

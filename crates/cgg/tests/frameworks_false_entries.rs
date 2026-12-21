@@ -287,7 +287,10 @@ fn a_grape_api_class_detects_grape_without_entering_its_helpers() {
     );
     let v = entries(d.path());
     assert!(
-        has(&v, "grape::post(\"/x\") -> API::Abilities::handler_at_8"),
+        has(
+            &v,
+            "grape::post(\"/abilities/x\") -> API::Abilities::handler_at_8"
+        ),
         "{v:#?}"
     );
     assert!(!has(&v, "current_user"), "{v:#?}");

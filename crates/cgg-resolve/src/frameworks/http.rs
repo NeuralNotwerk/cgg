@@ -31,7 +31,7 @@ use std::path::Path;
 
 use cgg_core::FileFacts;
 use cgg_core::frameworks::rules::{CHANNEL_SERVERS, HTTP_ROUTE_VERBS};
-use cgg_core::frameworks::{FrameworkEntry, TrustKind};
+use cgg_core::frameworks::{EntryShape, FrameworkEntry, TrustKind};
 use cgg_core::graph::{CallEdge, Confidence, Graph, Via};
 use cgg_core::ids::{CallableId, FileId, ResolverId};
 
@@ -150,6 +150,8 @@ struct Mount<'a> {
     lines: BTreeSet<u32>,
     arg: Option<&'a str>,
     file: Option<&'a str>,
+    /// A relative module loaded in place (`require('./api')`).
+    module: Option<&'a str>,
     global: bool,
     /// A group whose path is computed: its routes have none known.
     computed: bool,
@@ -168,6 +170,7 @@ fn mounts_of(f: &FileFacts) -> Vec<Mount<'_>> {
                 .unwrap_or_default(),
             arg: field(&v.detail, "arg"),
             file: field(&v.detail, "file"),
+            module: field(&v.detail, "module"),
             global: field(&v.detail, "global") == Some("1"),
             computed: field(&v.detail, "computed") == Some("1"),
         })
@@ -211,21 +214,16 @@ fn router_files(
         let mut wanted = Vec::new();
         if path.starts_with('.') && path.contains('/') {
             // `./routes/users`, `../api/users`, against the mounting file.
-            let mut segs: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
-            for part in path.split('/') {
-                match part {
-                    "." | "" => {}
-                    ".." => {
-                        segs.pop();
-                    }
-                    p => segs.push(p),
-                }
-            }
-            wanted.push(stem_path(&segs.join("/")).to_string());
+            wanted.push(relative_stem(&dir, path));
         } else if !path.contains('/') {
             // `app.routers.users`, or `app.routers` naming `users`.
             let dotted = path.trim_start_matches('.').replace('.', "/");
             wanted.push(format!("{dotted}/{head}"));
+            // `from shop import urls as shop_urls`: the module imported.
+            let imported = i.alias.split(" as ").next().unwrap_or("").trim();
+            if !imported.is_empty() && imported != head {
+                wanted.push(format!("{dotted}/{imported}"));
+            }
             wanted.push(dotted);
         }
         for w in wanted {
@@ -237,6 +235,7 @@ fn router_files(
                         || k.ends_with(&format!("/{w}/index"))
                         || **k == format!("{w}/index")
                         || k.ends_with(&format!("/{w}/__init__"))
+                        || **k == format!("{w}/__init__")
                 })
                 .flat_map(|(_, v)| v.iter().copied())
                 .filter(|f| *f != mounter.file)
@@ -248,6 +247,145 @@ fn router_files(
         }
     }
     out.into_iter().collect()
+}
+
+/// Most hops a mount's prefix is passed on through mounting files.
+const MOUNT_DEPTH: usize = 4;
+/// Most prefixes one file is served under, so a tree mounting one router
+/// in many places stays bounded.
+const MOUNT_PREFIXES: usize = 8;
+
+/// The relative module path `path` names from `dir`, without extension
+/// (`./routes/users` from `server` is `server/routes/users`).
+fn relative_stem(dir: &str, path: &str) -> String {
+    let mut segs: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
+    for part in path.split('/') {
+        match part {
+            "." | "" => {}
+            ".." => {
+                segs.pop();
+            }
+            p => segs.push(p),
+        }
+    }
+    stem_path(&segs.join("/")).to_string()
+}
+
+/// The one in-tree file a relative module path names from `mounter`.
+fn module_file(
+    mounter: &FileFacts,
+    path: &str,
+    by_stem: &BTreeMap<String, Vec<FileId>>,
+) -> Option<FileId> {
+    let below = mounter.path_below_root().replace('\\', "/");
+    let dir = below.rsplit_once('/').map_or("", |(d, _)| d);
+    let want = relative_stem(dir, path);
+    let hits: Vec<FileId> = [want.clone(), format!("{want}/index")]
+        .iter()
+        .flat_map(|k| by_stem.get(k).into_iter().flatten().copied())
+        .filter(|f| *f != mounter.file)
+        .collect();
+    (hits.len() == 1).then(|| hits[0])
+}
+
+/// For each file, the prefixes its routes are served under because
+/// another file mounts it: `(as well as written, only under)`. See
+/// [`served_routes`].
+#[allow(clippy::type_complexity)]
+fn mounted_prefixes(
+    facts: &[FileFacts],
+    mounts: &BTreeMap<FileId, Vec<Mount<'_>>>,
+) -> (
+    BTreeMap<FileId, BTreeSet<String>>,
+    BTreeMap<FileId, BTreeSet<String>>,
+) {
+    // (mounting file, mounted file, prefix, served only under it)
+    let mut hops: Vec<(FileId, FileId, &str, bool)> = Vec::new();
+    let by_file: BTreeMap<FileId, &FileFacts> =
+        facts.iter().map(|f| (f.file, f)).collect();
+    let all = mounts.values().flatten();
+    if all.clone().any(|m| m.arg.is_some() || m.module.is_some()) {
+        let mut by_stem: BTreeMap<String, Vec<FileId>> = BTreeMap::new();
+        for f in facts {
+            by_stem
+                .entry(stem_path(&f.path_below_root().replace('\\', "/")).to_string())
+                .or_default()
+                .push(f.file);
+        }
+        for (file, ms) in mounts {
+            let Some(f) = by_file.get(file) else { continue };
+            for m in ms {
+                if let Some(arg) = m.arg {
+                    let head = arg.split('.').next().unwrap_or(arg);
+                    for t in router_files(f, head, &by_stem) {
+                        hops.push((f.file, t, m.prefix, false));
+                    }
+                }
+                if let Some(module) = m.module
+                    && let Some(t) = module_file(f, module, &by_stem)
+                {
+                    hops.push((f.file, t, m.prefix, false));
+                }
+            }
+        }
+    }
+    // Routes files a group loads whole (`->group(base_path('routes/api.php'))`,
+    // `include("app.urls")`): the file, or the package it names.
+    let file_groups: Vec<(FileId, &str, &str)> = mounts
+        .iter()
+        .flat_map(|(file, ms)| {
+            ms.iter().filter_map(move |m| {
+                Some((*file, m.file?.trim_start_matches("./"), m.prefix))
+            })
+        })
+        .collect();
+    if !file_groups.is_empty() {
+        for f in facts {
+            let below = f.path_below_root().replace('\\', "/");
+            for (from, path, prefix) in &file_groups {
+                let package = path
+                    .strip_suffix(".py")
+                    .map(|stem| format!("{stem}/__init__.py"));
+                let hit = |p: &str| below == p || below.ends_with(&format!("/{p}"));
+                if hit(path) || package.as_deref().is_some_and(hit) {
+                    hops.push((*from, f.file, prefix, true));
+                }
+            }
+        }
+    }
+    let mut also: BTreeMap<FileId, BTreeSet<String>> = BTreeMap::new();
+    let mut only: BTreeMap<FileId, BTreeSet<String>> = BTreeMap::new();
+    for (_, to, prefix, held) in &hops {
+        let set = if *held { &mut only } else { &mut also };
+        set.entry(*to).or_default().insert((*prefix).to_string());
+    }
+    for _ in 0..MOUNT_DEPTH {
+        let mut grew = false;
+        for (from, to, prefix, held) in &hops {
+            if from == to {
+                continue;
+            }
+            let outer: Vec<String> = also
+                .get(from)
+                .into_iter()
+                .chain(only.get(from))
+                .flatten()
+                .map(|p| join(p, prefix))
+                .collect();
+            let set = if *held { &mut only } else { &mut also };
+            let into = set.entry(*to).or_default();
+            for p in outer {
+                if into.len() >= MOUNT_PREFIXES {
+                    break;
+                }
+                grew |= into.insert(p);
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    (also, only)
 }
 
 fn served_routes(
@@ -291,31 +429,17 @@ fn served_routes(
         .map(|f| (f.file, mounts_of(f)))
         .filter(|(_, m)| !m.is_empty())
         .collect();
-    let mut mounted_from: BTreeMap<FileId, BTreeSet<&str>> = BTreeMap::new();
-    if mounts.values().flatten().any(|m| m.arg.is_some()) {
-        let mut by_stem: BTreeMap<String, Vec<FileId>> = BTreeMap::new();
-        for f in facts {
-            by_stem
-                .entry(stem_path(&f.path_below_root().replace('\\', "/")).to_string())
-                .or_default()
-                .push(f.file);
-        }
-        for f in facts {
-            for m in mounts.get(&f.file).into_iter().flatten() {
-                let Some(arg) = m.arg else { continue };
-                let head = arg.split('.').next().unwrap_or(arg);
-                for t in router_files(f, head, &by_stem) {
-                    mounted_from.entry(t).or_default().insert(m.prefix);
-                }
-            }
-        }
-    }
-    // Routes files a group loads whole (`->group(base_path('routes/api.php'))`).
-    let file_groups: Vec<(&str, &str)> = mounts
-        .values()
-        .flatten()
-        .filter_map(|m| Some((m.file?.trim_start_matches("./"), m.prefix)))
-        .collect();
+    // The prefixes other files serve a file's routes under: a router a
+    // mount names (`app.use('/api', router)`, `include_router(r,
+    // prefix=…)`, `register(plugin, { prefix })`), followed through the
+    // import binding it, or a relative module loaded in place
+    // (`require('./api')`), served under the mount as well as as written;
+    // and a routes file a group loads whole (Laravel
+    // `->group(base_path('routes/api.php'))`, Django `include("app.urls")`),
+    // served under the group only. A mounting file that is itself mounted
+    // passes its own prefixes on (a blueprint registered on a blueprint, a
+    // urlconf including another), to `MOUNT_DEPTH` hops.
+    let (mounted_from, file_held) = mounted_prefixes(facts, &mounts);
     // Prefixes an application puts before every route of its language.
     let globals: Vec<(&str, &str)> = facts
         .iter()
@@ -370,7 +494,7 @@ fn served_routes(
             .copied()
             .or_else(|| declared_prefix(&e.evidence, &class_prefixes))
             .unwrap_or("");
-        let (verb, path) = match route_parts(&e.route) {
+        let (verb, path) = match route_parts(&e.route).or_else(|| file_routed(e)) {
             Some((v, p)) => (v.to_string(), p.to_string()),
             None if !prefix.is_empty() && !routed.contains(&e.target) => {
                 // `@GetMapping` with no path: the class's prefix.
@@ -409,6 +533,18 @@ fn served_routes(
         {
             method = Some(mm);
             path = rest.trim().to_string();
+        }
+        if method.is_none() && verb_lc == "to" {
+            // actix-web `web::post().to(h)`: the method guard the handler
+            // is chained on.
+            method = e
+                .evidence
+                .split('`')
+                .nth(1)
+                .and_then(|call| call.rsplit_once(".to"))
+                .and_then(|(head, _)| head.strip_suffix("()"))
+                .map(|head| head.rsplit([':', '.']).next().unwrap_or(head))
+                .and_then(|m| method_word(m).filter(|w| w.eq_ignore_ascii_case(m)));
         }
         if method.is_none() {
             method = evidence_method(&e.evidence)
@@ -483,16 +619,13 @@ fn served_routes(
             })
             .map(|m| m.prefix)
             .collect();
-        if let Some((_, below_root, _)) = files.get(&e.file) {
-            held.extend(
-                file_groups
-                    .iter()
-                    .filter(|(f, _)| {
-                        below_root == f || below_root.ends_with(&format!("/{f}"))
-                    })
-                    .map(|(_, p)| *p),
-            );
-        }
+        held.extend(
+            file_held
+                .get(&e.file)
+                .into_iter()
+                .flatten()
+                .map(String::as_str),
+        );
         let mut fulls: Vec<String> = if held.is_empty() {
             let mut v = vec![full.clone()];
             v.extend(
@@ -512,7 +645,7 @@ fn served_routes(
             .get(&e.file)
             .into_iter()
             .flatten()
-            .copied()
+            .map(String::as_str)
             .chain(globals.iter().filter(|(l, _)| *l == lang).map(|(_, p)| *p))
             .collect();
         if !outer.is_empty() {
@@ -565,6 +698,154 @@ fn served_routes(
         }
     }
     out
+}
+
+/// A file-system router's route (`rules::FILE_ROUTERS`): `GET /api/x`
+/// for an exported method handler (Next.js `route.ts`), or an API file's
+/// default export (`pages/api/x.ts`), which serves every method. A page
+/// component's route is a page, not something a client requests.
+fn file_routed(e: &FrameworkEntry) -> Option<(&str, &str)> {
+    if e.shape != EntryShape::ModulePath {
+        return None;
+    }
+    if let Some((m, p)) = e.route.split_once(' ')
+        && p.starts_with('/')
+        && method_word(m).is_some_and(|w| w == m)
+    {
+        return Some((m, p));
+    }
+    (e.route.starts_with("/api/") && e.evidence.ends_with("exports `default`"))
+        .then_some(("all", e.route.as_str()))
+}
+
+/// The route each entry's node is named by, where the tree states the
+/// whole path: a network entry's `verb("path")` with the class prefix
+/// (`@RequestMapping("/users")`), the groups and scopes around its
+/// registration (`r.Group("/api", …)`, `namespace :api do`), the one
+/// group variable it registers through (`v1 := r.Group("/v1")`) and the
+/// one routes file group loading its file (`include("app.urls")`) joined
+/// in front. `None` where nothing is joined, or where a prefix is
+/// ambiguous (a router mounted by name is also served as written) or
+/// computed.
+pub fn full_routes(
+    facts: &[FileFacts],
+    entries: &[FrameworkEntry],
+) -> Vec<Option<String>> {
+    let mut prefixes: BTreeMap<(FileId, &str), &str> = BTreeMap::new();
+    for f in facts {
+        for v in f.view_refs.iter().filter(|v| v.kind == PREFIX_KIND) {
+            if let Some(class) = field(&v.detail, "class") {
+                prefixes.entry((f.file, class)).or_insert(v.name.as_str());
+            }
+        }
+    }
+    let mut class_prefixes: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for ((_, class), prefix) in &prefixes {
+        class_prefixes.entry(class).or_default().insert(prefix);
+    }
+    let mounts: BTreeMap<FileId, Vec<Mount<'_>>> = facts
+        .iter()
+        .map(|f| (f.file, mounts_of(f)))
+        .filter(|(_, m)| !m.is_empty())
+        .collect();
+    if prefixes.is_empty() && mounts.is_empty() {
+        return vec![None; entries.len()];
+    }
+    let (file_also, file_held) = mounted_prefixes(facts, &mounts);
+    entries
+        .iter()
+        .map(|e| {
+            if e.kind != TrustKind::Network {
+                return None;
+            }
+            let (verb, path) = route_parts(&e.route)?;
+            if !HTTP_ROUTE_VERBS
+                .contains(&verb.rsplit('.').next()?.to_ascii_lowercase().as_str())
+            {
+                return None;
+            }
+            let owner = owner_last(&e.target_name);
+            let prefix = prefixes
+                .get(&(e.file, owner))
+                .copied()
+                .or_else(|| declared_prefix(&e.evidence, &class_prefixes))
+                .unwrap_or("");
+            let own = e.target_name.rsplit(['.', ':', '#']).next().unwrap_or("");
+            let controller = owner.strip_suffix("Controller").unwrap_or(owner);
+            let mut full = join(prefix, path)
+                .replace("[controller]", controller)
+                .replace("[action]", own);
+            let line = e.site_line;
+            let file_mounts = mounts.get(&e.file).map(Vec::as_slice).unwrap_or(&[]);
+            let covers = |m: &Mount<'_>| {
+                m.closure_end
+                    .is_some_and(|end| m.start <= line && line <= end)
+                    || (m.closure_end.is_none() && m.lines.contains(&line))
+            };
+            if file_mounts.iter().any(|m| m.computed && covers(m)) {
+                return None;
+            }
+            let mut groups: Vec<&Mount<'_>> = file_mounts
+                .iter()
+                .filter(|m| {
+                    m.closure_end
+                        .is_some_and(|end| m.start <= line && line <= end)
+                })
+                .collect();
+            groups.sort_by_key(|m| m.start);
+            full = groups
+                .iter()
+                .rev()
+                .fold(full, |acc, m| join(m.prefix, &acc));
+            // The variable the route registers through: a group's, else a
+            // router this file mounts by name.
+            let held: BTreeSet<&str> = file_mounts
+                .iter()
+                .filter(|m| {
+                    m.closure_end.is_none()
+                        && m.module.is_none()
+                        && m.lines.contains(&line)
+                })
+                .map(|m| m.prefix)
+                .collect();
+            if let Some(p) = only_outermost(held.iter().copied()) {
+                full = join(p, &full);
+            } else if held.is_empty() {
+                // Then the file's own: the routes file a group loads, else
+                // the one place another file mounts it.
+                let outer = file_held
+                    .get(&e.file)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| file_also.get(&e.file));
+                if let Some(p) =
+                    outer.and_then(|s| only_outermost(s.iter().map(String::as_str)))
+                {
+                    full = join(p, &full);
+                }
+            }
+            if full == path {
+                return None;
+            }
+            if !full.starts_with('/') {
+                full.insert(0, '/');
+            }
+            Some(format!("{verb}(\"{full}\")"))
+        })
+        .collect()
+}
+
+/// The one prefix of `set` no other one extends at its front (`/api/users`
+/// over the `/users` it was composed from), if there is exactly one.
+fn only_outermost<'a>(set: impl Iterator<Item = &'a str> + Clone) -> Option<&'a str> {
+    let extends = |outer: &str, inner: &str| {
+        let (o, i) = (outer.trim_end_matches('/'), inner.trim_end_matches('/'));
+        o != i
+            && o.ends_with(i)
+            && (i.starts_with('/') || o[..o.len() - i.len()].ends_with('/'))
+    };
+    let mut top = set.clone().filter(|p| !set.clone().any(|q| extends(q, p)));
+    let first = top.next()?;
+    top.all(|p| p == first).then_some(first)
 }
 
 /// How many leading directories two `/`-separated paths share.

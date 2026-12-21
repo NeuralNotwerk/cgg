@@ -108,7 +108,8 @@ const CASES: &[Case] = &[
              }\n",
         )],
         coverage: &["tsoa (network, 2 entries)"],
-        graph: &["network::tsoa::Get('{id}')"],
+        // The class's `@Route` prefix is joined to the entry's path.
+        graph: &["network::tsoa::Get('/users/{id}')"],
     },
     Case {
         name: "routing-controllers/typescript",
@@ -125,7 +126,7 @@ const CASES: &[Case] = &[
              }\n",
         )],
         coverage: &["routing-controllers (network, 2 entries)"],
-        graph: &["network::routing-controllers::Delete('/:id')"],
+        graph: &["network::routing-controllers::Delete('/users/:id')"],
     },
     Case {
         name: "inversify-express-utils/typescript",
@@ -159,7 +160,7 @@ const CASES: &[Case] = &[
              }\n",
         )],
         coverage: &["tsed (network, 2 entries)"],
-        graph: &["network::tsed::Get('/:id')"],
+        graph: &["network::tsed::Get('/calendars/:id')"],
     },
     Case {
         name: "midway/typescript",
