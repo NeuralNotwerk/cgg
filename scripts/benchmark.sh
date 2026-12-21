@@ -176,7 +176,7 @@ APPS=(
     "app-vaultwarden-rocket|https://github.com/dani-garcia/vaultwarden.git|rocket,rust-std-traits,~node-event-emitter,~py-argparse"
     "app-rails-mastodon|https://github.com/mastodon/mastodon.git|active-model-serializers,active-model-validators,ar-migration,express,pundit,rails,rails-callbacks,react,sidekiq,thor,~actioncable,~aws-lambda,devise-omniauth"
     "app-resque-sinatra|https://github.com/resque/resque.git|minitest,sinatra,~actioncable,~rails-callbacks"
-    "app-grape-swagger|https://github.com/ruby-grape/grape-swagger.git|grape,rails-callbacks"
+    "app-grape-swagger|https://github.com/ruby-grape/grape-swagger.git|grape,~rails-callbacks"
     "app-monica-laravel|https://github.com/monicahq/monica.git|laravel,laravel-lifecycle,phpunit,~symfony"
     "app-symfony-demo|https://github.com/symfony/demo.git|phpunit,symfony,symfony-console"
     "app-wordpress|https://github.com/WordPress/WordPress.git|wordpress"
