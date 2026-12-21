@@ -855,6 +855,18 @@ const SELF_SCOPED_LANGS: &[&str] = &[
 /// Whether a `self`/`this` call the intra-file linker left goes to the
 /// calling class's base chain in cross-file. Scala (`resolve_scala_bare`)
 /// and PHP (`libscope`) have their own, and Rust's `self` is no class's.
+/// Languages whose overload resolution reads the members a class
+/// inherits beside its own, so a call none of the class's own overloads
+/// can take is to an inherited one. Not C++ (a derived member of the name
+/// hides every base overload) nor TypeScript (an override must take the
+/// base's calls). Kept in step with `cross_file::OverloadFit::new`.
+pub(crate) fn inherits_overloads(lang: &str) -> bool {
+    matches!(
+        lang,
+        "java" | "apex" | "csharp" | "kotlin" | "groovy" | "scala" | "swift" | "ql"
+    )
+}
+
 pub(crate) fn self_receiver_reaches_bases(lang: &str, receiver: &str) -> bool {
     let this = match lang {
         "python" | "ruby" | "swift" => "self",
@@ -1051,6 +1063,12 @@ pub fn link_file_with_cap(
     let spans = SpanIndex::build(&facts.definitions);
     // Built on the first `self`/`this` call that needs it.
     let file_classes: std::cell::OnceCell<FileClasses> = std::cell::OnceCell::new();
+    // Scala records a class's methods as `FreeFunction`s under the class
+    // path: the class, object and trait paths declared here (`Outer::Inner`,
+    // as a qualified name spells them), built on first use by the
+    // inherited-overload check below.
+    let scala_classes: std::cell::OnceCell<std::collections::HashSet<String>> =
+        std::cell::OnceCell::new();
     // Names the open-chain test below reads, indexed once per file: it
     // runs for every `self`/`this` site, and scanning every local and
     // definition there made a large class file quadratic.
@@ -1991,6 +2009,47 @@ pub fn link_file_with_cap(
                 });
             }
             continue;
+        }
+        // A bare or `this`/`self` call to methods of the calling class none
+        // of which can take it by argument count, in a language whose
+        // overload resolution reads the members a class inherits: the
+        // callee is an inherited overload in another file, or something
+        // the class does not declare (a top-level function, a member of a
+        // scope function's receiver), never one of these. Left to
+        // cross-file, which walks the class's bases. Not a constructor:
+        // those are not inherited.
+        if !candidates.is_empty()
+            && inherits_overloads(&facts.language)
+            && matches!(rref.receiver_hint.as_str(), "" | "this" | "self")
+            && let Some(n) = rref.arity
+            && let Some(own) = enclosing.and_then(|i| {
+                crate::names::split_last_segment(&facts.definitions[i].qualified_name)
+                    .map(|(o, _)| o)
+            })
+            && candidates.iter().all(|(_, d)| {
+                (is_method_variant(d.variant)
+                    || facts.language == "scala"
+                        && d.variant == DefVariant::FreeFunction
+                        && scala_classes
+                            .get_or_init(|| {
+                                facts
+                                    .type_spans
+                                    .iter()
+                                    .map(|t| t.name.replace('.', "::"))
+                                    .collect()
+                            })
+                            .contains(own))
+                    && d.variant != DefVariant::Constructor
+                    && crate::names::split_last_segment(&d.qualified_name)
+                        .is_some_and(|(o, _)| o == own)
+                    && crate::type_hints::rejects_arity(d.arity_signature(), n)
+                    && !crate::type_hints::override_inherits_defaults(
+                        &facts.language,
+                        d.arity_signature(),
+                    )
+            })
+        {
+            candidates.clear();
         }
         // Inferred replacement calls require one local target. Cross-file
         // can still bind an imported declaration; an unbound name isn't a

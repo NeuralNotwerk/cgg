@@ -1299,6 +1299,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .iter()
         .map(|((lang, name), v)| ((lang.as_str(), name.as_str()), v.as_str()))
         .collect();
+    // Each class's in-tree bases, for the per-method field languages:
+    // what a field's type inherits, and the fields a class inherits.
+    let class_bases = cgg_resolve::type_hints::class_base_index(&all_facts);
     // Indexed once for the whole run, not once per receiver. The
     // lowercasing Strategy 4 needs depends only on this map, and doing
     // it inline cost 817,607,605 iterations with two allocations each on
@@ -1308,7 +1311,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .with_kotlin_scoped(cgg_resolve::type_hints::kotlin_scoped_counts(&all_facts))
         .with_ts_classes(cgg_resolve::type_hints::ts_class_index(&all_facts))
         .with_member_owners(cgg_resolve::type_hints::member_owner_index(&all_facts))
+        .with_member_bases(class_bases.clone())
         .with_rust_methods(cgg_resolve::type_hints::rust_method_index(&all_facts));
+    // A field a class inherits from an in-tree base types its calls like
+    // one the class declares (`this.svc.find()` in a subclass).
+    cgg_resolve::type_hints::inherit_member_fields(&mut all_facts, &class_bases);
+    drop(class_bases);
     // Owned copies: the parallel rewrite borrows each file mutably and
     // cannot also borrow the field declarations out of those files.
     let field_types = cgg_resolve::type_hints::field_index(&all_facts);

@@ -370,6 +370,16 @@ pub(crate) fn record_member_fields(
     if fields.is_empty() || owner.is_empty() {
         return;
     }
+    // The class's own record of its typed fields, read even when it
+    // declares no method (`class Base { protected Svc svc; }`): a
+    // subclass inherits them (`cgg_resolve::type_hints::inherit_member_fields`).
+    for (f, t) in fields {
+        facts.field_types.push(cgg_core::FieldType {
+            owner: owner.to_string(),
+            field: f.clone(),
+            type_name: t.clone(),
+        });
+    }
     let methods: Vec<u32> = facts.definitions[first_def.min(facts.definitions.len())..]
         .iter()
         .filter(|d| {

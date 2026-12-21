@@ -551,6 +551,26 @@ fn overrides_below(
     out
 }
 
+/// The overrides a call from `caller_file` can dispatch to: a test or
+/// mock subclass's override (a file with a test role) only from test code.
+/// Production code is not run on a test double, so an override in a test
+/// file reached from a production caller is a test's substitution, not a
+/// callee of the production call; a test caller keeps every override.
+fn overrides_seen_from(
+    graph: &Graph,
+    caller_file: FileId,
+    overrides: Vec<CallableId>,
+) -> Vec<CallableId> {
+    let is_test = |f: FileId| graph.files.get(&f).is_some_and(|r| r.test_role.is_some());
+    if overrides.is_empty() || is_test(caller_file) {
+        return overrides;
+    }
+    overrides
+        .into_iter()
+        .filter(|c| graph.callables.get(c).is_none_or(|n| !is_test(n.file)))
+        .collect()
+}
+
 /// Copies of one class (the same qualified owner vendored into several
 /// samples or modules), or same-named classes reached through a base
 /// recorded by its bare name: the group the caller can see. A group is
@@ -805,6 +825,9 @@ fn member_of_calling_class(
     // class, is the only type of its name (`CertainCtx`).
     cert: &CertainCtx<'_>,
     certain: &mut bool,
+    // The call's argument count and the signatures it is read against
+    // (see [`OverloadFit`]).
+    fit: &OverloadFit<'_>,
 ) -> Option<Option<Vec<CallableId>>> {
     let (own_path, _) = crate::names::split_last_segment(caller_qn)?;
     let own = owner_from_qn(caller_qn)?;
@@ -824,9 +847,49 @@ fn member_of_calling_class(
                 .collect()
         })
         .unwrap_or_default();
-    let own_class = !direct.is_empty();
+    // Java, C#, Kotlin, Groovy, Swift, Apex and QL look an overload up
+    // among the members the class declares and inherits: when none of the
+    // calling class's own overloads can take the call's argument count,
+    // the callee is an inherited one that can (`log("x")` in a class
+    // declaring only `log(a, b)` is its base's `log(s)`). Nothing fitting
+    // up the chain leaves the class's own set, as before.
+    let own_fits = direct.is_empty() || fit.any_fits(graph, &direct);
+    let own_class = !direct.is_empty() && own_fits;
     let found = if direct.is_empty() {
-        resolve_via_bases(lang, own, name, by_owner_method, bases_by_owner)?
+        resolve_via_bases_fitting(lang, own, name, by_owner_method, bases_by_owner, |v| {
+            fit.any_fits(graph, v)
+        })
+        .or_else(|| resolve_via_bases(lang, own, name, by_owner_method, bases_by_owner))?
+    } else if !own_fits {
+        match resolve_via_bases_fitting(
+            lang,
+            own,
+            name,
+            by_owner_method,
+            bases_by_owner,
+            |v| fit.any_fits(graph, v),
+        ) {
+            Some(inherited) => inherited,
+            None => {
+                // No inherited overload fits either: the class's own set
+                // stands, read as before.
+                return member_of_calling_class(
+                    graph,
+                    lang,
+                    name,
+                    caller_qn,
+                    caller_file,
+                    by_owner_method,
+                    bases_by_owner,
+                    derived_by_base,
+                    fanout_cap,
+                    capped,
+                    cert,
+                    certain,
+                    &OverloadFit::NONE,
+                );
+            }
+        }
     } else {
         direct
     };
@@ -838,8 +901,11 @@ fn member_of_calling_class(
     // sibling): the set is the member and those overrides, bounded by the
     // fan-out cap like any other several-bodied call; over the cap it is
     // refused and recorded.
-    let mut overrides =
-        overrides_below(lang, &[own], name, by_owner_method, derived_by_base);
+    let mut overrides = overrides_seen_from(
+        graph,
+        caller_file,
+        overrides_below(lang, &[own], name, by_owner_method, derived_by_base),
+    );
     // A C# member that is not `virtual` is hidden by a derived class's
     // `new` member of its name, never overridden: the call is the
     // member's alone.
@@ -881,6 +947,142 @@ fn member_of_calling_class(
         return Some(None);
     }
     Some(Some(set))
+}
+
+/// The call's argument count in a language that overloads across a class
+/// and its bases, and the signatures to read it against: whether an
+/// overload set has a member that can take the call. One-sided like
+/// [`narrow_by_arity`]: an unreadable parameter list fits.
+pub(crate) struct OverloadFit<'a> {
+    arity: Option<u32>,
+    signatures: Option<&'a HashMap<CallableId, &'a str>>,
+    language: &'a str,
+}
+
+impl<'a> OverloadFit<'a> {
+    const NONE: OverloadFit<'static> = OverloadFit {
+        arity: None,
+        signatures: None,
+        language: "",
+    };
+
+    /// Read only in [`crate::intra_file::inherits_overloads`] languages.
+    fn new(
+        lang: &'a str,
+        arity: Option<u32>,
+        signatures: &'a HashMap<CallableId, &'a str>,
+    ) -> Self {
+        OverloadFit {
+            arity: arity.filter(|_| crate::intra_file::inherits_overloads(lang)),
+            signatures: Some(signatures),
+            language: lang,
+        }
+    }
+
+    /// Whether some member of `cids` can take the call (always, when the
+    /// count is unknown).
+    fn any_fits(&self, graph: &Graph, cids: &[CallableId]) -> bool {
+        let Some(n) = self.arity else {
+            return true;
+        };
+        cids.iter().any(|c| {
+            graph.callables.get(c).is_none_or(|node| {
+                let sig = self
+                    .signatures
+                    .and_then(|s| s.get(c).copied())
+                    .unwrap_or(node.signature_hint.as_str());
+                !crate::type_hints::rejects_arity(sig, n)
+                    || crate::type_hints::override_inherits_defaults(self.language, sig)
+            })
+        })
+    }
+}
+
+/// Whether the calling class declares `name` but none of its overloads
+/// can take the call, while an inherited one can.
+fn inherited_overload_only(
+    graph: &Graph,
+    lang: &str,
+    name: &str,
+    caller_qn: &str,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    bases_by_owner: &HashMap<(String, String), Vec<String>>,
+    fit: &OverloadFit<'_>,
+) -> bool {
+    let (Some((own_path, _)), Some(own)) = (
+        crate::names::split_last_segment(caller_qn),
+        owner_from_qn(caller_qn),
+    ) else {
+        return false;
+    };
+    let direct: Vec<CallableId> = by_owner_method
+        .get(&(lang.to_string(), own.to_string(), name.to_string()))
+        .map(|v| {
+            v.iter()
+                .copied()
+                .filter(|c| {
+                    graph
+                        .callables
+                        .get(c)
+                        .and_then(|n| crate::names::split_last_segment(&n.qualified_name))
+                        .is_some_and(|(o, _)| o == own_path)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    !direct.is_empty()
+        && !fit.any_fits(graph, &direct)
+        && resolve_via_bases_fitting(
+            lang,
+            own,
+            name,
+            by_owner_method,
+            bases_by_owner,
+            |v| fit.any_fits(graph, v),
+        )
+        .is_some()
+}
+
+/// [`resolve_via_bases`], passing over a level whose same-named members
+/// `fits` rejects (none can take the call's argument count): the nearest
+/// ancestor with a fitting overload.
+fn resolve_via_bases_fitting(
+    lang: &str,
+    owner: &str,
+    method: &str,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    bases_by_owner: &HashMap<(String, String), Vec<String>>,
+    fits: impl Fn(&[CallableId]) -> bool,
+) -> Option<Vec<CallableId>> {
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut frontier: Vec<String> = vec![owner.to_string()];
+    for _ in 0..8 {
+        let mut next: Vec<String> = Vec::new();
+        for t in std::mem::take(&mut frontier) {
+            if !seen.insert(t.clone()) {
+                continue;
+            }
+            if t != owner
+                && let Some(cids) = by_owner_method.get(&(
+                    lang.to_string(),
+                    t.clone(),
+                    method.to_string(),
+                ))
+                && !cids.is_empty()
+                && fits(cids)
+            {
+                return Some(cids.clone());
+            }
+            if let Some(bases) = bases_by_owner.get(&(lang.to_string(), t)) {
+                next.extend(bases.iter().cloned());
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    None
 }
 
 fn resolve_via_bases(
@@ -1661,7 +1863,7 @@ pub fn resolve(
         }
     }
 
-    let unique_owners = OwnerFacts::build(graph);
+    let unique_owners = OwnerFacts::build(graph, facts);
 
     // Crate-root first segments seen in Rust qualified names — the set
     // of crates cgg actually indexed for this workspace. A path-headed
@@ -1856,6 +2058,40 @@ pub fn resolve(
                 .entry((f.language.clone(), owner.to_string()))
                 .or_default();
             for b in &c.base_types {
+                push_bare_base(slot, b);
+            }
+        }
+    }
+    // JS/TS, Dart and Swift record each class declaration's bases in a
+    // `class-bases` view ref rather than a `ClassDecl`: a class declaring
+    // no method carries them nowhere else, and the chain a typed receiver
+    // walks (`x: Mid` for `Mid extends Base {}`) would end at it. A
+    // computed base (a mixin call) names no class and is skipped.
+    for f in facts {
+        if !MEMBERLESS_CLASS_VIEW_LANGS.contains(&f.language.as_str()) {
+            continue;
+        }
+        for v in &f.view_refs {
+            if v.kind != cgg_lang::plugins::CLASS_BASES_KIND {
+                continue;
+            }
+            let owner = v.name.rsplit(['.', ':']).next().unwrap_or(&v.name);
+            if owner.is_empty() {
+                continue;
+            }
+            let bases: Vec<&str> = v
+                .detail
+                .lines()
+                .map(str::trim)
+                .filter(|b| !b.is_empty() && !b.contains('('))
+                .collect();
+            if bases.is_empty() {
+                continue;
+            }
+            let slot = bases_by_owner
+                .entry((f.language.clone(), owner.to_string()))
+                .or_default();
+            for b in bases {
                 push_bare_base(slot, b);
             }
         }
@@ -5186,11 +5422,14 @@ fn self_call_doubts<'e>(
         {
             continue;
         }
-        let overrides: Vec<CallableId> =
-            overrides_below(lang, &[own], name, by_owner_method, derived_by_base)
-                .into_iter()
-                .filter(|c| *c != e.dst)
-                .collect();
+        let overrides: Vec<CallableId> = overrides_seen_from(
+            graph,
+            src.file,
+            overrides_below(lang, &[own], name, by_owner_method, derived_by_base),
+        )
+        .into_iter()
+        .filter(|c| *c != e.dst)
+        .collect();
         if !dispatched_member(graph, dst, &overrides) {
             continue;
         }
@@ -8268,27 +8507,53 @@ fn narrow_rust_own_file(
 /// Two types sharing a bare name anywhere in the tree make it ambiguous:
 /// a lookup by it could have reached the wrong one, so a binding through
 /// it is never `high` (`binding_certain`).
+#[cfg(test)]
 fn unique_owner_names(graph: &Graph) -> std::collections::HashSet<(String, String)> {
+    unique_owner_names_with(graph, &[])
+}
+
+/// The languages whose member-less classes [`unique_owner_names_with`]
+/// reads from class declarations: from `ClassDecl` records, or from
+/// `class-bases` view refs (`cgg_lang::plugins::CLASS_BASES_KIND`, simple
+/// names, a Swift full path).
+const MEMBERLESS_CLASS_DECL_LANGS: &[&str] = &["java", "csharp", "kotlin", "python"];
+const MEMBERLESS_CLASS_VIEW_LANGS: &[&str] =
+    &["javascript", "typescript", "dart", "swift"];
+
+/// [`unique_owner_names`], counting also the declaration sites of the
+/// classes `facts` declare with no callable of their own in that file (a
+/// member-less `class Mid extends Base {}`): such a class is one type of
+/// its name only when nothing else of the name is declared elsewhere, and
+/// a receiver typed by it reaches an inherited member as certainly as
+/// through a class with members (`Mid x; x.m()` for `Base.m`).
+fn unique_owner_names_with(
+    graph: &Graph,
+    facts: &[FileFacts],
+) -> std::collections::HashSet<(String, String)> {
     // One declaration site: an owner path, and the file or directory
     // where the language needs one (see above).
     type Site<'g> = (&'g str, Option<&'g std::path::Path>);
-    let mut seen: HashMap<(&str, &str), Option<Site<'_>>> = HashMap::new();
-    for c in graph.callables.values() {
-        let Some(owner) = owner_from_qn(&c.qualified_name) else {
-            continue;
-        };
-        let lang = c.language.as_str();
-        let path =
-            crate::names::split_last_segment(&c.qualified_name).map_or("", |(p, _)| p);
-        let file_path = || graph.files.get(&c.file).map(|f| f.path.as_path());
-        let site: Site<'_> = match lang {
+    fn site_of<'g>(
+        graph: &'g Graph,
+        lang: &str,
+        path: &'g str,
+        file: FileId,
+    ) -> Site<'g> {
+        let file_path = || graph.files.get(&file).map(|f| f.path.as_path());
+        match lang {
             "java" | "kotlin" | "groovy" | "python" | "cpp" | "ruby" | "objc" => {
                 (path, None)
             }
-            "rust" => (c.qualified_name.split("::").next().unwrap_or(""), None),
             "go" | "csharp" => (path, file_path().and_then(|p| p.parent())),
             _ => (path, file_path()),
-        };
+        }
+    }
+    fn note<'g>(
+        seen: &mut HashMap<(&'g str, &'g str), Option<Site<'g>>>,
+        lang: &'g str,
+        owner: &'g str,
+        site: Site<'g>,
+    ) {
         match seen.entry((lang, owner)) {
             std::collections::hash_map::Entry::Vacant(v) => {
                 v.insert(Some(site));
@@ -8298,6 +8563,45 @@ fn unique_owner_names(graph: &Graph) -> std::collections::HashSet<(String, Strin
                     o.insert(None);
                 }
             }
+        }
+    }
+    let mut seen: HashMap<(&str, &str), Option<Site<'_>>> = HashMap::new();
+    let mut owned_in_file: std::collections::HashSet<(FileId, &str)> =
+        std::collections::HashSet::new();
+    for c in graph.callables.values() {
+        let Some(owner) = owner_from_qn(&c.qualified_name) else {
+            continue;
+        };
+        let lang = c.language.as_str();
+        owned_in_file.insert((c.file, owner));
+        let path =
+            crate::names::split_last_segment(&c.qualified_name).map_or("", |(p, _)| p);
+        let site: Site<'_> = if lang == "rust" {
+            (c.qualified_name.split("::").next().unwrap_or(""), None)
+        } else {
+            site_of(graph, lang, path, c.file)
+        };
+        note(&mut seen, lang, owner, site);
+    }
+    for f in facts {
+        let lang = f.language.as_str();
+        let decls: Vec<&str> = if MEMBERLESS_CLASS_DECL_LANGS.contains(&lang) {
+            f.classes.iter().map(|c| c.class_qn.as_str()).collect()
+        } else if MEMBERLESS_CLASS_VIEW_LANGS.contains(&lang) {
+            f.view_refs
+                .iter()
+                .filter(|v| v.kind == cgg_lang::plugins::CLASS_BASES_KIND)
+                .map(|v| v.name.as_str())
+                .collect()
+        } else {
+            continue;
+        };
+        for path in decls {
+            let owner = path.rsplit(['.', ':']).next().unwrap_or(path);
+            if owner.is_empty() || owned_in_file.contains(&(f.file, owner)) {
+                continue;
+            }
+            note(&mut seen, lang, owner, site_of(graph, lang, path, f.file));
         }
     }
     seen.into_iter()
@@ -8320,7 +8624,7 @@ struct OwnerFacts {
 }
 
 impl OwnerFacts {
-    fn build(graph: &Graph) -> Self {
+    fn build(graph: &Graph, facts: &[FileFacts]) -> Self {
         let mut paths = std::collections::HashSet::new();
         let mut in_file = std::collections::HashSet::new();
         for c in graph.callables.values() {
@@ -8332,7 +8636,7 @@ impl OwnerFacts {
             }
         }
         Self {
-            unique: unique_owner_names(graph),
+            unique: unique_owner_names_with(graph, facts),
             paths,
             in_file,
         }
@@ -10471,7 +10775,8 @@ fn try_resolve_ref(
         && (r.receiver_hint.is_empty() || r.receiver_hint == "this")
         && !r.dot_call
     {
-        match libix.resolve_scala_bare(caller_file, r) {
+        let fit = OverloadFit::new(lang, r.arity, signatures);
+        match libix.resolve_scala_bare(caller_file, r, &|v| fit.any_fits(graph, v)) {
             Some(crate::modules::Scoped::Bound { cids, certain }) => {
                 *module_certain = certain;
                 return Some(cids);
@@ -10490,6 +10795,7 @@ fn try_resolve_ref(
     // class or one it inherits, found through the declared base chain
     // across files — never another class's `m` matched by name. Nothing
     // found there falls through (a base outside the tree).
+    let fit = OverloadFit::new(lang, r.arity, signatures);
     if crate::intra_file::self_receiver_reaches_bases(lang, &r.receiver_hint)
         && let Some(caller) = caller_qn
         && let Some(member) = member_of_calling_class(
@@ -10505,6 +10811,7 @@ fn try_resolve_ref(
             capped,
             &cert,
             module_certain,
+            &fit,
         )
     {
         return member;
@@ -10527,7 +10834,23 @@ fn try_resolve_ref(
         // inherits before any static import (see `member_of_calling_class`).
         // Ruby (WS8): a bare `helper` is `self`'s — the class's, a
         // superclass's or an included module's.
-        if matches!(lang, "java" | "csharp" | "ruby" | "ql")
+        // Kotlin, Groovy, Swift and Apex: only the call none of the
+        // calling class's own overloads can take, which an inherited one
+        // can (the intra-file linker left it): a bare name there may also
+        // be a top-level function, so nothing else is claimed.
+        if (matches!(lang, "java" | "csharp" | "ruby" | "ql")
+            || matches!(lang, "kotlin" | "groovy" | "swift" | "apex")
+                && caller_qn.is_some_and(|c| {
+                    inherited_overload_only(
+                        graph,
+                        lang,
+                        &r.name,
+                        c,
+                        by_owner_method,
+                        bases_by_owner,
+                        &fit,
+                    )
+                }))
             && let Some(caller) = caller_qn
             && let Some(member) = member_of_calling_class(
                 graph,
@@ -10542,6 +10865,7 @@ fn try_resolve_ref(
                 capped,
                 &cert,
                 module_certain,
+                &fit,
             )
         {
             return member;
