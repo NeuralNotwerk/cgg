@@ -1593,21 +1593,33 @@ fn is_closure_text(args: &str) -> bool {
 
 /// Record every route mount and group with a literal path
 /// ([`MOUNT_KIND`]), for the linker to join to the routes under it.
-pub fn collect_mounts(src: &[u8], facts: &mut FileFacts) {
+pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
     let Ok(whole) = std::str::from_utf8(src) else {
         return;
     };
+    let mut out = Vec::new();
+    // Block scopes and includes, whose paths need not start with `/`.
+    match language {
+        "ruby" | "elixir" if whole.contains("scope") || whole.contains("namespace") => {
+            block_scopes(language, whole, &mut out);
+        }
+        "python" if whole.contains("include") => django_includes(whole, &mut out),
+        _ => {}
+    }
+    if matches!(language, "javascript" | "typescript") && whole.contains("prefix") {
+        register_prefixes(whole, &mut out);
+    }
     if !whole.contains("(\"/")
         && !whole.contains("('/")
         && !whole.contains("(`/")
         && !whole.contains("prefix")
         && !whole.contains("GlobalPrefix")
     {
+        facts.view_refs.extend(out);
         return;
     }
     let mut vars: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
-    let mut out = Vec::new();
     // (start, receiver, path, `(` offset)
     let mut calls: Vec<(usize, String, String, usize)> = Vec::new();
     for c in MOUNT_CALL.captures_iter(whole) {
@@ -1760,9 +1772,237 @@ pub fn collect_mounts(src: &[u8], facts: &mut FileFacts) {
             let head = arg.split('.').next().unwrap_or(arg);
             let lines = uses_of(whole, 0, head);
             out.push(mount_ref(whole, start, &prefix, None, &lines, Some(arg)));
+        } else if parts.len() == 2
+            && let Some(module) = required_module(arg)
+        {
+            // `app.use('/api', require('./routes/api'))`.
+            let mut r = mount_ref(whole, start, &prefix, None, &[], None);
+            r.detail = format!("module={module}");
+            out.push(r);
         }
     }
     facts.view_refs.extend(out);
+}
+
+/// The relative module an argument loads in place: `require('./x')`,
+/// `import('./x')`, nothing else.
+fn required_module(arg: &str) -> Option<String> {
+    let a = arg.trim();
+    let rest = a
+        .strip_prefix("require")
+        .or_else(|| a.strip_prefix("import"))?
+        .trim_start()
+        .strip_prefix('(')?
+        .strip_suffix(')')?;
+    let m = literal_text(rest)?;
+    m.starts_with('.').then_some(m)
+}
+
+/// The text of one quoted literal, nothing interpolated.
+fn literal_text(arg: &str) -> Option<String> {
+    let a = arg.trim();
+    let q = a.chars().next()?;
+    if !matches!(q, '"' | '\'' | '`') || a.len() < 2 || !a.ends_with(q) {
+        return None;
+    }
+    let inner = &a[1..a.len() - 1];
+    (!inner.contains(q) && !inner.contains("${") && !inner.contains("#{"))
+        .then(|| inner.to_string())
+}
+
+/// A block scope's opening line: Rails/Grape/Sinatra `namespace :api do`,
+/// `scope "/x" do`, `scope path: "x", module: :y do`; Phoenix `scope
+/// "/api", AppWeb do`. Group 1 the indentation, 2 the verb, 3 the
+/// arguments.
+static BLOCK_SCOPE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?m)^([ \t]*)(namespace|scope)\b[ \t]*\(?([^\n#]*?)\)?[ \t]+do(?:[ \t]*\|[^|\n]*\|)?[ \t]*(?:#[^\n]*)?$",
+    )
+    .unwrap()
+});
+static PATH_OPTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?:^|[\s,(])(?:path:|:path\s*=>)\s*(?:"([^"]*)"|'([^']*)'|:(\w+))"#)
+        .unwrap()
+});
+
+/// Ruby and Elixir route scopes written as `do … end` blocks
+/// ([`BLOCK_SCOPE`]): a mount over the block's lines, whose end is the
+/// first `end` at the opening line's indentation. The path is the
+/// `path:` option, else the first argument (a string, or a symbol read as
+/// its name); a scope naming only a module or a name prefix (`scope
+/// module: :v1`) adds no path. A Rails namespace's symbol is its path.
+fn block_scopes(language: &str, whole: &str, out: &mut Vec<ViewRef>) {
+    let lines: Vec<&str> = whole.lines().collect();
+    for c in BLOCK_SCOPE.captures_iter(whole) {
+        let verb = &c[2];
+        if language == "elixir" && verb != "scope" {
+            continue;
+        }
+        let args = c[3].trim();
+        let first = split_top(args, ',').first().map_or("", |s| s.trim());
+        let path = if let Some(p) = PATH_OPTION.captures(args) {
+            p.get(1)
+                .or(p.get(2))
+                .or(p.get(3))
+                .map(|m| m.as_str().to_string())
+        } else if let Some(sym) = first.strip_prefix(':')
+            && language == "ruby"
+            && sym.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !sym.is_empty()
+        {
+            Some(sym.to_string())
+        } else {
+            literal_text(first)
+        };
+        let Some(path) = path else { continue };
+        // An optional segment (`scope "(:locale)"`) is served with and
+        // without it; a computed one is unknown.
+        if path.contains(['(', ')', ' ']) || path.contains("#{") {
+            continue;
+        }
+        let path = format!("/{}", path.trim_matches('/'));
+        if path == "/" {
+            continue;
+        }
+        let indent = c.get(1).expect("indent").as_str();
+        let start = c.get(0).expect("match").start();
+        let open_line = line_at(whole, start) as usize;
+        let end = lines.iter().enumerate().skip(open_line).find(|(_, l)| {
+            l.strip_prefix(indent).is_some_and(|rest| {
+                rest.strip_prefix("end").is_some_and(|after| {
+                    !after.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+                })
+            })
+        });
+        let Some((end_idx, _)) = end else { continue };
+        out.push(mount_ref(
+            whole,
+            start + indent.len(),
+            &path,
+            Some(end_idx as u32 + 1),
+            &[],
+            None,
+        ));
+    }
+}
+
+/// Django `path("api/", include(…))` (and `re_path`/`url` with a literal
+/// pattern): the included urlconf's routes are served under the prefix.
+/// A dotted module string names the urlconf's file (`file=`), a list
+/// written in place covers its lines, and a name is the router whose
+/// registrations it holds (`include(router.urls)`) or an imported urlconf
+/// module (`arg=`).
+static DJANGO_INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\b(?:path|re_path|url)\s*\(\s*[rRuU]?(?:"([^"]*)"|'([^']*)')\s*,\s*include\s*\("#)
+        .unwrap()
+});
+
+fn django_includes(whole: &str, out: &mut Vec<ViewRef>) {
+    for c in DJANGO_INCLUDE.captures_iter(whole) {
+        let all = c.get(0).expect("match");
+        let raw = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
+        let pat = raw.trim_start_matches('^').trim_end_matches('$');
+        if pat.contains(['(', ')', '[', ']', '?', '*', '+', '\\', '|', '{', '}', ' ']) {
+            continue;
+        }
+        let prefix = format!("/{}", pat.trim_matches('/'));
+        if prefix == "/" {
+            continue;
+        }
+        let open = all.end() - 1;
+        let Some(close) = matching_close(whole, open) else {
+            continue;
+        };
+        let inner = whole[open + 1..close].trim();
+        let mut first = split_top(inner, ',').first().map_or("", |s| s.trim());
+        // `include(("app.urls", "ns"))`, `include((patterns, "ns"))`.
+        if let Some(t) = first.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+            first = split_top(t, ',').first().map_or("", |s| s.trim());
+        }
+        let start = all.start();
+        if first.starts_with('[') {
+            let list_open = open + 1 + whole[open + 1..].find('[').unwrap_or(0);
+            let Some(list_close) = matching_close(whole, list_open) else {
+                continue;
+            };
+            out.push(mount_ref(
+                whole,
+                start,
+                &prefix,
+                Some(line_at(whole, list_close)),
+                &[],
+                None,
+            ));
+        } else if let Some(module) = literal_text(first) {
+            if module.is_empty()
+                || !module
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.')
+            {
+                continue;
+            }
+            let mut r = mount_ref(whole, start, &prefix, None, &[], None);
+            r.detail = format!("file={}.py", module.replace('.', "/"));
+            out.push(r);
+        } else if IDENT.is_match(first) {
+            let head = first.split('.').next().unwrap_or(first);
+            let lines = uses_of(whole, 0, head);
+            out.push(mount_ref(whole, start, &prefix, None, &lines, Some(first)));
+        }
+    }
+}
+
+/// Fastify `app.register(plugin, { prefix: "/v1" })` and hapi
+/// `server.register(plugin, { routes: { prefix: "/v1" } })`: the plugin's
+/// routes are served under the prefix. The plugin is a name (followed
+/// through its import), a `require`/`import` of a relative module, or a
+/// function written in place.
+static REGISTER_CALL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\.\s*register\s*\(").unwrap());
+static PREFIX_OPTION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"\bprefix\s*:\s*["'`](/[^"'`$\s]*)["'`]"#).unwrap());
+
+fn register_prefixes(whole: &str, out: &mut Vec<ViewRef>) {
+    for m in REGISTER_CALL.find_iter(whole) {
+        let open = m.end() - 1;
+        let Some(close) = matching_close(whole, open) else {
+            continue;
+        };
+        let parts = split_top(&whole[open + 1..close], ',');
+        if parts.len() < 2 {
+            continue;
+        }
+        let Some(p) = PREFIX_OPTION
+            .captures(parts[1..].join(",").as_str())
+            .map(|c| c[1].to_string())
+        else {
+            continue;
+        };
+        let first = parts[0].trim();
+        let start = whole[..m.start()]
+            .rfind(|c: char| {
+                !(c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '.')
+            })
+            .map_or(0, |i| i + 1);
+        if is_closure_text(first) {
+            out.push(mount_ref(
+                whole,
+                start,
+                &p,
+                Some(line_at(whole, close)),
+                &[],
+                None,
+            ));
+        } else if let Some(module) = required_module(first) {
+            let mut r = mount_ref(whole, start, &p, None, &[], None);
+            r.detail = format!("module={module}");
+            out.push(r);
+        } else if IDENT.is_match(first) {
+            let head = first.split('.').next().unwrap_or(first);
+            let lines = uses_of(whole, 0, head);
+            out.push(mount_ref(whole, start, &p, None, &lines, Some(first)));
+        }
+    }
 }
 
 /// Verbs that open a route group, whose path, when computed, leaves the
@@ -2273,5 +2513,59 @@ mod tests {
         assert_eq!(annotation_path("value = {\"/a\"}").as_deref(), Some("/a"));
         assert_eq!(annotation_path("'users'").as_deref(), Some("users"));
         assert_eq!(annotation_path("").as_deref(), None);
+    }
+
+    /// `(prefix, detail)` of every mount `collect_mounts` records.
+    fn mounts(lang: &str, src: &str) -> Vec<(String, String)> {
+        let mut facts = FileFacts::default();
+        collect_mounts(lang, src.as_bytes(), &mut facts);
+        facts
+            .view_refs
+            .iter()
+            .filter(|v| v.kind == MOUNT_KIND)
+            .map(|v| (v.name.clone(), v.detail.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn block_scopes_cover_their_blocks() {
+        let rb = "Rails.application.routes.draw do\n  namespace :api, format: false do\n    scope path: 'v2' do\n      get '/x' => 'a#b'\n    end\n    scope module: :inner do\n    end\n    scope '(:locale)' do\n    end\n  end\nend\n";
+        assert_eq!(
+            mounts("ruby", rb),
+            vec![
+                ("/api".to_string(), "closure_end=10".to_string()),
+                ("/v2".to_string(), "closure_end=5".to_string()),
+            ]
+        );
+        let ex = "scope \"/api\", AppWeb do\n  get \"/u\", C, :u\nend\nscope \"/\", AppWeb do\nend\n";
+        assert_eq!(
+            mounts("elixir", ex),
+            vec![("/api".to_string(), "closure_end=3".to_string())]
+        );
+        // A rake namespace is a mount no route falls under; Python never.
+        assert!(mounts("python", "namespace :db do\nend\n").is_empty());
+    }
+
+    #[test]
+    fn django_includes_and_register_prefixes() {
+        let py = "urlpatterns = [\n    path('api/', include('shop.urls')),\n    re_path(r'^v1/', include((router.urls, 'v1'))),\n    path('x/', include([\n        path('y/', v),\n    ])),\n    re_path(r'^(?P<v>\\w+)/', include('z.urls')),\n]\nrouter.register('users', V)\n";
+        assert_eq!(
+            mounts("python", py),
+            vec![
+                ("/api".to_string(), "file=shop/urls.py".to_string()),
+                ("/v1".to_string(), "lines=9\narg=router.urls".to_string()),
+                ("/x".to_string(), "closure_end=6".to_string()),
+            ]
+        );
+        let js = "fastify.register(users, { prefix: '/v1' });\nfastify.register(require('./routes/a'), { prefix: '/a' });\nserver.register(plugin, { routes: { prefix: '/h' } });\napp.register(async (f) => {\n  f.get('/x', h);\n}, { prefix: '/c' });\nfastify.register(cors, { origin: true });\n";
+        assert_eq!(
+            mounts("javascript", js),
+            vec![
+                ("/v1".to_string(), "arg=users".to_string()),
+                ("/a".to_string(), "module=./routes/a".to_string()),
+                ("/h".to_string(), "arg=plugin".to_string()),
+                ("/c".to_string(), "closure_end=6".to_string()),
+            ]
+        );
     }
 }

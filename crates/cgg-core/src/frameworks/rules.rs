@@ -3039,6 +3039,9 @@ pub const HTTP_ROUTE_VERBS: &[&str] = &[
     "to",
     "handle",
     "handlefunc",
+    // chi `r.Method("GET", "/x", h)`, `r.MethodFunc(…)`.
+    "method",
+    "methodfunc",
     "handler",
     "endpoint",
     "live",
@@ -5713,6 +5716,7 @@ pub const SPECS: &[RuleSpec] = &[
             "Handle",
             "HandleFunc",
             "Method",
+            "MethodFunc",
             "Use",
         ],
         base_types: NONE,
@@ -7405,7 +7409,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Remix; entries are the module-level exports of every file under app/routes — loader, action, default (the route component), headers, meta, links, ErrorBoundary — plus app/root.jsx and app/entry.server.jsx / app/entry.client.jsx. The route-to-file mapping is filesystem convention, not source, so list app/routes/** and read each file's exports by hand.",
+        gap: "cgg enters the loader/action/default/meta/links/headers/ErrorBoundary exports of every module under app/routes, routed by its flat-route name; app/root and app/entry.server/entry.client are not entered, and a route config written in code (`routes.ts`, `remix.config` `routes`) is not read.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -7422,7 +7426,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Remix; entries are the module-level exports of every file under app/routes — loader, action, default (the route component), headers, meta, links, ErrorBoundary — plus app/root.tsx and app/entry.server.tsx / app/entry.client.tsx. The route-to-file mapping is filesystem convention, not source, so list app/routes/** and read each file's exports by hand.",
+        gap: "cgg enters the loader/action/default/meta/links/headers/ErrorBoundary exports of every module under app/routes, routed by its flat-route name; app/root and app/entry.server/entry.client are not entered, and a route config written in code (`routes.ts`, `remix.config` `routes`) is not read.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -7439,7 +7443,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for SvelteKit; entries are the exports of +page.js/+page.server.js/+layout.server.js (load, actions), of +server.js (GET/POST/PUT/PATCH/DELETE/OPTIONS), and of src/hooks.server.js (handle, handleFetch, handleError). Routes come from the src/routes directory layout rather than anything written in source, and .svelte components are not parsed at all — enumerate src/routes/** by hand.",
+        gap: "cgg enters the exports of +server.{js,ts} (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS), the load of +page/+layout modules and src/hooks.server handlers; the `actions` object of a +page.server module and .svelte components (not parsed) are not entered.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -7456,7 +7460,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for SvelteKit; entries are the exports of +page.ts/+page.server.ts/+layout.server.ts (load, actions), of +server.ts (GET/POST/PUT/PATCH/DELETE/OPTIONS), and of src/hooks.server.ts (handle, handleFetch, handleError). Routes come from the src/routes directory layout rather than anything written in source, and .svelte components are not parsed at all — enumerate src/routes/** by hand.",
+        gap: "cgg enters the exports of +server.{js,ts} (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS), the load of +page/+layout modules and src/hooks.server handlers; the `actions` object of a +page.server module and .svelte components (not parsed) are not entered.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -7513,7 +7517,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Astro; entries are the GET/POST/PUT/PATCH/DELETE/ALL exports of API routes under src/pages, the onRequest export of src/middleware.js, and the frontmatter script of each .astro page. There is no Astro grammar, so .astro files are not parsed at all — enumerate src/pages/** and src/middleware.* by hand.",
+        gap: "cgg enters the method exports of endpoints under src/pages and src/middleware onRequest; .astro pages are not parsed, so their frontmatter scripts are not entered.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -7536,7 +7540,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Astro; entries are the GET/POST/PUT/PATCH/DELETE/ALL exports of API routes under src/pages, the onRequest export of src/middleware.ts, and the frontmatter script of each .astro page. There is no Astro grammar, so .astro files are not parsed at all — enumerate src/pages/** and src/middleware.* by hand.",
+        gap: "cgg enters the method exports of endpoints under src/pages and src/middleware onRequest; .astro pages are not parsed, so their frontmatter scripts are not entered.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -7649,7 +7653,9 @@ pub const SPECS: &[RuleSpec] = &[
         // namespaces' `on`; the event is the route. Bare verbs count only
         // in files importing Socket.IO (`FILE_SCOPED_EVIDENCE`), so other
         // emitters' `on` stay out. NestJS gateways are the nestjs rule's.
-        registrars: &["on", "once"],
+        // Connection and packet middleware (`io.use(auth)`,
+        // `socket.use(fn)`): route-less, so only through those receivers.
+        registrars: &["on", "once", "io.use", "socket.use"],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
@@ -7670,7 +7676,9 @@ pub const SPECS: &[RuleSpec] = &[
         // namespaces' `on`; the event is the route. Bare verbs count only
         // in files importing Socket.IO (`FILE_SCOPED_EVIDENCE`), so other
         // emitters' `on` stay out. NestJS gateways are the nestjs rule's.
-        registrars: &["on", "once"],
+        // Connection and packet middleware (`io.use(auth)`,
+        // `socket.use(fn)`): route-less, so only through those receivers.
+        registrars: &["on", "once", "io.use", "socket.use"],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
@@ -29306,6 +29314,14 @@ pub struct FileRouter {
     /// under the rule's `detect` prefixes, what marks a project as using
     /// the router.
     pub config_files: &'static [&'static str],
+    /// A file's whole name before its last extension is its route
+    /// segment (Astro's `robots.txt.ts` serves `/robots.txt`), not the
+    /// part before its first dot (`+page.server.ts` is `+page`).
+    pub full_stem: bool,
+    /// Route modules named in flat-route form (Remix): a file's dotted
+    /// name is its path, `_index` its parent's index, a segment starting
+    /// with `_` a layout without a path, a trailing `_` no nesting.
+    pub flat_routes: bool,
 }
 
 const NEXT_ROUTE_METHODS: &[&str] =
@@ -29313,36 +29329,117 @@ const NEXT_ROUTE_METHODS: &[&str] =
 
 /// Next.js: the App Router's `page` default exports and `route` handlers,
 /// and every Pages Router file's default export and data functions.
-pub const FILE_ROUTERS: &[FileRouter] = &[FileRouter {
-    id: "nextjs",
-    languages: &["javascript", "typescript"],
-    dirs: &[
-        (
-            "app",
+pub const FILE_ROUTERS: &[FileRouter] = &[
+    FileRouter {
+        id: "nextjs",
+        languages: &["javascript", "typescript"],
+        dirs: &[
+            (
+                "app",
+                &[
+                    (
+                        "page",
+                        &["default", "generateMetadata", "generateStaticParams"],
+                    ),
+                    ("route", NEXT_ROUTE_METHODS),
+                ],
+            ),
+            (
+                "pages",
+                &[(
+                    "*",
+                    &[
+                        "default",
+                        "getServerSideProps",
+                        "getStaticProps",
+                        "getStaticPaths",
+                    ],
+                )],
+            ),
+        ],
+        root_files: &[("middleware", &["middleware", "default"])],
+        config_files: &["next.config"],
+        full_stem: false,
+        flat_routes: false,
+    },
+    // SvelteKit: `src/routes/**/+server.js` method handlers, the `load` and
+    // `actions` of `+page`/`+layout` modules, and `src/hooks.server.js`.
+    FileRouter {
+        id: "sveltekit",
+        languages: &["javascript", "typescript"],
+        dirs: &[(
+            "routes",
             &[
-                (
-                    "page",
-                    &["default", "generateMetadata", "generateStaticParams"],
-                ),
-                ("route", NEXT_ROUTE_METHODS),
+                ("+server", NEXT_ROUTE_METHODS),
+                ("+page", &["load", "prerender", "entries"]),
+                ("+layout", &["load", "prerender", "entries"]),
             ],
-        ),
-        (
+        )],
+        // `+page.server.js` reads as stem `+page`; its `actions` too.
+        root_files: &[(
+            "hooks",
+            &["handle", "handleFetch", "handleError", "init", "reroute"],
+        )],
+        config_files: &["svelte.config"],
+        full_stem: false,
+        flat_routes: false,
+    },
+    // Astro: endpoints under `src/pages` export method handlers, and
+    // `src/middleware.js` its `onRequest`. `.astro` pages are not parsed.
+    FileRouter {
+        id: "astro",
+        languages: &["javascript", "typescript"],
+        dirs: &[(
             "pages",
             &[(
                 "*",
                 &[
-                    "default",
-                    "getServerSideProps",
-                    "getStaticProps",
+                    "GET",
+                    "POST",
+                    "PUT",
+                    "PATCH",
+                    "DELETE",
+                    "HEAD",
+                    "OPTIONS",
+                    "ALL",
                     "getStaticPaths",
                 ],
             )],
-        ),
-    ],
-    root_files: &[("middleware", &["middleware", "default"])],
-    config_files: &["next.config"],
-}];
+        )],
+        root_files: &[("middleware", &["onRequest"])],
+        config_files: &["astro.config"],
+        full_stem: true,
+        flat_routes: false,
+    },
+    // Remix: every module under `app/routes` exports what the framework
+    // calls, its name the route in flat-route form (`users.$id.tsx` serves
+    // `/users/$id`, `_index` its parent, a `_`-prefixed segment none).
+    FileRouter {
+        id: "remix",
+        languages: &["javascript", "typescript"],
+        dirs: &[(
+            "routes",
+            &[(
+                "*",
+                &[
+                    "loader",
+                    "action",
+                    "default",
+                    "meta",
+                    "links",
+                    "headers",
+                    "ErrorBoundary",
+                    "clientLoader",
+                    "clientAction",
+                ],
+            )],
+        )],
+        root_files: &[],
+        config_files: &["remix.config"],
+        full_stem: true,
+        flat_routes: true,
+    },
+];
 
 pub fn path_route_dir(id: &str, language: &str) -> Option<&'static str> {
     match (id, language) {
@@ -30066,6 +30163,18 @@ pub fn detect_paths_need_import(id: &str, language: &str) -> bool {
 pub fn registrar_paths_for(id: &str, language: &str) -> &'static [&'static str] {
     match (id, language) {
         ("rails", "ruby") => &["config/routes.rb", "config/routes/"],
+        _ => &[],
+    }
+}
+
+/// Receivers a rule's registrar verbs must be written through, by their
+/// head identifier (case ignored, `$` dropped), when written through one:
+/// a Laravel route is `Route::get(…)` or `$router->get(…)`, never
+/// `Storage::disk('x')->get('f')`, `Cache::get('k')` or `$this->get(…)`.
+/// Empty: no receiver condition.
+pub fn registrar_receiver_heads(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("laravel", "php") => &["route"],
         _ => &[],
     }
 }

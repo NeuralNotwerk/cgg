@@ -928,21 +928,192 @@ fn receiver_route(ctx: &crate::ExtractCtx<'_>, call: Node, source: &[u8]) -> Str
             .and_then(|c| c.utf8_text(source).ok())
             .map(|t| last_segment(t.trim()).to_string())
             .unwrap_or_default();
-        if verb.is_empty() || !ctx.is_registrar_verb(&verb) {
+        let builder = PATH_BUILDER_VERBS.contains(&verb.as_str());
+        if verb.is_empty() || !(builder || ctx.is_registrar_verb(&verb)) {
             break;
         }
         if let Some(s) = string_arg_of(recv, source) {
             return s;
+        }
+        if builder {
+            break;
         }
         cur = recv;
     }
     String::new()
 }
 
+/// Go's handler type conversions: `http.HandlerFunc(f)` makes `f` a
+/// `Handler`, so inside another registration it is `f`, not a
+/// registration of its own.
+const GO_HANDLER_ADAPTERS: &[&str] = &["http.HandlerFunc"];
+
+fn is_handler_adapter(ctx: &crate::ExtractCtx<'_>, callee: &str) -> bool {
+    ctx.language == "go" && GO_HANDLER_ADAPTERS.contains(&callee)
+}
+
+/// Calls that only name a path for the registrations chained on them:
+/// actix-web's `web::resource("/x").route(…)`/`.to(h)`, tide's
+/// `app.at("/x").get(h)`. Their string is the route of a registration
+/// whose receiver they are, though no rule registers through them.
+const PATH_BUILDER_VERBS: &[&str] = &["resource", "at"];
+
+/// The route of a registration nested in another's arguments whose
+/// receiver names the path: actix-web's `web::resource("/x")
+/// .route(web::post().to(h))`, where `to(h)` sits inside `route(…)`.
+/// Two calls up, never out of a function body.
+fn enclosing_receiver_route(
+    ctx: &crate::ExtractCtx<'_>,
+    call: Node,
+    source: &[u8],
+) -> String {
+    let mut cur = call;
+    for _ in 0..2 {
+        let Some(parent) = enclosing_call(cur) else {
+            break;
+        };
+        let verb = callee_of(parent)
+            .and_then(|c| c.utf8_text(source).ok())
+            .map(|t| last_segment(t.trim()).to_string())
+            .unwrap_or_default();
+        if !ctx.is_registrar_verb(&verb) {
+            break;
+        }
+        let r = receiver_route(ctx, parent, source);
+        if !r.is_empty() {
+            return r;
+        }
+        cur = parent;
+    }
+    String::new()
+}
+
+/// Whether a call's first argument is the empty string (`""`, `''`).
+fn first_arg_is_empty_string(call: Node, source: &[u8]) -> bool {
+    let Some(args) = arguments_of(call) else {
+        return false;
+    };
+    let Some(mut first) = args.named_child(0) else {
+        return false;
+    };
+    while matches!(first.kind(), "argument" | "value_argument")
+        && first.named_child_count() == 1
+    {
+        let Some(inner) = first.named_child(0) else {
+            break;
+        };
+        first = inner;
+    }
+    is_kind(first, STRING_KINDS)
+        && first
+            .utf8_text(source)
+            .is_ok_and(|raw| unquote(raw).is_empty())
+}
+
+/// The route a registration names through a constant its file declares
+/// (`r.GET(usersPath, h)` with `const usersPath = "/users"`,
+/// `@app.get(USERS)` with `USERS = "/users"`): the constant's value when
+/// every declaration of the name in the file agrees and it is a URL path.
+/// A constant declared in another file of the package is not read, nor
+/// one in a minified file: its reused short names are not constants, and
+/// a whole-file scan per call there is quadratic.
+fn constant_route(call: Node, source: &[u8]) -> Option<String> {
+    if on_minified_line(call, source) {
+        return None;
+    }
+    let args = arguments_of(call)?;
+    let mut first = args.named_child(0)?;
+    while matches!(first.kind(), "argument" | "value_argument")
+        && first.named_child_count() == 1
+    {
+        first = first.named_child(0)?;
+    }
+    let text = first.utf8_text(source).ok()?.trim();
+    // A `$`-sigil name is a variable (PHP, Perl), never a constant.
+    if text.is_empty()
+        || text.starts_with(|c: char| c.is_ascii_digit() || c == '$')
+        || !text
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '$' || c == ':')
+    {
+        return None;
+    }
+    let name = text.rsplit(['.', ':']).next()?;
+    if name.is_empty() {
+        return None;
+    }
+    let v = crate::channels::string_constant(std::str::from_utf8(source).ok()?, name)?;
+    is_url_path(&v).then_some(v)
+}
+
+/// Whether `call` sits on a line longer than [`crate::MINIFIED_LINE_BYTES`],
+/// reading at most that many bytes each way.
+fn on_minified_line(call: Node, source: &[u8]) -> bool {
+    let at = call.start_byte().min(source.len());
+    let limit = crate::MINIFIED_LINE_BYTES;
+    let back = source[at.saturating_sub(limit)..at]
+        .iter()
+        .rev()
+        .position(|&b| b == b'\n')
+        .unwrap_or(limit.min(at));
+    let ahead = source[at..(at + limit).min(source.len())]
+        .iter()
+        .position(|&b| b == b'\n')
+        .unwrap_or(limit.min(source.len() - at));
+    back + ahead >= limit
+}
+
 /// The route identity a call carries, for plugins that do their own
 /// argument walking and only need this part.
 pub(crate) fn route_of(call: Node, source: &[u8]) -> String {
-    route_for(call, source)
+    let verb = callee_of(call)
+        .and_then(|c| c.utf8_text(source).ok())
+        .map(|t| last_segment(t.trim()).to_ascii_lowercase())
+        .unwrap_or_default();
+    if cgg_core::frameworks::rules::HTTP_ROUTE_VERBS.contains(&verb.as_str())
+        && first_arg_is_empty_string(call, source)
+    {
+        return "/".to_string();
+    }
+    let r = route_for(call, source);
+    if !r.is_empty() {
+        return r;
+    }
+    builder_route(call, source)
+        .or_else(|| {
+            let mut cur = call;
+            for _ in 0..2 {
+                cur = enclosing_call(cur)?;
+                if let Some(r) = builder_route(cur, source) {
+                    return Some(r);
+                }
+            }
+            None
+        })
+        .or_else(|| {
+            cgg_core::frameworks::rules::HTTP_ROUTE_VERBS
+                .contains(&verb.as_str())
+                .then(|| constant_route(call, source))
+                .flatten()
+        })
+        .unwrap_or_default()
+}
+
+/// The path a [`PATH_BUILDER_VERBS`] call in `call`'s receiver names
+/// (`web::resource("/x").to(h)`).
+fn builder_route(call: Node, source: &[u8]) -> Option<String> {
+    let callee = callee_of(call)?;
+    let recv = ["operand", "object", "receiver", "value"]
+        .iter()
+        .find_map(|f| callee.child_by_field_name(f))?;
+    if !recv.kind().contains("call") {
+        return None;
+    }
+    let verb = callee_of(recv)?.utf8_text(source).ok()?;
+    PATH_BUILDER_VERBS
+        .contains(&last_segment(verb.trim()))
+        .then(|| string_arg_of(recv, source))
+        .flatten()
 }
 
 /// Nearest enclosing call expression, stopping at any function body so
@@ -995,9 +1166,35 @@ pub(crate) fn capture(
     let Some(args) = arguments_of(call) else {
         return captured;
     };
-    let mut route = route_for(call, source);
+    // `r.Handle("/x", http.HandlerFunc(f))`: the conversion is the
+    // handler of the registration around it, which captures `f` itself.
+    if is_handler_adapter(ctx, context.trim())
+        && enclosing_call(call).is_some_and(|outer| {
+            callee_of(outer)
+                .and_then(|c| c.utf8_text(source).ok())
+                .is_some_and(|t| ctx.is_registrar_verb(last_segment(t.trim())))
+        })
+    {
+        return captured;
+    }
+    let http_verb = cgg_core::frameworks::rules::HTTP_ROUTE_VERBS
+        .contains(&last_segment(context.trim()).to_ascii_lowercase().as_str());
+    // `v.GET("", h)`: the empty route is the group's own path (`/` at the
+    // top), never a later string.
+    let empty_first = http_verb && first_arg_is_empty_string(call, source);
+    let mut route = if empty_first {
+        "/".to_string()
+    } else {
+        route_for(call, source)
+    };
     if route.is_empty() {
         route = receiver_route(ctx, call, source);
+    }
+    if route.is_empty() {
+        route = enclosing_receiver_route(ctx, call, source);
+    }
+    if route.is_empty() && http_verb {
+        route = constant_route(call, source).unwrap_or_default();
     }
     // `add_route("GET", "/x", h)`: the method before the path is neither
     // the route nor a handler string.
@@ -1026,7 +1223,7 @@ pub(crate) fn capture(
                 method = None;
                 continue;
             }
-            if !seen_first_string && s == route && arg_count > 1 {
+            if !seen_first_string && (s == route || empty_first) && arg_count > 1 {
                 seen_first_string = true;
                 continue;
             }
@@ -2016,7 +2213,9 @@ fn collect_value_refs(
                 end_byte: arg.end_byte() as u32,
             });
         }
-        if ctx.is_registrar_verb(last_segment(&callee)) {
+        if ctx.is_registrar_verb(last_segment(&callee))
+            && !is_handler_adapter(ctx, &callee)
+        {
             return;
         }
         let before = out.len();

@@ -2381,7 +2381,13 @@ fn match_file_routes(
         let Some((file, parents)) = segs.split_last() else {
             continue;
         };
-        let stem = file.split('.').next().unwrap_or(file);
+        // A flat route's dotted name is its path (`users.$id.tsx`), an
+        // Astro endpoint's its file name (`robots.txt.ts`).
+        let stem = if router.full_stem {
+            file.rsplit_once('.').map_or(*file, |(s, _)| s)
+        } else {
+            file.split('.').next().unwrap_or(file)
+        };
         // The exports this file holds for the router, and its route.
         let mut found: Option<(&[&str], String)> = None;
         for (dir, stems) in router.dirs {
@@ -2425,7 +2431,12 @@ fn match_file_routes(
             if !evidenced.contains(&root) {
                 continue;
             }
-            found = Some((exports, format!("/{}", route.join("/"))));
+            let route = if router.flat_routes {
+                flat_route(&route)
+            } else {
+                route.join("/")
+            };
+            found = Some((exports, format!("/{route}")));
             break;
         }
         if found.is_none()
@@ -2504,6 +2515,28 @@ fn match_file_routes(
             }
         }
     }
+}
+
+/// A flat-route module path's URL path (Remix): each dotted part a
+/// segment, `_index`/`route` (a folder route's module) none, a part
+/// starting with `_` (a layout without a path) none, a trailing `_` (no
+/// layout nesting) dropped, `[x]` the literal `x`.
+fn flat_route(parts: &[&str]) -> String {
+    let last = parts.len().saturating_sub(1);
+    let mut out: Vec<String> = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        for piece in part.split('.') {
+            if piece.is_empty()
+                || piece.starts_with('_')
+                || (i == last && matches!(piece, "route" | "index"))
+            {
+                continue;
+            }
+            let piece = piece.trim_end_matches('_');
+            out.push(piece.replace(['[', ']'], ""));
+        }
+    }
+    out.join("/")
 }
 
 /// HTTP-method exports, whose route reads `GET /users`.
@@ -5488,6 +5521,23 @@ fn match_registrars(
                 && !evidence.file_carries(&rule.id, &rule.language, f.file)
             {
                 continue;
+            }
+            // A rule whose routes are only ever registered through its
+            // router (`Route::get`, `$router->get`): the same verb through
+            // anything else (`Storage::disk(…)->get("x")`, `Cache::get`,
+            // `$this->get`) is not a route (`rules::registrar_receiver_heads`).
+            let heads = rules::registrar_receiver_heads(&rule.id, &rule.language);
+            if !receiverless && !heads.is_empty() && !names_receiver(rule, &r.context) {
+                let head: String = r
+                    .context
+                    .trim_start_matches(['$', '\\'])
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                if !heads.iter().any(|t| head.contains(t)) {
+                    continue;
+                }
             }
             // A router that takes handlers positionally (Express, Koa) never
             // takes one under an option key: `client.post("/x", { url:
