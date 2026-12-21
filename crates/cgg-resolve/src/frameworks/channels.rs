@@ -846,7 +846,7 @@ pub fn edges(
                     graph.callables.get(id).map_or(String::new(), |c| {
                         let o = owner_of(&c.qualified_name);
                         let last = o.rsplit(['.', ':']).next().unwrap_or(o);
-                        if last.is_empty() || c.simple_name.starts_with("handler_at_") {
+                        if last.is_empty() || is_minted_closure(c) {
                             // No class to be a copy of: its own group.
                             format!("{:?}", c.id)
                         } else {
@@ -1666,6 +1666,14 @@ fn grpc_handlers(rpcs: &BTreeMap<String, Vec<CallableId>>, key: &str) -> Vec<Cal
         .find_map(|m| rpcs.get(&format!("{svc}.{m}")))
         .cloned()
         .unwrap_or_default()
+}
+
+/// Whether `c` is a closure cgg minted for a registration
+/// (`handler_at_<line>`, or an options-object handler named by its key
+/// path), which names no class of its own.
+pub(crate) fn is_minted_closure(c: &cgg_core::graph::CallableNode) -> bool {
+    c.simple_name.starts_with("handler_at_")
+        || (c.synthetic && c.kind == cgg_core::graph::CallableKind::Closure)
 }
 
 #[cfg(test)]

@@ -339,6 +339,9 @@ pub(crate) struct JsWalker<'a> {
     /// (`tool({ async execute() {} })`): the handler record is the
     /// method's definition, so the walk does not record it twice.
     minted_methods: std::collections::HashSet<u32>,
+    /// Key paths already minted for options-object handlers in this file
+    /// (`registrar::options_key_path`).
+    minted_paths: std::collections::HashSet<String>,
     /// Indices into `facts.imports` of the `x = require('m')`
     /// assignments recorded: scoped after the walk to the local `x` they
     /// write, if any ([`scope_assigned_requires`]).
@@ -371,6 +374,7 @@ impl<'a> JsWalker<'a> {
             constructed_mutable: std::collections::HashSet::new(),
             registrar_aliases: std::collections::HashMap::new(),
             minted_methods: std::collections::HashSet::new(),
+            minted_paths: std::collections::HashSet::new(),
             assigned_requires: Vec::new(),
             assigned_names: std::collections::HashSet::new(),
             expando_names: std::collections::HashSet::new(),
@@ -390,7 +394,12 @@ impl<'a> JsWalker<'a> {
         };
         match self.registrar_aliases.get(&callee) {
             Some(target) => target.clone(),
-            None => callee,
+            // A call of an in-tree registrar wrapper registers through
+            // the registrar it forwards to.
+            None => match self.ctx.wrapper_registrar(&callee) {
+                Some(target) => target.to_string(),
+                None => callee,
+            },
         }
     }
 
@@ -949,7 +958,13 @@ impl<'a> JsWalker<'a> {
                     .or_else(|| call.child_by_field_name("constructor"))
                     .map(|f| self.text(f).to_string())
                     .unwrap_or_default();
-                if super::registrar::admits(&self.ctx, &callee) {
+                if super::registrar::admits(&self.ctx, &callee)
+                    || super::registrar::curried_inner_admits(
+                        &self.ctx,
+                        call,
+                        self.source,
+                    )
+                {
                     return;
                 }
                 let mut c = node.walk();
@@ -1073,6 +1088,26 @@ impl<'a> JsWalker<'a> {
                 for field in ["consequence", "alternative"] {
                     if let Some(b) = v.child_by_field_name(field) {
                         self.value_ref_in(b, depth + 1);
+                    }
+                }
+            }
+            // `new CronJob(spec, function hourly() { … })`: a named
+            // function written as the value is handed over, the same as
+            // one named by an identifier.
+            // The reference sits just before the function (the `(` or `,`
+            // of the call, in the enclosing scope): on the name's own
+            // token it would be the function referring to itself.
+            "function_expression" | "function" | "generator_function" => {
+                if let Some(n) = v.child_by_field_name("name") {
+                    let name = self.text(n).to_string();
+                    if !name.is_empty() {
+                        self.facts.references.push(RefRecord {
+                            name,
+                            site_line: (v.start_position().row as u32) + 1,
+                            site_byte: (v.start_byte() as u32).saturating_sub(1),
+                            value_ref: true,
+                            ..Default::default()
+                        });
                     }
                 }
             }
@@ -2407,11 +2442,19 @@ impl<'a> JsWalker<'a> {
         else {
             return;
         };
-        let context = self.registrar_context(self.text(func).to_string());
+        // A curried registration (`app.get("/x")(async (req) => …)`): the
+        // outer call hands over the closures, under the inner call's verb
+        // and route.
+        let curried = (func.kind() == "call_expression")
+            .then(|| func.child_by_field_name("function"))
+            .flatten();
+        let context =
+            self.registrar_context(self.text(curried.unwrap_or(func)).to_string());
         // `Cypress.Commands.add("login", fn)`: the command `cy.login()`
         // runs, named for the exact link `cgg_resolve::frameworks::cypress`
         // makes, its inline function minted like a handler's.
-        let cypress = cgg_core::stdlib::cypress_command_verb(&context).is_some();
+        let cypress = curried.is_none()
+            && cgg_core::stdlib::cypress_command_verb(&context).is_some();
         if cypress {
             self.record_cypress_command(node);
         }
@@ -2424,16 +2467,19 @@ impl<'a> JsWalker<'a> {
                 || !super::registrar::named_registration_ok(
                     self.ctx.language,
                     &context,
-                    node,
+                    curried.and(Some(func)).unwrap_or(node),
                     self.source,
                 ))
         {
             return;
         }
-        let Some(route) = super::registrar::is_registration_shape(node, self.source)
+        let Some(mut route) = super::registrar::is_registration_shape(node, self.source)
         else {
             return;
         };
+        if curried.is_some() {
+            route = super::registrar::route_of(func, self.source);
+        }
         if cypress && route.is_empty() {
             return;
         }
@@ -2462,11 +2508,31 @@ impl<'a> JsWalker<'a> {
             .flatten()
             .map(|n| self.text(n).to_string())
             .filter(|n| !n.is_empty());
-            let simple = own_name
-                .clone()
-                .unwrap_or_else(|| format!("handler_at_{line}"));
+            // A handler under an options-object key is named by its key
+            // path (`methods.tasks.insert`, `serve.fetch`): what the
+            // framework calls it by, where a position name says nothing.
+            // A key path minted already in this file (`route.handler` of
+            // two `server.route({ handler })` calls) is told apart by its
+            // line, so two registrations never share a node.
+            let simple = own_name.clone().unwrap_or_else(|| {
+                match super::registrar::options_key_path(
+                    closure,
+                    node,
+                    self.source,
+                    &context,
+                ) {
+                    Some(path) if self.minted_paths.insert(path.clone()) => path,
+                    Some(path) => format!("{path}_at_{line}"),
+                    None => format!("handler_at_{line}"),
+                }
+            });
+            // The key path is the simple name too, as `handler_at_<line>`
+            // was: a minted handler is reached through its registration,
+            // never by a bare-name guess (`el.data('k')` is not a Vue
+            // component's `data()`).
+            let qn_name = simple.clone();
             if own_name.is_none() {
-                let qn = self.qn(&simple);
+                let qn = self.qn(&qn_name);
                 let (sl, el) = line_range(closure);
                 self.facts.definitions.push(DefRecord {
                     simple_name: simple.clone(),

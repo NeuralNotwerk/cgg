@@ -1564,6 +1564,8 @@ pub const PHP_CALLABLE_ARG_FUNCS: &[(&str, usize)] = &[
     ("forward_static_call", 0),
     ("forward_static_call_array", 0),
     ("Closure::fromCallable", 0),
+    ("call_user_func", 0),
+    ("call_user_func_array", 0),
 ];
 
 /// Ruby core methods whose symbol argument names a method of the

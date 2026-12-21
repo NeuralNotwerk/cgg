@@ -98,6 +98,7 @@ impl LanguagePlugin for PythonPlugin {
         walker.walk(tree.root_node());
         let local_classes = std::mem::take(&mut walker.function_local_classes);
         let mut out = facts;
+        apply_curried_decorators(&mut out, tree.root_node(), source);
         // A module binding bound again anywhere (a second module-level
         // assignment, a `for` target, a function's `global`) names no one
         // instance for an importer.
@@ -340,6 +341,9 @@ impl<'a> Walker<'a> {
                             .registrar_aliases
                             .get(&context)
                             .cloned()
+                            .or_else(|| {
+                                self.ctx.wrapper_registrar(&context).map(str::to_string)
+                            })
                             .unwrap_or(context);
                         let extra = super::registrar::capture(
                             &self.ctx,
@@ -732,6 +736,53 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// A `def` decorated by an in-tree registrar wrapper (`@route("/x")`
+    /// where `def route(path): def deco(f): app.add_url_rule(path,
+    /// view_func=f) …`; `crate::ExtractCtx::wrapper_registrar`) is handed
+    /// to the registrar the wrapper forwards to, with the decorator's
+    /// first string as its route.
+    fn record_wrapper_decorators(&mut self, def: Node, simple: &str) {
+        let Some(p) = def.parent().filter(|p| p.kind() == "decorated_definition") else {
+            return;
+        };
+        let mut c = p.walk();
+        let decos: Vec<Node> = p
+            .children(&mut c)
+            .filter(|d| d.kind() == "decorator")
+            .collect();
+        for d in decos {
+            let Some(expr) = d.named_child(0) else {
+                continue;
+            };
+            let (callee, call) = match expr.kind() {
+                "call" => match expr.child_by_field_name("function") {
+                    Some(f) => (f, Some(expr)),
+                    None => continue,
+                },
+                _ => (expr, None),
+            };
+            let Some(registrar) = self
+                .ctx
+                .wrapper_registrar(self.text(callee))
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let route = call
+                .map(|c| super::registrar::route_of(c, self.source))
+                .unwrap_or_default();
+            self.facts.references.push(RefRecord {
+                name: simple.to_string(),
+                receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
+                site_line: (def.start_position().row as u32) + 1,
+                site_byte: def.start_byte() as u32,
+                context: registrar,
+                route,
+                ..Default::default()
+            });
+        }
+    }
+
     fn record_function(&mut self, node: Node) {
         let Some(name_node) = node.child_by_field_name("name") else {
             return;
@@ -785,6 +836,7 @@ impl<'a> Walker<'a> {
             self.record_declarative_types(node, &qn);
         }
 
+        self.record_wrapper_decorators(node, &simple);
         self.facts.definitions.push(DefRecord {
             simple_name: simple,
             qualified_name: qn,
@@ -1687,6 +1739,63 @@ fn collect_decorators(node: Node, source: &[u8]) -> Vec<String> {
     }
     out.reverse();
     out
+}
+
+/// A decorator applied by hand: `app.route("/x")(view)`,
+/// `mcp.tool()(search)`, `register_for_llm(description=d)(f)` at module
+/// level is `@app.route("/x")` on `view`. The decorator text is added to
+/// the attributes of the one module-level function of this file the
+/// outer call names, so attribute rules read it as they read the written
+/// decorator. A function another module defines, a name the file
+/// defines twice, and a call inside a function (which runs only when
+/// that function does) are left alone.
+fn apply_curried_decorators(facts: &mut FileFacts, root: Node, source: &[u8]) {
+    let mut applied: Vec<(String, String)> = Vec::new();
+    let mut c = root.walk();
+    for stmt in root.named_children(&mut c) {
+        if stmt.kind() != "expression_statement" {
+            continue;
+        }
+        let Some(outer) = stmt.named_child(0).filter(|n| n.kind() == "call") else {
+            continue;
+        };
+        let Some(inner) = outer
+            .child_by_field_name("function")
+            .filter(|f| f.kind() == "call")
+        else {
+            continue;
+        };
+        let Some(args) = outer.child_by_field_name("arguments") else {
+            continue;
+        };
+        let mut ac = args.walk();
+        let named: Vec<Node> = args.named_children(&mut ac).collect();
+        let [target] = named.as_slice() else {
+            continue;
+        };
+        if target.kind() != "identifier" {
+            continue;
+        }
+        let (Ok(name), Ok(deco)) = (target.utf8_text(source), inner.utf8_text(source))
+        else {
+            continue;
+        };
+        applied.push((name.to_string(), format!("@{}", deco.trim())));
+    }
+    if applied.is_empty() {
+        return;
+    }
+    let module = module_name(&facts.path);
+    for (name, deco) in applied {
+        let qn = format!("{module}.{name}");
+        let mut hits = facts
+            .definitions
+            .iter_mut()
+            .filter(|d| d.simple_name == name && d.qualified_name == qn);
+        if let (Some(d), None) = (hits.next(), hits.next()) {
+            d.attributes.push(deco);
+        }
+    }
 }
 
 fn starts_uppercase(s: &str) -> bool {

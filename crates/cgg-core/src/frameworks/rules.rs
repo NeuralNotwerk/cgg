@@ -5941,6 +5941,7 @@ pub const SPECS: &[RuleSpec] = &[
         base_types: &["Controller", "Command", "Job"],
         methods: &[
             "index", "show", "store", "update", "destroy", "create", "edit", "handle",
+            "__invoke",
         ],
         string_targets: true,
         node: true,
@@ -18342,12 +18343,14 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &["use"],
         base_types: NONE,
-        methods: NONE,
+        methods: &[
+            "find", "get", "create", "update", "patch", "remove", "setup",
+        ],
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Feathers. A service is registered as an object or class INSTANCE -- `app.use('/messages', new MessageService())` or `app.use('messages', { async find(params) {...} })` -- and the runtime then invokes its `find`, `get`, `create`, `update`, `patch` and `remove` methods; those names are far too common to match without a base type, and Feathers services declare none. Hooks are worse: `app.hooks({ before: { create: [validate, authenticate] } })` and `service.hooks(...)` bury every hook function inside a nested object literal keyed by method name. Real-time entry points sit in `app.publish(...)`, `app.on('connection', ...)` and channels.ts. Inspect every `app.use(` registration, every `*.hooks.ts` file, and channels.ts.",
+        gap: "cgg enters the service methods (`find`, `get`, `create`, `update`, `patch`, `remove`, `setup`) of an object or class instance registered with `app.use(path, service)` in a file importing Feathers: `new MessageService()` enters the class's methods, and an object literal's methods are minted under their key path (`/messages.find`). Not read: a service held in a variable, hooks (`app.hooks({ before: { create: [validate] } })` and `service.hooks(…)`) and channels (`app.publish`, `app.on('connection', …)`).",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -18359,12 +18362,14 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &["use"],
         base_types: NONE,
-        methods: NONE,
+        methods: &[
+            "find", "get", "create", "update", "patch", "remove", "setup",
+        ],
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Feathers. A service is registered as an object or class INSTANCE -- `app.use('/messages', new MessageService())` or `app.use('messages', { async find(params) {...} })` -- and the runtime then invokes its `find`, `get`, `create`, `update`, `patch` and `remove` methods; those names are far too common to match without a base type, and Feathers services declare none. Hooks are worse: `app.hooks({ before: { create: [validate, authenticate] } })` and `service.hooks(...)` bury every hook function inside a nested object literal keyed by method name. Real-time entry points sit in `app.publish(...)`, `app.on('connection', ...)` and channels.js. Inspect every `app.use(` registration, every `*.hooks.js` file, and channels.js.",
+        gap: "cgg enters the service methods (`find`, `get`, `create`, `update`, `patch`, `remove`, `setup`) of an object or class instance registered with `app.use(path, service)` in a file importing Feathers: `new MessageService()` enters the class's methods, and an object literal's methods are minted under their key path (`/messages.find`). Not read: a service held in a variable, hooks (`app.hooks({ before: { create: [validate] } })` and `service.hooks(…)`) and channels (`app.publish`, `app.on('connection', …)`).",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -18571,14 +18576,73 @@ pub const SPECS: &[RuleSpec] = &[
         kind: TrustKind::Network,
         detect: &["meteor"],
         detect_paths: NONE,
-        detect_calls: NONE,
+        detect_calls: &["Meteor.methods", "Meteor.publish"],
         attributes: NONE,
-        registrars: NONE,
+        registrars: &["Meteor.methods", "Meteor.publish"],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Meteor. Its server entry points are properties of object literals, not arguments: `Meteor.methods({ 'tasks.insert'(text) {...}, 'tasks.remove'(id) {...} })` puts every RPC method inside one object keyed by its wire name, and clients invoke it by that STRING via `Meteor.call('tasks.insert', ...)`. Publications are `Meteor.publish('tasks', function () {...})` (a deliberately non-arrow anonymous function so `this.userId` works), startup code is `Meteor.startup(() => {...})`, and raw HTTP is mounted with `WebApp.connectHandlers.use('/path', handler)`. Meteor also loads files by DIRECTORY convention -- everything under server/, client/ and imports/ -- with no import statement at all, so detection depends on some file importing `meteor/meteor`. Enumerate the `Meteor.methods` object keys and `Meteor.publish` names by hand.",
+        gap: "cgg enters the handlers of `Meteor.methods({…})` (each minted under its key path, `methods.tasks.insert`) and `Meteor.publish(name, fn)`. Not read: `Meteor.startup` callbacks, `WebApp.connectHandlers.use` middleware, and files Meteor loads by directory convention (server/, client/, imports/) that nothing imports; detection needs some file importing `meteor/meteor` or calling `Meteor.methods`/`Meteor.publish`.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "meteor",
+        language: "typescript",
+        kind: TrustKind::Network,
+        detect: &["meteor"],
+        detect_paths: NONE,
+        detect_calls: &["Meteor.methods", "Meteor.publish"],
+        attributes: NONE,
+        registrars: &["Meteor.methods", "Meteor.publish"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "cgg enters the handlers of `Meteor.methods({…})` (each minted under its key path, `methods.tasks.insert`) and `Meteor.publish(name, fn)`. Not read: `Meteor.startup` callbacks, `WebApp.connectHandlers.use` middleware, and files Meteor loads by directory convention (server/, client/, imports/) that nothing imports; detection needs some file importing `meteor/meteor` or calling `Meteor.methods`/`Meteor.publish`.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Redux Toolkit: `createSlice({ name, reducers: { added(s, a) {} } })`
+    // hands its case reducers to the store, which runs them on
+    // `dispatch(slice.actions.added())`, never by a call; each is minted
+    // under its key path (`todos.reducers.added`) and rooted, no node.
+    RuleSpec {
+        id: "redux-toolkit",
+        language: "javascript",
+        kind: TrustKind::Lifecycle,
+        detect: &["@reduxjs/toolkit"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["createSlice"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Redux Toolkit: `createSlice({ name, reducers: { added(s, a) {} } })`
+    // hands its case reducers to the store, which runs them on
+    // `dispatch(slice.actions.added())`, never by a call; each is minted
+    // under its key path (`todos.reducers.added`) and rooted, no node.
+    RuleSpec {
+        id: "redux-toolkit",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["@reduxjs/toolkit"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["createSlice"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -18685,14 +18749,31 @@ pub const SPECS: &[RuleSpec] = &[
         kind: TrustKind::Network,
         detect: &["bun"],
         detect_paths: NONE,
-        detect_calls: NONE,
+        detect_calls: &["Bun.serve"],
         attributes: NONE,
-        registrars: NONE,
+        registrars: &["Bun.serve"],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Bun.serve. Every handler is a PROPERTY of an options object literal, never an argument to a call: `Bun.serve({ fetch(req) {...}, error(e) {...}, websocket: { open(ws) {...}, message(ws, msg) {...}, close(ws) {...} }, routes: { '/api/users': { GET: (req) => ..., POST: (req) => ... } } })`, and the `export default { port, fetch }` form is the same shape. Detection is fragile too: `Bun` is a global injected by the runtime, so a file using `Bun.serve` often imports nothing and this rule fires only when something in the tree explicitly imports `bun` or a `bun:*` module. Grep for `Bun.serve(`, `export default {` with a `fetch` key, and `Bun.connect` / `Bun.listen` socket handler objects, and treat each property as a root.",
+        gap: "cgg enters the handlers of a `Bun.serve({…})` options object, each minted under its key path (`serve.fetch`, `serve.error`, `serve.websocket.message`). Not read: the `routes: { '/p': { GET: … } }` table (two levels deep), the `export default { fetch }` module form, and `Bun.connect`/`Bun.listen` socket handlers.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "bun-serve",
+        language: "javascript",
+        kind: TrustKind::Network,
+        detect: &["bun"],
+        detect_paths: NONE,
+        detect_calls: &["Bun.serve"],
+        attributes: NONE,
+        registrars: &["Bun.serve"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "cgg enters the handlers of a `Bun.serve({…})` options object, each minted under its key path (`serve.fetch`, `serve.error`, `serve.websocket.message`). Not read: the `routes: { '/p': { GET: … } }` table (two levels deep), the `export default { fetch }` module form, and `Bun.connect`/`Bun.listen` socket handlers.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -29686,6 +29767,14 @@ pub fn methods_refuse_default_export(id: &str, language: &str) -> bool {
     matches!((id, language), ("aws-lambda", "javascript" | "typescript"))
 }
 
+/// Rules whose `methods` name the entry methods of an object a registrar
+/// is handed (`app.use("/m", new MessageService())`), never methods to
+/// match by name across the tree: Feathers' `find`, `get` and `create`
+/// are every class's names.
+pub fn methods_only_through_registrars(id: &str, language: &str) -> bool {
+    matches!((id, language), ("feathers", "javascript" | "typescript"))
+}
+
 /// Rules whose registrars are package functions of the framework
 /// (`lambda.Start(h)`, `functions.HTTP("f", h)`): a call counts only
 /// written through an import of a `detect` prefix, never through a
@@ -30014,6 +30103,9 @@ pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
             // `x.on("event", …)` is every emitter's verb: a Socket.IO or
             // SignalR handler only in a file importing the library.
             | ("socket-io" | "signalr-client", "javascript" | "typescript")
+            // `app.use(path, x)` is Express's too: a Feathers service only
+            // in a file importing Feathers.
+            | ("feathers", "javascript" | "typescript")
             | ("socket-io", "java" | "swift")
             | ("signalr-client", "csharp")
             // `x.get(k, use: f)` is any Swift API's: a Vapor route only in

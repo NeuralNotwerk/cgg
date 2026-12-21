@@ -206,6 +206,111 @@ fn analyze_hosted(opts: &RunOptions) -> Result<RunOutcome> {
 }
 
 /// The pipeline proper. Always called inside [`analyze`]'s thread pool.
+/// The files that call an in-tree registrar wrapper
+/// (`cgg_lang::REGISTRAR_WRAPPER_KIND`), by index into `facts`, each with
+/// the wrappers it may call: wrapper name to the registrar it forwards
+/// to. A wrapper counts for files of its own language family that are
+/// its own file, sit in its directory (a Go package), or import a module
+/// path naming its file's stem (or, for an `index`/`__init__` file, its
+/// directory); a name two wrappers of one family share, forwarding to
+/// different registrars, counts for neither.
+fn registrar_wrapper_calls(
+    facts: &[Option<&FileFacts>],
+) -> Vec<(usize, HashMap<String, String>)> {
+    use std::collections::BTreeMap;
+    let family = |lang: &str| match lang {
+        "javascript" | "typescript" => Some("js"),
+        "python" => Some("python"),
+        "go" => Some("go"),
+        _ => None,
+    };
+    // (family, name) -> (registrar, defining file index); `None` once
+    // two definitions disagree.
+    let mut wrappers: BTreeMap<(&str, &str), Option<(&str, usize)>> = BTreeMap::new();
+    for (i, f) in facts.iter().enumerate() {
+        let Some(f) = f else { continue };
+        let Some(fam) = family(&f.language) else {
+            continue;
+        };
+        for v in &f.view_refs {
+            if v.kind != cgg_lang::REGISTRAR_WRAPPER_KIND {
+                continue;
+            }
+            wrappers
+                .entry((fam, v.name.as_str()))
+                .and_modify(|e| {
+                    if e.is_some_and(|(ctx, at)| ctx != v.detail || at != i) {
+                        *e = None;
+                    }
+                })
+                .or_insert(Some((v.detail.as_str(), i)));
+        }
+    }
+    if wrappers.is_empty() {
+        return Vec::new();
+    }
+    let stem_of = |f: &FileFacts| -> (String, String) {
+        let stem = f
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let dir = f
+            .path
+            .parent()
+            .and_then(|d| d.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        (stem, dir)
+    };
+    let mut out = Vec::new();
+    for (i, f) in facts.iter().enumerate() {
+        let Some(f) = f else { continue };
+        let Some(fam) = family(&f.language) else {
+            continue;
+        };
+        let mut mine: HashMap<String, String> = HashMap::new();
+        for r in &f.references {
+            if r.receiver_hint == cgg_core::VALUE_REF_HINT
+                || r.receiver_hint == cgg_core::STRING_REF_HINT
+                || mine.contains_key(&r.name)
+            {
+                continue;
+            }
+            let Some(Some((registrar, at))) = wrappers.get(&(fam, r.name.as_str()))
+            else {
+                continue;
+            };
+            let Some(def) = facts[*at] else { continue };
+            let reachable =
+                *at == i || (fam == "go" && def.path.parent() == f.path.parent()) || {
+                    let (stem, dir) = stem_of(def);
+                    let wanted = if matches!(stem.as_str(), "index" | "__init__") {
+                        dir
+                    } else {
+                        stem
+                    };
+                    !wanted.is_empty()
+                        && f.imports.iter().any(|imp| {
+                            imp.path
+                                .trim_matches(|c| c == '"' || c == '\'')
+                                .split(['/', '.', '\\'])
+                                .any(|seg| seg == wanted)
+                        })
+                };
+            if reachable {
+                mine.insert(r.name.clone(), registrar.to_string());
+            }
+        }
+        if !mine.is_empty() {
+            out.push((i, mine));
+        }
+    }
+    out
+}
+
 fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // No "cgg starting" line here. It names the output format, which is a
     // `Cli` concern that never reaches `RunOptions`, and emitting an
@@ -411,532 +516,534 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             .candidates
             .iter()
             .any(|c| c.path.extension().and_then(|e| e.to_str()) == Some("py"));
-    let mut results: Vec<FileOutcome> = outcome
-        .candidates
-        .par_iter()
-        .map(|cand| {
-            let det = detector.detect(&cand.path);
-            let jinja = jinja_on
-                && matches!(det.verdict, DetectVerdict::Unknown)
-                && cgg_lang::jinja::is_candidate_path(&stable_ids::root_relative(
-                    &cand.path, &id_roots,
-                ))
-                && {
-                    use std::io::Read;
-                    let mut head = Vec::new();
-                    std::fs::File::open(&cand.path)
-                        .and_then(|f| f.take(8 << 10).read_to_end(&mut head))
-                        .is_ok()
-                        && cgg_lang::jinja::has_tags(&head)
+    // One file, detected, read, parsed and extracted. `wrappers` are the
+    // in-tree registrar wrappers it calls, on its re-extraction only.
+    let process = |cand: &cgg_walk::FileCandidate,
+                   wrappers: Option<&HashMap<String, String>>|
+     -> FileOutcome {
+        let det = detector.detect(&cand.path);
+        let jinja = jinja_on
+            && matches!(det.verdict, DetectVerdict::Unknown)
+            && cgg_lang::jinja::is_candidate_path(&stable_ids::root_relative(
+                &cand.path, &id_roots,
+            ))
+            && {
+                use std::io::Read;
+                let mut head = Vec::new();
+                std::fs::File::open(&cand.path)
+                    .and_then(|f| f.take(8 << 10).read_to_end(&mut head))
+                    .is_ok()
+                    && cgg_lang::jinja::has_tags(&head)
+            };
+        let lang = match det.verdict {
+            _ if jinja => "python",
+            DetectVerdict::Language(id) if langs_enabled(id) => id,
+            DetectVerdict::Language(id) => {
+                return FileOutcome::Skipped {
+                    path: cand.path.clone(),
+                    reason: SkipReason::LanguageFilter(id.to_string()),
                 };
-            let lang = match det.verdict {
-                _ if jinja => "python",
-                DetectVerdict::Language(id) if langs_enabled(id) => id,
-                DetectVerdict::Language(id) => {
+            }
+            DetectVerdict::Unknown => {
+                return FileOutcome::Skipped {
+                    path: cand.path.clone(),
+                    reason: SkipReason::UnknownExtension,
+                };
+            }
+        };
+
+        let raw_bytes = match read_file(&cand.path) {
+            Ok(b) => b,
+            Err(err) => {
+                return FileOutcome::Skipped {
+                    path: cand.path.clone(),
+                    reason: SkipReason::ParseError(err.to_string()),
+                };
+            }
+        };
+
+        // `.ipynb` is JSON, not Python source. Pull the code cells
+        // out so the Python plugin sees ordinary Python text.
+        // An SSM document's own text, for the step attributes.
+        let raw_ssm = if det.detected_via == cgg_lang::ssm::DETECTED_VIA {
+            raw_bytes.clone()
+        } else {
+            Vec::new()
+        };
+        // Custom tags of `uri` tag libraries a JSP page writes.
+        let jsp_tags = if lang == "java" && cgg_lang::jsp::is_jsp(&cand.path) {
+            cgg_lang::jsp::tag_refs(&raw_bytes)
+        } else {
+            Vec::new()
+        };
+        // A Jinja template's own text, for its include tags.
+        let raw_jinja = if jinja { raw_bytes.clone() } else { Vec::new() };
+        // An EEx/HEEx template's own text, for its LiveView bindings
+        // (`phx-click="inc"`), which the Elixir rewrite blanks.
+        let raw_eex = if lang == "elixir"
+            && cgg_lang::eex::is_eex(&cand.path)
+            && cgg_lang::channels::phx_bindings_apply(&raw_bytes)
+        {
+            raw_bytes.clone()
+        } else {
+            Vec::new()
+        };
+        // A HAML or ERB view's unescaped-output lines (`!=`, `<%==`,
+        // `raw`).
+        let haml_unencoded = if lang == "ruby" && cgg_lang::haml::is_haml(&cand.path) {
+            cgg_lang::haml::unencoded_lines(&cand.path, &raw_bytes)
+        } else if lang == "ruby" && cgg_lang::erb::is_erb(&cand.path) {
+            cgg_lang::erb::unencoded_lines(&cand.path, &raw_bytes)
+        } else if lang == "elixir" && cgg_lang::eex::is_eex(&cand.path) {
+            cgg_lang::eex::unencoded_lines(&cand.path, &raw_bytes)
+        } else if jinja {
+            cgg_lang::jinja::unencoded_lines(&cand.path, &raw_bytes)
+        } else {
+            Vec::new()
+        };
+        let bytes = if lang == "python"
+            && cand.path.extension().and_then(|e| e.to_str()) == Some("ipynb")
+        {
+            match cgg_lang::notebook::extract_python_source(&raw_bytes) {
+                Some(transformed) => transformed,
+                None => {
                     return FileOutcome::Skipped {
                         path: cand.path.clone(),
-                        reason: SkipReason::LanguageFilter(id.to_string()),
-                    };
-                }
-                DetectVerdict::Unknown => {
-                    return FileOutcome::Skipped {
-                        path: cand.path.clone(),
-                        reason: SkipReason::UnknownExtension,
-                    };
-                }
-            };
-
-            let raw_bytes = match read_file(&cand.path) {
-                Ok(b) => b,
-                Err(err) => {
-                    return FileOutcome::Skipped {
-                        path: cand.path.clone(),
-                        reason: SkipReason::ParseError(err.to_string()),
-                    };
-                }
-            };
-
-            // `.ipynb` is JSON, not Python source. Pull the code cells
-            // out so the Python plugin sees ordinary Python text.
-            // An SSM document's own text, for the step attributes.
-            let raw_ssm = if det.detected_via == cgg_lang::ssm::DETECTED_VIA {
-                raw_bytes.clone()
-            } else {
-                Vec::new()
-            };
-            // Custom tags of `uri` tag libraries a JSP page writes.
-            let jsp_tags = if lang == "java" && cgg_lang::jsp::is_jsp(&cand.path) {
-                cgg_lang::jsp::tag_refs(&raw_bytes)
-            } else {
-                Vec::new()
-            };
-            // A Jinja template's own text, for its include tags.
-            let raw_jinja = if jinja { raw_bytes.clone() } else { Vec::new() };
-            // An EEx/HEEx template's own text, for its LiveView bindings
-            // (`phx-click="inc"`), which the Elixir rewrite blanks.
-            let raw_eex = if lang == "elixir"
-                && cgg_lang::eex::is_eex(&cand.path)
-                && cgg_lang::channels::phx_bindings_apply(&raw_bytes)
-            {
-                raw_bytes.clone()
-            } else {
-                Vec::new()
-            };
-            // A HAML or ERB view's unescaped-output lines (`!=`, `<%==`,
-            // `raw`).
-            let haml_unencoded = if lang == "ruby" && cgg_lang::haml::is_haml(&cand.path)
-            {
-                cgg_lang::haml::unencoded_lines(&cand.path, &raw_bytes)
-            } else if lang == "ruby" && cgg_lang::erb::is_erb(&cand.path) {
-                cgg_lang::erb::unencoded_lines(&cand.path, &raw_bytes)
-            } else if lang == "elixir" && cgg_lang::eex::is_eex(&cand.path) {
-                cgg_lang::eex::unencoded_lines(&cand.path, &raw_bytes)
-            } else if jinja {
-                cgg_lang::jinja::unencoded_lines(&cand.path, &raw_bytes)
-            } else {
-                Vec::new()
-            };
-            let bytes = if lang == "python"
-                && cand.path.extension().and_then(|e| e.to_str()) == Some("ipynb")
-            {
-                match cgg_lang::notebook::extract_python_source(&raw_bytes) {
-                    Some(transformed) => transformed,
-                    None => {
-                        return FileOutcome::Skipped {
-                            path: cand.path.clone(),
-                            reason: SkipReason::ParseError(
-                                "ipynb: malformed notebook JSON".into(),
-                            ),
-                        };
-                    }
-                }
-            } else if lang == "java" && cgg_lang::jsp::is_jsp(&cand.path) {
-                // A JSP page or tag file: its Java, line for line.
-                cgg_lang::jsp::to_java(&cand.path, &raw_bytes)
-            } else if lang == "csharp" && cgg_lang::razor::is_razor(&cand.path) {
-                // A Razor view: its C#, line for line.
-                cgg_lang::razor::to_csharp(&cand.path, &raw_bytes)
-            } else if lang == "ruby" && cgg_lang::haml::is_haml(&cand.path) {
-                // A HAML view: its Ruby, line for line.
-                cgg_lang::haml::to_ruby(&cand.path, &raw_bytes)
-            } else if lang == "ruby" && cgg_lang::erb::is_erb(&cand.path) {
-                // An ERB template: its Ruby, line for line.
-                cgg_lang::erb::to_ruby(&cand.path, &raw_bytes)
-            } else if lang == "elixir" && cgg_lang::eex::is_eex(&cand.path) {
-                // An EEx/HEEx template: its Elixir, line for line.
-                cgg_lang::eex::to_elixir(&cand.path, &raw_bytes)
-            } else if jinja {
-                // A Jinja/Django template: its Python, line for line.
-                cgg_lang::jinja::to_python(&cand.path, &raw_bytes)
-            } else if det.detected_via == cgg_lang::ssm::DETECTED_VIA {
-                // An SSM document: the scripts its steps run, line for line.
-                cgg_lang::ssm::to_script(&cand.path, &raw_bytes).unwrap_or_default()
-            } else {
-                raw_bytes
-            };
-
-            let hash = blake3::hash(&bytes).to_hex().to_string();
-            let line_count = count_lines(&bytes);
-
-            let _sp = cgg_core::profile::span("parse::tree-sitter+extract");
-            // Some grammars (Kivy KV) parse in time quadratic in
-            // line length. Check the per-plugin cap before parsing.
-            if let Some(plugin) = pool.plugin(lang)
-                && let Some(cap) = plugin.max_line_bytes()
-            {
-                let longest = cgg_lang::longest_line_bytes(&bytes);
-                if longest > cap {
-                    return FileOutcome::Skipped {
-                        path: cand.path.clone(),
-                        reason: SkipReason::LongLine(cap, longest),
+                        reason: SkipReason::ParseError(
+                            "ipynb: malformed notebook JSON".into(),
+                        ),
                     };
                 }
             }
-            // The grammar is chosen per file (TypeScript `.ts` vs `.tsx`).
-            // A plugin may have the grammar read a same-length rewrite
-            // (`LanguagePlugin::parse_source`); extraction reads `bytes`.
-            let rewritten = pool
-                .plugin(lang)
-                .and_then(|p| p.parse_source(&cand.path, &bytes));
-            let parsed = pool.parse_file(
-                lang,
-                Some(&cand.path),
-                rewritten.as_deref().unwrap_or(&bytes),
-            );
-            let (parse_status, parse_ms, facts) = match parsed {
-                Ok(out) => {
-                    // The extractors recurse over the tree. A tree deeper
-                    // than the stack can hold would abort the process, so
-                    // a file that nests past the cap is skipped rather
-                    // than walked — reported, never silently dropped.
-                    if cgg_lang::exceeds_depth(&out.tree, MAX_TREE_DEPTH) {
-                        return FileOutcome::Skipped {
-                            path: cand.path.clone(),
-                            reason: SkipReason::TooDeep(MAX_TREE_DEPTH),
-                        };
-                    }
-                    let status = if out.tree.root_node().has_error() {
-                        "error"
-                    } else {
-                        "ok"
+        } else if lang == "java" && cgg_lang::jsp::is_jsp(&cand.path) {
+            // A JSP page or tag file: its Java, line for line.
+            cgg_lang::jsp::to_java(&cand.path, &raw_bytes)
+        } else if lang == "csharp" && cgg_lang::razor::is_razor(&cand.path) {
+            // A Razor view: its C#, line for line.
+            cgg_lang::razor::to_csharp(&cand.path, &raw_bytes)
+        } else if lang == "ruby" && cgg_lang::haml::is_haml(&cand.path) {
+            // A HAML view: its Ruby, line for line.
+            cgg_lang::haml::to_ruby(&cand.path, &raw_bytes)
+        } else if lang == "ruby" && cgg_lang::erb::is_erb(&cand.path) {
+            // An ERB template: its Ruby, line for line.
+            cgg_lang::erb::to_ruby(&cand.path, &raw_bytes)
+        } else if lang == "elixir" && cgg_lang::eex::is_eex(&cand.path) {
+            // An EEx/HEEx template: its Elixir, line for line.
+            cgg_lang::eex::to_elixir(&cand.path, &raw_bytes)
+        } else if jinja {
+            // A Jinja/Django template: its Python, line for line.
+            cgg_lang::jinja::to_python(&cand.path, &raw_bytes)
+        } else if det.detected_via == cgg_lang::ssm::DETECTED_VIA {
+            // An SSM document: the scripts its steps run, line for line.
+            cgg_lang::ssm::to_script(&cand.path, &raw_bytes).unwrap_or_default()
+        } else {
+            raw_bytes
+        };
+
+        let hash = blake3::hash(&bytes).to_hex().to_string();
+        let line_count = count_lines(&bytes);
+
+        let _sp = cgg_core::profile::span("parse::tree-sitter+extract");
+        // Some grammars (Kivy KV) parse in time quadratic in
+        // line length. Check the per-plugin cap before parsing.
+        if let Some(plugin) = pool.plugin(lang)
+            && let Some(cap) = plugin.max_line_bytes()
+        {
+            let longest = cgg_lang::longest_line_bytes(&bytes);
+            if longest > cap {
+                return FileOutcome::Skipped {
+                    path: cand.path.clone(),
+                    reason: SkipReason::LongLine(cap, longest),
+                };
+            }
+        }
+        // The grammar is chosen per file (TypeScript `.ts` vs `.tsx`).
+        // A plugin may have the grammar read a same-length rewrite
+        // (`LanguagePlugin::parse_source`); extraction reads `bytes`.
+        let rewritten = pool
+            .plugin(lang)
+            .and_then(|p| p.parse_source(&cand.path, &bytes));
+        let parsed = pool.parse_file(
+            lang,
+            Some(&cand.path),
+            rewritten.as_deref().unwrap_or(&bytes),
+        );
+        let (parse_status, parse_ms, facts) = match parsed {
+            Ok(out) => {
+                // The extractors recurse over the tree. A tree deeper
+                // than the stack can hold would abort the process, so
+                // a file that nests past the cap is skipped rather
+                // than walked — reported, never silently dropped.
+                if cgg_lang::exceeds_depth(&out.tree, MAX_TREE_DEPTH) {
+                    return FileOutcome::Skipped {
+                        path: cand.path.clone(),
+                        reason: SkipReason::TooDeep(MAX_TREE_DEPTH),
                     };
-                    let plugin = pool.plugin(lang);
-                    let facts = plugin.map(|p| {
-                        let _s = cgg_core::profile::span("parse::extract");
-                        // Narrow the registrar-verb gate to this file's
-                        // language; the union of every rule in the table
-                        // makes each language pay for the others'.
-                        // A test file admits its harness's block verbs
-                        // (`describe`, `it`) to the same gate.
-                        let lombok = (lang == "java" && !lombok_files.is_empty())
-                            .then(|| lombok_for(&lombok_files, &cand.path))
-                            .filter(|c| !c.is_default());
-                        // A view template registers nothing.
-                        let ctx = extract_ctx
-                            .for_lombok(lombok.as_ref())
-                            .for_language(lang)
-                            .for_test_file(
-                                cgg_core::classify_test_file(
-                                    &stable_ids::root_relative(&cand.path, &id_roots),
-                                    lang,
-                                )
-                                .is_some(),
+                }
+                let status = if out.tree.root_node().has_error() {
+                    "error"
+                } else {
+                    "ok"
+                };
+                let plugin = pool.plugin(lang);
+                let facts = plugin.map(|p| {
+                    let _s = cgg_core::profile::span("parse::extract");
+                    // Narrow the registrar-verb gate to this file's
+                    // language; the union of every rule in the table
+                    // makes each language pay for the others'.
+                    // A test file admits its harness's block verbs
+                    // (`describe`, `it`) to the same gate.
+                    let lombok = (lang == "java" && !lombok_files.is_empty())
+                        .then(|| lombok_for(&lombok_files, &cand.path))
+                        .filter(|c| !c.is_default());
+                    // A view template registers nothing.
+                    let ctx = extract_ctx
+                        .for_wrappers(wrappers)
+                        .for_lombok(lombok.as_ref())
+                        .for_language(lang)
+                        .for_test_file(
+                            cgg_core::classify_test_file(
+                                &stable_ids::root_relative(&cand.path, &id_roots),
+                                lang,
                             )
-                            .for_template(
-                                cgg_lang::jsp::is_jsp(&cand.path)
-                                    || cgg_lang::razor::is_razor(&cand.path)
-                                    || cgg_lang::haml::is_haml(&cand.path)
-                                    || cgg_lang::erb::is_erb(&cand.path)
-                                    || cgg_lang::eex::is_eex(&cand.path)
-                                    || jinja,
+                            .is_some(),
+                        )
+                        .for_template(
+                            cgg_lang::jsp::is_jsp(&cand.path)
+                                || cgg_lang::razor::is_razor(&cand.path)
+                                || cgg_lang::haml::is_haml(&cand.path)
+                                || cgg_lang::erb::is_erb(&cand.path)
+                                || cgg_lang::eex::is_eex(&cand.path)
+                                || jinja,
+                        );
+                    let mut f =
+                        p.extract(&ctx, FileId::new(0), &cand.path, &out.tree, &bytes);
+                    // Where the file sits in the tree, before any pass
+                    // reads its path (the bridges below key shaders by
+                    // it; the settle passes look for `helpers/` and
+                    // `templates/` directories).
+                    f.tree_path = stable_ids::tree_path(&cand.path, &id_roots);
+                    f.root_path = stable_ids::root_relative(&cand.path, &id_roots)
+                        .to_string_lossy()
+                        .into_owned();
+                    // Whether the file is a minified bundle, which the
+                    // side channels below skip: measured once.
+                    let not_minified =
+                        cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES;
+                    let side_channels = cgg_core::profile::span("parse::side-channels");
+                    // AngularJS registrations, routes and injections
+                    // (`cgg_lang::angularjs`), a side channel.
+                    // Not in a minified bundle: its closures are all
+                    // `handler_at_1`, so names would link noise.
+                    if matches!(lang, "javascript" | "typescript")
+                        && cgg_lang::angularjs::applies(&bytes)
+                        && not_minified
+                    {
+                        cgg_lang::angularjs::collect(&out.tree, &bytes, &mut f);
+                    }
+                    // Serverless CLI plugin hook maps
+                    // (`cgg_lang::serverless_plugins`), a side channel.
+                    if matches!(lang, "javascript" | "typescript")
+                        && cgg_lang::serverless_plugins::applies(&bytes)
+                        && not_minified
+                    {
+                        cgg_lang::serverless_plugins::collect(&out.tree, &bytes, &mut f);
+                    }
+                    // InversifyJS bindings and injections
+                    // (`cgg_lang::inversify`), a side channel.
+                    if matches!(lang, "javascript" | "typescript")
+                        && cgg_lang::inversify::applies(&bytes)
+                        && not_minified
+                    {
+                        cgg_lang::inversify::collect(&out.tree, &bytes, &mut f);
+                    }
+                    // Client calls of client ↔ server protocols
+                    // (`cgg_lang::channels`), a side channel the
+                    // channel linker joins to server entries.
+                    {
+                        let _s = cgg_core::profile::span("side::channels");
+                        let clients =
+                            cgg_lang::channels::clients_for(lang, &f.imports, &bytes);
+                        if !clients.is_empty() && not_minified {
+                            cgg_lang::channels::collect(
+                                &out.tree, &bytes, &clients, &mut f,
                             );
-                        let mut f = p.extract(
-                            &ctx,
-                            FileId::new(0),
-                            &cand.path,
+                        }
+                    }
+                    // Subscription-scoped clients (ActionCable
+                    // `perform`, Phoenix `channel.push`, LiveView
+                    // `pushEvent`), template bindings (`phx-click`)
+                    // and Phoenix socket topic routes.
+                    if matches!(lang, "javascript" | "typescript")
+                        && cgg_lang::channels::realtime_applies(&bytes)
+                        && not_minified
+                    {
+                        cgg_lang::channels::collect_realtime(&out.tree, &bytes, &mut f);
+                    }
+                    if lang == "elixir" {
+                        if !raw_eex.is_empty() {
+                            cgg_lang::channels::collect_phx_bindings(
+                                &raw_eex, &bytes, &mut f,
+                            );
+                        } else if !cgg_lang::eex::is_eex(&cand.path)
+                            && cgg_lang::channels::phx_bindings_apply(&bytes)
+                        {
+                            cgg_lang::channels::collect_phx_bindings(
+                                &bytes, &bytes, &mut f,
+                            );
+                        }
+                        cgg_lang::channels::collect_phoenix_topics(&bytes, &mut f);
+                    }
+                    // Message-queue producers and consumers
+                    // (`cgg_lang::queues`), joined by the same linker.
+                    {
+                        let _s = cgg_core::profile::span("side::queues");
+                        let apis = cgg_lang::queues::apis_for(lang, &f.imports);
+                        if !apis.is_empty() && not_minified {
+                            cgg_lang::queues::collect(&out.tree, &bytes, &apis, &mut f);
+                        }
+                    }
+                    // Bridges whose keys no entry route carries (React
+                    // Native, Flutter channels, GWT RPC, Wails, Workers
+                    // RPC, typed SignalR hubs, CUDA/HIP kernel launches;
+                    // `cgg_lang::bridges`).
+                    if not_minified {
+                        let _s = cgg_core::profile::span("side::bridges");
+                        cgg_lang::bridges::collect(lang, &bytes, &mut f);
+                    }
+                    // gRPC stub calls (`cgg_lang::grpc`), joined to the
+                    // tree's `.proto` rpcs by the same linker.
+                    if cgg_lang::grpc::applies(lang, &f.imports, &bytes) && not_minified {
+                        let _s = cgg_core::profile::span("side::grpc");
+                        cgg_lang::grpc::collect(lang, &out.tree, &bytes, &mut f);
+                    }
+                    // HTTP requests and route prefixes (`cgg_lang::http`),
+                    // joined to route entries by `frameworks::http`.
+                    if cgg_lang::http::applies(lang, &f.imports, &bytes) && not_minified {
+                        let _s = cgg_core::profile::span("side::http");
+                        cgg_lang::http::collect(lang, &out.tree, &bytes, &mut f);
+                    }
+                    // Route mounts and groups written with a literal
+                    // path, joined to the routes under them.
+                    if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
+                        cgg_lang::http::collect_mounts(&bytes, &mut f);
+                    }
+                    // tRPC routers and proxy calls (`cgg_lang::trpc`).
+                    if cgg_lang::trpc::applies(lang, &bytes) && not_minified {
+                        let _s = cgg_core::profile::span("side::trpc");
+                        cgg_lang::trpc::collect(&out.tree, &bytes, &mut f);
+                    }
+                    // GraphQL operation documents and resolver maps
+                    // (`cgg_lang::graphql_ops`).
+                    if cgg_lang::graphql_ops::applies(lang, &bytes) && not_minified {
+                        let _s = cgg_core::profile::span("side::graphql");
+                        cgg_lang::graphql_ops::collect(lang, &out.tree, &bytes, &mut f);
+                    }
+                    // Store writers and readers (`--shared-state-edges`).
+                    if opts.shared_state_edges
+                        && matches!(lang, "javascript" | "typescript")
+                        && cgg_lang::shared_state::applies(&bytes)
+                        && not_minified
+                    {
+                        cgg_lang::shared_state::collect(&out.tree, &bytes, &mut f);
+                    }
+                    // Unencoded HTML writes (`cgg_lang::html_sinks`).
+                    if matches!(lang, "javascript" | "typescript")
+                        && cgg_lang::html_sinks::applies(&bytes)
+                        && not_minified
+                    {
+                        cgg_lang::html_sinks::mark(&out.tree, &bytes, &mut f);
+                    }
+                    // .NET DI registrations (`cgg_lang::csharp_di`).
+                    if lang == "csharp" && cgg_lang::csharp_di::applies(&bytes) {
+                        cgg_lang::csharp_di::collect(&out.tree, &bytes, &mut f);
+                    }
+                    drop(side_channels);
+                    f.view_refs.extend(jsp_tags);
+                    // Partials a HAML or ERB view renders by name.
+                    if lang == "ruby"
+                        && (cgg_lang::haml::is_haml(&cand.path)
+                            || cgg_lang::erb::is_erb(&cand.path))
+                    {
+                        f.view_refs.extend(cgg_lang::erb::render_refs(&bytes));
+                    }
+                    if lang == "elixir" && cgg_lang::eex::is_eex(&cand.path) {
+                        f.view_refs.extend(cgg_lang::eex::render_refs(&bytes));
+                    }
+                    // Templates a Jinja template includes, and those a
+                    // Python call renders by name.
+                    if jinja {
+                        f.view_refs
+                            .extend(cgg_lang::jinja::include_refs(&raw_jinja));
+                    } else if lang == "python" {
+                        f.view_refs.extend(cgg_lang::jinja::render_refs(&bytes));
+                    }
+                    if !haml_unencoded.is_empty() {
+                        let lines: Vec<String> =
+                            haml_unencoded.iter().map(u32::to_string).collect();
+                        let attr = format!("unencoded-output:{}", lines.join(","));
+                        for d in f.definitions.iter_mut().filter(|d| {
+                            d.simple_name == cgg_lang::haml::VIEW_METHOD
+                                && (cgg_core::is_ruby_view_class(&d.qualified_name)
+                                    || d.qualified_name
+                                        .starts_with(cgg_core::EEX_CLASS_PREFIX))
+                                || jinja
+                                    && d.start_line == 1
+                                    && d.simple_name
+                                        .starts_with(cgg_core::JINJA_FUNCTION_PREFIX)
+                        }) {
+                            d.attributes.push(attr.clone());
+                        }
+                    }
+                    if det.detected_via == cgg_lang::ssm::DETECTED_VIA
+                        && let Some(doc) = cgg_lang::ssm::read(&raw_ssm)
+                    {
+                        cgg_lang::ssm::annotate(&doc, &mut f);
+                    }
+                    // `--externals`: process spawns and library loads,
+                    // in a side channel no resolver reads.
+                    if ctx.externals {
+                        let _s = cgg_core::profile::span("parse::externals");
+                        // No hand-offs in a minified file: every name
+                        // is a letter or two, so they would name
+                        // anything (value references skip them too).
+                        let names = if not_minified {
+                            cgg_lang::externals::HandoffNames {
+                                callables: f
+                                    .definitions
+                                    .iter()
+                                    .map(|d| d.simple_name.as_str())
+                                    .collect(),
+                                imported: cgg_lang::externals::import_names(&f.imports),
+                            }
+                        } else {
+                            Default::default()
+                        };
+                        let mut uses = cgg_lang::externals::extract(
+                            &f.language,
                             &out.tree,
                             &bytes,
+                            &names,
                         );
-                        // Where the file sits in the tree, before any pass
-                        // reads its path (the bridges below key shaders by
-                        // it; the settle passes look for `helpers/` and
-                        // `templates/` directories).
-                        f.tree_path = stable_ids::tree_path(&cand.path, &id_roots);
-                        f.root_path = stable_ids::root_relative(&cand.path, &id_roots)
-                            .to_string_lossy()
-                            .into_owned();
-                        // Whether the file is a minified bundle, which the
-                        // side channels below skip: measured once.
-                        let not_minified =
-                            cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES;
-                        let side_channels =
-                            cgg_core::profile::span("parse::side-channels");
-                        // AngularJS registrations, routes and injections
-                        // (`cgg_lang::angularjs`), a side channel.
-                        // Not in a minified bundle: its closures are all
-                        // `handler_at_1`, so names would link noise.
-                        if matches!(lang, "javascript" | "typescript")
-                            && cgg_lang::angularjs::applies(&bytes)
-                            && not_minified
-                        {
-                            cgg_lang::angularjs::collect(&out.tree, &bytes, &mut f);
-                        }
-                        // Serverless CLI plugin hook maps
-                        // (`cgg_lang::serverless_plugins`), a side channel.
-                        if matches!(lang, "javascript" | "typescript")
-                            && cgg_lang::serverless_plugins::applies(&bytes)
-                            && not_minified
-                        {
-                            cgg_lang::serverless_plugins::collect(
-                                &out.tree, &bytes, &mut f,
-                            );
-                        }
-                        // InversifyJS bindings and injections
-                        // (`cgg_lang::inversify`), a side channel.
-                        if matches!(lang, "javascript" | "typescript")
-                            && cgg_lang::inversify::applies(&bytes)
-                            && not_minified
-                        {
-                            cgg_lang::inversify::collect(&out.tree, &bytes, &mut f);
-                        }
-                        // Client calls of client ↔ server protocols
-                        // (`cgg_lang::channels`), a side channel the
-                        // channel linker joins to server entries.
-                        {
-                            let _s = cgg_core::profile::span("side::channels");
-                            let clients =
-                                cgg_lang::channels::clients_for(lang, &f.imports, &bytes);
-                            if !clients.is_empty() && not_minified {
-                                cgg_lang::channels::collect(
-                                    &out.tree, &bytes, &clients, &mut f,
-                                );
-                            }
-                        }
-                        // Subscription-scoped clients (ActionCable
-                        // `perform`, Phoenix `channel.push`, LiveView
-                        // `pushEvent`), template bindings (`phx-click`)
-                        // and Phoenix socket topic routes.
-                        if matches!(lang, "javascript" | "typescript")
-                            && cgg_lang::channels::realtime_applies(&bytes)
-                            && not_minified
-                        {
-                            cgg_lang::channels::collect_realtime(
-                                &out.tree, &bytes, &mut f,
-                            );
-                        }
-                        if lang == "elixir" {
-                            if !raw_eex.is_empty() {
-                                cgg_lang::channels::collect_phx_bindings(
-                                    &raw_eex, &bytes, &mut f,
-                                );
-                            } else if !cgg_lang::eex::is_eex(&cand.path)
-                                && cgg_lang::channels::phx_bindings_apply(&bytes)
-                            {
-                                cgg_lang::channels::collect_phx_bindings(
-                                    &bytes, &bytes, &mut f,
-                                );
-                            }
-                            cgg_lang::channels::collect_phoenix_topics(&bytes, &mut f);
-                        }
-                        // Message-queue producers and consumers
-                        // (`cgg_lang::queues`), joined by the same linker.
-                        {
-                            let _s = cgg_core::profile::span("side::queues");
-                            let apis = cgg_lang::queues::apis_for(lang, &f.imports);
-                            if !apis.is_empty() && not_minified {
-                                cgg_lang::queues::collect(
-                                    &out.tree, &bytes, &apis, &mut f,
-                                );
-                            }
-                        }
-                        // Bridges whose keys no entry route carries (React
-                        // Native, Flutter channels, GWT RPC, Wails, Workers
-                        // RPC, typed SignalR hubs, CUDA/HIP kernel launches;
-                        // `cgg_lang::bridges`).
+                        f.external_uses.append(&mut uses);
+                        // What receivers hold: the pass follows a
+                        // call's receiver back to the library call or
+                        // type bound to it. Not in a minified bundle,
+                        // whose reused short names bind everything.
                         if not_minified {
-                            let _s = cgg_core::profile::span("side::bridges");
-                            cgg_lang::bridges::collect(lang, &bytes, &mut f);
-                        }
-                        // gRPC stub calls (`cgg_lang::grpc`), joined to the
-                        // tree's `.proto` rpcs by the same linker.
-                        if cgg_lang::grpc::applies(lang, &f.imports, &bytes)
-                            && not_minified
-                        {
-                            let _s = cgg_core::profile::span("side::grpc");
-                            cgg_lang::grpc::collect(lang, &out.tree, &bytes, &mut f);
-                        }
-                        // HTTP requests and route prefixes (`cgg_lang::http`),
-                        // joined to route entries by `frameworks::http`.
-                        if cgg_lang::http::applies(lang, &f.imports, &bytes)
-                            && not_minified
-                        {
-                            let _s = cgg_core::profile::span("side::http");
-                            cgg_lang::http::collect(lang, &out.tree, &bytes, &mut f);
-                        }
-                        // Route mounts and groups written with a literal
-                        // path, joined to the routes under them.
-                        if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
-                            cgg_lang::http::collect_mounts(&bytes, &mut f);
-                        }
-                        // tRPC routers and proxy calls (`cgg_lang::trpc`).
-                        if cgg_lang::trpc::applies(lang, &bytes) && not_minified {
-                            let _s = cgg_core::profile::span("side::trpc");
-                            cgg_lang::trpc::collect(&out.tree, &bytes, &mut f);
-                        }
-                        // GraphQL operation documents and resolver maps
-                        // (`cgg_lang::graphql_ops`).
-                        if cgg_lang::graphql_ops::applies(lang, &bytes) && not_minified {
-                            let _s = cgg_core::profile::span("side::graphql");
-                            cgg_lang::graphql_ops::collect(
-                                lang, &out.tree, &bytes, &mut f,
-                            );
-                        }
-                        // Store writers and readers (`--shared-state-edges`).
-                        if opts.shared_state_edges
-                            && matches!(lang, "javascript" | "typescript")
-                            && cgg_lang::shared_state::applies(&bytes)
-                            && not_minified
-                        {
-                            cgg_lang::shared_state::collect(&out.tree, &bytes, &mut f);
-                        }
-                        // Unencoded HTML writes (`cgg_lang::html_sinks`).
-                        if matches!(lang, "javascript" | "typescript")
-                            && cgg_lang::html_sinks::applies(&bytes)
-                            && not_minified
-                        {
-                            cgg_lang::html_sinks::mark(&out.tree, &bytes, &mut f);
-                        }
-                        // .NET DI registrations (`cgg_lang::csharp_di`).
-                        if lang == "csharp" && cgg_lang::csharp_di::applies(&bytes) {
-                            cgg_lang::csharp_di::collect(&out.tree, &bytes, &mut f);
-                        }
-                        drop(side_channels);
-                        f.view_refs.extend(jsp_tags);
-                        // Partials a HAML or ERB view renders by name.
-                        if lang == "ruby"
-                            && (cgg_lang::haml::is_haml(&cand.path)
-                                || cgg_lang::erb::is_erb(&cand.path))
-                        {
-                            f.view_refs.extend(cgg_lang::erb::render_refs(&bytes));
-                        }
-                        if lang == "elixir" && cgg_lang::eex::is_eex(&cand.path) {
-                            f.view_refs.extend(cgg_lang::eex::render_refs(&bytes));
-                        }
-                        // Templates a Jinja template includes, and those a
-                        // Python call renders by name.
-                        if jinja {
-                            f.view_refs
-                                .extend(cgg_lang::jinja::include_refs(&raw_jinja));
-                        } else if lang == "python" {
-                            f.view_refs.extend(cgg_lang::jinja::render_refs(&bytes));
-                        }
-                        if !haml_unencoded.is_empty() {
-                            let lines: Vec<String> =
-                                haml_unencoded.iter().map(u32::to_string).collect();
-                            let attr = format!("unencoded-output:{}", lines.join(","));
-                            for d in f.definitions.iter_mut().filter(|d| {
-                                d.simple_name == cgg_lang::haml::VIEW_METHOD
-                                    && (cgg_core::is_ruby_view_class(&d.qualified_name)
-                                        || d.qualified_name
-                                            .starts_with(cgg_core::EEX_CLASS_PREFIX))
-                                    || jinja
-                                        && d.start_line == 1
-                                        && d.simple_name
-                                            .starts_with(cgg_core::JINJA_FUNCTION_PREFIX)
-                            }) {
-                                d.attributes.push(attr.clone());
-                            }
-                        }
-                        if det.detected_via == cgg_lang::ssm::DETECTED_VIA
-                            && let Some(doc) = cgg_lang::ssm::read(&raw_ssm)
-                        {
-                            cgg_lang::ssm::annotate(&doc, &mut f);
-                        }
-                        // `--externals`: process spawns and library loads,
-                        // in a side channel no resolver reads.
-                        if ctx.externals {
-                            let _s = cgg_core::profile::span("parse::externals");
-                            // No hand-offs in a minified file: every name
-                            // is a letter or two, so they would name
-                            // anything (value references skip them too).
-                            let names = if not_minified {
-                                cgg_lang::externals::HandoffNames {
-                                    callables: f
-                                        .definitions
-                                        .iter()
-                                        .map(|d| d.simple_name.as_str())
-                                        .collect(),
-                                    imported: cgg_lang::externals::import_names(
-                                        &f.imports,
-                                    ),
-                                }
-                            } else {
-                                Default::default()
-                            };
-                            let mut uses = cgg_lang::externals::extract(
+                            f.receiver_bindings = cgg_lang::receiver_bindings::collect(
                                 &f.language,
                                 &out.tree,
                                 &bytes,
-                                &names,
-                            );
-                            f.external_uses.append(&mut uses);
-                            // What receivers hold: the pass follows a
-                            // call's receiver back to the library call or
-                            // type bound to it. Not in a minified bundle,
-                            // whose reused short names bind everything.
-                            if not_minified {
-                                f.receiver_bindings =
-                                    cgg_lang::receiver_bindings::collect(
-                                        &f.language,
-                                        &out.tree,
-                                        &bytes,
-                                    );
-                            }
-                        }
-                        // `--property-edges` outside Python: getters and
-                        // the member reads that run them (Python's plugin
-                        // records its own).
-                        if ctx.property_sites {
-                            let lang = f.language.clone();
-                            cgg_lang::property_reads::collect(
-                                &lang, &out.tree, &bytes, &mut f,
                             );
                         }
-                        // Parameters and locals, from the same tree: a
-                        // bare call through one is never another file's
-                        // function (see `cgg_lang::locals`).
-                        // Not in a minified bundle (one enormous line): its
-                        // reused short names make scope evidence noise, and
-                        // the file keeps the reading it always had.
-                        // The plugin may already hold some: the C family's
-                        // function-defining macro expansions record theirs
-                        // (`c_macro::expand`), which the file's own join.
-                        // Clojure's plugin records its own (WS37): the
-                        // same table its value filter reads, built once.
-                        if f.language != "clojure" && not_minified {
-                            if matches!(f.language.as_str(), "javascript" | "typescript")
-                            {
-                                f.harness_globals = cgg_lang::locals::js_harness_globals(
-                                    &out.tree, &bytes,
-                                );
-                            }
-                            let own =
-                                cgg_lang::locals::collect(&f.language, &out.tree, &bytes);
-                            if f.locals.is_empty() {
-                                f.locals = own;
-                            } else if !own.is_empty() {
-                                f.locals.extend(own);
-                                f.locals.sort_by_key(|b| (b.start_byte, b.end_byte));
-                                f.locals.dedup();
-                            }
-                            // `const f = obj.load; f()`: the local names the
-                            // member, so the call is the member's. Read off
-                            // the same tree, matched to the bindings above.
-                            let mut aliases = cgg_lang::member_aliases::collect(
-                                &f.language,
-                                &out.tree,
-                                &bytes,
-                                &f.locals,
-                            );
-                            f.member_aliases.append(&mut aliases);
+                    }
+                    // `--property-edges` outside Python: getters and
+                    // the member reads that run them (Python's plugin
+                    // records its own).
+                    if ctx.property_sites {
+                        let lang = f.language.clone();
+                        cgg_lang::property_reads::collect(
+                            &lang, &out.tree, &bytes, &mut f,
+                        );
+                    }
+                    // Parameters and locals, from the same tree: a
+                    // bare call through one is never another file's
+                    // function (see `cgg_lang::locals`).
+                    // Not in a minified bundle (one enormous line): its
+                    // reused short names make scope evidence noise, and
+                    // the file keeps the reading it always had.
+                    // The plugin may already hold some: the C family's
+                    // function-defining macro expansions record theirs
+                    // (`c_macro::expand`), which the file's own join.
+                    // Clojure's plugin records its own (WS37): the
+                    // same table its value filter reads, built once.
+                    if f.language != "clojure" && not_minified {
+                        if matches!(f.language.as_str(), "javascript" | "typescript") {
+                            f.harness_globals =
+                                cgg_lang::locals::js_harness_globals(&out.tree, &bytes);
                         }
-                        // Calls that send SQL to a database
-                        // (`cgg_lang::sql_text`): labels in the default
-                        // graph. After the locals: a parameter in the
-                        // text makes it `dynamic-sql:parameter`.
-                        if not_minified {
-                            let apis = cgg_lang::sql_text::apis_for(
-                                &f.language,
-                                &f.imports,
-                                &bytes,
-                            );
-                            if !apis.is_empty() {
-                                let _s = cgg_core::profile::span("side::sql-text");
-                                cgg_lang::sql_text::collect(
-                                    &out.tree, &bytes, &apis, &mut f,
-                                );
-                            }
+                        let own =
+                            cgg_lang::locals::collect(&f.language, &out.tree, &bytes);
+                        if f.locals.is_empty() {
+                            f.locals = own;
+                        } else if !own.is_empty() {
+                            f.locals.extend(own);
+                            f.locals.sort_by_key(|b| (b.start_byte, b.end_byte));
+                            f.locals.dedup();
                         }
-                        f
-                    });
-                    (status.to_string(), out.parse_ms, facts)
-                }
-                Err(_) => ("error".to_string(), 0.0, None),
-            };
+                        // `const f = obj.load; f()`: the local names the
+                        // member, so the call is the member's. Read off
+                        // the same tree, matched to the bindings above.
+                        let mut aliases = cgg_lang::member_aliases::collect(
+                            &f.language,
+                            &out.tree,
+                            &bytes,
+                            &f.locals,
+                        );
+                        f.member_aliases.append(&mut aliases);
+                    }
+                    // Calls that send SQL to a database
+                    // (`cgg_lang::sql_text`): labels in the default
+                    // graph. After the locals: a parameter in the
+                    // text makes it `dynamic-sql:parameter`.
+                    if not_minified {
+                        let apis =
+                            cgg_lang::sql_text::apis_for(&f.language, &f.imports, &bytes);
+                        if !apis.is_empty() {
+                            let _s = cgg_core::profile::span("side::sql-text");
+                            cgg_lang::sql_text::collect(&out.tree, &bytes, &apis, &mut f);
+                        }
+                    }
+                    f
+                });
+                (status.to_string(), out.parse_ms, facts)
+            }
+            Err(_) => ("error".to_string(), 0.0, None),
+        };
 
-            FileOutcome::Analyzed(FileResult {
-                path: cand.path.clone(),
-                lang: lang.to_string(),
-                detected_via: det.detected_via.clone(),
-                hash,
-                size_bytes: cand.size_bytes,
-                lines: line_count,
-                parse_ms,
-                parse_status,
-                facts,
-            })
+        FileOutcome::Analyzed(FileResult {
+            path: cand.path.clone(),
+            lang: lang.to_string(),
+            detected_via: det.detected_via.clone(),
+            hash,
+            size_bytes: cand.size_bytes,
+            lines: line_count,
+            parse_ms,
+            parse_status,
+            facts,
         })
+    };
+    let mut results: Vec<FileOutcome> = outcome
+        .candidates
+        .par_iter()
+        .map(|cand| process(cand, None))
         .collect();
+    // Registrar wrappers (`function addRoute(p, h) { app.get(p, h) }`):
+    // the files calling one are extracted again with each call read as a
+    // call of the registrar it forwards to, so a callback handed to the
+    // wrapper is registered like one handed to the registrar.
+    {
+        let _s = cgg_core::profile::span("parse::registrar-wrappers");
+        let facts: Vec<Option<&FileFacts>> = results
+            .iter()
+            .map(|r| match r {
+                FileOutcome::Analyzed(fr) => fr.facts.as_ref(),
+                FileOutcome::Skipped { .. } => None,
+            })
+            .collect();
+        let redo = registrar_wrapper_calls(&facts);
+        drop(facts);
+        if !redo.is_empty() {
+            let again: Vec<(usize, FileOutcome)> = redo
+                .par_iter()
+                .map(|(i, w)| (*i, process(&outcome.candidates[*i], Some(w))))
+                .collect();
+            for (i, r) in again {
+                results[i] = r;
+            }
+        }
+    }
 
     // A C-family prototype and its out-of-line body are one function.
     // Drop the prototype before ids are assigned so every later pass —

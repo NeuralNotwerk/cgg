@@ -135,6 +135,14 @@ pub struct ExtractCtx<'a> {
     /// The `lombok.config` defaults in force for the file (`crate::lombok`):
     /// Lombok's own defaults when no config applies.
     lombok: Option<&'a crate::lombok::LombokConfig>,
+
+    /// In-tree registrar wrappers this file may call (`addRoute` of
+    /// `function addRoute(p, h) { app.get(p, h) }`): the wrapper's name to
+    /// the registrar it forwards its callback to. A call of one is captured
+    /// as a call of that registrar (`plugins::registrar::wrapper_of`).
+    /// `None` on the first extraction of every file; set only when the
+    /// pipeline re-extracts a file that calls a wrapper found in it.
+    wrappers: Option<&'a std::collections::HashMap<String, String>>,
 }
 
 /// The verb a registrar gates on, lowercased. A rule may name the
@@ -278,6 +286,13 @@ fn builtin_registrar_paths_for(
         .get(language)
 }
 
+/// [`cgg_core::ViewRef::kind`] of a registrar wrapper: a module-level
+/// function (`name`) that hands one of its parameters to the registrar
+/// `detail` (`function addRoute(p, h) { app.get(p, h) }`). The pipeline
+/// re-extracts the files calling one, with the wrapper read as that
+/// registrar ([`ExtractCtx::wrapper_registrar`]).
+pub const REGISTRAR_WRAPPER_KIND: &str = "registrar-wrapper";
+
 /// A shared empty set, so [`ExtractCtx::plain`] allocates nothing.
 fn no_extra_verbs() -> &'static std::collections::HashSet<String> {
     static EMPTY: std::sync::OnceLock<std::collections::HashSet<String>> =
@@ -301,6 +316,7 @@ impl<'a> ExtractCtx<'a> {
             test_file: false,
             template: false,
             lombok: None,
+            wrappers: None,
         }
     }
 
@@ -356,6 +372,34 @@ impl<'a> ExtractCtx<'a> {
     #[must_use]
     pub fn for_lombok(self, lombok: Option<&'a crate::lombok::LombokConfig>) -> Self {
         Self { lombok, ..self }
+    }
+
+    /// The same context with the registrar wrappers a file calls (see the
+    /// `wrappers` field).
+    #[must_use]
+    pub fn for_wrappers(
+        self,
+        wrappers: Option<&'a std::collections::HashMap<String, String>>,
+    ) -> Self {
+        Self { wrappers, ..self }
+    }
+
+    /// The registrar a call written as `callee` forwards to when `callee`
+    /// names an in-tree registrar wrapper: bare (`addRoute`) or through
+    /// one module or package qualifier (`routes.addRoute`), never through
+    /// `this`/`self`.
+    pub fn wrapper_registrar(&self, callee: &str) -> Option<&str> {
+        let w = self.wrappers?;
+        let (head, name) = match callee.rsplit_once('.') {
+            Some((h, n)) => (Some(h), n),
+            None => (None, callee),
+        };
+        if head.is_some_and(|h| {
+            h.is_empty() || h.contains(['.', '(', ' ']) || matches!(h, "this" | "self")
+        }) {
+            return None;
+        }
+        w.get(name).map(String::as_str)
     }
 
     /// The file's `lombok.config` defaults (Lombok's own when none).
@@ -516,6 +560,7 @@ impl<'a> ExtractCtx<'a> {
             test_file: false,
             template: false,
             lombok: None,
+            wrappers: None,
         }
     }
 
