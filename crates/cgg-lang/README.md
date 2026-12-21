@@ -5,7 +5,7 @@ offline, deterministic call-graph generator for 50 languages.
 
 The language layer: detection by shebang, exact file name, OpenAPI/AsyncAPI
 and AWS Systems Manager content sniff, extension and `.h` header heuristic; a
-tree-sitter parser pool; and 49 `LanguagePlugin` implementations that pull
+tree-sitter parser pool; and 50 `LanguagePlugin` implementations that pull
 callables and raw call sites out of a syntax tree.
 
 ## You probably want `cgg` instead
