@@ -35,6 +35,7 @@ mod scope;
 pub use scope::local_receiver_heads;
 mod spans;
 pub mod stack_graphs_resolver;
+pub mod ts_namespaces;
 pub mod type_hints;
 pub mod unreachable;
 pub mod value_refs;

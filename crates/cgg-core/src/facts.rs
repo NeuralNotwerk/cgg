@@ -13,6 +13,7 @@
 //! smallest-enclosing-range containment).
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::graph::CallableKind;
@@ -713,6 +714,18 @@ pub struct RefRecord {
     pub slot: String,
 }
 
+/// What a call through a TypeScript namespace names
+/// ([`FileFacts::ns_calls`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NsCall {
+    /// The callable's qualified name (`A.B.f`, `A.B.C.constructor`).
+    pub qn: String,
+    /// The definitions of it the call can reach, as `(file, start byte)`.
+    /// Empty when the name is no callable the call can reach: a member the
+    /// namespace does not export, or one holding a value.
+    pub defs: Vec<(FileId, u32)>,
+}
+
 /// Ends a TypeScript call marker (`f() as ReturnType`) that the JS/TS
 /// plugin read off a computed annotation (`ReturnType<typeof f>`) rather
 /// than a bare call's value: the resolver reads `f`'s declared return type
@@ -934,6 +947,18 @@ pub struct FileFacts {
     /// level).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub type_spans: Vec<TypeSpan>,
+    /// TypeScript: the file's own scope and its `namespace` blocks, each
+    /// with the names it declares ([`TsScope`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ts_scopes: Vec<TsScope>,
+    /// TypeScript: the namespace member a call names, by the call's index
+    /// in [`Self::references`]: `A.B.f()`, a bare `f()` inside `namespace
+    /// A.B`, `new A.B.C()`, `A.B.C.m()`. Settled over the whole tree
+    /// before linking (`cgg_resolve::ts_namespaces`), once the references
+    /// no longer change places; a call absent here is no namespace's.
+    /// In-memory only.
+    #[serde(skip)]
+    pub ns_calls: HashMap<usize, NsCall>,
     /// The table a module file returns, as `(key, local)` for each field
     /// naming a file-level function (Lua `return { check = check_phase }`):
     /// a caller's `m.check()` through a `require` of the file runs
@@ -1391,6 +1416,51 @@ pub struct ClassDecl {
     pub line: u32,
 }
 
+/// The names one TypeScript scope declares: the body of a `namespace` (or
+/// `module A {}`) block, or the file itself.
+///
+/// `namespace A.B { … }` gives two scopes over one span, `A` (declaring
+/// `B`) and `A.B`. Blocks of one path merge, across files too when they
+/// are [`TsScope::global`]; each sees every name of its own block and the
+/// exported names of the others.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TsScope {
+    /// The namespace's full path (`A.B`); empty for the file.
+    pub path: String,
+    pub start_byte: u32,
+    pub end_byte: u32,
+    /// Visible to every file: the file is a script (it has no top-level
+    /// `import` or `export`), or the block sits in `declare global`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub global: bool,
+    /// `declare namespace`: what it declares is written elsewhere, often
+    /// in JavaScript.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ambient: bool,
+    pub members: Vec<TsScopeMember>,
+}
+
+/// One name a [`TsScope`] declares (values only, not types).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TsScopeMember {
+    pub name: String,
+    pub exported: bool,
+    pub kind: TsMemberKind,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TsMemberKind {
+    /// A variable, an enum: called only when a function is written there.
+    #[default]
+    Value,
+    Function,
+    Class,
+    Namespace,
+    /// `import P = A.B;`: another name for the path held.
+    Alias(String),
+}
+
 /// A top-level import / use / include descriptor — not yet interpreted.
 ///
 /// Task 4 emits the raw path; Task 6's resolvers parse it according to
@@ -1709,6 +1779,8 @@ impl FileFacts {
             locals: Vec::new(),
             harness_globals: Vec::new(),
             type_spans: Vec::new(),
+            ts_scopes: Vec::new(),
+            ns_calls: HashMap::new(),
             module_returns: Vec::new(),
             host_global_writes: Vec::new(),
             import_lists: Vec::new(),

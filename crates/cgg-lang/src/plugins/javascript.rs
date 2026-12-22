@@ -397,6 +397,9 @@ pub(crate) struct JsWalker<'a> {
     ctx: crate::ExtractCtx<'a>,
     pub facts: &'a mut FileFacts,
     scope: Vec<String>,
+    /// How many entries of `scope` are TypeScript namespaces, not classes.
+    /// Always the outermost: a namespace never sits inside a class.
+    ns_depth: usize,
     /// `extends`/`implements` of the enclosing class, innermost last.
     bases: Vec<Vec<String>>,
     /// Names a `let`/`var` declared from a construction (`let t = new
@@ -439,6 +442,7 @@ pub(crate) struct JsWalker<'a> {
 /// namespace body or file)`.
 fn collect_ns_aliases(
     node: Node,
+    span: (usize, usize),
     source: &[u8],
     out: &mut Vec<(String, String, (usize, usize))>,
 ) {
@@ -457,16 +461,17 @@ fn collect_ns_aliases(
                     )
                 {
                     let t: String = t.chars().filter(|c| !c.is_whitespace()).collect();
-                    out.push((a.to_string(), t, (node.start_byte(), node.end_byte())));
+                    out.push((a.to_string(), t, span));
                 }
             }
             // A `namespace` statement parses as an expression statement.
             "export_statement" | "ambient_declaration" | "expression_statement" => {
-                collect_ns_aliases(child, source, out)
+                collect_ns_aliases(child, span, source, out)
             }
             "internal_module" | "module" => {
                 if let Some(body) = child.child_by_field_name("body") {
-                    collect_ns_aliases(body, source, out);
+                    let span = (body.start_byte(), body.end_byte());
+                    collect_ns_aliases(body, span, source, out);
                 }
             }
             _ => {}
@@ -510,6 +515,7 @@ impl<'a> JsWalker<'a> {
             ctx,
             facts,
             scope: Vec::new(),
+            ns_depth: 0,
             bases: Vec::new(),
             constructed_mutable: std::collections::HashSet::new(),
             registrar_aliases: std::collections::HashMap::new(),
@@ -748,7 +754,8 @@ impl<'a> JsWalker<'a> {
             self.registrar_aliases =
                 super::registrar::file_aliases(&self.ctx, node, self.source);
             if self.facts.language == "typescript" {
-                collect_ns_aliases(node, self.source, &mut self.ns_aliases);
+                let span = (node.start_byte(), node.end_byte());
+                collect_ns_aliases(node, span, self.source, &mut self.ns_aliases);
             }
             self.record_aura_object(node);
             if self.ctx.reference_sites {
@@ -804,6 +811,22 @@ impl<'a> JsWalker<'a> {
             "field_definition" | "public_field_definition" => {
                 self.try_record_field_fn(node);
                 self.walk_children(node);
+                return;
+            }
+            // TypeScript `namespace A.B { … }` / `module A { … }`: a member
+            // is named by its path (`A.B.f`). Not `declare module 'lib'`,
+            // whose name is a module specifier.
+            "internal_module" | "module" => {
+                match super::ts_namespaces::written_path(node, self.source) {
+                    Some(path) => {
+                        self.scope.push(path);
+                        self.ns_depth += 1;
+                        self.walk_children(node);
+                        self.ns_depth -= 1;
+                        self.scope.pop();
+                    }
+                    None => self.walk_children(node),
+                }
                 return;
             }
             // TypeScript `interface I extends J { m(): void }`: a type
@@ -1613,7 +1636,9 @@ impl<'a> JsWalker<'a> {
     /// A field holding anything else, or named by a computed key, is not
     /// a callable.
     fn try_record_field_fn(&mut self, node: Node) {
-        if node.parent().map(|p| p.kind()) != Some("class_body") || self.scope.is_empty()
+        // A namespace around an unnamed class is no owner.
+        if node.parent().map(|p| p.kind()) != Some("class_body")
+            || self.scope.len() == self.ns_depth
         {
             return;
         }

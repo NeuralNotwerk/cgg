@@ -63,11 +63,12 @@ pub use facts::{
     FunctionReturn, GENERATED_OWNER_ATTR, HASKELL_TYPECLASS_MEMBER_ATTR, HandlerFactory,
     ImportList, ImportRecord, LocalBinding, LocalType, MODULE_SCOPE_ATTR,
     MODULE_SCOPE_DEF_INDEX, MacroAlias, MacroInvocation, ManifestDeps, ManifestTarget,
-    MarkupBinding, MemberAlias, MemberPtrTake, ModuleType, NameMention,
+    MarkupBinding, MemberAlias, MemberPtrTake, ModuleType, NameMention, NsCall,
     OBJC_SELECTOR_RECEIVER, OPTION_PAYLOAD_SUFFIX, PARTIAL_DECLARATION, QUALIFIER_SLOT,
-    REASSIGNED_LOCAL, RefRecord, STRING_REF_HINT, ScopedType, TestRole, TypeSpan,
-    UnifiedDecl, UnreachableRegion, VALUE_REF_HINT, ViewRef, Vis, first_template_arg,
-    is_declaration_file, last_scope_segment, looks_like_type_name, template_pointee,
+    REASSIGNED_LOCAL, RefRecord, STRING_REF_HINT, ScopedType, TestRole, TsMemberKind,
+    TsScope, TsScopeMember, TypeSpan, UnifiedDecl, UnreachableRegion, VALUE_REF_HINT,
+    ViewRef, Vis, first_template_arg, is_declaration_file, last_scope_segment,
+    looks_like_type_name, template_pointee,
 };
 pub use frameworks::{
     EntryShape, FRAMEWORK_ENTRY_DISCLAIMER, FRAMEWORK_ENTRY_SENTINEL, FrameworkCoverage,

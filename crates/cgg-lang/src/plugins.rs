@@ -67,6 +67,7 @@ pub mod sql;
 pub mod starlark;
 pub mod structured;
 pub mod swift;
+mod ts_namespaces;
 pub mod typescript;
 pub mod verilog;
 pub mod vhdl;

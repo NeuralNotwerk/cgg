@@ -1378,6 +1378,17 @@ pub fn link_file_with_cap(
             candidates
                 .retain(|(_, d)| !is_method_variant(d.variant) && !is_async_method(d));
             methods_out_of_scope = (before - candidates.len()) as u32;
+            // TypeScript: a namespace's function is in scope by bare name
+            // only inside the namespace.
+            if !facts.ts_scopes.is_empty() {
+                candidates.retain(|(_, d)| {
+                    crate::ts_namespaces::bare_call_reaches(
+                        facts,
+                        d.start_byte,
+                        rref.site_byte,
+                    )
+                });
+            }
         }
 
         // A bare call reaches the members of the calling type, the types
@@ -2116,6 +2127,24 @@ pub fn link_file_with_cap(
         {
             let keep = candidates[pos];
             candidates = vec![keep];
+        }
+        // A TypeScript namespace member, settled by scope: the callee is
+        // its definition here, or another file's (cross-file binds it), or
+        // nothing callable.
+        if let Some(ns) = facts.ns_calls.get(&ri) {
+            candidates = facts
+                .definitions
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| {
+                    d.qualified_name == ns.qn
+                        && ns.defs.contains(&(facts.file, d.start_byte))
+                })
+                .map(|(i, d)| (i as u32, d))
+                .collect();
+            (shadowed_by_local, lexically_hidden) = (false, false);
+            (member_doubt, dispatch_guess) = (false, false);
+            methods_out_of_scope = 0;
         }
         match candidates.as_slice() {
             [] => {

@@ -1460,6 +1460,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     all_facts
         .par_iter_mut()
         .for_each(cgg_resolve::type_hints::rewrite_member_alias_calls);
+    // Calls through a TypeScript `namespace`, read by scope as written:
+    // before propagation rewrites receivers to their types.
+    {
+        let _s = cgg_core::profile::span("resolve::ts-namespaces");
+        cgg_resolve::ts_namespaces::settle(&mut all_facts);
+    }
     {
         // Per-file and independent: each call only mutates its own facts.
         let _s = cgg_core::profile::span("resolve::type-propagate");
@@ -1478,6 +1484,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         });
     }
     cgg_resolve::type_hints::settle_implicit_receivers(&mut all_facts);
+    {
+        let _s = cgg_core::profile::span("resolve::ts-namespaces");
+        cgg_resolve::ts_namespaces::settle_typed(&mut all_facts);
+    }
     // Python (fork.5): `x = a.b.c` locals become the member calls they
     // are, and dotted receivers type through the run-wide field table.
     // Per-file and independent, like the propagation above.

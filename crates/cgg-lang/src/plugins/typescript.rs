@@ -85,6 +85,7 @@ impl LanguagePlugin for TypeScriptPlugin {
         super::javascript::push_package_name(&mut out, own_package, exported_as);
         super::javascript::mark_default_exports(&mut out, tree.root_node(), source);
         mark_module_augmentations(&mut out, tree.root_node(), source);
+        out.ts_scopes = super::ts_namespaces::scopes(tree.root_node(), source);
         // Angular: injector-constructed classes, and the members their
         // templates call.
         super::angular::collect(tree, source, path, ctx.tree_files(), &mut out);
