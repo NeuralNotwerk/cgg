@@ -52,6 +52,7 @@ pub mod externals_ffi;
 pub mod externals_handles;
 pub mod externals_handoffs;
 pub mod externals_imported;
+pub mod externals_names;
 pub mod externals_process;
 pub mod externals_receivers;
 pub mod externals_signals;

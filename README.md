@@ -2679,7 +2679,11 @@ know](#adding-a-framework-cgg-does-not-know).
   site and adds `EXEC SQL` and unclaimed SQL-text sites, is checked by
   `crates/cgg/tests/externals.rs` and the `sql_text*.rs` fixtures, and was
   not re-measured per language either, nor were 0.20.1's statement
-  groups, which were sampled for precision only); Apex is
+  groups, which were sampled for precision only); a chain that reads a
+  member cgg does not know to be the library's own type is unattributed
+  past it (`subprocess.run(…).stdout.strip()`); a call that the graph
+  binds in-tree by a guess, such as `this.field.send()` with one `send` in
+  the tree, is not listed as leaving it; Apex is
   not attributed at all (it has no import mechanism). A program or library
   name built at run time is `<dynamic>`, and
   dependency manifests are never read for attribution (Rust `Cargo.toml`

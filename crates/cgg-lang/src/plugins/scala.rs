@@ -535,6 +535,11 @@ impl<'a> ScalaWalker<'a> {
             };
             function = inner;
         }
+        // `f(1)(2)`: one curried call, recorded at the application naming
+        // it (the walk reaches it below); the outer one names nothing.
+        if function.kind() == "call_expression" {
+            return;
+        }
         // `b.m()`, `this.m()`, `a.b.m()`: the member is the field, the
         // receiver everything before it — never the whole dotted text as
         // one name.

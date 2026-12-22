@@ -3912,6 +3912,7 @@ fn synthesize_exit_nodes(
     include_external: bool,
     include_stdlib: bool,
 ) {
+    use cgg_core::external::{leaf_name, leaf_receiver};
     let resolver = ResolverId::new("exit-node");
     // (language, receiver, name, is_external) -> exit node id.
     let mut node_ids: HashMap<(String, String, String, bool), CallableId> =
@@ -3951,12 +3952,8 @@ fn synthesize_exit_nodes(
                 // call site wrote (`File::open(path)::with_context` is
                 // `File::open(…)::with_context`).
                 let receiver = leaf_receiver(&call.receiver_hint);
-                let key = (
-                    lang.clone(),
-                    receiver.clone(),
-                    call.name.clone(),
-                    is_external,
-                );
+                let name = leaf_name(&call.name);
+                let key = (lang.clone(), receiver.clone(), name.clone(), is_external);
                 let node_id = if let Some(&id) = node_ids.get(&key) {
                     id
                 } else {
@@ -3977,9 +3974,9 @@ fn synthesize_exit_nodes(
                         })
                     };
                     let qn = if receiver.is_empty() {
-                        format!("<{kind_label}>::{}", call.name)
+                        format!("<{kind_label}>::{name}")
                     } else {
-                        format!("<{kind_label}>::{receiver}::{}", call.name)
+                        format!("<{kind_label}>::{receiver}::{name}")
                     };
                     // Synthetic: `node_ids` already dedupes these by key, so no
                     // two reach here with the same qualified name and a
@@ -3988,7 +3985,7 @@ fn synthesize_exit_nodes(
                     graph.add_callable(CallableNode {
                         id,
                         qualified_name: qn,
-                        simple_name: call.name.clone(),
+                        simple_name: name.clone(),
                         kind: CallableKind::Function,
                         language: lang.clone(),
                         file: file_id,
@@ -4023,54 +4020,6 @@ fn synthesize_exit_nodes(
     for e in edges {
         graph.add_edge(e);
     }
-}
-
-/// A receiver hint as an exit leaf names it: every argument or index list
-/// written `(…)`/`[…]` (string and character literals inside skipped),
-/// whitespace dropped. `File::open(path)` is `File::open(…)`, `xs[i]`
-/// is `xs[…]`; a hint with no list is returned as written.
-fn leaf_receiver(hint: &str) -> String {
-    if !hint.contains(['(', '[', ' ', '\t', '\n', '\r']) {
-        return hint.to_string();
-    }
-    let mut out = String::with_capacity(hint.len());
-    let mut chars = hint.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '(' | '[' => {
-                let close = if c == '(' { ')' } else { ']' };
-                let mut depth = 1usize;
-                let mut quote: Option<char> = None;
-                while let Some(d) = chars.next() {
-                    if let Some(q) = quote {
-                        if d == '\\' {
-                            chars.next();
-                        } else if d == q {
-                            quote = None;
-                        }
-                        continue;
-                    }
-                    match d {
-                        '"' | '\'' | '`' => quote = Some(d),
-                        '(' | '[' | '{' => depth += 1,
-                        ')' | ']' | '}' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                out.push(c);
-                out.push('…');
-                out.push(close);
-            }
-            c if c.is_whitespace() => {}
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 /// `--externals`: mint one leaf per `(kind, library, symbol)` and hang
@@ -4988,7 +4937,7 @@ mod tests {
 
     #[test]
     fn exit_leaves_name_the_receiver_path_not_its_arguments() {
-        use super::leaf_receiver as leaf;
+        use cgg_core::external::leaf_receiver as leaf;
         assert_eq!(leaf("File::open(path)"), "File::open(…)");
         assert_eq!(leaf("std.ArrayList(u8)"), "std.ArrayList(…)");
         assert_eq!(leaf("C::make()"), "C::make(…)");
