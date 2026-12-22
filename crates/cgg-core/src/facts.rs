@@ -240,6 +240,11 @@ pub const DYN_MODULE_LOADERS: &[&str] = &["require", "importScripts", "import_mo
 /// the `reflection` screen (WS28b).
 pub const DYN_MEMBERS_OF: &str = "members-of";
 
+/// [`DynUse::via`] of a property a Groovy or Kotlin file reads or writes
+/// (`d.size`): the [`DynUse::name`] is the property, and a Java `getSize()`,
+/// `isSize()` or `setSize(…)` may be what runs.
+pub const DYN_BEAN_PROPERTY: &str = "bean-property";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DynUse {
     /// The identifier-shaped literal.

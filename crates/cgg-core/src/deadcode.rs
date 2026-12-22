@@ -357,7 +357,10 @@ impl Evidence {
             Evidence::NameCollidesWithScreenedSite { screen, .. }
                 if matches!(
                     screen.as_str(),
-                    "value-position" | "attribute-string" | "reflection"
+                    "value-position"
+                        | "attribute-string"
+                        | "reflection"
+                        | "bean-property"
                 ) =>
             {
                 Some(Confidence::Medium)

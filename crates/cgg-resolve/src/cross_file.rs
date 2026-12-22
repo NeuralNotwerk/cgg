@@ -28,7 +28,7 @@
 //! For languages where Task 4 only stubbed extraction, this pass is a
 //! no-op.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rayon::prelude::*;
 
@@ -2628,6 +2628,7 @@ pub fn resolve(
 
     drop(_sp_idx);
     let _sp_loop = cgg_core::profile::span("xfile::parallel-loop");
+    let jvm_names = jvm_declared_names(facts);
     let resolve_file = |facts: &FileFacts, file_has_scoped: bool| -> CrossFileOutput {
         {
             let _sp_file = cgg_core::profile::span("xfile::per-file");
@@ -2761,7 +2762,7 @@ pub fn resolve(
                             }
                             // Java `import static a.b.C.*;`: every static
                             // member of `C` is in scope unqualified.
-                            if lang == "java" && src == "*" {
+                            if matches!(lang.as_str(), "java" | "groovy") && src == "*" {
                                 unqualified_prefixes.push(module.to_string());
                                 continue;
                             }
@@ -3624,6 +3625,8 @@ pub fn resolve(
                     _ => {}
                 }
             }
+
+            package_import_names(facts, &jvm_names, &mut direct_imports);
 
             // Compute "scoped candidates": for each unqualified_prefix,
             // collect the callables defined in files whose path matches
@@ -11806,7 +11809,17 @@ fn try_resolve_ref(
                     }
                     continue;
                 }
-                if let Some(cid) = lookup_with_reexports(lang, qn, by_qn, reexports) {
+                // Java `new Tool()` under `import a.Tool`: the constructor
+                // is `a.Tool.Tool`.
+                let hit =
+                    lookup_with_reexports(lang, qn, by_qn, reexports).or_else(|| {
+                        (lang == "java" && qn.rsplit('.').next() == Some(r.name.as_str()))
+                            .then(|| format!("{qn}.{}", r.name))
+                            .and_then(|ctor| {
+                                lookup_with_reexports(lang, &ctor, by_qn, reexports)
+                            })
+                    });
+                if let Some(cid) = hit {
                     for c in with_overloads(cid) {
                         if !cids.contains(&c) {
                             cids.push(c);
@@ -12864,7 +12877,11 @@ fn try_resolve_ref(
                         } else {
                             owner_known(owner)
                                 && cert.owner(&cids)
-                                && cert.anchored(rh, &cids)
+                                // The member's own class is not the one
+                                // imported: the receiver's is.
+                                && (cert.anchored(rh, &cids)
+                                    || matches!(lang, "java" | "kotlin" | "groovy")
+                                        && cert.base_anchored(rh))
                                 && (lang != "python"
                                     || heads.own_classes.contains(*owner)
                                         && cert.bases_anchored(owner, bases_by_owner))
@@ -14547,6 +14564,123 @@ fn included_copies(
         }
     }
     (!per_file.is_empty()).then(|| per_file.into_iter().map(|(_, c, _)| c).collect())
+}
+
+/// Per JVM language, the package-qualified names a package import can
+/// bring in: classes and Kotlin top-level functions. Empty for a language
+/// no file of which imports a whole package.
+fn jvm_declared_names(facts: &[FileFacts]) -> HashMap<&str, HashSet<&str>> {
+    let mut out: HashMap<&str, HashSet<&str>> = facts
+        .iter()
+        .filter(|f| !package_imports(f).is_empty())
+        .map(|f| (f.language.as_str(), HashSet::new()))
+        .collect();
+    if out.is_empty() {
+        return out;
+    }
+    for f in facts {
+        let Some(names) = out.get_mut(f.language.as_str()) else {
+            continue;
+        };
+        names.extend(f.classes.iter().map(|c| c.class_qn.as_str()));
+        for d in &f.definitions {
+            let qn = d.qualified_name.as_str();
+            match qn.rsplit_once('.') {
+                Some((owner, _)) if !f.packages.iter().any(|p| p == owner) => {
+                    names.insert(owner);
+                }
+                _ => {
+                    names.insert(qn);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The packages a Java, Kotlin or Groovy file imports whole (`import
+/// a.b.*`, recorded as path `a.b`). A Kotlin `import a.b.f` of a function
+/// reads the same and names no package, so nothing is found under it.
+fn package_imports(f: &FileFacts) -> Vec<&str> {
+    if !matches!(f.language.as_str(), "java" | "kotlin" | "groovy") {
+        return Vec::new();
+    }
+    f.imports
+        .iter()
+        .filter(|i| i.kind == "import")
+        .filter_map(|i| {
+            let path = i.path.trim().trim_end_matches(".*");
+            let last = path.rsplit('.').next().unwrap_or(path);
+            let alias = i.alias.trim();
+            (!cgg_core::looks_like_type_name(last)
+                && (alias.is_empty() || alias == last || alias == "*"))
+                .then_some(path)
+        })
+        .collect()
+}
+
+/// `import a.b.*`: each name the file writes that the package `a.b`
+/// declares is imported as `import a.b.Name` would import it. An explicit
+/// import and the file's own package come first, and a name two imported
+/// packages declare binds neither.
+fn package_import_names(
+    f: &FileFacts,
+    declared: &HashMap<&str, HashSet<&str>>,
+    direct_imports: &mut HashMap<String, Vec<String>>,
+) {
+    let packages = package_imports(f);
+    let Some(declared) = declared.get(f.language.as_str()) else {
+        return;
+    };
+    if packages.is_empty() || declared.is_empty() {
+        return;
+    }
+    let head = |s: &str| -> usize {
+        s.find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(s.len())
+    };
+    // A name some call writes after a receiver (`m.get(k)`) is that
+    // value's member before it is an imported extension.
+    let members: HashSet<&str> = f
+        .references
+        .iter()
+        .filter(|r| {
+            r.dot_call || !r.receiver_hint.is_empty() && r.name != r.receiver_hint
+        })
+        .map(|r| r.name.as_str())
+        .collect();
+    let mut written: Vec<&str> = f
+        .references
+        .iter()
+        .flat_map(|r| {
+            let h = r.receiver_hint.trim();
+            [r.name.as_str(), &h[..head(h)]]
+        })
+        .filter(|n| cgg_core::looks_like_type_name(n) || !members.contains(n))
+        .chain(f.field_types.iter().map(|t| {
+            let t = t.type_name.trim();
+            &t[..head(t)]
+        }))
+        .filter(|n| !n.is_empty())
+        .collect();
+    written.sort_unstable();
+    written.dedup();
+    for name in written {
+        if direct_imports.contains_key(name)
+            || f.packages
+                .iter()
+                .any(|p| declared.contains(format!("{p}.{name}").as_str()))
+        {
+            continue;
+        }
+        let mut found = packages
+            .iter()
+            .map(|p| format!("{p}.{name}"))
+            .filter(|q| declared.contains(q.as_str()));
+        if let (Some(q), None) = (found.next(), found.next()) {
+            direct_imports.insert(name.to_string(), vec![q]);
+        }
+    }
 }
 
 fn lookup_with_reexports(

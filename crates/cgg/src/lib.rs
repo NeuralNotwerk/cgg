@@ -971,6 +971,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             &lang, &out.tree, &bytes, &mut f,
                         );
                     }
+                    // Property names a Groovy or Kotlin file touches:
+                    // each may run a Java `getX()`/`isX()`/`setX()`.
+                    if ctx.deadcode_signals {
+                        let lang = f.language.clone();
+                        cgg_lang::property_reads::bean_names(
+                            &lang, &out.tree, &bytes, &mut f,
+                        );
+                    }
                     // Parameters and locals, from the same tree: a
                     // bare call through one is never another file's
                     // function (see `cgg_lang::locals`).
@@ -1888,6 +1896,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .extend(cgg_resolve::frameworks::salesforce::aura_edges(
             &graph, &sf_markup,
         ));
+    // Calls between Java, Kotlin, Groovy and Scala classes.
+    ffi_out
+        .edges
+        .extend(cgg_resolve::jvm_calls::edges(&graph, &all_facts));
     // Spring and `web.xml` configuration: read when the run holds Java,
     // for view and error dispatch and for the classes the XML declares.
     let spring_cfg = if all_facts.iter().any(|f| f.language == "java") {

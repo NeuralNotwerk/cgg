@@ -565,7 +565,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Scala | import pkg.Class | params | Object declarations | `.scala` `.sc` |
 | HCL | — | — | Block labels as definitions | `.tf` `.hcl` `.tfvars` |
 | Zig | @import("std") | params, `x: T` locals | — | `.zig` |
-| Groovy | import | params | Closures, methods | `.groovy` `.gradle` |
+| Groovy | import (`as`, `.*`, static) | params | Closures, methods | `.groovy` `.gradle` |
 | Julia | using, import | — | Multiple dispatch | `.jl` |
 | Perl | use, require | — | Subs and packages | `.pl` `.pm` `.t` |
 | Elixir | alias, import, require | — | def/defp/defmacro; EEx/HEEx/LEEx templates read as a module `Eex_<stem>` whose `_render_template(assigns)` holds the template's Elixir (`<% %>` tags, HEEx `{…}` and `<.component>` / `<Mod.component>` tags), in the scope of the view module Phoenix's conventions give it (`…PageView` for `templates/page/`, `…UserHTML` for `user_html/`, a LiveView's colocated `.html.heex`; its imports and one hop of `use`), its calls never above medium; `render "x.html"` linked to the template (`dispatch`, low, `phoenix-render`) | `.ex` `.exs`, templates `.eex` `.heex` `.leex` |

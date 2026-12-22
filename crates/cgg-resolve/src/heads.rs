@@ -228,7 +228,7 @@ impl WorkspaceVocab {
                         v.jvm_segments.extend(p.split('.').map(str::to_string));
                     }
                 }
-                "java" | "kotlin" => {
+                "java" | "kotlin" | "groovy" => {
                     for p in &f.packages {
                         v.jvm_segments.extend(p.split('.').map(str::to_string));
                         v.jvm_packages.insert(p.clone());
@@ -723,7 +723,7 @@ impl FileHeads {
                     }
                 }
             }
-            "java" | "kotlin" => {
+            "java" | "kotlin" | "groovy" => {
                 for p in &facts.packages {
                     if let Some(root) = p.split('.').next() {
                         h.jvm_roots.insert(root.to_string());
@@ -745,11 +745,11 @@ impl FileHeads {
                     match (lang, imp.kind.as_str()) {
                         // Java `import a.b.C;` binds a type; `import a.b.*;`
                         // reaches the plugin as `a.b` and binds nothing.
-                        ("java", "import") if typed => {
+                        ("java" | "groovy", "import") if typed => {
                             bind(local, pkg, !vocab.jvm_workspace(pkg), false);
                         }
                         // `import static a.b.C.m;` binds `m`.
-                        ("java", "from-import") => {
+                        ("java" | "groovy", "from-import") => {
                             bind(local, pkg, !vocab.jvm_workspace(pkg), false);
                         }
                         // Kotlin imports types and top-level functions alike.
@@ -976,6 +976,7 @@ impl FileHeads {
                 | "go"
                 | "java"
                 | "kotlin"
+                | "groovy"
                 | "scala"
                 | "csharp"
                 | "cpp"
@@ -1091,7 +1092,7 @@ impl FileHeads {
             return None;
         }
         match lang {
-            "java" | "kotlin" => self.jvm_package_head(lang, rh, head, vocab),
+            "java" | "kotlin" | "groovy" => self.jvm_package_head(lang, rh, head, vocab),
             "scala" => self.scala_package_head(rh, head, vocab),
             "csharp" => self.cs_namespace_head(rh, head, vocab),
             _ => None,

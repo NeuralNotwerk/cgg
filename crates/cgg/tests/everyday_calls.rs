@@ -388,3 +388,122 @@ fn powershell_manifest_exports_are_roots() {
     ]);
     assert_eq!(d.keys().collect::<Vec<_>>(), vec!["Get-A", "Get-N"]);
 }
+
+const JVM: &[(&str, &str)] = &[
+    (
+        "a/b/Tool.java",
+        "package a.b;\npublic class Tool {\n  public Tool() {}\n  public void run() {}\n  \
+         String getName() { return \"\"; }\n  int getSize() { return 0; }\n  \
+         static Tool make() { return null; }\n}\n",
+    ),
+    (
+        "a/b/Sub.java",
+        "package a.b;\npublic class Sub extends Tool { void own() {} }\n",
+    ),
+    (
+        "g/Use.groovy",
+        "package g\nimport a.b.Sub\nimport a.b.Tool as T\nimport org.ext.Widget\n\
+         class Use {\n  T field\n  def one() { T t = new T(); t.run(); t.name }\n  \
+         def two() { field.run() }\n  def three() { T.make() }\n  \
+         def four(Sub s) { s.run(); s.own() }\n  \
+         def five() { Widget w = new Widget(); w.run() }\n}\n",
+    ),
+    (
+        "g/Other.groovy",
+        "package g\nclass Other { def run() {} }\n",
+    ),
+    ("k/Base.kt", "package k\nopen class Base { fun kf() {} }\n"),
+    (
+        "k/K.kt",
+        "package k\nimport a.b.*\nclass K { fun go(t: Tool) { t.run(); Sub() } }\n",
+    ),
+    (
+        "k/J.java",
+        "package k;\nclass J extends Base { void go(g.Other o) { o.run(); kf(); }\n  void kf() { super.kf(); } }\n",
+    ),
+];
+
+#[test]
+fn jvm_calls_cross_languages() {
+    assert_eq!(
+        edges(JVM),
+        BTreeSet::from(
+            [
+                "g.Use.one -> a.b.Tool.Tool high",
+                "g.Use.one -> a.b.Tool.run high",
+                "g.Use.two -> a.b.Tool.run high",
+                "g.Use.three -> a.b.Tool.make high",
+                "g.Use.four -> a.b.Tool.run high",
+                "g.Use.four -> a.b.Sub.own high",
+                "k.K.go -> a.b.Tool.run high",
+                "k.J.go -> g.Other.run high",
+                "k.J.kf -> k.Base.kf high",
+                "k.J.go -> k.J.kf high",
+            ]
+            .map(String::from)
+        )
+    );
+}
+
+#[test]
+fn groovy_property_read_caps_a_java_getter() {
+    let d = dead(JVM);
+    assert_eq!(
+        d.get("a.b.Tool.getName").map(String::as_str),
+        Some("medium")
+    );
+    assert_eq!(d.get("a.b.Tool.getSize").map(String::as_str), Some("high"));
+}
+
+#[test]
+fn jvm_package_imports_bind_like_named_ones() {
+    for (ext, open, unit) in [
+        (
+            "java",
+            "public class Tool { public Tool() {} public void run() {} }",
+            ";",
+        ),
+        ("groovy", "class Tool { Tool() {}\n void run() {} }", ""),
+    ] {
+        let tool = |p: &str| format!("package {p}{unit}\n{open}\n");
+        let user = format!(
+            "package b{unit}\nimport a.*{unit}\nclass Use {{ void w(Tool t) {{ t.run(); \
+             new Tool(); }} }}\n"
+        );
+        let (a, c) = (tool("a"), tool("c"));
+        let files = [
+            (format!("a/Tool.{ext}"), a),
+            (format!("c/Tool.{ext}"), c),
+            (format!("b/Use.{ext}"), user),
+        ];
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, s)| (p.as_str(), s.as_str()))
+            .collect();
+        assert_eq!(
+            edges(&files),
+            BTreeSet::from(
+                ["b.Use.w -> a.Tool.run high", "b.Use.w -> a.Tool.Tool high"]
+                    .map(String::from)
+            ),
+            "{ext}"
+        );
+    }
+    // Two packages declaring the name settle nothing.
+    let e = edges(&[
+        (
+            "a/Tool.java",
+            "package a;\npublic class Tool { public void run() {} }\n",
+        ),
+        (
+            "c/Tool.java",
+            "package c;\npublic class Tool { public void run() {} }\n",
+        ),
+        (
+            "b/Use.java",
+            "package b;\nimport a.*;\nimport c.*;\n\
+             class Use { void w(Tool t) { t.run(); } }\n",
+        ),
+    ]);
+    assert!(e.iter().all(|x| x.ends_with("medium")), "{e:?}");
+}

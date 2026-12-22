@@ -149,6 +149,53 @@ fn getter_name<'t>(lang: &str, n: Node<'t>) -> Option<Node<'t>> {
     }
 }
 
+/// Every property name a Groovy or Kotlin file touches through a receiver,
+/// once each: dead-code evidence that a Java accessor may run
+/// (`cgg_core::DYN_BEAN_PROPERTY`). Never an edge: the receiver's type is
+/// not read.
+pub fn bean_names(lang: &str, tree: &Tree, src: &[u8], facts: &mut FileFacts) {
+    if !matches!(lang, "groovy" | "kotlin") {
+        return;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![tree.root_node()];
+    while let Some(n) = stack.pop() {
+        let mut c = n.walk();
+        stack.extend(n.named_children(&mut c));
+        let member = match n.kind() {
+            // Kotlin writes `a.size = 1` through a node of its own.
+            "directly_assignable_expression" => n
+                .named_children(&mut n.walk())
+                .find(|k| k.kind() == "navigation_suffix")
+                .and_then(|s| s.named_child(0)),
+            "safe_navigation_expression" | "spread_dot_expression" => n
+                .child_by_field_name("field")
+                .or_else(|| n.child_by_field_name("property")),
+            _ => read_parts(lang, n).map(|(_, m)| m),
+        };
+        let Some(member) = member else { continue };
+        let callee = n.parent().is_some_and(|p| {
+            p.child_by_field_name("function")
+                .is_some_and(|f| f.id() == n.id())
+                || (p.kind() == "call_expression"
+                    && p.named_child(0).is_some_and(|f| f.id() == n.id()))
+        });
+        let name = text(member, src);
+        if callee || !ident(name) || !seen.insert(name) {
+            continue;
+        }
+        facts.dyn_uses.push(cgg_core::DynUse {
+            name: name.to_string(),
+            via: cgg_core::DYN_BEAN_PROPERTY.to_string(),
+            site_line: member.start_position().row as u32 + 1,
+            site_byte: member.start_byte() as u32,
+        });
+    }
+    facts
+        .dyn_uses
+        .sort_by(|a, b| a.site_byte.cmp(&b.site_byte).then(a.name.cmp(&b.name)));
+}
+
 /// Record getters and property reads for one file.
 pub fn collect(lang: &str, tree: &Tree, src: &[u8], facts: &mut FileFacts) {
     if !PROPERTY_READ_LANGS.contains(&lang) {

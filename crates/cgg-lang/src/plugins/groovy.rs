@@ -237,7 +237,9 @@ impl<'a> GroovyWalker<'a> {
         match node.kind() {
             "package_declaration" => {
                 if let Some(name) = node.child_by_field_name("name") {
-                    self.scope.push(self.text(name).trim().to_string());
+                    let package = self.text(name).trim().to_string();
+                    self.facts.packages.push(package.clone());
+                    self.scope.push(package);
                 }
                 return;
             }
@@ -254,6 +256,13 @@ impl<'a> GroovyWalker<'a> {
                 let named = !name.is_empty();
                 if named {
                     self.scope.push(name);
+                }
+                if named {
+                    self.facts.classes.push(cgg_core::ClassDecl {
+                        class_qn: self.scope.join("."),
+                        base_types: class_bases.clone(),
+                        line: (node.start_position().row as u32) + 1,
+                    });
                 }
                 self.bases.push(class_bases);
                 let first_def = self.facts.definitions.len();

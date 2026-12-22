@@ -27,6 +27,7 @@ pub mod go_iface;
 pub mod handoffs;
 mod heads;
 pub mod intra_file;
+pub mod jvm_calls;
 mod libscope;
 mod modules;
 pub mod names;
