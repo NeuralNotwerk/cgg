@@ -115,6 +115,18 @@ fn containers_construct_their_decorated_classes() {
         "import { singleton } from 'tsyringe';\n\
          @singleton()\nexport class Ts { constructor(private x: X) {} }\n",
     );
+    write(
+        tmp.path(),
+        "midway.ts",
+        "import { Provide } from '@midwayjs/core';\n\
+         @Provide()\nexport class Mw { constructor(private x: X) {} }\n",
+    );
+    write(
+        tmp.path(),
+        "tsed.ts",
+        "import { Injectable } from '@tsed/di';\n\
+         @Injectable()\nexport class Tsed { constructor(private x: X) {} }\n",
+    );
     // The same decorator names from a module that is no container.
     write(
         tmp.path(),
