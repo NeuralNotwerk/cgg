@@ -50,6 +50,7 @@ pub mod shared_state;
 pub mod spring;
 pub mod sql_text;
 pub mod ssm;
+pub mod tree_files;
 pub mod trpc;
 
 use std::fmt;
@@ -152,71 +153,10 @@ pub struct ExtractCtx<'a> {
     mint_evidence: Option<&'a MintEvidence>,
 
     /// The files the walker admitted, for an extractor that reads a file
-    /// other than the one it extracts (Angular's `templateUrl`). `None`
-    /// (`plain()`, a direct `extract` call) reads no other file.
+    /// other than the one it extracts (Angular's `templateUrl`, a package
+    /// manifest, the markup beside a code-behind). `None` (`plain()`, a
+    /// direct `extract` call) reads no other file.
     tree_files: Option<&'a TreeFiles>,
-}
-
-/// The files of one run's walk, by lexically normalised path, with the
-/// run's roots canonicalised: what an extractor may read besides the file
-/// it extracts. `analyze` reads only the tree it was given, so a path
-/// naming a file the walker did not admit (outside the roots, ignored,
-/// denied, behind a symlink leaving the tree) reads nothing.
-#[derive(Debug, Default)]
-pub struct TreeFiles {
-    files: std::collections::HashSet<std::path::PathBuf>,
-    roots: Vec<std::path::PathBuf>,
-}
-
-impl TreeFiles {
-    /// The walked `files` under the input `roots`.
-    pub fn new(
-        files: impl IntoIterator<Item = std::path::PathBuf>,
-        roots: &[std::path::PathBuf],
-    ) -> Self {
-        Self {
-            files: files.into_iter().map(|p| lexical_normalize(&p)).collect(),
-            roots: roots
-                .iter()
-                .filter_map(|r| std::fs::canonicalize(r).ok())
-                .collect(),
-        }
-    }
-
-    /// The canonical path to read for `path` when it names a walked file
-    /// whose canonical path lies under a root; `None` otherwise.
-    pub fn admit(&self, path: &std::path::Path) -> Option<std::path::PathBuf> {
-        if !self.files.contains(&lexical_normalize(path)) {
-            return None;
-        }
-        let canon = std::fs::canonicalize(path).ok()?;
-        self.roots
-            .iter()
-            .any(|r| canon.starts_with(r))
-            .then_some(canon)
-    }
-}
-
-/// `path` with `.` dropped and `..` folded into the segment before it,
-/// without touching the file system (the walker's paths are not
-/// canonical: symlinks stay as written).
-fn lexical_normalize(path: &std::path::Path) -> std::path::PathBuf {
-    use std::path::Component;
-    let mut out: Vec<Component<'_>> = Vec::new();
-    for c in path.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => match out.last() {
-                Some(Component::Normal(_)) => {
-                    out.pop();
-                }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
-                _ => out.push(c),
-            },
-            _ => out.push(c),
-        }
-    }
-    out.iter().collect()
 }
 
 /// The verb a registrar gates on, lowercased. A rule may name the
@@ -869,6 +809,7 @@ impl<'a> ExtractCtx<'a> {
 pub use cgg_core as core;
 pub use detect::{DetectResult, DetectVerdict, LanguageDetector};
 pub use parser::{ParseOutcome, ParserPool, exceeds_depth};
+pub use tree_files::TreeFiles;
 
 /// A line longer than this marks a minified or bundled file (WS14). The
 /// pipeline collects no parameter/local scope evidence for one, so a

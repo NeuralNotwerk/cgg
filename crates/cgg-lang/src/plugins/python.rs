@@ -69,7 +69,7 @@ impl LanguagePlugin for PythonPlugin {
         source: &[u8],
     ) -> FileFacts {
         let mut facts = FileFacts::new(file, path.to_path_buf(), "python");
-        let module = module_name(path);
+        let module = module_name(path, ctx.tree_files());
         // The dotted name other modules import this file by: the module
         // name, which for a package's `__init__.py` is the package
         // itself (its definitions still carry `pkg.__init__.` in their
@@ -98,7 +98,7 @@ impl LanguagePlugin for PythonPlugin {
         walker.walk(tree.root_node());
         let local_classes = std::mem::take(&mut walker.function_local_classes);
         let mut out = facts;
-        apply_curried_decorators(&mut out, tree.root_node(), source);
+        apply_curried_decorators(&mut out, tree.root_node(), source, ctx.tree_files());
         // A module binding bound again anywhere (a second module-level
         // assignment, a `for` target, a function's `global`) names no one
         // instance for an importer.
@@ -283,11 +283,11 @@ fn plain_string(n: Node, source: &[u8]) -> Option<String> {
 
 /// Derive a module name from the file path.
 ///
-/// Walks the path's parents looking for directories that contain
-/// `__init__.py`; those become module name segments, giving the full
+/// Walks the path's parents looking for directories that `tree_files`
+/// knows to contain `__init__.py`; those become module name segments, giving the full
 /// dotted path (`pkg.sub.module`). If no package markers are found,
 /// falls back to the file stem.
-fn module_name(path: &Path) -> String {
+fn module_name(path: &Path, tree_files: Option<&crate::TreeFiles>) -> String {
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -298,8 +298,7 @@ fn module_name(path: &Path) -> String {
     let path = &*super::manifest::absolute(path);
     let mut dir = path.parent();
     while let Some(d) = dir {
-        let init_py = d.join("__init__.py");
-        if init_py.exists()
+        if tree_files.is_some_and(|t| t.is_python_package(d))
             && let Some(name) = d.file_name().and_then(|s| s.to_str())
         {
             parts.push(name.to_string());
@@ -1979,7 +1978,12 @@ fn collect_decorators(node: Node, source: &[u8]) -> Vec<String> {
 /// decorator. A function another module defines, a name the file
 /// defines twice, and a call inside a function (which runs only when
 /// that function does) are left alone.
-fn apply_curried_decorators(facts: &mut FileFacts, root: Node, source: &[u8]) {
+fn apply_curried_decorators(
+    facts: &mut FileFacts,
+    root: Node,
+    source: &[u8],
+    tree_files: Option<&crate::TreeFiles>,
+) {
     let mut applied: Vec<(String, String)> = Vec::new();
     let mut c = root.walk();
     for stmt in root.named_children(&mut c) {
@@ -2015,7 +2019,7 @@ fn apply_curried_decorators(facts: &mut FileFacts, root: Node, source: &[u8]) {
     if applied.is_empty() {
         return;
     }
-    let module = module_name(&facts.path);
+    let module = module_name(&facts.path, tree_files);
     for (name, deco) in applied {
         let qn = format!("{module}.{name}");
         let mut hits = facts
@@ -2513,13 +2517,17 @@ mod tests {
     use tree_sitter::Parser;
 
     fn extract_with(path: &str, src: &str) -> FileFacts {
+        extract_in(&crate::ExtractCtx::plain(), path, src)
+    }
+
+    fn extract_in(ctx: &crate::ExtractCtx<'_>, path: &str, src: &str) -> FileFacts {
         let mut parser = Parser::new();
         parser
             .set_language(&tree_sitter_python::LANGUAGE.into())
             .unwrap();
         let tree = parser.parse(src, None).unwrap();
         PythonPlugin.extract(
-            &crate::ExtractCtx::plain(),
+            ctx,
             FileId::new(0),
             &PathBuf::from(path),
             &tree,
@@ -2785,8 +2793,12 @@ class Pipe:
         let pkg = tmp.join("pkg");
         std::fs::create_dir_all(&pkg).unwrap();
         std::fs::write(pkg.join("__init__.py"), "").unwrap();
-        let init = extract_with(&pkg.join("__init__.py").to_string_lossy(), "x = 1\n");
-        let jobs = extract_with(&pkg.join("jobs.py").to_string_lossy(), "x = 1\n");
+        let files =
+            crate::TreeFiles::new([pkg.join("__init__.py")], std::slice::from_ref(&tmp));
+        let ctx = crate::ExtractCtx::plain().with_tree_files(&files);
+        let module =
+            |f: &str| extract_in(&ctx, &pkg.join(f).to_string_lossy(), "x = 1\n");
+        let (init, jobs) = (module("__init__.py"), module("jobs.py"));
         std::fs::remove_dir_all(&tmp).ok();
         assert_eq!(init.packages, vec!["pkg".to_string()]);
         assert_eq!(jobs.packages, vec!["pkg.jobs".to_string()]);
