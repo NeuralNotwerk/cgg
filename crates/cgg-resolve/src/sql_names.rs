@@ -191,12 +191,14 @@ fn bind<'r>(
             found = fits;
         }
     }
+    // The caller's own file defines one the call fits: that is the callee,
+    // whatever the other migrations' versions of it look like.
+    if found.iter().any(|r| r.file == here) {
+        found.retain(|r| r.file == here);
+    }
     // Copies of one routine (a migration that redefines it, a sample per
-    // directory): this file's, else the nearest.
+    // directory): the nearest of each signature.
     let shared = |r: &Routine| {
-        if r.file == here {
-            return usize::MAX;
-        }
         here_path
             .split('/')
             .zip(r.path.split('/'))
@@ -221,7 +223,7 @@ fn bind<'r>(
         Some(Uncertainty::Overloads)
     } else if found.len() > 1 || before > 1 && !own {
         Some(Uncertainty::Candidates)
-    } else if !stated && !(bare && own) || bare && !own {
+    } else if !(if bare { own } else { stated }) {
         // Found by its name alone: a schema only one side writes, or a
         // bare name another file defines.
         Some(Uncertainty::NameOnly)

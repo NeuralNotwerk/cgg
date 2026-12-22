@@ -111,6 +111,9 @@ export declare class Graph {
  * const g = await cgg.analyze("./src");
  * console.log(g.toMermaid());
  * ```
+ *
+ * Every mistake in the arguments rejects the promise, a wrongly typed
+ * option included; nothing is thrown at the call.
  */
 export declare function analyze(paths: string | Array<string>, options?: AnalyzeOptions | undefined | null): Promise<Graph>
 

@@ -318,3 +318,29 @@ fn triggers_call_their_function_and_are_roots() {
         );
     }
 }
+
+/// REGRESSION: a migration history redefines a function with other
+/// signatures; a file that defines the one its call fits calls that one.
+#[test]
+fn a_same_file_definition_wins_over_other_migrations() {
+    let tmp = TempDir::new().unwrap();
+    let body = "RETURNS float AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql;";
+    for i in 0..12 {
+        write(
+            tmp.path(),
+            &format!("m{i}/up.sql"),
+            &format!("CREATE FUNCTION rank(score{i} int, at{i} time) {body}\n"),
+        );
+    }
+    write(
+        tmp.path(),
+        "last/up.sql",
+        &format!(
+            "CREATE FUNCTION rank(score numeric, published time) {body}\n\
+             CREATE FUNCTION scaled(a numeric, b time) RETURNS float AS $$ BEGIN \
+             RETURN rank(a, b); END; $$ LANGUAGE plpgsql;\n"
+        ),
+    );
+    let g = graph(tmp.path(), &[]);
+    assert_eq!(callees(&g, "scaled"), pairs(&[("rank", "high")]));
+}

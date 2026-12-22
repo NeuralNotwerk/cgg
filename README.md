@@ -547,7 +547,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Go | package imports | params, `var T`, `New*()` | Interface methods, func literals | `.go` |
 | Java | import, import static | params, `Type var`, `new Foo()` | Local variable types; Lombok and record members as synthetic call targets, named by the `lombok.config` chain's accessor, `noIsPrefix` and builder-class defaults; `@Delegate` fields expanded into the delegate type's public methods | `.java`, JSP `.jsp` `.jspf` `.jspx` `.tag` `.tagx` |
 | Apex | none (classes are global) | params, `Type var`, `new Foo()` | Local variable types | `.cls` (not LaTeX), `.trigger` |
-| SQL (procedural) | none (schemas are global) | — | Db2 SQL PL, PL/pgSQL, T-SQL, MySQL `CREATE PROCEDURE`/`FUNCTION`/`TRIGGER`; `CALL`, `EXEC`, `PERFORM`, function calls; `dynamic-sql` attribute (`:parameter` when built from a parameter); top-level script calls under `--module-scope-calls`; reached from C/C++ `EXEC SQL CALL` (`embedded-sql` FFI edge) and from a labelled SQL call in any host language that names the procedure or function (`host-sql` FFI edge, names compared ignoring case; see [SQL labelling](#sql-labelling)) | `.sql` `.db2` `.sqlsp` |
+| SQL (procedural) | none (a call's schema, else the caller's, `dbo`/`public`) | — | Db2 SQL PL, PL/pgSQL, T-SQL, MySQL `CREATE PROCEDURE`/`FUNCTION`/`TRIGGER` (a trigger calls its function); `CALL`, `EXEC`, `PERFORM`, function calls; `dynamic-sql` attribute (`:parameter` when built from a parameter); top-level script calls under `--module-scope-calls`; reached from C/C++ `EXEC SQL CALL` (`embedded-sql` FFI edge) and from a labelled SQL call in any host language that names the procedure or function (`host-sql` FFI edge, names compared ignoring case; see [SQL labelling](#sql-labelling)) | `.sql` `.db2` `.sqlsp` |
 | Kotlin | import, as alias | params, `val x: T`, `Foo()` | Class-as-constructor | `.kt` `.kts` |
 | Lean 4 | import, open | — | def/theorem/abbrev/instance, structures/inductives, tactic lemma refs; macro/typeclass edges need the kernel | `.lean` |
 | C | `#include` transitive (depth 8) | — | Macros as callables; embedded SQL (`EXEC SQL CALL p` → the SQL procedure, `PREPARE` → `dynamic-sql`) | `.c` `.h` `.sqc` `.pgc` |
@@ -1436,7 +1436,8 @@ Two limits, both stated by the tool rather than left to be discovered:
 
 - A saved graph is the **post-query** graph of the run that wrote it.
   Replaying a filtered document can only narrow it further; cgg detects
-  that case (its metrics outnumber its contents) and warns.
+  that case and warns. The document's `metrics` describe what it holds;
+  the whole run's are under `metrics.before_query`.
 - Options needing analysis-time facts the document does not carry —
   `--dead-code` / `--why-live` / `--write-roots`, `--report-unreferenced`,
   `--since`, `--lang`, `--include-external` / `--include-stdlib`,
@@ -1769,7 +1770,9 @@ A call counts when all of these hold (`cgg_core::stdlib::SQL_TEXT_APIS`,
 read by `cgg_lang::sql_text`):
 
 - the file imports the library (`import sqlite3`, `require('pg')`), or
-  names one of its marker methods (Prisma's `$queryRaw` family);
+  names one of its marker methods (Prisma's `$queryRaw` family); a file
+  importing only the library's errors counts only for calls through a
+  driver's own object (`cursor.execute(…)`, `createStatement()`);
 - the callee is one of that library's SQL calls, in the receiver shape it
   takes (`cur.execute(…)`, `pool.query(…)`, `` sql`…` ``, `text("…")`);
 - the text reads as SQL: a literal, a concatenation of literals and
@@ -1783,12 +1786,15 @@ read by `cgg_lang::sql_text`):
 `execute("x")` on an object of an unrelated library, prose (`"Select a
 file."`) and ORM builders with no SQL text (`session.query(User)`,
 `Model.objects.filter(…)`, SQLAlchemy `session.execute(select(User))`)
-are not labelled.
+are not labelled. When a file imports several libraries with the same
+call, the receiver decides which one it is (`psycopg2.connect(…)`'s cursor
+is psycopg2's).
 
 The SQL is read with the same token grammar as `.sql` files. A procedure
 or function it calls (`CALL p`, `EXEC p`, `{call p(?)}`, `callproc("p")`,
 `SELECT f(x)`) that the tree defines in SQL is an edge from the host
-function, `Via::Ffi("host-sql")` (names compared ignoring case; builtins
+function, `Via::Ffi("host-sql")` (names compared ignoring case, a written
+schema respected; builtins
 and system schemas bind nothing; copies narrow to the nearest at
 `medium`), so a migration's functions are reached from the code that
 calls them. `EXEC SQL` statements of C/C++ embedded-SQL hosts are

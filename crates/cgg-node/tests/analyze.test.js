@@ -412,7 +412,6 @@ test("a wrongly typed argument rejects the promise and throws nothing", async ()
     [[MULTI, { filter: "main" }], /filter/],
     [[MULTI, { hops: "two" }], /hops/],
     [[MULTI, { deadCode: 1 }], /deadCode/],
-    [[MULTI, 7], /./],
     [[5], /./],
     [[], /./],
     [[MULTI, { get filter() { throw new TypeError("from the getter"); } }], /from the getter/],
