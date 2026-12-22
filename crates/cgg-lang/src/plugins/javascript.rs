@@ -1620,6 +1620,7 @@ impl<'a> JsWalker<'a> {
         } else {
             self.qn(&simple)
         };
+        self.record_object_member(node, &simple);
         let (sl, el) = line_range(node);
         let preceding = super::attrs::collect_with_preceding_start(node, self.source);
         self.facts.definitions.push(DefRecord {
@@ -1643,6 +1644,92 @@ impl<'a> JsWalker<'a> {
             decl_start: preceding.1,
             base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
+        });
+    }
+
+    /// Where a method of an object literal sits, for the rules that read
+    /// members by their place in an options object
+    /// (`rules::OBJECT_MEMBERS`): Vue's `methods: { save() {} }`, a menu
+    /// item's `{ label, click() {} }`. See [`crate::OBJECT_MEMBER_KIND`].
+    fn record_object_member(&mut self, method: Node, name: &str) {
+        // As many objects as `computed: { total: { get() {} } }` needs.
+        const LEVELS: usize = 3;
+        let Some(mut obj) = method.parent().filter(|p| p.kind() == "object") else {
+            return;
+        };
+        let mut levels: Vec<(String, Vec<String>)> = Vec::new();
+        while levels.len() < LEVELS {
+            let mut keys = Vec::new();
+            let mut c = obj.walk();
+            for m in obj.named_children(&mut c) {
+                let key = match m.kind() {
+                    "pair" => m.child_by_field_name("key"),
+                    "method_definition" => m.child_by_field_name("name"),
+                    "shorthand_property_identifier" => Some(m),
+                    _ => None,
+                };
+                if let Some(k) = key {
+                    keys.push(super::registrar::unquote(self.text(k)));
+                }
+            }
+            let mut value = obj;
+            let mut up = obj.parent();
+            while let Some(p) = up.filter(|p| {
+                matches!(
+                    p.kind(),
+                    "parenthesized_expression" | "as_expression" | "satisfies_expression"
+                )
+            }) {
+                value = p;
+                up = p.parent();
+            }
+            let held = |field: &str| {
+                up.and_then(|p| p.child_by_field_name(field))
+                    .is_some_and(|v| v.id() == value.id())
+            };
+            match up.map(|p| p.kind()) {
+                Some("pair") if held("value") => {
+                    let pair = up.expect("matched above");
+                    let key = pair
+                        .child_by_field_name("key")
+                        .map(|k| super::registrar::unquote(self.text(k)))
+                        .unwrap_or_default();
+                    levels.push((key, keys));
+                    match pair.parent().filter(|p| p.kind() == "object") {
+                        Some(o) => obj = o,
+                        None => break,
+                    }
+                }
+                Some("variable_declarator") if held("value") => {
+                    let var = up
+                        .and_then(|p| p.child_by_field_name("name"))
+                        .map(|n| self.text(n).to_string())
+                        .unwrap_or_default();
+                    levels.push((format!("={var}"), keys));
+                    break;
+                }
+                _ => {
+                    levels.push((String::new(), keys));
+                    break;
+                }
+            }
+        }
+        if !cgg_core::frameworks::rules::object_member_is_read(
+            name,
+            levels.iter().map(|(k, _)| k.as_str()),
+        ) {
+            return;
+        }
+        let detail: Vec<String> = levels
+            .iter()
+            .map(|(k, keys)| format!("{k}\t{}", keys.join(",")))
+            .collect();
+        self.facts.view_refs.push(cgg_core::ViewRef {
+            kind: crate::OBJECT_MEMBER_KIND.to_string(),
+            name: name.to_string(),
+            site_line: (method.start_position().row as u32) + 1,
+            site_byte: method.start_byte() as u32,
+            detail: detail.join("\n"),
         });
     }
 
@@ -1954,6 +2041,9 @@ impl<'a> JsWalker<'a> {
             }
             let func = value.child_by_field_name("function");
             if func.map(|f| self.text(f)) != Some("require") {
+                // `const app = require('fastify')()`: the module is loaded
+                // and called in place, and nothing here names it.
+                self.record_called_require(func, node);
                 continue;
             }
             // Extract the path from arguments
@@ -2024,6 +2114,38 @@ impl<'a> JsWalker<'a> {
                 _ => {}
             }
         }
+    }
+
+    /// The package a declaration calls as it loads it
+    /// (`require('fastify')({ logger: true })`), recorded like a
+    /// side-effect import: it proves what the file uses and binds no name.
+    /// Not a module of the tree's own, whose edges a name must carry.
+    fn record_called_require(&mut self, func: Option<Node>, node: Node) {
+        let Some(call) = func.filter(|f| f.kind() == "call_expression") else {
+            return;
+        };
+        if call.child_by_field_name("function").map(|f| self.text(f)) != Some("require") {
+            return;
+        }
+        let Some(arg) = call
+            .child_by_field_name("arguments")
+            .and_then(|a| a.named_child(0))
+            .filter(|a| a.kind() == "string")
+        else {
+            return;
+        };
+        let path = self.unquote(arg);
+        if path.is_empty() || path.starts_with(['.', '/']) {
+            return;
+        }
+        self.facts.imports.push(ImportRecord {
+            scope: None,
+            kind: "import".into(),
+            path,
+            alias: String::new(),
+            site_line: (node.start_position().row as u32) + 1,
+            site_byte: node.start_byte() as u32,
+        });
     }
 
     fn record_import(&mut self, node: Node) {

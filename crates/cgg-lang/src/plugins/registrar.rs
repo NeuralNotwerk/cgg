@@ -962,12 +962,15 @@ pub(crate) fn enclosing_object_route(
 
 /// The route a JS/TS route object states: the `path` (hapi) or `url`
 /// (Fastify) of `{ method: 'GET', path: '/x', handler }`, a URL path
-/// beside a `method`, `handler` or `options` key.
+/// beside a `method`, `handler` or `options` key, behind the one HTTP
+/// method the object names (`GET /x`); of several (`method: ['PUT',
+/// 'PATCH']`) or any (`'*'`), the path alone.
 pub(crate) fn object_route(obj: Node, source: &[u8]) -> Option<String> {
     if obj.kind() != "object" {
         return None;
     }
     let mut path = None;
+    let mut method = None;
     let mut routed = false;
     let mut c = obj.walk();
     for pair in obj.named_children(&mut c) {
@@ -990,11 +993,24 @@ pub(crate) fn object_route(obj: Node, source: &[u8]) -> Option<String> {
                     .map(unquote)
                     .filter(|p| p.starts_with('/'));
             }
-            "method" | "handler" | "options" => routed = true,
+            "method" => {
+                routed = true;
+                method = pair
+                    .child_by_field_name("value")
+                    .filter(|v| is_kind(*v, STRING_KINDS))
+                    .and_then(|v| v.utf8_text(source).ok())
+                    .map(|v| unquote(v).to_ascii_uppercase())
+                    .filter(|m| m != "*" && LEADING_METHOD_TOKENS.contains(&m.as_str()));
+            }
+            "handler" | "options" => routed = true,
             _ => {}
         }
     }
-    path.filter(|_| routed)
+    let path = path.filter(|_| routed)?;
+    Some(match method {
+        Some(m) => format!("{m} {path}"),
+        None => path,
+    })
 }
 
 /// Languages that construct an object with a bare call of its type
@@ -1186,6 +1202,17 @@ fn route_for(call: Node, source: &[u8]) -> String {
         cur = parent;
     }
     String::new()
+}
+
+/// Whether a JS/TS string names a source file by a relative path
+/// (`home/page.tsx`), which no route does.
+fn names_js_module(language: &str, s: &str) -> bool {
+    matches!(language, "javascript" | "typescript")
+        && !s.starts_with('/')
+        && !s.contains("://")
+        && [".tsx", ".jsx", ".ts", ".js"]
+            .iter()
+            .any(|e| s.ends_with(e))
 }
 
 /// HTTP method names a registration may write before its path: aiohttp's
@@ -1689,7 +1716,11 @@ pub(crate) fn capture(
             }
             if !seen_first_string && (s == route || empty_first) && arg_count > 1 {
                 seen_first_string = true;
-                continue;
+                // React Router's `layout("mail/layout.tsx", [ … ])`: the
+                // one string is the module, whose path is no URL.
+                if !names_js_module(ctx.language, &s) {
+                    continue;
+                }
             }
             out.push(RefRecord {
                 property_read: false,

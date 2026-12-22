@@ -295,11 +295,15 @@ pub fn detect_with_templates(
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-markup");
-                match_markup_bindings(graph, facts, rule, &mut entries);
+                match_markup_bindings(graph, facts, names, rule, &mut entries);
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-file-routes");
                 match_file_routes(graph, facts, rule, &mut entries);
+            }
+            {
+                let _s = cgg_core::profile::span("frameworks::match-object-members");
+                match_object_members(graph, facts, rule, &evidence, &mut entries);
             }
             entries.into_iter()
         })
@@ -2931,7 +2935,7 @@ fn match_file_routes(
             let parent = parents.join("/");
             let beside = router.dirs.iter().any(|(dir, _)| {
                 let prefix = if parent.is_empty() {
-                    format!("{dir}/")
+                    format!("/{dir}/")
                 } else {
                     format!("/{parent}/{dir}/")
                 };
@@ -2942,6 +2946,8 @@ fn match_file_routes(
                         format!("/{p}")
                     };
                     p.contains(&prefix)
+                        || (router.flat_routes
+                            && p.contains(&format!("{}.", prefix.trim_end_matches('/'))))
                 })
             });
             if beside {
@@ -2951,16 +2957,46 @@ fn match_file_routes(
         let Some((exports, route)) = found else {
             continue;
         };
-        // The default export's local name, from the file's export records.
-        let default_local: Option<&str> = f
-            .imports
-            .iter()
-            .filter(|i| i.kind == "local-export")
-            .flat_map(|i| i.alias.split(','))
-            .find_map(|s| {
-                let (local, exported) = s.split_once(" as ")?;
-                (exported.trim() == "default").then(|| local.trim())
-            });
+        // The methods of an object the framework posts to by name
+        // (SvelteKit's `actions`): `default` at the route itself.
+        for (_, var) in router.action_objects.iter().filter(|(st, _)| *st == stem) {
+            let key = format!("={var}");
+            for v in &f.view_refs {
+                if v.kind != cgg_lang::OBJECT_MEMBER_KIND
+                    || object_levels(&v.detail).first().map(|(k, _)| *k)
+                        != Some(key.as_str())
+                {
+                    continue;
+                }
+                let ids = by_file.get(&(f.file, v.name.as_str()));
+                for id in ids.into_iter().flatten() {
+                    let Some(c) = graph
+                        .callables
+                        .get(id)
+                        .filter(|c| c.start_byte == v.site_byte)
+                    else {
+                        continue;
+                    };
+                    out.push(FrameworkEntry {
+                        framework: rule.id.clone(),
+                        kind: rule.kind,
+                        shape: EntryShape::ModulePath,
+                        route: if v.name == "default" {
+                            format!("POST {route}")
+                        } else {
+                            format!("POST {route}?/{}", v.name)
+                        },
+                        target: *id,
+                        target_name: c.qualified_name.clone(),
+                        evidence: format!("{path} exports `{var}`"),
+                        file: c.file,
+                        site_line: c.start_line,
+                        node: rule.node,
+                    });
+                }
+            }
+        }
+        let default_local = default_export_name(f);
         for export in exports.iter() {
             let name = if *export == "default" {
                 match default_local {
@@ -3001,6 +3037,108 @@ fn match_file_routes(
             }
         }
     }
+}
+
+/// The objects around an object-literal method
+/// (`cgg_lang::OBJECT_MEMBER_KIND`), innermost first: the key each is the
+/// value of, and its own keys.
+fn object_levels(detail: &str) -> Vec<(&str, Vec<&str>)> {
+    detail
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(key, keys)| (key, keys.split(',').collect()))
+        .collect()
+}
+
+/// Object-literal methods a framework calls by their place in an options
+/// object ([`rules::OBJECT_MEMBERS`]): the members of a Vue component's
+/// `methods`, an Electron menu item's `click`.
+fn match_object_members(
+    graph: &Graph,
+    facts: &[FileFacts],
+    rule: &FrameworkRule,
+    evidence: &Detection,
+    out: &mut Vec<FrameworkEntry>,
+) {
+    let tables: Vec<&rules::ObjectMembers> = rules::OBJECT_MEMBERS
+        .iter()
+        // A file router reads its own (`FileRouter::action_objects`).
+        .filter(|m| m.id == rule.id && !m.sections.iter().any(|s| s.starts_with('=')))
+        .collect();
+    if tables.is_empty() {
+        return;
+    }
+    let mut wanted: BTreeMap<(FileId, u32), String> = BTreeMap::new();
+    for f in facts.iter().filter(|f| f.language == rule.language) {
+        let carries = evidence.file_carries(&rule.id, &rule.language, f.file);
+        for v in &f.view_refs {
+            if v.kind != cgg_lang::OBJECT_MEMBER_KIND {
+                continue;
+            }
+            let levels = object_levels(&v.detail);
+            let hit = tables.iter().find_map(|m| {
+                if !m.members.is_empty() && !m.members.contains(&v.name.as_str()) {
+                    return None;
+                }
+                // The options object, and the key in it that led here.
+                let (options, key) = if m.sections.is_empty() {
+                    (levels.first()?, v.name.as_str())
+                } else {
+                    let at = levels
+                        .iter()
+                        .take(2)
+                        .position(|(k, _)| m.sections.contains(k))?;
+                    (levels.get(at + 1)?, levels[at].0)
+                };
+                let placed = options.1.iter().any(|k| *k != key && m.beside.contains(k));
+                (placed || (m.evidence_suffices && carries)).then_some(key)
+            });
+            if let Some(key) = hit {
+                let evidence = if key == v.name {
+                    format!("`{key}` of an options object")
+                } else {
+                    format!("`{}` under `{key}` of an options object", v.name)
+                };
+                wanted.insert((f.file, v.site_byte), evidence);
+            }
+        }
+    }
+    if wanted.is_empty() {
+        return;
+    }
+    for (id, node) in &graph.callables {
+        if node.synthetic || node.language != rule.language {
+            continue;
+        }
+        let Some(evidence) = wanted.get(&(node.file, node.start_byte)) else {
+            continue;
+        };
+        out.push(FrameworkEntry {
+            framework: rule.id.clone(),
+            kind: rule.kind,
+            shape: EntryShape::BaseType,
+            route: String::new(),
+            target: *id,
+            target_name: node.qualified_name.clone(),
+            evidence: evidence.clone(),
+            file: node.file,
+            site_line: node.start_line,
+            node: rule.node,
+        });
+    }
+}
+
+/// The local name of a JS/TS module's default export, from its export
+/// records.
+fn default_export_name(f: &FileFacts) -> Option<&str> {
+    f.imports
+        .iter()
+        .filter(|i| i.kind == "local-export")
+        .flat_map(|i| i.alias.split(','))
+        .find_map(|s| {
+            let (local, exported) = s.split_once(" as ")?;
+            (exported.trim() == "default").then(|| local.trim())
+        })
 }
 
 /// Routes a rule's route-less registrations by the file they sit in
@@ -3098,6 +3236,7 @@ const NEXT_LIKE_METHOD: &[&str] =
 fn match_markup_bindings(
     graph: &Graph,
     facts: &[FileFacts],
+    names: &NameIndex,
     rule: &FrameworkRule,
     out: &mut Vec<FrameworkEntry>,
 ) {
@@ -3105,11 +3244,41 @@ fn match_markup_bindings(
     if kinds.is_empty() {
         return;
     }
+    let entry = |id: CallableId,
+                 node: &cgg_core::graph::CallableNode,
+                 b: &cgg_core::MarkupBinding| {
+        FrameworkEntry {
+            framework: rule.id.clone(),
+            kind: rule.kind,
+            shape: EntryShape::Registrar,
+            route: b.event.clone(),
+            target: id,
+            target_name: node.qualified_name.clone(),
+            evidence: format!(
+                "{}=\"{}\" in {} markup line {}",
+                b.event, b.handler, b.kind, b.line
+            ),
+            file: node.file,
+            site_line: node.start_line,
+            node: rule.node,
+        }
+    };
     let mut wanted: HashMap<(FileId, &str), Vec<&cgg_core::MarkupBinding>> =
         HashMap::new();
     for f in facts.iter().filter(|f| f.language == rule.language) {
         for b in &f.markup_bindings {
-            if kinds.contains(&b.kind.as_str()) {
+            if !kinds.contains(&b.kind.as_str()) {
+                continue;
+            }
+            // `Store.save`: a member of the class a field is declared as,
+            // looked up like any handler named by its class.
+            if let Some((class, member)) = b.handler.split_once('.') {
+                if let Some(id) = names.by_owner_method(Some(class), member, f.file)
+                    && let Some(node) = graph.callables.get(&id)
+                {
+                    out.push(entry(id, node, b));
+                }
+            } else {
                 wanted
                     .entry((f.file, b.handler.as_str()))
                     .or_default()
@@ -3128,21 +3297,7 @@ fn match_markup_bindings(
             continue;
         };
         for b in list {
-            out.push(FrameworkEntry {
-                framework: rule.id.clone(),
-                kind: rule.kind,
-                shape: EntryShape::Registrar,
-                route: b.event.clone(),
-                target: *id,
-                target_name: node.qualified_name.clone(),
-                evidence: format!(
-                    "{}=\"{}\" in {} markup line {}",
-                    b.event, b.handler, b.kind, b.line
-                ),
-                file: node.file,
-                site_line: node.start_line,
-                node: rule.node,
-            });
+            out.push(entry(*id, node, b));
         }
     }
 }
@@ -6490,15 +6645,46 @@ fn match_registrars(
             // a callable. `new Worker('./jobs/resize.js')` is the only
             // reference to that file anywhere, so without this the
             // entire module reads as dead.
+            let module_exports =
+                rules::registrar_module_exports(&rule.id, &rule.language);
+            let module_path = if module_exports.is_some() && !r.name.starts_with('.') {
+                Cow::Owned(format!("./{}", r.name))
+            } else {
+                Cow::Borrowed(r.name.as_str())
+            };
             if is_string
-                && let Some(target_file) = resolve_module_path(graph, f.file, &r.name)
+                && let Some(target_file) =
+                    resolve_module_path(graph, f.file, &module_path)
             {
+                // The exports the framework names, `default` by its local
+                // name.
+                let called: Option<Vec<&str>> = module_exports.map(|names| {
+                    let default = facts
+                        .iter()
+                        .find(|t| t.file == target_file)
+                        .and_then(default_export_name);
+                    names
+                        .iter()
+                        .filter(|n| **n != "default")
+                        .copied()
+                        .chain(default)
+                        .collect()
+                });
                 let mut any = false;
                 for (id, node) in &graph.callables {
                     if node.file != target_file || node.synthetic {
                         continue;
                     }
-                    if !is_module_surface(node, facts, target_file, called_in_file) {
+                    let entered = match &called {
+                        Some(names) => {
+                            node.simple_name == node.qualified_name
+                                && names.contains(&node.simple_name.as_str())
+                        }
+                        None => {
+                            is_module_surface(node, facts, target_file, called_in_file)
+                        }
+                    };
+                    if !entered {
                         continue;
                     }
                     any = true;
@@ -6506,7 +6692,11 @@ fn match_registrars(
                         framework: rule.id.clone(),
                         kind: rule.kind,
                         shape: EntryShape::ModulePath,
-                        route: format!("{}(\"{}\")", verb, r.name),
+                        route: if called.is_some() && !r.route.is_empty() {
+                            format!("{}(\"{}\")", verb, r.route)
+                        } else {
+                            format!("{}(\"{}\")", verb, r.name)
+                        },
                         target: *id,
                         target_name: node.qualified_name.clone(),
                         evidence: format!(
@@ -6571,9 +6761,22 @@ fn match_registrars(
                     verb,
                 );
             let constructed = rules::constructed_methods(&rule.id, &rule.language);
+            // A resource registrar names its controller by value or by
+            // string (`'PostsController'`, the path before it dropped).
+            let actions = rules::registrar_action_methods(&rule.id, &rule.language, verb);
+            let type_owner = if is_string && !actions.is_empty() {
+                r.name
+                    .rsplit('/')
+                    .next()
+                    .filter(|n| n.starts_with(|c: char| c.is_ascii_uppercase()))
+                    .map(str::to_string)
+            } else {
+                type_owner
+            };
             if let Some(type_owner) = type_owner.filter(|_| {
-                is_value
-                    && (members || !rule.methods.is_empty() || !constructed.is_empty())
+                (is_value
+                    && (members || !rule.methods.is_empty() || !constructed.is_empty()))
+                    || !actions.is_empty()
             }) {
                 let mut any = false;
                 let public = if members
@@ -6591,7 +6794,10 @@ fn match_registrars(
                     Vec::new()
                 };
                 let named = rule.methods.iter().map(String::as_str);
-                let named = named.chain(constructed.iter().copied()).map(|m| (m, None));
+                let named = named
+                    .chain(constructed.iter().copied())
+                    .chain(actions.iter().copied())
+                    .map(|m| (m, None));
                 for (m, member) in
                     public.iter().map(|(m, id)| (*m, Some(*id))).chain(named)
                 {
@@ -6859,7 +7065,15 @@ fn match_registrars(
                     let decoded = decode_string_target(&r.name, &rule.language).filter(
                         |(owner, _)| {
                             if qualified {
-                                return owner.is_some() && !r.name.contains('.');
+                                return owner.as_deref().is_some_and(|o| {
+                                    !r.name.contains('.')
+                                        || (rules::string_targets_class_dot(
+                                            &rule.id,
+                                            &rule.language,
+                                        ) && o.starts_with(|c: char| {
+                                            c.is_ascii_uppercase()
+                                        }))
+                                });
                             }
                             // `module.function` only for rules naming handlers so.
                             owner.is_none()

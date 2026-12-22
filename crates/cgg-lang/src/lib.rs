@@ -364,6 +364,14 @@ pub const WRAPPER_SITE_KIND: &str = "registrar-wrapper-site";
 /// declaring them ([`route_constant_in`]).
 pub const ROUTE_CONSTANT_KIND: &str = "route-constant";
 
+/// `ViewRef::kind` of a method written in a JS/TS object literal under a
+/// key a rule reads (`rules::OBJECT_MEMBERS`): `name` the member,
+/// `site_byte` its definition's first byte, `detail` one line per object
+/// around it, innermost first, `<key the object is the value of>\t<its
+/// own keys, comma-separated>`; the outermost object of a variable has
+/// the variable's name as its key, prefixed `=`.
+pub const OBJECT_MEMBER_KIND: &str = "object-member";
+
 /// The URL path the constant `name` holds in `text`, as a member of the
 /// object `owner` when it is one (`ROUTES` of `ROUTES.users`).
 pub fn route_constant_in(text: &str, owner: Option<&str>, name: &str) -> Option<String> {
