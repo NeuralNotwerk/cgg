@@ -1092,6 +1092,16 @@ fn constructed_type(
         .then_some(name)
 }
 
+/// The first type argument a callee is written with (`ChatHub` of
+/// `app.MapHub<ChatHub>`).
+fn type_argument(callee: Node) -> Option<Node> {
+    let name = callee.child_by_field_name("name").unwrap_or(callee);
+    let mut c = name.walk();
+    name.named_children(&mut c)
+        .find(|n| n.kind() == "type_argument_list")?
+        .named_child(0)
+}
+
 /// A written type's name: its last path segment, type arguments dropped
 /// (`pkg.Acts` -> `Acts`, `Box<T>` -> `Box`, `List[int]` -> `List`).
 fn type_name_of(text: &str) -> String {
@@ -1499,6 +1509,23 @@ pub(crate) fn capture(
     if let Some(target) = through_wrapper(ctx, call, source, context) {
         let whole = curried_outer(call).unwrap_or(call);
         captured.wrappers.push(wrapper_site(target, whole));
+    }
+    // C# `app.MapHub<ChatHub>("/chat")`: the hub is the type argument.
+    if cgg_core::frameworks::rules::registrars_take_type_arguments(ctx.language)
+        .contains(&last_segment(context.trim()))
+        && let Some(arg) = callee_of(call).and_then(type_argument)
+        && let Ok(text) = arg.utf8_text(source)
+    {
+        out.push(RefRecord {
+            slot: cgg_core::QUALIFIER_SLOT.to_string(),
+            ..value_record(
+                &type_name_of(text),
+                (arg.start_position().row as u32) + 1,
+                arg.start_byte() as u32,
+                context,
+                &route_for(call, source),
+            )
+        });
     }
     // `r.Handle("/x", http.HandlerFunc(f))`: the conversion is the
     // handler of the registration around it, which captures `f` itself.
@@ -2300,8 +2327,14 @@ fn collect_value_refs(
     if admits(ctx, context)
         && let Some(ty) = constructed_type(ctx, arg, source)
     {
+        // Go's `&orders.Activities{}`: every package may declare one.
+        let package = (ctx.language == "go")
+            .then(|| arg.child_by_field_name("type")?.utf8_text(source).ok())
+            .flatten()
+            .and_then(|t| Some(t.split_once('.')?.0.trim().to_string()));
         out.push(RefRecord {
             slot: cgg_core::QUALIFIER_SLOT.to_string(),
+            receiver_module: package,
             ..value_record(&ty, line, arg.start_byte() as u32, context, route)
         });
         return;

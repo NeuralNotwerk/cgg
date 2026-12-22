@@ -47,6 +47,7 @@ pub mod trpc;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
 
 use rayon::prelude::*;
 
@@ -5927,6 +5928,67 @@ fn module_relates_to_detect(module: &str, rule: &FrameworkRule) -> bool {
     })
 }
 
+/// The public methods, by name, of the one type `ty` a registration in `f`
+/// can mean: declared under `qualifier` when the type is written with one,
+/// and of several copies (a hub per sample application) the one whose
+/// directory shares most with `f`'s. Two equally near name neither.
+fn public_members_of<'g>(
+    graph: &'g Graph,
+    by_owner: &HashMap<&str, Vec<CallableId>>,
+    f: &FileFacts,
+    qualifier: Option<&str>,
+    ty: &str,
+) -> Vec<(&'g str, CallableId)> {
+    let last = last_segment(ty);
+    let qualifier = qualifier.or_else(|| {
+        let head = ty.strip_suffix(last)?.trim_end_matches(['.', ':']);
+        (!head.is_empty()).then(|| last_segment(head))
+    });
+    // One copy: the type's full name and the directory declaring it.
+    let mut copies: BTreeMap<(&str, Option<&Path>), Vec<(&str, CallableId)>> =
+        BTreeMap::new();
+    for id in by_owner.get(last).into_iter().flatten() {
+        let Some(n) = graph.callables.get(id) else {
+            continue;
+        };
+        let owner = n
+            .qualified_name
+            .strip_suffix(n.simple_name.as_str())
+            .unwrap_or("")
+            .trim_end_matches(['.', ':']);
+        if qualifier.is_some_and(|q| {
+            let head = owner.strip_suffix(last).unwrap_or("");
+            last_segment(head.trim_end_matches(['.', ':'])) != q
+        }) || n.synthetic
+            || n.kind == CallableKind::Constructor
+            || !declared_public_instance_member(n)
+        {
+            continue;
+        }
+        let dir = graph.files.get(&n.file).and_then(|r| r.path.parent());
+        copies
+            .entry((owner, dir))
+            .or_default()
+            .push((n.simple_name.as_str(), *id));
+    }
+    let near = |dir: Option<&Path>| -> usize {
+        dir.map_or(0, |d| {
+            d.components()
+                .zip(f.path.components())
+                .take_while(|(a, b)| a == b)
+                .count()
+        })
+    };
+    let best = copies.keys().map(|(_, d)| near(*d)).max();
+    let mut nearest = copies
+        .into_iter()
+        .filter(|((_, d), _)| Some(near(*d)) == best);
+    match (nearest.next(), nearest.next()) {
+        (Some((_, members)), None) => members,
+        _ => Vec::new(),
+    }
+}
+
 /// **Shapes B, C and E** — the handler sits in argument position.
 ///
 /// All three arrive as `RefRecord`s carrying a `context` (the registrar
@@ -5957,6 +6019,7 @@ fn match_registrars(
     // Each file's parameters and locals, built when a handler named bare
     // must be told from a value binding of that name.
     let mut file_locals: HashMap<FileId, crate::scope::FileLocals> = HashMap::new();
+    let mut members_by_owner: Option<HashMap<&str, Vec<CallableId>>> = None;
 
     // Walk only the references whose verb some registrar of THIS rule
     // names, instead of every reference in the tree once per rule.
@@ -6436,13 +6499,50 @@ fn match_registrars(
             } else {
                 None
             };
-            if let Some(type_owner) =
-                type_owner.filter(|_| is_value && !rule.methods.is_empty())
-            {
+            // …or whose every public member is called, or whose entry
+            // methods only an object handed over has
+            // (`rules::constructed_methods`).
+            let members = is_value
+                && eq_any_ci(
+                    rules::registrars_enter_public_members(&rule.id, &rule.language),
+                    verb,
+                );
+            let constructed = rules::constructed_methods(&rule.id, &rule.language);
+            if let Some(type_owner) = type_owner.filter(|_| {
+                is_value
+                    && (members || !rule.methods.is_empty() || !constructed.is_empty())
+            }) {
                 let mut any = false;
-                for m in &rule.methods {
-                    let Some(target) = index
-                        .by_owner_method(Some(&type_owner), m, f.file)
+                let public = if members
+                    && (r.slot == cgg_core::QUALIFIER_SLOT || held.is_some())
+                {
+                    public_members_of(
+                        graph,
+                        members_by_owner
+                            .get_or_insert_with(|| index.members_by_owner(graph)),
+                        f,
+                        r.receiver_module.as_deref(),
+                        &type_owner,
+                    )
+                } else {
+                    Vec::new()
+                };
+                let named = rule.methods.iter().map(String::as_str);
+                let named = named.chain(constructed.iter().copied()).map(|m| (m, None));
+                for (m, member) in
+                    public.iter().map(|(m, id)| (*m, Some(*id))).chain(named)
+                {
+                    let Some(target) = member
+                        .or_else(|| index.by_owner_method(Some(&type_owner), m, f.file))
+                        .or_else(|| {
+                            // The package the object's type is written with.
+                            let q = r.receiver_module.as_deref()?;
+                            index.by_owner_path_method(
+                                graph,
+                                &format!("{q}.{type_owner}"),
+                                m,
+                            )
+                        })
                         .or_else(|| {
                             // A held value's type as written may carry its
                             // package (`ipn.Listener`): the owner declared
@@ -7382,6 +7482,18 @@ impl NameIndex {
             owners_by_method,
             by_stem_method,
         }
+    }
+
+    /// Every method by its owner, in graph order.
+    fn members_by_owner(&self, graph: &Graph) -> HashMap<&str, Vec<CallableId>> {
+        let mut out: HashMap<&str, Vec<CallableId>> = HashMap::new();
+        for ((owner, _), ids) in &self.by_owner_method {
+            out.entry(owner.as_str()).or_default().extend(ids);
+        }
+        for ids in out.values_mut() {
+            ids.sort_by_key(|id| graph.callables.get_index_of(id));
+        }
+        out
     }
 
     /// The one definition of `name` whose owner (the segment before its

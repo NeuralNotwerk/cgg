@@ -7153,7 +7153,6 @@ pub const SPECS: &[RuleSpec] = &[
             "MapPatch",
             "MapMethods",
             "MapGroup",
-            "MapHub",
         ],
         base_types: NONE,
         methods: NONE,
@@ -9667,7 +9666,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &["MapGrpcService"],
         base_types: &["$.$Base"],
         methods: NONE,
         string_targets: false,
@@ -27124,7 +27123,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: &["Tool", "McpTool", "McpResource", "McpPrompt", "McpComplete"],
-        registrars: NONE,
+        registrars: &["FunctionToolCallback.builder"],
         base_types: &["ToolCallback", "FunctionCallback"],
         methods: &["call"],
         string_targets: false,
@@ -27142,7 +27141,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: &["Tool", "McpTool", "McpResource", "McpPrompt", "McpComplete"],
-        registrars: NONE,
+        registrars: &["FunctionToolCallback.builder"],
         base_types: &["ToolCallback", "FunctionCallback"],
         methods: &["call"],
         string_targets: false,
@@ -28282,7 +28281,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &["MapHub"],
         base_types: &["Hub", "DynamicHub", "HubWithPresence"],
         methods: NONE,
         string_targets: false,
@@ -32978,6 +32977,52 @@ pub fn foreign_receivers(id: &str, language: &str) -> ForeignReceivers {
         ("node-event-emitter", "javascript" | "typescript") => ForeignReceivers::Any,
         ("django-hooks", "python") => ForeignReceivers::Objects,
         _ => ForeignReceivers::Refused,
+    }
+}
+
+/// The methods a framework calls on an object handed to one of the rule's
+/// registrars (`r.Handle("/x", &Files{})`, `c.AddJob(spec, job)`), for a
+/// rule whose `methods` cannot name them: those would also be entered on
+/// a base type, or make the rule's detection read every type's members.
+pub fn constructed_methods(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        // An `http.Handler`.
+        ("gorilla-mux" | "chi" | "httprouter", "go") => &["ServeHTTP"],
+        ("robfig-cron", "go") => &["Run"],
+        // `lambda.StartHandler(h)`: a `lambda.Handler`.
+        ("aws-lambda-go", "go") => &["Invoke"],
+        // `socket.on("x", new ChatListener())`: `Emitter.Listener` of the
+        // client, `DataListener` of the server.
+        ("socket-io", "java") => &["call", "onData"],
+        // `FunctionToolCallback.builder("x", new Weather())`: a
+        // `Function`/`BiFunction`, `Consumer` or `Supplier`.
+        ("spring-ai", "java") => &["apply", "accept", "get"],
+        ("spring-ai", "kotlin") => &["apply", "accept", "get", "invoke"],
+        _ => NONE,
+    }
+}
+
+/// Registrar verbs whose object or type argument has every public method
+/// called: Temporal's `w.RegisterActivity(&Activities{})`, a SignalR hub
+/// (`app.MapHub<ChatHub>("/chat")`), a gRPC service
+/// (`app.MapGrpcService<Greeter>()`).
+pub fn registrars_enter_public_members(
+    id: &str,
+    language: &str,
+) -> &'static [&'static str] {
+    match (id, language) {
+        ("temporal", "go") => &["RegisterActivity"],
+        ("signalr", "csharp") => &["MapHub"],
+        ("grpc-dotnet", "csharp") => &["MapGrpcService"],
+        _ => NONE,
+    }
+}
+
+/// Registrar verbs that name what they register as a type argument.
+pub fn registrars_take_type_arguments(language: &str) -> &'static [&'static str] {
+    match language {
+        "csharp" => &["MapHub", "MapGrpcService"],
+        _ => NONE,
     }
 }
 

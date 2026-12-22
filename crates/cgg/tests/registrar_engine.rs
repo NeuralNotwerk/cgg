@@ -442,3 +442,74 @@ fn a_wrapper_of_a_wrapper_registers_from_a_file_without_the_framework() {
         assert!(got.iter().any(|e| e.ends_with(want)), "{want}: {got:#?}");
     }
 }
+
+/// An object handed to a registrar enters the methods the framework calls
+/// on it, under rules whose rows name none; a type argument is one too.
+#[test]
+fn constructed_handler_objects_enter_their_methods() {
+    let tmp = tree(&[
+        (
+            "g/m.go",
+            "package main\nimport (\n\t\"github.com/gorilla/mux\"\n\
+             \t\"github.com/robfig/cron/v3\"\n\t\"github.com/aws/aws-lambda-go/lambda\"\n\
+             \t\"go.temporal.io/sdk/worker\"\n\t\"x/orders\"\n)\n\
+             type Files struct{}\nfunc (f *Files) ServeHTTP(w W, r *R) {}\n\
+             func (f *Files) Close() {}\n\
+             type Sweep struct{}\nfunc (s Sweep) Run() {}\n\
+             type Fn struct{}\nfunc (f *Fn) Invoke(c C, b []byte) ([]byte, error) { return b, nil }\n\
+             func main() {\n\tr := mux.NewRouter()\n\tr.Handle(\"/files\", &Files{})\n\
+             \tc := cron.New()\n\tc.AddJob(\"@daily\", Sweep{})\n\
+             \tlambda.StartHandler(&Fn{})\n\tw := worker.New(nil, \"q\", o)\n\
+             \tw.RegisterActivity(&orders.Activities{})\n}\n",
+        ),
+        (
+            "g/orders/a.go",
+            "package orders\ntype Activities struct{}\n\
+             func (a *Activities) Charge(c C) error { return a.audit() }\n\
+             func (a *Activities) audit() error { return nil }\n",
+        ),
+        (
+            "g/users/a.go",
+            "package users\ntype Activities struct{}\nfunc (a *Activities) Mail(c C) error { return nil }\n",
+        ),
+        (
+            "j/A.java",
+            "import io.socket.client.Socket;\n\
+             import org.springframework.ai.tool.function.FunctionToolCallback;\n\
+             class Chat implements Emitter.Listener { public void call(Object... a) {} void log() {} }\n\
+             class Weather { public String apply(String q) { return q; } }\n\
+             class A { void go(Socket socket) {\n  socket.on(\"chat\", new Chat());\n  \
+             FunctionToolCallback.builder(\"weather\", new Weather()).build(); } }\n",
+        ),
+        (
+            "c/v1/Program.cs",
+            "using Microsoft.AspNetCore.SignalR;\nvar app = WebApplication.CreateBuilder(args).Build();\n\
+             app.MapHub<ChatHub>(\"/chat\");\napp.MapGrpcService<Greeter>();\n",
+        ),
+        (
+            "c/v1/Hubs.cs",
+            "using Microsoft.AspNetCore.SignalR;\n\
+             public class ChatHub : Shared.AppHub { public void Send(string m) { Log(); } private void Log() {} }\n\
+             public class Greeter : IGreeter { public string SayHello(string n) { return n; } }\n",
+        ),
+        (
+            "c/v2/Hubs.cs",
+            "public class ChatHub : Shared.AppHub { public void Other(string m) {} }\n",
+        ),
+        ("c/v1/G.cs", "using Grpc.AspNetCore;\nclass G {}\n"),
+    ]);
+    let got = entries(tmp.path());
+    for want in [
+        "gorilla-mux::handle(\"/files\") -> main.Files.ServeHTTP",
+        "robfig-cron::addjob(\"@daily\") -> main.Sweep.Run",
+        "-> main.Fn.Invoke",
+        "-> orders.Activities.Charge",
+        "socket-io::on(\"chat\") -> Chat.call",
+        "-> Weather.apply",
+        "signalr::maphub(\"/chat\") -> ChatHub.Send",
+        "-> Greeter.SayHello",
+    ] {
+        assert!(got.iter().any(|e| e.ends_with(want)), "{want}: {got:#?}");
+    }
+    assert_eq!(got.len(), 8, "{got:#?}");
+}

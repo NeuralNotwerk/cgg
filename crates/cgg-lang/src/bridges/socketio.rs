@@ -32,6 +32,12 @@ static EMIT: LazyLock<Regex> =
 static ON: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\.\s*(?:on|once)\s*\(").unwrap());
 
+/// An object constructed in place as the listener, with no body of its
+/// own: `new ChatListener(ui)`, Kotlin `ChatListener(ui)`.
+static LISTENER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:new\s+)?(?:\w+\.)*([A-Z]\w*)\s*\([^{}]*\)$").unwrap()
+});
+
 pub(crate) fn collect(language: &str, src: &Source, out: &mut Vec<ViewRef>) {
     let m = &src.masked;
     if language == "dart" {
@@ -77,6 +83,14 @@ pub(crate) fn collect(language: &str, src: &Source, out: &mut Vec<ViewRef>) {
             && name.chars().all(|c| c.is_alphanumeric() || c == '_')
         {
             format!("{SERVE_EXTRA}\ntarget={name}\nlang={language}")
+        } else if let Some(c) = LISTENER.captures(handler) {
+            // `new ChatListener()`: its `call` runs. Java's rule enters it
+            // (`rules::constructed_methods`); Kotlin's plugin captures no
+            // such argument.
+            let entry = if language == "java" { "" } else { SERVE_EXTRA };
+            format!("{entry}\ntarget={}.call\nlang={language}", &c[1])
+                .trim_start()
+                .to_string()
         } else {
             SERVE_EXTRA.to_string()
         };
@@ -87,6 +101,22 @@ pub(crate) fn collect(language: &str, src: &Source, out: &mut Vec<ViewRef>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_listener_object_is_its_call_method() {
+        let detail = |lang: &str, handler: &str| {
+            let text = format!("s.on(\"chat\", {handler});");
+            let src = Source::new(&text);
+            let mut out = Vec::new();
+            collect(lang, &src, &mut out);
+            out[0].detail.clone()
+        };
+        let java = detail("java", "new Chat(ui)");
+        assert!(java.contains("target=Chat.call") && !java.contains("framework="));
+        assert!(detail("kotlin", "Chat(ui)").contains("framework=socket-io"));
+        let inline = detail("java", "new Emitter.Listener() { void call() {} }");
+        assert!(!inline.contains("target="));
+    }
 
     #[test]
     fn dart_client() {
