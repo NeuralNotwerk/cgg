@@ -584,6 +584,15 @@ fn library_of(lang: &str, module: &str, class: Class) -> String {
         }
         "java" | "kotlin" | "scala" | "groovy" => {
             let mut s = segs(&['.']);
+            // A static import names a member of a type
+            // (`org.junit.Assert.fail`): the package is what precedes it.
+            if let Some(ty) = s
+                .iter()
+                .position(|l| l.starts_with(char::is_uppercase))
+                .filter(|&n| n > 0)
+            {
+                s.truncate(ty);
+            }
             while s.len() > 1
                 && s.last().is_some_and(|l| {
                     l.starts_with(char::is_uppercase) || *l == "*" || *l == "_"
@@ -612,6 +621,12 @@ fn library_of(lang: &str, module: &str, class: Class) -> String {
                 "std".to_string()
             }
         }
+        // A C++ path (`boost::asio::io_context`): its top namespace.
+        "cpp" if m.contains("::") => m
+            .split("::")
+            .find(|s| !s.is_empty())
+            .unwrap_or(m)
+            .to_string(),
         "c" | "cpp" | "objc" => {
             let h = m.trim_matches(['<', '>']);
             match h.split_once('/') {
@@ -705,6 +720,10 @@ struct FileCtx<'a> {
     /// External modules imported whole (`from m import *`, `using N`,
     /// `open M`, `use M`): the candidates for a bare unattributed call.
     wildcards: BTreeSet<String>,
+    /// Imports scoped to a module or block hide a wildcard import of
+    /// another library here ([`Pass::narrow`]): the one wildcard this view
+    /// sees is no evidence that it supplies a name nothing binds.
+    narrowed: bool,
     imports: Vec<ClassifiedImport>,
     /// Third-party C-family headers: (library, header).
     c_headers: Vec<String>,
@@ -994,6 +1013,7 @@ impl Pass {
             lang,
             binds: HashMap::new(),
             wildcards: BTreeSet::new(),
+            narrowed: false,
             imports: Vec::new(),
             c_headers: Vec::new(),
             default_imports: HashSet::new(),
@@ -1040,6 +1060,8 @@ impl Pass {
         }) {
             ctx.renames.insert(u.alias.clone(), u.symbol.clone());
         }
+        let visible_at =
+            |byte: u32| order.iter().any(|&n| facts.imports[n].site_byte == byte);
         let bind = |ctx: &mut FileCtx,
                     scoped_names: &mut HashMap<String, usize>,
                     scoped: Option<usize>,
@@ -1144,7 +1166,10 @@ impl Pass {
                 facts
                     .external_uses
                     .iter()
-                    .filter(|u| u.kind == ExternalUseKind::Import)
+                    .filter(|u| {
+                        u.kind == ExternalUseKind::Import
+                            && u.form != cgg_lang::externals::FORM_REQUIRE_RENAME
+                    })
                     .map(|u| {
                         (
                             "side-import",
@@ -1513,6 +1538,23 @@ impl Pass {
                 }
             }
         }
+        // `const { a: b } = require('m')`: the import record names `b`
+        // only; the module exports it as `a`.
+        for u in facts
+            .external_uses
+            .iter()
+            .filter(|u| u.form == cgg_lang::externals::FORM_REQUIRE_RENAME)
+        {
+            if visible_at(u.site_byte)
+                && ctx
+                    .binds
+                    .get(&u.alias)
+                    .is_some_and(|b| !b.module_binding && b.module == u.module)
+            {
+                ctx.renames.insert(u.alias.clone(), u.symbol.clone());
+                ctx.members.insert(u.alias.clone(), u.symbol.clone());
+            }
+        }
         // An import's name list (Haskell `import M (f)`, Erlang
         // `-import(m, [f/1])`, Perl `use M qw(f)`, Fortran `use m, only:
         // f`) takes each name out of its module, as a from-import does: a
@@ -1610,6 +1652,22 @@ impl Pass {
             }
         }
         ctx
+    }
+
+    /// Mark `view`, one of a file's scoped-import views, narrowed when the
+    /// `whole` file imports a wildcard of a library the view does not see.
+    /// Fewer visible imports are no better evidence for a guess: what the
+    /// hidden one supplies still reaches the site by ways the view does not
+    /// show (`use super::*` re-opens the parent module's globs).
+    fn narrow(&self, view: &mut FileCtx, whole: &FileCtx) {
+        let libraries = |c: &FileCtx| -> BTreeSet<String> {
+            c.wildcards
+                .iter()
+                .map(|m| library_of(c.lang, m, self.classify(c.lang, "import", m)))
+                .collect()
+        };
+        view.narrowed = view.wildcards.len() < whole.wildcards.len()
+            && !libraries(whole).is_subset(&libraries(view));
     }
 
     /// C#: the one third-party library the file's namespace imports
@@ -1876,20 +1934,6 @@ impl Pass {
         let head = leading_ident(&qual).trim_start_matches('$').to_string();
         let chain = qual.contains('(') || qual.contains('[');
         let mut found: Option<(ExternalKind, String, String, ExternalEvidence)> = None;
-        if let UnresolvedReason::ExternalModule { module } = &c.reason {
-            let class = self.classify(lang, "import", module);
-            let class = if class == Class::Internal {
-                Class::External
-            } else {
-                class
-            };
-            found = Some((
-                kind_of(class),
-                library_of(lang, module, class),
-                module.clone(),
-                ExternalEvidence::ResolverRefusal,
-            ));
-        }
         // A test harness's global object the file does not bind (`cy`,
         // `vi`): the library's, chained calls included; never a Cypress
         // custom command the run registers, which is project code.
@@ -1912,6 +1956,8 @@ impl Pass {
         // result, a declared type) names the value better than the type
         // inferred for it.
         let mut followed: Option<Vec<String>> = None;
+        // The chain reached a value that is no longer its head's library's.
+        let mut left_library = false;
         if found.is_none()
             && rewritten
             && !qual.is_empty()
@@ -1937,11 +1983,13 @@ impl Pass {
                     && receivers::follows(lang)
                     && receivers::chain_leaves_library(
                         lang,
+                        &library_of(lang, &b.module, b.class),
                         &qual,
                         &name,
                         b.module_binding,
                     )
                 {
+                    left_library = true;
                     // The chain reached a value that is no longer the
                     // library's (`h.digest("hex").padStart(8)`): the
                     // rungs below judge it as written.
@@ -2059,6 +2107,7 @@ impl Pass {
                     && !bucket_stdlib
                     && ctx.wildcards.len() > 1
                     && lang == "csharp"
+                    && !ctx.narrowed
                     && let Some(m) = self.sole_third_party(ctx)
                 {
                     // `builder.ToTable()` typed `EntityTypeBuilder`, in a
@@ -2075,6 +2124,7 @@ impl Pass {
                     && head.starts_with(char::is_uppercase)
                     && !bucket_stdlib
                     && ctx.wildcards.len() == 1
+                    && !ctx.narrowed
                     // Lean's prelude namespaces (`Option`, `List`) are
                     // open everywhere; an import does not supply them.
                     && lang != "lean"
@@ -2099,6 +2149,7 @@ impl Pass {
                     && !bucket_stdlib
                     && matches!(lang, "objc" | "swift")
                     && ctx.c_headers.len() + ctx.wildcards.len() == 1
+                    && !ctx.narrowed
                 {
                     let m = ctx
                         .c_headers
@@ -2182,6 +2233,29 @@ impl Pass {
             followed = Some(o.path);
             found = Some((o.kind, o.library, o.module, o.evidence));
         }
+        // C#: `this._t.Send()`, `_t` declared with a type only the one
+        // outside namespace can supply, is read as `_t.Send()` is once
+        // propagation has typed it (the sole-wildcard rung above).
+        let mut field_type: Option<String> = None;
+        if found.is_none()
+            && lang == "csharp"
+            && !bucket_stdlib
+            && !ctx.narrowed
+            && qual.starts_with("this.")
+            && let Some(ty) = recv.and_then(|rv| rv.site_tree_type(ctx, c, r, &qual))
+            && ty.starts_with(char::is_uppercase)
+            && !self.tree.knows(lang, &ty)
+            && let Some(m) = self.sole_third_party(ctx)
+        {
+            let class = self.classify(lang, "using", &m);
+            found = Some((
+                kind_of(class),
+                library_of(lang, &m, class),
+                m,
+                ExternalEvidence::SoleWildcard,
+            ));
+            field_type = Some(ty);
+        }
         // Assembly calls a C library function by its symbol.
         if found.is_none() && qual.is_empty() && lang == "asm" {
             let n = name.trim_start_matches('_');
@@ -2211,6 +2285,32 @@ impl Pass {
                 library_of(lang, &b.module, b.class),
                 b.module.clone(),
                 ExternalEvidence::SelectiveImport,
+            ));
+        }
+        // The resolver refused the call as written through an out-of-tree
+        // import. It records that only when the tree has a callable of the
+        // name, so the rungs above, which any such call goes through, come
+        // first: an unrelated in-tree namesake never changes how a site is
+        // named. The refusal speaks for a site they left unread, or read as
+        // a guess.
+        if let UnresolvedReason::ExternalModule { module } = &c.reason
+            && !left_library
+            && found.as_ref().is_none_or(|f| {
+                matches!(
+                    f.3,
+                    ExternalEvidence::SoleWildcard | ExternalEvidence::StdlibScreen
+                )
+            })
+        {
+            let class = match self.classify(lang, "import", module) {
+                Class::Internal => Class::External,
+                class => class,
+            };
+            found = Some((
+                kind_of(class),
+                library_of(lang, module, class),
+                module.clone(),
+                ExternalEvidence::ResolverRefusal,
             ));
         }
         // C family: the OS interface, then a prefix of an included header.
@@ -2288,7 +2388,14 @@ impl Pass {
                 ExternalEvidence::UndefinedInstance,
             ));
         }
-        if found.is_none() && bucket_stdlib && !ctx.head_shadowed.contains(&c.site_byte) {
+        // Off a chain that left its head's library, only the method's own
+        // name says standard library, not the head's.
+        if found.is_none()
+            && bucket_stdlib
+            && !ctx.head_shadowed.contains(&c.site_byte)
+            && (!left_library
+                || stdlib::stdlib_names(lang).is_some_and(|s| s.contains(name.as_str())))
+        {
             let lib = stdlib_library_name(lang).to_string();
             found = Some((
                 ExternalKind::Stdlib,
@@ -2297,7 +2404,13 @@ impl Pass {
                 ExternalEvidence::StdlibScreen,
             ));
         }
-        if found.is_none() && qual.is_empty() && ctx.wildcards.len() == 1 {
+        if found.is_none()
+            && qual.is_empty()
+            && ctx.wildcards.len() == 1
+            && !ctx.narrowed
+            // A callee that is an expression (`(f)(x)`) is no import's name.
+            && !name.contains(['(', '{', ' '])
+        {
             let m = ctx.wildcards.iter().next().cloned().unwrap_or_default();
             let class = self.classify(lang, "import", &m);
             found = Some((
@@ -2516,7 +2629,7 @@ impl Pass {
                 a
             }
             Some((kind, library, module, evidence)) => {
-                let q = constructed_type.unwrap_or(&qual);
+                let q = field_type.as_deref().or(constructed_type).unwrap_or(&qual);
                 // A name taken out of a module (`from Crypto.Cipher import
                 // DES`, `import { C } from 'a/b'`) is part of the path the
                 // call goes through: `Cipher.DES.new`, never `Cipher.new`.
@@ -2550,7 +2663,7 @@ impl Pass {
                 ExternalKind::Unattributed,
                 String::new(),
                 String::new(),
-                name.clone(),
+                cgg_core::external::leaf_name(&name),
                 ExternalEvidence::None,
             ),
         }
@@ -2722,13 +2835,18 @@ fn symbol_for(
                 parts.push(m);
             }
         }
+        // A receiver that is an expression (`f(x).y`, `"a b"`) names no
+        // part of a library.
         _ => {
-            if !qual.is_empty() {
+            if !qual.is_empty()
+                && !qual.contains(['(', '[', '{', '"', '\'', '`'])
+                && !qual.contains(char::is_whitespace)
+            {
                 parts.push(qual.to_string());
             }
         }
     }
-    parts.push(name.to_string());
+    parts.push(cgg_core::external::leaf_name(name));
     parts.retain(|p| !p.is_empty());
     parts.join(sep)
 }
@@ -2860,7 +2978,8 @@ pub fn inventory(
                 .collect();
             keys.into_iter()
                 .map(|k| {
-                    let v = pass.file_ctx(f, Some(&k));
+                    let mut v = pass.file_ctx(f, Some(&k));
+                    pass.narrow(&mut v, &ctx);
                     (k, v)
                 })
                 .collect()

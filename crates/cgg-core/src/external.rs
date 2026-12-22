@@ -326,6 +326,211 @@ pub fn split_qualified_name(name: &str) -> (&str, &str, Option<char>) {
     }
 }
 
+/// A receiver hint as an exit leaf names it: the path the call goes
+/// through, never the expression a call site wrote. Argument lists,
+/// indexes and blocks are elided (`File::open(path)` is `File::open(…)`,
+/// `xs.map { it.id }` is `xs.map{…}`), string and character literals are
+/// `"…"`, comments and layout are dropped, and a receiver that is no one
+/// path at all (an operator expression, a conditional, a lambda, a regular
+/// expression) is `(…)`.
+pub fn leaf_receiver(hint: &str) -> String {
+    if is_plain_path(hint) {
+        return hint.to_string();
+    }
+    let s = elide(hint, true);
+    let path = s.strip_prefix("new ").unwrap_or(&s);
+    if is_leaf_path(path) {
+        s
+    } else {
+        "(…)".to_string()
+    }
+}
+
+/// A callee name as an exit leaf names it: like [`leaf_receiver`], but a
+/// name is a name (`->>`, `operator+`, `` `[<-` ``, `$cargo`): only the
+/// bracketed groups of a callee that is an expression are elided
+/// (`handlers[key]`, `target.call{value: v}`, `(fun () -> … end)`).
+pub fn leaf_name(name: &str) -> String {
+    let expression = !name.starts_with(['"', '\'', '`'])
+        && !name.starts_with("${")
+        && !name.starts_with("$(")
+        && !name.starts_with("operator")
+        && name.contains(['(', '[', '{']);
+    if !expression {
+        return name.to_string();
+    }
+    let s = elide(name, false);
+    // Erlang's `(fun(X) -> … end)(Y)`, its parentheses gone.
+    if s.ends_with(" end") {
+        "(…)".to_string()
+    } else {
+        s
+    }
+}
+
+fn is_plain_path(s: &str) -> bool {
+    s.chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '$' | '@' | '\\'))
+}
+
+/// Whether an elided receiver is one path: no operator, separator or
+/// second word outside its groups.
+fn is_leaf_path(s: &str) -> bool {
+    let chars: Vec<char> = s.chars().collect();
+    let mut angle = 0i32;
+    for (i, &c) in chars.iter().enumerate() {
+        let prev = i.checked_sub(1).map(|j| chars[j]);
+        let next = chars.get(i + 1).copied();
+        let ok = match c {
+            // Type arguments, never a comparison.
+            '<' => {
+                angle += 1;
+                prev.is_some_and(|p| p.is_alphanumeric() || matches!(p, '_' | ':' | '.'))
+            }
+            // `->` is a member operator; `=>` opens a lambda's body.
+            '>' if prev == Some('-') => true,
+            '>' => {
+                angle -= 1;
+                angle >= 0
+            }
+            '-' => next == Some('>') || angle > 0,
+            ',' | '&' | ' ' | '|' | '=' => angle > 0,
+            // A pointer, an optional chain, a forced or spread one.
+            '*' => angle > 0 || i == 0 || next == Some('.'),
+            '?' | '!' => {
+                angle > 0 || next.is_none_or(|n| matches!(n, '.' | '?' | '!' | ':' | '('))
+            }
+            '+' | '/' | '%' | '^' | ';' => false,
+            _ => true,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    angle == 0
+}
+
+/// `s` with each bracketed group written `(…)`, `[…]` or `{…}`, comments
+/// dropped, whitespace dropped or, between two words, kept as one space,
+/// and each literal written `"…"` when `literals`.
+fn elide(s: &str, literals: bool) -> String {
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '@');
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    let mut gap = false;
+    while let Some(c) = chars.next() {
+        let last = out.chars().last();
+        if c.is_whitespace() {
+            gap = true;
+            continue;
+        }
+        if c == '/' && chars.peek() == Some(&'/') && (gap || last.is_none()) {
+            chars.by_ref().find(|&d| d == '\n');
+            gap = true;
+            continue;
+        }
+        if c == '/' && chars.peek() == Some(&'*') {
+            let mut star = false;
+            for d in chars.by_ref().skip(1) {
+                if star && d == '/' {
+                    break;
+                }
+                star = d == '*';
+            }
+            gap = true;
+            continue;
+        }
+        if gap && word(c) && last.is_some_and(|l| word(l) || matches!(l, ')' | ']' | '}'))
+        {
+            out.push(' ');
+        }
+        gap = false;
+        // `foldl'` and a lifetime are no character literal.
+        let opens = c == '"'
+            // A template string, not a quoted identifier (`` `when` ``,
+            // F#'s ``` ``a.b`` ```, Lean's ``` ``Name ```).
+            || c == '`'
+                && last != Some('`')
+                && chars.clone().take_while(|&d| d != '`').any(|d| !word(d) && d != '.')
+                && chars.clone().any(|d| d == '`')
+            || c == '\''
+                && !last.is_some_and(word)
+                && chars.clone().take(80).any(|d| d == '\'');
+        match c {
+            '(' | '[' | '{' => {
+                let close = match c {
+                    '(' => ')',
+                    '[' => ']',
+                    _ => '}',
+                };
+                let content = skip_group(&mut chars);
+                // An array type (`[]const T`) and an operator's name
+                // (`O.( >>= )`) are no argument list.
+                let content = content.trim();
+                out.push(c);
+                if !literals && !content.chars().any(|d| d.is_alphanumeric() || d == '"')
+                {
+                    out.push_str(content);
+                } else {
+                    out.push('…');
+                }
+                out.push(close);
+            }
+            _ if literals && opens => {
+                let mut escaped = false;
+                for d in chars.by_ref() {
+                    if !escaped && d == c {
+                        break;
+                    }
+                    escaped = !escaped && d == '\\';
+                }
+                out.push_str("\"…\"");
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Consume a bracketed group after its opening bracket, quoted text in it
+/// skipped, and return what it held.
+fn skip_group(chars: &mut std::iter::Peekable<std::str::Chars>) -> String {
+    let mut content = String::new();
+    let mut depth = 1usize;
+    let mut quote: Option<char> = None;
+    while let Some(d) = chars.next() {
+        if let Some(q) = quote {
+            if d == '\\' {
+                chars.next();
+            } else if d == q {
+                quote = None;
+            }
+            continue;
+        }
+        match d {
+            '"' | '`' => {
+                quote = Some(d);
+                content.push('"');
+            }
+            // Not a lifetime or a primed name.
+            '\'' if chars.clone().take(80).any(|e| e == '\'') => {
+                quote = Some(d);
+                content.push('"');
+            }
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+        content.push(d);
+    }
+    content
+}
+
 #[cfg(test)]
 fn classify_one(
     call: &AuditUnresolvedCall,
@@ -580,6 +785,56 @@ pub fn build_alias_map(facts: &[FileFacts]) -> HashMap<FileId, FileAliases> {
 
 #[cfg(test)]
 mod tests {
+    use super::{leaf_name, leaf_receiver};
+
+    #[test]
+    fn exit_leaves_name_no_receiver_expression() {
+        for (written, leaf) in [
+            ("std.debug", "std.debug"),
+            ("File::open(path)", "File::open(…)"),
+            ("xs.map { it.id }.first", "xs.map{…}.first"),
+            (
+                "request(app)\n  // it's a note\n  .get(u)",
+                "request(…).get(…)",
+            ),
+            ("a /* b */ .c()", "a.c(…)"),
+            ("\"a b\"", "\"…\""),
+            ("'='.code", "\"…\".code"),
+            ("foldl'", "foldl'"),
+            ("`when`", "`when`"),
+            ("`${a}-b`", "\"…\""),
+            ("``netcoreapp2.1``", "``netcoreapp2.1``"),
+            (
+                "new StringBuilder(x).append(y)",
+                "new StringBuilder(…).append(…)",
+            ),
+            ("Dictionary<string, IProxy>", "Dictionary<string,IProxy>"),
+            ("$self->{handle}", "$self->{…}"),
+            ("a?.b!.c", "a?.b!.c"),
+            ("a + b.c", "(…)"),
+            ("i < n && s", "(…)"),
+            ("/^[a-z]$/i", "(…)"),
+            ("(e) => e.target", "(…)"),
+            ("if (a) { b } else { c }", "(…)"),
+        ] {
+            assert_eq!(leaf_receiver(written), leaf, "{written}");
+        }
+        for (written, leaf) in [
+            ("->>", "->>"),
+            ("operator()", "operator()"),
+            ("`[<-`", "`[<-`"),
+            ("O.( >>= )", "O.(>>=)"),
+            ("[]const T", "[]const T"),
+            ("handlers[key or \"x\"]", "handlers[…]"),
+            ("target.call{value: v}", "target.call{…}"),
+            ("(fun () -> 1 end)", "(…)"),
+            ("fun(X) -> X end", "(…)"),
+            ("new Cached(a, b)", "new Cached(…)"),
+        ] {
+            assert_eq!(leaf_name(written), leaf, "{written}");
+        }
+    }
+
     use super::*;
     use crate::ids::FileId;
 

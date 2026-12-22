@@ -1182,6 +1182,93 @@ pub fn is_receiver_library_object_method(lang: &str, library: &str, name: &str) 
         .any(|(l, lib, names)| *l == lang && *lib == library && names.contains(&name))
 }
 
+/// Members (read, never called) of a library's values that hold another
+/// object of that library, by `(language, library, names)`; `*` where
+/// every member does (a mock's, a Chai assertion's). The `--externals`
+/// pass stops a receiver at any other member of a library value:
+/// `Path(p).stem` is a `str`, `c.Request` of a gin context an
+/// `http.Request`. Not a database of return types: a row is added only
+/// for a member many programs call through.
+pub const RECEIVER_LIBRARY_MEMBERS: &[(&str, &str, &[&str])] = &[
+    ("python", "unittest", &["*"]),
+    ("python", "pytest_mock", &["*"]),
+    ("python", "importlib", &["loader"]),
+    ("python", "asyncio", &["stdin", "stdout", "stderr"]),
+    ("python", "requests", &["headers", "cookies"]),
+    ("python", "httpx", &["headers", "cookies", "url", "request"]),
+    ("python", "starlette", &["headers", "cookies", "url", "app"]),
+    ("python", "temporalio", &["client"]),
+    (
+        "python",
+        "discord",
+        &["response", "followup", "interaction", "channel", "guild"],
+    ),
+    ("python", "openai", OPENAI_RESOURCES),
+    ("javascript", "openai", OPENAI_RESOURCES),
+    ("typescript", "openai", OPENAI_RESOURCES),
+    (
+        "javascript",
+        "axios",
+        &["interceptors", "request", "response"],
+    ),
+    (
+        "typescript",
+        "axios",
+        &["interceptors", "request", "response"],
+    ),
+    ("javascript", "chai", &["*"]),
+    ("typescript", "chai", &["*"]),
+    ("typescript", "@angular/forms", &["control", "root"]),
+    ("typescript", "kysely", &["schema", "fn", "dynamic"]),
+    ("go", "net/http", &["Header"]),
+    ("go", "github.com/gin-gonic/gin", &["Writer"]),
+    ("kotlin", "java.io", JAVA_FILE_MEMBERS),
+    ("groovy", "java.io", JAVA_FILE_MEMBERS),
+    (
+        "kotlin",
+        "com.google.gson",
+        &["asJsonObject", "asJsonArray", "asJsonPrimitive"],
+    ),
+    (
+        "kotlin",
+        "android.content",
+        &["applicationContext", "contentResolver"],
+    ),
+    ("groovy", "com.lesfurets.jenkins", &["helper"]),
+];
+
+/// The resource objects of an OpenAI client.
+const OPENAI_RESOURCES: &[&str] = &[
+    "chat",
+    "completions",
+    "responses",
+    "embeddings",
+    "audio",
+    "transcriptions",
+    "speech",
+    "images",
+    "models",
+    "moderations",
+    "beta",
+    "assistants",
+    "threads",
+    "runs",
+    "messages",
+    "vector_stores",
+    "vectorStores",
+];
+
+/// `java.io.File`'s getters read as properties that return a `File`.
+const JAVA_FILE_MEMBERS: &[&str] = &["parentFile", "absoluteFile", "canonicalFile"];
+
+/// Whether member `name` of a `library` value in `lang` holds another of
+/// that library's objects (`RECEIVER_LIBRARY_MEMBERS`).
+pub fn is_receiver_library_member(lang: &str, library: &str, name: &str) -> bool {
+    RECEIVER_LIBRARY_MEMBERS.iter().any(|(l, lib, names)| {
+        *l == lang && *lib == library && (names.contains(&name) || names == &["*"])
+    })
+}
+
 /// Context managers whose `__enter__` (`__aenter__`) hands back an object
 /// of the library that made them: a DB-API connection or cursor (PEP 249
 /// objects enter as themselves), SQLAlchemy's `engine.begin()` and

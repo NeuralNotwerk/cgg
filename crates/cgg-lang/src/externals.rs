@@ -295,6 +295,82 @@ pub fn import_names(
     out
 }
 
+/// [`ExternalUse::form`] of a destructured `require` that renames a member.
+pub const FORM_REQUIRE_RENAME: &str = "require-rename";
+
+/// JS/TS `const { a: b } = require('m')`: the import record names `b`
+/// only, so the name `m` exports it under is kept here: `symbol` `a`,
+/// `alias` `b`, `site_byte` the import record's. No import of its own.
+fn require_renames(language: &str, tree: &Tree, src: &[u8]) -> Vec<ExternalUse> {
+    let mut out = Vec::new();
+    if !matches!(language, "javascript" | "typescript") || !memmem(src, b"require(") {
+        return out;
+    }
+    let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).unwrap_or("");
+    let mut cursor = tree.walk();
+    'walk: loop {
+        let n = cursor.node();
+        if n.kind() == "variable_declarator"
+            && let Some(pattern) = n
+                .child_by_field_name("name")
+                .filter(|p| p.kind() == "object_pattern")
+            && let Some(call) = n
+                .child_by_field_name("value")
+                .filter(|v| v.kind() == "call_expression")
+            && call.child_by_field_name("function").map(text) == Some("require")
+            && let Some(args) = call.child_by_field_name("arguments")
+            && let Some(module) = args.named_child(0).filter(|a| a.kind() == "string")
+            && let Some(decl) = n.parent()
+        {
+            let module = text(module).trim_matches(['\'', '"']).to_string();
+            let mut c = pattern.walk();
+            for pair in pattern
+                .named_children(&mut c)
+                .filter(|p| p.kind() == "pair_pattern")
+            {
+                let (Some(key), Some(mut value)) = (
+                    pair.child_by_field_name("key"),
+                    pair.child_by_field_name("value"),
+                ) else {
+                    continue;
+                };
+                // `{ a: b = fallback }`
+                if value.kind() == "assignment_pattern"
+                    && let Some(left) = value.child_by_field_name("left")
+                {
+                    value = left;
+                }
+                let key_text = match key.kind() {
+                    "property_identifier" => text(key),
+                    "string" => text(key).trim_matches(['\'', '"']),
+                    _ => continue,
+                };
+                if value.kind() != "identifier" || key_text.is_empty() {
+                    continue;
+                }
+                out.push(ExternalUse {
+                    kind: ExternalUseKind::Import,
+                    module: module.clone(),
+                    symbol: key_text.to_string(),
+                    alias: text(value).to_string(),
+                    form: FORM_REQUIRE_RENAME.to_string(),
+                    site_line: decl.start_position().row as u32 + 1,
+                    site_byte: decl.start_byte() as u32,
+                });
+            }
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                break 'walk;
+            }
+        }
+    }
+    out
+}
+
 /// Extract process-spawn and library-load uses.
 ///
 /// A call handed a callable as a plain argument (`hub.register(on_tick)`)
@@ -605,6 +681,7 @@ pub fn extract(
     out.extend(handles);
     out.extend(spawn::scan_process_lines(language, src));
     out.extend(spawn::js_spawn_bindings(language, src));
+    out.extend(require_renames(language, tree, src));
     out.sort_by_key(|u| (u.site_byte, u.kind as u8));
     out
 }

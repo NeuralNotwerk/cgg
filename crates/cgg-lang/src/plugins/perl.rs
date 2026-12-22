@@ -459,6 +459,20 @@ impl<'a> PerlWalker<'a> {
     }
 
     fn record_call(&mut self, node: Node) {
+        // The callee of a call with arguments is a call node of its own
+        // (`POSIX::floor(1)`, `system "ls"`): one call, recorded at the
+        // whole expression.
+        if node.kind() == "call_expression_with_bareword"
+            && node.parent().is_some_and(|p| {
+                matches!(
+                    p.kind(),
+                    "call_expression_with_args_with_brackets"
+                        | "call_expression_with_spaced_args"
+                ) && p.child(0) == Some(node)
+            })
+        {
+            return;
+        }
         // `name => $v`: a bareword before a fat comma is an autoquoted
         // string (a hash key, a named argument), not a call (WS14).
         // The rule is lexical — the identifier right before `=>` — and the
