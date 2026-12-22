@@ -4051,16 +4051,17 @@ pub fn resolve(
                 // (`ts_namespaces::settle`): the definitions it names, or
                 // none, whatever the lookup by name above found.
                 let resolved = match facts.ns_calls.get(&ri) {
-                    // `A.f()` where a parameter `A` hides the namespace.
+                    // `A.f()` where a parameter `A` hides the namespace, or
+                    // `a.f()` through a local: a value, and no namespace's
+                    // function is reached through one by name.
                     None if lang == "typescript"
                         && heads.locals.shadows_receiver_head(r) =>
                     {
-                        let written = format!("{}.{}", r.receiver_hint, r.name);
                         resolved.filter(|cids| {
                             !cids.iter().any(|c| {
                                 graph.callables.get(c).is_some_and(|n| {
                                     n.kind == CallableKind::Function
-                                        && n.qualified_name == written
+                                        && modix.ts_namespace_function(n)
                                 })
                             })
                         })

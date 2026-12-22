@@ -102,8 +102,7 @@ fn imports_name(f: &FileFacts, name: &str) -> bool {
     })
 }
 
-/// A callable a namespace itself holds, as opposed to a method an object
-/// literal in it declares (named alike: `A.f` for `const o = { f() {} }`).
+/// A callable a namespace itself can hold, as opposed to a class's member.
 fn is_function(d: &DefRecord) -> bool {
     matches!(
         d.variant,
@@ -616,18 +615,14 @@ fn settle_with(
 }
 
 /// Whether code outside the file cannot name the callable `qn` starting at
-/// `start` through the file's namespaces: one on its path holds the next name without
-/// exporting it, or declares no such name (`A.f` for a method of an object
-/// `A` holds; a static method of a class merged with `A` is its own).
+/// `start` through the file's namespaces: one on its path declares the next
+/// name without exporting it, or holds a function it does not declare (one
+/// an expression in it names). A method of a class merged with a namespace
+/// is no name of the namespace.
 pub(crate) fn hidden_member(f: &FileFacts, qn: &str, start: u32) -> bool {
     if f.ts_scopes.len() < 2 {
         return false;
     }
-    let is_static = f
-        .definitions
-        .iter()
-        .find(|d| d.start_byte == start && d.qualified_name == qn)
-        .is_some_and(|d| d.variant == DefVariant::StaticMethod);
     qn.match_indices('.').any(|(i, _)| {
         let (path, rest) = (&qn[..i], &qn[i + 1..]);
         let name = rest.split('.').next().unwrap_or(rest);
@@ -642,7 +637,11 @@ pub(crate) fn hidden_member(f: &FileFacts, qn: &str, start: u32) -> bool {
             }
             declared = true;
         }
-        declared || !(is_static && name == rest)
+        declared
+            || f.definitions
+                .iter()
+                .find(|d| d.start_byte == start && d.qualified_name == qn)
+                .is_some_and(is_function)
     })
 }
 
@@ -674,4 +673,15 @@ pub(crate) fn bare_call_reaches(f: &FileFacts, def: u32, site: u32) -> bool {
         .rev()
         .find(|s| !s.path.is_empty() && s.start_byte <= def && def < s.end_byte)
         .is_none_or(|s| s.start_byte <= site && site < s.end_byte)
+}
+
+/// Whether the function `qn` of the file is a namespace's own, not a
+/// class's or a nested one's.
+pub(crate) fn is_namespace_function(f: &FileFacts, qn: &str) -> bool {
+    qn.rsplit_once('.').is_some_and(|(path, name)| {
+        f.ts_scopes
+            .iter()
+            .filter(|s| !s.path.is_empty() && s.path == path)
+            .any(|s| s.members.iter().any(|m| m.name == name))
+    })
 }

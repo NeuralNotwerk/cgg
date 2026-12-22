@@ -1161,6 +1161,13 @@ impl<'a> ModuleIndex<'a> {
         })
     }
 
+    /// Whether `n` is a function a TypeScript namespace declares.
+    pub(crate) fn ts_namespace_function(&self, n: &cgg_core::CallableNode) -> bool {
+        self.facts.get(&n.file).is_some_and(|f| {
+            crate::ts_namespaces::is_namespace_function(f, &n.qualified_name)
+        })
+    }
+
     /// Whether `m` declares the TypeScript namespace `path`: its members
     /// are known, so a miss there is one.
     fn ts_namespace(&self, m: FileId, path: &str) -> bool {

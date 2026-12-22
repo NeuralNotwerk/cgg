@@ -124,6 +124,7 @@ pub mod sql_text_precision;
 pub mod sql_text_scripting;
 pub mod ssm;
 pub mod top_level_calls;
+pub mod ts_namespaces;
 pub mod ts_typing;
 pub mod user_rules;
 pub mod walker;

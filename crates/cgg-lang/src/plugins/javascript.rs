@@ -1603,7 +1603,15 @@ impl<'a> JsWalker<'a> {
         } else {
             DefVariant::InherentMethod
         };
-        let qn = self.qn(&simple);
+        // An object's method is no member of the namespace around it: it
+        // has no owner, as at module level.
+        let qn = if self.scope.len() == self.ns_depth
+            && node.parent().is_some_and(|p| p.kind() == "object")
+        {
+            simple.clone()
+        } else {
+            self.qn(&simple)
+        };
         let (sl, el) = line_range(node);
         let preceding = super::attrs::collect_with_preceding_start(node, self.source);
         self.facts.definitions.push(DefRecord {
