@@ -227,6 +227,7 @@ pub enum UnresolvedReason {
     /// `debug("x")` after `const debug = makeDebug()`). It calls whatever
     /// that value holds; a same-named function elsewhere in the tree is a
     /// coincidence of spelling, so the site is recorded instead of bound.
+    /// A Go call of a struct field (`s.hook()`) is the same.
     ShadowedByLocal,
     /// Any other / legacy reason, preserving the original text.
     Other(String),

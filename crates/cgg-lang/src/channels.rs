@@ -1133,6 +1133,9 @@ fn owner_member_key(call: Node, src: &[u8], verb: &str) -> Option<String> {
 /// The string every `name = "…"` / `name: T = "…"` declaration in `text`
 /// assigns, if they agree.
 pub(crate) fn string_constant(text: &str, name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
     let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let mut found: Option<String> = None;
     let mut from = 0;
@@ -1144,6 +1147,10 @@ pub(crate) fn string_constant(text: &str, name: &str) -> Option<String> {
             continue;
         }
         let mut rest = text[from..].trim_start_matches([' ', '\t']);
+        // Go's `Users string = "/users"`.
+        if let Some(r) = rest.strip_prefix("string ") {
+            rest = r.trim_start_matches([' ', '\t']);
+        }
         if let Some(r) = rest.strip_prefix(':') {
             // A type annotation, to the `=` on the same line.
             let line = r.split('\n').next().unwrap_or("");
@@ -1172,6 +1179,94 @@ pub(crate) fn string_constant(text: &str, name: &str) -> Option<String> {
         }
     }
     found
+}
+
+/// The string the member `key` of the object literal `object` is set to
+/// (`const ROUTES = { users: "/users" }`), when every such literal in
+/// `text` agrees. Members of nested objects do not count.
+pub(crate) fn object_constant(text: &str, object: &str, key: &str) -> Option<String> {
+    if object.is_empty() {
+        return None;
+    }
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut found: Option<String> = None;
+    let mut from = 0;
+    while let Some(i) = text[from..].find(object).map(|i| i + from) {
+        from = i + object.len();
+        if text[..i].chars().next_back().is_some_and(word) {
+            continue;
+        }
+        let rest = text[from..].trim_start();
+        // A type annotation, to the `=` on the same line.
+        let rest = match rest.strip_prefix(':') {
+            Some(r) => match r.lines().next().and_then(|l| l.find('=')) {
+                Some(eq) => &r[eq..],
+                None => continue,
+            },
+            None => rest,
+        };
+        let Some(rest) = rest.strip_prefix('=') else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let rest = rest.strip_prefix("Object.freeze(").unwrap_or(rest);
+        let Some(body) = rest.trim_start().strip_prefix('{') else {
+            continue;
+        };
+        let mut depth = 0usize;
+        // Whether a member name may start here, and the name just read.
+        let mut start = true;
+        let mut chars = body.char_indices().peekable();
+        while let Some((at, c)) = chars.next() {
+            match c {
+                '{' | '[' | '(' => depth += 1,
+                '}' | ']' | ')' if depth == 0 => break,
+                '}' | ']' | ')' => depth -= 1,
+                ',' => start = true,
+                '/' if body[at..].starts_with("//") => {
+                    while chars.next_if(|(_, c)| *c != '\n').is_some() {}
+                }
+                '"' | '\'' | '`' => {
+                    let Some(end) = body[at + 1..].find(c) else {
+                        break;
+                    };
+                    let end = at + 1 + end;
+                    while chars.next_if(|(j, _)| *j <= end).is_some() {}
+                    if depth == 0 && start && &body[at + 1..end] == key {
+                        found = member_value(&body[end + 1..], found)?;
+                    }
+                    start = false;
+                }
+                c if word(c) => {
+                    let mut end = at + c.len_utf8();
+                    while let Some((j, c)) = chars.next_if(|(_, c)| word(*c)) {
+                        end = j + c.len_utf8();
+                    }
+                    if depth == 0 && start && &body[at..end] == key {
+                        found = member_value(&body[end..], found)?;
+                    }
+                    start = false;
+                }
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// The string literal after a member's `:`, folded into what other
+/// literals said: `None` when it disagrees or is no plain string.
+#[allow(clippy::option_option)]
+fn member_value(rest: &str, found: Option<String>) -> Option<Option<String>> {
+    let v = rest.trim_start().strip_prefix(':')?.trim_start();
+    let q = v.chars().next().filter(|c| matches!(c, '"' | '\'' | '`'))?;
+    let value = &v[1..][..v[1..].find(q)?];
+    if value.contains(['\n', '\\']) || (q == '`' && value.contains("${")) {
+        return None;
+    }
+    found
+        .is_none_or(|f| f == value)
+        .then(|| Some(value.to_string()))
 }
 
 fn key_of(call: Node, src: &[u8]) -> String {
@@ -1376,5 +1471,17 @@ mod tests {
         assert_eq!(string_constant("a = 'x'; a = 'y';", "a"), None);
         assert_eq!(string_constant("if (a == 'x') {}", "a"), None);
         assert_eq!(string_constant("ab = 'x'", "a"), None);
+        let go = "const (\n\tUsers string = \"/u\"\n)";
+        assert_eq!(string_constant(go, "Users").as_deref(), Some("/u"));
+        let js =
+            "const R: Map = { a: '/a', // b: '/no'\n  in: { b: '/deep' }, 'b': \"/b\" };";
+        assert_eq!(object_constant(js, "R", "a").as_deref(), Some("/a"));
+        assert_eq!(object_constant(js, "R", "b").as_deref(), Some("/b"));
+        assert_eq!(object_constant(js, "R", "c"), None);
+        let two = "x.R = { a: '/a' }; const R = { a: '/z' };";
+        assert_eq!(object_constant(two, "R", "a"), None);
+        // `.a` names no object.
+        assert_eq!(object_constant(two, "", "a"), None);
+        assert_eq!(string_constant(two, ""), None);
     }
 }

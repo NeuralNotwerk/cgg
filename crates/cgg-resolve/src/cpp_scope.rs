@@ -551,7 +551,7 @@ impl CppScope<'_> {
                 .iter()
                 .filter(|(u, w)| {
                     prefixes(w)
-                        .any(|p| self.opens(call.using, &join(p, &u.path), home, 0))
+                        .any(|p| Self::opens(call.using, &join(p, &u.path), home, 0))
                 })
                 .map(|(_, w)| common_scope(w, home).len())
                 .collect()
@@ -694,7 +694,7 @@ impl CppScope<'_> {
                 && using
                     .iter()
                     .filter(top)
-                    .any(|u| u.directive && self.opens(using, &u.path, p, 0))
+                    .any(|u| u.directive && Self::opens(using, &u.path, p, 0))
         })
     }
 
@@ -737,7 +737,7 @@ impl CppScope<'_> {
 
     /// Whether opening the namespace `target` opens `home`: itself, or one
     /// a directive in it opens (an inline namespace).
-    fn opens(&self, using: &[&CppUsing], target: &str, home: &str, depth: u8) -> bool {
+    fn opens(using: &[&CppUsing], target: &str, home: &str, depth: u8) -> bool {
         let target = named_scopes(target);
         target == home
             || depth < 4
@@ -746,7 +746,7 @@ impl CppScope<'_> {
                         && u.block.is_none()
                         && named_scopes(&u.within) == target
                         && prefixes(&target).any(|p| {
-                            self.opens(using, &join(p, &u.path), home, depth + 1)
+                            Self::opens(using, &join(p, &u.path), home, depth + 1)
                         })
                 })
     }

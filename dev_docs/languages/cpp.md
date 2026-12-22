@@ -202,7 +202,7 @@ Its `base_types` are the enclosing class's bases (cpp.rs:340-355). `visibility` 
 
 **Not supported or partial:**
 
-- **`using namespace X;` and `using X::f;`** are not recorded as imports; no `using_directive` arm exists in cpp.rs. Bare calls still resolve by name. Fixture f2, L25: `bare()` under `using namespace geo` binds `geo::bare`, high, because only one exists. Fixture f3: `using lib::util; util(3)` binds `lib::util`, high.
+- **`using namespace X;` and `using X::f;`** are not imports: `FileFacts::cpp_using` keeps each with the namespace, class or block it is written in, and `cpp_scope.rs` applies it there, same-file and cross-file. Two directives that bring one name leave the call `medium`. Tests: `cpp_classes.rs`. Fixture f2, L25: `bare()` under `using namespace geo` binds `geo::bare`, high, because only one exists. Fixture f3: `using lib::util; util(3)` binds `lib::util`, high.
 - **Calls are not limited to the include closure when nothing in the closure declares the name.** Fixture f3: `unrelated()` binds `other/unrelated.cpp::unrelated` at medium, although `main.cpp` never includes it.
 - **Not applicable:** `FileFacts::packages`, manifest reading (no CMake/compile_commands/`conanfile`/vcpkg) and `not-in-imported-module` (`modules.rs` has no C++ branch). The cmake plugin is a separate language.
 - **C++20 modules** (`import foo;`, `export module`) are not handled (no arm in cpp.rs).
@@ -236,7 +236,7 @@ Its `base_types` are the enclosing class's bases (cpp.rs:340-355). `visibility` 
 
 - **Bases.** `base_class_clause` is read through `attrs::base_types` (cpp.rs:163; attrs.rs:173) onto every method's `base_types`. Test: `bases_and_virtual_are_recorded_on_methods` (cpp.rs:2559).
 - **Inherited members through a typed receiver.** `l->plain()`, where `Leaf : Mid : Base`, gives `Base::plain`, high (fixture f5, L24-25). This uses the base-chain retry (`resolve_via_bases`, CLAUDE.md step 3).
-- **Bare call inside a member.** The enclosing class is searched first (intra_file.rs:443-473); this is the C++ unqualified-lookup rule. Test: `cpp_bare_call_in_a_member_prefers_the_enclosing_class` (resolve.rs:1084). Fixture f11: `S::run(){ process(); }` gives `S::process`, high, over the global `process`. Inherited bare calls also work: in fixture f5, `plain()` inside `Leaf::tick` gives `Base::plain`, high. Across files, `cpp_scope.rs` narrows the include closure's candidates in the same order (class, bases, enclosing class, enclosing namespaces) before the fan-out cap, and an inherited member hides a function of the caller's file. Tests: `cpp_classes.rs`.
+- **Bare call inside a member.** The enclosing class is searched first (intra_file.rs:443-473); this is the C++ unqualified-lookup rule. Test: `cpp_bare_call_in_a_member_prefers_the_enclosing_class` (resolve.rs:1084). Fixture f11: `S::run(){ process(); }` gives `S::process`, high, over the global `process`. Inherited bare calls also work: in fixture f5, `plain()` inside `Leaf::tick` gives `Base::plain`, high. `cpp_scope.rs` does the lookup for both passes in one order (block `using`s, class, bases, enclosing class, enclosing namespaces with their `using`s) before the fan-out cap; `::f()` starts at the global scope, and an inherited member hides a function of the caller's file. Tests: `cpp_classes.rs`.
 - **Explicit base call.** `Base::draw()` and `this->Mid::draw()` reach exactly that class (fixture f5, L10/L15: high).
 - **Virtual dispatch** (`cpp_virtual_dispatch`, cross_file.rs:3779, resolver `cross-file:cpp-virtual`). For each resolved edge whose target slot is virtual (declared `virtual` anywhere up the base chain, depth 8), the pass adds a `Via::Dynamic` low edge to every same-named override below the owner, uncapped. Destructors and constructors are excluded.
   - It runs **only under `--dynamic-dispatch`**, which `--dead-code` forces on (cross_file.rs:3179-3185).
@@ -542,7 +542,6 @@ The CHANGELOG reports precision of 30/30 on sampled C++ high-promotion edges, an
   - static-field path receivers;
   - template-parameter (CRTP) receivers (fixtures f4 and f5).
 - **Imports:**
-  - `using namespace` and `using X::f` are not recorded;
   - calls bind by name to files outside the include closure at medium (fixture f3);
   - C++20 modules are unsupported.
 - **Preprocessor:**
@@ -578,7 +577,7 @@ The CHANGELOG reports precision of 30/30 on sampled C++ high-promotion edges, an
 | 01 Detection & parsing | partial | 9 extensions (incl. `.sqC`/`.sqx`) plus `.h` content and sibling sniffing; export/calling-convention/class-body macro rewrite; `.cu`/`.cuh`/`.inl`/`.tpp`/`.ino` are not detected; no `#if` evaluation |
 | 02 Callables extracted | partial | functions, methods, ctors/dtors, operators, templates, out-of-line bodies and prototype unification are good; Catch2/doctest `TEST_CASE` bodies are callables; Unreal/Qt member macros are attributes; no lambdas or conversion operators; namespace functions have kind `method`; friends get the wrong owner |
 | 03 Call-site forms | partial | bare, qualified, template, arrow/dot, casts, `new`, base initializers, function values and member-pointer calls work; operators, call operator, constructions by declaration are missing; `::ns::f` is recorded but unbound |
-| 04 Imports & module resolution | partial | transitive `#include` closure, external-namespace refusal and namespace aliases (narrowing since 0.13.2) work; `using` is not recorded; out-of-closure by-name binds |
+| 04 Imports & module resolution | partial | transitive `#include` closure, external-namespace refusal and namespace aliases (narrowing since 0.13.2) work; `using` declarations and directives apply in their scope; out-of-closure by-name binds |
 | 05 Type inference & receiver typing | partial | params, locals, fields, chains, aliases, macros, casts, template pointee and bare-call return types work; no other `auto`, chained method returns, containers or CRTP |
 | 06 Inheritance, dispatch & overloading | partial | base chains, class-first lookup, arity overloads, `override`/`abstract` markers and virtual/member-pointer fan-out (opt-in) work; qualified calls are fanned out |
 | 07 Scoping & shadowing | partial | locals table (params, lambdas, block declarations) gives `shadowed-by-local`; no lexical narrowing |

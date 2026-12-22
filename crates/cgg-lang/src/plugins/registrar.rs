@@ -268,6 +268,52 @@ pub(crate) fn admits_in(
 
 /// The rules of `language` whose verbs every user is evidence-gated,
 /// keyed by the lowercased verb. Empty outside JS/TS.
+/// The registrar wrapper `call` calls, when `context` is the registrar it
+/// was read as.
+pub(crate) fn through_wrapper<'a>(
+    ctx: &crate::ExtractCtx<'a>,
+    call: Node,
+    source: &[u8],
+    context: &str,
+) -> Option<&'a crate::WrapperTarget> {
+    let callee = callee_of(call)?.utf8_text(source).ok()?;
+    let callee: String = callee.split_whitespace().collect();
+    // Go `NewTool[In, Out](…)`.
+    let callee = match callee.split_once('[') {
+        Some((head, _)) if callee.ends_with(']') => head,
+        _ => &callee,
+    };
+    ctx.wrapper_target(callee, call.start_byte() as u32)
+        .filter(|t| t.registrar == context)
+}
+
+/// The record of a call of `target`, spanning `node`
+/// ([`crate::WRAPPER_SITE_KIND`]).
+pub(crate) fn wrapper_site(
+    target: &crate::WrapperTarget,
+    node: Node,
+) -> cgg_core::ViewRef {
+    cgg_core::ViewRef {
+        kind: crate::WRAPPER_SITE_KIND.to_string(),
+        name: target.registrar.clone(),
+        site_line: (node.start_position().row as u32) + 1,
+        site_byte: node.start_byte() as u32,
+        detail: format!("{}:{}", node.end_byte(), target.site),
+    }
+}
+
+/// [`admits_in`] for `call`, whose registrar's evidence is the wrapper's
+/// file's when it calls one.
+pub(crate) fn admits_call(
+    ctx: &crate::ExtractCtx<'_>,
+    context: &str,
+    call: Node,
+    source: &[u8],
+) -> bool {
+    admits_in(ctx, context, source)
+        || (through_wrapper(ctx, call, source, context).is_some() && admits(ctx, context))
+}
+
 fn evidence_gated_verbs(
     language: &str,
 ) -> Option<&'static Vec<(String, Vec<&'static cgg_core::frameworks::rules::RuleSpec>)>> {
@@ -360,7 +406,8 @@ pub(crate) fn mint_evidence_ok(
 }
 
 /// The `detect` specifiers of the evidence-gated rules in `gated` that
-/// `source` quotes (`'fastify`, `"@hapi/hapi`, a template literal).
+/// `source` quotes (`'fastify`, `"@hapi/hapi`, a template literal,
+/// Deno's `"npm:fastify@5"`).
 fn quoted_specifiers(
     gated: &[(String, Vec<&'static cgg_core::frameworks::rules::RuleSpec>)],
     source: &[u8],
@@ -371,7 +418,7 @@ fn quoted_specifiers(
         for r in users {
             for d in r.detect {
                 if !out.contains(d)
-                    && ['\'', '"', '`']
+                    && ["'", "\"", "`", "npm:", "jsr:"]
                         .iter()
                         .any(|q| text.contains(&format!("{q}{d}")))
                 {
@@ -1045,6 +1092,16 @@ fn constructed_type(
         .then_some(name)
 }
 
+/// The first type argument a callee is written with (`ChatHub` of
+/// `app.MapHub<ChatHub>`).
+fn type_argument(callee: Node) -> Option<Node> {
+    let name = callee.child_by_field_name("name").unwrap_or(callee);
+    let mut c = name.walk();
+    name.named_children(&mut c)
+        .find(|n| n.kind() == "type_argument_list")?
+        .named_child(0)
+}
+
 /// A written type's name: its last path segment, type arguments dropped
 /// (`pkg.Acts` -> `Acts`, `Box<T>` -> `Box`, `List[int]` -> `List`).
 fn type_name_of(text: &str) -> String {
@@ -1295,10 +1352,24 @@ fn first_arg_is_empty_string(call: Node, source: &[u8]) -> bool {
 /// (`r.GET(usersPath, h)` with `const usersPath = "/users"`,
 /// `@app.get(USERS)` with `USERS = "/users"`): the constant's value when
 /// every declaration of the name in the file agrees and it is a URL path.
-/// A constant declared in another file of the package is not read, nor
-/// one in a minified file: its reused short names are not constants, and
-/// a whole-file scan per call there is quadratic.
+/// A constant of another file is the pipeline's to read
+/// ([`crate::ROUTE_CONSTANT_KIND`]). None is read in a minified file: its
+/// reused short names are not constants, and a whole-file scan per call
+/// there is quadratic.
 fn constant_route(call: Node, source: &[u8]) -> Option<String> {
+    let text = constant_argument(call, source)?;
+    let (owner, name) = match text.rsplit_once(['.', ':']) {
+        Some((owner, name)) => (Some(last_segment(owner.trim_end_matches(':'))), name),
+        None => (None, text),
+    };
+    crate::route_constant(text, || {
+        crate::route_constant_in(std::str::from_utf8(source).ok()?, owner, name)
+    })
+}
+
+/// The first argument of `call` when it is written as a constant may be:
+/// a name, or a path of them.
+fn constant_argument<'s>(call: Node, source: &'s [u8]) -> Option<&'s str> {
     if on_minified_line(call, source) {
         return None;
     }
@@ -1319,14 +1390,7 @@ fn constant_route(call: Node, source: &[u8]) -> Option<String> {
     {
         return None;
     }
-    let name = text.rsplit(['.', ':']).next()?;
-    if name.is_empty() {
-        return None;
-    }
-    let v = crate::route_constant(name, || {
-        crate::channels::string_constant(std::str::from_utf8(source).ok()?, name)
-    })?;
-    is_url_path(&v).then_some(v)
+    (!text.ends_with(['.', ':'])).then_some(text)
 }
 
 /// Whether `call` sits on a line longer than [`crate::MINIFIED_LINE_BYTES`],
@@ -1383,20 +1447,70 @@ pub(crate) fn route_of(call: Node, source: &[u8]) -> String {
 }
 
 /// The path a [`PATH_BUILDER_VERBS`] call in `call`'s receiver names
-/// (`web::resource("/x").to(h)`).
+/// (`web::resource("/x").to(h)`), through the route verbs chained before
+/// this one (tide's `app.at("/x").get(list).post(add)`).
 fn builder_route(call: Node, source: &[u8]) -> Option<String> {
-    let callee = callee_of(call)?;
-    let recv = ["operand", "object", "receiver", "value"]
-        .iter()
-        .find_map(|f| callee.child_by_field_name(f))?;
-    if !recv.kind().contains("call") {
-        return None;
+    let mut cur = call;
+    for _ in 0..8 {
+        let callee = callee_of(cur)?;
+        let recv = ["operand", "object", "receiver", "value"]
+            .iter()
+            .find_map(|f| callee.child_by_field_name(f))?;
+        if !recv.kind().contains("call") {
+            return None;
+        }
+        // The callee's own name: its text holds the whole chain.
+        let verb = callee_of(recv)?.utf8_text(source).ok()?;
+        let verb = last_segment(verb.trim());
+        if PATH_BUILDER_VERBS.contains(&verb) {
+            return string_arg_of(recv, source);
+        }
+        if !cgg_core::frameworks::rules::HTTP_ROUTE_VERBS.contains(&verb) {
+            return None;
+        }
+        cur = recv;
     }
-    let verb = callee_of(recv)?.utf8_text(source).ok()?;
-    PATH_BUILDER_VERBS
-        .contains(&last_segment(verb.trim()))
-        .then(|| string_arg_of(recv, source))
-        .flatten()
+    None
+}
+
+/// The [`crate::ROUTE_CONSTANT_KIND`] record of a handler call that takes
+/// its path from a constant of the call around it: axum's
+/// `.route(paths::USERS, get(users))`.
+pub(crate) fn enclosing_route_constant(
+    call: Node,
+    source: &[u8],
+    context: &str,
+) -> Option<cgg_core::ViewRef> {
+    let mut cur = call;
+    for _ in 0..2 {
+        cur = enclosing_call(cur)?;
+        let verb = callee_of(cur)?.utf8_text(source).ok()?;
+        let named = arguments_of(cur).is_some_and(|a| a.named_child_count() > 1);
+        if named
+            && cgg_core::frameworks::rules::HTTP_ROUTE_VERBS
+                .contains(&last_segment(verb.trim()))
+            && let Some(constant) = constant_argument(cur, source)
+        {
+            let route = constant_route(cur, source).unwrap_or_default();
+            return Some(route_constant_ref(cur, constant, context, &route));
+        }
+    }
+    None
+}
+
+fn route_constant_ref(
+    call: Node,
+    constant: &str,
+    context: &str,
+    route: &str,
+) -> cgg_core::ViewRef {
+    cgg_core::ViewRef {
+        kind: crate::ROUTE_CONSTANT_KIND.to_string(),
+        name: constant.to_string(),
+        site_line: (call.start_position().row as u32) + 1,
+        site_byte: call.start_byte() as u32,
+        detail: format!("{}\n{context}\n{route}", call.end_byte()),
+    }
 }
 
 /// Nearest enclosing call expression, stopping at any function body so
@@ -1440,7 +1554,7 @@ pub(crate) fn capture(
     // this gate every `foo(x)` in the tree pays for an argument scan and
     // contributes an inert record — measured on TypeORM that was the
     // whole of a 74% slowdown.
-    if !admits_in(ctx, context, source)
+    if !admits_call(ctx, context, call, source)
         || !named_registration_ok(ctx.language, context, call, source)
     {
         return captured;
@@ -1449,6 +1563,27 @@ pub(crate) fn capture(
     let Some(args) = arguments_of(call) else {
         return captured;
     };
+    if let Some(target) = through_wrapper(ctx, call, source, context) {
+        let whole = curried_outer(call).unwrap_or(call);
+        captured.view_refs.push(wrapper_site(target, whole));
+    }
+    // C# `app.MapHub<ChatHub>("/chat")`: the hub is the type argument.
+    if cgg_core::frameworks::rules::registrars_take_type_arguments(ctx.language)
+        .contains(&last_segment(context.trim()))
+        && let Some(arg) = callee_of(call).and_then(type_argument)
+        && let Ok(text) = arg.utf8_text(source)
+    {
+        out.push(RefRecord {
+            slot: cgg_core::QUALIFIER_SLOT.to_string(),
+            ..value_record(
+                &type_name_of(text),
+                (arg.start_position().row as u32) + 1,
+                arg.start_byte() as u32,
+                context,
+                &route_for(call, source),
+            )
+        });
+    }
     // `r.Handle("/x", http.HandlerFunc(f))`: the conversion is the
     // handler of the registration around it, which captures `f` itself.
     if is_handler_adapter(ctx, context.trim())
@@ -1476,8 +1611,20 @@ pub(crate) fn capture(
     if route.is_empty() {
         route = enclosing_receiver_route(ctx, call, source);
     }
-    if route.is_empty() && http_verb {
+    if route.is_empty()
+        && http_verb
+        && let Some(constant) = constant_argument(call, source)
+    {
         route = constant_route(call, source).unwrap_or_default();
+        // A closure written in place is routed by its plugin, from the
+        // call's strings alone; a constant of another file by neither.
+        if args.named_child_count() > 1
+            && (route.is_empty() || !inline_closures(call).is_empty())
+        {
+            captured
+                .view_refs
+                .push(route_constant_ref(call, constant, context, &route));
+        }
     }
     // `this.schedule(60, "cleanup")`: the string names a member of the
     // enclosing class, not a route.
@@ -1602,7 +1749,7 @@ pub(crate) fn capture(
             r.name_arg = name.clone();
         }
     }
-    // A module-level function handing one of its own parameters to this
+    // A module-level function or a method handing one of its own parameters to this
     // registrar is a registrar wrapper: its callers register through it.
     // Not a call of the parameter itself (`handler(ctx, msg)` where some
     // rule's verb is `handler`).
@@ -1642,9 +1789,8 @@ pub(crate) fn capture(
         && out
             .iter()
             .any(|r| bare_value(r) && params.contains(&r.name) && forwarded(&r.name))
-        && !admits(ctx, &wrapper)
     {
-        captured.wrappers.push(cgg_core::ViewRef {
+        captured.view_refs.push(cgg_core::ViewRef {
             kind: crate::REGISTRAR_WRAPPER_KIND.to_string(),
             name: wrapper,
             site_line: (call.start_position().row as u32) + 1,
@@ -1655,10 +1801,10 @@ pub(crate) fn capture(
     captured
 }
 
-/// The module-level function a registrar call sits in, with its
-/// parameter names, in the languages whose wrappers are followed
-/// (Python, JS/TS, Go). `None` inside a method, a nested function or a
-/// closure, and at module level.
+/// The module-level function (`name`) or method (`Class::name`) a
+/// registrar call sits in, with its parameter names, in the languages
+/// whose wrappers are followed (Python, JS/TS, Go). `None` inside a
+/// nested function or a closure, and at module level.
 fn enclosing_wrapper(
     ctx: &crate::ExtractCtx<'_>,
     call: Node,
@@ -1669,25 +1815,34 @@ fn enclosing_wrapper(
     let (func, name) = loop {
         match (ctx.language, cur.kind()) {
             ("python", "function_definition") => {
-                let top = |f: Node| -> Option<bool> {
+                // The name of a module-level function or of a method.
+                let named = |f: Node| -> Option<String> {
                     let mut up = f.parent()?;
                     if up.kind() == "decorated_definition" {
                         up = up.parent()?;
                     }
-                    Some(up.kind() == "module")
+                    let name = text(f.child_by_field_name("name")?)?;
+                    if up.kind() == "module" {
+                        return Some(name);
+                    }
+                    let class = up.parent().filter(|c| c.kind() == "class_definition")?;
+                    Some(format!(
+                        "{}::{name}",
+                        text(class.child_by_field_name("name")?)?
+                    ))
                 };
-                if top(cur)? {
-                    break (cur, text(cur.child_by_field_name("name")?)?);
+                if let Some(name) = named(cur) {
+                    break (cur, name);
                 }
                 // A decorator factory: `def route(path): def deco(f):
                 // app.add_url_rule(path, view_func=f)`. The inner
                 // function's parameter is the decorated function; the
                 // outer one is what a `def` is decorated with.
                 let outer = cur.parent().filter(|b| b.kind() == "block")?.parent()?;
-                if outer.kind() != "function_definition" || !top(outer)? {
+                if outer.kind() != "function_definition" {
                     return None;
                 }
-                break (cur, text(outer.child_by_field_name("name")?)?);
+                break (cur, named(outer)?);
             }
             ("python", "lambda" | "class_definition") => return None,
             (
@@ -1704,6 +1859,18 @@ fn enclosing_wrapper(
                 "javascript" | "typescript",
                 "arrow_function" | "function_expression" | "function",
             ) => {
+                // A class's `addRoute = (p, h) => this.app.get(p, h)`.
+                if let Some(field) = cur.parent().filter(|p| {
+                    matches!(p.kind(), "public_field_definition" | "field_definition")
+                }) {
+                    let name = field
+                        .child_by_field_name("name")
+                        .or_else(|| field.child_by_field_name("property"))?;
+                    break (
+                        cur,
+                        format!("{}::{}", js_class_of(field, source)?, text(name)?),
+                    );
+                }
                 // `const addRoute = (p, h) => app.get(p, h)` at module level.
                 let decl = cur.parent().filter(|p| p.kind() == "variable_declarator")?;
                 let list = decl.parent()?;
@@ -1715,13 +1882,22 @@ fn enclosing_wrapper(
                 }
                 break (cur, text(decl.child_by_field_name("name")?)?);
             }
-            ("javascript" | "typescript", "method_definition" | "class_body") => {
-                return None;
+            ("javascript" | "typescript", "method_definition") => {
+                let name = text(cur.child_by_field_name("name")?)?;
+                break (cur, format!("{}::{name}", js_class_of(cur, source)?));
             }
             ("go", "function_declaration") => {
                 break (cur, text(cur.child_by_field_name("name")?)?);
             }
-            ("go", "method_declaration" | "func_literal") => return None,
+            ("go", "method_declaration") => {
+                let recv = cur.child_by_field_name("receiver")?.named_child(0)?;
+                let ty = text(recv.child_by_field_name("type")?)?;
+                let ty = ty.trim_start_matches('*');
+                let owner = ty.split('[').next().unwrap_or(ty).trim();
+                let name = text(cur.child_by_field_name("name")?)?;
+                break (cur, format!("{owner}::{name}"));
+            }
+            ("go", "func_literal") => return None,
             ("python" | "javascript" | "typescript" | "go", _) => {}
             _ => return None,
         }
@@ -1740,6 +1916,9 @@ fn enclosing_wrapper(
                 let handler_typed = p.child_by_field_name("type").is_some_and(|t| {
                     t.kind() == "function_type"
                         || t.utf8_text(source).is_ok_and(|ty| {
+                            // `mcp.ToolHandlerFor[In, Out]` without its
+                            // type arguments.
+                            let ty = ty.split('[').next().unwrap_or(ty);
                             let last = last_segment(ty.trim_start_matches('*'));
                             last.contains("Handler") || last.contains("Func")
                         })
@@ -1763,7 +1942,27 @@ fn enclosing_wrapper(
             }
         }
     }
-    (!names.is_empty() && name.len() >= 3).then_some((name, names))
+    // `self.app.add_url_rule(…)` calls through the instance, not through a
+    // parameter the caller passes.
+    if ctx.language == "python"
+        && name.contains("::")
+        && names
+            .first()
+            .is_some_and(|n| matches!(n.as_str(), "self" | "cls"))
+    {
+        names.remove(0);
+    }
+    (!names.is_empty() && last_segment(&name).len() >= 3).then_some((name, names))
+}
+
+/// The name of the class whose body holds the JS/TS member `member`.
+fn js_class_of(member: Node, source: &[u8]) -> Option<String> {
+    let class = member
+        .parent()
+        .filter(|b| b.kind() == "class_body")?
+        .parent()?;
+    let name = class.child_by_field_name("name")?.utf8_text(source).ok()?;
+    Some(name.trim().to_string())
 }
 
 /// What [`capture`] records for one registration: the handler values and
@@ -1774,8 +1973,10 @@ pub(crate) struct Captured {
     pub(crate) refs: Vec<RefRecord>,
     pub(crate) factories: Vec<HandlerFactory>,
     /// The registrar wrapper the call sits in, if it is one
-    /// ([`crate::REGISTRAR_WRAPPER_KIND`]).
-    pub(crate) wrappers: Vec<cgg_core::ViewRef>,
+    /// ([`crate::REGISTRAR_WRAPPER_KIND`]), the one it calls
+    /// ([`crate::WRAPPER_SITE_KIND`]), and a route it writes as a constant
+    /// ([`crate::ROUTE_CONSTANT_KIND`]).
+    pub(crate) view_refs: Vec<cgg_core::ViewRef>,
 }
 
 impl Captured {
@@ -1783,7 +1984,7 @@ impl Captured {
     pub(crate) fn into_facts(self, facts: &mut cgg_core::FileFacts) {
         facts.references.extend(self.refs);
         facts.handler_factories.extend(self.factories);
-        facts.view_refs.extend(self.wrappers);
+        facts.view_refs.extend(self.view_refs);
     }
 }
 
@@ -2050,7 +2251,8 @@ pub(crate) fn capture_value_refs(
     // superset of this. Running both would duplicate every record.
     // So did a curried registration's outer call (`app.route("/x")(v)`),
     // on its inner call's turn.
-    if admits_in(ctx, context, source) || curried_inner_admits(ctx, call, source) {
+    if admits_call(ctx, context, call, source) || curried_inner_admits(ctx, call, source)
+    {
         return Vec::new();
     }
     let Some(args) = arguments_of(call) else {
@@ -2195,8 +2397,14 @@ fn collect_value_refs(
     if admits(ctx, context)
         && let Some(ty) = constructed_type(ctx, arg, source)
     {
+        // Go's `&orders.Activities{}`: every package may declare one.
+        let package = (ctx.language == "go")
+            .then(|| arg.child_by_field_name("type")?.utf8_text(source).ok())
+            .flatten()
+            .and_then(|t| Some(t.split_once('.')?.0.trim().to_string()));
         out.push(RefRecord {
             slot: cgg_core::QUALIFIER_SLOT.to_string(),
+            receiver_module: package,
             ..value_record(&ty, line, arg.start_byte() as u32, context, route)
         });
         return;

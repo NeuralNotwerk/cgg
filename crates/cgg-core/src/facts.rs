@@ -722,15 +722,40 @@ pub struct RefRecord {
     pub slot: String,
 }
 
-/// What a call through a TypeScript namespace names
-/// ([`FileFacts::ns_calls`]).
+/// Go: a function or method value written into a struct field, `RunE: run`
+/// in a `cobra.Command{…}` or `e.HTTPErrorHandler = f`
+/// ([`FileFacts::field_values`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldValue {
+    /// The struct's type as written (`cobra.Command`), or the value whose
+    /// field is assigned (`s.echo`). Type propagation writes the type's
+    /// import path and name here (`github.com/spf13/cobra.Command`; the
+    /// name empty when only the package is known).
+    pub owner: String,
+    /// `owner` is a value, not a type.
+    pub assigned: bool,
+    pub field: String,
+    /// The value: a name, and what it is selected from (`h` of `h.run`),
+    /// empty for a bare one.
+    pub name: String,
+    pub through: String,
+    pub site_line: u32,
+    pub site_byte: u32,
+    /// The declarations the value names. Filled by type propagation, which
+    /// drops the records it finds none for.
+    #[serde(skip)]
+    pub targets: Vec<(FileId, u32)>,
+}
+
+/// What a call through a TypeScript namespace, or on a Go receiver typed
+/// through struct fields, names ([`FileFacts::ns_calls`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NsCall {
     /// The callable's qualified name (`A.B.f`, `A.B.C.constructor`).
     pub qn: String,
     /// The definitions of it the call can reach, as `(file, start byte)`.
     /// Empty when the name is no callable the call can reach: a member the
-    /// namespace does not export, or one holding a value.
+    /// namespace does not export, or one holding a value (a Go field).
     pub defs: Vec<(FileId, u32)>,
 }
 
@@ -1001,11 +1026,22 @@ pub struct FileFacts {
     /// TypeScript: the namespace member a call names, by the call's index
     /// in [`Self::references`]: `A.B.f()`, a bare `f()` inside `namespace
     /// A.B`, `new A.B.C()`, `A.B.C.m()`. Settled over the whole tree
-    /// before linking (`cgg_resolve::ts_namespaces`), once the references
+    /// before linking (`cgg_resolve::ts_namespaces`, and `go_fields` for a
+    /// Go call on a field's value, `s.db.Get()`), once the references
     /// no longer change places; a call absent here is no namespace's.
     /// In-memory only.
     #[serde(skip)]
     pub ns_calls: HashMap<usize, NsCall>,
+    /// Go: the calls whose receiver's declared type is a dependency's
+    /// (`s.hc.Do()`, `hc *http.Client`), by index in
+    /// [`Self::references`], with the import path. No callable of the tree
+    /// is the callee. Filled by type propagation; in-memory only.
+    #[serde(skip)]
+    pub dep_receivers: HashMap<usize, String>,
+    /// Go: the functions written into struct fields, for framework rules
+    /// that name the field ([`crate::frameworks::FrameworkRule::fields`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_values: Vec<FieldValue>,
     /// JavaScript/TypeScript: what hides a namespace's name: parameters,
     /// locals, nested functions, classes and enums, by the language's own
     /// scopes (a `var` its whole function, a `let` its whole block).
@@ -1932,6 +1968,8 @@ impl FileFacts {
             type_spans: Vec::new(),
             ts_scopes: Vec::new(),
             ns_calls: HashMap::new(),
+            dep_receivers: HashMap::new(),
+            field_values: Vec::new(),
             ts_hiding: Vec::new(),
             ns_hidden: HashMap::new(),
             ns_members: std::collections::HashSet::new(),

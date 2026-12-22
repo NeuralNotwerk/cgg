@@ -1149,14 +1149,8 @@ const SCOPED_ROWS: &[ScopedRow] = &[
              \x20 def a(): Unit = { import org.mockito.Mockito.{mock => mk, times}; mk(1); times(1) }\n\
              \x20 def b(): Unit = { import org.scalamock.MockFactory.{stub => mk}; mk(1) }\n}\n",
         )],
-        expect: &[
-            ("Sel::a", "org.mockito.Mockito"),
-            ("Sel::b", "org.scalamock.MockFactory"),
-        ],
-        forbid: &[
-            ("Sel::a", "org.scalamock.MockFactory"),
-            ("Sel::b", "org.mockito.Mockito"),
-        ],
+        expect: &[("Sel::a", "org.mockito"), ("Sel::b", "org.scalamock")],
+        forbid: &[("Sel::a", "org.scalamock"), ("Sel::b", "org.mockito")],
     },
     ScopedRow {
         lang: "elixir",

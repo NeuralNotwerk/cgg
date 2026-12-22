@@ -36,10 +36,12 @@ mod outcome;
 mod package_manifest;
 mod query;
 mod replay;
+mod route_constants;
 mod since;
 mod stable_ids;
 mod tokens;
 pub mod unreferenced_report;
+mod wrappers;
 
 use stable_ids::StableIds;
 
@@ -206,111 +208,6 @@ fn analyze_hosted(opts: &RunOptions) -> Result<RunOutcome> {
 }
 
 /// The pipeline proper. Always called inside [`analyze`]'s thread pool.
-/// The files that call an in-tree registrar wrapper
-/// (`cgg_lang::REGISTRAR_WRAPPER_KIND`), by index into `facts`, each with
-/// the wrappers it may call: wrapper name to the registrar it forwards
-/// to. A wrapper counts for files of its own language family that are
-/// its own file, sit in its directory (a Go package), or import a module
-/// path naming its file's stem (or, for an `index`/`__init__` file, its
-/// directory); a name two wrappers of one family share, forwarding to
-/// different registrars, counts for neither.
-fn registrar_wrapper_calls(
-    facts: &[Option<&FileFacts>],
-) -> Vec<(usize, HashMap<String, String>)> {
-    use std::collections::BTreeMap;
-    let family = |lang: &str| match lang {
-        "javascript" | "typescript" => Some("js"),
-        "python" => Some("python"),
-        "go" => Some("go"),
-        _ => None,
-    };
-    // (family, name) -> (registrar, defining file index); `None` once
-    // two definitions disagree.
-    let mut wrappers: BTreeMap<(&str, &str), Option<(&str, usize)>> = BTreeMap::new();
-    for (i, f) in facts.iter().enumerate() {
-        let Some(f) = f else { continue };
-        let Some(fam) = family(&f.language) else {
-            continue;
-        };
-        for v in &f.view_refs {
-            if v.kind != cgg_lang::REGISTRAR_WRAPPER_KIND {
-                continue;
-            }
-            wrappers
-                .entry((fam, v.name.as_str()))
-                .and_modify(|e| {
-                    if e.is_some_and(|(ctx, at)| ctx != v.detail || at != i) {
-                        *e = None;
-                    }
-                })
-                .or_insert(Some((v.detail.as_str(), i)));
-        }
-    }
-    if wrappers.is_empty() {
-        return Vec::new();
-    }
-    let stem_of = |f: &FileFacts| -> (String, String) {
-        let stem = f
-            .path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
-        let dir = f
-            .path
-            .parent()
-            .and_then(|d| d.file_name())
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
-        (stem, dir)
-    };
-    let mut out = Vec::new();
-    for (i, f) in facts.iter().enumerate() {
-        let Some(f) = f else { continue };
-        let Some(fam) = family(&f.language) else {
-            continue;
-        };
-        let mut mine: HashMap<String, String> = HashMap::new();
-        for r in &f.references {
-            if r.receiver_hint == cgg_core::VALUE_REF_HINT
-                || r.receiver_hint == cgg_core::STRING_REF_HINT
-                || mine.contains_key(&r.name)
-            {
-                continue;
-            }
-            let Some(Some((registrar, at))) = wrappers.get(&(fam, r.name.as_str()))
-            else {
-                continue;
-            };
-            let Some(def) = facts[*at] else { continue };
-            let reachable =
-                *at == i || (fam == "go" && def.path.parent() == f.path.parent()) || {
-                    let (stem, dir) = stem_of(def);
-                    let wanted = if matches!(stem.as_str(), "index" | "__init__") {
-                        dir
-                    } else {
-                        stem
-                    };
-                    !wanted.is_empty()
-                        && f.imports.iter().any(|imp| {
-                            imp.path
-                                .trim_matches(|c| c == '"' || c == '\'')
-                                .split(['/', '.', '\\'])
-                                .any(|seg| seg == wanted)
-                        })
-                };
-            if reachable {
-                mine.insert(r.name.clone(), registrar.to_string());
-            }
-        }
-        if !mine.is_empty() {
-            out.push((i, mine));
-        }
-    }
-    out
-}
-
 fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // No "cgg starting" line here. It names the output format, which is a
     // `Cli` concern that never reaches `RunOptions`, and emitting an
@@ -534,7 +431,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // One file, detected, read, parsed and extracted. `wrappers` are the
     // in-tree registrar wrappers it calls, on its re-extraction only.
     let process = |cand: &cgg_walk::FileCandidate,
-                   wrappers: Option<&HashMap<String, String>>|
+                   wrappers: Option<&cgg_lang::WrapperCalls>|
      -> FileOutcome {
         let det = detector.detect(&cand.path);
         let jinja = jinja_on
@@ -737,6 +634,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     let mut f =
                         p.extract(&ctx, FileId::new(0), &cand.path, &out.tree, &bytes);
                     drop(file_scope);
+                    // Before any pass below names a closure.
+                    cgg_lang::closure_names::tell_apart(&mut f, &bytes);
                     if lang == "csharp"
                         && let Some(usings) = &cs_usings
                     {
@@ -1054,18 +953,30 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // the files calling one are extracted again with each call read as a
     // call of the registrar it forwards to, so a callback handed to the
     // wrapper is registered like one handed to the registrar.
+    // A wrapper of a wrapper shows only in that second reading, so this
+    // repeats while the calls it finds change.
     {
         let _s = cgg_core::profile::span("parse::registrar-wrappers");
-        let facts: Vec<Option<&FileFacts>> = results
-            .iter()
-            .map(|r| match r {
-                FileOutcome::Analyzed(fr) => fr.facts.as_ref(),
-                FileOutcome::Skipped { .. } => None,
-            })
-            .collect();
-        let redo = registrar_wrapper_calls(&facts);
-        drop(facts);
-        if !redo.is_empty() {
+        let mut read: std::collections::BTreeMap<usize, cgg_lang::WrapperCalls> =
+            std::collections::BTreeMap::new();
+        for _ in 0..wrappers::MAX_DEPTH {
+            let facts: Vec<Option<&FileFacts>> = results
+                .iter()
+                .map(|r| match r {
+                    FileOutcome::Analyzed(fr) => fr.facts.as_ref(),
+                    FileOutcome::Skipped { .. } => None,
+                })
+                .collect();
+            let mut redo: std::collections::BTreeMap<_, _> =
+                wrappers::calls(&facts).into_iter().collect();
+            drop(facts);
+            for i in read.keys() {
+                redo.entry(*i).or_default();
+            }
+            redo.retain(|i, calls| read.get(i) != Some(calls));
+            if redo.is_empty() {
+                break;
+            }
             let again: Vec<(usize, FileOutcome)> = redo
                 .par_iter()
                 .map(|(i, w)| (*i, process(&outcome.candidates[*i], Some(w))))
@@ -1073,7 +984,20 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             for (i, r) in again {
                 results[i] = r;
             }
+            read.extend(redo);
         }
+    }
+
+    {
+        let _s = cgg_core::profile::span("parse::route-constants");
+        let mut all: Vec<&mut FileFacts> = results
+            .iter_mut()
+            .filter_map(|r| match r {
+                FileOutcome::Analyzed(fr) => fr.facts.as_mut(),
+                FileOutcome::Skipped { .. } => None,
+            })
+            .collect();
+        route_constants::settle(&mut all);
     }
 
     // A C-family prototype and its out-of-line body are one function.
@@ -1448,6 +1372,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // `erlang-otp`.
     let return_types = cgg_resolve::type_hints::ReturnTypeIndex::build(&return_types)
         .with_go_results(cgg_resolve::type_hints::go_result_functions(&all_facts))
+        .with_go_types(cgg_resolve::go_fields::GoTypes::build(&all_facts))
         .with_kotlin_scoped(cgg_resolve::type_hints::kotlin_scoped_counts(&all_facts))
         .with_ts_classes(cgg_resolve::type_hints::ts_class_index(&all_facts))
         .with_member_owners(cgg_resolve::type_hints::member_owner_index(&all_facts))
@@ -2300,6 +2225,19 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     } else {
         let templates = deploy_templates(&outcome.candidates);
         let sls_manifests = serverless_plugin_manifests(&outcome.candidates);
+        // Walked files with no facts: where a framework's configuration
+        // file may sit (`.mocharc.json`).
+        let parsed: HashSet<&Path> = all_facts.iter().map(|f| f.path.as_path()).collect();
+        let unparsed: Vec<String> = outcome
+            .candidates
+            .iter()
+            .filter(|c| !parsed.contains(c.path.as_path()))
+            .map(|c| {
+                stable_ids::root_relative(&c.path, &id_roots)
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
         cgg_resolve::frameworks::detect_with_templates(
             &graph,
             &all_facts,
@@ -2310,6 +2248,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             &spring_cfg,
             &sls_manifests,
             &factory_targets,
+            &unparsed,
         )
     };
     // `--no-test-entries`: a harness case keeps its test-root mark but
@@ -3987,6 +3926,7 @@ fn synthesize_exit_nodes(
     include_external: bool,
     include_stdlib: bool,
 ) {
+    use cgg_core::external::{leaf_name, leaf_receiver};
     let resolver = ResolverId::new("exit-node");
     // (language, receiver, name, is_external) -> exit node id.
     let mut node_ids: HashMap<(String, String, String, bool), CallableId> =
@@ -4026,12 +3966,8 @@ fn synthesize_exit_nodes(
                 // call site wrote (`File::open(path)::with_context` is
                 // `File::open(…)::with_context`).
                 let receiver = leaf_receiver(&call.receiver_hint);
-                let key = (
-                    lang.clone(),
-                    receiver.clone(),
-                    call.name.clone(),
-                    is_external,
-                );
+                let name = leaf_name(&call.name);
+                let key = (lang.clone(), receiver.clone(), name.clone(), is_external);
                 let node_id = if let Some(&id) = node_ids.get(&key) {
                     id
                 } else {
@@ -4052,9 +3988,9 @@ fn synthesize_exit_nodes(
                         })
                     };
                     let qn = if receiver.is_empty() {
-                        format!("<{kind_label}>::{}", call.name)
+                        format!("<{kind_label}>::{name}")
                     } else {
-                        format!("<{kind_label}>::{receiver}::{}", call.name)
+                        format!("<{kind_label}>::{receiver}::{name}")
                     };
                     // Synthetic: `node_ids` already dedupes these by key, so no
                     // two reach here with the same qualified name and a
@@ -4063,7 +3999,7 @@ fn synthesize_exit_nodes(
                     graph.add_callable(CallableNode {
                         id,
                         qualified_name: qn,
-                        simple_name: call.name.clone(),
+                        simple_name: name.clone(),
                         kind: CallableKind::Function,
                         language: lang.clone(),
                         file: file_id,
@@ -4098,54 +4034,6 @@ fn synthesize_exit_nodes(
     for e in edges {
         graph.add_edge(e);
     }
-}
-
-/// A receiver hint as an exit leaf names it: every argument or index list
-/// written `(…)`/`[…]` (string and character literals inside skipped),
-/// whitespace dropped. `File::open(path)` is `File::open(…)`, `xs[i]`
-/// is `xs[…]`; a hint with no list is returned as written.
-fn leaf_receiver(hint: &str) -> String {
-    if !hint.contains(['(', '[', ' ', '\t', '\n', '\r']) {
-        return hint.to_string();
-    }
-    let mut out = String::with_capacity(hint.len());
-    let mut chars = hint.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '(' | '[' => {
-                let close = if c == '(' { ')' } else { ']' };
-                let mut depth = 1usize;
-                let mut quote: Option<char> = None;
-                while let Some(d) = chars.next() {
-                    if let Some(q) = quote {
-                        if d == '\\' {
-                            chars.next();
-                        } else if d == q {
-                            quote = None;
-                        }
-                        continue;
-                    }
-                    match d {
-                        '"' | '\'' | '`' => quote = Some(d),
-                        '(' | '[' | '{' => depth += 1,
-                        ')' | ']' | '}' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                out.push(c);
-                out.push('…');
-                out.push(close);
-            }
-            c if c.is_whitespace() => {}
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 /// `--externals`: mint one leaf per `(kind, library, symbol)` and hang
@@ -5063,7 +4951,7 @@ mod tests {
 
     #[test]
     fn exit_leaves_name_the_receiver_path_not_its_arguments() {
-        use super::leaf_receiver as leaf;
+        use cgg_core::external::leaf_receiver as leaf;
         assert_eq!(leaf("File::open(path)"), "File::open(…)");
         assert_eq!(leaf("std.ArrayList(u8)"), "std.ArrayList(…)");
         assert_eq!(leaf("C::make()"), "C::make(…)");

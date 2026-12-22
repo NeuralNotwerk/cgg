@@ -76,7 +76,42 @@ pub struct DeadCodeConfigFile {
 
 impl DeadCodeConfigFile {
     pub fn parse(text: &str) -> Result<Self> {
-        toml::from_str(text).context("parsing dead-code configuration")
+        let config: Self =
+            toml::from_str(text).context("parsing dead-code configuration")?;
+        for rule in &config.frameworks {
+            for f in &rule.fields {
+                if rule.language != "go" {
+                    anyhow::bail!(
+                        "framework `{}`: `fields` applies to language \"go\" only",
+                        rule.id
+                    );
+                }
+                if !f.split_once('.').is_some_and(|(t, n)| {
+                    !t.is_empty() && !n.is_empty() && !n.contains('.')
+                }) {
+                    anyhow::bail!(
+                        "framework `{}`: field `{f}` is not `Type.Field`",
+                        rule.id
+                    );
+                }
+            }
+            for i in &rule.interfaces {
+                if rule.language != "go" {
+                    anyhow::bail!(
+                        "framework `{}`: `interfaces` applies to language \"go\" only",
+                        rule.id
+                    );
+                }
+                if cgg_core::frameworks::interface_methods(i).is_none() {
+                    anyhow::bail!(
+                        "framework `{}`: interface `{i}` is not a list of \
+                         `Method/parameter-count`",
+                        rule.id
+                    );
+                }
+            }
+        }
+        Ok(config)
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -289,6 +324,35 @@ mod tests {
 
         let err = DeadCodeConfigFile::parse("[[allow]]\nnaem = \"x\"").unwrap_err();
         assert!(!format!("{err:#}").is_empty());
+    }
+
+    #[test]
+    fn a_go_type_matcher_that_cannot_be_read_is_an_error() {
+        let field = |language: &str, field: &str| {
+            DeadCodeConfigFile::parse(&format!(
+                "[[framework]]\nid = \"x\"\nlanguage = \"{language}\"\n\
+                 detect = [\"x\"]\nfields = [\"{field}\"]\n"
+            ))
+        };
+        assert!(field("go", "Command.RunE").is_ok());
+        for (language, f) in [("go", "RunE"), ("go", "a.B.C"), ("python", "A.b")] {
+            assert!(field(language, f).is_err(), "{language} {f}");
+        }
+        let rule = |language: &str, interface: &str| {
+            DeadCodeConfigFile::parse(&format!(
+                "[[framework]]\nid = \"x\"\nlanguage = \"{language}\"\n\
+                 detect = [\"x\"]\ninterfaces = [\"{interface}\"]\n"
+            ))
+        };
+        assert!(rule("go", "Update/0 Draw/1 Close").is_ok());
+        for (language, interface) in [
+            ("go", "Draw/one"),
+            ("go", ""),
+            ("go", "/1"),
+            ("java", "run/0"),
+        ] {
+            assert!(rule(language, interface).is_err(), "{language} {interface}");
+        }
     }
 
     #[test]
