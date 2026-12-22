@@ -199,6 +199,11 @@ fn vue_component_members_and_router_guards_are_live() {
         "{e:?}"
     );
     assert!(has(&e, "lifecycle::vue-router::after", "after"), "{e:?}");
+    assert!(
+        !e.iter()
+            .any(|(n, t)| n.starts_with("test::") && t == "after"),
+        "{e:?}"
+    );
     // `methods` and its kin mint nothing: the template is not read.
     assert!(!e.iter().any(|(n, _)| n.contains("vue-options")), "{e:?}");
 }
@@ -383,6 +388,13 @@ fn electron_main_process_events_and_menus() {
         "export default () => ({ submenu: [{ label: 'Run', click() { go(); } }] });\n\
          function go() {}\nexport const notMenu = { click() {} };\n",
     );
+    // An event of the app's own emitter, whatever it is called.
+    write(
+        tmp.path(),
+        "own.js",
+        "import { BrowserWindow } from 'electron';\n\
+         export function add(window) { window.on('window-focus', mine); }\nfunction mine() {}\n",
+    );
     // `win.on` of a page.
     write(
         tmp.path(),
@@ -403,6 +415,10 @@ fn electron_main_process_events_and_menus() {
         assert!(has(&e, n, t), "{n} -> {t}: {e:?}");
     }
     assert!(!e.iter().any(|(_, t)| t == "other" || t == "page"), "{e:?}");
+    assert!(
+        !e.iter().any(|(n, t)| n.contains("electron") && t == "mine"),
+        "{e:?}"
+    );
     let d = dead(tmp.path());
     assert!(d.contains("click"), "the `click` of no menu item: {d:?}");
 }

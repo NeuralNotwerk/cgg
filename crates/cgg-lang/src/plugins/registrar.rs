@@ -232,26 +232,7 @@ pub(crate) fn admits(ctx: &crate::ExtractCtx<'_>, context: &str) -> bool {
     if !ctx.is_harness_only_verb(verb) {
         return true;
     }
-    // `t.test(…)`, `QUnit.test(…)`, `Deno.test(…)`: a harness receiver
-    // first, then nothing but harness verbs. A modifier (`each`, `skipIf`)
-    // is never the first verb: bare `each(xs, f)` is lodash's.
-    let mut segs = context.split('.').map(str::trim).peekable();
-    let js = matches!(ctx.language, "javascript" | "typescript");
-    if js
-        && segs
-            .peek()
-            .is_some_and(|s| cgg_core::frameworks::rules::HARNESS_RECEIVERS.contains(s))
-        && context.contains('.')
-    {
-        segs.next();
-    } else if js
-        && segs.peek().is_some_and(|s| {
-            cgg_core::frameworks::rules::HARNESS_CHAINED_ONLY.contains(s)
-        })
-    {
-        return false;
-    }
-    segs.all(|seg| ctx.is_harness_verb(seg))
+    crate::written_as_harness_call(ctx.language, context)
 }
 
 /// [`admits`], and for a JS/TS verb only evidence-gated rules use

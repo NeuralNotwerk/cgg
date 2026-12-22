@@ -6392,6 +6392,23 @@ fn match_registrars(
             if !registrar_args_admit(rule, &r.route) {
                 continue;
             }
+            // Another rule's registrar sharing a harness's verb
+            // (`router.beforeEach`) is no test's.
+            if is_harness
+                && !receiverless
+                && twin_language(&rule.language).is_some()
+                && !cgg_lang::written_as_harness_call(&rule.language, &r.context)
+            {
+                continue;
+            }
+            // An emitter's event the rule's framework does not have.
+            let events = rules::own_events(&rule.id, &rule.language);
+            if !events.is_empty()
+                && matches!(verb, "on" | "once")
+                && !events.contains(&r.route.as_str())
+            {
+                continue;
+            }
             // The generic guards a user rule gets (built-in rules opt into
             // each by id): see `user_rule_refuses`.
             if user_rule_refuses(graph, rule, gf, gr, verb, receiverless, evidence) {

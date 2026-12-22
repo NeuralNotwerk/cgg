@@ -262,6 +262,39 @@ fn builtin_harness_verbs_for(
         .get(language)
 }
 
+/// Whether the call `context` is written the way a test harness's verbs
+/// are: bare or chained off another of them (`it`, `describe.only`), or
+/// through a harness receiver (`t.test`, `QUnit.test`, `Deno.test`).
+/// `re.test(s)` and `router.beforeEach(g)` are not.
+pub fn written_as_harness_call(language: &str, context: &str) -> bool {
+    let Some(verbs) = builtin_harness_verbs_for(language) else {
+        return false;
+    };
+    // A modifier (`each`, `skipIf`) is never the first verb: bare
+    // `each(xs, f)` is lodash's.
+    let mut segs = context.split('.').map(str::trim).peekable();
+    let js = matches!(language, "javascript" | "typescript");
+    if js
+        && segs
+            .peek()
+            .is_some_and(|s| cgg_core::frameworks::rules::HARNESS_RECEIVERS.contains(s))
+        && context.contains('.')
+    {
+        segs.next();
+    } else if js
+        && segs.peek().is_some_and(|s| {
+            cgg_core::frameworks::rules::HARNESS_CHAINED_ONLY.contains(s)
+        })
+    {
+        return false;
+    }
+    segs.all(|seg| {
+        verbs.contains(seg)
+            || (seg.bytes().any(|b| b.is_ascii_uppercase())
+                && verbs.contains(&seg.to_ascii_lowercase()))
+    })
+}
+
 /// The receiver-qualified registrars of one language (`lambda.run`),
 /// lowercased, with every unqualified verb of the language beside them.
 fn builtin_registrar_paths_for(
