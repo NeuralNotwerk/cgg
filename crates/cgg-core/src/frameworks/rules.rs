@@ -33982,6 +33982,10 @@ mod tests {
                     | "abaqus-user-subroutine"
                     | "ansys-user-material"
                     | "lsdyna-user-material"
+                    // `trap`, `complete -F` and `bind -x` are the shell's own
+                    // builtins: the call that hands the function over is
+                    // the evidence.
+                    | "bash-builtins"
                     // Lean attributes are core syntax, needing no import.
                     | "lean-ffi"
                     | "lean-attributes"
