@@ -550,3 +550,30 @@ fn abp_accessors_and_overridden_hooks_are_live_without_an_entry() {
         assert!(!roots.contains(not), "{not}: {roots:?}");
     }
 }
+
+/// A shared source file under no project has the `using`s of the projects
+/// that compile it.
+#[test]
+fn a_linked_file_has_its_projects_usings() {
+    let dir = TempDir::new().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        "app/app.csproj",
+        "<Project Sdk=\"Microsoft.NET.Sdk.Web\"><PropertyGroup>\
+         <ImplicitUsings>enable</ImplicitUsings></PropertyGroup><ItemGroup>\
+         <Compile Include=\"..\\shared\\Work.cs\" Link=\"Work.cs\" /></ItemGroup></Project>",
+    );
+    write(d, "app/P.cs", "class P { }\n");
+    let worker = |c: &str| {
+        format!(
+            "namespace S;\npublic class {c} : BackgroundService {{\n\
+             \x20 public override Task StartAsync(CancellationToken t) {{ return null; }}\n}}\n"
+        )
+    };
+    write(d, "shared/Work.cs", &worker("Work"));
+    write(d, "shared/Loose.cs", &worker("Loose"));
+    let roots = rule_roots(d);
+    assert!(roots.contains("Work.StartAsync"), "{roots:?}");
+    assert!(!roots.contains("Loose.StartAsync"), "{roots:?}");
+}
