@@ -1169,6 +1169,20 @@ impl BaseLinks {
             .is_some_and(|s| s.contains(written.trim()))
     }
 
+    /// What the type `written` in `file` is called where it is declared:
+    /// an import may rename it (`import ext.Widget as W`).
+    pub(crate) fn declared_name<'w>(&'w self, file: FileId, written: &'w str) -> &'w str {
+        self.index_of
+            .get(&file)
+            .and_then(|i| self.files[*i].as_ref())
+            .and_then(|n| n.singles.get(clean_name(written)))
+            .and_then(|t| match t {
+                Target::Path(p) => Some(last_segment(p)),
+                Target::Module { name, .. } => name.as_deref(),
+            })
+            .unwrap_or_else(|| type_stem(written))
+    }
+
     /// The key of the class owning the definition at `(file, start)`.
     pub(crate) fn def_key(&self, file: FileId, start: u32) -> Option<&str> {
         self.def_keys.get(&(file, start)).map(String::as_str)
@@ -1345,6 +1359,13 @@ impl Surroundings {
         self.scopes.get(language).is_some_and(|s| s.contains(path))
     }
 
+    /// Whether some scope's last name is `name`.
+    fn has_segment(&self, language: &str, name: &str) -> bool {
+        self.scopes
+            .get(language)
+            .is_some_and(|s| s.iter().any(|p| last_segment(p) == name))
+    }
+
     /// Whether some JVM language of the tree declares the package `path`.
     fn has_package(&self, language: &str, path: &str) -> bool {
         if JVM.contains(&language) {
@@ -1438,6 +1459,8 @@ impl Ctx<'_> {
                                 && !self.declared(head)
                                 && !around.has_scope(lang, head)
                         }
+                        // `Lib.T` in `App.Core` may mean `App.Lib.T`.
+                        "csharp" => !simple && !around.has_segment(lang, head),
                         _ => false,
                     }
             }

@@ -130,6 +130,96 @@ const DECLARATION_RECORD_KINDS: &[&str] = &[
     "anon",
 ];
 
+/// The bases a file's classes write that are no class of this file: the
+/// file imports the name, or the name is qualified by something the file
+/// does not declare (`ext.Widget`). `Widget` beside them, nested in
+/// another class or namespace, is a namesake, and what the class inherits
+/// is for the cross-file resolver, which reads where each base leads.
+struct BasesElsewhere<'f> {
+    /// Imported name -> what it is called where it is declared.
+    imported: std::collections::HashMap<&'f str, &'f str>,
+    /// The names of the file's scopes, for a file that qualifies a base.
+    scopes: std::collections::HashSet<&'f str>,
+    qualified: bool,
+}
+
+/// Marks a base in the tables below that is a class of another file.
+const ELSEWHERE: char = '^';
+
+impl<'f> BasesElsewhere<'f> {
+    fn of(facts: &'f FileFacts) -> Self {
+        let lang = facts.language.as_str();
+        let imports_types = matches!(
+            lang,
+            "java"
+                | "kotlin"
+                | "groovy"
+                | "scala"
+                | "csharp"
+                | "python"
+                | "javascript"
+                | "typescript"
+                | "php"
+        );
+        let qualified = imports_types || matches!(lang, "ruby" | "cpp" | "dart");
+        let mut imported = std::collections::HashMap::new();
+        for i in facts.imports.iter().filter(|_| imports_types) {
+            // C# imports a type only under an alias.
+            if lang == "csharp" && i.alias.is_empty() {
+                continue;
+            }
+            let last = i.path.rsplit(['.', '\\', '/']).next().unwrap_or("");
+            let names = if i.alias.is_empty() { last } else { &i.alias };
+            for n in names.split(',') {
+                let n = n.trim().trim_matches(['(', ')', '{', '}']).trim();
+                let (declared, local) = match n.split_once(" as ") {
+                    Some((d, l)) => (d.trim(), l.trim()),
+                    // An alias of the whole path (`using W = Ext.Widget;`).
+                    None if matches!(lang, "python" | "javascript" | "typescript") => {
+                        (n, n)
+                    }
+                    None => (last, n),
+                };
+                imported.insert(local, declared);
+            }
+        }
+        let mut scopes = std::collections::HashSet::new();
+        if qualified {
+            let qns = facts
+                .classes
+                .iter()
+                .map(|c| c.class_qn.as_str())
+                .chain(facts.definitions.iter().map(|d| d.qualified_name.as_str()))
+                .chain(facts.packages.iter().map(String::as_str))
+                .chain(facts.type_spans.iter().map(|t| t.name.as_str()));
+            for q in qns {
+                scopes.extend(q.split(['.', ':', '\\', '/']));
+            }
+        }
+        BasesElsewhere {
+            imported,
+            scopes,
+            qualified,
+        }
+    }
+
+    /// `name`, the bare name of the base `written`, as the tables hold it.
+    fn read(&self, written: &str, name: &str) -> String {
+        let path = written.trim().trim_start_matches([':', '\\']);
+        let path = path.split(['<', '[', '(']).next().unwrap_or(path);
+        let head = path.split(['.', ':', '\\']).next().unwrap_or(path).trim();
+        let elsewhere = if head.len() < path.trim().len() {
+            (self.qualified && !self.scopes.contains(head)).then_some(name)
+        } else {
+            self.imported.get(head).copied()
+        };
+        match elsewhere {
+            Some(declared) if !name.is_empty() => format!("{ELSEWHERE}{declared}"),
+            _ => name.to_string(),
+        }
+    }
+}
+
 /// A type's or module's name as the file's bases name it: the last path
 /// segment, without type or constructor arguments.
 fn bare_type_name(t: &str) -> &str {
@@ -196,6 +286,9 @@ fn caller_chain<'d>(
 /// names its imports write.
 struct MemberReach {
     bases: std::collections::HashMap<String, Vec<String>>,
+    /// Bases as written that [`BasesElsewhere`] finds in no class of the
+    /// file.
+    elsewhere: std::collections::HashSet<String>,
     import_segments: std::collections::HashSet<String>,
     /// [`MemberReach::in_scope`] answers, keyed by what they depend on:
     /// the calling definition, the candidate, and the recorded type
@@ -211,14 +304,15 @@ impl MemberReach {
     fn build(facts: &FileFacts) -> Self {
         let mut bases: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
+        let elsewhere = BasesElsewhere::of(facts);
         let mut push = |owner: &str, b: &str| {
-            let b = bare_type_name(b);
+            let b = elsewhere.read(b, bare_type_name(b));
             if b.is_empty() {
                 return;
             }
             let slot = bases.entry(bare_type_name(owner).to_string()).or_default();
-            if !slot.iter().any(|x| x == b) {
-                slot.push(b.to_string());
+            if !slot.contains(&b) {
+                slot.push(b);
             }
         };
         for c in &facts.classes {
@@ -268,6 +362,14 @@ impl MemberReach {
         }
         MemberReach {
             bases,
+            elsewhere: facts
+                .definitions
+                .iter()
+                .flat_map(|d| &d.base_types)
+                .chain(facts.type_spans.iter().flat_map(|t| &t.bases))
+                .filter(|b| elsewhere.read(b, "x").starts_with(ELSEWHERE))
+                .cloned()
+                .collect(),
             import_segments,
             memo: Default::default(),
         }
@@ -472,7 +574,7 @@ impl MemberReach {
             }
             // The bases a definition's own record names: a Java anonymous
             // class body's base, an extension's conformances.
-            for b in &c.base_types {
+            for b in c.base_types.iter().filter(|b| !self.elsewhere.contains(*b)) {
                 let b = bare_type_name(b);
                 if !b.is_empty() && !receivers.iter().any(|e| e == b) {
                     receivers.push(b.to_string());
@@ -493,7 +595,12 @@ impl MemberReach {
             // An anonymous class's bases are written as one compound type
             // (`Publisher[T] with Probe`).
             for n in std::iter::once(t.name.as_str())
-                .chain(t.bases.iter().flat_map(|b| b.split(" with ")))
+                .chain(
+                    t.bases
+                        .iter()
+                        .filter(|b| !self.elsewhere.contains(*b))
+                        .flat_map(|b| b.split(" with ")),
+                )
                 .chain(t.self_types.iter().map(String::as_str))
                 .map(|n| bare_type_name(n.split(['[', '(']).next().unwrap_or(n)))
             {
@@ -1001,6 +1108,9 @@ struct FileClasses {
     /// A(make_base())`): which class that is is known only at run time,
     /// so a chain through one is open.
     computed: std::collections::HashSet<String>,
+    /// Some class has a base [`BasesElsewhere`] finds in no class of the
+    /// file.
+    leaves_file: bool,
 }
 
 /// A Python base the plugin recorded as the call that computes it
@@ -1024,6 +1134,7 @@ fn class_simple_name(t: &str) -> &str {
 impl FileClasses {
     fn build(facts: &FileFacts) -> Self {
         let mut out = FileClasses::default();
+        let elsewhere = BasesElsewhere::of(facts);
         for c in &facts.classes {
             let name = class_simple_name(&c.class_qn).to_string();
             if name.is_empty() {
@@ -1041,9 +1152,9 @@ impl FileClasses {
                 if is_computed_base(&facts.language, b) {
                     continue;
                 }
-                let b = class_simple_name(b);
-                if !b.is_empty() && !bases.iter().any(|x| x == b) {
-                    bases.push(b.to_string());
+                let b = elsewhere.read(b, class_simple_name(b));
+                if !b.is_empty() && !bases.contains(&b) {
+                    bases.push(b);
                 }
             }
         }
@@ -1069,12 +1180,17 @@ impl FileClasses {
                 if is_computed_base(&facts.language, b) {
                     continue;
                 }
-                let b = class_simple_name(b);
-                if !b.is_empty() && b != owner && !bases.iter().any(|x| x == b) {
-                    bases.push(b.to_string());
+                let b = elsewhere.read(b, class_simple_name(b));
+                if !b.is_empty() && b != owner && !bases.contains(&b) {
+                    bases.push(b);
                 }
             }
         }
+        out.leaves_file = out
+            .bases
+            .values()
+            .flatten()
+            .any(|b| b.starts_with(ELSEWHERE));
         out
     }
 
@@ -2276,6 +2392,33 @@ pub fn link_file_in(
                         segs.pop();
                     }
                     segs.contains(&rh)
+                });
+            }
+        }
+
+        // A class whose base is another file's (or none of the tree's)
+        // inherits nothing from a class of this file with that name:
+        // cross-file reads where the base leads.
+        if !candidates.is_empty()
+            && (is_self
+                || matches!(rh, "" | "$this" | "base")
+                || rh.starts_with("super")
+                || facts.language == "cpp")
+        {
+            let classes = file_classes.get_or_init(|| FileClasses::build(facts));
+            if classes.leaves_file
+                && let Some((caller_class, _)) =
+                    calling_class(facts, &nesting, classes, enclosing)
+            {
+                let chain = classes.with_ancestors(caller_class);
+                candidates.retain(|(_, d)| {
+                    !is_class_member(&facts.language, d)
+                        || owner_from_qn(&d.qualified_name)
+                            .map(class_simple_name)
+                            .is_none_or(|o| {
+                                chain.contains(o)
+                                    || !chain.contains(&format!("{ELSEWHERE}{o}"))
+                            })
                 });
             }
         }

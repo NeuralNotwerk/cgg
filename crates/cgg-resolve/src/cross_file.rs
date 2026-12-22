@@ -487,9 +487,30 @@ fn push_scoped_base(
     b: &str,
     file: FileId,
     links: Option<&BaseLinks>,
+    cpp: Option<&crate::cpp_scope::CppBases>,
 ) {
-    if links.is_some_and(|l| l.is_outside(file, b)) {
-        let marked = format!("{OUTSIDE_BASE}{}", crate::dispatch::type_stem(b));
+    if let Some(cpp) = cpp {
+        push_cpp_base(slot, b, cpp);
+    } else if let Some(links) = links.filter(|l| l.is_outside(file, b)) {
+        for name in [crate::dispatch::type_stem(b), links.declared_name(file, b)] {
+            let marked = format!("{OUTSIDE_BASE}{name}");
+            if !slot.contains(&marked) {
+                slot.push(marked);
+            }
+        }
+    } else {
+        push_bare_base(slot, b);
+    }
+}
+
+/// [`push_scoped_base`] for C++.
+pub(crate) fn push_cpp_base(
+    slot: &mut Vec<String>,
+    b: &str,
+    read: &crate::cpp_scope::CppBases,
+) {
+    if read.leaves_tree(b) {
+        let marked = format!("{OUTSIDE_BASE}{}", cpp_class_name(b));
         if !slot.contains(&marked) {
             slot.push(marked);
         }
@@ -2154,6 +2175,8 @@ pub fn resolve(
                 .is_some_and(|(_, external, _)| external)
         })
     };
+    let cpp_bases = crate::cpp_scope::CppBases::build(facts);
+    let cpp = |f: &FileFacts| (f.language == "cpp").then_some(&cpp_bases);
     let mut bases_by_owner: HashMap<(String, String), Vec<String>> = HashMap::new();
     // Class qualified path -> bases as written (qualifier kept). QL's
     // `X.super.m()` and C++'s `X::m()` choose the named base even when
@@ -2222,7 +2245,7 @@ pub fn resolve(
                 .entry((f.language.clone(), owner.to_string()))
                 .or_default();
             for b in &c.base_types {
-                push_scoped_base(slot, b, f.file, base_links.as_ref());
+                push_scoped_base(slot, b, f.file, base_links.as_ref(), cpp(f));
             }
         }
     }
@@ -2256,7 +2279,7 @@ pub fn resolve(
                 .entry((f.language.clone(), owner.to_string()))
                 .or_default();
             for b in bases {
-                push_scoped_base(slot, b, f.file, base_links.as_ref());
+                push_scoped_base(slot, b, f.file, base_links.as_ref(), cpp(f));
             }
         }
     }
@@ -2284,7 +2307,7 @@ pub fn resolve(
             if exact_classes.contains(&(f.language.clone(), owner.to_string())) {
                 let mut mine: Vec<String> = Vec::new();
                 for b in &d.base_types {
-                    push_scoped_base(&mut mine, b, f.file, base_links.as_ref());
+                    push_scoped_base(&mut mine, b, f.file, base_links.as_ref(), cpp(f));
                 }
                 let class = bases_by_owner.get(&(f.language.clone(), owner.to_string()));
                 if class.is_none_or(|c| *c != mine)
@@ -2301,7 +2324,7 @@ pub fn resolve(
                 .entry((f.language.clone(), owner.to_string()))
                 .or_default();
             for b in &d.base_types {
-                push_scoped_base(slot, b, f.file, base_links.as_ref());
+                push_scoped_base(slot, b, f.file, base_links.as_ref(), cpp(f));
             }
         }
     }
@@ -2543,7 +2566,7 @@ pub fn resolve(
         .copied()
         .collect();
 
-    let cpp_tables = crate::cpp_scope::CppTables::build(facts, |f, i| {
+    let cpp_tables = crate::cpp_scope::CppTables::build(facts, &cpp_bases, |f, i| {
         let d = &f.definitions[i];
         callables_by_span
             .get(&(f.file, d.start_byte, d.end_byte))
@@ -4565,12 +4588,14 @@ pub fn resolve(
                 };
                 // An inherited member: the class declaring it must be an
                 // ancestor by where each base leads, not by name alone.
-                let resolved = match (&base_links, enclosing) {
-                    (Some(links), Some(caller)) => resolved.and_then(|cids| {
+                let resolved = match enclosing {
+                    Some(caller) => resolved.and_then(|cids| {
                         InheritedCall {
                             graph,
                             lang: &lang,
-                            links,
+                            links: base_links.as_ref(),
+                            cpp: &cpp_bases,
+                            cs: &cs_types,
                             caller,
                             receiver: r.receiver_hint.trim(),
                             method: &r.name,
@@ -4894,7 +4919,16 @@ pub fn resolve(
                     // `const T = Fn(…)` alias) is read as written; a type
                     // that was followed and refused, or led out of the
                     // tree, stands.
-                    None if lang == "cpp"
+                    // C++: a class with a base outside the tree has that
+                    // library's members, and any of them can be meant.
+                    None if (lang == "cpp"
+                        && !with_ancestors(
+                            &lang,
+                            vec![cpp_class_name(&r.receiver_hint).to_string()],
+                            &bases_by_owner,
+                        )
+                        .iter()
+                        .any(|c| c.starts_with(OUTSIDE_BASE)))
                         || (lang == "zig"
                             && refused_module.is_none()
                             && external.is_none())
@@ -6026,7 +6060,8 @@ pub fn resolve(
     // dynamic edge is opt-in: `--dynamic-dispatch` (which `--dead-code`
     // turns on) never changes the default graph.
     if dynamic_dispatch {
-        let extra = cpp_virtual_dispatch(graph, facts, &out.edges, &by_owner_method);
+        let extra =
+            cpp_virtual_dispatch(graph, facts, &cpp_bases, &out.edges, &by_owner_method);
         out.edges.extend(extra);
     }
     out
@@ -6463,6 +6498,7 @@ fn rust_module_views(
 fn cpp_virtual_dispatch(
     graph: &Graph,
     facts: &[FileFacts],
+    cpp_bases: &crate::cpp_scope::CppBases,
     new_edges: &[CallEdge],
     by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
 ) -> Vec<CallEdge> {
@@ -6491,7 +6527,7 @@ fn cpp_virtual_dispatch(
                     .entry((f.language.clone(), owner.to_string()))
                     .or_default();
                 for b in &d.base_types {
-                    push_bare_base(slot, b);
+                    push_cpp_base(slot, b, cpp_bases);
                 }
             }
         }
@@ -6500,7 +6536,7 @@ fn cpp_virtual_dispatch(
                 .entry((f.language.clone(), cpp_class_name(&c.class_qn).to_string()))
                 .or_default();
             for b in &c.base_types {
-                push_bare_base(slot, b);
+                push_cpp_base(slot, b, cpp_bases);
             }
         }
         for t in &f.member_ptr_takes {
@@ -9210,7 +9246,9 @@ fn csharp_extension_target(sig: &str) -> Option<(String, bool)> {
 struct InheritedCall<'a> {
     graph: &'a Graph,
     lang: &'a str,
-    links: &'a BaseLinks,
+    links: Option<&'a BaseLinks>,
+    cpp: &'a crate::cpp_scope::CppBases,
+    cs: &'a crate::cs_types::CsTypes<'a>,
     caller: CallableId,
     receiver: &'a str,
     method: &'a str,
@@ -9221,7 +9259,59 @@ struct InheritedCall<'a> {
 impl InheritedCall<'_> {
     fn class_of(&self, c: CallableId) -> Option<&str> {
         let n = self.graph.callables.get(&c)?;
-        self.links.def_key(n.file, n.start_byte)
+        self.links?.def_key(n.file, n.start_byte)
+    }
+
+    /// C++, whose scopes [`crate::cpp_scope`] reads: `cids` without the
+    /// members found by the name of a base outside the tree. `certain`
+    /// stays only when a scope or a `using` places each base on the way.
+    fn settle_cpp(
+        &self,
+        mut cids: Vec<CallableId>,
+        certain: &mut bool,
+    ) -> Option<Vec<CallableId>> {
+        let class = |c: CallableId| {
+            let n = self.graph.callables.get(&c)?;
+            crate::cpp_scope::scope_of(&n.qualified_name).map(cpp_class_name)
+        };
+        let own = class(self.caller);
+        let on_self = matches!(self.receiver, "" | "this");
+        let on = match own {
+            Some(own) if on_self => own,
+            None if on_self => return Some(cids),
+            _ => cpp_class_name(self.receiver),
+        };
+        cids.retain(|c| {
+            let Some(target) = class(*c) else {
+                return true;
+            };
+            let outside = format!("{OUTSIDE_BASE}{target}");
+            // `Widget::draw()` in a class with a base `ext::Widget`.
+            let from = if target == on { own.unwrap_or(on) } else { on };
+            if from != target && self.up(from, &outside) && !self.up(from, target) {
+                *certain = false;
+                return false;
+            }
+            if target != on && self.up(on, target) && !self.cpp.settles(on, target) {
+                *certain = false;
+            }
+            true
+        });
+        (!cids.is_empty()).then_some(cids)
+    }
+
+    /// How the class `target` relates to the class `key`.
+    fn kinship(&self, links: &BaseLinks, key: &str, target: &str) -> Kinship {
+        if self.lang != "csharp" {
+            return links.kinship(self.lang, key, target);
+        }
+        if key == target || self.cs.ancestors(key).contains(&target) {
+            Kinship::Ancestor
+        } else if self.cs.bases_open(key) {
+            Kinship::Perhaps
+        } else {
+            Kinship::Unrelated
+        }
     }
 
     /// Whether `ancestor` is up the bare-name bases of `class`.
@@ -9238,9 +9328,15 @@ impl InheritedCall<'_> {
         cids: Vec<CallableId>,
         certain: &mut bool,
     ) -> Option<Vec<CallableId>> {
-        if !crate::class_scope::links_bases(self.lang) {
-            return Some(cids);
+        if self.lang == "cpp" {
+            return self.settle_cpp(cids, certain);
         }
+        let Some(links) = self
+            .links
+            .filter(|_| crate::class_scope::links_bases(self.lang))
+        else {
+            return Some(cids);
+        };
         let caller = self.graph.callables.get(&self.caller)?;
         let own = self.class_of(self.caller);
         let on_self = self.receiver.is_empty()
@@ -9276,13 +9372,11 @@ impl InheritedCall<'_> {
             }
             let classes = classes.get_or_insert_with(|| match own {
                 Some(own) if on_self => vec![own.to_string()],
-                _ => self
-                    .links
-                    .classes_named(self.lang, caller.file, own, self.receiver),
+                _ => links.classes_named(self.lang, caller.file, own, self.receiver),
             });
             let kin: Vec<Kinship> = classes
                 .iter()
-                .map(|k| self.links.kinship(self.lang, k, target))
+                .map(|k| self.kinship(links, k, target))
                 .collect();
             if !kin.is_empty() && kin.iter().all(|k| *k == Kinship::Unrelated) {
                 continue;
@@ -9298,7 +9392,7 @@ impl InheritedCall<'_> {
         *certain = false;
         for k in classes.into_iter().flatten() {
             let mut found = Vec::new();
-            self.links.climb(self.lang, &k, |up, _| {
+            links.climb(self.lang, &k, |up, _| {
                 let key = (
                     self.lang.to_string(),
                     crate::class_scope::key_stem(up).to_string(),
