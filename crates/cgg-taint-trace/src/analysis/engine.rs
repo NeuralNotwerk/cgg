@@ -3293,9 +3293,8 @@ struct Slice {
     above_source: Vec<bool>,
     /// A finding may depend on it.
     needed: Vec<bool>,
-    /// Units naming each attribute, and units that may read any.
+    /// Units naming each attribute (`x.name`, `getattr(x, "name")`).
     attribute_users: HashMap<String, Vec<usize>>,
-    any_attribute_users: Vec<usize>,
     /// `(module, function)` pairs where the module's own code uses the
     /// function as a value, not only as a call's callee.
     held_by_module: HashSet<(usize, usize)>,
@@ -3322,16 +3321,38 @@ impl Slice {
         let Some(start) = self.position(unit) else {
             return Vec::new();
         };
+        let mut seen = self.linked_callers(start, method);
+        if let Some(method) = method {
+            seen.extend(self.attribute_users.get(method).into_iter().flatten());
+        }
+        self.kept(seen, start)
+    }
+
+    /// The nodes a link leads from to `start`: its callers, those naming it
+    /// and, through its class's node, those naming both the class and the
+    /// method's attribute (or the class alone, for one Python calls itself).
+    fn linked_callers(&self, start: usize, method: Option<&str>) -> HashSet<usize> {
+        let named_by = match method {
+            Some(name) if !is_implicit(name) => Some(
+                self.attribute_users
+                    .get(name)
+                    .map_or(&[][..], Vec::as_slice),
+            ),
+            _ => None,
+        };
         let mut seen = HashSet::from([start]);
         let mut stack = vec![start];
         while let Some(node) = stack.pop() {
+            let from_class = node >= self.units.len();
             for &above in &self.backward[node] {
-                // A class node or a module passes the callable on; a method
-                // but a constructor is reached through its attribute's name.
                 let class = above >= self.units.len();
-                if class && method.is_some_and(|name| !is_implicit(name)) {
+                if from_class
+                    && !class
+                    && named_by.is_some_and(|users| users.binary_search(&above).is_err())
+                {
                     continue;
                 }
+                // A class node or a module passes the callable on.
                 let passes = class
                     || (matches!(self.units[above], Unit::Module(_))
                         && self.held_by_module.contains(&(above, node)));
@@ -3340,42 +3361,30 @@ impl Slice {
                 }
             }
         }
-        if let Some(method) = method {
-            seen.extend(self.attribute_users.get(method).into_iter().flatten());
-            seen.extend(&self.any_attribute_users);
-        }
-        self.kept(seen, start)
+        seen
     }
 
     /// The needed units up to `MAX_INLINE_DEPTH` calls above `unit`, one of
     /// which may supply the callable it hands a label to.
-    fn suppliers(&self, unit: Unit) -> Vec<Unit> {
+    fn suppliers<'n>(
+        &self,
+        unit: Unit,
+        method: impl Fn(Unit) -> Option<&'n str>,
+    ) -> Vec<Unit> {
         let Some(start) = self.position(unit) else {
             return Vec::new();
         };
-        let mut depth: HashMap<usize, usize> = HashMap::from([(start, 0)]);
-        let mut queue = VecDeque::from([start]);
-        while let Some(node) = queue.pop_front() {
-            let below = depth[&node];
-            for &above in &self.backward[node] {
-                // Class nodes and modules are no calls.
-                let call = above < self.units.len()
-                    && matches!(self.units[above], Unit::Function(_));
-                let hops = below + usize::from(call);
-                if hops > MAX_INLINE_DEPTH
-                    || depth.get(&above).is_some_and(|known| *known <= hops)
-                {
-                    continue;
-                }
-                depth.insert(above, hops);
-                if call {
-                    queue.push_back(above);
-                } else {
-                    queue.push_front(above);
-                }
-            }
+        let mut seen: HashSet<usize> = HashSet::from([start]);
+        let mut level = vec![start];
+        for _ in 0..MAX_INLINE_DEPTH {
+            level = level
+                .into_iter()
+                .filter(|node| *node < self.units.len())
+                .flat_map(|node| self.linked_callers(node, method(self.units[node])))
+                .filter(|caller| seen.insert(*caller))
+                .collect();
         }
-        self.kept(depth.into_keys(), start)
+        self.kept(seen, start)
     }
 
     fn kept(&self, nodes: impl IntoIterator<Item = usize>, start: usize) -> Vec<Unit> {
@@ -3499,7 +3508,10 @@ pub(super) fn run(
         // receiver's class) shows in `carried` too.
         let carries = slice.holds_source(unit) || engine.carried.get();
         if engine.exposed.get() && exposed.insert(unit) {
-            found.extend(engine.activate(&slice.suppliers(unit), &slice));
+            found.extend(engine.activate(
+                &slice.suppliers(unit, |unit| engine.method_name(unit)),
+                &slice,
+            ));
         }
         let mut dirty = Vec::new();
         if let Unit::Function(id) = unit {
@@ -3540,14 +3552,10 @@ pub(super) fn run(
                 continue;
             }
             released.insert(unit);
-            let method = match unit {
-                Unit::Function(id) => {
-                    engine.carriers.borrow_mut().insert(id);
-                    engine.method_name(id)
-                }
-                Unit::Module(_) => None,
-            };
-            let callers = slice.callers(unit, method);
+            if let Unit::Function(id) = unit {
+                engine.carriers.borrow_mut().insert(id);
+            }
+            let callers = slice.callers(unit, engine.method_name(unit));
             found.extend(engine.activate(&callers, &slice));
             check.extend(callers);
         }
@@ -3958,10 +3966,24 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// The name a method is called by, `None` for a plain function.
-    fn method_name(&self, id: CallableId) -> Option<&'a str> {
+    /// The name a method is called by, `None` for any other unit.
+    fn method_name(&self, unit: Unit) -> Option<&'a str> {
+        let Unit::Function(id) = unit else {
+            return None;
+        };
         self.functions[&id].class.as_ref()?;
         Some(self.graph.callables[&id].simple_name.as_str())
+    }
+
+    /// Whether calling `id` runs a decorator a label comes out of.
+    fn decorator_carries(&self, id: CallableId) -> bool {
+        let function = &self.functions[&id];
+        function.decorators.iter().any(|decorator| {
+            let head = decorator.text.split('(').next().unwrap_or("").trim();
+            self.resolve_reference(function.file, head)
+                .iter()
+                .any(|target| self.carriers.borrow().contains(target))
+        })
     }
 
     /// Whether a label `unit` met can come out of it to its callers.
@@ -3969,6 +3991,7 @@ impl<'a> Engine<'a> {
         match unit {
             // A nested function also writes its enclosing one's variables.
             Unit::Function(id) if carries && self.functions[&id].parent.is_some() => true,
+            Unit::Function(id) if self.decorator_carries(id) => true,
             Unit::Function(id) => {
                 self.summaries.borrow().get(&id).is_some_and(|summary| {
                     summary.holds_real()
@@ -4338,7 +4361,6 @@ impl<'a> Engine<'a> {
             );
         }
         let mut attribute_users: HashMap<String, Vec<usize>> = HashMap::new();
-        let mut any_attribute_users = Vec::new();
         let mut held_by_module = HashSet::new();
         let mut own_methods: HashMap<&str, HashMap<&str, Vec<CallableId>>> =
             HashMap::new();
@@ -4438,11 +4460,9 @@ impl<'a> Engine<'a> {
             let is_module = matches!(unit, Unit::Module(_));
             let mut links = Vec::new();
             let mut class_links: Vec<usize> = Vec::new();
-            // Names a method reads as attributes, any of which may be its
-            // own object's, and whether it may reach methods it does not
-            // name (`getattr`) or construct its own class (`cls()`).
+            // Names the unit reads as attributes, any of which may be its own
+            // object's, and whether it may construct its own class (`cls()`).
             let mut attributes: HashSet<&str> = HashSet::new();
-            let mut any_attribute = false;
             let mut own_class = match unit {
                 Unit::Function(id) => is_classmethod(&self.functions[id]),
                 Unit::Module(_) => false,
@@ -4478,6 +4498,13 @@ impl<'a> Engine<'a> {
                             .utf8_text(&file.source)
                             .unwrap_or("")
                             .replace(char::is_whitespace, "");
+                        if matches!(written.as_str(), "getattr" | "setattr")
+                            && let Some(name) = super::call_arguments(candidate).get(1)
+                            && name.kind() == "string"
+                            && let Ok(name) = name.utf8_text(&file.source)
+                        {
+                            attributes.insert(name.trim_matches(['"', '\'']));
+                        }
                         let mut names = vec![written.clone()];
                         let targets: Vec<CallableId> = if is_module {
                             let mut targets =
@@ -4557,7 +4584,6 @@ impl<'a> Engine<'a> {
                             }
                             class_links.extend(class_nodes.get(name));
                             match name {
-                                "getattr" | "__dict__" => any_attribute = true,
                                 "cls" | "type" => own_class = true,
                                 _ => {}
                             }
@@ -4696,9 +4722,7 @@ impl<'a> Engine<'a> {
             source[position] |= is_source;
             sink[position] |= is_sink;
             if let Some(class) = class {
-                if any_attribute {
-                    class_links.extend(class_nodes.get(class).map(|exact| exact + 1));
-                } else {
+                {
                     // What the class's own object may dispatch by each name.
                     let methods = own_methods
                         .entry(class)
@@ -4727,9 +4751,6 @@ impl<'a> Engine<'a> {
                             attribute_users.insert(name.to_string(), vec![position]);
                         }
                     }
-                }
-                if any_attribute {
-                    any_attribute_users.push(position);
                 }
             }
             if writes_globals && let Some(&module) = index.get(&Unit::Module(file_id)) {
@@ -4771,7 +4792,6 @@ impl<'a> Engine<'a> {
             above_source,
             needed,
             attribute_users,
-            any_attribute_users,
             held_by_module,
         }
     }
