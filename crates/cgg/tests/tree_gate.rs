@@ -202,6 +202,64 @@ fn a_subdirectory_scan_reads_manifests_up_to_the_repository_root() {
     }
 }
 
+/// A subdirectory scan reads its aliases from the tsconfig above it and
+/// the relative configs that extends, inside the repository only, and
+/// prints none of their text.
+#[test]
+fn tsconfig_aliases_above_a_root() {
+    let t = tree(&[
+        (
+            "out.json",
+            "{\"compilerOptions\":{\"paths\":{\"@acme/*\":[\"./src/lib/*\"]}}}",
+        ),
+        ("repo/tsconfig.json", "{}"),
+        ("repo/src/lib/util.ts", "export function run() {}\n"),
+        ("repo/src/other/util.ts", "export function run() {}\n"),
+        (
+            "repo/src/main.ts",
+            "import { run } from '@acme/util';\nexport function main() { run(); }\n",
+        ),
+    ]);
+    let repo = t.path().join("repo");
+    let src = repo.join("src");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    let edges = || {
+        let g = json(&src);
+        g["edges"].as_array().unwrap().len()
+    };
+    let extend = |target: &str| {
+        let text = format!("{{\"extends\": \"{target}\"}}");
+        fs::write(repo.join("tsconfig.json"), text).unwrap();
+    };
+    assert_eq!(edges(), 0, "an unknown alias is a dependency's");
+    // Outside the repository: by `../`, then through a symlink.
+    extend("../out.json");
+    assert_eq!(edges(), 0);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(t.path().join("out.json"), repo.join("link.json"))
+            .unwrap();
+        extend("./link.json");
+        assert_eq!(edges(), 0);
+    }
+    // A cycle, whose other half holds the alias.
+    fs::write(
+        repo.join("base.json"),
+        "{\"extends\":\"./tsconfig.json\",\"secretKey\":\"hunter2\",\
+         \"compilerOptions\":{\"paths\":{\"@acme/*\":[],\"@hunter2/*\":[]}}}",
+    )
+    .unwrap();
+    extend("./base");
+    assert!(edges() > 0, "the extended config's alias is read");
+    let out = run(&src, &["--externals"]);
+    assert!(out.status.success());
+    for stream in [&out.stdout, &out.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("hunter2"));
+    }
+    fs::remove_dir_all(repo.join(".git")).unwrap();
+    assert_eq!(edges(), 0, "no repository, no read above the root");
+}
+
 /// A discovered `cgg-deadcode.toml` may come with the tree. A parse error
 /// quotes the line it failed on, so a symlink out of the tree is refused
 /// before it is read; `--roots` names any file.

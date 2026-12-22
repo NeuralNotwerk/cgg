@@ -5,8 +5,8 @@
 //! the directory chain) is read only through [`TreeFiles`]. A walked file
 //! has passed the walker's deny list, ignore files, symlink and size
 //! rules; nothing else inside a root is read. Above the roots only the
-//! manifests of [`ANCESTOR_MANIFESTS`] are, and only up to the root of the
-//! repository the run's root sits in.
+//! manifests of [`ANCESTOR_MANIFESTS`] are, and the configs a tsconfig
+//! `extends`, and only inside the repository the run's root sits in.
 //!
 //! Every question about which files exist is answered from memory: the
 //! walk is the list of the tree's files, and the few directories above a
@@ -15,9 +15,21 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
-/// The only files read above an input root: they name the package a scan
-/// of a subdirectory (`cgg repo/packages/a`) belongs to.
-pub const ANCESTOR_MANIFESTS: [&str; 3] = ["package.json", "go.mod", "Cargo.toml"];
+/// The files looked up above an input root: they name the package a scan of
+/// a subdirectory (`cgg repo/packages/a`) belongs to and the aliases its
+/// files import through. Besides them only a tsconfig's relative `extends`
+/// target is read there ([`TreeFiles::extended_config`]).
+pub const ANCESTOR_MANIFESTS: [&str; 9] = [
+    "package.json",
+    "go.mod",
+    "Cargo.toml",
+    "tsconfig.json",
+    "jsconfig.json",
+    "deno.json",
+    "deno.jsonc",
+    "jsr.json",
+    "pubspec.yaml",
+];
 
 /// Manifests larger than this are not read. Real ones are a few KiB; the
 /// chain lookup reads one per file extracted.
@@ -32,6 +44,10 @@ pub struct TreeFiles {
     files: HashMap<PathBuf, PathBuf>,
     /// The input roots, canonical.
     roots: Vec<PathBuf>,
+    /// The roots that are directories, by key.
+    dir_roots: Vec<PathBuf>,
+    /// The repository each root lies in, by key and canonical.
+    repositories: Vec<(PathBuf, PathBuf)>,
     /// The [`ANCESTOR_MANIFESTS`] above a root, by key.
     above: HashSet<PathBuf>,
     /// The directories above a root holding an `__init__.py`, by key.
@@ -52,15 +68,22 @@ impl TreeFiles {
             .collect();
         // What lies under a directory root is the walk's to admit, also
         // when it is above another root (`cgg repo repo/packages/a`).
-        let dir_roots: Vec<PathBuf> = roots
+        out.dir_roots = roots
             .iter()
             .filter(|r| r.is_dir())
             .map(|r| out.key(&crate::plugins::manifest::absolute(r)))
             .collect();
         for root in roots {
-            for dir in dirs_above(root) {
+            let Some((repo, repo_canon, dirs)) = above(root) else {
+                continue;
+            };
+            let repo = (out.key(&repo), repo_canon);
+            if !out.repositories.contains(&repo) {
+                out.repositories.push(repo);
+            }
+            for dir in dirs {
                 let dir = out.key(&dir);
-                if dir_roots.iter().any(|r| dir.starts_with(r)) {
+                if out.under_a_root(&dir) {
                     continue;
                 }
                 for name in ANCESTOR_MANIFESTS {
@@ -128,6 +151,34 @@ impl TreeFiles {
         self.read_text(path, MAX_MANIFEST_BYTES)
     }
 
+    /// The text of a config that a tsconfig's relative `extends` names: a
+    /// walked file, or, outside every root, a `.json` file of a root's
+    /// repository, with no symlink on its path below the repository's root
+    /// and at most [`MAX_MANIFEST_BYTES`] long.
+    pub fn extended_config(&self, path: &Path) -> Option<String> {
+        if let Some(text) = self.manifest(path) {
+            return Some(text);
+        }
+        let key = self.key(path);
+        if self.under_a_root(&key)
+            || key.extension().is_none_or(|e| e != "json")
+            || key.components().any(|c| c.as_os_str() == ".git")
+        {
+            return None;
+        }
+        self.repositories
+            .iter()
+            .any(|(repo, canon)| unlinked_below(&key, repo, canon))
+            .then(|| read_capped(&key, MAX_MANIFEST_BYTES))
+            .flatten()
+    }
+
+    /// Whether `key` lies under a directory root, where only the walk
+    /// admits files.
+    fn under_a_root(&self, key: &Path) -> bool {
+        self.dir_roots.iter().any(|r| key.starts_with(r))
+    }
+
     /// Whether `dir` is a Python package: it holds a walked `__init__.py`,
     /// or lies above a root and holds one. The file is never opened.
     pub fn is_python_package(&self, dir: &Path) -> bool {
@@ -144,24 +195,35 @@ pub fn repository_root(dir: &Path) -> Option<&Path> {
         .find(|d| std::fs::symlink_metadata(d.join(".git")).is_ok())
 }
 
-/// The directories above `root`, nearest first, up to the root of the
-/// repository it lies in. None for a root that is a repository's own or in
-/// no repository, and none past a symlink in the root's path: beyond it
-/// the parents as spelled do not hold the root.
-fn dirs_above(root: &Path) -> Vec<PathBuf> {
-    let Ok(canon) = std::fs::canonicalize(root) else {
-        return Vec::new();
-    };
+/// The repository `root` lies in, as spelled and canonical, and the
+/// directories above `root` up to and including that repository's root,
+/// nearest first. `None` for a root in no repository; the list ends before
+/// a directory reached through a symlink.
+fn above(root: &Path) -> Option<(PathBuf, PathBuf, Vec<PathBuf>)> {
+    let canon = std::fs::canonicalize(root).ok()?;
     let abs = crate::plugins::manifest::absolute(root);
-    let Some(repo) = repository_root(&abs) else {
-        return Vec::new();
-    };
-    abs.ancestors()
+    let repo = repository_root(&abs)?;
+    let repo_canon = std::fs::canonicalize(repo).ok()?;
+    // Reached through a symlink out of it: not this repository's.
+    if !canon.starts_with(&repo_canon) {
+        return None;
+    }
+    let dirs = abs
+        .ancestors()
         .skip(1)
-        .take_while(|d| d.starts_with(repo))
-        .take_while(|d| std::fs::canonicalize(d).is_ok_and(|c| canon.starts_with(c)))
+        .take_while(|d| d.starts_with(repo) && unlinked_below(d, repo, &repo_canon))
         .map(Path::to_path_buf)
-        .collect()
+        .collect();
+    Some((repo.to_path_buf(), repo_canon, dirs))
+}
+
+/// Whether `path` exists below (or is) `repo`, whose canonical path is
+/// `repo_canon`, with no symlink among the components below it.
+fn unlinked_below(path: &Path, repo: &Path, repo_canon: &Path) -> bool {
+    path.strip_prefix(repo).is_ok_and(|rel| {
+        let want = repo_canon.components().chain(rel.components());
+        std::fs::canonicalize(path).is_ok_and(|c| c.components().eq(want))
+    })
 }
 
 /// Whether `path` itself is a regular file: a symlink to one is not.
@@ -230,9 +292,12 @@ mod tests {
             "package.json",
             "go.mod",
             "Cargo.toml",
-            "tsconfig.json",
+            "tsconfig.base.json",
             "secret.txt",
-        ] {
+        ]
+        .iter()
+        .chain(&ANCESTOR_MANIFESTS)
+        {
             write(&base, &format!("repo/{f}"), "text");
         }
         let a = write(&base, "repo/packages/a/a.ts", "");
@@ -245,7 +310,7 @@ mod tests {
                 "{f}"
             );
         }
-        for f in ["repo/tsconfig.json", "repo/secret.txt", "package.json"] {
+        for f in ["repo/tsconfig.base.json", "repo/secret.txt", "package.json"] {
             assert_eq!(files.manifest(&base.join(f)), None, "{f}");
             assert!(!files.has_manifest(&base.join(f)), "{f}");
         }
@@ -261,6 +326,54 @@ mod tests {
         std::fs::remove_dir_all(base.join("repo/.git")).unwrap();
         let bare = TreeFiles::new([], &[root]);
         assert_eq!(bare.manifest(&base.join("repo/go.mod")), None);
+    }
+
+    /// A tsconfig `extends` target above the root: a `.json` file of the
+    /// same repository, reached through no symlink.
+    #[test]
+    fn extended_configs_stay_in_the_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(base.join("repo/.git")).unwrap();
+        let root = base.join("repo/packages/a");
+        write(&base, "repo/packages/a/a.ts", "");
+        write(&base, "out.json", "secret");
+        write(&base, "repo/config/base.json", "ok");
+        write(&base, "repo/config/base.txt", "no");
+        write(&base, "repo/.git/x.json", "no");
+        write(&base, "repo/packages/a/ignored.json", "no");
+        let gate = || TreeFiles::new([], std::slice::from_ref(&root));
+        let files = gate();
+        let read = |rel: &str| files.extended_config(&root.join(rel));
+        assert_eq!(read("../../config/base.json").as_deref(), Some("ok"));
+        for rel in [
+            "../../../out.json",
+            "../../config/base.txt",
+            "../../.git/x.json",
+            "ignored.json",
+        ] {
+            assert_eq!(read(rel), None, "{rel}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(base.join("out.json"), base.join("repo/linked.json")).unwrap();
+            symlink(&base, base.join("repo/up")).unwrap();
+            symlink(base.join("repo/config"), base.join("repo/conf")).unwrap();
+            for rel in [
+                "../../linked.json",
+                "../../up/out.json",
+                "../../conf/base.json",
+            ] {
+                assert_eq!(read(rel), None, "{rel}");
+            }
+        }
+        std::fs::remove_dir_all(base.join("repo/.git")).unwrap();
+        let bare = gate();
+        assert_eq!(
+            bare.extended_config(&root.join("../../config/base.json")),
+            None
+        );
     }
 
     /// A manifest above one root and inside another is the walk's to admit.

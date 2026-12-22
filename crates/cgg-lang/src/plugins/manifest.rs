@@ -362,7 +362,7 @@ pub(crate) fn js_module_manifest(
                 if tree_files.has_manifest(&p) {
                     ts_done = true;
                     let mut reads = MAX_TSCONFIG_READS;
-                    tsconfig_paths(&p, tree_files, 0, &mut reads, &mut out);
+                    tsconfig_paths(&p, tree_files, &mut Vec::new(), &mut reads, &mut out);
                 }
             }
         }
@@ -543,20 +543,26 @@ fn normalize_path(p: &Path) -> std::path::PathBuf {
 /// depth bound alone lets a few files name each other without end.
 const MAX_TSCONFIG_READS: u8 = 64;
 
+/// Longest `extends` chain followed from a tsconfig.
+const MAX_TSCONFIG_DEPTH: usize = 4;
+
 /// `compilerOptions.paths` keys of one tsconfig and its relative
-/// `extends` chain (bounded: a config chain can be cyclic).
+/// `extends` chain; `chain` holds the configs being read, so one that
+/// extends itself, directly or not, ends there. Only the `paths` keys are
+/// taken, and only to match import specifiers against.
 fn tsconfig_paths(
     p: &Path,
     tree_files: &TreeFiles,
-    depth: u8,
+    chain: &mut Vec<std::path::PathBuf>,
     reads: &mut u8,
     out: &mut Vec<String>,
 ) {
-    if depth > 4 || *reads == 0 {
+    let at = normalize_path(p);
+    if chain.len() > MAX_TSCONFIG_DEPTH || *reads == 0 || chain.contains(&at) {
         return;
     }
     *reads -= 1;
-    let Some(cfg) = read_jsonc(p, tree_files) else {
+    let Some(cfg) = tree_files.extended_config(p).and_then(|t| parse_jsonc(&t)) else {
         return;
     };
     if let Some(paths) = cfg
@@ -573,20 +579,23 @@ fn tsconfig_paths(
         }
         _ => Vec::new(),
     };
+    chain.push(at);
     for parent in parents.into_iter().filter(|e| is_local_target(e)) {
         if let Some(base) = p.parent() {
             // `"extends": "./tsconfig.base"` names `tsconfig.base.json`.
             let named = base.join(parent);
-            let next = if tree_files.has_manifest(&named) {
+            let json = named.extension().is_some_and(|e| e == "json");
+            let next = if json || tree_files.contains(&named) {
                 named
             } else {
                 let mut with_ext = named.into_os_string();
                 with_ext.push(".json");
                 with_ext.into()
             };
-            tsconfig_paths(&next, tree_files, depth + 1, reads, out);
+            tsconfig_paths(&next, tree_files, chain, reads, out);
         }
     }
+    chain.pop();
 }
 
 fn is_local_target(s: &str) -> bool {
@@ -604,10 +613,13 @@ fn json_name(m: &serde_json::Value) -> Option<String> {
 /// A JSON manifest, tolerating the comments and trailing commas that
 /// `tsconfig.json` and `deno.jsonc` allow.
 fn read_jsonc(p: &Path, tree_files: &TreeFiles) -> Option<serde_json::Value> {
-    let text = tree_files.manifest(p)?;
-    serde_json::from_str(&text)
+    parse_jsonc(&tree_files.manifest(p)?)
+}
+
+fn parse_jsonc(text: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(text)
         .ok()
-        .or_else(|| serde_json::from_str(&strip_jsonc(&text)).ok())
+        .or_else(|| serde_json::from_str(&strip_jsonc(text)).ok())
 }
 
 /// Remove `//` and `/* */` comments outside strings, then any comma that
@@ -789,26 +801,30 @@ mod tests {
         );
     }
 
-    /// Configs whose `extends` lists name each other end at a fixed number
-    /// of reads: the depth bound alone allows a power of the list's length.
+    /// A cycle of `extends` ends at its first repeat, and lists that fan
+    /// out end at a fixed number of reads.
     #[test]
-    fn mutual_tsconfig_extends_lists_are_bounded() {
+    fn tsconfig_extends_cycles_and_fan_out_are_bounded() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
-        let list = vec!["\"./tsconfig.json\""; 200].join(",");
-        let p = root.join("tsconfig.json");
-        std::fs::write(
-            &p,
+        let (a, b) = (root.join("a.json"), root.join("b.json"));
+        let config = |extends: &str, key: &str| {
             format!(
-                "{{\"extends\":[{list}],\"compilerOptions\":{{\"paths\":{{\"@a/*\":[]}}}}}}"
-            ),
-        )
-        .unwrap();
-        let files = TreeFiles::new([p.clone()], &[root]);
-        let (mut reads, mut out) = (MAX_TSCONFIG_READS, Vec::new());
-        tsconfig_paths(&p, &files, 0, &mut reads, &mut out);
-        assert_eq!(reads, 0);
-        assert_eq!(out.len(), usize::from(MAX_TSCONFIG_READS));
+                "{{\"extends\":{extends},\"compilerOptions\":{{\"paths\":{{\"{key}\":[]}}}}}}"
+            )
+        };
+        std::fs::write(&b, config("\"./a.json\"", "@b/*")).unwrap();
+        let files = TreeFiles::new([a.clone(), b.clone()], std::slice::from_ref(&root));
+        let read = || {
+            let (mut reads, mut out) = (MAX_TSCONFIG_READS, Vec::new());
+            tsconfig_paths(&a, &files, &mut Vec::new(), &mut reads, &mut out);
+            (MAX_TSCONFIG_READS - reads, out)
+        };
+        std::fs::write(&a, config("\"./b\"", "@a/*")).unwrap();
+        assert_eq!(read(), (2, vec!["@a/*".to_string(), "@b/*".to_string()]));
+        let list = vec!["\"./b.json\""; 200].join(",");
+        std::fs::write(&a, config(&format!("[{list}]"), "@a/*")).unwrap();
+        assert_eq!(read().0, MAX_TSCONFIG_READS);
     }
 
     #[test]
