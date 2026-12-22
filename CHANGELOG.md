@@ -8,7 +8,7 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
-## [Unreleased]
+## [0.21.0] - 2026-12-22
 
 The P0/P1 backlog round: fourteen stages of core-resolution and framework
 work in the most-used languages. Inheritance lookups respect arity, see
