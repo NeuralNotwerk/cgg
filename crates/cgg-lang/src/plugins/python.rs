@@ -1420,6 +1420,7 @@ impl<'a> Walker<'a> {
         };
         self.record_container_local(node, left, right);
         self.record_self_container_field(left, right);
+        self.record_annotated_local(node, assign, left, right);
         // `x = a.b.c` — the local is another name for the member read;
         // a bare call through it is that member's call (fork.5). The
         // same-named read (`x = obj.x`) is no alias: the locals walk
@@ -1568,6 +1569,50 @@ impl<'a> Walker<'a> {
                 }
             }
         }
+    }
+
+    /// `x: Foo = make()` in a function: the annotation types the local,
+    /// unless the value constructs a class itself (read by the caller).
+    /// `x: pkg.Foo` keeps the module path beside the class, as a
+    /// constructor written that way does; `x: Outer.Inner` is one class.
+    fn record_annotated_local(
+        &mut self,
+        node: Node,
+        assign: Node,
+        left: Node,
+        right: Node,
+    ) {
+        let Some(ann) = assign.child_by_field_name("type") else {
+            return;
+        };
+        if left.kind() != "identifier"
+            || node.parent().is_none_or(|p| p.kind() == "module")
+            || right
+                .child_by_field_name("function")
+                .is_some_and(|f| constructor_type(f, self.source).is_some())
+        {
+            return;
+        }
+        let Some(ty) = cgg_core::declared_type("python", self.text(ann)) else {
+            return;
+        };
+        let segs: Vec<&str> = ty.split('.').collect();
+        let Some(at) = segs.iter().position(|s| starts_uppercase(s)) else {
+            return;
+        };
+        if !segs
+            .iter()
+            .all(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        {
+            return;
+        }
+        let local = LocalType {
+            var_name: self.text(left).to_string(),
+            type_name: segs[at..].join("."),
+            scope_byte: node.start_byte() as u32,
+            type_module: segs[..at].join("."),
+        };
+        self.facts.local_types.push(local);
     }
 
     /// `self.<field>: <annotation> [= …]` inside a method: record the

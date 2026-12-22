@@ -33,6 +33,7 @@ pub mod names;
 pub mod property_edges;
 mod scope;
 pub use scope::local_receiver_heads;
+pub mod renames;
 mod spans;
 pub mod stack_graphs_resolver;
 pub mod type_hints;

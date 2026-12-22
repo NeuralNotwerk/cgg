@@ -1422,6 +1422,162 @@ pub fn propagate_types_with_fields(
     macros: &HashMap<String, String>,
     aliases: &HashMap<String, String>,
 ) {
+    let copied = read_through_copies(facts);
+    propagate_file_types(facts, return_types, fields, macros, aliases);
+    settle_copies(facts, copied);
+}
+
+/// A receiver [`read_through_copies`] replaced: the reference's index, the
+/// local as written and the variable it copies.
+type CopiedReceiver = (usize, String, String);
+
+/// `var x = this.d; x.m()`: the call is typed as `this.d.m()` is, since
+/// `x` holds what `d` holds (`FileFacts::value_copies`). The receiver of
+/// each call through such a local is written as the copied variable for the
+/// propagation, and put back by [`settle_copies`] where that found no
+/// type. A bare source (`val d = d`, `var x = p`) is the parameter or
+/// typed local in scope where the value is read, else (in a language where
+/// a bare name reaches a field) the member of that name.
+fn read_through_copies(facts: &mut FileFacts) -> Vec<CopiedReceiver> {
+    let mut out: Vec<CopiedReceiver> = Vec::new();
+    if facts.value_copies.is_empty() {
+        return out;
+    }
+    let locals = crate::scope::FileLocals::build(facts);
+    let spans = SpanIndex::build(&facts.definitions);
+    let mut by_name: HashMap<&str, Vec<&cgg_core::ValueCopy>> = HashMap::new();
+    for c in &facts.value_copies {
+        by_name.entry(c.name.as_str()).or_default().push(c);
+    }
+    let kotlin = facts.language == "kotlin";
+    let member_prefix = if kotlin {
+        Some("this.")
+    } else if bare_name_reaches_field(&facts.language) {
+        member_field_prefix(&facts.language)
+    } else {
+        None
+    };
+    // The copy that declares `name` as `site` sees it.
+    let copy_at = |name: &str, site: u32| {
+        let c = by_name
+            .get(name)?
+            .iter()
+            .filter(|c| c.start_byte <= site && site < c.end_byte)
+            .max_by_key(|c| c.start_byte)?;
+        locals
+            .binding_decl_at(name, site)
+            .is_none_or(|b| b.decl == c.decl_byte && b.start == c.start_byte)
+            .then_some(*c)
+    };
+    let source_at = |name: &str, site: u32| -> Option<String> {
+        let mut copy = copy_at(name, site)?;
+        let enc = enclosing_def(facts, &spans, site);
+        // A chain of copies (`val a = d; val b = a`), bounded.
+        for _ in 0..4 {
+            let src = copy.source.as_str();
+            // `this` in another function is another object.
+            let same_fn = enclosing_def(facts, &spans, copy.value_byte)
+                .map(|d| d.start_byte)
+                == enc.map(|d| d.start_byte);
+            if !src.chars().all(|c| c.is_alphanumeric() || c == '_')
+                && !src.starts_with('$')
+                || src.starts_with("$this->")
+            {
+                return same_fn.then(|| src.to_string());
+            }
+            if let Some(next) = copy_at(src, copy.value_byte) {
+                copy = next;
+                continue;
+            }
+            let bound = locals.binding_decl_at(src, copy.value_byte);
+            let typed_local = facts.local_types.iter().any(|lt| {
+                lt.var_name == src
+                    && lt.scope_byte <= copy.value_byte
+                    && enc.is_some_and(|d| {
+                        d.start_byte <= lt.scope_byte && lt.scope_byte < d.end_byte
+                    })
+            });
+            let typed_param = || {
+                enc.is_some_and(|d| {
+                    let params = if facts.language == "go" {
+                        go_param_types(d)
+                    } else {
+                        collect_param_types(d, &facts.language)
+                    };
+                    params.iter().any(|(_, n, _)| n == src)
+                })
+            };
+            if bound.is_some_and(|b| enc.is_none_or(|d| b.decl >= d.start_byte))
+                || (facts.locals.is_empty() && (typed_local || typed_param()))
+            {
+                // The same binding must be what the call would see.
+                return (same_fn
+                    && locals.binding_decl_at(src, site) == bound
+                    && (typed_local || typed_param()))
+                .then(|| src.to_string());
+            }
+            return member_prefix
+                .filter(|_| bound.is_none() && same_fn)
+                .map(|p| format!("{p}{src}"));
+        }
+        None
+    };
+    for (i, r) in facts.references.iter().enumerate() {
+        if r.typed_receiver
+            || r.path_receiver
+            || !by_name.contains_key(r.receiver_hint.as_str())
+        {
+            continue;
+        }
+        if let Some(src) = source_at(&r.receiver_hint, r.site_byte) {
+            out.push((i, r.receiver_hint.clone(), src));
+        }
+    }
+    for (i, _, src) in &out {
+        facts.references[*i].receiver_hint = src.clone();
+    }
+    out
+}
+
+/// Undo [`read_through_copies`] where the propagation typed nothing, and
+/// name the local, not what it copies, as the receiver written.
+fn settle_copies(facts: &mut FileFacts, copied: Vec<CopiedReceiver>) {
+    if copied.is_empty() {
+        return;
+    }
+    // Groovy's `def` local may be given a value of another type later.
+    let reassignable = facts.language == "groovy";
+    let mut written: HashMap<(u32, String), (String, String)> = HashMap::new();
+    for (i, local, src) in copied {
+        let r = &mut facts.references[i];
+        if r.receiver_hint == src {
+            r.receiver_hint = local;
+            continue;
+        }
+        r.weak_receiver_type |= reassignable;
+        written.insert((r.site_byte, r.name.clone()), (src, local));
+    }
+    for (site, name, as_written) in facts
+        .written_receivers
+        .iter_mut()
+        .chain(facts.untyped_receivers.iter_mut())
+    {
+        if let Some((src, local)) = written.get(&(*site, name.clone()))
+            && as_written == src
+        {
+            *as_written = local.clone();
+        }
+    }
+}
+
+/// [`propagate_types_with_fields`] on receivers as they are.
+fn propagate_file_types(
+    facts: &mut FileFacts,
+    return_types: &ReturnTypeIndex<'_>,
+    fields: &HashMap<String, HashMap<String, String>>,
+    macros: &HashMap<String, String>,
+    aliases: &HashMap<String, String>,
+) {
     // An Erlang receiver is the module atom of `m:f(…)` — never a variable,
     // so never a value to type. Renaming `file` to a `File` some other
     // language's function returns would lose the module.
@@ -1833,6 +1989,8 @@ pub fn propagate_types_with_fields(
     };
     let local_index: std::cell::OnceCell<LocalIndex<'_>> = std::cell::OnceCell::new();
     let local_index_of = || local_index.get_or_init(|| LocalIndex::build(facts));
+    let file_level_types: std::cell::OnceCell<HashMap<&str, &str>> =
+        std::cell::OnceCell::new();
     let has_minted = facts.definitions.iter().any(DefRecord::is_minted_closure);
     for (i, rref) in facts.references.iter().enumerate() {
         let rh = rref.receiver_hint.as_str();
@@ -1977,6 +2135,24 @@ pub fn propagate_types_with_fields(
                     })
             };
             if let Some(ty) = ty {
+                rewrites.push((i, ty.to_string()));
+            }
+            continue;
+        }
+
+        // Kotlin `this.d.m()`: the property `d` of the class around the
+        // site. In an extension function `this` is the extended type.
+        if kotlin && let Some(prop) = rh.strip_prefix("this.") {
+            let extension = enclosing_def(facts, &spans, rref.site_byte)
+                .is_some_and(|d| kotlin_extension(&d.signature_hint));
+            if !extension
+                && is_plain_ident(prop)
+                && let Some(ty) = kotlin_member_at(
+                    kotlin_fields_cell.get_or_init(|| kotlin_properties(facts)),
+                    prop,
+                    rref.site_byte,
+                )
+            {
                 rewrites.push((i, ty.to_string()));
             }
             continue;
@@ -2221,6 +2397,34 @@ pub fn propagate_types_with_fields(
         // (or the file's own top level: a field) declares the name with
         // that type too.
         let mut scoped_reading = cpp || zig;
+        // Java, Python, Groovy, C#, Kotlin: what the name is bound to at the site.
+        // Another function's local of the name says nothing about it
+        // (issue #44): a local or parameter bound here is typed by its own
+        // declaration or not at all, and an unbound name by a declaration
+        // outside every function.
+        let bound_here = std::cell::Cell::new(false);
+        let scoped_or_file_level = || {
+            if facts.locals.is_empty() {
+                return local_type_map.get(rh).copied();
+            }
+            match bound_local(
+                facts,
+                file_locals.get_or_init(|| crate::scope::FileLocals::build(facts)),
+                local_index_of(),
+                rref.site_byte,
+                rh,
+            ) {
+                BoundLocal::Typed(ty) => {
+                    bound_here.set(true);
+                    Some(ty)
+                }
+                BoundLocal::Untyped => None,
+                BoundLocal::Free => file_level_types
+                    .get_or_init(|| file_level_types_of(facts, local_index_of()))
+                    .get(rh)
+                    .copied(),
+            }
+        };
         let local_ty = if cpp {
             deref_key
                 .as_deref()
@@ -2347,7 +2551,9 @@ pub fn propagate_types_with_fields(
                         })
                         .inspect(|_| scoped_reading = true)
                 })
-                .or_else(|| local_type_map.get(rh).copied())
+                .or_else(scoped_or_file_level)
+        } else if matches!(facts.language.as_str(), "java" | "python" | "groovy") {
+            scoped_or_file_level()
         } else if matches!(facts.language.as_str(), "swift" | "solidity") {
             // Swift and Solidity record only declared and constructed
             // locals (and Solidity state variables, per function): the
@@ -2388,6 +2594,7 @@ pub fn propagate_types_with_fields(
         } else {
             local_type_map.get(rh).copied()
         };
+        scoped_reading |= bound_here.get();
         if local_ty.is_some() && local_ty == hidden_field_ty {
             weak.insert(i);
         }
@@ -2559,7 +2766,11 @@ pub fn propagate_types_with_fields(
     for (i, ty) in arg_rewrites {
         facts.references[i].arg_type = ty;
     }
+    let renames: HashMap<String, String> =
+        facts.renamed_classes.iter().cloned().collect();
     for (i, ty) in rewrites {
+        // `import a.b.Foo as Bar`: a parameter typed `Bar` is an `a.b.Foo`.
+        let ty = crate::renames::renamed_type(&renames, &ty).unwrap_or(ty);
         // A local typed `Rect` is a `TRect` when `Rect` is an alias (C++
         // `using`, Kotlin `typealias`; the caller passes each its own).
         let ty = if matches!(facts.language.as_str(), "cpp" | "kotlin") {
@@ -2681,6 +2892,19 @@ fn kotlin_properties(facts: &FileFacts) -> Vec<KotlinProperty> {
         }
     }
     out
+}
+
+/// [`kotlin_property_at`] for `this.name`: a member, never a top-level
+/// property.
+fn kotlin_member_at<'f>(
+    props: &'f [KotlinProperty],
+    name: &str,
+    site: u32,
+) -> Option<&'f str> {
+    props
+        .iter()
+        .any(|(n, _, o)| n == name && o.is_some_and(|(a, b)| a <= site && site < b))
+        .then(|| kotlin_property_at(props, name, site))?
 }
 
 /// The declared type of the Kotlin property `name` visible at `site`: the
@@ -5327,7 +5551,13 @@ fn parse_type_first_param<'a>(lang: &str, param: &'a str) -> Option<(&'a str, &'
     if ty.is_empty() || name.is_empty() {
         return None;
     }
-    if !ty.starts_with(char::is_uppercase) {
+    // A fully qualified type (`com.x.Foo f`) is named by its last segment.
+    let named = if matches!(lang, "java" | "csharp" | "groovy") {
+        ty.rsplit('.').next().unwrap_or(ty)
+    } else {
+        ty
+    };
+    if !named.starts_with(char::is_uppercase) {
         return None;
     }
     if is_primitive(ty) {
@@ -6076,6 +6306,99 @@ impl<'a> LocalIndex<'a> {
     fn binds(&self, name: &str) -> &[&'a cgg_core::LocalBinding] {
         self.binds.get(name).map_or(&[], Vec::as_slice)
     }
+}
+
+/// What a bare name is bound to at a site (see [`bound_local`]).
+enum BoundLocal<'a> {
+    /// A local whose declaration names its type.
+    Typed(&'a str),
+    /// A local or parameter whose type cgg does not know.
+    Untyped,
+    /// No local or parameter: a field or a file-level name.
+    Free,
+}
+
+/// The local or parameter `name` is bound to at `site`, by the plugin's
+/// scope-spanned [`FileFacts::locals`], with the type its own declaration
+/// gives it.
+fn bound_local<'a>(
+    facts: &FileFacts,
+    locals: &crate::scope::FileLocals,
+    ix: &LocalIndex<'a>,
+    site: u32,
+    name: &str,
+) -> BoundLocal<'a> {
+    let Some(b) = locals.binding_decl_at(name, site) else {
+        return BoundLocal::Free;
+    };
+    // The binding's own declaration: it starts after the binding of the
+    // name declared before this one, and not after this one's scope.
+    let before = ix
+        .binds(name)
+        .iter()
+        .map(|x| x.decl_byte)
+        .filter(|d| *d < b.decl)
+        .max();
+    ix.types(name)
+        .iter()
+        .filter(|lt| lt.scope_byte <= b.start && before.is_none_or(|p| p < lt.scope_byte))
+        .max_by_key(|lt| lt.scope_byte)
+        .filter(|lt| {
+            !lt.type_name.is_empty()
+                && call_result_callee(&facts.language, &lt.type_name).is_none()
+        })
+        .map_or(BoundLocal::Untyped, |lt| {
+            BoundLocal::Typed(lt.type_name.as_str())
+        })
+}
+
+/// The types declared outside every function (fields, module-level names),
+/// by name, the last one winning.
+fn file_level_types_of<'a>(
+    facts: &'a FileFacts,
+    ix: &LocalIndex<'_>,
+) -> HashMap<&'a str, &'a str> {
+    let mut functions: Vec<(u32, u32)> = facts
+        .definitions
+        .iter()
+        // A Kotlin class is a constructor spanning its body; an
+        // initializer spans the field it initializes.
+        .filter(|d| {
+            !(facts.language == "kotlin"
+                && d.variant == cgg_core::DefVariant::Constructor)
+                && d.simple_name != cgg_core::STATIC_INITIALIZER_NAME
+                && d.simple_name != cgg_core::INSTANCE_INITIALIZER_NAME
+        })
+        .map(|d| (d.start_byte, d.end_byte))
+        .collect();
+    functions.sort_unstable();
+    // The outermost ones, disjoint and in order.
+    functions.dedup_by(|next, kept| {
+        let nested = next.0 < kept.1;
+        if nested {
+            kept.1 = kept.1.max(next.1);
+        }
+        nested
+    });
+    let in_function = |byte: u32| {
+        functions
+            .partition_point(|(start, _)| *start <= byte)
+            .checked_sub(1)
+            .is_some_and(|i| byte < functions[i].1)
+    };
+    facts
+        .local_types
+        .iter()
+        .filter(|lt| {
+            call_result_callee(&facts.language, &lt.type_name).is_none()
+                && !ix
+                    .binds(&lt.var_name)
+                    .iter()
+                    .any(|b| b.decl_byte == lt.scope_byte)
+                && !in_function(lt.scope_byte)
+        })
+        .map(|lt| (lt.var_name.as_str(), lt.type_name.as_str()))
+        .collect()
 }
 
 /// The type of the JS/TS local `name` at `site` (WS23): the latest

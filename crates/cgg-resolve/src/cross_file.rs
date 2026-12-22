@@ -2705,9 +2705,11 @@ pub fn resolve(
                                 continue;
                             }
                             // Java `import static a.b.C.m;` arrives with the
-                            // member already on the path.
+                            // member already on the path, Groovy's with its
+                            // other name if it has one (`… as n`).
                             let qn = if lang == "java"
                                 && module.rsplit('.').next() == Some(src)
+                                || lang == "groovy"
                             {
                                 module.to_string()
                             } else {
@@ -3215,6 +3217,11 @@ pub fn resolve(
                         match lang.as_str() {
                             // Scala / Java-style: `import pkg.{A,B}` or `import pkg.A`.
                             "scala" | "java" | "kotlin" | "groovy" => {
+                                let renamed = crate::renames::RENAMING_LANGS
+                                    .contains(&lang.as_str())
+                                    .then(|| crate::renames::import_rename(imp))
+                                    .flatten()
+                                    .map(|(alias, _)| alias);
                                 if let Some(idx) = path.rfind('.') {
                                     let prefix = &path[..idx];
                                     let suffix = &path[idx + 1..];
@@ -3231,7 +3238,9 @@ pub fn resolve(
                                             let (src, alias) = match name.split_once("=>")
                                             {
                                                 Some((s, a)) => (s.trim(), a.trim()),
-                                                None => (name, name),
+                                                // `import a.b.f as g` binds
+                                                // `g` only.
+                                                None => (name, renamed.unwrap_or(name)),
                                             };
                                             direct_imports
                                                 .entry(alias.to_string())
@@ -9514,7 +9523,11 @@ fn narrow_owner_paths(
     rh: &str,
     caller_qn: Option<&str>,
 ) -> Vec<CallableId> {
-    if cids.len() < 2 || !matches!(lang, "java" | "kotlin" | "scala" | "groovy" | "ruby")
+    if cids.len() < 2
+        || !matches!(
+            lang,
+            "java" | "kotlin" | "scala" | "groovy" | "ruby" | "csharp"
+        )
     {
         return cids.to_vec();
     }

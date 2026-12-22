@@ -51,6 +51,7 @@ pub mod spring;
 pub mod sql_text;
 pub mod ssm;
 pub mod trpc;
+pub mod value_copies;
 
 use std::fmt;
 use std::path::Path;

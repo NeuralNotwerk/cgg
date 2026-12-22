@@ -867,6 +867,31 @@ impl<'a> Walker<'a> {
                 return;
             }
             let type_name = type_name.trim_start_matches('*').to_string();
+            // `var x *jobs.Runner` in a function: a package's type, as `x :=
+            // &jobs.Runner{}` records it.
+            if let Some((pkg, name)) = type_name.split_once('.')
+                && let Some(block) = node.parent().filter(|p| p.kind() != "source_file")
+                && name.starts_with(char::is_uppercase)
+                && type_name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
+                && !pkg.is_empty()
+            {
+                let mut nc = child.walk();
+                let names: Vec<String> = child
+                    .children_by_field_name("name", &mut nc)
+                    .map(|n| self.text(n).to_string())
+                    .collect();
+                for name in names {
+                    self.push_scoped_local(
+                        name,
+                        type_name.clone(),
+                        node.end_byte() as u32,
+                        block.end_byte() as u32,
+                    );
+                }
+                continue;
+            }
             if !type_name.starts_with(char::is_uppercase) {
                 return;
             }

@@ -625,9 +625,10 @@ impl<'a> GroovyWalker<'a> {
         })
     }
 
-    /// `def t = make()` (a local of any type, or an untyped field): the
-    /// local `t` typed as the result of the bare call `make()`. A
-    /// declaration holding an ERROR is not read.
+    /// `Foo t = …` and `def t = new Foo()`: the local `t` typed `Foo`.
+    /// `def t = make()` (a local, or an untyped field): `t` typed as the
+    /// result of the bare call `make()`. A declaration holding an ERROR is
+    /// not read.
     fn record_call_result_locals(&mut self, node: Node) {
         if crate::locals::groovy_declaration_has_error(node)
             || (node.kind() == "field_declaration"
@@ -642,6 +643,15 @@ impl<'a> GroovyWalker<'a> {
         ) {
             pairs.push((n, v));
         }
+        let declared = (node.kind() == "local_variable_declaration")
+            .then(|| node.child_by_field_name("type"))
+            .flatten()
+            .and_then(|t| self.local_class(t));
+        if let Some(ty) = &declared
+            && let Some(name) = node.child_by_field_name("name")
+        {
+            self.push_local(node, name, ty.clone());
+        }
         let mut c = node.walk();
         for d in node.named_children(&mut c) {
             if d.kind() == "variable_declarator"
@@ -654,18 +664,42 @@ impl<'a> GroovyWalker<'a> {
             }
         }
         for (name, value) in pairs {
-            if value.kind() == "method_invocation"
+            if declared.is_some() {
+                if node.child_by_field_name("name") != Some(name)
+                    && let Some(ty) = &declared
+                {
+                    self.push_local(node, name, ty.clone());
+                }
+            } else if value.kind() == "method_invocation"
                 && let Some(callee) = value.child_by_field_name("function")
                 && callee.kind() == "identifier"
             {
-                self.facts.local_types.push(cgg_core::LocalType {
-                    var_name: self.text(name).to_string(),
-                    type_name: format!("{}()", self.text(callee)),
-                    scope_byte: node.start_byte() as u32,
-                    type_module: String::new(),
-                });
+                let ty = format!("{}()", self.text(callee));
+                self.push_local(node, name, ty);
+            } else if node.kind() == "local_variable_declaration"
+                && value.kind() == "object_creation_expression"
+                && let Some(ty) = value
+                    .child_by_field_name("type")
+                    .and_then(|t| self.local_class(t))
+            {
+                self.push_local(node, name, ty);
             }
         }
+    }
+
+    fn push_local(&mut self, decl: Node, name: Node, type_name: String) {
+        self.facts.local_types.push(cgg_core::LocalType {
+            var_name: self.text(name).to_string(),
+            type_name,
+            scope_byte: decl.start_byte() as u32,
+            type_module: String::new(),
+        });
+    }
+
+    /// The class a local's written type names (`Foo`, `Map.Entry<K, V>` →
+    /// `Map.Entry`, `com.x.Foo`).
+    fn local_class(&self, t: Node) -> Option<String> {
+        super::field_type("groovy", self.text(t), &[])
     }
 
     /// A method pointer: a value reference to `name` through `recv` —
