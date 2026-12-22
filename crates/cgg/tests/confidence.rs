@@ -359,7 +359,8 @@ fn a_guessed_receiver_type_binds_medium_in_every_language() {
 
 /// Gap 2: a lone function nested in another is not visible by name in
 /// some other function. The binding is kept (a returned closure may be
-/// called through a same-named local) but is medium; inside its parent
+/// called through a same-named local) but is medium, except in Kotlin and
+/// Rust, whose plugins record the block it is local to; inside its parent
 /// it stays high. Dart records no callable for a local function, so it
 /// has no such edge either way.
 #[test]
@@ -443,7 +444,17 @@ fn a_lone_nested_function_is_medium_outside_its_parent() {
         let edges = graph(&[(file, body)]);
         let other = outer.replace("outer", "other");
         assert_eq!(conf(&edges, outer, helper), high(), "{file}: {edges:#?}");
-        assert_eq!(conf(&edges, &other, helper), medium(), "{file}: {edges:#?}");
+        // Kotlin and Rust: a function of another block is none the name can
+        // mean in code that compiles.
+        let elsewhere = match file.rsplit('.').next() {
+            Some("kt" | "rs") => Vec::new(),
+            _ => medium(),
+        };
+        assert_eq!(
+            conf(&edges, &other, helper),
+            elsewhere,
+            "{file}: {edges:#?}"
+        );
     }
 }
 

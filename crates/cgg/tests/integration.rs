@@ -107,6 +107,7 @@ pub mod resolve;
 pub mod rollup;
 pub mod root_spelling;
 pub mod route_prefixes;
+pub mod rust_local_functions;
 pub mod rust_method_locals;
 pub mod rust_roots;
 pub mod scope_fixes_0192;

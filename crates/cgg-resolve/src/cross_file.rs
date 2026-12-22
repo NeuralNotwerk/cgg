@@ -1785,7 +1785,17 @@ pub fn resolve(
     // names are lexically scoped: visible only inside their enclosing
     // function, so never a by-name candidate from another file (WS33).
     let nested_fns = nested_function_ids(graph);
+    // Kotlin's and Rust's are named like the members of the type around
+    // them, and no path or receiver reaches one: intra-file linking binds
+    // every call that can.
+    let local_fns: std::collections::HashSet<(FileId, u32)> = facts
+        .iter()
+        .flat_map(|f| f.local_functions.keys().map(|&at| (f.file, at)))
+        .collect();
     for c in graph.callables.values() {
+        if local_fns.contains(&(c.file, c.start_byte)) {
+            continue;
+        }
         let key = (c.language.clone(), c.qualified_name.clone());
         match qn_files.get(&key) {
             Some(f) if *f != c.file => {
@@ -2536,6 +2546,9 @@ pub fn resolve(
     // lookup that lands on one of them reaches them all.
     let mut overloads: HashMap<(FileId, &str), Vec<CallableId>> = HashMap::new();
     for c in graph.callables.values() {
+        if local_fns.contains(&(c.file, c.start_byte)) {
+            continue;
+        }
         last_in_file.insert((c.file, c.qualified_name.as_str()), c.id);
         overloads
             .entry((c.file, c.qualified_name.as_str()))
@@ -2548,6 +2561,7 @@ pub fn resolve(
             let ids = f
                 .definitions
                 .iter()
+                .filter(|d| !f.local_functions.contains_key(&d.start_byte))
                 .filter_map(|d| {
                     last_in_file
                         .get(&(f.file, d.qualified_name.as_str()))
@@ -7464,7 +7478,7 @@ impl KotlinExtensions {
 /// Whether a Kotlin declaration's signature declares an extension:
 /// `fun Foo.ext(`, `private fun <T> List<T>.ext(`, `suspend fun
 /// CoroutineScope.ext(` — a receiver type and a `.` in front of the name.
-fn is_kotlin_extension(sig: &str, name: &str) -> bool {
+pub(crate) fn is_kotlin_extension(sig: &str, name: &str) -> bool {
     if name.is_empty() {
         return false;
     }
@@ -9700,10 +9714,11 @@ fn lua_host_receiver(
 }
 
 /// The lexically scoped languages whose nested functions
-/// [`nested_function_ids`] reads off the spans. Not Scala, Kotlin, Swift,
-/// Dart or Rust: their member names carry their type, not the function a
-/// definition sits in, and a span a parse recovered past would make a
-/// type's members look nested in the method before them.
+/// [`nested_function_ids`] reads off the spans. Not Scala, Swift or Dart:
+/// their member names carry their type, not the function a definition sits
+/// in, and a span a parse recovered past would make a type's members look
+/// nested in the method before them. Kotlin's and Rust's plugins say which
+/// they are ([`FileFacts::local_functions`]).
 const NESTED_SCOPE_LANGS: &[&str] = &[
     "python",
     "go",

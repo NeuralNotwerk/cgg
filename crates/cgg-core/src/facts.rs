@@ -1056,6 +1056,14 @@ pub struct FileFacts {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub renamed_classes: Vec<(String, String)>,
 
+    /// Named functions declared inside another function's body, by start
+    /// byte, with the span their name is visible in: the block around them
+    /// (Kotlin: from the declaration on). Kotlin and Rust, whose names for
+    /// them carry the type around them, not the function; empty of any
+    /// block that did not parse, where a type's members may look nested.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub local_functions: std::collections::BTreeMap<u32, (u32, u32)>,
+
     /// Kotlin: calls written as syntax (`a + b`, `a[i]`, `useCase(x)`, `by
     /// d`, `a shows b`), under the name of the function they would call.
     /// Most are the language's own; `kotlin_operators` binds the rest.
@@ -1910,6 +1918,7 @@ impl FileFacts {
             value_copies: Vec::new(),
             renamed_classes: Vec::new(),
             operator_uses: Vec::new(),
+            local_functions: Default::default(),
             module_scope: None,
             attributed_containers: Vec::new(),
             markup_bindings: Vec::new(),

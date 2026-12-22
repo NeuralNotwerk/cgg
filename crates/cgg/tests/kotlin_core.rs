@@ -614,3 +614,73 @@ fn an_operator_nothing_binds_is_a_dead_code_root() {
     assert!(text.contains("p.P.idle"), "{text}");
     assert!(text.contains("called by syntax"), "{text}");
 }
+
+#[test]
+fn a_local_function_is_reached_from_its_block_only() {
+    let doc = graph(
+        &[
+            (
+                "p/A.kt",
+                r##"package p
+fun helper() {}
+fun outer() {
+    fun inner() { helper(); inner() }
+    inner()
+    listOf(1).forEach { inner() }
+}
+fun other() { inner() }
+class A {
+    fun m() {
+        early()
+        fun step() {}
+        fun sized(a: Int) {}
+        step()
+        sized()
+        this.step()
+        val o = object : R { override fun run() { step() } }
+    }
+    fun step() {}
+    fun early() { step() }
+    fun sized() {}
+}
+interface R { fun run() }
+class B { fun n(a: A) { a.step() } }
+fun local(a: A, l: List<A>) {
+    fun A.tag() {}
+    a.tag()
+    l.map { it.tag() }
+}
+fun remote(a: A) { a.tag() }
+"##,
+            ),
+            ("p/B.kt", "package p\nfun far() { inner() }\n"),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    only(&es, "p.outer", "inner", &["p.inner high"]);
+    only(&es, "p.inner", "inner", &["p.inner high"]);
+    only(&es, "p.inner", "helper", &["p.helper high"]);
+    only(&es, "p.other", "inner", &[]);
+    only(&es, "p.far", "inner", &[]);
+    only(&es, "p.A.m", "step", &["p.A.step high"]);
+    only(&es, "p.A.m", "sized", &["p.A.sized high"]);
+    only(&es, "p.local", "tag", &["p.tag high", "p.tag medium"]);
+    only(&es, "p.remote", "tag", &[]);
+    // Which `step`: the local one inside the method, the member elsewhere.
+    let line = |site: u64| -> Vec<u64> {
+        doc["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["site_line"] == site)
+            .filter_map(|e| doc["callables"][e["dst"].as_str()?]["start_line"].as_u64())
+            .collect()
+    };
+    assert_eq!(line(14), [12]);
+    assert_eq!(line(15), [21]);
+    assert_eq!(line(16), [19]);
+    assert_eq!(line(17), [12]);
+    assert_eq!(line(20), [19]);
+    assert_eq!(line(24), [19]);
+}

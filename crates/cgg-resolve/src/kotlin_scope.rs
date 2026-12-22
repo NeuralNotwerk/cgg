@@ -267,7 +267,15 @@ impl KotlinScopes {
             names: KotlinNames::build(facts),
             ..Self::default()
         };
+        let local: HashSet<(FileId, u32)> = facts
+            .iter()
+            .flat_map(|f| f.local_functions.keys().map(|&at| (f.file, at)))
+            .collect();
         for c in graph.callables.values() {
+            // A function local to a method is no member.
+            if local.contains(&(c.file, c.start_byte)) {
+                continue;
+            }
             // A data class's `copy` and `componentN` are members too.
             let derived = c.attributes.iter().any(|a| a.starts_with("derive:"));
             if c.synthetic && !derived

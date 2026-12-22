@@ -1482,7 +1482,9 @@ impl<'a> Walker<'a> {
 
             // `fn foo(...) { ... }`
             "function_item" => {
+                let recorded = self.facts.definitions.len();
                 self.record_function(node, /* is_trait_default */ false);
+                super::record_local_function(&mut self.facts, recorded, node, false);
                 self.walk_children(node);
                 return;
             }

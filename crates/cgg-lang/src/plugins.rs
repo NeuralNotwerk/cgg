@@ -526,3 +526,44 @@ mod tests {
         }
     }
 }
+
+/// Record the function `node` declares, kept from index `recorded` of the
+/// file's definitions on, as local to a block
+/// ([`cgg_core::FileFacts::local_functions`]) when it is written in one.
+/// Kotlin and Rust. `from_declaration`: its name is in scope only from
+/// there on.
+fn record_local_function(
+    facts: &mut cgg_core::FileFacts,
+    recorded: usize,
+    node: tree_sitter::Node,
+    from_declaration: bool,
+) {
+    let Some(d) = facts.definitions.get(recorded) else {
+        return;
+    };
+    let Some(block) = node.parent().filter(|p| {
+        matches!(p.kind(), "block" | "statements" | "control_structure_body")
+            && !p.has_error()
+    }) else {
+        return;
+    };
+    // In a function, not merely in braces: a class header the grammar
+    // cannot read leaves the class's body as a trailing lambda's.
+    let function = std::iter::successors(block.parent(), |n| n.parent()).find(|n| {
+        matches!(
+            n.kind(),
+            "function_declaration" | "function_item" | "class_body" | "declaration_list"
+        )
+    });
+    if !function.is_some_and(|f| f.kind().starts_with("function_") && !f.has_error()) {
+        return;
+    }
+    let from = if from_declaration {
+        d.start_byte
+    } else {
+        block.start_byte() as u32
+    };
+    facts
+        .local_functions
+        .insert(d.start_byte, (from, block.end_byte() as u32));
+}

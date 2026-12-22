@@ -863,6 +863,52 @@ fn rust_in_scope<'f>(
     local
 }
 
+/// The candidates left once the functions local to a block
+/// ([`FileFacts::local_functions`]) are judged by it. A bare name is the
+/// one of the innermost block holding the call, over any function outside
+/// it (Kotlin: that takes the arguments); a local whose block does not
+/// hold the call is nothing it can reach, and neither is one through a
+/// receiver, unless it is a Kotlin extension.
+fn by_block_scope<'f>(
+    facts: &FileFacts,
+    mut candidates: Vec<Candidate<'f>>,
+    rref: &cgg_core::RefRecord,
+    bare: bool,
+) -> Vec<Candidate<'f>> {
+    if facts.local_functions.is_empty() {
+        return candidates;
+    }
+    let kotlin = facts.language == "kotlin";
+    let scope = |d: &DefRecord| facts.local_functions.get(&d.start_byte).copied();
+    let site = rref.site_byte;
+    candidates.retain(|(_, d)| {
+        scope(d).is_none_or(|(from, to)| {
+            from <= site
+                && site < to
+                && (bare
+                    || kotlin
+                        && crate::cross_file::is_kotlin_extension(
+                            &d.signature_hint,
+                            &d.simple_name,
+                        ))
+                && !(kotlin
+                    && rref.arity.is_some_and(|n| {
+                        crate::type_hints::accepts_arity(d.arity_signature(), n)
+                            == Some(false)
+                    }))
+        })
+    });
+    let innermost = candidates
+        .iter()
+        .filter_map(|(_, d)| scope(d))
+        .map(|(_, to)| to)
+        .min();
+    if bare && innermost.is_some() {
+        candidates.retain(|(_, d)| scope(d).map(|(_, to)| to) == innermost);
+    }
+    candidates
+}
+
 /// Lua: where a `local` function's binding comes into scope, `None` for
 /// any other definition. `local function f` is in scope from its own
 /// start (its body may recurse); `local f = function … end` only after the
@@ -1315,12 +1361,16 @@ pub fn link_file_with_cap(
             let Some(src_id) = src.or(module_src) else {
                 continue;
             };
-            let matches: Vec<u32> = facts
+            let matches: Vec<Candidate> = facts
                 .definitions
                 .iter()
                 .enumerate()
                 .filter(|(_, d)| d.simple_name == rref.name)
-                .map(|(i, _)| i as u32)
+                .map(|(i, d)| (i as u32, d))
+                .collect();
+            let matches: Vec<u32> = by_block_scope(facts, matches, rref, true)
+                .into_iter()
+                .map(|(i, _)| i)
                 .collect();
             let matches = match &rust_modules {
                 Some(m) => {
@@ -1400,6 +1450,44 @@ pub fn link_file_with_cap(
             .filter(|(_, d)| clojure_letfn_visible(facts, d, rref.site_byte))
             .map(|(i, d)| (i as u32, d))
             .collect();
+
+        // A local may hold a function another returned: judged below.
+        if !locals.shadows_bare_call(rref) {
+            let bare = rref.receiver_hint.is_empty() && !rref.dot_call;
+            candidates = by_block_scope(facts, candidates, rref, bare);
+            // Kotlin: a local extension in scope is the nearest of its
+            // name. Certain on the very type it extends; else a member of
+            // the receiver's type may win over it.
+            if !bare
+                && let Some(src_id) = src
+                && let Some((i, d)) = candidates
+                    .iter()
+                    .find(|(_, d)| facts.local_functions.contains_key(&d.start_byte))
+            {
+                let on = kotlin_extension_receiver(&d.signature_hint, &d.simple_name);
+                let exact = !rref.weak_receiver_type
+                    && on.is_some_and(|t| {
+                        t == rref.receiver_hint
+                            || t == "String" && rref.receiver_hint == "\"\""
+                    });
+                out.edges.push(CallEdge {
+                    src: src_id,
+                    dst: def_ids[&(facts.file, *i)],
+                    site_line: rref.site_line,
+                    site_byte: rref.site_byte,
+                    confidence: if exact {
+                        Confidence::High
+                    } else {
+                        Confidence::Medium
+                    },
+                    via: Via::Direct,
+                    resolver: resolver_id.clone(),
+                    weight: 1,
+                    uncertain: (!exact).then_some(Uncertainty::GuessedType),
+                });
+                continue;
+            }
+        }
 
         // A bare call through a parameter or local calls the value it
         // holds: a definition declared outside the binding's scope is
@@ -2591,15 +2679,20 @@ pub fn link_file_with_cap(
             // alternative at `medium` (never `high`: which one is a matter
             // of configuration). A same-named body outside any conditional,
             // or two in one branch, is a real duplicate and stays
-            // ambiguous. `--fanout-cap 0` never guesses.
+            // ambiguous. `--fanout-cap 0` never guesses. Rust: one block
+            // declares a function name twice only under exclusive `#[cfg]`s.
             [(_, first), rest @ ..]
                 if (src.is_some() || module_src.is_some())
                     && fanout_cap > 0
-                    && PREPROC_ALTERNATIVE_LANGS.contains(&facts.language.as_str())
                     && rest
                         .iter()
                         .all(|(_, d)| d.qualified_name == first.qualified_name)
-                    && pairwise_preproc_exclusive(&candidates) =>
+                    && (PREPROC_ALTERNATIVE_LANGS.contains(&facts.language.as_str())
+                        && pairwise_preproc_exclusive(&candidates)
+                        || facts.language == "rust"
+                            && candidates.iter().all(|(_, d)| {
+                                facts.local_functions.contains_key(&d.start_byte)
+                            })) =>
             {
                 let src_id = src.or(module_src).expect("guarded above");
                 // A call inside one branch reaches only the alternative of

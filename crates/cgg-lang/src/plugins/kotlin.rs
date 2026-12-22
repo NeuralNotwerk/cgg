@@ -280,6 +280,7 @@ impl<'a> KtWalker<'a, '_> {
             "function_declaration" => {
                 let recorded = self.facts.definitions.len();
                 self.record_function(node);
+                super::record_local_function(&mut self.facts, recorded, node, true);
                 // A member of an interface or abstract class with no
                 // body: a declaration. An `external` (out-of-tree body)
                 // or `expect` (body in the `actual`) one is not.
