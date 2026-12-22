@@ -192,3 +192,37 @@ fn cmake_command_names_ignore_case() {
     );
     assert_eq!(r.dead, ["DUP", "dead_one"]);
 }
+
+// --- Starlark ----------------------------------------------------------
+
+/// A function handed to `rule(…)`, kept in a table or returned is named as
+/// a value: its own file's (or the loaded one's), never the same-named
+/// function of a file that is not loaded, nor one a parameter hides.
+#[test]
+fn starlark_function_values_are_references() {
+    let files = [
+        (
+            "a.bzl",
+            "load(\"//:b.bzl\", \"loaded_impl\")\n\
+             def _impl(ctx):\n    pass\n\
+             def helper():\n    pass\n\
+             def shadowed(only_param):\n    foo(x = only_param)\n\
+             def only_param():\n    pass\n\
+             def make():\n    return struct(cb = helper)\n\
+             r = rule(implementation = _impl)\n\
+             s = rule(implementation = loaded_impl)\n\
+             make()\n",
+        ),
+        (
+            "b.bzl",
+            "def loaded_impl(ctx):\n    pass\ndef _impl(ctx):\n    pass\n",
+        ),
+        ("BUILD", ""),
+    ];
+    let r = run(&files);
+    assert_eq!(r.dead, ["_impl", "only_param", "shadowed"]);
+    // References, so in the graph only when asked for.
+    assert!(r.edges.is_empty(), "{:?}", r.edges);
+    let r = run_with(&files, &["--reference-edges"]);
+    assert_eq!(r.edges, ["make -> helper medium @a"]);
+}

@@ -18081,7 +18081,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Bazel. Starlark is called by the build tool, not by anything in the tree: the entry points are the `implementation = _foo_impl` functions passed to rule(...), aspect(...), repository_rule(...), module_extension(...) and transition(...), the `init =` constructor passed to provider(...), the `resolve_fn`/`toolchain` hooks, and every macro invoked from a BUILD or BUILD.bazel file. The implementation function is named in argument position, which cgg does not record as a reference, so each `_impl(ctx)` reads as unreferenced; and `BUILD`/`BUCK` files (detected by name) hold only top-level rule calls, which belong to no callable. Grep for `implementation =` and read every BUILD file by hand.",
+        gap: "cgg has no entry rules for Bazel. Starlark is called by the build tool, not by anything in the tree: the entry points are the `implementation = _foo_impl` functions passed to rule(...), aspect(...), repository_rule(...), module_extension(...) and transition(...), the `init =` constructor passed to provider(...), the `resolve_fn`/`toolchain` hooks, and every macro invoked from a BUILD or BUILD.bazel file. The implementation function named in argument position is recorded as a reference, so `_impl(ctx)` is not reported dead, but no entry node names the rule that runs it; and `BUILD`/`BUCK` files (detected by name) hold only top-level rule calls, which belong to no callable. Grep for `implementation =` and read every BUILD file by hand.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
