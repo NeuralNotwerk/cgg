@@ -1383,7 +1383,7 @@ pub fn link_file_with_cap(
                 .collect()
         });
         let ns_hidden = facts.ns_hidden.contains_key(&ri);
-        let by_name = if settled.is_some() {
+        let by_name = if settled.is_some() || facts.dep_receivers.contains_key(&ri) {
             &[]
         } else {
             facts.definitions.as_slice()

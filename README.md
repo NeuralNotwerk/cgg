@@ -544,7 +544,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Python | from-import, import-as | params, `Foo()`, `self.x = Foo()`, `x: Foo` | `__init__.py` package walk; `.ipynb` supported; Jinja/Django templates read as a function `Jinja_<file>` (rendered, included, macros imported) | `.py` `.pyi` `.ipynb`, templates `.j2` `.jinja` `.jinja2` and `.html` `.htm` `.xml` `.txt` under `templates/` with a template tag |
 | JavaScript | ESM import, CJS require() | `new Foo()` | exports.fn, defineGetter; AngularJS 1.x injection by service name (`dispatch`, low), `$routeProvider`/`$stateProvider` routes and template `ng-click`-style bindings as entries | `.js` `.mjs` `.cjs` `.jsx` |
 | TypeScript | ESM import | params, `new Foo()` | Delegates to JS walker; InversifyJS `@inject` calls to the bound class (`dispatch`, low); Angular template and `host` bindings (`templateUrl` file or inline `template`) as `ui` entries on the component members they call | `.ts` `.tsx` `.mts` `.cts` |
-| Go | package imports | params, `var T`, `New*()` | Interface methods, func literals | `.go` |
+| Go | package imports | params, `var T`, `New*()`, struct fields | Interface methods, func literals | `.go` |
 | Java | import, import static | params, `Type var`, `new Foo()` | Local variable types; Lombok and record members as synthetic call targets, named by the `lombok.config` chain's accessor, `noIsPrefix` and builder-class defaults; `@Delegate` fields expanded into the delegate type's public methods | `.java`, JSP `.jsp` `.jspf` `.jspx` `.tag` `.tagx` |
 | Apex | none (classes are global) | params, `Type var`, `new Foo()` | Local variable types | `.cls` (not LaTeX), `.trigger` |
 | SQL (procedural) | none (a call's schema, else the caller's, `dbo`/`public`) | — | Db2 SQL PL, PL/pgSQL, T-SQL, MySQL `CREATE PROCEDURE`/`FUNCTION`/`TRIGGER` (a trigger calls its function); `CALL`, `EXEC`, `PERFORM`, function calls; `dynamic-sql` attribute (`:parameter` when built from a parameter); top-level script calls under `--module-scope-calls`; reached from C/C++ `EXEC SQL CALL` (`embedded-sql` FFI edge) and from a labelled SQL call in any host language that names the procedure or function (`host-sql` FFI edge, names compared ignoring case; see [SQL labelling](#sql-labelling)) | `.sql` `.db2` `.sqlsp` |
@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(11002 callables, 39033 edges, 11737 cross-file, 2340ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(11104 callables, 39296 edges, 11835 cross-file, 1807ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -725,48 +725,50 @@ flowchart LR
   N118["cgg_resolve::frameworks::serverless_plugins::hook_edges"]
   N119["cgg_resolve::frameworks::shared_state::edges"]
   N120["cgg_resolve::frameworks::spring::dispatch_edges"]
-  N121["cgg_resolve::handoffs::bind"]
-  N122["cgg_resolve::intra_file::link_file_with_cap"]
-  N123["cgg_resolve::names::owner_from_qn"]
-  N124["cgg_resolve::property_edges::emit"]
-  N125["cgg_resolve::renames::settle_renamed_classes"]
-  N126["cgg_resolve::scope::local_receiver_heads"]
-  N127["cgg_resolve::ts_namespaces::settle"]
-  N128["cgg_resolve::ts_namespaces::settle_typed"]
-  N129["cgg_resolve::type_hints::ts_class_index"]
-  N130["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_ts_classes"]
-  N131["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_rust_methods"]
-  N132["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_owners"]
-  N133["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_bases"]
-  N134["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_groovy_scripts"]
-  N135["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
-  N136["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
-  N137["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
-  N138["cgg_resolve::type_hints::field_index"]
-  N139["cgg_resolve::type_hints::settle_rust_variant_bindings"]
-  N140["cgg_resolve::type_hints::settle_python_member_refs"]
-  N141["cgg_resolve::type_hints::type_alias_index"]
-  N142["cgg_resolve::type_hints::kotlin_type_alias_index"]
-  N143["cgg_resolve::type_hints::macro_index"]
-  N144["cgg_resolve::type_hints::resolve_macro_types"]
-  N145["cgg_resolve::type_hints::build_return_type_map"]
-  N146["cgg_resolve::type_hints::member_owner_index"]
-  N147["cgg_resolve::type_hints::groovy_script_functions"]
-  N148["cgg_resolve::type_hints::class_base_index"]
-  N149["cgg_resolve::type_hints::inherit_member_fields"]
-  N150["cgg_resolve::type_hints::propagate_types_with_fields"]
-  N151["cgg_resolve::type_hints::settle_assoc_call_locals"]
-  N152["cgg_resolve::type_hints::share_go_package_types"]
-  N153["cgg_resolve::type_hints::settle_closure_args"]
-  N154["cgg_resolve::type_hints::settle_implicit_receivers"]
-  N155["cgg_resolve::type_hints::rust_method_index"]
-  N156["cgg_resolve::type_hints::go_result_functions"]
-  N157["cgg_resolve::type_hints::kotlin_scoped_counts"]
-  N158["cgg_resolve::unreachable::cap_unreachable_edges"]
-  N159["cgg_resolve::value_refs::prune"]
-  N160["cgg_resolve::value_refs::prune_paren_less"]
-  N161["cgg_resolve::value_refs::tag_reference_edges"]
-  N162["cgg_walk::walk"]
+  N121["cgg_resolve::go_fields::GoTypes::build"]
+  N122["cgg_resolve::handoffs::bind"]
+  N123["cgg_resolve::intra_file::link_file_with_cap"]
+  N124["cgg_resolve::names::owner_from_qn"]
+  N125["cgg_resolve::property_edges::emit"]
+  N126["cgg_resolve::renames::settle_renamed_classes"]
+  N127["cgg_resolve::scope::local_receiver_heads"]
+  N128["cgg_resolve::ts_namespaces::settle"]
+  N129["cgg_resolve::ts_namespaces::settle_typed"]
+  N130["cgg_resolve::type_hints::ts_class_index"]
+  N131["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_ts_classes"]
+  N132["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_rust_methods"]
+  N133["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_owners"]
+  N134["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_bases"]
+  N135["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_groovy_scripts"]
+  N136["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
+  N137["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
+  N138["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
+  N139["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_types"]
+  N140["cgg_resolve::type_hints::field_index"]
+  N141["cgg_resolve::type_hints::settle_rust_variant_bindings"]
+  N142["cgg_resolve::type_hints::settle_python_member_refs"]
+  N143["cgg_resolve::type_hints::type_alias_index"]
+  N144["cgg_resolve::type_hints::kotlin_type_alias_index"]
+  N145["cgg_resolve::type_hints::macro_index"]
+  N146["cgg_resolve::type_hints::resolve_macro_types"]
+  N147["cgg_resolve::type_hints::build_return_type_map"]
+  N148["cgg_resolve::type_hints::member_owner_index"]
+  N149["cgg_resolve::type_hints::groovy_script_functions"]
+  N150["cgg_resolve::type_hints::class_base_index"]
+  N151["cgg_resolve::type_hints::inherit_member_fields"]
+  N152["cgg_resolve::type_hints::propagate_types_with_fields"]
+  N153["cgg_resolve::type_hints::settle_assoc_call_locals"]
+  N154["cgg_resolve::type_hints::share_go_package_types"]
+  N155["cgg_resolve::type_hints::settle_closure_args"]
+  N156["cgg_resolve::type_hints::settle_implicit_receivers"]
+  N157["cgg_resolve::type_hints::rust_method_index"]
+  N158["cgg_resolve::type_hints::go_result_functions"]
+  N159["cgg_resolve::type_hints::kotlin_scoped_counts"]
+  N160["cgg_resolve::unreachable::cap_unreachable_edges"]
+  N161["cgg_resolve::value_refs::prune"]
+  N162["cgg_resolve::value_refs::prune_paren_less"]
+  N163["cgg_resolve::value_refs::tag_reference_edges"]
+  N164["cgg_walk::walk"]
   N1 --> N0
   N3 --> N4
   N4 --> N24
@@ -814,6 +816,11 @@ flowchart LR
   N16 --> N69
   N23 --> N69
   N25 --> N69
+  N27 -->|2x| N54
+  N27 -->|2x| N65
+  N27 --> N55
+  N27 --> N63
+  N27 --> N66
   N28 --> N49
   N28 -->|2x| N55
   N28 -->|2x| N63
@@ -837,7 +844,7 @@ flowchart LR
   N4 --> N78
   N4 --> N77
   N4 --> N68
-  N4 --> N162
+  N4 --> N164
   N4 --> N91
   N4 --> N81
   N4 --> N82
@@ -872,53 +879,55 @@ flowchart LR
   N4 -->|3x| N50
   N4 --> N70
   N4 --> N65
-  N4 --> N123
+  N4 --> N124
   N4 --> N55
   N4 --> N63
-  N4 --> N159
-  N4 --> N160
-  N4 --> N145
-  N4 --> N125
-  N4 --> N148
-  N4 -->|?| N131
+  N4 --> N161
+  N4 --> N162
+  N4 --> N147
+  N4 --> N126
+  N4 --> N150
+  N4 -->|?| N132
+  N4 -->|?| N135
   N4 -->|?| N134
   N4 -->|?| N133
-  N4 -->|?| N132
-  N4 -->|?| N130
-  N4 -->|?| N136
-  N4 --> N137
-  N4 --> N135
-  N4 --> N156
-  N4 --> N157
-  N4 --> N129
-  N4 --> N146
-  N4 --> N147
-  N4 --> N155
-  N4 --> N149
+  N4 -->|?| N131
+  N4 -->|?| N137
+  N4 -->|?| N139
   N4 --> N138
+  N4 --> N136
+  N4 --> N158
+  N4 --> N121
+  N4 --> N159
+  N4 --> N130
+  N4 --> N148
+  N4 --> N149
+  N4 --> N157
+  N4 --> N151
+  N4 --> N140
+  N4 --> N145
+  N4 --> N146
   N4 --> N143
   N4 --> N144
-  N4 --> N141
-  N4 --> N142
+  N4 --> N155
   N4 --> N153
-  N4 --> N151
-  N4 --> N152
-  N4 --> N139
-  N4 --> N127
-  N4 --> N150
   N4 --> N154
+  N4 --> N141
   N4 --> N128
-  N4 --> N140
-  N4 --> N122
+  N4 --> N152
+  N4 --> N156
+  N4 --> N129
+  N4 --> N142
+  N4 --> N123
   N4 --> N59
-  N4 --> N126
+  N4 --> N127
   N4 --> N60
   N4 --> N92
   N4 --> N93
   N4 --> N98
   N4 --> N99
   N4 --> N100
-  N4 --> N124
+  N4 --> N125
   N4 --> N90
   N4 --> N101
   N4 --> N117
@@ -934,12 +943,12 @@ flowchart LR
   N4 --> N106
   N4 --> N103
   N4 --> N94
-  N4 --> N161
+  N4 --> N163
   N4 --> N119
   N4 --> N108
   N4 --> N107
-  N4 --> N158
-  N4 --> N121
+  N4 --> N160
+  N4 --> N122
   N4 --> N96
   N4 --> N116
   N4 --> N110
@@ -971,32 +980,27 @@ flowchart LR
   N21 -->|2x| N50
   N21 --> N90
   N22 --> N51
-  N27 -->|2x| N54
-  N27 -->|2x| N65
-  N27 --> N55
-  N27 --> N63
-  N27 --> N66
   N43 --> N62
   N86 -->|3x| N67
   N93 -->|2x| N69
-  N93 -->|5x| N123
+  N93 -->|5x| N124
   N93 -->|2x| N67
-  N94 -->|4x| N123
+  N94 -->|4x| N124
   N96 -->|4x| N69
   N101 --> N67
-  N105 --> N123
-  N112 --> N123
+  N105 --> N124
+  N112 --> N124
   N116 -->|19x| N69
-  N120 -->|2x| N123
-  N121 --> N69
-  N121 --> N159
-  N121 --> N122
-  N121 --> N93
-  N122 -->|8x| N123
-  N122 --> N67
-  N151 --> N123
-  N154 --> N123
-  N155 --> N123
+  N120 -->|2x| N124
+  N122 --> N69
+  N122 --> N161
+  N122 --> N123
+  N122 --> N93
+  N123 -->|8x| N124
+  N123 --> N67
+  N153 --> N124
+  N156 --> N124
+  N157 --> N124
 ```
 <!-- cgg:end:self -->
 
@@ -2377,6 +2381,8 @@ attributes = ["endpoint"]     # shape A
 # registrar_args = ["message"]      # only registrations whose first string is one of these
 # base_types = ["BaseHandler"]      # shape D
 # methods    = ["handle"]           # which methods of those types
+# interfaces = ["Update/0 Draw/1"]  # Go: an interface's methods/parameter counts
+# fields     = ["Command.RunE"]     # Go: struct fields holding a handler function
 # node       = true                 # false = mark a root, mint no node
 ```
 
@@ -2393,6 +2399,13 @@ narrows it further by the call's first string argument: exact names
 as in `methods`; with it set, a call whose arguments hold no string
 (`on(EVENT, h)`) never matches, and an event it names is taken even from
 the Node core list.
+
+In Go, `base_types` are matched against the types a method's receiver
+embeds, at any depth (`type Users struct { web.Controller }`): a plain
+name must come from a package `detect` names, a pattern
+(`Unimplemented*Server`) may be generated code of the tree. `interfaces`
+enters the listed methods of every type that has them all, in a package
+that imports the framework.
 
 The config is discovered by searching upward from each **analyzed path**
 before the working directory, so `cgg /path/to/project` picks up that

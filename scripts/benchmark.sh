@@ -259,7 +259,7 @@ APPS=(
     "app-passbolt-cakephp|https://github.com/passbolt/passbolt_api.git|phpunit,~cakephp"
     "app-kapua-camel|https://github.com/eclipse-kapua/kapua.git|jakarta-rs,java-closeable,java-concurrent,jpa-lifecycle,junit,gwt,gwt-rpc,~spring,~camel,cucumber,jaxb"
     "app-metacpan-catalyst|https://github.com/metacpan/metacpan-web.git|~node-event-emitter,~catalyst"
-    "app-ghcli-cobra|https://github.com/cli/cli.git|go-encoding,net-http,~gorilla-mux,~cobra"
+    "app-ghcli-cobra|https://github.com/cli/cli.git|go-encoding,net-http,~gorilla-mux,cobra"
     "app-codeedit-combine|https://github.com/CodeEditApp/CodeEdit.git|appkit,cocoa-delegate,uikit-appdelegate,uikit-lifecycle,~combine"
     "app-annif-connexion|https://github.com/NatLibFi/Annif.git|click,flask,torch,~py-context-manager,~py-threading,~py-unittest,~connexion"
     "app-vernemq-cowboy|https://github.com/vernemq/vernemq.git|erlang-gen-server,~cowboy"
@@ -606,7 +606,7 @@ APPS=(
     "app-oil-neovim|https://github.com/stevearc/oil.nvim.git|busted,neovim-plugin,~py-argparse"
     "app-pyenv-bats|https://github.com/pyenv/pyenv.git|bats,~bash-dispatch,~c-runtime,~py-argparse"
     "app-snkrx-love2d|https://github.com/a327ex/SNKRX.git|love2d"
-    "app-yq-shunit2|https://github.com/mikefarah/yq.git|go-encoding,go-testing,shunit2,~cobra,~go-runtime"
+    "app-yq-shunit2|https://github.com/mikefarah/yq.git|go-encoding,go-testing,shunit2,cobra,~go-runtime"
     # 0.14.0: applications for the Ruby and PHP rules (2026-11-25).
     "app-rubygems-rails|https://github.com/rubygems/rubygems.org.git|active-model-validators,activejob,ar-migration,minitest,pundit,rails,rails-callbacks,view-component"
     "app-chaskiq-graphql|https://github.com/chaskiq/chaskiq.git|actioncable,active-model-validators,activejob,ar-migration,graphql-ruby,js-test-globals,pundit,rails,rails-callbacks,react,devise-omniauth"

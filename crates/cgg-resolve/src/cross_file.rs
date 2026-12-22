@@ -4048,6 +4048,28 @@ pub fn resolve(
                     continue;
                 }
 
+                // Go: a call of a struct field (`s.hook()`) runs whatever
+                // function the field holds, no method of the name.
+                if lang == "go"
+                    && facts.ns_calls.get(&ri).is_some_and(|c| c.defs.is_empty())
+                {
+                    if by_simple
+                        .get(&(lang.clone(), r.name.clone()))
+                        .is_some_and(|c| !c.is_empty())
+                    {
+                        out.unresolved.push(AuditUnresolvedCall::new(
+                            enclosing,
+                            facts.file,
+                            r.site_line,
+                            r.site_byte,
+                            r.name.clone(),
+                            r.receiver_hint.clone(),
+                            UnresolvedReason::ShadowedByLocal,
+                        ));
+                    }
+                    continue;
+                }
+
                 // QL: a member of a primitive (`s.toString()`, `s` a
                 // `string`) is built in. Intra-file already filed the site
                 // in the stdlib bucket (its receiver is a stdlib name), so
@@ -4202,6 +4224,15 @@ pub fn resolve(
                         } else {
                             Some(cids)
                         }
+                    }
+                };
+                // Go: a receiver whose declared type is a dependency's.
+                let resolved = match facts.dep_receivers.get(&ri) {
+                    None => resolved,
+                    Some(module) => {
+                        external = Some(module.clone());
+                        (refused_module, fanout_rec, capped) = (None, None, 0);
+                        None
                     }
                 };
                 // QL: a type, a module or a predicate is only in scope

@@ -353,6 +353,23 @@ impl GoMethodSets {
         out.into_iter().collect()
     }
 
+    /// The declarations of `methods` in each type whose method set
+    /// covers them all, with the type's package directory.
+    pub(crate) fn covering(
+        &self,
+        methods: &[(&str, Option<usize>)],
+    ) -> Vec<(&str, Vec<CallableId>)> {
+        let set: MethodSet = methods.iter().map(|(n, a)| (n.to_string(), *a)).collect();
+        self.satisfying(&set)
+            .into_iter()
+            .map(|t| {
+                let ms = &self.types[t];
+                let ids = set.keys().flat_map(|n| ms[n].ids.iter().copied());
+                (t.0.as_str(), ids.collect())
+            })
+            .collect()
+    }
+
     /// The standard-library interface a Go method's type implements
     /// with it: `fmt.Stringer` for a `String() string`, `sort.Interface`
     /// for a `Less` beside `Len` and `Swap`. The first in table order.
@@ -568,7 +585,7 @@ fn stdlib_lookalike(set: &MethodSet) -> bool {
 /// The directory of `p`, a path inside the tree (`FileRecord::tree_path`):
 /// a root-level file's package is the root's own directory, however the
 /// root was written.
-fn dir_of(p: &std::path::Path) -> String {
+pub(crate) fn dir_of(p: &std::path::Path) -> String {
     p.parent()
         .map(|d| d.to_string_lossy().replace('\\', "/"))
         .unwrap_or_default()

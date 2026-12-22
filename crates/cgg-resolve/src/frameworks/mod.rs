@@ -32,6 +32,7 @@ pub mod channels;
 pub mod csharp_di;
 pub mod cypress;
 pub mod deploy;
+mod go_types;
 pub mod graphql;
 pub mod haml;
 pub mod http;
@@ -179,6 +180,14 @@ pub fn detect_with_templates(
         .collect();
     let harness = HarnessChoice::build(facts, &active, &evidence);
     let otp_modules = otp_callback_modules(facts);
+    let go_embeds = active
+        .iter()
+        .any(|r| r.language == "go" && !r.base_types.is_empty())
+        .then(|| go_types::GoEmbeds::build(facts));
+    let go_sets = active
+        .iter()
+        .any(|r| r.language == "go" && !r.interfaces.is_empty())
+        .then(|| crate::go_iface::GoMethodSets::build(graph, facts));
     let mut entries: Vec<FrameworkEntry> = active
         .par_iter()
         .flat_map_iter(|rule| {
@@ -215,6 +224,19 @@ pub fn detect_with_templates(
                     &in_tree_imports,
                     &mut entries,
                 );
+                if let Some(embeds) = &go_embeds {
+                    go_types::match_embeds(graph, embeds, rule, &evidence, &mut entries);
+                }
+                go_types::match_fields(graph, facts, rule, &mut entries);
+                if let Some(sets) = &go_sets {
+                    go_types::match_interfaces(
+                        graph,
+                        sets,
+                        rule,
+                        &evidence,
+                        &mut entries,
+                    );
+                }
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-methods");
@@ -1164,11 +1186,15 @@ impl Detection {
                     .hits
                     .get(&(r.id.clone(), r.language.clone()))
                     .unwrap_or(&0);
+                let reason = match rules::gap_for(&r.id, &r.language) {
+                    "" => "detected, but no entry point matched its rules".to_string(),
+                    gap => gap.to_string(),
+                };
                 cov.seen_no_rules.push(SeenFramework {
                     id: r.id,
                     language: r.language,
                     files,
-                    reason: "detected, but no entry point matched its rules".to_string(),
+                    reason,
                 });
             } else {
                 i += 1;

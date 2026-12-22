@@ -240,6 +240,20 @@ framework cgg does not know*) runs through the same engine as a
 `RuleSpec` for entry rules. Client ↔ server tables, queues, HTTP clients
 and bridges have no TOML form: they need a code change.
 
+Go rules match types too (`cgg-resolve/src/frameworks/go_types.rs`).
+`base_types` reads what a method's receiver embeds, resolved to import
+paths by `go_fields::GoTypes`: a plain name needs its package under a
+`detect` prefix, a `*` pattern the rule's evidence in the file declaring
+the embedded type. Only exported methods enter. An interface the framework
+calls goes in `rules::INTERFACES` (`interfaces` in TOML) as
+`"Update/0 Draw/1 Layout/2"`: a type whose method set covers it, promoted
+methods included, enters those methods where its package carries the
+rule's evidence. Prefer it to `methods`, which enters every method of one
+name. A function handed over in a struct field (`cobra.Command{RunE: run}`,
+`e.HTTPErrorHandler = f`) is named in `rules::HANDLER_FIELDS` (`fields` in
+TOML) as `Command.RunE`; function literals and wrapped functions written
+there are not entered.
+
 A user rule is marked `FrameworkRule::user_authored` when `detect` is
 handed it, and gets every registrar guard that holds whatever library it
 names (`user_rule_refuses` in `cgg-resolve/src/frameworks/mod.rs`): a

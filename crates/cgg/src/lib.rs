@@ -1372,6 +1372,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // `erlang-otp`.
     let return_types = cgg_resolve::type_hints::ReturnTypeIndex::build(&return_types)
         .with_go_results(cgg_resolve::type_hints::go_result_functions(&all_facts))
+        .with_go_types(cgg_resolve::go_fields::GoTypes::build(&all_facts))
         .with_kotlin_scoped(cgg_resolve::type_hints::kotlin_scoped_counts(&all_facts))
         .with_ts_classes(cgg_resolve::type_hints::ts_class_index(&all_facts))
         .with_member_owners(cgg_resolve::type_hints::member_owner_index(&all_facts))

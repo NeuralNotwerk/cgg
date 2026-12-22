@@ -133,7 +133,7 @@ major versions: [`rules-part-6.md`](rules-part-6.md#version-notes).
 | `cmake-package-init` | cmake | `app-fujinet-cmake` | `834a28f` | — | — | 0 |
 | `cmdliner` | ocaml | `~app-qubesfirewall-mirage` | `1c582c8` | — | — | 0 |
 | `cmsis-vectors` | asm, c, cpp | `app-meshtastic-arduino` | `82eec8d` | — | — | 2 |
-| `cobra` | go | `~app-ghcli-cobra` | `a3d31e276` | `github.com/spf13/cobra` v1.10.2 | `go.mod` | 9 |
+| `cobra` | go | `app-ghcli-cobra` | `a3d31e276` | `github.com/spf13/cobra` v1.10.2 | `go.mod` | 9 |
 | `cocoa-delegate` | objc, swift | `app-immich-nestjs` | `a9a99cff` | — | — | 33 |
 | `cocotb` | python | `app-eurorack-pmod-cocotb` | `ddb9aa9` | — | — | 0 |
 | `codeigniter` | php | `app-codeigniter-starter` | `8d252c8` | — | — | 0 |
