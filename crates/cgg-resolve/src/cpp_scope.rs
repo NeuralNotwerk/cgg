@@ -242,6 +242,12 @@ impl CppScope<'_> {
         out
     }
 
+    /// Whether a scope around `qn` has the bare name `class`.
+    fn is_around(&self, class: &str, qn: &str) -> bool {
+        std::iter::successors(scope_of(qn), |p| scope_of(p))
+            .any(|p| cpp_class_name(p) == class)
+    }
+
     /// Whether the tree declares every class around `qn` with all of its
     /// bases, to the top.
     fn knows_every_class_around(&self, qn: &str) -> bool {
@@ -388,8 +394,15 @@ impl CppScope<'_> {
             // Members of other classes alone: with every class around the
             // caller and every base of theirs in the tree, none of them is
             // in scope. A call from a function that is no member, or below
-            // a base the tree lacks, stays the guess it is.
-            return (self.member_of(call.caller).is_some()
+            // a base the tree lacks, stays the guess it is, and so does one
+            // to a class of the caller's bare name: under a `using
+            // namespace`, `R::go` is a member of `N::R` or of `::R`.
+            let namesake = cids
+                .iter()
+                .filter_map(|c| self.member_of(*c))
+                .any(|o| self.is_around(cpp_class_name(o), &from.qualified_name));
+            return (!namesake
+                && self.member_of(call.caller).is_some()
                 && self.knows_every_class_around(&from.qualified_name))
             .then_some(Narrowed {
                 cids: Vec::new(),

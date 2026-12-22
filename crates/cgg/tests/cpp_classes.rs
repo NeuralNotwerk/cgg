@@ -222,6 +222,21 @@ fn a_member_of_an_unrelated_class_is_not_a_bare_call_s_target() {
         calls("#include \"hal.h\"\nstruct M : Lib { void go(){ millis(); } };\n"),
         ["M::go -> Hal::millis medium"]
     );
+    // `R::go` is a member of `N::R`, for all that there is a `::R`.
+    let r =
+        "#pragma once\nnamespace N { struct R { void go(); int get(){ return 0; } }; }\n";
+    let found = edges(&[
+        ("r.h", r),
+        ("o.cpp", "struct R { void other(){} };\n"),
+        (
+            "a.cpp",
+            "#include \"r.h\"\nusing namespace N;\nvoid R::go() { get(); }\n",
+        ),
+    ]);
+    assert!(
+        found.iter().any(|e| e.contains("go -> N::R::get")),
+        "{found:?}"
+    );
 }
 
 #[test]
