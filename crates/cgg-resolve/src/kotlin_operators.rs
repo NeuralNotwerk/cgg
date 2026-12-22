@@ -67,7 +67,9 @@ pub fn admit(all_facts: &mut [FileFacts]) {
 pub fn withdraw(all_facts: &mut [FileFacts]) {
     let lent = |r: &RefRecord| r.context.starts_with(cgg_core::OPERATOR_USE_CONTEXT);
     for f in all_facts.iter_mut().filter(|f| f.language == "kotlin") {
-        f.operator_uses = f.references.extract_if(.., |r| lent(r)).collect();
+        // `admit` put them last.
+        let from = f.references.partition_point(|r| !lent(r));
+        f.operator_uses = f.references.split_off(from);
     }
 }
 

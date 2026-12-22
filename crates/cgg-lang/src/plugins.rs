@@ -512,21 +512,6 @@ pub fn register_all(reg: &mut PluginRegistry) {
     reg.register(Box::new(ql::QlPlugin));
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_plugin_returns_a_language() {
-        let mut reg = PluginRegistry::new();
-        register_all(&mut reg);
-        for p in reg.all() {
-            let _ = p.ts_language();
-            assert!(!p.extensions().is_empty(), "{} has no extensions", p.id());
-        }
-    }
-}
-
 /// Record the function `node` declares, kept from index `recorded` of the
 /// file's definitions on, as local to a block
 /// ([`cgg_core::FileFacts::local_functions`]) when it is written in one.
@@ -566,4 +551,19 @@ fn record_local_function(
     facts
         .local_functions
         .insert(d.start_byte, (from, block.end_byte() as u32));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_plugin_returns_a_language() {
+        let mut reg = PluginRegistry::new();
+        register_all(&mut reg);
+        for p in reg.all() {
+            let _ = p.ts_language();
+            assert!(!p.extensions().is_empty(), "{} has no extensions", p.id());
+        }
+    }
 }
