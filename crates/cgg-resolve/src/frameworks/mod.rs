@@ -368,6 +368,11 @@ fn twin_language(language: &str) -> Option<&'static str> {
 /// suite under a `jest.config.js`, a `.ts` router module whose app is
 /// built in a `.js` file. Such a rule has no hits of its own; what a
 /// single file must carry (`Detection::file_carries`) is unchanged.
+///
+/// Only a test harness, which its own arbitration (`HarnessChoice`) keeps
+/// to test files, and a router rule that judges the receiver of a file
+/// without its evidence (`rules::router_receiver_tokens`). Any other
+/// rule's verbs (`on`) would claim every emitter of the other language.
 fn share_twin_evidence(
     all: &[FrameworkRule],
     files_by_language: &BTreeMap<String, u32>,
@@ -378,6 +383,11 @@ fn share_twin_evidence(
         let Some(twin) = twin_language(&r.language) else {
             continue;
         };
+        if r.kind != TrustKind::Test
+            && rules::router_receiver_tokens(&r.id, &r.language).is_empty()
+        {
+            continue;
+        }
         let key = (r.id.clone(), r.language.clone());
         if files_by_language.contains_key(&r.language)
             && !hits.contains_key(&key)
@@ -6661,19 +6671,21 @@ impl HarnessChoice {
                 out.imported.insert(f.file, ids);
             }
         }
-        let mut best: HashMap<String, (u8, u32, usize)> = HashMap::new();
+        let mut best: HashMap<String, (u8, u32, u32, usize)> = HashMap::new();
         for (order, r) in harnesses.iter().enumerate() {
             let rank = rules::harness_globals_rank(&r.id, &r.language);
             if rank == 0 {
                 continue;
             }
-            // Both halves of a JS/TS pair count: the suite's runner is
-            // the project's.
-            let hits: u32 = std::iter::once(r.language.as_str())
-                .chain(twin_language(&r.language))
-                .filter_map(|l| evidence.hits.get(&(r.id.clone(), l.to_string())))
-                .sum();
-            let key = (rank, hits, usize::MAX - order);
+            let hits = |l: &str| {
+                let key = (r.id.clone(), l.to_string());
+                evidence.hits.get(&key).copied().unwrap_or(0)
+            };
+            // The language's own files say most; the JS/TS twin's tell
+            // apart what they leave level.
+            let own = hits(&r.language);
+            let twin = twin_language(&r.language).map_or(0, hits);
+            let key = (rank, own, twin, usize::MAX - order);
             if best.get(&r.language).is_none_or(|b| key > *b) {
                 best.insert(r.language.clone(), key);
                 out.globals.insert(r.language.clone(), r.id.clone());
