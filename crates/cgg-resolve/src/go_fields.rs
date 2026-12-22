@@ -12,11 +12,13 @@
 //! [`settle`] reads the answer, follows the fields and takes the probes
 //! away. A chain that cannot be followed to its end keeps the reading it
 //! had. What is found goes on [`FileFacts::ns_calls`] (a method of the
-//! tree) or [`FileFacts::dep_receivers`] (a dependency's type).
+//! tree) or [`FileFacts::dep_receivers`] (a dependency's type). The
+//! functions written into struct fields ([`FileFacts::field_values`]) are
+//! read the same way.
 
 use std::collections::{HashMap, HashSet};
 
-use cgg_core::{FileFacts, NsCall, RefRecord, ids::FileId};
+use cgg_core::{FieldValue, FileFacts, NsCall, RefRecord, ids::FileId};
 
 use crate::modules::{go_import_names, go_result_type};
 use crate::spans::SpanIndex;
@@ -48,6 +50,8 @@ struct Package {
     types: HashMap<String, Decl>,
     /// Type → method → where it is declared (several under build tags).
     methods: HashMap<String, HashMap<String, Vec<(FileId, u32)>>>,
+    /// Function → its declarations.
+    functions: HashMap<String, Vec<(FileId, u32)>>,
     /// Function → its first result's type.
     results: HashMap<String, Written>,
     /// Package-level variable → its type; `None` when several disagree.
@@ -65,6 +69,8 @@ pub struct GoTypes {
     by_dir: HashMap<String, Vec<(Vec<String>, usize)>>,
     /// The `go.mod` module paths of the tree.
     modules: HashSet<String>,
+    /// Every method name of the tree.
+    method_names: HashSet<String>,
     /// File → its imports: `(path, alias)`, and whether a `go.mod` covers
     /// the file.
     imports: HashMap<FileId, (Vec<(String, String)>, bool)>,
@@ -167,6 +173,8 @@ impl GoTypes {
                 .insert(f.file, (imports, !f.packages.is_empty()));
             out.packages[p].add(f);
         }
+        let methods = out.packages.iter().flat_map(|p| p.methods.values());
+        out.method_names = methods.flat_map(|m| m.keys().cloned()).collect();
         out
     }
 
@@ -500,6 +508,10 @@ impl Package {
                     .or_default()
                     .push((f.file, d.start_byte)),
                 (Some(_), Some(name), None, None) => {
+                    self.functions
+                        .entry(name.to_string())
+                        .or_default()
+                        .push((f.file, d.start_byte));
                     if let Some(t) = go_result_type(&d.signature_hint) {
                         self.results.insert(name.to_string(), (t, f.file));
                     }
@@ -520,24 +532,37 @@ impl Package {
     }
 }
 
-/// A call whose receiver leads through fields.
+/// A value and the fields read from it.
 struct Chain {
-    /// The reference's index.
-    reference: usize,
     head: Head,
     fields: Vec<String>,
 }
 
 enum Head {
-    /// The probe reference for the chain's first name.
+    /// The probe for the chain's first name, by index among the probes.
     Probe(usize),
     Known(Ty),
 }
 
-/// The calls [`open`] found, for [`settle`].
+/// A function written into a field of `owner`.
+struct Handed {
+    owner: Chain,
+    value: Handler,
+}
+
+enum Handler {
+    Function(Vec<(FileId, u32)>),
+    /// A method of the value's type.
+    Method(Chain),
+}
+
+/// What [`open`] found, for [`settle`].
 #[derive(Default)]
 pub(crate) struct Chains {
-    calls: Vec<Chain>,
+    /// The calls whose receiver leads through fields, by reference index.
+    calls: Vec<(usize, Chain)>,
+    /// One for each of `FileFacts::field_values`.
+    values: Vec<Option<Handed>>,
     /// The reference count before the probes.
     before: usize,
 }
@@ -556,35 +581,75 @@ pub(crate) fn open(facts: &mut FileFacts, types: &GoTypes) -> Chains {
     for c in &facts.value_copies {
         copies.entry(c.name.as_str()).or_default().push(c);
     }
-    let candidate = |r: &RefRecord| {
-        !r.typed_receiver
-            && !r.property_read
-            && (r.receiver_hint.contains('.')
-                || copies.contains_key(r.receiver_hint.as_str()))
-    };
-    if !facts.references.iter().any(candidate) {
+    if facts.field_values.is_empty()
+        && !facts.references.iter().any(|r| candidate(&copies, r))
+    {
         return out;
     }
-    let locals = crate::scope::FileLocals::build(facts);
-    let spans = SpanIndex::build(&facts.definitions);
-    // One probe for each name, function and binding: what it is typed as
-    // does not change between its uses.
-    let mut probes: HashMap<(String, Option<u32>, Option<(u32, u32)>), usize> =
-        HashMap::new();
-    let mut added: Vec<RefRecord> = Vec::new();
+    let mut opener = Opener {
+        facts,
+        types,
+        copies,
+        locals: crate::scope::FileLocals::build(facts),
+        spans: SpanIndex::build(&facts.definitions),
+        probes: HashMap::new(),
+        added: Vec::new(),
+    };
     for (i, r) in facts.references.iter().enumerate() {
-        if !candidate(r) {
-            continue;
+        if candidate(&opener.copies, r)
+            && let Some(head) =
+                opener.follow(&r.receiver_hint, r.site_byte, r.site_line, false)
+        {
+            out.calls.push((i, head));
         }
-        let mut segs: Vec<&str> = r.receiver_hint.split('.').collect();
+    }
+    for v in &facts.field_values {
+        out.values.push(opener.field_value(v));
+    }
+    let mut added = opener.added;
+    facts.references.append(&mut added);
+    out
+}
+
+/// Whether [`open`] looks into a reference: one through a field, or
+/// through a local copying a value.
+fn candidate(copies: &HashMap<&str, Vec<&cgg_core::ValueCopy>>, r: &RefRecord) -> bool {
+    !r.typed_receiver
+        && !r.property_read
+        && (r.receiver_hint.contains('.')
+            || copies.contains_key(r.receiver_hint.as_str()))
+}
+
+struct Opener<'a> {
+    facts: &'a FileFacts,
+    types: &'a GoTypes,
+    copies: HashMap<&'a str, Vec<&'a cgg_core::ValueCopy>>,
+    locals: crate::scope::FileLocals,
+    spans: SpanIndex,
+    /// One probe for each name, function and binding: what it is typed as
+    /// does not change between its uses.
+    probes: HashMap<(String, Option<u32>, Option<(u32, u32)>), usize>,
+    added: Vec<RefRecord>,
+}
+
+impl Opener<'_> {
+    /// The chain `receiver` is at `at`, back through the locals that copy
+    /// a value. `short`: also one that is a name alone, or a package's
+    /// variable.
+    fn follow(
+        &mut self,
+        receiver: &str,
+        mut at: u32,
+        site_line: u32,
+        short: bool,
+    ) -> Option<Chain> {
+        let mut segs: Vec<&str> = receiver.split('.').collect();
         if !segs.iter().all(|s| is_plain_ident(s)) {
-            continue;
+            return None;
         }
-        // Back through the locals that copy a value.
-        let mut at = r.site_byte;
         for _ in 0..HOPS {
-            let bound = locals.binding_decl_at(segs[0], at);
-            let Some(copy) = copies.get(segs[0]).and_then(|cs| {
+            let bound = self.locals.binding_decl_at(segs[0], at);
+            let Some(copy) = self.copies.get(segs[0]).and_then(|cs| {
                 cs.iter()
                     .filter(|c| c.start_byte <= at && at < c.end_byte)
                     .max_by_key(|c| c.start_byte)
@@ -599,55 +664,94 @@ pub(crate) fn open(facts: &mut FileFacts, types: &GoTypes) -> Chains {
             segs.splice(..1, copy.source.split('.'));
             at = copy.value_byte;
         }
-        if segs.len() < 2 {
-            continue;
+        if segs.len() < 2 && !short {
+            return None;
         }
-        let bound = locals.binding_decl_at(segs[0], at);
+        let bound = self.locals.binding_decl_at(segs[0], at);
         let mut fields: Vec<String> = segs[1..].iter().map(|s| s.to_string()).collect();
         // `pkg.Var.field.M()`. (`pkg.Var.M()` is `modules::resolve_go`'s.)
         if bound.is_none()
-            && let Some(Import::Tree(ps)) = types.qualifier(facts.file, segs[0])
+            && let Some(Import::Tree(ps)) = self.types.qualifier(self.facts.file, segs[0])
         {
-            if fields.len() < 2 && segs.len() == r.receiver_hint.split('.').count() {
-                continue;
+            if fields.is_empty()
+                || !short && fields.len() < 2 && segs.len() == receiver.split('.').count()
+            {
+                return None;
             }
+            let types = self.types;
             let var = fields.remove(0);
             let ty = types
                 .sole(&ps, |p| p.vars.contains_key(&var))
                 .and_then(|p| types.packages[p].vars.get(&var)?.as_ref())
-                .and_then(|(text, file)| types.read(text, *file));
-            if let Some(ty) = ty {
-                out.calls.push(Chain {
-                    reference: i,
-                    head: Head::Known(ty),
-                    fields,
-                });
-            }
-            continue;
+                .and_then(|(text, file)| types.read(text, *file))?;
+            return Some(Chain {
+                head: Head::Known(ty),
+                fields,
+            });
         }
         let key = (
             segs[0].to_string(),
-            enclosing_def(facts, &spans, at).map(|d| d.start_byte),
+            enclosing_def(self.facts, &self.spans, at).map(|d| d.start_byte),
             bound.map(|b| (b.decl, b.start)),
         );
-        let probe = *probes.entry(key).or_insert_with(|| {
+        let added = &mut self.added;
+        let probe = *self.probes.entry(key).or_insert_with(|| {
             added.push(RefRecord {
                 name: PROBE.to_string(),
                 receiver_hint: segs[0].to_string(),
-                site_line: r.site_line,
+                site_line,
                 site_byte: at,
                 ..RefRecord::default()
             });
-            out.before + added.len() - 1
+            added.len() - 1
         });
-        out.calls.push(Chain {
-            reference: i,
+        Some(Chain {
             head: Head::Probe(probe),
             fields,
-        });
+        })
     }
-    facts.references.append(&mut added);
-    out
+
+    /// What a field and the function written into it lead to. `None` for a
+    /// value that names no function or method of the tree.
+    fn field_value(&mut self, v: &FieldValue) -> Option<Handed> {
+        let types = self.types;
+        let file = self.facts.file;
+        let head = if v.through.is_empty() {
+            &v.name
+        } else {
+            &v.through
+        };
+        let bound = self.locals.binding_decl_at(head, v.site_byte).is_some();
+        let functions = |ps: &[usize]| {
+            types
+                .sole(ps, |p| p.functions.contains_key(&v.name))
+                .map(|p| types.packages[p].functions[&v.name].clone())
+        };
+        let value = if v.through.is_empty() {
+            if bound {
+                return None;
+            }
+            Handler::Function(functions(&[*types.package_of.get(&file)?])?)
+        } else {
+            match types.qualifier(file, &v.through).filter(|_| !bound) {
+                Some(Import::Tree(ps)) => Handler::Function(functions(&ps)?),
+                Some(Import::Dep(_)) => return None,
+                None if types.method_names.contains(&v.name) => Handler::Method(
+                    self.follow(&v.through, v.site_byte, v.site_line, true)?,
+                ),
+                None => return None,
+            }
+        };
+        let owner = if v.assigned {
+            self.follow(&v.owner, v.site_byte, v.site_line, true)?
+        } else {
+            Chain {
+                head: Head::Known(types.read(&v.owner, file)?),
+                fields: Vec::new(),
+            }
+        };
+        Some(Handed { owner, value })
+    }
 }
 
 /// Binds the calls [`open`] found whose chains can be followed, and takes
@@ -670,16 +774,40 @@ pub(crate) fn settle(facts: &mut FileFacts, types: &GoTypes, chains: Chains) {
                 .flatten()
         })
         .collect();
+    let follow = |c: Chain| {
+        let head = match c.head {
+            Head::Probe(p) => heads[p].clone(),
+            Head::Known(ty) => Some(ty),
+        };
+        types.walk(head?, &c.fields)
+    };
+    let mut handed = chains.values.into_iter();
+    facts.field_values.retain_mut(|v| {
+        let Some(h) = handed.next().flatten() else {
+            return false;
+        };
+        let targets = match h.value {
+            Handler::Function(defs) => Some(defs),
+            Handler::Method(chain) => match follow(chain) {
+                Some(Ty::Tree(p, t)) => match types.member(p, &t, &v.name) {
+                    Some(Member::Method { defs, .. }) => Some(defs),
+                    _ => None,
+                },
+                _ => None,
+            },
+        };
+        let (Some(targets), Some(Ty::Dep(path, ty))) = (targets, follow(h.owner)) else {
+            return false;
+        };
+        v.owner = format!("{path}.{ty}");
+        v.targets = targets;
+        true
+    });
     let mut read: HashMap<String, Option<Ty>> = HashMap::new();
     let mut calls = chains.calls.into_iter().peekable();
     for i in 0..facts.references.len() {
-        let chain = calls.next_if(|c| c.reference == i);
-        let ty = match chain {
-            Some(c) => match c.head {
-                Head::Probe(p) => heads[p - chains.before].clone(),
-                Head::Known(ty) => Some(ty),
-            }
-            .and_then(|h| types.walk(h, &c.fields)),
+        let ty = match calls.next_if(|(at, _)| *at == i) {
+            Some((_, chain)) => follow(chain),
             // A receiver the propagation typed (`s *Server`, `x := f()`).
             None => {
                 let r = &facts.references[i];

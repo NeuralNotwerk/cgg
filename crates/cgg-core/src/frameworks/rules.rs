@@ -9460,7 +9460,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Cobra. A command's body is the Run/RunE function-typed *field* of a cobra.Command struct literal, or an assignment to that field (`cmd.RunE = WrapCommandFuncForCobra(cmdStart)`) — never an argument to a registrar call, so cgg's registrar matcher, which only captures arguments of calls, cannot reach it and command bodies read as dead code. Inspect every `cobra.Command{...}` / `&cobra.Command{...}` literal for its Run, RunE, PreRun, PreRunE, PersistentPreRun, PersistentPreRunE, PostRun and PostRunE fields, grep for `.RunE =` / `.Run =` assignments, and follow rootCmd.AddCommand(...) to reconstruct the command tree.",
+        gap: "cgg enters the functions named in a cobra.Command's Run, RunE, PreRun, PreRunE, PostRun, PostRunE, Persistent*, Args and ValidArgsFunction fields, in the literal or by assignment (`cmd.RunE = run`). A function literal written there is read as part of the function that builds the command, and a wrapped one (`RunE: wrap(run)`) is not entered: inspect every `cobra.Command{...}` literal for those, and follow rootCmd.AddCommand(...) to reconstruct the command tree.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -31857,6 +31857,10 @@ pub fn builtin() -> Vec<FrameworkRule> {
                 .iter()
                 .map(|x| x.to_string())
                 .collect(),
+            fields: fields_for(s.id, s.language)
+                .iter()
+                .map(|x| x.to_string())
+                .collect(),
             string_targets: s.string_targets,
             node: s.node,
             observer_types: s.observer_types.iter().map(|x| x.to_string()).collect(),
@@ -31878,6 +31882,46 @@ pub fn interfaces_for(id: &str, language: &str) -> &'static [&'static str] {
 
 /// `(id, language, interfaces)`.
 const INTERFACES: &[(&str, &str, &[&str])] = &[];
+
+/// The struct fields whose function a built-in rule's framework calls
+/// ([`FrameworkRule::fields`]).
+pub fn fields_for(id: &str, language: &str) -> &'static [&'static str] {
+    HANDLER_FIELDS
+        .iter()
+        .find(|(i, l, _)| *i == id && *l == language)
+        .map_or(NONE, |(_, _, x)| *x)
+}
+
+/// `(id, language, fields)`.
+const HANDLER_FIELDS: &[(&str, &str, &[&str])] = &[
+    (
+        "cobra",
+        "go",
+        &[
+            "Command.Run",
+            "Command.RunE",
+            "Command.PreRun",
+            "Command.PreRunE",
+            "Command.PostRun",
+            "Command.PostRunE",
+            "Command.PersistentPreRun",
+            "Command.PersistentPreRunE",
+            "Command.PersistentPostRun",
+            "Command.PersistentPostRunE",
+            "Command.Args",
+            "Command.ValidArgsFunction",
+        ],
+    ),
+    (
+        "echo",
+        "go",
+        &[
+            "Echo.HTTPErrorHandler",
+            "Echo.IPExtractor",
+            "Echo.OnAddRouteHandler",
+        ],
+    ),
+];
 
 /// Identifiers that mark a *file* as the thing the framework enters,
 /// rather than marking a callable inside it.

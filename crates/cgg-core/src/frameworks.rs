@@ -304,6 +304,12 @@ pub struct FrameworkRule {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interfaces: Vec<String>,
 
+    /// Struct fields holding a function the runtime calls, for Go, as
+    /// `Type.Field` of a package `detect` names: `Command.RunE` enters
+    /// `run` of `cobra.Command{RunE: run}` and of `cmd.RunE = run`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
+
     /// Whether a string argument may *name* the handler — shape E.
     ///
     /// Off by default, and deliberately so. Decoding strings is only
@@ -388,6 +394,7 @@ impl FrameworkRule {
             // a rule reporting a gap it does not have.
             || !self.methods.is_empty()
             || !self.interfaces.is_empty()
+            || !self.fields.is_empty()
             // Matchers that live outside the struct still count. Without
             // this a rule that enumerates fine would file itself under
             // "seen, no rules" — claiming a gap that does not exist.

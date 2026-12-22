@@ -1,5 +1,6 @@
 //! Entries of Go types: methods of a type embedding a framework's type, or
-//! covering an interface the framework calls.
+//! covering an interface the framework calls, and functions written into the
+//! fields of its structs.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -230,4 +231,108 @@ func (c *Chart) Layout(w, h int)   {}
         "{es:#?}"
     );
     assert!(es.iter().all(|e| !e.ends_with("high")), "{es:#?}");
+}
+
+#[test]
+fn cobra_command_fields_enter_the_functions_they_name() {
+    let cmd = r##"package cmd
+
+import (
+	"github.com/spf13/cobra"
+
+	"ex.com/app/other"
+)
+
+type options struct{ verbose bool }
+
+func (o *options) run(cmd *cobra.Command, args []string) error { return nil }
+func (o *options) check(cmd *cobra.Command, args []string) error { return nil }
+
+func runRoot(cmd *cobra.Command, args []string)        {}
+func setup(cmd *cobra.Command, args []string)          {}
+func runList(cmd *cobra.Command, args []string)        {}
+func later(cmd *cobra.Command, args []string) error    { return nil }
+func shadowed(cmd *cobra.Command, args []string) error { return nil }
+func unrelated(cmd *cobra.Command, args []string) error { return nil }
+
+type job struct{ RunE func(*cobra.Command, []string) error }
+
+var root = &cobra.Command{Use: "app", Run: runRoot, PersistentPreRun: setup}
+
+var more = []*cobra.Command{{Use: "list", Run: runList}}
+
+func Build() *cobra.Command {
+	o := &options{}
+	c := &cobra.Command{Use: "go", RunE: o.run, Args: o.check, Example: unrelated}
+	c.PreRunE = later
+	d := cobra.Command{RunE: other.Run}
+	shadowed := other.Pick()
+	d.PostRunE = shadowed
+	j := job{RunE: unrelated}
+	j.RunE = unrelated
+	return c
+}
+"##;
+    let other = "package other\n\nimport \"github.com/spf13/cobra\"\n\n\
+                 func Run(cmd *cobra.Command, args []string) error { return nil }\n\
+                 func Pick() func(*cobra.Command, []string) error { return nil }\n";
+    let files = [("cmd/cmd.go", cmd), ("other/other.go", other)];
+    let es = entries(&files, "");
+    let got: Vec<&str> = es
+        .iter()
+        .filter_map(|e| e.strip_prefix("cli::cobra")?.split(" -> ").nth(1))
+        .collect();
+    let got: BTreeSet<&str> = got.iter().filter_map(|g| g.split(' ').next()).collect();
+    assert_eq!(
+        got.into_iter().collect::<Vec<_>>(),
+        [
+            "cmd.later",
+            "cmd.options.check",
+            "cmd.options.run",
+            "cmd.runList",
+            "cmd.runRoot",
+            "cmd.setup",
+            "other.Run",
+        ],
+        "{es:#?}"
+    );
+}
+
+#[test]
+fn an_echo_field_enters_the_function_assigned_to_it() {
+    let src = r##"package web
+
+import "github.com/labstack/echo/v4"
+
+type Server struct{ e *echo.Echo }
+
+func onError(err error, c echo.Context)     {}
+func (s *Server) fail(err error, c echo.Context) {}
+func byParam(err error, c echo.Context)     {}
+func realIP(r any) string                   { return "" }
+func other(err error, c echo.Context)       {}
+
+type holder struct{ HTTPErrorHandler func(error, echo.Context) }
+
+func New() *Server {
+	e := echo.New()
+	e.HTTPErrorHandler = onError
+	s := &Server{e: e}
+	s.e.HTTPErrorHandler = s.fail
+	h := &holder{}
+	h.HTTPErrorHandler = other
+	return s
+}
+
+func Configure(e *echo.Echo) { e.HTTPErrorHandler, e.IPExtractor = byParam, realIP }
+"##;
+    assert_eq!(
+        handlers(&[("web/web.go", src)], ""),
+        [
+            "web.Server.fail",
+            "web.byParam",
+            "web.onError",
+            "web.realIP"
+        ]
+    );
 }

@@ -221,6 +221,7 @@ pub fn detect_with_templates(
                 if let Some(embeds) = &go_embeds {
                     go_types::match_embeds(graph, embeds, rule, &evidence, &mut entries);
                 }
+                go_types::match_fields(graph, facts, rule, &mut entries);
                 if let Some(sets) = &go_sets {
                     go_types::match_interfaces(
                         graph,
@@ -995,11 +996,15 @@ impl Detection {
                     .hits
                     .get(&(r.id.clone(), r.language.clone()))
                     .unwrap_or(&0);
+                let reason = match rules::gap_for(&r.id, &r.language) {
+                    "" => "detected, but no entry point matched its rules".to_string(),
+                    gap => gap.to_string(),
+                };
                 cov.seen_no_rules.push(SeenFramework {
                     id: r.id,
                     language: r.language,
                     files,
-                    reason: "detected, but no entry point matched its rules".to_string(),
+                    reason,
                 });
             } else {
                 i += 1;

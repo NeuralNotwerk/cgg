@@ -6,7 +6,9 @@
 //! matched against what a method's receiver type embeds, at any depth and
 //! through the tree's own types. An interface is satisfied without a word:
 //! a rule's `interfaces` list the methods one asks for, and a type whose
-//! method set covers them all is entered through them.
+//! method set covers them all is entered through them. A function may also
+//! be handed over in a struct field (`cobra.Command{RunE: run}`), which a
+//! rule's `fields` name.
 
 use std::collections::{HashMap, HashSet};
 
@@ -14,7 +16,7 @@ use cgg_core::frameworks::{
     EntryShape, FrameworkEntry, FrameworkRule, TrustKind, interface_methods,
 };
 use cgg_core::graph::{CallableNode, Graph};
-use cgg_core::{FileFacts, ids::FileId};
+use cgg_core::{FieldValue, FileFacts, ids::FileId};
 
 use super::{
     Detection, base_type_matches, callable_matches_methods, file_in_rule_paths,
@@ -161,6 +163,57 @@ pub(super) fn match_interfaces(
                     format!("its type has `{}`", names.join("`, `")),
                 ));
             }
+        }
+    }
+}
+
+/// The functions written into the rule's `fields`: `Command.RunE` of a
+/// package the rule's `detect` names.
+pub(super) fn match_fields(
+    graph: &Graph,
+    facts: &[FileFacts],
+    rule: &FrameworkRule,
+    out: &mut Vec<FrameworkEntry>,
+) {
+    if rule.language != "go" || rule.fields.is_empty() {
+        return;
+    }
+    let mut handed: HashMap<(FileId, u32), Vec<(FileId, &FieldValue)>> = HashMap::new();
+    for f in facts {
+        for v in &f.field_values {
+            let Some((_, ty)) = v.owner.rsplit_once('.') else {
+                continue;
+            };
+            let listed = rule.fields.iter().any(|w| {
+                w.rsplit_once('.')
+                    .is_some_and(|(t, n)| n == v.field && (ty.is_empty() || t == ty))
+            });
+            if listed && rule.detect.iter().any(|p| import_matches(&v.owner, p)) {
+                for at in &v.targets {
+                    handed.entry(*at).or_default().push((f.file, v));
+                }
+            }
+        }
+    }
+    if handed.is_empty() {
+        return;
+    }
+    for node in graph.callables.values().filter(|c| !c.synthetic) {
+        let Some(sites) = handed.get(&(node.file, node.start_byte)) else {
+            continue;
+        };
+        if !file_in_rule_paths(graph, rule, node.file) {
+            continue;
+        }
+        for (file, v) in sites {
+            let package = v.owner.rsplit('/').next().unwrap_or(&v.owner);
+            let package = package.trim_end_matches('.');
+            out.push(FrameworkEntry {
+                shape: EntryShape::Registrar,
+                file: *file,
+                site_line: v.site_line,
+                ..entry(rule, node, format!("`{package}` field `{}`", v.field))
+            });
         }
     }
 }

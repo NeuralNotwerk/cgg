@@ -164,6 +164,7 @@ impl<'a> Walker<'a> {
         if self.ctx.reference_sites {
             self.capture_value_positions(node);
         }
+        self.record_field_values(node);
         match node.kind() {
             "function_declaration" => {
                 self.record_function(node);
@@ -442,6 +443,86 @@ impl<'a> Walker<'a> {
         for v in values {
             self.value_ref_in(v, 0);
         }
+    }
+
+    /// The names written into struct fields, in
+    /// `FileFacts::field_values`: `RunE: run` of a `cobra.Command{…}`
+    /// literal, for a type of another package, and `cmd.RunE = run`.
+    fn record_field_values(&mut self, node: Node) {
+        match node.kind() {
+            "literal_value" => {
+                let Some(owner) = literal_type(node)
+                    .and_then(|t| self.declared_var_type(t))
+                    .filter(|t| t.contains('.'))
+                else {
+                    return;
+                };
+                let mut c = node.walk();
+                for e in node.named_children(&mut c) {
+                    let part = |f| e.child_by_field_name(f)?.named_child(0);
+                    if e.kind() == "keyed_element"
+                        && let (Some(key), Some(value)) = (part("key"), part("value"))
+                        && key.kind() == "identifier"
+                    {
+                        self.push_field_value(&owner, false, key, value);
+                    }
+                }
+            }
+            "assignment_statement" => {
+                let (Some(left), Some(right)) = (
+                    node.child_by_field_name("left"),
+                    node.child_by_field_name("right"),
+                ) else {
+                    return;
+                };
+                if left.named_child_count() != right.named_child_count() {
+                    return;
+                }
+                let (mut l, mut r) = (left.walk(), right.walk());
+                let pairs = left
+                    .named_children(&mut l)
+                    .zip(right.named_children(&mut r));
+                for (to, value) in pairs {
+                    if to.kind() == "selector_expression"
+                        && let (Some(owner), Some(field)) = (
+                            to.child_by_field_name("operand"),
+                            to.child_by_field_name("field"),
+                        )
+                    {
+                        let owner = self.text(owner).to_string();
+                        self.push_field_value(&owner, true, field, value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn push_field_value(&mut self, owner: &str, assigned: bool, field: Node, v: Node) {
+        let (name, through) = match v.kind() {
+            "identifier" => (v, ""),
+            "selector_expression" => {
+                let (Some(operand), Some(name)) = (
+                    v.child_by_field_name("operand"),
+                    v.child_by_field_name("field"),
+                ) else {
+                    return;
+                };
+                (name, self.text(operand))
+            }
+            _ => return,
+        };
+        let value = cgg_core::FieldValue {
+            owner: owner.to_string(),
+            assigned,
+            field: self.text(field).to_string(),
+            name: self.text(name).to_string(),
+            through: through.to_string(),
+            site_line: name.start_position().row as u32 + 1,
+            site_byte: v.start_byte() as u32,
+            targets: Vec::new(),
+        };
+        self.facts.field_values.push(value);
     }
 
     fn value_ref_in(&mut self, v: Node, depth: u8) {
@@ -1708,6 +1789,25 @@ fn go_test_role(simple: &str) -> Option<cgg_core::TestRole> {
         }
     }
     None
+}
+
+/// The type of a composite literal's braces: its own, or for elided ones
+/// (`[]*cobra.Command{{…}}`) the element type of the literal around them.
+fn literal_type(braces: Node) -> Option<Node> {
+    let mut parent = braces.parent()?;
+    if parent.kind() == "composite_literal" {
+        return parent.child_by_field_name("type");
+    }
+    while matches!(parent.kind(), "literal_element" | "keyed_element") {
+        parent = parent.parent()?;
+    }
+    if parent.kind() != "literal_value" {
+        return None;
+    }
+    let container = literal_type(parent)?;
+    container
+        .child_by_field_name("element")
+        .or_else(|| container.child_by_field_name("value"))
 }
 
 #[cfg(test)]
