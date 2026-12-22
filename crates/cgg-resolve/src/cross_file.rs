@@ -6553,7 +6553,20 @@ fn collect_own_dir_include(
 ) {
     let dir = includer.path.parent().unwrap_or(std::path::Path::new(""));
     let full = normalize_lexically(&dir.join(path));
-    if let Some(target) = include_by_exact.get(full.as_path()) {
+    let mut target = include_by_exact.get(full.as_path());
+    // `Import-Module "$PSScriptRoot\M"` is `M.psm1` or the module directory
+    // `M`; a manifest's functions are its module's.
+    if includer.language == "powershell"
+        && target.is_none_or(|f| f.path.extension().is_some_and(|e| e == "psd1"))
+        && let Some(stem) = full.file_stem()
+    {
+        let module = std::path::Path::new(stem).with_extension("psm1");
+        target = include_by_exact
+            .get(full.with_extension("psm1").as_path())
+            .or_else(|| include_by_exact.get(full.join(module).as_path()))
+            .or(target);
+    }
+    if let Some(target) = target {
         expand_include(
             target,
             include_by_exact,
@@ -9604,30 +9617,6 @@ impl LeanImports {
     }
 }
 
-/// A PowerShell wildcard (`*`, `?`) against a name, ignoring ASCII case.
-fn ps_wildcard_matches(pattern: &str, name: &str) -> bool {
-    let p: Vec<char> = pattern.to_ascii_lowercase().chars().collect();
-    let n: Vec<char> = name.to_ascii_lowercase().chars().collect();
-    let (mut pi, mut ni) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while ni < n.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
-            pi += 1;
-            ni += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some((pi, ni));
-            pi += 1;
-        } else if let Some((sp, sn)) = star {
-            pi = sp + 1;
-            ni = sn + 1;
-            star = Some((sp, sn + 1));
-        } else {
-            return false;
-        }
-    }
-    p[pi..].iter().all(|c| *c == '*')
-}
-
 /// What a module lets an importing file see, read run-wide: Perl
 /// packages' `@EXPORT`/`@EXPORT_OK`, PowerShell modules'
 /// `Export-ModuleMember` functions.
@@ -9693,7 +9682,9 @@ impl ExportLists {
         if lang == "powershell" {
             let (module, exported) = self.powershell.get(&n.file)?;
             let name = n.simple_name.as_str();
-            let visible = exported.iter().any(|p| ps_wildcard_matches(p, name));
+            let visible = exported
+                .iter()
+                .any(|p| cgg_lang::plugins::powershell::wildcard_matches(p, name));
             return (!visible).then(|| module.clone());
         }
         let sep = if lang == "haskell" { "." } else { "::" };
@@ -12199,15 +12190,25 @@ fn try_resolve_ref(
             || !module_aliases.is_empty()
             || !unqualified_prefixes.is_empty()
             || lang == "cmake";
-        // Bash: a function of a file nothing here is seen to source (a
-        // plugin its host sources, `source "$x"`) is called by name. Only
-        // the tree's one function of a name no command would have.
-        let sourced_elsewhere = lang == "bash"
-            && !has_imports
-            && r.name.contains(['_', ':'])
+        // Bash, PowerShell: a function of a file nothing here is seen to
+        // source (a plugin its host sources, a module loading every script
+        // of a directory) is called by name. Only the tree's one function
+        // of a name no program would have, and never a test's stand-in from
+        // production code.
+        let sourced_elsewhere = !has_imports
+            && match lang {
+                "bash" => r.name.contains(['_', ':']),
+                "powershell" => {
+                    r.name.contains('-') && !r.name.contains(['.', '\\', '/'])
+                }
+                _ => false,
+            }
             && by_simple
                 .get(&(lang.to_string(), r.name.clone()))
-                .is_some_and(|c| c.len() == 1);
+                .is_some_and(|c| {
+                    c.len() == 1
+                        && overrides_seen_from(graph, caller_file, c.clone()).len() == 1
+                });
         if (has_imports || sourced_elsewhere) && !r.paren_less {
             let is_stdlib = cgg_core::stdlib::stdlib_names(lang)
                 .is_some_and(|s| s.contains(r.name.as_str()));
@@ -12259,6 +12260,12 @@ fn try_resolve_ref(
                             )
                     })
                     .collect();
+                // A shell test file redefines the commands it mocks.
+                let cids = if matches!(lang, "bash" | "powershell") {
+                    overrides_seen_from(graph, caller_file, cids)
+                } else {
+                    cids
+                };
                 let cids = if cgg_core::same_family(lang, "c") {
                     let cids = c_declared_bodies_only(
                         graph,

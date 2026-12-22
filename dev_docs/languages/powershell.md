@@ -5,6 +5,8 @@
 > Re-checked against 0.15.1 (2026-12-04): AWS SSM documents whose steps run PowerShell are content-detected and their steps are `aws-ssm` entries (0.15.0), the `chocolatey-au` rule was added (0.14.0), and the cast-receiver false high is gone. `powershell.rs` is unchanged since 0.13.3; every other gap below still holds. Most `rules.rs` line numbers have drifted and are updated only where noted.
 >
 > Revised 2026-11-25 against cgg 0.13.3: `pwsh`/`powershell` shebangs are now detected as PowerShell (WS25), `[T]::new()` binds the class constructor (WS21), `*.Tests.ps1` files are test files and `Test-*` functions are no longer test roots (0.11.1), and `--externals` attributes Verb-Noun cmdlets as stdlib; the other gaps were re-run and still hold. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
+>
+> Changed after 0.21.0, against the notes below: a function's `script:`/`global:`/`local:`/`private:` scope is dropped from its name; dot-sources and `Import-Module` paths through `$PSScriptRoot`, `Split-Path`, `Join-Path` or another variable are resolved (`plugins/include_path.rs`); `.psd1` `FunctionsToExport` and `Export-ModuleMember` root functions; classes record their bases.
 
 The PowerShell plugin is `PowerShellPlugin` in `crates/cgg-lang/src/plugins/powershell.rs`. The file is 592 lines at 0.17.0, including inline tests.
 

@@ -332,3 +332,59 @@ fn r_source_of_a_computed_path() {
     ]);
     assert_eq!(es, BTreeSet::from(["go -> helper_x medium".to_string()]));
 }
+
+const PS_MODULE: &[(&str, &str)] = &[
+    (
+        "M.psd1",
+        "@{ RootModule = 'M.psm1'\n FunctionsToExport = @('Get-A', 'set-*')\n \
+         AliasesToExport = 'Remove-C' }\n",
+    ),
+    ("M.psm1", ". \"$PSScriptRoot\\Public\\A.ps1\"\n"),
+    (
+        "Public/A.ps1",
+        "function Get-A { Get-P }\nfunction Set-B { Get-L; script:Get-L }\n\
+         function Remove-C { }\nfunction script:Get-L { }\n",
+    ),
+    ("Private/P.ps1", "function Get-P { }\n"),
+    ("tools/P.ps1", "function Get-Q { }\n"),
+    ("old/tools/P.ps1", "function Get-Q { }\n"),
+    (
+        "tools/run.ps1",
+        "$here = Split-Path -parent $MyInvocation.MyCommand.Definition\n\
+         . $here\\P.ps1\nfunction Go { Get-Q; Mock-X }\n",
+    ),
+    ("tests/A.Tests.ps1", "function Mock-X { }\n"),
+];
+
+#[test]
+fn powershell_scoped_names_and_dot_sources() {
+    assert_eq!(
+        edges(PS_MODULE),
+        BTreeSet::from(
+            [
+                "Set-B -> Get-L high",
+                // Another script of the module, sourced elsewhere.
+                "Get-A -> Get-P medium",
+                "Go -> Get-Q high",
+            ]
+            .map(String::from)
+        )
+    );
+}
+
+#[test]
+fn powershell_manifest_exports_are_roots() {
+    let d = dead(PS_MODULE);
+    for live in ["Get-A", "Set-B", "Get-P", "Get-L"] {
+        assert!(!d.contains_key(live), "{live}: {d:?}");
+    }
+    assert!(d.contains_key("Remove-C"), "{d:?}");
+    // The manifest speaks for its own directory only, and `*` for nothing.
+    let d = dead(&[
+        ("m/M.psd1", "@{ FunctionsToExport = 'Get-A' }\n"),
+        ("x/x.ps1", "function Get-A { }\n"),
+        ("n/N.psd1", "@{ FunctionsToExport = '*' }\n"),
+        ("n/n.ps1", "function Get-N { }\n"),
+    ]);
+    assert_eq!(d.keys().collect::<Vec<_>>(), vec!["Get-A", "Get-N"]);
+}

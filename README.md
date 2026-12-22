@@ -574,7 +574,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Clojure | (ns :require ...) | — | defn/defmacro/deftype/defprotocol | `.clj` `.cljs` `.cljc` `.edn` |
 | Haskell | import | — | Top-level bindings | `.hs` `.lhs` |
 | OCaml | open, include | — | let/let rec, modules | `.ml` `.mli` |
-| PowerShell | Import-Module, dot-source, using | — | Cmdlets, classes, filters | `.ps1` `.psm1` `.psd1` |
+| PowerShell | Import-Module, dot-source (`$PSScriptRoot\x.ps1` too), using | — | Cmdlets, classes, filters; `.psd1` `FunctionsToExport` | `.ps1` `.psm1` `.psd1` |
 | Solidity | import "./X.sol" | `T x` locals and state variables | Contracts, libraries, modifiers; overloads narrowed by argument count | `.sol` |
 | F# | open | — | let bindings, members, type defs | `.fs` `.fsi` `.fsx` |
 | Starlark | load("//path:f.bzl", …) | — | def/call/attribute; Bazel/Buck/Pants | `.bzl` `.star` `.bazel`, `BUILD`, `BUILD.bazel`, `WORKSPACE`, `BUCK` |
