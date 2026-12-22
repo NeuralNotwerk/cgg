@@ -574,7 +574,7 @@ impl Detection {
                 }
                 let folded = import_folded(&f.language, raw);
                 if let Some(package) = registry_package(&f.language, raw) {
-                    for key in prefix_keys(package) {
+                    for key in prefix_keys(&package) {
                         if let Some(ids) =
                             prefix_index.get(&(f.language.as_str(), Cow::Borrowed(key)))
                         {
@@ -1790,22 +1790,61 @@ fn cut_at_scheme(language: &str, path: &str, key: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(':'))
 }
 
-/// The package a JS/TS specifier names through a registry scheme:
-/// `express@4` of Deno's `npm:express@4`, `@hono/hono` of
-/// `jsr:@hono/hono`.
-fn registry_package<'a>(language: &str, path: &'a str) -> Option<&'a str> {
+/// Module CDNs, by what precedes the package in their URLs.
+const MODULE_CDNS: &[&str] = &[
+    "https://deno.land/x/",
+    "https://esm.sh/",
+    "https://esm.run/",
+    "https://unpkg.com/",
+    "https://cdn.skypack.dev/",
+    "https://cdn.jsdelivr.net/npm/",
+    "https://jsr.io/",
+];
+
+/// The package a JS/TS specifier names through a registry scheme or a
+/// module CDN: `express@4` of Deno's `npm:express@4`, `@hono/hono` of
+/// `jsr:@hono/hono`, `hono@v3/mod.ts` of `https://deno.land/x/hono@v3/mod.ts`
+/// and `https://esm.sh/hono@v3/mod.ts`. Deno's older standard-library URLs
+/// (`https://deno.land/std@0.200.0/http/server.ts`) are its JSR packages
+/// (`@std/http/server.ts`).
+fn registry_package<'a>(language: &str, path: &'a str) -> Option<Cow<'a, str>> {
     twin_language(language)?;
-    let rest = path
+    if let Some(rest) = path
         .strip_prefix("npm:")
-        .or_else(|| path.strip_prefix("jsr:"))?;
-    Some(rest.trim_start_matches('/')).filter(|r| !r.is_empty())
+        .or_else(|| path.strip_prefix("jsr:"))
+    {
+        let rest = rest.trim_start_matches('/');
+        return (!rest.is_empty()).then_some(Cow::Borrowed(rest));
+    }
+    if let Some(rest) = path.strip_prefix("https://deno.land/std") {
+        // `/http/server.ts`, or `@0.200.0/http/server.ts`.
+        let (version, module) = rest.split_once('/')?;
+        return (version.is_empty() || version.starts_with('@'))
+            .then(|| Cow::Owned(format!("@std/{module}")));
+    }
+    let rest = MODULE_CDNS.iter().find_map(|c| path.strip_prefix(c))?;
+    // esm.sh pins its build (`v135/`, `stable/`) and marks externals (`*`)
+    // before the package.
+    let rest = match rest.split_once('/') {
+        Some((pin, r))
+            if pin == "stable"
+                || pin.strip_prefix('v').is_some_and(|n| {
+                    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+                }) =>
+        {
+            r
+        }
+        _ => rest,
+    };
+    let rest = rest.trim_start_matches('*');
+    (!rest.is_empty()).then_some(Cow::Borrowed(rest))
 }
 
 /// [`import_matches`] by `language`'s own rules ([`import_folded`],
 /// [`cut_at_scheme`], [`registry_package`]), as the prefix index reads imports.
 fn import_covers(language: &str, path: &str, prefix: &str) -> bool {
     let p = path.trim().trim_matches(|c| c == '"' || c == '\'');
-    registry_package(language, p).is_some_and(|q| import_matches(q, prefix))
+    registry_package(language, p).is_some_and(|q| import_matches(&q, prefix))
         || !cut_at_scheme(language, p, prefix)
             && import_matches(
                 &import_folded(language, p),

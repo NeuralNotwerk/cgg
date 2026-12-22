@@ -2593,6 +2593,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 &config,
                 &framework_roots,
                 &top_level,
+                &components,
                 &mut transcript,
             )?;
             // Proof, then audit — the order the pre-split path wrote them.
@@ -2622,6 +2623,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             config_path.as_deref(),
             &framework_roots,
             &top_level,
+            &components,
             &framework_markers(&framework_coverage),
             &mut transcript,
         )
@@ -3110,6 +3112,7 @@ fn dead_code_analysis(
     cfg_path: Option<&std::path::Path>,
     framework_roots: &[(String, CallableId)],
     top_level: &[cgg_resolve::factories::TopLevelBinding],
+    components: &cgg_resolve::components::ComponentRoots,
     framework_markers: &[(String, String, String)],
     transcript: &mut Vec<Emission>,
 ) -> Result<DeadCodeOutcome> {
@@ -3176,6 +3179,7 @@ fn dead_code_analysis(
         // being reported — the cascade the design measured.
         framework_roots: framework_roots.to_vec(),
         top_level_calls: bound_top_level(top_level),
+        copied_libraries: components.copied_js_libraries(all_facts),
         framework_markers: framework_markers.to_vec(),
         ..Default::default()
     };
@@ -3390,6 +3394,7 @@ fn why_live_proofs(
     cfg: &deadcode::config::DeadCodeConfigFile,
     framework_roots: &[(String, CallableId)],
     top_level: &[cgg_resolve::factories::TopLevelBinding],
+    components: &cgg_resolve::components::ComponentRoots,
     transcript: &mut Vec<Emission>,
 ) -> Result<Vec<cgg_core::deadcode::LivenessProof>> {
     use cgg_resolve::deadcode::{DeadCodeOptions, why_live};
@@ -3406,6 +3411,7 @@ fn why_live_proofs(
         dynamic_dispatch: opts.dynamic_dispatch,
         framework_roots: framework_roots.to_vec(),
         top_level_calls: bound_top_level(top_level),
+        copied_libraries: components.copied_js_libraries(all_facts),
         ..Default::default()
     };
     let targets =
