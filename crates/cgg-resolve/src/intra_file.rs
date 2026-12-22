@@ -1735,6 +1735,38 @@ pub fn link_file_with_cap(
             methods_out_of_scope += (before - candidates.len()) as u32;
         }
 
+        // Elixir `M.f(…)`: a function of the module `M` names, through the
+        // file's aliases or as a module nested in this one; never one of
+        // the calling module's own because `M` heads its name
+        // (`MyWeb.f()` inside `MyWeb.Page`).
+        if rref.path_receiver
+            && facts.language == "elixir"
+            && rref.receiver_hint.starts_with(char::is_uppercase)
+        {
+            let written = rref.receiver_hint.as_str();
+            let (head, rest) = written
+                .split_once('.')
+                .map_or((written, ""), |(h, _)| (h, &written[h.len()..]));
+            let aliased = facts
+                .imports
+                .iter()
+                .filter(|i| i.kind == "alias" && i.visible_at(rref.site_byte))
+                .find(|i| {
+                    let last = i.path.rsplit('.').next().unwrap_or(&i.path);
+                    let name = if i.alias.is_empty() { last } else { &i.alias };
+                    name == head
+                })
+                .map(|i| format!("{}{rest}", i.path));
+            let nested = format!(".{written}");
+            candidates.retain(|(_, d)| {
+                let Some((m, _)) = d.qualified_name.rsplit_once("::") else {
+                    return true;
+                };
+                let m = m.replace("::", ".");
+                m == written || aliased.as_deref() == Some(&m) || m.ends_with(&nested)
+            });
+        }
+
         // Julia: a module's bare names are its own and those its `using`
         // and `import` bring in; a function of another module of the same
         // file (a nested `module Inner`) is not one of them.

@@ -507,3 +507,60 @@ fn jvm_package_imports_bind_like_named_ones() {
     ]);
     assert!(e.iter().all(|x| x.ends_with("medium")), "{e:?}");
 }
+
+const ELIXIR_USE: &[(&str, &str)] = &[
+    (
+        "web.ex",
+        "defmodule MyWeb do\n  def controller do\n    1\n  end\n  def unused, do: 1\n  \
+         defmacro __using__(which) when is_atom(which) do\n    \
+         apply(__MODULE__, which, [])\n  end\nend\n",
+    ),
+    (
+        "schema.ex",
+        "defmodule App.Schema do\n  defmacro __using__(_) do\n    quote do\n      \
+         use App.Base\n    end\n  end\n  def plain, do: 1\nend\n\
+         defmodule App.Base do\n  defmacro __using__(_), do: 1\nend\n",
+    ),
+    (
+        "page.ex",
+        "defmodule App.Page do\n  alias App.Schema\n  use MyWeb, :controller\n  \
+         use Schema, :plain\n  use GenServer\nend\n",
+    ),
+];
+
+#[test]
+fn elixir_remote_call_is_not_the_nested_modules_own() {
+    let e = edges(&[
+        (
+            "live.ex",
+            "defmodule MyWeb.Page do\n  def go(x), do: MyWeb.f(x)\n  \
+             def own(x), do: MyWeb.Page.f(x)\n  def f(x), do: x\nend\n",
+        ),
+        ("web.ex", "defmodule MyWeb do\n  def f(x), do: x\nend\n"),
+    ]);
+    assert_eq!(
+        e,
+        BTreeSet::from(
+            [
+                "MyWeb.Page.go -> MyWeb.f high",
+                "MyWeb.Page.own -> MyWeb.Page.f high",
+            ]
+            .map(String::from)
+        )
+    );
+}
+
+#[test]
+fn elixir_use_calls_the_using_macro() {
+    assert_eq!(
+        edges(ELIXIR_USE),
+        BTreeSet::from(
+            ["App.Schema.__using__ -> App.Base.__using__ high"].map(String::from)
+        )
+    );
+    // `plain` is no call: that `__using__` never applies its argument.
+    assert_eq!(
+        dead(ELIXIR_USE).keys().collect::<Vec<_>>(),
+        vec!["App.Schema.plain", "MyWeb.unused"]
+    );
+}

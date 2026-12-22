@@ -1449,6 +1449,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // what a field's type inherits, and the fields a class inherits.
     // `import a.b.Foo as Bar` (Kotlin, Groovy): `Bar` is read as `a.b.Foo`.
     cgg_resolve::renames::settle_renamed_classes(&mut all_facts);
+    cgg_lang::plugins::elixir::settle_uses(&mut all_facts);
     let class_bases = cgg_resolve::type_hints::class_base_index(&all_facts);
     // Indexed once for the whole run, not once per receiver. The
     // lowercasing Strategy 4 needs depends only on this map, and doing
