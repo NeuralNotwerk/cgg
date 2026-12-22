@@ -297,6 +297,12 @@ impl<'a> Walker<'a> {
         if !self
             .ctx
             .is_registrar_verb(super::registrar::last_segment(context))
+            || !super::registrar::mint_evidence_ok(
+                "go",
+                context,
+                self.source,
+                self.ctx.mint_evidence(),
+            )
         {
             return;
         }
@@ -396,7 +402,7 @@ impl<'a> Walker<'a> {
                     .child_by_field_name("function")
                     .map(|f| self.text(f).to_string())
                     .unwrap_or_default();
-                if super::registrar::admits(&self.ctx, &callee) {
+                if super::registrar::admits_in(&self.ctx, &callee, self.source) {
                     return;
                 }
                 let mut c = node.walk();

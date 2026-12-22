@@ -1936,6 +1936,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .extend(cgg_resolve::frameworks::aspnet::view_edges(
             &graph, &all_facts,
         ));
+    // Unity's `Invoke("M", t)` and `SendMessage("M")` to the methods named.
+    ffi_out
+        .edges
+        .extend(cgg_resolve::frameworks::dotnet::unity_message_edges(
+            &graph, &all_facts,
+        ));
     graph.edges.extend(ffi_out.edges);
     // Into the per-file records too, as the cross-file pass's are: the
     // run's counts are read off both, and must agree.

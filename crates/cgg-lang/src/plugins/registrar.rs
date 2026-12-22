@@ -266,8 +266,6 @@ pub(crate) fn admits_in(
         && mint_evidence_ok(ctx.language, context, source, ctx.mint_evidence())
 }
 
-/// The rules of `language` whose verbs every user is evidence-gated,
-/// keyed by the lowercased verb. Empty outside JS/TS.
 /// The registrar wrapper `call` calls, when `context` is the registrar it
 /// was read as.
 pub(crate) fn through_wrapper<'a>(
@@ -314,6 +312,8 @@ pub(crate) fn admits_call(
         || (through_wrapper(ctx, call, source, context).is_some() && admits(ctx, context))
 }
 
+/// The rules of `language` whose verbs every user is evidence-gated,
+/// keyed by the lowercased verb. Empty outside JS/TS and Go.
 fn evidence_gated_verbs(
     language: &str,
 ) -> Option<&'static Vec<(String, Vec<&'static cgg_core::frameworks::rules::RuleSpec>)>> {
@@ -351,10 +351,13 @@ fn evidence_gated_verbs(
             let mut out: std::collections::HashMap<_, Vec<_>> =
                 std::collections::HashMap::new();
             for ((lang, verb), rs) in users {
-                if rs
-                    .iter()
-                    .all(|r| rules::registrars_need_mint_evidence(r.id, r.language))
-                {
+                if rs.iter().all(|r| {
+                    rules::registrars_need_mint_evidence(r.id, r.language)
+                        || lang == "go"
+                            && rules::verbs_need_file_evidence(r.id, lang)
+                                .iter()
+                                .any(|v| v.eq_ignore_ascii_case(&verb))
+                }) {
                     out.entry(lang).or_default().push((verb, rs));
                 }
             }
@@ -364,7 +367,7 @@ fn evidence_gated_verbs(
 }
 
 /// Whether `context`'s verb may register in this file: true unless every
-/// JS/TS rule using the verb needs evidence, and then only when the file
+/// JS/TS or Go rule using the verb needs evidence, and then only when the file
 /// quotes one of their `detect` specifiers (`from 'fastify'`,
 /// `require("@hapi/hapi")`) or the call's receiver is named by one
 /// (`fastify.register(…)`).
@@ -403,6 +406,33 @@ pub(crate) fn mint_evidence_ok(
     users
         .iter()
         .any(|r| r.detect.iter().any(|d| root == *d || quoted.contains(d)))
+}
+
+/// Go's conversions of a function to a job (`cron.FuncJob(f)`): what a
+/// registration holding one runs is `f`.
+const GO_JOB_ADAPTERS: &[&str] = &["cron.FuncJob"];
+
+/// The functions converted to jobs inside an argument of a registration
+/// with no route (`c.Schedule(s, cron.FuncJob(f))`,
+/// `cron.NewChain(…).Then(cron.FuncJob(f))`).
+fn converted_jobs<'t>(arg: Node<'t>, source: &[u8], depth: u8, out: &mut Vec<Node<'t>>) {
+    if !is_kind(arg, CALL_KINDS) || depth >= MAX_WRAPPER_DEPTH {
+        return;
+    }
+    let adapter = callee_of(arg)
+        .and_then(|c| c.utf8_text(source).ok())
+        .is_some_and(|c| GO_JOB_ADAPTERS.contains(&c.trim()));
+    let Some(args) = arguments_of(arg) else {
+        return;
+    };
+    let mut c = args.walk();
+    for a in args.named_children(&mut c) {
+        if adapter {
+            out.push(a);
+        } else {
+            converted_jobs(a, source, depth + 1, out);
+        }
+    }
 }
 
 /// The `detect` specifiers of the evidence-gated rules in `gated` that
@@ -1583,6 +1613,28 @@ pub(crate) fn capture(
                 &route_for(call, source),
             )
         });
+    }
+    // `app.UseMiddleware(typeof(Audit))`: so is a type literal's.
+    if cgg_core::frameworks::rules::registrars_take_type_arguments(ctx.language)
+        .contains(&last_segment(context.trim()))
+        && let Some(first) = args.named_child(0)
+        && let Ok(text) = first.utf8_text(source)
+        && let Some(ty) = text
+            .trim()
+            .strip_prefix("typeof(")
+            .and_then(|t| t.strip_suffix(')'))
+    {
+        out.push(RefRecord {
+            slot: cgg_core::QUALIFIER_SLOT.to_string(),
+            ..value_record(
+                &type_name_of(ty),
+                (first.start_position().row as u32) + 1,
+                first.start_byte() as u32,
+                context,
+                "",
+            )
+        });
+        return captured;
     }
     // `r.Handle("/x", http.HandlerFunc(f))`: the conversion is the
     // handler of the registration around it, which captures `f` itself.
@@ -2784,6 +2836,24 @@ fn collect_value_refs(
                 ),
                 end_byte: arg.end_byte() as u32,
             });
+            return;
+        }
+        if route.is_empty() && ctx.language == "go" {
+            let mut jobs = Vec::new();
+            converted_jobs(arg, source, depth, &mut jobs);
+            for f in jobs {
+                collect_value_refs(
+                    ctx,
+                    f,
+                    source,
+                    context,
+                    route,
+                    line,
+                    out,
+                    fac,
+                    depth + 1,
+                );
+            }
             return;
         }
         if (route.is_empty() && !macro_wrapper) || depth >= MAX_WRAPPER_DEPTH {

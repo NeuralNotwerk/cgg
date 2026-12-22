@@ -1946,6 +1946,23 @@ pub const MEMBER_ENUMERATION_APIS: &[(&str, &[&str])] = &[
     ("python", &["getmembers"]),
 ];
 
+/// Whether a Go method of an `encoding` appender's name has the
+/// appender's result, `(b []byte) ([]byte, error)`: a text buffer's
+/// `AppendText(s string)` is its own. Any other name passes.
+pub fn go_result_matches(name: &str, signature: &str) -> bool {
+    if !matches!(name, "AppendText" | "AppendBinary") {
+        return true;
+    }
+    signature
+        .split_once(&format!("{name}("))
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .is_some_and(|(param, result)| {
+            param.ends_with("[]byte")
+                && result.contains("[]byte")
+                && result.contains("error")
+        })
+}
+
 /// Go standard-library interfaces a type satisfies by having the methods,
 /// with no declaration naming them (WS31): each as written in an embed
 /// (`io.Reader`), with its method set as (name, parameter count). The
@@ -1996,6 +2013,8 @@ pub const GO_STDLIB_INTERFACES: &[(&str, &[(&str, usize)])] = &[
     ("http.Flusher", &[("Flush", 0)]),
     ("json.Marshaler", &[("MarshalJSON", 0)]),
     ("json.Unmarshaler", &[("UnmarshalJSON", 1)]),
+    ("encoding.TextAppender", &[("AppendText", 1)]),
+    ("encoding.BinaryAppender", &[("AppendBinary", 1)]),
     ("encoding.TextMarshaler", &[("MarshalText", 0)]),
     ("encoding.TextUnmarshaler", &[("UnmarshalText", 1)]),
     ("encoding.BinaryMarshaler", &[("MarshalBinary", 0)]),
