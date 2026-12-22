@@ -1031,7 +1031,8 @@ fn witness_concat(prefix: &Witness, suffix: &Witness) -> Witness {
     }
 }
 
-fn witness_root(witness: &Witness) -> Option<(Rc<str>, u32)> {
+fn witness_root(witness: &Witness) -> Option<Site> {
+    let site = |step: &StepData| (step.callable.clone(), step.path.clone(), step.line);
     let mut current = witness.clone();
     let mut fallback = None;
     let mut budget = 4096;
@@ -1043,9 +1044,9 @@ fn witness_root(witness: &Witness) -> Option<(Rc<str>, u32)> {
         match &*node {
             WitnessNode::Step(parent, step) => {
                 if parent.is_none() {
-                    return Some((step.callable.clone(), step.line));
+                    return Some(site(step));
                 }
-                fallback = Some((step.callable.clone(), step.line));
+                fallback = Some(site(step));
                 current = parent.clone();
             }
             WitnessNode::Concat(prefix, suffix) => {
@@ -3198,7 +3199,11 @@ fn empty_inferred<'a>() -> &'a HashSet<InferredEdge> {
     EMPTY.get_or_init(HashSet::new)
 }
 
-type FindingKey = (u16, u16, u16, String, u32, Option<(Rc<str>, u32)>);
+/// Rule, source, sink, then the sink's and the source's callable, path and
+/// line. Callable names repeat across files (`handler_at_24`), so a place is
+/// never a name and a line alone.
+type FindingKey = (u16, u16, u16, Site, Option<Site>);
+type Site = (Rc<str>, Rc<str>, u32);
 type ReferenceCache = HashMap<(FileId, String), Rc<[CallableId]>>;
 
 struct Engine<'a> {
@@ -3989,8 +3994,17 @@ impl<'a> Engine<'a> {
     /// Whether a label `unit` met can come out of it to its callers.
     fn releases(&self, unit: Unit, carries: bool) -> bool {
         match unit {
-            // A nested function also writes its enclosing one's variables.
-            Unit::Function(id) if carries && self.functions[&id].parent.is_some() => true,
+            // A nested function also writes its enclosing one's variables, and
+            // a JavaScript closure is run by the code it is written into.
+            Unit::Function(id)
+                if carries
+                    && (self.functions[&id].parent.is_some()
+                        || self.files[&self.functions[&id].file]
+                            .language
+                            .is_javascript_family()) =>
+            {
+                true
+            }
             Unit::Function(id) if self.decorator_carries(id) => true,
             Unit::Function(id) => {
                 self.summaries.borrow().get(&id).is_some_and(|summary| {
@@ -4125,8 +4139,7 @@ impl<'a> Engine<'a> {
             rule,
             source,
             sink,
-            callable.to_string(),
-            line,
+            (callable.clone(), path.clone(), line),
             witness_root(witness),
         );
         if !self.finding_keys.borrow_mut().insert(key) {
@@ -4165,8 +4178,7 @@ impl<'a> Engine<'a> {
             rule,
             source,
             sink,
-            callable.to_string(),
-            line,
+            (callable.clone(), path.clone(), line),
             witness_root(witness),
         );
         if !self.sanitized_keys.borrow_mut().insert((sanitizer, key)) {
@@ -4383,6 +4395,11 @@ impl<'a> Engine<'a> {
                 && let Some(&right) = index.get(&Unit::Function(parent))
             {
                 forward[right].push(left);
+            } else if self.files[&function.file].language.is_javascript_family()
+                && let Some(&module) = index.get(&Unit::Module(function.file))
+            {
+                // A closure in the module's own code is written into a call.
+                forward[module].push(left);
             }
             for decorator in &function.decorators {
                 let head = decorator.text.split('(').next().unwrap_or("").trim();
@@ -11562,7 +11579,7 @@ impl<'e, 'a> Frame<'e, 'a> {
     /// the source entered this inlined body from its caller.
     fn report(&self, rule: u16, label: Label, sink: u16, line: u32, witness: &Witness) {
         if let Some((name, path, site_line)) = &self.site
-            && witness_root(witness).is_none_or(|(callable, _)| callable != self.name)
+            && witness_root(witness).is_none_or(|(callable, _, _)| callable != self.name)
         {
             self.e
                 .report(rule, label, sink, name, path, *site_line, witness);
