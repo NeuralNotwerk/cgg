@@ -1674,7 +1674,7 @@ fn outside_contract_members(
             owner_of(c).map(|o| (c.language.as_str(), o, c.simple_name.as_str()))
         })
         .collect();
-    let hierarchy = crate::dispatch::ClassHierarchy::build(facts);
+    let hierarchy = crate::dispatch::ClassHierarchy::build_scoped(graph, facts);
     for (id, node) in &graph.callables {
         let lang = node.language.as_str();
         if node.synthetic || !langs.contains(lang) {
@@ -1692,10 +1692,11 @@ fn outside_contract_members(
                     contract = None;
                     break;
                 }
-            } else if contract.is_none()
-                && cgg_core::stdlib::is_outside_contract_member(lang, a, name)
-            {
-                contract = Some(a.as_str());
+            } else if contract.is_none() {
+                let a = a.trim_start_matches(crate::class_scope::OUTSIDE_BASE);
+                if cgg_core::stdlib::is_outside_contract_member(lang, a, name) {
+                    contract = Some(a);
+                }
             }
         }
         let Some(base) = contract else {

@@ -39,7 +39,7 @@ use cgg_core::{
     ids::{CallableId, FileId, ResolverId},
 };
 
-use crate::class_scope::{BaseLinks, Kinship};
+use crate::class_scope::{BaseLinks, Kinship, OUTSIDE_BASE};
 use crate::names::owner_from_qn;
 use cgg_lang::plugins::include_path::{DYNAMIC_DIR_KIND, OWN_DIR_KIND};
 
@@ -475,11 +475,6 @@ fn call_operator_names(lang: &str) -> &'static [&'static str] {
         _ => &[],
     }
 }
-
-/// Marks a base in `bases_by_owner` that names a type outside the tree
-/// while the tree declares an unrelated class of its bare name: no lookup
-/// by name finds it, and the chain is known to go on.
-const OUTSIDE_BASE: char = '^';
 
 /// [`push_bare_base`], reading `b` in the scope of the file that wrote it.
 fn push_scoped_base(
@@ -2164,16 +2159,7 @@ pub fn resolve(
     // names a type outside the tree is no same-named class of it.
     let base_links = {
         let _sp = cgg_core::profile::span("xfile::base-links");
-        let heads: std::cell::RefCell<HashMap<usize, crate::heads::FileHeads>> =
-            Default::default();
-        BaseLinks::build(facts, &|file, name| {
-            heads
-                .borrow_mut()
-                .entry(file)
-                .or_insert_with(|| crate::heads::FileHeads::build(&facts[file], &vocab))
-                .binding(name)
-                .is_some_and(|(_, external, _)| external)
-        })
+        BaseLinks::read(facts, &vocab)
     };
     let cpp_bases = crate::cpp_scope::CppBases::build(facts);
     let cpp = |f: &FileFacts| (f.language == "cpp").then_some(&cpp_bases);

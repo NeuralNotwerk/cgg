@@ -1140,7 +1140,28 @@ pub(crate) fn links_bases(language: &str) -> bool {
     space(language) != Space::Bare && language != "solidity"
 }
 
+/// Marks a base kept by bare name that names a type outside the tree while
+/// the tree declares an unrelated class of that name: no lookup by name
+/// finds it, and the chain is known to go on.
+pub(crate) const OUTSIDE_BASE: char = '^';
+
 impl BaseLinks {
+    /// [`BaseLinks::build`] over each file's own imports.
+    pub(crate) fn read(
+        facts: &[FileFacts],
+        vocab: &crate::heads::WorkspaceVocab,
+    ) -> Option<Self> {
+        let heads: RefCell<HashMap<usize, crate::heads::FileHeads>> = Default::default();
+        Self::build(facts, &|file, name| {
+            heads
+                .borrow_mut()
+                .entry(file)
+                .or_insert_with(|| crate::heads::FileHeads::build(&facts[file], vocab))
+                .binding(name)
+                .is_some_and(|(_, external, _)| external)
+        })
+    }
+
     /// `None` when no file is of a language it reads.
     pub(crate) fn build(
         facts: &[FileFacts],
