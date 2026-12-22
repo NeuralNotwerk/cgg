@@ -1604,12 +1604,10 @@ pub fn link_file_in(
                 Some((scope.rooted(&rref.receiver_hint, &cpp_using, &ids), false))
             } else if let Some(caller) = src {
                 match rref.receiver_hint.as_str() {
-                    "this" => Some((
-                        scope
-                            .of_this(caller, &ids)
-                            .unwrap_or_else(|| scope.members(&ids)),
-                        false,
-                    )),
+                    "this" => scope
+                        .of_this(caller, &ids)
+                        .or_else(|| Some(scope.members(&ids)).filter(|m| !m.is_empty()))
+                        .map(|m| (m, false)),
                     "" => scope
                         .lookup(
                             &crate::cpp_scope::NameCall {
@@ -2560,6 +2558,8 @@ pub fn link_file_in(
                     },
                 });
             }
+            // What C++ lookup leaves is one scope's overloads too, one of
+            // them defined outside its class under the longer name.
             // Every candidate carries one qualified name: an overload set
             // (`matrix4::element(int, int)` and its `const` twin, Java's
             // `add(int)` / `add(String)`). The callee is known; only the
@@ -2569,9 +2569,10 @@ pub fn link_file_in(
             [(_, first), rest @ ..]
                 if (src.is_some() || module_src.is_some())
                     && binds_same_name_set(&facts.language)
-                    && rest
-                        .iter()
-                        .all(|(_, d)| d.qualified_name == first.qualified_name) =>
+                    && (looked_up
+                        || rest
+                            .iter()
+                            .all(|(_, d)| d.qualified_name == first.qualified_name)) =>
             {
                 let (targets, mut confidence) = if is_clause_language(&facts.language) {
                     clause_targets(&facts.language, &candidates, rref.arity)
@@ -2580,7 +2581,7 @@ pub fn link_file_in(
                     // provably cannot take the call, so the callee is
                     // known, not guessed.
                     let targets = overloads_for_arity(&facts.language, &candidates, rref);
-                    let confidence = if targets.len() == 1 {
+                    let confidence = if targets.len() == 1 && !member_doubt {
                         Confidence::High
                     } else {
                         Confidence::Medium
@@ -2616,7 +2617,7 @@ pub fn link_file_in(
                     Some(Uncertainty::GuessedType)
                 } else if confidence == Confidence::High {
                     None
-                } else if is_clause_language(&facts.language) {
+                } else if is_clause_language(&facts.language) || member_doubt {
                     // A clause language's set is several arities: distinct
                     // functions, not one function's overloads.
                     Some(Uncertainty::Candidates)

@@ -134,7 +134,8 @@ impl CppScope<'_> {
         if n.attributes.iter().any(|a| a == cgg_core::FRIEND_ATTR) {
             return None;
         }
-        let owner = scope_of(&n.qualified_name)?;
+        scope_of(&n.qualified_name)?;
+        let owner = self.scope_path(n);
         (self.tables.members.contains(&c)
             || self.tables.classes.contains(named_scopes(owner).as_str())
             || (defined_out_of_line(n) && self.is_class_name(cpp_class_name(owner))))
@@ -371,7 +372,7 @@ impl CppScope<'_> {
             .collect()
     }
 
-    /// The path of the scope a caller is written in. A member defined under
+    /// The path of the scope a callable is written in. A member defined under
     /// a `using namespace` takes the path of the one class it can be of.
     fn scope_path<'s>(&'s self, from: &'s CallableNode) -> &'s str {
         let Some(path) = scope_of(&from.qualified_name) else {
@@ -399,11 +400,11 @@ impl CppScope<'_> {
         let Some(n) = self.node(c) else {
             return String::new();
         };
-        let mut scope = scope_of(&n.qualified_name);
+        let mut scope = self.scope_path(n);
         if n.attributes.iter().any(|a| a == cgg_core::FRIEND_ATTR) {
-            scope = scope.and_then(scope_of);
+            scope = scope_of(scope).unwrap_or("");
         }
-        scope.map(named_scopes).unwrap_or_default()
+        named_scopes(scope)
     }
 
     /// The candidates of a call of a bare name that C++ name lookup
@@ -565,19 +566,21 @@ impl CppScope<'_> {
                 }
                 continue;
             }
-            self.keep_fitting(&mut near, call.arity);
+            let apart = self.keep_fitting(&mut near, call.arity);
             // What the scope declares comes before what a directive opens
             // there; an overload the directive brings may still be it.
             let (declared, opened): (Vec<CallableId>, Vec<CallableId>) = near
                 .into_iter()
                 .partition(|c| free.iter().any(|(f, h)| f == c && own(c, h)));
             let both = !declared.is_empty() && !opened.is_empty();
+            let two_opened = apart && declared.is_empty();
             let near = if declared.is_empty() {
                 opened
             } else {
                 declared
             };
             let doubt = both
+                || two_opened
                 || free.iter().any(|(c, h)| {
                     !near.contains(c) && self.found_by_argument(*c, h, call.arity)
                 });
@@ -698,12 +701,21 @@ impl CppScope<'_> {
     }
 
     /// Functions of several scopes found together overload each other: of
-    /// such a set, those the argument count fits, if any.
-    fn keep_fitting(&self, cids: &mut Vec<CallableId>, arity: Option<u32>) {
+    /// such a set, those the argument count fits, if any. Tells whether
+    /// the set was one.
+    fn keep_fitting(&self, cids: &mut Vec<CallableId>, arity: Option<u32>) -> bool {
         let apart = cids.iter().any(|c| self.home(*c) != self.home(cids[0]));
         if apart && cids.iter().any(|c| self.takes(*c, arity)) {
             cids.retain(|c| self.takes(*c, arity));
         }
+        apart
+    }
+
+    /// Whether `c` is a declaration whose definition the tree lacks or
+    /// files under another name.
+    pub(crate) fn is_bodiless(&self, c: CallableId) -> bool {
+        self.node(c)
+            .is_some_and(|n| n.signature_hint.trim_end().ends_with(';'))
     }
 
     fn takes(&self, c: CallableId, arity: Option<u32>) -> bool {

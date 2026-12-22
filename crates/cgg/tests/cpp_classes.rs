@@ -498,3 +498,38 @@ fn a_namespace_alias_names_its_target() {
         ["t -> A::B::f high", "t -> A::B::f high", "u -> C::f high"]
     );
 }
+
+#[test]
+fn a_member_defined_outside_its_class_is_one_of_its_overloads() {
+    // One defined in the class, one after it under the template's name:
+    // the argument count tells them apart, or both are kept.
+    let e = both_ways(
+        "",
+        "template <class T> struct E { void seed(int a,int b){} void seed(T a); \
+         void go(){ seed(1); } void to(){ this->seed(1, 2); } };\n\
+         template <class T> void E<T>::seed(T a){}",
+    );
+    assert_eq!(e, ["E::go -> E<T>::seed high", "E::to -> E::seed high"]);
+    // The namespace is left off where a `using namespace` opens it.
+    let e = edges(&[
+        (
+            "s.h",
+            "namespace n { struct S { void on(int v = 0); void go(); }; }\n",
+        ),
+        (
+            "s.cpp",
+            "#include \"s.h\"\nusing namespace n;\nvoid S::on(int v){}\nvoid S::go(){ on(1); }\n",
+        ),
+    ]);
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].ends_with("S::on high"), "{e:?}");
+}
+
+#[test]
+fn a_comment_s_full_stop_is_no_member_access() {
+    let e = edges(&[(
+        "a.cpp",
+        "struct A { void h(){} void a(){\n// Reset it.\nh(); } };\nstruct B { void h(){} };\n",
+    )]);
+    assert_eq!(e, ["A::a -> A::h high"]);
+}

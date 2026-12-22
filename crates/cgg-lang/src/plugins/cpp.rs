@@ -1473,7 +1473,9 @@ impl<'a> CppWalker<'a> {
         let before = self.source[..func.start_byte()].trim_ascii_end();
         let dot_call = recv.is_empty()
             && ((before.ends_with(b".") && !before.ends_with(b"..."))
-                || before.ends_with(b"->"));
+                || before.ends_with(b"->"))
+            // Not the full stop of a comment above the call.
+            && !in_comment(node, before.len() - 1);
         if func.kind() == "identifier" && !self.call_frames.is_empty() {
             let byte = node.start_byte() as u32;
             let nesting = super::c_macro::arg_nesting(&self.call_frames, byte);
@@ -1677,6 +1679,14 @@ pub(super) fn split_qualified(n: Node, src: &[u8]) -> Option<(String, String)> {
             None => return None,
         }
     }
+}
+
+/// Whether `byte` is in the comment written before `n`.
+fn in_comment(n: Node, byte: usize) -> bool {
+    std::iter::successors(Some(n), Node::parent)
+        .find(|a| a.start_byte() <= byte)
+        .and_then(|a| a.descendant_for_byte_range(byte, byte + 1))
+        .is_some_and(|c| c.kind() == "comment")
 }
 
 fn unwrap_parens(mut n: Node) -> Node {

@@ -3936,6 +3936,9 @@ pub fn resolve(
                                 &all,
                             )
                             && !found.doubt
+                            // What was bound may be its definition, read
+                            // in the wrong scope (`#if` around a brace).
+                            && !found.cids.iter().all(|c| cpp_scope.is_bodiless(*c))
                             && !hidden.iter().any(|c| found.cids.contains(c))
                         {
                             hiding = found.cids;
