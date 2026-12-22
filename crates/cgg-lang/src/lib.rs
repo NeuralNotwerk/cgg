@@ -140,12 +140,12 @@ pub struct ExtractCtx<'a> {
     lombok: Option<&'a crate::lombok::LombokConfig>,
 
     /// In-tree registrar wrappers this file may call (`addRoute` of
-    /// `function addRoute(p, h) { app.get(p, h) }`): the wrapper's name to
-    /// the registrar it forwards its callback to. A call of one is captured
-    /// as a call of that registrar (`plugins::registrar::wrapper_of`).
+    /// `function addRoute(p, h) { app.get(p, h) }`), each with the
+    /// registrar it forwards its callback to. A call of one is captured
+    /// as a call of that registrar ([`ExtractCtx::wrapper_target`]).
     /// `None` on the first extraction of every file; set only when the
     /// pipeline re-extracts a file that calls a wrapper found in it.
-    wrappers: Option<&'a std::collections::HashMap<String, String>>,
+    wrappers: Option<&'a WrapperCalls>,
 
     /// One file's memo of the module specifiers of evidence-gated
     /// registrar rules (`rules::registrars_need_mint_evidence`) that it
@@ -344,11 +344,41 @@ fn builtin_bare_only_verbs_for(
 }
 
 /// [`cgg_core::ViewRef::kind`] of a registrar wrapper: a module-level
-/// function (`name`) that hands one of its parameters to the registrar
+/// function (`name`) or a method (`Owner::name`) that hands one of its parameters to the registrar
 /// `detail` (`function addRoute(p, h) { app.get(p, h) }`). The pipeline
 /// re-extracts the files calling one, with the wrapper read as that
-/// registrar ([`ExtractCtx::wrapper_registrar`]).
+/// registrar ([`ExtractCtx::wrapper_target`]).
 pub const REGISTRAR_WRAPPER_KIND: &str = "registrar-wrapper";
+
+/// [`cgg_core::ViewRef::kind`] of a call read as a registrar's because it
+/// calls a wrapper: `name` is the registrar, `detail` `<end byte>:<site>`
+/// with the [`WrapperTarget::site`]. Whether that registrar is some
+/// rule's is judged there, never in the calling file.
+pub const WRAPPER_SITE_KIND: &str = "registrar-wrapper-site";
+
+/// What a call of a registrar wrapper stands for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WrapperTarget {
+    /// The registrar call's callee, as the wrapper writes it.
+    pub registrar: String,
+    /// Where the wrapper calls it, as `<byte>:<path>`.
+    pub site: String,
+}
+
+/// The registrar wrappers one file calls.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WrapperCalls {
+    /// Module-level functions, by name.
+    pub by_name: std::collections::HashMap<String, WrapperTarget>,
+    /// Methods, by the start byte of each call.
+    pub by_site: std::collections::HashMap<u32, WrapperTarget>,
+}
+
+impl WrapperCalls {
+    pub fn is_empty(&self) -> bool {
+        self.by_name.is_empty() && self.by_site.is_empty()
+    }
+}
 
 /// A shared empty set, so [`ExtractCtx::plain`] allocates nothing.
 fn no_extra_verbs() -> &'static std::collections::HashSet<String> {
@@ -466,29 +496,41 @@ impl<'a> ExtractCtx<'a> {
     /// The same context with the registrar wrappers a file calls (see the
     /// `wrappers` field).
     #[must_use]
-    pub fn for_wrappers(
-        self,
-        wrappers: Option<&'a std::collections::HashMap<String, String>>,
-    ) -> Self {
+    pub fn for_wrappers(self, wrappers: Option<&'a WrapperCalls>) -> Self {
         Self { wrappers, ..self }
     }
 
-    /// The registrar a call written as `callee` forwards to when `callee`
-    /// names an in-tree registrar wrapper: bare (`addRoute`) or through
-    /// one module or package qualifier (`routes.addRoute`), never through
-    /// `this`/`self`.
-    pub fn wrapper_registrar(&self, callee: &str) -> Option<&str> {
+    /// The registrar the call at byte `at`, written as `callee`, forwards
+    /// to when it calls an in-tree registrar wrapper: a method the pipeline
+    /// matched at that very site, or a function named bare (`addRoute`) or
+    /// through one module or package qualifier (`routes.addRoute`), never
+    /// through `this`/`self`.
+    pub fn wrapper_target(&self, callee: &str, at: u32) -> Option<&'a WrapperTarget> {
         let w = self.wrappers?;
+        if let Some(t) = w.by_site.get(&at) {
+            return Some(t);
+        }
         let (head, name) = match callee.rsplit_once('.') {
             Some((h, n)) => (Some(h), n),
             None => (None, callee),
         };
         if head.is_some_and(|h| {
-            h.is_empty() || h.contains(['.', '(', ' ']) || matches!(h, "this" | "self")
+            h.is_empty()
+                || h.contains(['.', '(', ' '])
+                || matches!(h, "this" | "self")
+                // `router.get(…)` beside an in-tree `get(p, h)` is the
+                // router's.
+                || self.is_registrar_verb(name)
         }) {
             return None;
         }
-        w.get(name).map(String::as_str)
+        w.by_name.get(name)
+    }
+
+    /// The registrar's callee of [`Self::wrapper_target`].
+    pub fn wrapper_registrar(&self, callee: &str, at: u32) -> Option<&'a str> {
+        self.wrapper_target(callee, at)
+            .map(|t| t.registrar.as_str())
     }
 
     /// The file's `lombok.config` defaults (Lombok's own when none).

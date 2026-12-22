@@ -3196,6 +3196,9 @@ struct RegistrarIndex<'a> {
     /// value names that type's handler method, never a same-named
     /// function. (An untyped one is dropped from the index.)
     held_by_locals: HashMap<(FileId, u32), String>,
+    /// The registrar calls registrar wrappers make on behalf of their
+    /// callers ([`WrapperOrigins`]).
+    origins: WrapperOrigins<'a>,
 }
 
 /// Whether the local holding handler value `r` was set from a call of
@@ -3302,11 +3305,100 @@ fn local_type_at(f: &FileFacts, name: &str, at: u32) -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
+/// The calls that register through a wrapper
+/// ([`cgg_lang::WRAPPER_SITE_KIND`]), each with the registrar call the
+/// wrapper makes. Which library's registrar that is — its receiver, the
+/// imports around it — is a question about the wrapper's file.
+#[derive(Default)]
+struct WrapperOrigins<'a>(HashMap<FileId, Vec<WrapperOrigin<'a>>>);
+
+struct WrapperOrigin<'a> {
+    start: u32,
+    end: u32,
+    facts: &'a FileFacts,
+    /// The registrar call, as a reference of `facts`.
+    call: cgg_core::RefRecord,
+}
+
+impl<'a> WrapperOrigins<'a> {
+    fn build(facts: &'a [FileFacts], language: &str) -> Self {
+        let sites = |f: &'a FileFacts| {
+            f.view_refs
+                .iter()
+                .filter(|v| v.kind == cgg_lang::WRAPPER_SITE_KIND)
+        };
+        let mut out = Self::default();
+        let mut by_path: HashMap<String, &'a FileFacts> = HashMap::new();
+        for f in facts.iter().filter(|f| f.language == language) {
+            let mut mine = Vec::new();
+            for v in sites(f) {
+                if by_path.is_empty() {
+                    by_path = facts
+                        .iter()
+                        .map(|f| (f.path.display().to_string(), f))
+                        .collect();
+                }
+                let mut parts = v.detail.splitn(3, ':');
+                let (Some(Ok(end)), Some(Ok(byte)), Some(of)) = (
+                    parts.next().map(str::parse),
+                    parts.next().map(str::parse),
+                    parts.next().and_then(|p| by_path.get(p)),
+                ) else {
+                    continue;
+                };
+                mine.push(WrapperOrigin {
+                    start: v.site_byte,
+                    end,
+                    facts: of,
+                    call: cgg_core::RefRecord {
+                        context: v.name.clone(),
+                        receiver_hint: VALUE_REF_HINT.to_string(),
+                        site_byte: byte,
+                        ..Default::default()
+                    },
+                });
+            }
+            if !mine.is_empty() {
+                mine.sort_by_key(|o| (o.start, std::cmp::Reverse(o.end)));
+                out.0.insert(f.file, mine);
+            }
+        }
+        out
+    }
+
+    /// The registrar call behind reference `r` of `f`, when `r` is an
+    /// argument of a wrapper's call.
+    fn of(
+        &self,
+        f: &FileFacts,
+        r: &cgg_core::RefRecord,
+    ) -> Option<(&'a FileFacts, &cgg_core::RefRecord)> {
+        let calls = self.0.get(&f.file)?;
+        let last = calls.partition_point(|o| o.start <= r.site_byte);
+        // Calls nest (`group("/a", () => { add("/b", h) })`), so the
+        // innermost one holding the site is near; a call no wrapper holds
+        // is not looked for through the whole file.
+        calls[..last]
+            .iter()
+            .rev()
+            .take(MAX_WRAPPER_CALL_SCAN)
+            .find(|o| r.site_byte < o.end && o.call.context == r.context)
+            .map(|o| (o.facts, &o.call))
+    }
+}
+
+/// What the receiver of a route verb is called when it is a router.
+const ROUTER_WORDS: &[&str] = &["app", "rout", "server", "srv", "mux", "group"];
+
+/// How many wrapper calls before a site [`WrapperOrigins::of`] tries.
+const MAX_WRAPPER_CALL_SCAN: usize = 64;
+
 impl<'a> RegistrarIndex<'a> {
     fn build(facts: &'a [FileFacts], language: &str) -> Self {
         let mut by_verb: HashMap<String, Vec<(&'a FileFacts, &'a cgg_core::RefRecord)>> =
             HashMap::new();
         let mut held_by_locals: HashMap<(FileId, u32), String> = HashMap::new();
+        let origins = WrapperOrigins::build(facts, language);
         // Built on first need: only a registrar call through `self`/`this`
         // (or, where a bare call reaches the class's members, a bare one)
         // asks whether the class declares the verb itself.
@@ -3374,10 +3466,13 @@ impl<'a> RegistrarIndex<'a> {
                 // `self.add_route("/p", self.h)` in a class that declares
                 // `add_route` itself (or inherits it from an in-tree base)
                 // calls the class's own method, not a framework's.
+                let at = origins
+                    .of(f, r)
+                    .map_or((f, r.site_byte), |(of, or)| (of, or.site_byte));
                 if own_receiver_call(language, &r.context, verb)
                     && own
                         .get_or_insert_with(|| OwnMembers::build(facts, language))
-                        .declares_at(f, r.site_byte, verb)
+                        .declares_at(at.0, at.1, verb)
                 {
                     continue;
                 }
@@ -3406,6 +3501,7 @@ impl<'a> RegistrarIndex<'a> {
         Self {
             by_verb,
             held_by_locals,
+            origins,
         }
     }
 
@@ -5873,11 +5969,19 @@ fn match_registrars(
         if is_harness && !harness.allows(rule, f) {
             continue;
         }
+        // Registered through an in-tree wrapper: whose registrar it is, is
+        // judged at the wrapper's own call (`gf`, `gr`), in its file.
+        let origin = regs.origins.of(f, r);
+        let (gf, gr) = origin.unwrap_or((f, r));
+        // The evidence of a wrapper's file is a JS/TS twin's too.
+        let carries = evidence.file_carries(&rule.id, &rule.language, gf.file)
+            || (origin.is_some()
+                && evidence.file_carries(&rule.id, &gf.language, gf.file));
         // A rule that registers only in fixed files (Rails'
         // `config/routes.rb`) takes nothing anywhere else.
         let reg_paths = rules::registrar_paths_for(&rule.id, &rule.language);
         if !reg_paths.is_empty()
-            && !graph.files.get(&f.file).is_some_and(|fr| {
+            && !graph.files.get(&gf.file).is_some_and(|fr| {
                 let path = normalize_path(&fr.path_below_root());
                 reg_paths.iter().any(|g| path_matches(&path, g))
             })
@@ -5888,15 +5992,15 @@ fn match_registrars(
         // rule's unless it imports this rule's framework too.
         let yields = rules::yields_in_files_importing(&rule.id, &rule.language);
         if !yields.is_empty()
-            && f.imports.iter().any(|i| {
+            && gf.imports.iter().any(|i| {
                 yields
                     .iter()
                     .any(|p| cgg_lang::channels::import_has_prefix(&i.path, p))
             })
             && !(if rules::yields_unless_through_own_import(&rule.id, &rule.language) {
-                import_heads.through_own_import(rule, f, r)
+                import_heads.through_own_import(rule, gf, gr)
             } else {
-                evidence.file_carries(&rule.id, &rule.language, f.file)
+                carries
             })
         {
             continue;
@@ -5904,7 +6008,7 @@ fn match_registrars(
         // A package-function registrar (`lambda.Start`) is the rule's only
         // through the rule's own import.
         if rules::registrars_through_own_import_only(&rule.id, &rule.language)
-            && !import_heads.through_own_import(rule, f, r)
+            && !import_heads.through_own_import(rule, gf, gr)
         {
             continue;
         }
@@ -5962,7 +6066,7 @@ fn match_registrars(
             }
             // The generic guards a user rule gets (built-in rules opt into
             // each by id): see `user_rule_refuses`.
-            if user_rule_refuses(graph, rule, f, r, verb, receiverless, evidence) {
+            if user_rule_refuses(graph, rule, gf, gr, verb, receiverless, evidence) {
                 continue;
             }
             // Verbs that are a library's only bare or through its
@@ -5980,7 +6084,8 @@ fn match_registrars(
             if receiverless
                 && !is_harness
                 && file_scoped(rule)
-                && !evidence.carries_for(rule, f.file, verb, imports)
+                && !carries
+                && !evidence.carries_for(rule, gf.file, verb, imports)
             {
                 continue;
             }
@@ -5992,8 +6097,8 @@ fn match_registrars(
                 && (rules::foreign_routes(&rule.id, &rule.language)
                     .contains(&r.route.as_str())
                     || foreign_receiver(
-                        f,
-                        r,
+                        gf,
+                        gr,
                         verb,
                         rules::foreign_receiver_modules(&rule.id, &rule.language),
                     ))
@@ -6005,7 +6110,7 @@ fn match_registrars(
             // `http.HandleFunc` in a file that imports chi) is that
             // library's, not this rule's — unless the rule names the
             // receiver itself (`atexit.register`).
-            if !receiverless && import_heads.foreign(rule, f, r) {
+            if !receiverless && import_heads.foreign(rule, gf, gr) {
                 continue;
             }
             // A server or queue takes no route a client names with a
@@ -6038,7 +6143,7 @@ fn match_registrars(
             if eq_any_ci(
                 rules::verbs_need_file_evidence(&rule.id, &rule.language),
                 verb,
-            ) && !evidence.file_carries(&rule.id, &rule.language, f.file)
+            ) && !carries
             {
                 continue;
             }
@@ -6102,7 +6207,7 @@ fn match_registrars(
             // rule's own (`rules::registrars_need_file_evidence`).
             if !receiverless
                 && rules::registrars_need_file_evidence(&rule.id, &rule.language)
-                && !evidence.file_carries(&rule.id, &rule.language, f.file)
+                && !carries
             {
                 continue;
             }
@@ -6142,10 +6247,7 @@ fn match_registrars(
             // Outside the framework's own files, a verb every HTTP client
             // shares counts only through a router-like receiver.
             let tokens = rules::router_receiver_tokens(&rule.id, &rule.language);
-            if !receiverless
-                && !tokens.is_empty()
-                && !evidence.file_carries(&rule.id, &rule.language, f.file)
-            {
+            if !receiverless && !tokens.is_empty() && !carries {
                 let recv = r
                     .context
                     .rsplit_once('.')
@@ -6159,6 +6261,26 @@ fn match_registrars(
                     continue;
                 }
             }
+            // A wrapper in a file with no sign of the framework forwards an
+            // HTTP verb to a router only when it says so: `http.post(url,
+            // data)` in a data module is a client's request, whatever the
+            // module calling it imports.
+            if origin.is_some()
+                && !receiverless
+                && !is_harness
+                && !carries
+                && !rule.detect.is_empty()
+                && rules::HTTP_ROUTE_VERBS.contains(&verb.to_ascii_lowercase().as_str())
+                && !ROUTER_WORDS.iter().any(|w| {
+                    r.context
+                        .strip_suffix(verb)
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .contains(w)
+                })
+            {
+                continue;
+            }
             // In a test file a receiver-qualified route verb is usually a
             // test client's request (`server.get("/api/x", user)` through
             // supertest or a test-server helper), not a route: there it
@@ -6169,9 +6291,9 @@ fn match_registrars(
             if rules::test_files_need_evidence(&rule.id, &rule.language)
                 && graph
                     .files
-                    .get(&f.file)
+                    .get(&gf.file)
                     .is_some_and(|fr| fr.test_role.is_some())
-                && !evidence.file_carries(&rule.id, &rule.language, f.file)
+                && !carries
             {
                 continue;
             }
@@ -6183,10 +6305,10 @@ fn match_registrars(
                 && !receiverless
                 && !names_receiver(rule, &r.context)
                 && !(rules::routeless_in_framework_files(&rule.id, &rule.language)
-                    && evidence.file_carries(&rule.id, &rule.language, f.file)
+                    && carries
                     && routeless_receiver_admits(rule, &r.context, verb))
                 && !(routeless_use_admits(rule, &r.context, verb)
-                    && evidence.carries_through_imports(rule, f.file, imports))
+                    && evidence.carries_through_imports(rule, gf.file, imports))
             {
                 continue;
             }
@@ -6196,7 +6318,7 @@ fn match_registrars(
                 && r.route.is_empty()
                 && !receiverless
                 && rules::named_receivers_need_file_evidence(&rule.id, &rule.language)
-                && !evidence.carries_through_imports(rule, f.file, imports)
+                && !evidence.carries_through_imports(rule, gf.file, imports)
             {
                 continue;
             }

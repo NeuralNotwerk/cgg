@@ -284,3 +284,161 @@ fn closures_sharing_a_line_have_names_of_their_own() {
         }
     }
 }
+
+/// A data helper handing its payload to an HTTP client is no registrar
+/// wrapper, whatever web framework its callers import.
+#[test]
+fn a_helper_around_an_http_client_registers_nothing() {
+    let js = |import: &str, app: &str| {
+        format!(
+            "{import}\nimport {{ save, saveTwo }} from './api';\nconst app = {app};\n\
+             function payload() {{}}\nfunction payload2() {{}}\nfunction home(q, s) {{}}\n\
+             app.get('/home', home);\nsave('/a', payload);\nsaveTwo('/b', payload2);\n"
+        )
+    };
+    let api = "import axios from 'axios';\nconst http = axios.create({});\n\
+               export function save(url, data) { return axios.post(url, data); }\n\
+               export function saveTwo(url, data) { return http.post(url, data); }\n";
+    for (import, app) in [
+        ("import express from 'express';", "express()"),
+        ("import fastify from 'fastify';", "fastify()"),
+        ("import { Hono } from 'hono';", "new Hono()"),
+    ] {
+        let tmp = tree(&[("api.js", api), ("app.js", &js(import, app))]);
+        let got = entries(tmp.path());
+        assert_eq!(got.len(), 1, "{import}: {got:#?}");
+    }
+    let tmp = tree(&[
+        (
+            "api.go",
+            "package main\nimport \"github.com/go-resty/resty/v2\"\nvar client = resty.New()\n\
+             func save(url string, onDone DoneFunc) { client.Post(url, onDone) }\n",
+        ),
+        (
+            "m.go",
+            "package main\nimport \"github.com/gin-gonic/gin\"\ntype DoneFunc func(c *gin.Context)\n\
+             func done(c *gin.Context) {}\nfunc home(c *gin.Context) {}\n\
+             func main() {\n\tr := gin.Default()\n\tr.GET(\"/home\", home)\n\tsave(\"/a\", done)\n}\n",
+        ),
+    ]);
+    let got = entries(tmp.path());
+    assert_eq!(got.len(), 1, "{got:#?}");
+}
+
+/// A wrapper method registers its callers' callbacks, called on the
+/// instance itself, on a typed variable, or from a derived class; the
+/// same name on another class does not.
+#[test]
+fn wrapper_methods_register_what_their_callers_pass() {
+    let tmp = tree(&[
+        (
+            "g/m.go",
+            "package main\nimport \"net/http\"\ntype Server struct{ mux *http.ServeMux }\n\
+             func (s *Server) addRoute(p string, h http.HandlerFunc) { s.mux.HandleFunc(p, h) }\n\
+             func (s *Server) list(w http.ResponseWriter, r *http.Request) {}\n\
+             func (s *Server) more(w http.ResponseWriter, r *http.Request) {}\n\
+             func (s *Server) routes() { s.addRoute(\"/list\", s.list) }\n\
+             func boot() { srv := &Server{}; srv.addRoute(\"/more\", srv.more) }\n\
+             type Table struct{}\nfunc (t *Table) addRoute(p string, h http.HandlerFunc) {}\n\
+             func row(w http.ResponseWriter, r *http.Request) {}\n\
+             func fill() { t := &Table{}; t.addRoute(\"/row\", row) }\n",
+        ),
+        (
+            "p/site.py",
+            "from flask import Flask\nclass Site:\n    def __init__(self):\n        \
+             self.app = Flask(__name__)\n    def add(self, path, fn):\n        \
+             self.app.add_url_rule(path, view_func=fn)\n",
+        ),
+        (
+            "p/main.py",
+            "from site import Site\ndef about(): pass\nclass Blog(Site):\n    \
+             def posts(self): pass\n    def setup(self):\n        \
+             self.add('/posts', self.posts)\ns = Site()\ns.add('/about', about)\n",
+        ),
+        (
+            "t/srv.ts",
+            "import express, { Express } from 'express';\nexport class Srv {\n  \
+             private app: Express = express();\n  \
+             addRoute(p: string, h: any) { this.app.get(p, h); }\n  \
+             field = (p: string, h: any) => { this.app.get(p, h); };\n}\n",
+        ),
+        (
+            "t/main.ts",
+            "import { Srv } from './srv';\nclass Kid extends Srv {\n  news(q: any) {}\n  \
+             init() { this.addRoute('/news', this.news); }\n}\nconst k = new Srv();\n\
+             function two(q: any) {}\nfunction three(q: any) {}\n\
+             k.addRoute('/two', two);\nk.field('/three', three);\n",
+        ),
+    ]);
+    let got = entries(tmp.path());
+    for want in [
+        "net-http::handlefunc(\"/list\") -> main.Server.list",
+        "net-http::handlefunc(\"/more\") -> main.Server.more",
+        "flask::add_url_rule(\"/posts\") -> main.Blog.posts",
+        "flask::add_url_rule(\"/about\") -> main.about",
+        "express::get(\"/news\") -> Kid.news",
+        "express::get(\"/two\") -> two",
+        "express::get(\"/three\") -> three",
+    ] {
+        assert!(got.iter().any(|e| e.ends_with(want)), "{want}: {got:#?}");
+    }
+    assert!(!got.iter().any(|e| e.contains("/row")), "{got:#?}");
+}
+
+/// A wrapper of a wrapper, each in its own file: the outermost caller's
+/// file names no framework at all, and the evidence is the innermost
+/// wrapper's.
+#[test]
+fn a_wrapper_of_a_wrapper_registers_from_a_file_without_the_framework() {
+    let tmp = tree(&[
+        (
+            "g/tools/base.go",
+            "package tools\nimport (\n\t\"github.com/mark3labs/mcp-go/mcp\"\n\
+             \t\"github.com/mark3labs/mcp-go/server\"\n)\nvar srv *server.MCPServer\n\
+             func addTool(t mcp.Tool, h server.ToolHandlerFunc) { srv.AddTool(t, h) }\n",
+        ),
+        (
+            "g/tools/mid.go",
+            "package tools\nfunc register(name string, h ToolHandlerFunc) { addTool(tool(name), h) }\n",
+        ),
+        (
+            "g/tools/use.go",
+            "package tools\nfunc ping() string { return \"\" }\n\
+             func init() { register(\"ping\", ping) }\n",
+        ),
+        (
+            "p/one.py",
+            "from flask import Flask\napp = Flask(__name__)\n\
+             def one(path, fn):\n    app.add_url_rule(path, view_func=fn)\n",
+        ),
+        (
+            "p/two.py",
+            "from one import one\ndef two(path, fn):\n    one(path, fn)\n",
+        ),
+        (
+            "p/three.py",
+            "from two import two\ndef view(): pass\ntwo('/v', view)\n",
+        ),
+        (
+            "t/one.js",
+            "import express from 'express';\nconst app = express();\n\
+             export function one(path, fn) { app.get(path, fn); }\n",
+        ),
+        (
+            "t/two.js",
+            "import { one } from './one';\nexport const two = (path, fn) => one(path, fn);\n",
+        ),
+        (
+            "t/three.js",
+            "import { two } from './two';\nfunction page(q, s) {}\ntwo('/page', page);\n",
+        ),
+    ]);
+    let got = entries(tmp.path());
+    for want in [
+        "-> tools.ping",
+        "flask::add_url_rule(\"/v\") -> three.view",
+        "express::get(\"/page\") -> page",
+    ] {
+        assert!(got.iter().any(|e| e.ends_with(want)), "{want}: {got:#?}");
+    }
+}

@@ -476,7 +476,9 @@ impl<'a> Walker<'a> {
                             .get(&context)
                             .cloned()
                             .or_else(|| {
-                                self.ctx.wrapper_registrar(&context).map(str::to_string)
+                                self.ctx
+                                    .wrapper_registrar(&context, node.start_byte() as u32)
+                                    .map(str::to_string)
                             })
                             .unwrap_or(context);
                         let extra = super::registrar::capture(
@@ -947,10 +949,9 @@ impl<'a> Walker<'a> {
                 },
                 _ => (expr, None),
             };
-            let Some(registrar) = self
+            let Some(target) = self
                 .ctx
-                .wrapper_registrar(self.text(callee))
-                .map(str::to_string)
+                .wrapper_target(self.text(callee), expr.start_byte() as u32)
             else {
                 continue;
             };
@@ -962,10 +963,13 @@ impl<'a> Walker<'a> {
                 receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
                 site_line: (def.start_position().row as u32) + 1,
                 site_byte: def.start_byte() as u32,
-                context: registrar,
+                context: target.registrar.clone(),
                 route,
                 ..Default::default()
             });
+            self.facts
+                .view_refs
+                .push(super::registrar::wrapper_site(target, def));
         }
     }
 
