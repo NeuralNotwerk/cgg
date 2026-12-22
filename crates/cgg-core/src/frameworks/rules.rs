@@ -8484,7 +8484,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the `handler` (or `options.handler`) of each `server.route({ method, path, handler })` object, arrays of them included, routed by its `path`, and `server.ext(…)` lifecycle hooks. Not read: plugin `register` functions (`{ name, register }` objects handed to `server.register`) and handlers named by string (`handler: 'name'` server methods).",
+        gap: "cgg enters the `handler` (or `options.handler`) of each `server.route({ method, path, handler })` object, arrays of them included, routed by its method and `path` (`GET /users`; the path alone where `method` is an array or `*`), and `server.ext(…)` lifecycle hooks. Not read: plugin `register` functions (`{ name, register }` objects handed to `server.register`) and handlers named by string (`handler: 'name'` server methods).",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8501,7 +8501,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the `handler` (or `options.handler`) of each `server.route({ method, path, handler })` object, arrays of them included, routed by its `path`, and `server.ext(…)` lifecycle hooks. Not read: plugin `register` functions (`{ name, register }` objects handed to `server.register`) and handlers named by string (`handler: 'name'` server methods).",
+        gap: "cgg enters the `handler` (or `options.handler`) of each `server.route({ method, path, handler })` object, arrays of them included, routed by its method and `path` (`GET /users`; the path alone where `method` is an array or `*`), and `server.ext(…)` lifecycle hooks. Not read: plugin `register` functions (`{ name, register }` objects handed to `server.register`) and handlers named by string (`handler: 'name'` server methods).",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8532,7 +8532,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the handlers passed to the verbs (`fastify.get('/x', h)`), the `handler` of `fastify.route({ method, url, handler })` (routed by its `url`), `addHook`, `setErrorHandler`/`setNotFoundHandler` callbacks and the plugin functions `register` loads, through a receiver named like a server (`fastify`, `app`, `server`, `instance`) outside files importing Fastify. Not read: `register` prefixes are joined only when the plugin is a `require`/function in place, and route `schema`/`preHandler` arrays.",
+        gap: "cgg enters the handlers passed to the verbs (`fastify.get('/x', h)`), the `handler` of `fastify.route({ method, url, handler })` (routed by its method and `url`), `addHook`, `setErrorHandler`/`setNotFoundHandler` callbacks and the plugin functions `register` loads, through a receiver named like a server (`fastify`, `app`, `server`, `instance`) outside files importing Fastify. A `register` prefix is joined to the routes of a plugin given as a `require`, an import or a function of the same file registered once. Not read: a plugin function registered under two prefixes, whose routes stand without one, and route `schema`/`preHandler` arrays.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8563,7 +8563,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the handlers passed to the verbs (`fastify.get('/x', h)`), the `handler` of `fastify.route({ method, url, handler })` (routed by its `url`), `addHook`, `setErrorHandler`/`setNotFoundHandler` callbacks and the plugin functions `register` loads, through a receiver named like a server (`fastify`, `app`, `server`, `instance`) outside files importing Fastify. Not read: `register` prefixes are joined only when the plugin is a `require`/function in place, and route `schema`/`preHandler` arrays.",
+        gap: "cgg enters the handlers passed to the verbs (`fastify.get('/x', h)`), the `handler` of `fastify.route({ method, url, handler })` (routed by its method and `url`), `addHook`, `setErrorHandler`/`setNotFoundHandler` callbacks and the plugin functions `register` loads, through a receiver named like a server (`fastify`, `app`, `server`, `instance`) outside files importing Fastify. A `register` prefix is joined to the routes of a plugin given as a `require`, an import or a function of the same file registered once. Not read: a plugin function registered under two prefixes, whose routes stand without one, and route `schema`/`preHandler` arrays.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8580,7 +8580,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the loader/action/default/meta/links/headers/ErrorBoundary exports of every module under app/routes, routed by its flat-route name; app/root and app/entry.server/entry.client are not entered, and a route config written in code (`routes.ts`, `remix.config` `routes`) is not read.",
+        gap: "cgg enters the loader/action/default/meta/links/headers/ErrorBoundary exports of every module under app/routes, routed by its flat-route name, and those of app/root and app/entry.server/entry.client. Modules named by a React Router `routes.ts` are enumerated under `react-router-framework`; the `routes` function of `remix.config` is not read.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8597,7 +8597,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the loader/action/default/meta/links/headers/ErrorBoundary exports of every module under app/routes, routed by its flat-route name; app/root and app/entry.server/entry.client are not entered, and a route config written in code (`routes.ts`, `remix.config` `routes`) is not read.",
+        gap: "cgg enters the loader/action/default/meta/links/headers/ErrorBoundary exports of every module under app/routes, routed by its flat-route name, and those of app/root and app/entry.server/entry.client. Modules named by a React Router `routes.ts` are enumerated under `react-router-framework`; the `routes` function of `remix.config` is not read.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8614,7 +8614,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the exports of +server.{js,ts} (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS), the load of +page/+layout modules and src/hooks.server handlers; the `actions` object of a +page.server module and .svelte components (not parsed) are not entered.",
+        gap: "cgg enters the exports of +server.{js,ts} (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS and `fallback`), the load of +page/+layout modules, the methods written in a +page.server module's `actions` object (`actions = { async login(e) {} }`), src/params matchers and src/hooks.server handlers. Not entered: an action written as a property (`login: async (e) => {}`), whose calls stay at module level, and .svelte components (not parsed).",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8631,7 +8631,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the exports of +server.{js,ts} (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS), the load of +page/+layout modules and src/hooks.server handlers; the `actions` object of a +page.server module and .svelte components (not parsed) are not entered.",
+        gap: "cgg enters the exports of +server.{js,ts} (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS and `fallback`), the load of +page/+layout modules, the methods written in a +page.server module's `actions` object (`actions = { async login(e) {} }`), src/params matchers and src/hooks.server handlers. Not entered: an action written as a property (`login: async (e) => {}`), whose calls stay at module level, and .svelte components (not parsed).",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -21105,7 +21105,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: true,
         node: true,
-        gap: "cgg enters the handlers of `router.get('/x', h)` and its verbs, an inline closure, and a controller tuple `[UsersController, 'index']` (`[Action]` alone names its `handle`), the class written by name or through a lazy-import const of the same name. Not read: v5 strings (`'UsersController.index'`), `router.resource('/posts', PostsController)` (seven implicit actions), middleware `handle()` methods listed in start/kernel.ts, event listeners registered by string in start/events.ts, and Ace commands (`run()` of classes under commands/).",
+        gap: "cgg enters the handlers of `router.get('/x', h)` and its verbs, an inline closure, and a controller tuple `[UsersController, 'index']` (`[Action]` alone names its `handle`), the class written by name or through a lazy-import const of the same name, an AdonisJS 5 string (`'UsersController.index'`), and the up to seven actions of `router.resource('posts', PostsController)`, whichever the class defines (`only`/`except` are not read). Not read: middleware `handle()` methods listed in start/kernel.ts, event listeners registered by string in start/events.ts, and Ace commands (`run()` of classes under commands/).",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -32062,7 +32062,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg does not parse `.vue` single-file components, so their `<script setup>` bodies, their template event bindings (`@click=\"onSave\"`, `v-on:submit=\"...\"`) and their lifecycle hooks are invisible. In the `.ts`/`.js` files cgg does read, the Options-API hooks (`mounted() {}`, `setup()`, `data()`, `render()`, in a file importing Vue) and the callbacks handed to onMounted / onUnmounted / watch / watchEffect are enumerated under `vue-lifecycle`; a component object's `methods:` and `computed:` members (called from its template), `computed(...)` getters and Vue Router's `router.beforeEach` / `beforeEnter` guards are not. Enumerate every .vue file and every component's `methods` by hand.",
+        gap: "cgg does not parse `.vue` single-file components, so their `<script setup>` bodies, their template event bindings (`@click=\"onSave\"`, `v-on:submit=\"...\"`) and their lifecycle hooks are invisible. In the `.ts`/`.js` files cgg does read, the Options-API hooks (`mounted() {}`, `setup()`, `data()`, `render()`, in a file importing Vue) and the callbacks handed to onMounted / onUnmounted / watch / watchEffect are enumerated under `vue-lifecycle`, and Vue Router's guards under `vue-router`. The methods of a component object's `methods`, `computed`, `watch` and `filters` (called from its template) are kept out of dead-code reports without an entry (`vue-options`). Enumerate every .vue file by hand.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -32142,7 +32142,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg does not parse `.vue` single-file components, so their `<script setup>` bodies, their template event bindings (`@click=\"onSave\"`, `v-on:submit=\"...\"`) and their lifecycle hooks are invisible. In the `.js`/`.mjs` files cgg does read, the Options-API hooks (`mounted() {}`, `setup()`, `data()`, `render()`, in a file importing Vue) and the callbacks handed to onMounted / onUnmounted / watch / watchEffect are enumerated under `vue-lifecycle`; a component object's `methods:` and `computed:` members (called from its template), `computed(...)` getters and Vue Router's `router.beforeEach` / `beforeEnter` guards are not. Enumerate every .vue file and every component's `methods` by hand.",
+        gap: "cgg does not parse `.vue` single-file components, so their `<script setup>` bodies, their template event bindings (`@click=\"onSave\"`, `v-on:submit=\"...\"`) and their lifecycle hooks are invisible. In the `.js`/`.mjs` files cgg does read, the Options-API hooks (`mounted() {}`, `setup()`, `data()`, `render()`, in a file importing Vue) and the callbacks handed to onMounted / onUnmounted / watch / watchEffect are enumerated under `vue-lifecycle`, and Vue Router's guards under `vue-router`. The methods of a component object's `methods`, `computed`, `watch` and `filters` (called from its template) are kept out of dead-code reports without an entry (`vue-options`). Enumerate every .vue file by hand.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -33944,9 +33944,30 @@ pub fn attributes_yield_to(id: &str, language: &str) -> &'static [&'static str] 
 
 /// Rules whose zero-entry line in the coverage table says nothing: the
 /// framework's own rule covers the app, and most apps declare none of
-/// these (a Flask app with no `@app.cli.command` has no CLI to miss).
+/// these (a Flask app with no `@app.cli.command` has no CLI to miss, a
+/// Vue app written in `.vue` files no component object in a `.ts` one).
 pub fn silent_when_empty(id: &str, language: &str) -> bool {
-    matches!((id, language), ("flask-cli" | "sphinx-extension", "python"))
+    matches!(
+        (id, language),
+        ("flask-cli" | "sphinx-extension", "python")
+            | (
+                "nestjs-di"
+                    | "inversify"
+                    | "typedi"
+                    | "tsyringe"
+                    | "tsed-di"
+                    | "midway-di",
+                "typescript"
+            )
+            | (
+                "vue-options"
+                    | "vue-router"
+                    | "react-router"
+                    | "nuxt-app"
+                    | "electron-ui",
+                "javascript" | "typescript"
+            )
+    )
 }
 
 /// Rules whose attributes count only in a file carrying the rule's own
