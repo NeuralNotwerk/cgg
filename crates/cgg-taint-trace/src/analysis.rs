@@ -2490,6 +2490,14 @@ fn augment_dynamic_edges(
         ))
     });
 
+    let references = ReferenceIndex::new(graph);
+    let mut specs_by_registrar: HashMap<&str, Vec<&RegistrarSpec>> = HashMap::new();
+    for spec in &registrar_specs {
+        specs_by_registrar
+            .entry(spec.registrar.as_str())
+            .or_default()
+            .push(spec);
+    }
     let mut registry_targets: HashMap<(String, usize), Vec<CallableId>> = HashMap::new();
     // The names written as registered values (`register("k", Selected)`):
     // a registered class has no callable of its own.
@@ -2507,8 +2515,11 @@ fn augment_dynamic_edges(
             };
             let written = written.replace(char::is_whitespace, "");
             let leaf = written.rsplit('.').next().unwrap_or(&written);
+            let Some(specs) = specs_by_registrar.get(leaf) else {
+                return;
+            };
             let arguments = call_arguments(call);
-            for spec in registrar_specs.iter().filter(|spec| spec.registrar == leaf) {
+            for spec in specs {
                 let Some(argument_index) = spec.parameter.checked_sub(spec.offset) else {
                     continue;
                 };
@@ -2518,7 +2529,7 @@ fn augment_dynamic_edges(
                 let Ok(reference) = argument.utf8_text(&file.source) else {
                     continue;
                 };
-                let targets = reference_targets(graph, reference);
+                let targets = reference_targets(&references, reference);
                 let name = last_segment(reference.trim()).to_string();
                 let names = registry_names
                     .entry((spec.registry.clone(), spec.slot))
@@ -3126,16 +3137,47 @@ fn binding_slots(node: Node<'_>, source: &[u8]) -> Vec<(usize, String)> {
         .collect()
 }
 
-fn reference_targets(graph: &Graph, reference: &str) -> Vec<CallableId> {
-    let reference = reference.replace(char::is_whitespace, "");
-    let suffix = format!(".{reference}");
-    let callables = || {
-        graph
+/// The Python callables a dotted reference may name, by the last segment of
+/// their qualified name and by simple name: a scan of every callable per
+/// reference took half of a large tree's run.
+struct ReferenceIndex<'g> {
+    by_tail: HashMap<&'g str, Vec<&'g CallableNode>>,
+    by_simple_name: HashMap<&'g str, Vec<&'g CallableNode>>,
+}
+
+impl<'g> ReferenceIndex<'g> {
+    fn new(graph: &'g Graph) -> Self {
+        let mut index = Self {
+            by_tail: HashMap::new(),
+            by_simple_name: HashMap::new(),
+        };
+        for callable in graph
             .callables
             .values()
             .filter(|callable| callable.language == "python" && !callable.synthetic)
-    };
-    let mut targets: Vec<_> = callables()
+        {
+            let qualified = callable.qualified_name.as_str();
+            let tail = qualified.rsplit('.').next().unwrap_or(qualified);
+            index.by_tail.entry(tail).or_default().push(callable);
+            index
+                .by_simple_name
+                .entry(callable.simple_name.as_str())
+                .or_default()
+                .push(callable);
+        }
+        index
+    }
+}
+
+fn reference_targets(index: &ReferenceIndex<'_>, reference: &str) -> Vec<CallableId> {
+    let reference = reference.replace(char::is_whitespace, "");
+    let suffix = format!(".{reference}");
+    let tail = reference.rsplit('.').next().unwrap_or(&reference);
+    let mut targets: Vec<_> = index
+        .by_tail
+        .get(tail)
+        .into_iter()
+        .flatten()
         .filter(|callable| {
             callable.qualified_name == reference
                 || callable.qualified_name.ends_with(&suffix)
@@ -3153,17 +3195,21 @@ fn reference_targets(graph: &Graph, reference: &str) -> Vec<CallableId> {
         // declaration belongs to `Base`. Resolve the method leaf only after
         // the exact class-qualified lookup failed.
         targets.extend(
-            callables()
-                .filter(|callable| {
-                    callable.kind == CallableKind::Method
-                        && callable.simple_name == method
-                })
+            index
+                .by_simple_name
+                .get(method)
+                .into_iter()
+                .flatten()
+                .filter(|callable| callable.kind == CallableKind::Method)
                 .map(|callable| callable.id),
         );
     } else if targets.is_empty() && !reference.contains('.') {
         targets.extend(
-            callables()
-                .filter(|callable| callable.simple_name == reference)
+            index
+                .by_simple_name
+                .get(reference.as_str())
+                .into_iter()
+                .flatten()
                 .map(|callable| callable.id),
         );
     }

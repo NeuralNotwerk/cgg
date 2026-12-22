@@ -1194,6 +1194,12 @@ fn drop_covered(labels: &mut Vec<(Label, Witness)>) {
 }
 
 impl Taint {
+    fn holds_real(&self) -> bool {
+        self.0
+            .iter()
+            .any(|(label, _)| matches!(label, Label::Real { .. }))
+    }
+
     fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -1484,6 +1490,10 @@ struct Value {
 }
 
 impl Value {
+    fn holds_real(&self) -> bool {
+        self.taint.holds_real() || self.fields.iter().any(|(_, taint)| taint.holds_real())
+    }
+
     fn from_taint(taint: Taint) -> Self {
         Self {
             taint,
@@ -2154,6 +2164,15 @@ struct Summary {
 }
 
 impl Summary {
+    /// Whether a source's label comes out of the function.
+    fn holds_real(&self) -> bool {
+        self.ret.holds_real()
+            || self
+                .mutations
+                .iter()
+                .any(|(_, _, taint)| taint.holds_real())
+    }
+
     /// Adds `hit` unless a hit with the same key at the parameter's root
     /// covers it: the root projects to every label of the argument, as
     /// `ALL_PATH` does, so both are kept as the root. A full list first
@@ -2885,6 +2904,39 @@ impl Classes {
         out
     }
 
+    /// Methods and setters `wanted` names that a method of `class` may
+    /// reach through its own object: those of its bases, and those of its
+    /// subclasses, one of which the object may be.
+    fn own_methods(&self, class: &str, wanted: impl Fn(&str) -> bool) -> Vec<CallableId> {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut order = self.mro(class);
+        let mut stack = vec![class];
+        while let Some(name) = stack.pop() {
+            for child in self.derived.get(name).into_iter().flatten() {
+                if seen.insert(child.as_str()) {
+                    order.extend(self.mro(child));
+                    stack.push(child.as_str());
+                }
+            }
+        }
+        let mut done: HashSet<&str> = HashSet::new();
+        let mut out = Vec::new();
+        for name in order {
+            if !done.insert(name) {
+                continue;
+            }
+            let info = &self.classes[name];
+            out.extend(
+                info.methods
+                    .iter()
+                    .chain(&info.setters)
+                    .filter(|(method, _)| wanted(method))
+                    .map(|(_, id)| *id),
+            );
+        }
+        out
+    }
+
     fn overrides(&self, class: &str, method: &str, setter: bool) -> Vec<CallableId> {
         if let Some((out, cut)) = self.overrides.borrow()[usize::from(setter)]
             .get(class)
@@ -3167,6 +3219,7 @@ struct Engine<'a> {
     /// Receiver sources of each handler method they apply to.
     receiver_seeds: HashMap<CallableId, ReceiverSeeds>,
     return_sinks: HashMap<CallableId, Vec<u16>>,
+    references: super::ReferenceIndex<'a>,
     reference_cache: RefCell<ReferenceCache>,
     interner: RefCell<Interner>,
     /// Extra inlinings left to the unit pass after every call site gets
@@ -3176,6 +3229,15 @@ struct Engine<'a> {
     summaries: RefCell<HashMap<CallableId, Rc<Summary>>>,
     globals: RefCell<HashMap<(FileId, String), Value>>,
     changed_globals: RefCell<Vec<(FileId, String)>>,
+    /// The units of the slice, and those `depend` just added to it.
+    active: RefCell<HashSet<Unit>>,
+    needed: RefCell<Vec<Unit>>,
+    /// Functions a source's label was seen in, and whether the unit being
+    /// analysed has met one through a call.
+    carriers: RefCell<HashSet<CallableId>>,
+    carried: Cell<bool>,
+    /// Functions binding a module's names through `global`, by file.
+    global_writers: RefCell<HashMap<FileId, Vec<Unit>>>,
     deps: RefCell<HashMap<Dep, BTreeSet<Unit>>>,
     groups: RefCell<HashMap<(Unit, u32, u32), u32>>,
     /// Edges the tracer added to cgg's graph (`augment_dynamic_edges`), by
@@ -3199,6 +3261,76 @@ struct Engine<'a> {
 struct ReceiverSeeds {
     members: Vec<(String, u16)>,
     calls: Vec<(String, u16)>,
+}
+
+/// What [`Engine::slice`] knows of every node: the units first, then the
+/// class nodes. Each flag list is indexed by node.
+struct Slice {
+    /// Every unit, sorted.
+    units: Vec<Unit>,
+    /// The nodes that depend on each node.
+    backward: Vec<Vec<usize>>,
+    /// Holds a source itself.
+    source: Vec<bool>,
+    /// Depends on a source.
+    above_source: Vec<bool>,
+    /// A finding may depend on it.
+    needed: Vec<bool>,
+}
+
+impl Slice {
+    fn position(&self, unit: Unit) -> Option<usize> {
+        self.units.binary_search(&unit).ok()
+    }
+
+    fn is_needed(&self, unit: Unit) -> bool {
+        self.position(unit)
+            .is_some_and(|position| self.needed[position])
+    }
+
+    fn holds_source(&self, unit: Unit) -> bool {
+        self.position(unit)
+            .is_some_and(|position| self.source[position])
+    }
+
+    /// The needed units a source's label in `unit` can reach directly: its
+    /// callers, and theirs up to the depth calls are inlined at (a callback
+    /// a caller hands down meets the label inside the inlined callee).
+    fn receivers(&self, unit: Unit) -> Vec<Unit> {
+        let Some(start) = self.position(unit) else {
+            return Vec::new();
+        };
+        let mut depth: HashMap<usize, usize> = HashMap::from([(start, 0)]);
+        let mut queue = VecDeque::from([start]);
+        let mut out = Vec::new();
+        while let Some(node) = queue.pop_front() {
+            let next = depth[&node];
+            for &above in &self.backward[node] {
+                if !self.above_source[above] {
+                    continue;
+                }
+                // A class node is no call.
+                let is_unit = above < self.units.len();
+                let hops = next + usize::from(is_unit);
+                if hops > MAX_INLINE_DEPTH
+                    || depth.get(&above).is_some_and(|known| *known <= hops)
+                {
+                    continue;
+                }
+                if is_unit && self.needed[above] && !depth.contains_key(&above) {
+                    out.push(self.units[above]);
+                }
+                depth.insert(above, hops);
+                if is_unit {
+                    queue.push_back(above);
+                } else {
+                    queue.push_front(above);
+                }
+            }
+        }
+        out.sort_unstable();
+        out
+    }
 }
 
 pub(super) struct Outcome {
@@ -3256,33 +3388,65 @@ pub(super) fn run(
 ) -> Outcome {
     let mut engine = Engine::new(graph, files, functions, edges, rules);
     engine.inferred = inferred;
-    let units = engine.active_units();
-    let active: HashSet<Unit> = units.iter().copied().collect();
-    let sliced_callables = units
+    let slice = engine.slice();
+    // A finding needs a source's label, so the units holding a source are
+    // analysed first, with what they call. A unit such a label comes out of
+    // (or may meet a callback in) brings in its callers, and so on up: the
+    // rest of the slice, usually nearly all of it, can only hold parameters
+    // no source ever fills.
+    let seeds: Vec<Unit> = slice
+        .units
         .iter()
-        .filter(|unit| matches!(unit, Unit::Function(_)))
-        .count();
-    let mut queue: VecDeque<Unit> = engine.bottom_up(&units).into();
+        .enumerate()
+        .filter(|(position, _)| slice.source[*position] && slice.needed[*position])
+        .map(|(_, unit)| *unit)
+        .collect();
+    engine
+        .carriers
+        .borrow_mut()
+        .extend(seeds.iter().filter_map(|unit| match unit {
+            Unit::Function(id) => Some(*id),
+            Unit::Module(_) => None,
+        }));
+    let mut queue: VecDeque<Unit> = engine.activate(&seeds, &slice).into();
     let mut queued: HashSet<Unit> = queue.iter().copied().collect();
+    let mut sliced = queue.len();
+    // Units a source's label was seen in; each brings in its callers once.
+    let mut carrying: HashSet<Unit> = HashSet::new();
     // A fixed budget replaces the per-unit one only in tests
     // (`TraceOptions::unit_pass_budget`), to make a run fall short of its
     // fixed point on a small fixture.
-    let budget = unit_pass_budget.unwrap_or_else(|| {
-        units
-            .len()
-            .saturating_mul(MAX_UNIT_PASSES)
-            .saturating_add(16)
-    });
+    let budget = |sliced: usize| {
+        unit_pass_budget
+            .unwrap_or_else(|| sliced.saturating_mul(MAX_UNIT_PASSES).saturating_add(16))
+    };
     let mut iterations = 0;
     let mut converged = true;
     while let Some(unit) = queue.pop_front() {
         queued.remove(&unit);
-        if iterations >= budget {
+        if iterations >= budget(sliced) {
             converged = false;
             break;
         }
         iterations += 1;
         let summary = engine.analyze_unit(unit);
+        let mut found = std::mem::take(&mut *engine.needed.borrow_mut());
+        // A source only the analysis recognizes (a call resolved by its
+        // receiver's class) shows in what the unit hands back.
+        if (slice.holds_source(unit) || engine.carried.get() || summary.holds_real())
+            && carrying.insert(unit)
+        {
+            if let Unit::Function(id) = unit {
+                engine.carriers.borrow_mut().insert(id);
+            }
+            found.extend(engine.activate(&slice.receivers(unit), &slice));
+        }
+        for unit in found {
+            sliced += 1;
+            if queued.insert(unit) {
+                queue.push_back(unit);
+            }
+        }
         let mut dirty = Vec::new();
         if let Unit::Function(id) = unit {
             let mut summaries = engine.summaries.borrow_mut();
@@ -3312,12 +3476,18 @@ pub(super) fn run(
         let deps = engine.deps.borrow();
         for dep in dirty {
             for dependent in deps.get(&dep).into_iter().flatten() {
-                if active.contains(dependent) && queued.insert(*dependent) {
+                if queued.insert(*dependent) {
                     queue.push_back(*dependent);
                 }
             }
         }
     }
+    let sliced_callables = engine
+        .active
+        .borrow()
+        .iter()
+        .filter(|unit| matches!(unit, Unit::Function(_)))
+        .count();
     let mut findings = engine.findings.into_inner();
     findings.sort_by(finding_order);
     let mut sanitized = engine.sanitized.into_inner();
@@ -3425,23 +3595,18 @@ fn is_public_api(graph: &Graph, function: &Function) -> bool {
         })
 }
 
-struct UnionFind(Vec<usize>);
-
-impl UnionFind {
-    fn find(&mut self, mut index: usize) -> usize {
-        while self.0[index] != index {
-            self.0[index] = self.0[self.0[index]];
-            index = self.0[index];
-        }
-        index
-    }
-
-    fn union(&mut self, left: usize, right: usize) {
-        let (left, right) = (self.find(left), self.find(right));
-        if left != right {
-            self.0[left.max(right)] = left.min(right);
+/// Every node reachable from the `seeds` along `forward`.
+fn reachable(forward: &[Vec<usize>], mut seeds: Vec<bool>) -> Vec<bool> {
+    let mut stack: Vec<usize> = (0..seeds.len()).filter(|node| seeds[*node]).collect();
+    while let Some(node) = stack.pop() {
+        for &next in &forward[node] {
+            if !seeds[next] {
+                seeds[next] = true;
+                stack.push(next);
+            }
         }
     }
+    seeds
 }
 
 impl<'a> Engine<'a> {
@@ -3594,6 +3759,7 @@ impl<'a> Engine<'a> {
             sql_sinks,
             param_sources,
             return_sinks,
+            references: super::ReferenceIndex::new(graph),
             reference_cache: RefCell::new(HashMap::new()),
             coroutines: RefCell::new(HashMap::new()),
             interner: RefCell::new(Interner::new()),
@@ -3602,6 +3768,11 @@ impl<'a> Engine<'a> {
             summaries: RefCell::new(HashMap::new()),
             globals: RefCell::new(HashMap::new()),
             changed_globals: RefCell::new(Vec::new()),
+            active: RefCell::new(HashSet::new()),
+            needed: RefCell::new(Vec::new()),
+            carriers: RefCell::new(HashSet::new()),
+            carried: Cell::new(false),
+            global_writers: RefCell::new(HashMap::new()),
             deps: RefCell::new(HashMap::new()),
             groups: RefCell::new(HashMap::new()),
             findings: RefCell::new(Vec::new()),
@@ -3637,8 +3808,41 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Records that `unit` reads `dep`, and has what produces it analysed
+    /// too when the slice left it out.
     fn depend(&self, unit: Unit, dep: Dep) {
+        let need = |producer: Unit| {
+            if self.active.borrow_mut().insert(producer) {
+                self.needed.borrow_mut().push(producer);
+            }
+        };
+        match &dep {
+            Dep::Summary(id) if self.functions.contains_key(id) => {
+                need(Unit::Function(*id));
+            }
+            Dep::Summary(_) => {}
+            Dep::Global(file, _) => {
+                need(Unit::Module(*file));
+                for writer in self.global_writers.borrow().get(file).into_iter().flatten()
+                {
+                    need(*writer);
+                }
+            }
+        }
         self.deps.borrow_mut().entry(dep).or_default().insert(unit);
+    }
+
+    /// Records whether the call of `id` can hand the unit a source's label:
+    /// in what the callee returns or writes to its arguments, or held by a
+    /// callable it returns.
+    fn note_carrier(&self, id: CallableId, summary: &Summary) {
+        if self.carried.get() {
+            return;
+        }
+        let carries = summary.holds_real()
+            || (!summary.ret.callables.is_empty()
+                && self.carriers.borrow().contains(&id));
+        self.carried.set(carries);
     }
 
     fn group(&self, unit: Unit, line: u32, group: u32) -> u32 {
@@ -3844,7 +4048,7 @@ impl<'a> Engine<'a> {
                 targets.push(*id);
             } else if let Some(dotted) = module.imports.get(reference) {
                 targets.extend(
-                    reference_targets(self.graph, dotted)
+                    reference_targets(&self.references, dotted)
                         .into_iter()
                         .filter(|id| self.functions.contains_key(id)),
                 );
@@ -3856,7 +4060,7 @@ impl<'a> Engine<'a> {
                     .map(|module| format!("{module}.{rest}"))
                     .unwrap_or_else(|| reference.to_string());
                 targets.extend(
-                    reference_targets(self.graph, &dotted)
+                    reference_targets(&self.references, &dotted)
                         .into_iter()
                         .filter(|id| self.functions.contains_key(id)),
                 );
@@ -3899,23 +4103,26 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn bottom_up(&self, units: &[Unit]) -> Vec<Unit> {
-        let active: HashSet<Unit> = units.iter().copied().collect();
-        let mut seen = HashSet::new();
+    /// Marks `units` and what they call along the graph's edges active, and
+    /// returns those that were not, callees first.
+    fn activate(&self, units: &[Unit], slice: &Slice) -> Vec<Unit> {
+        let mut active = self.active.borrow_mut();
         let mut order = Vec::new();
         for unit in units {
-            let Unit::Function(root) = unit else {
-                continue;
-            };
-            if !seen.insert(*root) {
+            if !active.insert(*unit) {
                 continue;
             }
+            let Unit::Function(root) = unit else {
+                order.push(*unit);
+                continue;
+            };
             let mut stack = vec![(*root, 0usize)];
             while let Some((id, next)) = stack.pop() {
                 let outgoing = self.edges.get(&id).map(Vec::as_slice).unwrap_or(&[]);
                 if let Some(callee) = outgoing.get(next).map(|edge| &edge.dst) {
                     stack.push((id, next + 1));
-                    if active.contains(&Unit::Function(*callee)) && seen.insert(*callee) {
+                    let callee_unit = Unit::Function(*callee);
+                    if slice.is_needed(callee_unit) && active.insert(callee_unit) {
                         stack.push((*callee, 0));
                     }
                 } else {
@@ -3923,12 +4130,21 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        order.extend(units.iter().filter(|unit| matches!(unit, Unit::Module(_))));
         order
     }
 
-    /// Units in call-graph components that hold both a source and a sink.
-    fn active_units(&self) -> Vec<Unit> {
+    /// The units a finding can depend on, callees included.
+    ///
+    /// A source's label only moves up (a return, a mutated argument) into
+    /// the units that call the one holding it, and a sink is reached from
+    /// the units above it, so a finding is made in a unit that depends,
+    /// however indirectly, on both a source and a sink. Those units are
+    /// kept, with everything they depend on (their callees' summaries).
+    /// A unit depends on the functions it calls, names or declares, the
+    /// methods its classes may dispatch, and the module state it reads;
+    /// never on its callers. A dependency only the analysis finds is added
+    /// when it is met (`depend`).
+    fn slice(&self) -> Slice {
         let mut units: Vec<Unit> = self
             .functions
             .keys()
@@ -3941,9 +4157,46 @@ impl<'a> Engine<'a> {
             .enumerate()
             .map(|(position, unit)| (*unit, position))
             .collect();
-        let mut sets = UnionFind((0..units.len()).collect());
-        let mut source = vec![false; units.len()];
-        let mut sink = vec![false; units.len()];
+        // Two nodes per class after the units: a value known to be of the
+        // class itself (its own and inherited methods), then one only
+        // declared as it (its subclasses' too).
+        let mut class_names: Vec<&str> =
+            self.classes.classes.keys().map(String::as_str).collect();
+        class_names.sort_unstable();
+        let class_nodes: HashMap<&str, usize> = class_names
+            .iter()
+            .enumerate()
+            .map(|(position, name)| (*name, units.len() + 2 * position))
+            .collect();
+        let nodes = units.len() + 2 * class_names.len();
+        let mut forward: Vec<Vec<usize>> = vec![Vec::new(); nodes];
+        for (name, &exact) in &class_nodes {
+            let info = &self.classes.classes[*name];
+            forward[exact].extend(
+                info.methods
+                    .values()
+                    .chain(info.setters.values())
+                    .filter_map(|id| index.get(&Unit::Function(*id)))
+                    .copied(),
+            );
+            forward[exact].extend(
+                info.bases
+                    .iter()
+                    .filter_map(|base| class_nodes.get(base.as_str()))
+                    .copied(),
+            );
+            forward[exact + 1].push(exact);
+            forward[exact + 1].extend(
+                self.classes
+                    .derived
+                    .get(*name)
+                    .into_iter()
+                    .flatten()
+                    .map(|child| class_nodes[child.as_str()] + 1),
+            );
+        }
+        let mut source = vec![false; nodes];
+        let mut sink = vec![false; nodes];
 
         for (caller, outgoing) in self.edges {
             let Some(&left) = index.get(&Unit::Function(*caller)) else {
@@ -3951,7 +4204,7 @@ impl<'a> Engine<'a> {
             };
             for callee in outgoing.iter().map(|edge| &edge.dst) {
                 if let Some(&right) = index.get(&Unit::Function(*callee)) {
-                    sets.union(left, right);
+                    forward[left].push(right);
                 }
             }
         }
@@ -3960,26 +4213,13 @@ impl<'a> Engine<'a> {
             if let Some(parent) = function.parent
                 && let Some(&right) = index.get(&Unit::Function(parent))
             {
-                sets.union(left, right);
-            }
-            if let Some(class) = &function.class {
-                for name in self.classes.mro(class) {
-                    for method in self.classes.classes[name]
-                        .methods
-                        .values()
-                        .chain(self.classes.classes[name].setters.values())
-                    {
-                        if let Some(&right) = index.get(&Unit::Function(*method)) {
-                            sets.union(left, right);
-                        }
-                    }
-                }
+                forward[right].push(left);
             }
             for decorator in &function.decorators {
                 let head = decorator.text.split('(').next().unwrap_or("").trim();
                 for target in self.resolve_reference(function.file, head).iter() {
                     if let Some(&right) = index.get(&Unit::Function(*target)) {
-                        sets.union(left, right);
+                        forward[left].push(right);
                     }
                 }
             }
@@ -4001,6 +4241,24 @@ impl<'a> Engine<'a> {
             {
                 sink[left] = true;
             }
+        }
+
+        let mut rooted_classes: Vec<&str> = class_names
+            .iter()
+            .copied()
+            .filter(|name| {
+                let names = |selector: &Selector| selector.raw.contains(name);
+                self.global_sources
+                    .iter()
+                    .any(|s| names(&self.rules.sources[usize::from(*s)].selector))
+                    || self
+                        .global_sinks
+                        .iter()
+                        .any(|s| names(&self.rules.sinks[usize::from(*s)].selector))
+            })
+            .collect();
+        if !class_names.is_empty() {
+            rooted_classes.push("Class");
         }
 
         for (position, unit) in units.iter().enumerate() {
@@ -4032,9 +4290,37 @@ impl<'a> Engine<'a> {
             };
             let is_module = matches!(unit, Unit::Module(_));
             let mut links = Vec::new();
+            let mut class_links: Vec<usize> = Vec::new();
+            // Names a method reads as attributes, any of which may be its
+            // own object's, and whether it may reach methods it does not
+            // name (`getattr`) or construct its own class (`cls()`).
+            let mut attributes: HashSet<&str> = HashSet::new();
+            let mut any_attribute = false;
+            let mut own_class = match unit {
+                Unit::Function(id) => is_classmethod(&self.functions[id]),
+                Unit::Module(_) => false,
+            };
+            let mut writes_globals = false;
             let mut is_source = false;
             let mut is_sink = false;
-            scan_unit(node, is_module, file.language, &mut |candidate| {
+            // A closure the graph holds no callable for is this unit's code.
+            let is_unit = |nested: Node<'_>| {
+                self.by_start.contains_key(&(file_id, nested.start_byte()))
+            };
+            scan_unit(node, is_module, file.language, &is_unit, &mut |candidate| {
+                match candidate.kind() {
+                    "global_statement" => writes_globals = true,
+                    // A declared class: a subclass may be the value's.
+                    "type" => class_links.extend(
+                        candidate
+                            .utf8_text(&file.source)
+                            .unwrap_or("")
+                            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                            .filter_map(|word| class_nodes.get(word))
+                            .map(|exact| exact + 1),
+                    ),
+                    _ => {}
+                }
                 match file.language.lower(candidate) {
                     FlowKind::Call => {
                         let Some(callee) = candidate.child_by_field_name("function")
@@ -4110,22 +4396,52 @@ impl<'a> Engine<'a> {
                                     is_sink = true;
                                 }
                             }
-                            if let Some(info) = self.classes.classes.get(name) {
-                                links.extend(
-                                    info.methods
-                                        .values()
-                                        .chain(info.setters.values())
-                                        .map(|id| Unit::Function(*id)),
-                                );
+                            class_links.extend(class_nodes.get(name));
+                            match name {
+                                "getattr" | "__dict__" => any_attribute = true,
+                                "cls" | "type" => own_class = true,
+                                _ => {}
                             }
+                        }
+                        // A source or sink taken as a value (`run = os.system`).
+                        if file.language.lower(candidate) == FlowKind::Field
+                            && let Ok(text) = candidate.utf8_text(&file.source)
+                        {
+                            let text = text.replace(char::is_whitespace, "");
+                            let (head, rest) = text.split_at(text.find('.').unwrap_or(0));
+                            let imported = module
+                                .imports
+                                .get(head)
+                                .map(|dotted| format!("{dotted}{rest}"));
+                            let names = || {
+                                std::iter::once(text.as_str()).chain(imported.as_deref())
+                            };
+                            is_source |= self.call_sources.iter().any(|s| {
+                                self.rules.sources[usize::from(*s)]
+                                    .selector
+                                    .matches(names())
+                            });
+                            is_sink |= self.call_sinks.iter().any(|s| {
+                                self.rules.sinks[usize::from(*s)]
+                                    .selector
+                                    .matches(names())
+                            });
                         }
                         if file.language.lower(candidate) == FlowKind::Field
                             && let Some(attribute) = candidate
                                 .child_by_field_name("attribute")
                                 .or_else(|| candidate.child_by_field_name("property"))
                             && let Ok(name) = attribute.utf8_text(&file.source)
-                            && let Some(ids) = self.classes.properties.get(name)
                         {
+                            attributes.insert(name);
+                            own_class |= name == "__class__";
+                            class_links.extend(class_nodes.get(name));
+                            let ids = self
+                                .classes
+                                .properties
+                                .get(name)
+                                .map(Vec::as_slice)
+                                .unwrap_or_default();
                             if ids.len() <= MAX_OVERRIDES {
                                 links.extend(ids.iter().map(|id| Unit::Function(*id)));
                             } else {
@@ -4154,9 +4470,30 @@ impl<'a> Engine<'a> {
                             Some(class) if raw.contains(".__") => mangle(&raw, class),
                             _ => raw.clone(),
                         };
-                        let mut candidates = ancestors(&key);
-                        candidates.push(&key);
-                        candidates.push(&raw);
+                        let mut paths = vec![raw.clone()];
+                        if key != raw {
+                            paths.push(key.clone());
+                        }
+                        destructured_paths(candidate, &key, file, &mut paths);
+                        // The engine also spells a path from the class of its
+                        // root, which only it knows: any class a selector
+                        // names, or the shape of one, may be it.
+                        let (_, suffix) = access_root_and_suffix(&key);
+                        if !suffix.is_empty() {
+                            paths.extend(
+                                rooted_classes
+                                    .iter()
+                                    .map(|class| format!("{class}{suffix}")),
+                            );
+                        }
+                        let candidates: Vec<&str> = paths
+                            .iter()
+                            .flat_map(|path| {
+                                let mut above = ancestors(path);
+                                above.push(path);
+                                above
+                            })
+                            .collect();
                         if self.global_sources.iter().any(|s| {
                             candidates.iter().any(|candidate| {
                                 self.rules.sources[usize::from(*s)]
@@ -4199,29 +4536,67 @@ impl<'a> Engine<'a> {
             });
             source[position] |= is_source;
             sink[position] |= is_sink;
-            for link in links {
-                if let Some(&right) = index.get(&link) {
-                    sets.union(position, right);
+            if let Some(class) = class {
+                if any_attribute {
+                    class_links.extend(class_nodes.get(class).map(|exact| exact + 1));
+                } else {
+                    links.extend(
+                        self.classes
+                            .own_methods(class, |name| {
+                                attributes.contains(name)
+                                    || if matches!(
+                                        name,
+                                        "__init__" | "__new__" | "__post_init__"
+                                    ) {
+                                        own_class
+                                    } else {
+                                        name.starts_with("__") && name.ends_with("__")
+                                    }
+                            })
+                            .into_iter()
+                            .map(Unit::Function),
+                    );
                 }
             }
+            if writes_globals && let Some(&module) = index.get(&Unit::Module(file_id)) {
+                // The module's names hold what this function binds to them.
+                forward[module].push(position);
+                self.global_writers
+                    .borrow_mut()
+                    .entry(file_id)
+                    .or_default()
+                    .push(*unit);
+            }
+            forward[position].extend(class_links);
+            forward[position]
+                .extend(links.iter().filter_map(|link| index.get(link)).copied());
         }
 
-        let mut has_source = vec![false; units.len()];
-        let mut has_sink = vec![false; units.len()];
-        for position in 0..units.len() {
-            let root = sets.find(position);
-            has_source[root] |= source[position];
-            has_sink[root] |= sink[position];
+        let mut backward: Vec<Vec<usize>> = vec![Vec::new(); nodes];
+        for (from, targets) in forward.iter_mut().enumerate() {
+            targets.sort_unstable();
+            targets.dedup();
+            for &to in targets.iter() {
+                backward[to].push(from);
+            }
         }
-        units
-            .iter()
-            .enumerate()
-            .filter(|(position, _)| {
-                let root = sets.find(*position);
-                has_source[root] && has_sink[root]
-            })
-            .map(|(_, unit)| *unit)
-            .collect()
+        let above_source = reachable(&backward, source.clone());
+        let above_sink = reachable(&backward, sink);
+        let needed = reachable(
+            &forward,
+            above_source
+                .iter()
+                .zip(&above_sink)
+                .map(|(source, sink)| *source && *sink)
+                .collect(),
+        );
+        Slice {
+            units,
+            backward,
+            source,
+            above_source,
+            needed,
+        }
     }
 
     /// Allows every call expression one inlining, then takes from the
@@ -4239,6 +4614,7 @@ impl<'a> Engine<'a> {
     }
 
     fn analyze_unit(&self, unit: Unit) -> Summary {
+        self.carried.set(false);
         self.inlines_left.set(MAX_UNIT_INLINES);
         self.inline_sites.borrow_mut().clear();
         match unit {
@@ -4289,12 +4665,86 @@ impl<'a> Engine<'a> {
     }
 }
 
+/// The paths a JavaScript or TypeScript object pattern reads off `value`,
+/// the expression whose own path is `key`: `const { a: { b } } = x.y` reads
+/// `x.y.a` and `x.y.a.b`.
+fn destructured_paths(
+    value: Node<'_>,
+    key: &str,
+    file: &ParsedFile,
+    out: &mut Vec<String>,
+) {
+    fn fields(pattern: Node<'_>, key: &str, source: &[u8], out: &mut Vec<String>) {
+        for part in children(pattern) {
+            let named = |node: Node<'_>| node.utf8_text(source).unwrap_or("").to_string();
+            match part.kind() {
+                "shorthand_property_identifier_pattern" => {
+                    out.push(format!("{key}.{}", named(part)));
+                }
+                "object_assignment_pattern" => {
+                    if let Some(left) = part.child_by_field_name("left") {
+                        out.push(format!("{key}.{}", named(left)));
+                    }
+                }
+                "pair_pattern" => {
+                    let Some(name) = part.child_by_field_name("key") else {
+                        continue;
+                    };
+                    let field = match name.kind() {
+                        "property_identifier" | "identifier" => {
+                            Some(format!(".{}", named(name)))
+                        }
+                        _ => literal_index(name, source),
+                    };
+                    let Some(field) = field else {
+                        continue;
+                    };
+                    let path = format!("{key}{field}");
+                    let mut inner = part.child_by_field_name("value");
+                    if let Some(default) =
+                        inner.filter(|node| node.kind() == "assignment_pattern")
+                    {
+                        inner = default.child_by_field_name("left");
+                    }
+                    if let Some(inner) =
+                        inner.filter(|node| node.kind() == "object_pattern")
+                    {
+                        fields(inner, &path, source, out);
+                    }
+                    out.push(path);
+                }
+                _ => {}
+            }
+        }
+    }
+    if !file.language.is_javascript_family() {
+        return;
+    }
+    let mut node = value;
+    while let Some(parent) = node.parent() {
+        if file.language.lower(parent) == FlowKind::Transparent {
+            node = parent;
+            continue;
+        }
+        let pattern = parent
+            .child_by_field_name("name")
+            .or_else(|| parent.child_by_field_name("left"))
+            .filter(|pattern| pattern.kind() == "object_pattern" && *pattern != node);
+        if let Some(pattern) = pattern {
+            fields(pattern, key, &file.source, out);
+        }
+        return;
+    }
+}
+
 /// Visits nodes of one unit, skipping nested definitions (they are separate
-/// units) but entering lambdas, which may have no callable of their own.
+/// units) but entering lambdas, which may have no callable of their own, and
+/// JavaScript closures `is_unit` knows no unit for.
 fn scan_unit(
     node: Node<'_>,
     module: bool,
     language: AnalysisLanguage,
+    is_unit: &dyn Fn(Node<'_>) -> bool,
     visit: &mut dyn FnMut(Node<'_>),
 ) {
     fn walk(
@@ -4303,10 +4753,12 @@ fn scan_unit(
         root: bool,
         module: bool,
         language: AnalysisLanguage,
+        is_unit: &dyn Fn(Node<'_>) -> bool,
     ) {
         let kind = language.lower(node);
-        let nested_closure =
-            language != AnalysisLanguage::Python && kind == FlowKind::Closure;
+        let nested_closure = language != AnalysisLanguage::Python
+            && kind == FlowKind::Closure
+            && is_unit(node);
         if !root
             && (matches!(
                 kind,
@@ -4321,10 +4773,10 @@ fn scan_unit(
         visit(node);
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            walk(child, visit, false, module, language);
+            walk(child, visit, false, module, language, is_unit);
         }
     }
-    walk(node, visit, true, module, language);
+    walk(node, visit, true, module, language, is_unit);
 }
 
 // ---------------------------------------------------------------------------
@@ -8595,6 +9047,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             let Some(summary) = self.e.summaries.borrow().get(&id).cloned() else {
                 continue;
             };
+            self.e.note_carrier(id, &summary);
             let returned = summary.ret.all();
             if !returned
                 .0
@@ -9687,7 +10140,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         .map(|node| {
             let mut generator = false;
             let language = self.e.files[&function.file].language;
-            scan_unit(node, false, language, &mut |inner| {
+            scan_unit(node, false, language, &|_| true, &mut |inner| {
                 generator |= inner.kind() == "yield";
             });
             if generator {
@@ -9809,6 +10262,12 @@ impl<'e, 'a> Frame<'e, 'a> {
         live: bool,
         line: u32,
     ) -> Value {
+        // An inlined body may hold a source itself, and a lambda's enclosing
+        // function is not known here.
+        if function.is_none_or(|function| self.e.carriers.borrow().contains(&function.id))
+        {
+            self.e.carried.set(true);
+        }
         let mut child = Frame::new(
             self.e,
             self.unit,
@@ -10002,6 +10461,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         let Some(summary) = self.e.summaries.borrow().get(&id).cloned() else {
             return Value::default();
         };
+        self.e.note_carrier(id, &summary);
         let name = self.e.qualified(id);
         let mut steps_in: Vec<Option<Rc<StepData>>> = vec![None; bound.len()];
         let mut step_in = |frame: &Frame<'e, 'a>, index: usize| -> Rc<StepData> {
