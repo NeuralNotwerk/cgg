@@ -585,10 +585,16 @@ fn library_of(lang: &str, module: &str, class: Class) -> String {
         "java" | "kotlin" | "scala" | "groovy" => {
             let mut s = segs(&['.']);
             // A static import names a member of a type
-            // (`org.junit.Assert.fail`): the package is what precedes it.
+            // (`org.junit.Assert.fail`), a Kotlin one may name a top-level
+            // function or property (`androidx.lifecycle.viewModelScope`;
+            // Kotlin packages have no capitals): the package is what
+            // precedes it.
             if let Some(ty) = s
                 .iter()
-                .position(|l| l.starts_with(char::is_uppercase))
+                .position(|l| {
+                    l.starts_with(char::is_uppercase)
+                        || (lang == "kotlin" && l.contains(char::is_uppercase))
+                })
                 .filter(|&n| n > 0)
             {
                 s.truncate(ty);

@@ -604,3 +604,35 @@ fn external_leaves_hold_no_expression() {
     }
     assert!(leaves > 0, "no external leaves in {out}");
 }
+
+/// A static import, and a Kotlin import of a top-level name, name a
+/// member: the library is the package, as for the type's own import.
+#[test]
+fn an_imported_member_is_not_part_of_its_library() {
+    let got = sites(&[
+        (
+            "demo/T.java",
+            "package demo;\nimport static org.junit.Assert.fail;\nclass T {\n\
+             \x20 void go() {\n    fail(\"x\");\n  }\n}\n",
+        ),
+        (
+            "demo/V.kt",
+            "package demo\nimport androidx.lifecycle.viewModelScope\n\
+             import kotlinx.coroutines.withContext\nclass V {\n  fun go() {\n\
+             \x20   viewModelScope.launch(1)\n    withContext(1)\n  }\n}\n",
+        ),
+    ]);
+    for (line, want) in [
+        (5, "org.junit :: Assert.fail (selective-import)"),
+        (
+            6,
+            "androidx.lifecycle :: viewModelScope.launch (qualified-import)",
+        ),
+        (7, "kotlinx.coroutines :: withContext (selective-import)"),
+    ] {
+        assert!(
+            got.iter().any(|(_, l, s)| *l == line && s == want),
+            "missing {line} {want} in {got:#?}"
+        );
+    }
+}
