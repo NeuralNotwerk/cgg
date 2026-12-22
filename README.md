@@ -1292,6 +1292,11 @@ different paths, or CI and a laptop, produce identical ids.
 > the qualified names and the ids hashed from them. A test-directory name
 > above the root also classed every file as test code. Fixed in 0.19.0.
 
+Manifests above the root (`package.json`, `go.mod`, `Cargo.toml`, tsconfig,
+Deno and pubspec files) are read only up to the directory holding `.git`.
+A subdirectory scanned outside any repository is named by its own files
+alone. Inside the root, files that are ignored or symlinks are not read.
+
 The same callable therefore keeps the same id across runs of the same
 tree, and adding, removing or editing an *unrelated* file no longer
 renumbers it — so two runs are diffable. Two caveats. Ids are **not**
@@ -2585,7 +2590,8 @@ with rather than taken on trust.
 ### Roots and accepted findings
 
 `cgg-deadcode.toml`, discovered by searching upward from each analyzed
-path and then from the working directory:
+path and then from the working directory (one that is a symlink out of its
+repository is refused; name it with `--roots`):
 
 ```toml
 # Entry points: a match is live, and so is everything it calls.
