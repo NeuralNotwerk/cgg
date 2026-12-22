@@ -1251,8 +1251,25 @@ pub fn link_file_with_cap(
         // Candidate defs by simple-name match in this file — or, for an
         // Erlang `m:f(…)` naming this file's own module, by qualified name.
         let erlang_own = facts.language == "erlang" && rref.name.contains(':');
-        let mut candidates: Vec<(u32, &DefRecord)> = facts
-            .definitions
+        // A TypeScript namespace member, settled by scope: the callee is
+        // its definition here, or another file's (cross-file binds it), or
+        // nothing callable. None of the readings by name below applies.
+        let settled: Option<Vec<(u32, &DefRecord)>> = facts.ns_calls.get(&ri).map(|ns| {
+            ns.defs
+                .iter()
+                .filter(|(file, _)| *file == facts.file)
+                .filter_map(|(_, start)| defs_at.get(start))
+                .flatten()
+                .map(|&i| (i, &facts.definitions[i as usize]))
+                .filter(|(_, d)| d.qualified_name == ns.qn)
+                .collect()
+        });
+        let by_name = if settled.is_some() {
+            &[]
+        } else {
+            facts.definitions.as_slice()
+        };
+        let mut candidates: Vec<(u32, &DefRecord)> = by_name
             .iter()
             .enumerate()
             .filter(|(_, d)| {
@@ -2136,19 +2153,8 @@ pub fn link_file_with_cap(
             let keep = candidates[pos];
             candidates = vec![keep];
         }
-        // A TypeScript namespace member, settled by scope: the callee is
-        // its definition here, or another file's (cross-file binds it), or
-        // nothing callable.
-        if let Some(ns) = facts.ns_calls.get(&ri) {
-            candidates = ns
-                .defs
-                .iter()
-                .filter(|(file, _)| *file == facts.file)
-                .filter_map(|(_, start)| defs_at.get(start))
-                .flatten()
-                .map(|&i| (i, &facts.definitions[i as usize]))
-                .filter(|(_, d)| d.qualified_name == ns.qn)
-                .collect();
+        if let Some(settled) = settled {
+            candidates = settled;
             (shadowed_by_local, lexically_hidden) = (false, false);
             (member_doubt, dispatch_guess) = (false, false);
             methods_out_of_scope = 0;
