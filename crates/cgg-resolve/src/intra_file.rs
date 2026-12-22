@@ -1118,6 +1118,14 @@ pub fn link_file_with_cap(
             .get(&(facts.file, cgg_core::MODULE_SCOPE_DEF_INDEX))
             .copied()
     });
+    // Definitions by start byte, for the calls `ts_namespaces` settled.
+    let mut defs_at: std::collections::HashMap<u32, Vec<u32>> =
+        std::collections::HashMap::new();
+    if !facts.ns_calls.is_empty() {
+        for (i, d) in facts.definitions.iter().enumerate() {
+            defs_at.entry(d.start_byte).or_default().push(i as u32);
+        }
+    }
     // Call sites by callee name, sorted by byte: what a local's
     // initializer calls (WS33).
     let mut calls_named: std::collections::HashMap<&str, Vec<u32>> =
@@ -2132,15 +2140,14 @@ pub fn link_file_with_cap(
         // its definition here, or another file's (cross-file binds it), or
         // nothing callable.
         if let Some(ns) = facts.ns_calls.get(&ri) {
-            candidates = facts
-                .definitions
+            candidates = ns
+                .defs
                 .iter()
-                .enumerate()
-                .filter(|(_, d)| {
-                    d.qualified_name == ns.qn
-                        && ns.defs.contains(&(facts.file, d.start_byte))
-                })
-                .map(|(i, d)| (i as u32, d))
+                .filter(|(file, _)| *file == facts.file)
+                .filter_map(|(_, start)| defs_at.get(start))
+                .flatten()
+                .map(|&i| (i, &facts.definitions[i as usize]))
+                .filter(|(_, d)| d.qualified_name == ns.qn)
                 .collect();
             (shadowed_by_local, lexically_hidden) = (false, false);
             (member_doubt, dispatch_guess) = (false, false);

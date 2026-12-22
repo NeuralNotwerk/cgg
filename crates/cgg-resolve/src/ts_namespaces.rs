@@ -9,7 +9,7 @@
 //! others. The answer goes on the reference ([`FileFacts::ns_calls`]), which
 //! the intra-file and cross-file linkers bind as it stands. A namespace the
 //! file imports (`import { A } from './a'`) is the module lookup's
-//! (`modules`), which asks [`hidden_member`] what an export path may reach.
+//! (`modules`), which asks [`FileNamespaces`] what an export path may reach.
 
 use std::collections::HashMap;
 
@@ -59,6 +59,10 @@ struct Index<'a> {
     /// Functions nested in a callable, by file and name: the spans of the
     /// callables holding them.
     nested: HashMap<(usize, &'a str), Vec<(u32, u32)>>,
+    /// The names each file declares outside every namespace.
+    top: HashMap<(usize, &'a str), Vec<&'a TsMemberKind>>,
+    /// Each file's npm package.
+    packages: Vec<&'a str>,
 }
 
 /// A file's calls being settled.
@@ -118,6 +122,8 @@ impl<'a> Index<'a> {
             members: HashMap::new(),
             defs: HashMap::new(),
             nested: HashMap::new(),
+            top: HashMap::new(),
+            packages: facts.iter().map(package_of).collect(),
         };
         for (fi, f) in facts.iter().enumerate() {
             // The file's own scope alone declares no namespace.
@@ -175,12 +181,23 @@ impl<'a> Index<'a> {
                 open.push(span);
             }
         }
-        (!ix.blocks.is_empty()).then_some(ix)
+        if ix.blocks.is_empty() {
+            return None;
+        }
+        for (fi, f) in facts.iter().enumerate() {
+            for m in f.ts_scopes.first().into_iter().flat_map(|s| &s.members) {
+                ix.top
+                    .entry((fi, m.name.as_str()))
+                    .or_default()
+                    .push(&m.kind);
+            }
+        }
+        Some(ix)
     }
 
     fn space(&self, file: usize, s: &TsScope) -> Space<'a> {
         if s.global {
-            Space::Global(package_of(&self.facts[file]))
+            Space::Global(self.packages[file])
         } else {
             Space::File(file)
         }
@@ -225,6 +242,11 @@ impl<'a> Index<'a> {
             .map_or(&[], |v| v.as_slice())
     }
 
+    /// The kinds the file gives `name` outside every namespace.
+    fn top_kinds<'s>(&'s self, file: usize, name: &'s str) -> &'s [&'a TsMemberKind] {
+        self.top.get(&(file, name)).map_or(&[], |v| v.as_slice())
+    }
+
     /// The kinds namespace `path` gives `name`, as code in the blocks
     /// `own` sees it; empty when it declares none they see.
     fn kinds(
@@ -258,11 +280,11 @@ impl<'a> Index<'a> {
         }
         let f = &self.facts[file];
         let top = f.ts_scopes.first()?;
-        if top.members.iter().any(|m| m.name == head) {
+        if !self.top_kinds(file, head).is_empty() {
             return Some((self.space(file, top), ""));
         }
         // A namespace another script file, or a `declare global`, holds.
-        let global = Space::Global(package_of(f));
+        let global = Space::Global(self.packages[file]);
         (self.known(global, head).is_some() && !imports_name(f, head))
             .then_some((global, ""))
     }
@@ -282,14 +304,7 @@ impl<'a> Index<'a> {
             let kinds: Vec<&TsMemberKind> = if path.is_empty() {
                 // The file's own declaration; another file's is a
                 // namespace, or it would not have been found.
-                self.facts[file]
-                    .ts_scopes
-                    .first()
-                    .into_iter()
-                    .flat_map(|s| &s.members)
-                    .filter(|m| m.name == *seg)
-                    .map(|m| &m.kind)
-                    .collect()
+                self.top_kinds(file, seg).to_vec()
             } else {
                 self.kinds(space, &path, seg, own)
             };
@@ -555,11 +570,7 @@ impl<'a> Index<'a> {
                 .declared(space, outer, name)
                 .iter()
                 .any(|(_, m)| is_class(&m.kind)),
-            None => self.facts[file].ts_scopes.first().is_some_and(|s| {
-                s.members
-                    .iter()
-                    .any(|m| m.name == path && is_class(&m.kind))
-            }),
+            None => self.top_kinds(file, path).iter().any(|k| is_class(k)),
         }
     }
 }
@@ -614,55 +625,79 @@ fn settle_with(
     }
 }
 
-/// Whether code outside the file cannot name the callable `qn` starting at
-/// `start` through the file's namespaces: one on its path declares the next
-/// name without exporting it, or holds a function it does not declare (one
-/// an expression in it names). A method of a class merged with a namespace
-/// is no name of the namespace.
-pub(crate) fn hidden_member(f: &FileFacts, qn: &str, start: u32) -> bool {
-    if f.ts_scopes.len() < 2 {
-        return false;
-    }
-    qn.match_indices('.').any(|(i, _)| {
-        let (path, rest) = (&qn[..i], &qn[i + 1..]);
-        let name = rest.split('.').next().unwrap_or(rest);
-        let mut blocks = f.ts_scopes.iter().filter(|s| s.path == path).peekable();
-        if blocks.peek().is_none() {
-            return false;
-        }
-        let mut declared = false;
-        for m in blocks.flat_map(|s| &s.members).filter(|m| m.name == name) {
-            if m.exported {
-                return false;
-            }
-            declared = true;
-        }
-        declared
-            || f.definitions
-                .iter()
-                .find(|d| d.start_byte == start && d.qualified_name == qn)
-                .is_some_and(is_function)
-    })
+/// How a namespace declares a name, over all its blocks.
+#[derive(Debug, Default)]
+struct Declaration {
+    exported: bool,
+    class: bool,
 }
 
-/// Whether the file writes the namespace `path` whole: a name it does not
-/// export is no member of it. Not an ambient one, whose members are written
-/// elsewhere, nor one merged with a class, which may inherit them.
-pub(crate) fn declares(f: &FileFacts, path: &str) -> bool {
-    let (outer, name) = path.rsplit_once('.').unwrap_or(("", path));
-    let mut blocks = f
-        .ts_scopes
-        .iter()
-        .filter(|s| !s.path.is_empty() && s.path == path)
-        .peekable();
-    blocks.peek().is_some()
-        && !blocks.any(|s| s.ambient)
-        && !f
-            .ts_scopes
-            .iter()
-            .filter(|s| s.path == outer)
-            .flat_map(|s| &s.members)
-            .any(|m| m.name == name && matches!(m.kind, TsMemberKind::Class))
+/// The namespaces a file writes, indexed for the module lookup.
+#[derive(Debug)]
+pub(crate) struct FileNamespaces<'a> {
+    /// Path to whether a block of it is ambient.
+    ambient: HashMap<&'a str, bool>,
+    /// What each path declares, by path (empty: the file) and name.
+    members: HashMap<(&'a str, &'a str), Declaration>,
+}
+
+impl<'a> FileNamespaces<'a> {
+    /// `None` when the file writes no namespace.
+    pub(crate) fn of(f: &'a FileFacts) -> Option<Self> {
+        if f.ts_scopes.len() < 2 {
+            return None;
+        }
+        let mut ambient: HashMap<&'a str, bool> = HashMap::new();
+        let mut members: HashMap<(&'a str, &'a str), Declaration> = HashMap::new();
+        for s in &f.ts_scopes {
+            if !s.path.is_empty() {
+                *ambient.entry(&s.path).or_default() |= s.ambient;
+            }
+            for m in &s.members {
+                let d = members.entry((&s.path, &m.name)).or_default();
+                d.exported |= m.exported;
+                d.class |= matches!(m.kind, TsMemberKind::Class);
+            }
+        }
+        Some(Self { ambient, members })
+    }
+
+    /// Whether code outside the file cannot name the callable `qn` through
+    /// the namespaces: one on its path declares the next name without
+    /// exporting it, or holds a function it does not declare (one an
+    /// expression in it names). A method of a class merged with a namespace
+    /// is no name of the namespace.
+    pub(crate) fn hides(&self, qn: &str, function: bool) -> bool {
+        qn.match_indices('.').any(|(i, _)| {
+            let (path, rest) = (&qn[..i], &qn[i + 1..]);
+            let name = rest.split('.').next().unwrap_or(rest);
+            self.ambient.contains_key(path)
+                && match self.members.get(&(path, name)) {
+                    Some(d) => !d.exported,
+                    None => function,
+                }
+        })
+    }
+
+    /// Whether the file writes the namespace `path` whole: a name it does
+    /// not export is no member of it. Not an ambient one, whose members are
+    /// written elsewhere, nor one merged with a class, which may inherit
+    /// them.
+    pub(crate) fn declares(&self, path: &str) -> bool {
+        self.ambient.get(path) == Some(&false)
+            && self
+                .members
+                .get(&path.rsplit_once('.').unwrap_or(("", path)))
+                .is_none_or(|d| !d.class)
+    }
+
+    /// Whether the function `qn` is a namespace's own, not a class's or a
+    /// nested one's.
+    pub(crate) fn holds_function(&self, qn: &str) -> bool {
+        qn.rsplit_once('.').is_some_and(|(path, name)| {
+            self.ambient.contains_key(path) && self.members.contains_key(&(path, name))
+        })
+    }
 }
 
 /// Whether a bare call at `site` can name the definition starting at
@@ -673,15 +708,4 @@ pub(crate) fn bare_call_reaches(f: &FileFacts, def: u32, site: u32) -> bool {
         .rev()
         .find(|s| !s.path.is_empty() && s.start_byte <= def && def < s.end_byte)
         .is_none_or(|s| s.start_byte <= site && site < s.end_byte)
-}
-
-/// Whether the function `qn` of the file is a namespace's own, not a
-/// class's or a nested one's.
-pub(crate) fn is_namespace_function(f: &FileFacts, qn: &str) -> bool {
-    qn.rsplit_once('.').is_some_and(|(path, name)| {
-        f.ts_scopes
-            .iter()
-            .filter(|s| !s.path.is_empty() && s.path == path)
-            .any(|s| s.members.iter().any(|m| m.name == name))
-    })
 }

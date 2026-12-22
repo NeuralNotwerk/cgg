@@ -34,6 +34,7 @@ use cgg_core::{
 };
 
 use crate::heads::WorkspaceVocab;
+use crate::ts_namespaces::FileNamespaces;
 
 /// Re-export chains longer than this are not followed (a cycle is cut by
 /// the visited set first).
@@ -212,8 +213,11 @@ pub(crate) struct ModuleIndex<'a> {
     go_imports: HashMap<FileId, Vec<(String, String, bool)>>,
     /// The file each indexed callable is declared in.
     file_of: HashMap<CallableId, FileId>,
-    /// JS/TS callables' start bytes, for [`Self::definitions_at`].
-    start_of: HashMap<CallableId, u32>,
+    /// TypeScript callables' start bytes, for [`Self::definitions_at`],
+    /// and whether each is a function.
+    start_of: HashMap<CallableId, (u32, bool)>,
+    /// The TypeScript namespaces of the files that write any.
+    ts_namespaces: HashMap<FileId, FileNamespaces<'a>>,
     /// Lua: module name's last segment (a file stem, or the directory of
     /// an `init.lua`) → each file's path segments as a module path
     /// (`a/b.lua` and `a/b/init.lua` are both `a.b`).
@@ -252,6 +256,10 @@ impl<'a> ModuleIndex<'a> {
         let mut ix = ModuleIndex {
             js_alias_prefixes: vocab.js_alias_prefixes.clone(),
             js_known_packages: vocab.npm_packages.clone(),
+            ts_namespaces: facts
+                .iter()
+                .filter_map(|f| Some((f.file, FileNamespaces::of(f)?)))
+                .collect(),
             ..ModuleIndex::default()
         };
         let mut per_file: HashMap<FileId, Vec<(u32, u32, CallableId)>> = HashMap::new();
@@ -280,7 +288,10 @@ impl<'a> ModuleIndex<'a> {
                 ix.js_owners.insert((c.file, owner));
             }
             if c.language == "typescript" {
-                ix.start_of.insert(c.id, c.start_byte);
+                ix.start_of.insert(
+                    c.id,
+                    (c.start_byte, c.kind == cgg_core::CallableKind::Function),
+                );
             }
             // A synthetic callable (`--module-scope-calls`' `<module>`,
             // which spans the whole file) encloses nothing: as a parent it
@@ -1095,7 +1106,9 @@ impl<'a> ModuleIndex<'a> {
         let mut out: Vec<CallableId> = Vec::new();
         for (file, start) in defs {
             for id in self.by_file_qn.get(&(*file, qn)).into_iter().flatten() {
-                if self.start_of.get(id) == Some(start) && !out.contains(id) {
+                if self.start_of.get(id).is_some_and(|(s, _)| s == start)
+                    && !out.contains(id)
+                {
                     out.push(*id);
                 }
             }
@@ -1154,26 +1167,24 @@ impl<'a> ModuleIndex<'a> {
     /// Whether the callable `id`, named `qn` in `m`, is a member of a
     /// TypeScript namespace the namespace does not export.
     fn ts_hidden(&self, m: FileId, qn: &str, id: CallableId) -> bool {
-        self.facts.get(&m).is_some_and(|f| {
-            self.start_of
-                .get(&id)
-                .is_some_and(|&at| crate::ts_namespaces::hidden_member(f, qn, at))
+        self.ts_namespaces.get(&m).is_some_and(|ns| {
+            ns.hides(qn, self.start_of.get(&id).is_some_and(|(_, f)| *f))
         })
     }
 
     /// Whether `n` is a function a TypeScript namespace declares.
     pub(crate) fn ts_namespace_function(&self, n: &cgg_core::CallableNode) -> bool {
-        self.facts.get(&n.file).is_some_and(|f| {
-            crate::ts_namespaces::is_namespace_function(f, &n.qualified_name)
-        })
+        self.ts_namespaces
+            .get(&n.file)
+            .is_some_and(|ns| ns.holds_function(&n.qualified_name))
     }
 
     /// Whether `m` declares the TypeScript namespace `path`: its members
     /// are known, so a miss there is one.
     fn ts_namespace(&self, m: FileId, path: &str) -> bool {
-        self.facts
+        self.ts_namespaces
             .get(&m)
-            .is_some_and(|f| crate::ts_namespaces::declares(f, path))
+            .is_some_and(|ns| ns.declares(path))
     }
 
     /// What `m` exports as `path.name` (`path` empty: the export `name`
