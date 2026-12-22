@@ -32,6 +32,9 @@ pub struct CppTables {
     bases: HashMap<String, Vec<String>>,
     /// Type alias → the bare names it stands for, every file's kept.
     aliases: HashMap<String, Vec<String>>,
+    /// The other names the run gives a scope or a type: an owner no class
+    /// is recorded for (its head is a macro), an object-like macro.
+    scopes: HashSet<String>,
 }
 
 impl CppTables {
@@ -53,6 +56,10 @@ impl CppTables {
                     slot.push(to.to_string());
                 }
             }
+            t.scopes
+                .extend(f.macro_aliases.iter().map(|m| m.name.clone()));
+            t.scopes
+                .extend(f.field_types.iter().map(|x| x.owner.clone()));
             for c in &f.classes {
                 t.classes.insert(named_scopes(&c.class_qn));
                 t.add_bases(cpp_class_name(&c.class_qn), &c.base_types);
@@ -61,6 +68,7 @@ impl CppTables {
                 let Some(owner) = scope_of(&d.qualified_name) else {
                     continue;
                 };
+                t.scopes.insert(cpp_class_name(owner).to_string());
                 if d.class_member {
                     t.members.extend(id_of(f, i));
                     t.classes.insert(named_scopes(owner));
@@ -85,6 +93,13 @@ impl CppTables {
         for b in bases {
             crate::cross_file::push_bare_base(slot, b);
         }
+    }
+
+    /// Whether the run says anything of a type of this bare name.
+    pub(crate) fn names_type(&self, name: &str) -> bool {
+        self.by_name.contains_key(name)
+            || self.aliases.contains_key(name)
+            || self.scopes.contains(name)
     }
 
     pub(crate) fn aliases(&self) -> &HashMap<String, Vec<String>> {

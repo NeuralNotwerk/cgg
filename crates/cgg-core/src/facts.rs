@@ -908,6 +908,9 @@ pub struct FileFacts {
     /// C++: the file's `using` declarations and directives ([`CppUsing`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cpp_using: Vec<CppUsing>,
+    /// C++: the type parameters of the file's templates (`T`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpp_type_params: Vec<String>,
     /// C++: the calls written from the global scope (`::f()`, `::A::f()`),
     /// by site byte and called name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1853,6 +1856,9 @@ pub struct MacroAlias {
     pub name: String,
     /// Replacement tokens as written, whitespace-collapsed.
     pub replacement: String,
+    /// C++ type alias: the namespaces and classes it is declared in.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope: String,
 }
 
 /// One address-taken member, with the table it was stored into.
@@ -1996,6 +2002,7 @@ impl FileFacts {
             unified_decls: Vec::new(),
             constructions: Vec::new(),
             cpp_using: Vec::new(),
+            cpp_type_params: Vec::new(),
             cpp_rooted: Vec::new(),
             type_aliases: Vec::new(),
             untyped_receivers: Vec::new(),

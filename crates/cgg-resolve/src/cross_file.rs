@@ -4785,6 +4785,8 @@ pub fn resolve(
                 // A typed C++ receiver whose lookup found nothing falls back
                 // to the receiver as written — exactly what 0.8.5 resolved
                 // it with — and anything that finds is a guess, so medium.
+                // A type nothing in the run names (`QString`, a class of a
+                // library) has none of its members in the tree.
                 let mut untyped_fallback = false;
                 let resolved = match resolved {
                     // Zig (WS14b): a receiver typed as something the
@@ -4792,7 +4794,10 @@ pub fn resolve(
                     // `const T = Fn(…)` alias) is read as written; a type
                     // that was followed and refused, or led out of the
                     // tree, stands.
-                    None if lang == "cpp"
+                    None if (lang == "cpp"
+                        && (r.weak_receiver_type
+                            || facts.cpp_type_params.contains(&r.receiver_hint)
+                            || cpp_tables.names_type(&r.receiver_hint)))
                         || (lang == "zig"
                             && refused_module.is_none()
                             && external.is_none())

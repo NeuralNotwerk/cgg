@@ -894,6 +894,7 @@ impl<'a> Walker<'a> {
                     self.facts.type_aliases.push(cgg_core::MacroAlias {
                         name: owner,
                         replacement: t,
+                        scope: String::new(),
                     });
                 }
                 continue;

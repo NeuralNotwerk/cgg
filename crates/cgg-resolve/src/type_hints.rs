@@ -781,11 +781,47 @@ pub fn kotlin_type_alias_index(all_facts: &[FileFacts]) -> HashMap<String, Strin
 
 fn alias_index_of(all_facts: &[FileFacts], language: &str) -> HashMap<String, String> {
     let mut raw: HashMap<String, String> = HashMap::new();
+    // C++: the scopes that declare a class of a name. An alias of the same
+    // name is kept apart by scope (see `cpp_alias_target`).
+    let mut class_scopes: HashMap<&str, Vec<String>> = HashMap::new();
+    for c in all_facts
+        .iter()
+        .filter(|f| language == "cpp" && f.language == language)
+        .flat_map(|f| &f.classes)
+    {
+        let qn = crate::cpp_scope::named_scopes(&c.class_qn);
+        let scope = qn.rsplit_once("::").map_or("", |(s, _)| s).to_string();
+        class_scopes
+            .entry(crate::cross_file::cpp_class_name(&c.class_qn))
+            .or_default()
+            .push(scope);
+    }
+    let is_class = |scope: &str| {
+        let (outer, name) = scope.rsplit_once("::").unwrap_or(("", scope));
+        class_scopes
+            .get(name)
+            .is_some_and(|s| s.iter().any(|s| s == outer))
+    };
+    let mut rivals: HashMap<String, String> = HashMap::new();
     for facts in all_facts {
         if facts.language != language {
             continue;
         }
         for a in &facts.type_aliases {
+            if let Some(declared) = class_scopes.get(a.name.as_str()) {
+                let scope = crate::cpp_scope::named_scopes(&a.scope);
+                let same = declared.contains(&scope);
+                if let Some(stem) = alias_stem(&a.replacement).filter(|_| !same) {
+                    let within = scope.rsplit("::").next().unwrap_or("");
+                    rivals
+                        .entry(format!("{within}::{}", a.name))
+                        .or_insert(stem);
+                }
+                if same || !is_class(&scope) {
+                    rivals.insert(a.name.clone(), a.name.clone());
+                }
+                continue;
+            }
             let target = if language == "kotlin" {
                 // `a.b.Foo<T>?`: the dotted path's last segment.
                 let t = a.replacement.split('<').next().unwrap_or("");
@@ -817,7 +853,33 @@ fn alias_index_of(all_facts: &[FileFacts], language: &str) -> HashMap<String, St
             out.insert(name.clone(), cur.clone());
         }
     }
+    for (name, stem) in rivals {
+        let ty = out.get(&stem).cloned().unwrap_or(stem);
+        out.insert(name, ty);
+    }
     out
+}
+
+/// What a C++ type `ty`, written inside `caller`, names through
+/// [`type_alias_index`], and whether that is a guess. An alias sharing its
+/// name with a class of another scope is entered as `Scope::Name` and read
+/// from inside that scope only; one a class may stand for (the arms of an
+/// `#if`, or another namespace's) is entered as itself.
+fn cpp_alias_target<'a>(
+    aliases: &'a HashMap<String, String>,
+    ty: &str,
+    caller: Option<&str>,
+) -> Option<(&'a str, bool)> {
+    let scoped = caller.into_iter().flat_map(|qn| qn.rsplit("::").skip(1));
+    scoped
+        .map(|scope| scope.split('<').next().unwrap_or(scope))
+        .find_map(|scope| aliases.get(&format!("{scope}::{ty}")))
+        .map(|target| (target.as_str(), false))
+        .or_else(|| {
+            aliases
+                .get(ty)
+                .map(|target| (target.as_str(), target == ty))
+        })
 }
 
 fn alias_stem(target: &str) -> Option<String> {
@@ -2228,6 +2290,12 @@ fn propagate_file_types(
             .iter()
             .any(|f| f.field == field && f.type_name == ty)
     };
+    // C++: what the scopes around a site bind a name to, where the
+    // plugin's locals table knows.
+    let cpp_bound = |name: &str, arrow: bool, site: u32| {
+        let table = file_locals.get_or_init(|| crate::scope::FileLocals::build(facts));
+        cpp_bound_local(facts, table, local_index_of(), &spans, name, arrow, site)
+    };
     for (i, rref) in facts.references.iter().enumerate() {
         let rh = rref.receiver_hint.as_str();
         // A cast or construction receiver is already its type.
@@ -2336,7 +2404,12 @@ fn propagate_file_types(
                 &type_map,
                 fields,
                 macros,
+                &|name, deref| cpp_bound(name, deref, rref.site_byte),
             ) {
+                let base = rh.split(['.', '-']).next().unwrap_or(rh).trim();
+                if matches!(cpp_bound(base, false, rref.site_byte), CppBound::Guess(_)) {
+                    weak.insert(i);
+                }
                 rewrites.push((i, ty));
             }
             continue;
@@ -2454,7 +2527,14 @@ fn propagate_file_types(
                 rewrites.push((i, ty.clone()));
                 continue;
             }
-            if let Some(ty) = aliases.get(rh) {
+            // `const Q& type` is a variable, whatever `using type = T;`
+            // says elsewhere.
+            if let Some(ty) = aliases.get(rh)
+                && ty != rh
+                && !file_locals
+                    .get_or_init(|| crate::scope::FileLocals::build(facts))
+                    .binds(rh, rref.site_byte)
+            {
                 rewrites.push((i, ty.clone()));
                 continue;
             }
@@ -2497,6 +2577,27 @@ fn propagate_file_types(
         {
             continue;
         }
+
+        // C++: a lambda's parameter, or a local of a block or a lambda's
+        // body, hides the parameter or local of the name around it. One of
+        // no known type is not that outer one either.
+        let cpp_binding = if cpp {
+            cpp_bound(rh, rref.arrow, rref.site_byte)
+        } else {
+            CppBound::Unknown
+        };
+        if let CppBound::Typed(ty) = cpp_binding {
+            rewrites.push((i, ty.to_string()));
+            continue;
+        }
+        if let CppBound::Guess(ty) = cpp_binding
+            && return_types.guess_reaches(&facts.language, ty, &rref.name)
+        {
+            weak.insert(i);
+            rewrites.push((i, ty.to_string()));
+            continue;
+        }
+        let cpp_untyped = matches!(cpp_binding, CppBound::Untyped | CppBound::Guess(_));
 
         // A closure's typed parameter (or a typed pattern) is in scope
         // only over its own span, and shadows every outer binding of the
@@ -2549,6 +2650,7 @@ fn propagate_file_types(
         // signature text is not: Strategy 3 reads them.
         if let Some(enc) = enclosing
             && facts.language != "ql"
+            && !cpp_untyped
             && let Some(&ty) = deref_key
                 .as_deref()
                 .and_then(|k| type_map.get(&(enc.start_byte, k)))
@@ -2610,7 +2712,12 @@ fn propagate_file_types(
                     .and_then(|owner| {
                         fields.get(owner.rsplit("::").next().unwrap_or(owner))
                     })
-                    .and_then(|of| of.get(rh))
+                    .and_then(|of| {
+                        deref_key
+                            .as_deref()
+                            .and_then(|k| of.get(k))
+                            .or_else(|| of.get(rh))
+                    })
                     .filter(|t| t.starts_with(char::is_uppercase))
                     .map(String::as_str)
             } else {
@@ -2639,6 +2746,13 @@ fn propagate_file_types(
             let typed_local = || {
                 facts.local_types.iter().any(|lt| {
                     lt.var_name == rh
+                        && !(cpp
+                            && cpp_out_of_scope(
+                                local_index_of(),
+                                rh,
+                                lt.scope_byte,
+                                rref.site_byte,
+                            ))
                         && enc.start_byte <= lt.scope_byte
                         && lt.scope_byte < enc.end_byte
                 })
@@ -2741,11 +2855,18 @@ fn propagate_file_types(
                     }),
             }
         };
-        let local_ty = if cpp {
-            deref_key
-                .as_deref()
-                .and_then(|k| lookup_local_type(facts, &spans, rref.site_byte, k))
-                .or_else(|| lookup_local_type(facts, &spans, rref.site_byte, rh))
+        let local_ty = if cpp_untyped {
+            None
+        } else if cpp {
+            let ix = local_index_of();
+            let read = |key: &str| {
+                lookup_local_type_where(facts, &spans, rref.site_byte, key, &|lt| {
+                    !cpp_out_of_scope(ix, rh, lt.scope_byte, rref.site_byte)
+                        && call_result_callee(&facts.language, &lt.type_name).is_none()
+                })
+                .map(|(_, ty)| ty)
+            };
+            deref_key.as_deref().and_then(read).or_else(|| read(rh))
         } else if rust {
             // The `let` in scope, unless a later untyped binding hides it.
             // A site with no visible `let` keeps the file-wide answer it
@@ -3090,7 +3211,20 @@ fn propagate_file_types(
         let ty = crate::renames::renamed_type(&renames, &ty).unwrap_or(ty);
         // A local typed `Rect` is a `TRect` when `Rect` is an alias (C++
         // `using`, Kotlin `typealias`; the caller passes each its own).
-        let ty = if matches!(facts.language.as_str(), "cpp" | "kotlin") {
+        let ty = if cpp {
+            let site = facts.references[i].site_byte;
+            let caller = enclosing_def(facts, &spans, site);
+            let caller = caller.map(|d| d.qualified_name.as_str());
+            match cpp_alias_target(aliases, &ty, caller) {
+                Some((target, guess)) => {
+                    if guess {
+                        weak.insert(i);
+                    }
+                    target.to_string()
+                }
+                None => ty,
+            }
+        } else if facts.language == "kotlin" {
             aliases.get(&ty).cloned().unwrap_or(ty)
         } else {
             ty
@@ -5998,15 +6132,16 @@ fn param_name_token(tok: &str) -> Option<&str> {
 /// a local, or an object-like macro already resolved to a type. Each
 /// later piece must be a field of the type so far.
 #[allow(clippy::too_many_arguments)]
-fn member_chain_type(
+fn member_chain_type<'f>(
     rh: &str,
     arrow: bool,
-    facts: &FileFacts,
+    facts: &'f FileFacts,
     spans: &SpanIndex,
     site_byte: u32,
     type_map: &HashMap<(u32, &str), &str>,
     fields: &HashMap<String, HashMap<String, String>>,
     macros: &HashMap<String, String>,
+    bound: &dyn Fn(&str, bool) -> CppBound<'f>,
 ) -> Option<String> {
     // Each piece with the operator that follows it: `a->b.c` is `a` `->`,
     // `b` `.`, then `c` followed by the call's own operator. A piece
@@ -6037,6 +6172,12 @@ fn member_chain_type(
         enclosing.and_then(|d| {
             crate::names::owner_from_qn(&d.qualified_name).map(str::to_string)
         })?
+    } else if let CppBound::Typed(local_ty) | CppBound::Guess(local_ty) =
+        bound(base, base_deref)
+    {
+        local_ty.to_string()
+    } else if matches!(bound(base, base_deref), CppBound::Untyped) {
+        return None;
     } else if let Some(enc) = enclosing
         && let Some(&param_ty) = base_deref
             .then(|| deref_name(base))
@@ -6662,6 +6803,75 @@ fn bound_local<'a>(
         .map_or(BoundLocal::Untyped, |lt| {
             BoundLocal::Typed(lt.type_name.as_str())
         })
+}
+
+/// What the scopes around a C++ site bind a name to (see
+/// [`cpp_bound_local`]).
+#[derive(Clone, Copy)]
+enum CppBound<'a> {
+    /// A lambda's parameter or a local, and the type it is declared with.
+    Typed(&'a str),
+    /// One whose declaration names no class (`auto x`), and the type every
+    /// other `x` of the file that has one is declared with.
+    Guess(&'a str),
+    /// One of which not even that is known.
+    Untyped,
+    /// The calling function's own parameter, a field, a global, or a name
+    /// the locals table does not hold.
+    Unknown,
+}
+
+/// The type of the C++ lambda parameter or local `name` is bound to at
+/// `site`; `arrow` when it is read through `->`.
+fn cpp_bound_local<'a>(
+    facts: &'a FileFacts,
+    locals: &crate::scope::FileLocals,
+    ix: &LocalIndex<'a>,
+    spans: &SpanIndex,
+    name: &str,
+    arrow: bool,
+    site: u32,
+) -> CppBound<'a> {
+    let Some(b) = locals.binding_decl_at(name, site) else {
+        return CppBound::Unknown;
+    };
+    let deref = arrow.then(|| format!("{name}{DEREF_SUFFIX}"));
+    let keys = || deref.as_deref().into_iter().chain([name]);
+    let ty = if b.param {
+        if enclosing_def(facts, spans, site).is_none_or(|d| d.start_byte == b.start) {
+            return CppBound::Unknown;
+        }
+        keys().find_map(|key| {
+            facts
+                .scoped_types
+                .iter()
+                .find(|st| st.start_byte == b.start && st.name == key)
+                .map(|st| st.type_name.as_str())
+        })
+    } else {
+        keys().find_map(|key| {
+            ix.types(key)
+                .iter()
+                .find(|lt| lt.scope_byte == b.decl)
+                .map(|lt| lt.type_name.as_str())
+        })
+    };
+    ty.filter(|ty| call_result_callee(&facts.language, ty).is_none())
+        .map(CppBound::Typed)
+        .or_else(|| agreed_local_type(facts, ix, name).map(CppBound::Guess))
+        .unwrap_or(CppBound::Untyped)
+}
+
+/// Whether the locals table holds the local `name` declared at `decl` and
+/// it is not in scope at `site` (its block has ended).
+fn cpp_out_of_scope(ix: &LocalIndex<'_>, name: &str, decl: u32, site: u32) -> bool {
+    let mut of_decl = ix
+        .binds(name)
+        .iter()
+        .filter(|b| !b.param && b.decl_byte == decl)
+        .peekable();
+    of_decl.peek().is_some()
+        && !of_decl.any(|b| b.start_byte <= site && site < b.end_byte)
 }
 
 /// Languages whose untyped locals keep the type the file's other locals of
