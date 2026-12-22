@@ -251,7 +251,7 @@ fn read_capped(path: &Path, max_bytes: u64) -> Option<String> {
 /// `path` with `.` dropped and `..` folded into the segment before it,
 /// without touching the file system (the walker's paths are not
 /// canonical: symlinks stay as written).
-fn lexical_normalize(path: &Path) -> PathBuf {
+pub(crate) fn lexical_normalize(path: &Path) -> PathBuf {
     let mut out: Vec<Component<'_>> = Vec::new();
     for c in path.components() {
         match c {

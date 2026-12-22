@@ -22,7 +22,8 @@ use std::path::{Path, PathBuf};
 
 use cgg_core::{FileFacts, ImportRecord};
 
-use crate::{TreeFiles, lexical_normalize};
+use crate::TreeFiles;
+use crate::tree_files::lexical_normalize;
 
 /// A project file larger than this is not read.
 const MAX_PROJECT_BYTES: u64 = 4 << 20;
