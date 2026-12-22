@@ -67,6 +67,7 @@ pub mod framework_gating;
 pub mod frameworks;
 pub mod frameworks_apps_b;
 pub mod frameworks_dotnet_go;
+pub mod frameworks_dotnet_members;
 pub mod frameworks_false_entries;
 pub mod frameworks_false_entries_b;
 pub mod frameworks_js_ui;

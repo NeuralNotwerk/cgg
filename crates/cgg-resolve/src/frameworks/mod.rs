@@ -583,6 +583,21 @@ impl Detection {
             // that can match a path is a cut of that path at a separator,
             // so the candidates are a map lookup per cut instead.
             let mut import_hits: HashSet<usize> = HashSet::new();
+            // A C# base written with its namespace names the framework with
+            // no `using`, as the base a `.razor` file gives its code-behind
+            // does (`cgg_lang::plugins::markup`).
+            if f.language == "csharp" {
+                for b in f.classes.iter().flat_map(|c| &c.base_types) {
+                    let b = b.split(['<', '(']).next().unwrap_or(b);
+                    for key in prefix_keys(b).filter(|k| k.len() < b.len()) {
+                        if let Some(ids) =
+                            prefix_index.get(&("csharp", Cow::Borrowed(key)))
+                        {
+                            import_hits.extend(ids.iter().copied());
+                        }
+                    }
+                }
+            }
             for imp in &f.imports {
                 let raw = imp.path.trim().trim_matches(|c| c == '"' || c == '\'');
                 // An import of the tree's own module is not a framework,
