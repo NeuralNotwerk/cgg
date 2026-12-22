@@ -705,7 +705,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         .then(|| lombok_for(&lombok_files, &cand.path))
                         .filter(|c| !c.is_default());
                     // A view template registers nothing.
+                    let mint_evidence = cgg_lang::MintEvidence::new();
                     let ctx = extract_ctx
+                        .for_mint_evidence(Some(&mint_evidence))
                         .for_wrappers(wrappers)
                         .for_lombok(lombok.as_ref())
                         .for_language(lang)
@@ -724,8 +726,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                                 || cgg_lang::eex::is_eex(&cand.path)
                                 || jinja,
                         );
+                    let file_scope = cgg_lang::enter_file();
                     let mut f =
                         p.extract(&ctx, FileId::new(0), &cand.path, &out.tree, &bytes);
+                    drop(file_scope);
                     // Where the file sits in the tree, before any pass
                     // reads its path (the bridges below key shaders by
                     // it; the settle passes look for `helpers/` and

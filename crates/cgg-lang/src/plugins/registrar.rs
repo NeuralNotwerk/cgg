@@ -262,7 +262,8 @@ pub(crate) fn admits_in(
     context: &str,
     source: &[u8],
 ) -> bool {
-    admits(ctx, context) && mint_evidence_ok(ctx.language, context, source)
+    admits(ctx, context)
+        && mint_evidence_ok(ctx.language, context, source, ctx.mint_evidence())
 }
 
 /// The rules of `language` whose verbs every user is evidence-gated,
@@ -321,7 +322,16 @@ fn evidence_gated_verbs(
 /// quotes one of their `detect` specifiers (`from 'fastify'`,
 /// `require("@hapi/hapi")`) or the call's receiver is named by one
 /// (`fastify.register(…)`).
-pub(crate) fn mint_evidence_ok(language: &str, context: &str, source: &[u8]) -> bool {
+///
+/// Which specifiers the file quotes is worked out once per file through
+/// `memo` (every gated rule of the language at once); without one, each
+/// call works it out again.
+pub(crate) fn mint_evidence_ok(
+    language: &str,
+    context: &str,
+    source: &[u8],
+    memo: Option<&crate::MintEvidence>,
+) -> bool {
     let Some(gated) = evidence_gated_verbs(language) else {
         return true;
     };
@@ -335,15 +345,42 @@ pub(crate) fn mint_evidence_ok(language: &str, context: &str, source: &[u8]) -> 
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+    let scan = || quoted_specifiers(gated, source);
+    let local;
+    let quoted: &[&str] = match memo {
+        Some(m) => m.get_or_init(scan),
+        None => {
+            local = scan();
+            &local
+        }
+    };
+    users
+        .iter()
+        .any(|r| r.detect.iter().any(|d| root == *d || quoted.contains(d)))
+}
+
+/// The `detect` specifiers of the evidence-gated rules in `gated` that
+/// `source` quotes (`'fastify`, `"@hapi/hapi`, a template literal).
+fn quoted_specifiers(
+    gated: &[(String, Vec<&'static cgg_core::frameworks::rules::RuleSpec>)],
+    source: &[u8],
+) -> Vec<&'static str> {
     let text = String::from_utf8_lossy(source);
-    users.iter().any(|r| {
-        r.detect.iter().any(|d| {
-            root == *d
-                || ['\'', '"', '`']
-                    .iter()
-                    .any(|q| text.contains(&format!("{q}{d}")))
-        })
-    })
+    let mut out: Vec<&'static str> = Vec::new();
+    for (_, users) in gated {
+        for r in users {
+            for d in r.detect {
+                if !out.contains(d)
+                    && ['\'', '"', '`']
+                        .iter()
+                        .any(|q| text.contains(&format!("{q}{d}")))
+                {
+                    out.push(d);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Whether a call to a verb of [`cgg_core::frameworks::rules::NAMED_REGISTRATION_VERBS`]
@@ -1286,7 +1323,9 @@ fn constant_route(call: Node, source: &[u8]) -> Option<String> {
     if name.is_empty() {
         return None;
     }
-    let v = crate::channels::string_constant(std::str::from_utf8(source).ok()?, name)?;
+    let v = crate::route_constant(name, || {
+        crate::channels::string_constant(std::str::from_utf8(source).ok()?, name)
+    })?;
     is_url_path(&v).then_some(v)
 }
 

@@ -144,6 +144,13 @@ pub struct ExtractCtx<'a> {
     /// pipeline re-extracts a file that calls a wrapper found in it.
     wrappers: Option<&'a std::collections::HashMap<String, String>>,
 
+    /// One file's memo of the module specifiers of evidence-gated
+    /// registrar rules (`rules::registrars_need_mint_evidence`) that it
+    /// quotes, filled on the first gated verb. Without it every such call
+    /// scans the whole source again, which on a minified bundle with
+    /// hundreds of `.register(…)` calls cost more than a second.
+    mint_evidence: Option<&'a MintEvidence>,
+
     /// The files the walker admitted, for an extractor that reads a file
     /// other than the one it extracts (Angular's `templateUrl`). `None`
     /// (`plain()`, a direct `extract` call) reads no other file.
@@ -426,6 +433,7 @@ impl<'a> ExtractCtx<'a> {
             lombok: None,
             wrappers: None,
             tree_files: None,
+            mint_evidence: None,
         }
     }
 
@@ -496,6 +504,21 @@ impl<'a> ExtractCtx<'a> {
     /// The walked files an extractor may read besides its own file.
     pub fn tree_files(&self) -> Option<&'a TreeFiles> {
         self.tree_files
+    }
+
+    /// The same context with one file's mint-evidence memo (see the
+    /// `mint_evidence` field).
+    #[must_use]
+    pub fn for_mint_evidence(self, mint_evidence: Option<&'a MintEvidence>) -> Self {
+        Self {
+            mint_evidence,
+            ..self
+        }
+    }
+
+    /// The per-file memo [`Self::for_mint_evidence`] set, if any.
+    pub(crate) fn mint_evidence(&self) -> Option<&'a MintEvidence> {
+        self.mint_evidence
     }
 
     /// The same context with the registrar wrappers a file calls (see the
@@ -686,6 +709,7 @@ impl<'a> ExtractCtx<'a> {
             lombok: None,
             wrappers: None,
             tree_files: None,
+            mint_evidence: None,
         }
     }
 
@@ -851,6 +875,66 @@ pub use parser::{ParseOutcome, ParserPool, exceeds_depth};
 /// plugin records no bare value-position name in one either: without
 /// scope evidence its reused short names cannot be told from functions.
 pub const MINIFIED_LINE_BYTES: usize = 2000;
+
+/// One file's extraction scope for whole-source lookups the registrar
+/// code repeats per call: the string constant a route names
+/// (`r.GET(usersPath, h)`). Without it every `client.Get(ctx, id)` in a
+/// generated Go file scanned the whole file again for a constant `ctx`.
+///
+/// [`enter_file`] pushes a fresh memo on this thread and the guard pops it,
+/// so a file whose extraction runs nested inside another's on one thread
+/// (rayon work stealing) gets its own. With no scope open every lookup
+/// computes afresh.
+#[derive(Debug)]
+pub struct FileScope(());
+
+thread_local! {
+    static ROUTE_CONSTANTS: std::cell::RefCell<
+        Vec<std::collections::HashMap<String, Option<String>>>,
+    > = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Open a [`FileScope`] for one file's `extract`; drop it when done.
+#[must_use]
+pub fn enter_file() -> FileScope {
+    ROUTE_CONSTANTS.with(|s| s.borrow_mut().push(std::collections::HashMap::new()));
+    FileScope(())
+}
+
+impl Drop for FileScope {
+    fn drop(&mut self) {
+        ROUTE_CONSTANTS.with(|s| {
+            s.borrow_mut().pop();
+        });
+    }
+}
+
+/// `compute()` for the constant `name`, memoised in the innermost open
+/// [`FileScope`] of this thread.
+pub(crate) fn route_constant(
+    name: &str,
+    compute: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let hit = ROUTE_CONSTANTS.with(|s| s.borrow().last().map(|m| m.get(name).cloned()));
+    match hit {
+        None => compute(),
+        Some(Some(v)) => v,
+        Some(None) => {
+            let v = compute();
+            ROUTE_CONSTANTS.with(|s| {
+                if let Some(m) = s.borrow_mut().last_mut() {
+                    m.insert(name.to_string(), v.clone());
+                }
+            });
+            v
+        }
+    }
+}
+
+/// A per-file memo for [`ExtractCtx::for_mint_evidence`]: build one
+/// (`MintEvidence::new()`) for each file extracted, never share one
+/// between files.
+pub type MintEvidence = std::sync::OnceLock<Vec<&'static str>>;
 
 /// A test of a node's kind, answered by kind id.
 ///
