@@ -605,6 +605,13 @@ impl Cx<'_> {
             .filter(|b| !(bound_here && b.call_result))
     }
 
+    /// Whether `n` is itself a string literal holding no text (`""`), not a
+    /// name bound to one.
+    fn is_empty_literal(&self, n: Node, site: usize) -> bool {
+        self.eval(n, site, MAX_DEPTH)
+            .is_some_and(|b| !b.holes && b.text.trim().is_empty())
+    }
+
     fn assigned_in(
         &self,
         scope: Node,
@@ -1055,6 +1062,10 @@ fn read_call<'t>(
             }
             let name = b.text.trim().replace(['"', '[', ']'], "");
             if name.is_empty()
+            } else if cx.is_empty_literal(v, site) {
+                // `QueryRow("")` sends no statement, and nothing computes
+                // one. A variable that starts empty may be filled later.
+                None
                 || !name.chars().all(|c| {
                     c.is_alphanumeric() || matches!(c, '_' | '.' | '$' | '#' | '@')
                 })
