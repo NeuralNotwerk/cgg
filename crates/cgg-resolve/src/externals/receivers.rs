@@ -466,6 +466,10 @@ impl<'a> Receivers<'a> {
         for l in names {
             for w in l.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
             {
+                // PHP writes the sigil on the name, never on its type.
+                if self.lang == "php" && !w.starts_with('$') {
+                    continue;
+                }
                 let w = w.trim_start_matches('$');
                 if !w.is_empty() {
                     out.insert(w.to_string());
