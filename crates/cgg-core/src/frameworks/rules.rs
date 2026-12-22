@@ -8643,6 +8643,26 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "cgg does not parse `.vue` single-file components, so Nuxt pages, layouts and components (pages/**, layouts/**, components/**) are invisible, and a function exported from composables/** or utils/** that only they call reads as unreferenced. Route middleware and plugins are enumerated under the `nuxt-app` rule. The server handlers of server/api, server/routes and server/middleware (`defineEventHandler(...)`) are enumerated under the `nitro` rule, routed by their file path.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // What a Nuxt app runs around its pages: plugins at startup and route
+    // middleware on navigation, declared through auto-imported functions
+    // (`registrar_paths_for`).
+    RuleSpec {
+        id: "nuxt-app",
+        language: "javascript",
+        kind: TrustKind::Lifecycle,
+        detect: &["nuxt", "@nuxt", "#app", "#imports"],
+        detect_paths: NONE,
+        detect_calls: &["defineNuxtPlugin", "defineNuxtRouteMiddleware"],
+        attributes: NONE,
         registrars: &[
             "defineNuxtPlugin",
             "defineNuxtRouteMiddleware",
@@ -8652,7 +8672,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg does not parse `.vue` single-file components, so Nuxt pages, layouts and components (pages/**, layouts/**, components/**) are invisible, and a function exported from composables/** or utils/** that only they call reads as unreferenced. Route middleware (`defineNuxtRouteMiddleware`) and plugins (`defineNuxtPlugin`) are entered. The server handlers of server/api, server/routes and server/middleware (`defineEventHandler(...)`) are enumerated under the `nitro` rule, routed by their file path.",
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8695,6 +8715,26 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "cgg does not parse `.vue` single-file components, so Nuxt pages, layouts and components (pages/**, layouts/**, components/**) are invisible, and a function exported from composables/** or utils/** that only they call reads as unreferenced. Route middleware and plugins are enumerated under the `nuxt-app` rule. The server handlers of server/api, server/routes and server/middleware (`defineEventHandler(...)`) are enumerated under the `nitro` rule, routed by their file path.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // What a Nuxt app runs around its pages: plugins at startup and route
+    // middleware on navigation, declared through auto-imported functions
+    // (`registrar_paths_for`).
+    RuleSpec {
+        id: "nuxt-app",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["nuxt", "@nuxt", "#app", "#imports"],
+        detect_paths: NONE,
+        detect_calls: &["defineNuxtPlugin", "defineNuxtRouteMiddleware"],
+        attributes: NONE,
         registrars: &[
             "defineNuxtPlugin",
             "defineNuxtRouteMiddleware",
@@ -8704,7 +8744,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg does not parse `.vue` single-file components, so Nuxt pages, layouts and components (pages/**, layouts/**, components/**) are invisible, and a function exported from composables/** or utils/** that only they call reads as unreferenced. Route middleware (`defineNuxtRouteMiddleware`) and plugins (`defineNuxtPlugin`) are entered. The server handlers of server/api, server/routes and server/middleware (`defineEventHandler(...)`) are enumerated under the `nitro` rule, routed by their file path.",
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -34064,7 +34104,12 @@ pub fn registrars_need_mint_evidence(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
         (
-            "fastify" | "hapi" | "cloudflare-agents-schedule" | "react-router-framework",
+            "fastify"
+                | "hapi"
+                | "cloudflare-agents-schedule"
+                | "react-router-framework"
+                | "electron-lifecycle"
+                | "electron-ui",
             "javascript" | "typescript"
         )
     )
@@ -34329,7 +34374,7 @@ pub fn registrar_paths_for(id: &str, language: &str) -> &'static [&'static str] 
         ],
         // `app/plugins/` and `app/middleware/` in Nuxt 4, and a layer's:
         // auto-imported, so the directories are the evidence.
-        ("nuxt", "javascript" | "typescript") => &["plugins/", "middleware/"],
+        ("nuxt-app", "javascript" | "typescript") => &["plugins/", "middleware/"],
         _ => &[],
     }
 }
@@ -34590,7 +34635,7 @@ pub fn registrar_qualifiers(id: &str, language: &str) -> Option<&'static [&'stat
             "vue-lifecycle"
             | "svelte-lifecycle"
             | "nitro"
-            | "nuxt"
+            | "nuxt-app"
             | "react-router-framework",
             "javascript" | "typescript",
         ) => Some(&[""]),
