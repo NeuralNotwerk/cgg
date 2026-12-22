@@ -226,13 +226,38 @@ impl<'a> DartWalker<'a> {
                 let name = node
                     .child_by_field_name("name")
                     .or_else(|| {
+                        let mut c = node.walk();
                         node.child_by_field_name("signature")
+                            // A local function's signature is in no field.
+                            .or_else(|| {
+                                node.named_children(&mut c)
+                                    .find(|n| n.kind() == "function_signature")
+                            })
                             .and_then(|sig| sig.child_by_field_name("name"))
                     })
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
-                if !name.is_empty() {
+                // In a function, or in a closure of a constructor's
+                // initializers or a variable's value.
+                let nested = super::nested_in_function(
+                    node,
+                    &[
+                        "function_declaration",
+                        "local_function_declaration",
+                        "class_member",
+                        "top_level_variable_declaration",
+                    ],
+                    &["class_body", "enum_body", "extension_body"],
+                );
+                // A local function whose block is not known has no node.
+                let local = node.kind() == "local_function_declaration";
+                if !name.is_empty() && (nested.is_some() || !local) {
                     self.record_def(&name, node, DefVariant::FreeFunction);
+                    if let Some(block) = nested
+                        && let Some(d) = self.facts.definitions.last_mut()
+                    {
+                        super::mark_nested(d, block);
+                    }
                 }
                 self.walk_children(node);
                 return;

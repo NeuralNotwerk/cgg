@@ -9,6 +9,7 @@
 //!   class of the tree has the same name.
 //! * Scala import clauses bind each name apart, renames included.
 //! * Scala `Foo(…)` is the `apply` its companion declares.
+//! * A named nested function is called only from the block it is declared in.
 
 use assert_cmd::Command;
 use std::fs;
@@ -382,4 +383,96 @@ fn a_scala_class_with_no_members_reaches_its_base() {
         ("b.scala", "class Other { def run(): Unit = {} }\n"),
     ]);
     c.check("O.c", &["Base.run high"]);
+}
+
+/// Each language: a nested `helper` called in its function, from another
+/// method, through a receiver, and from a sibling block.
+#[test]
+fn nested_functions_are_called_from_their_own_block() {
+    let scala = Calls::of(&[(
+        "a.scala",
+        "class A {\n\
+         \x20 def work(): Unit = {}\n\
+         \x20 def m(): Unit = { def helper(): Unit = { work() }; helper() }\n\
+         \x20 def t(): Unit = { helper() }\n}\n\
+         class B { def u(a: A): Unit = { a.helper(); helper() } }\n\
+         class C { @nowarn // drops f(), g\n\
+         \x20 def r(): Int = {\n\
+         \x20   @nowarn // drops f(), g\n\
+         \x20   @tailrec def go(n: Int): Int = go(n + 1)\n\
+         \x20   go(1) } }\n",
+    )]);
+    let swift = Calls::of(&[(
+        "a.swift",
+        "class A {\n  func work() {}\n\
+         \x20 func m() { func helper() { work() }; helper() }\n\
+         \x20 func t() { helper() }\n}\n\
+         class B { func u(a: A) { a.helper(); helper() } }\n",
+    )]);
+    let dart = Calls::of(&[(
+        "a.dart",
+        "class A {\n  void work() {}\n\
+         \x20 void m() { void helper() { work(); } helper(); }\n\
+         \x20 void t() { helper(); }\n}\n\
+         class B { void u(A a) { a.helper(); helper(); } }\n\
+         class C extends A { C() : super(b: (A f) {\n\
+         \x20 void inner() { f.work(); }\n  return inner; }); }\n",
+    )]);
+    dart.check("C.inner", &["A.work high"]);
+    for c in [&scala, &swift, &dart] {
+        c.check("A.m", &["A.helper high"]);
+        c.check("A.helper", &["A.work high"]);
+        c.check("A.t", &[]);
+        c.check("B.u", &[]);
+    }
+    // Parentheses in a comment among the annotations are no parameters.
+    scala.check("C.r", &["C.go high"]);
+    scala.check("C.go", &["C.go high"]);
+
+    // Text the grammar cannot read swallows the end of `broken`: `kept` is
+    // still a member, called from anywhere.
+    let misread = Calls::of(&[
+        (
+            "a.scala",
+            "trait Base {\n  def broken(): Unit = {\n    in.where($\"b\")\n\
+             \x20     .select($\"_1\", $\"t\".cast(\"long\").as[Long])\n  }\n\
+             \x20 def kept(): Unit = {}\n}\n",
+        ),
+        (
+            "b.scala",
+            "class Sub extends Base {\n  def use(): Unit = { kept() }\n}\n",
+        ),
+    ]);
+    misread.check("Sub.use", &["Base.kept medium"]);
+
+    // Two closures of one function: only the second declares its own.
+    let sibling = Calls::of(&[(
+        "b.dart",
+        "class Aa { void go() {} }\nclass Bb { void go() {} }\n\
+         Aa item() => Aa();\n\
+         void main() {\n\
+         \x20 test(() { item().go(); });\n}\n\
+         void other(Bb d) {\n\
+         \x20 test(() { Bb item() => d; item().go(); });\n}\n",
+    )]);
+    sibling.check("main", &["Aa.go high", "item high"]);
+    sibling.check("other", &["Bb.go high", "item high"]);
+
+    // A nested function sees the parameters around it.
+    let around = Calls::of(&[(
+        "c.dart",
+        "class Db { void save() {} }\nclass Zz { void save() {} }\n\
+         void f(Db d) { void h() { d.save(); } on(h); }\n",
+    )]);
+    around.check("h", &["Db.save high"]);
+
+    // Its own parameter, not a variable around it with the same name.
+    let own = Calls::of(&[(
+        "d.scala",
+        "class Db { def save(): Unit = {} }\nclass Zz { def save(): Unit = {} }\n\
+         class S {\n  test(\"c\") {\n    val d = mk()\n\
+         \x20   def h(d: Db): Unit = { d.save() }\n  }\n\
+         \x20 def mk(): Zz = new Zz()\n}\n",
+    )]);
+    own.check("S.h", &["Db.save high"]);
 }

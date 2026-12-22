@@ -998,7 +998,7 @@ pub fn build_return_type_map<'a>(
         let kotlin_top =
             (facts.language == "kotlin").then(|| kotlin_top_level_defs(facts));
         for (i, def) in facts.definitions.iter().enumerate() {
-            if kotlin_top.as_ref().is_some_and(|t| !t[i]) {
+            if kotlin_top.as_ref().is_some_and(|t| !t[i]) || def.is_nested_fn() {
                 continue;
             }
             let ret = declared_return(&facts.language, def);
@@ -1112,7 +1112,7 @@ pub fn member_owner_index(
         {
             continue;
         }
-        for d in &facts.definitions {
+        for d in facts.definitions.iter().filter(|d| !d.is_nested_fn()) {
             let Some(head) = d.qualified_name.strip_suffix(d.simple_name.as_str()) else {
                 continue;
             };
@@ -2027,7 +2027,7 @@ fn propagate_file_types(
     let own_returns_of = || {
         own_returns.get_or_init(|| {
             let mut m: HashMap<&str, Option<Option<&str>>> = HashMap::new();
-            for d in &facts.definitions {
+            for d in facts.definitions.iter().filter(|d| !d.is_nested_fn()) {
                 agree(
                     m.entry(d.simple_name.as_str()).or_default(),
                     declared_return(&facts.language, d),
@@ -2072,14 +2072,29 @@ fn propagate_file_types(
     type MemberReturns<'f> = HashMap<(&'f str, &'f str), Option<Option<&'f str>>>;
     let member_returns: std::cell::OnceCell<MemberReturns<'_>> =
         std::cell::OnceCell::new();
+    let nested_fns: Vec<&DefRecord> = facts
+        .definitions
+        .iter()
+        .filter(|d| d.is_nested_fn())
+        .collect();
     let member_call_return = |name: &str, site: u32| -> Option<(&str, bool)> {
+        // A function declared in a block around the call hides all others.
+        let nested = nested_fns
+            .iter()
+            .filter(|d| d.simple_name == name)
+            .filter_map(|d| d.nested_in.map(|(a, b)| (a, b, d)))
+            .filter(|(a, b, _)| *a <= site && site < *b)
+            .min_by_key(|(a, b, _)| b - a);
+        if let Some((_, _, d)) = nested {
+            return declared_return(&facts.language, d).map(|ty| (ty, false));
+        }
         let owner = enclosing_def(facts, &spans, site)
             .and_then(|d| crate::names::split_last_segment(&d.qualified_name))
             .map(|(o, _)| o);
         let own = owner.and_then(|o| {
             let by_owner = member_returns.get_or_init(|| {
                 let mut m = MemberReturns::new();
-                for d in &facts.definitions {
+                for d in facts.definitions.iter().filter(|d| !d.is_nested_fn()) {
                     if let Some((o, _)) =
                         crate::names::split_last_segment(&d.qualified_name)
                     {
@@ -2604,8 +2619,10 @@ fn propagate_file_types(
             continue;
         }
         // Kotlin (WS14b): a lambda or an object expression's method sees
-        // the parameters of the functions around it.
-        if kotlin
+        // the parameters of the functions around it, as a Dart, Scala or
+        // Swift nested function does.
+        if (kotlin
+            || enclosing.is_some_and(DefRecord::is_nested_fn) && one_binding_since(rh, 0))
             && let Some(ty) = facts
                 .definitions
                 .iter()

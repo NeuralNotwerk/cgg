@@ -419,9 +419,14 @@ impl<'a> SwiftWalker<'a> {
         let is_static = node
             .children(&mut node.walk())
             .any(|c| c.kind() == "modifiers" && self.text(c).contains("static"));
+        let nested = super::nested_in_function(
+            node,
+            &["function_body"],
+            &["class_body", "enum_class_body", "protocol_body"],
+        );
         let variant = if is_static {
             DefVariant::StaticMethod
-        } else if self.scope.is_empty() {
+        } else if nested.is_some() || self.scope.is_empty() {
             DefVariant::FreeFunction
         } else {
             DefVariant::InherentMethod
@@ -445,6 +450,9 @@ impl<'a> SwiftWalker<'a> {
             base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
         });
+        if let (Some(block), Some(d)) = (nested, self.facts.definitions.last_mut()) {
+            super::mark_nested(d, block);
+        }
     }
 
     fn record_requirement(&mut self, node: Node) {

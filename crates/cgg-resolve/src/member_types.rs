@@ -66,7 +66,7 @@ impl<'a> Members<'a> {
                     continue;
                 }
                 m.functions.insert((lang, d.simple_name.as_str()));
-                if let Some(o) = owner {
+                if let Some(o) = owner.filter(|_| !d.is_nested_fn()) {
                     let ty = crate::type_hints::declared_return(lang, d);
                     m.add(lang, o, &d.simple_name, ty.map(str::to_string));
                 }

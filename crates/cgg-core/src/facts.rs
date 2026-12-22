@@ -66,6 +66,11 @@ pub const SQL_TRIGGER_ATTR: &str = "trigger";
 /// by a bare call in the form's scope and never from another file.
 pub const CLOJURE_LETFN_ATTR: &str = "letfn";
 
+/// The attribute of a function declared in another function's body (Scala,
+/// Swift, Dart), whose qualified name is its enclosing type's member's: only
+/// a bare call inside the function around it reaches it.
+pub const NESTED_FN_ATTR: &str = "nested-fn";
+
 /// The attribute of a Haskell type class instance's method or a class's
 /// default method: which body a call runs is chosen by the argument's
 /// type, which cgg does not infer, so an edge to one is never `high`.
@@ -433,9 +438,20 @@ pub struct DefRecord {
     /// none and in every other language. Not copied onto the graph.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub declared_return: String,
+
+    /// The block a function declared in another function's body
+    /// ([`NESTED_FN_ATTR`]) sits in: a bare call reaches it from inside
+    /// that span only. In-memory only.
+    #[serde(skip)]
+    pub nested_in: Option<(u32, u32)>,
 }
 
 impl DefRecord {
+    /// See [`NESTED_FN_ATTR`].
+    pub fn is_nested_fn(&self) -> bool {
+        self.attributes.iter().any(|a| a == NESTED_FN_ATTR)
+    }
+
     /// The signature whose parameter list says which argument counts the
     /// definition accepts: the merged prototype's when it gives defaults
     /// ([`DefRecord::declared_signature`]), else its own.

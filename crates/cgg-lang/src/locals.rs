@@ -349,8 +349,7 @@ const DART_SPEC: Spec = Spec {
         b("for_loop_parts", &["name"], Scope::Own),
         b("for_statement", &["name"], Scope::Own),
         b("catch_parameters", &[""], Scope::Own),
-        // A local function names a value in its enclosing block (the
-        // plugin records no callable for it).
+        // A local function's name is in scope in its enclosing block.
         bp(
             "function_signature",
             &["name"],

@@ -1782,6 +1782,11 @@ pub fn resolve(
     // function, so never a by-name candidate from another file (WS33).
     let nested_fns = nested_function_ids(graph);
     for c in graph.callables.values() {
+        // Named only inside the function around it, which intra-file
+        // linking settles, never by its enclosing type or its bare name.
+        if c.attributes.iter().any(|a| a == cgg_core::NESTED_FN_ATTR) {
+            continue;
+        }
         let key = (c.language.clone(), c.qualified_name.clone());
         match qn_files.get(&key) {
             Some(f) if *f != c.file => {

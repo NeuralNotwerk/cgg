@@ -964,6 +964,7 @@ impl<'a> LibIndex<'a> {
             .callables
             .values()
             .filter(|c| c.language == "scala")
+            .filter(|c| !c.attributes.iter().any(|a| a == cgg_core::NESTED_FN_ATTR))
             .collect();
         ids.sort_by_key(|c| (c.file, c.start_byte, c.id));
         for c in ids {

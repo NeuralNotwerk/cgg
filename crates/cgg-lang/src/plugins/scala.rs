@@ -263,6 +263,14 @@ impl<'a> ScalaWalker<'a> {
                     }
                     _ if !name.is_empty() => {
                         self.record_def(&name, node, DefVariant::FreeFunction);
+                        if let Some(block) = super::nested_in_function(
+                            node,
+                            &["function_definition"],
+                            &["template_body"],
+                        ) && let Some(d) = self.facts.definitions.last_mut()
+                        {
+                            super::mark_nested(d, block);
+                        }
                     }
                     _ => {}
                 }
