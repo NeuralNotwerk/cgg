@@ -28,10 +28,15 @@ enum Reader {
     Either,
 }
 
+/// How far into a header C also reads its C++ part counts. A wrapper below
+/// a long C API (a `namespace` of `using`s) does not make the API C++.
+const GUARDED_BYTES: usize = 8192;
+
 /// The lines of a header a C compiler reads, or all of them when a C
-/// compiler reads no code in it. `None` when the header refuses one
+/// compiler reads no code in it, and then the code only a C++ compiler
+/// reads within the first [`GUARDED_BYTES`]. `None` when the header refuses a C one
 /// (`#ifndef __cplusplus` / `#error`).
-pub(crate) fn code_lines(stripped: &str) -> Option<Vec<Line<'_>>> {
+pub(crate) fn code_lines(stripped: &str) -> Option<(Vec<Line<'_>>, Vec<&str>)> {
     let mut out = Vec::new();
     let mut c_code = false;
     // Per open conditional: who reads the current branch, and whether the
@@ -99,12 +104,20 @@ pub(crate) fn code_lines(stripped: &str) -> Option<Vec<Line<'_>>> {
             _ => {}
         }
     }
-    Some(
-        out.into_iter()
-            .filter(|(_, cpp_only)| !(c_code && *cpp_only))
-            .map(|(l, _)| l)
-            .collect(),
-    )
+    let guarded = out
+        .iter()
+        .filter_map(|(l, cpp_only)| match l {
+            Line::Code(t) if *cpp_only => Some(*t),
+            _ => None,
+        })
+        .take_while(|t| t.as_ptr() as usize - stripped.as_ptr() as usize <= GUARDED_BYTES)
+        .collect();
+    let read = out
+        .into_iter()
+        .filter(|(_, cpp_only)| !(c_code && *cpp_only))
+        .map(|(l, _)| l)
+        .collect();
+    Some((read, guarded))
 }
 
 /// Who reads the branch a condition opens, and whether the condition is

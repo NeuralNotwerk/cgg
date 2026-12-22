@@ -27,7 +27,8 @@
 //!    its first 256 KiB (a line beginning `virtual`, a struct with a
 //!    member function, a reference parameter) picks C++
 //!    (`detected_via = "header-content:cpp"`); what sits under
-//!    `#ifdef __cplusplus` in a header C also reads does not count. Otherwise look for a
+//!    `#ifdef __cplusplus` in a header C also reads counts only when it
+//!    defines a namespace, a template or a class. Otherwise look for a
 //!    sibling file with the same stem and a C++ extension
 //!    (`.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.hxx`, `.C`, or CUDA/HIP
 //!    `.cu`, `.cuh`, `.hip`) inside the same
@@ -437,8 +438,9 @@ fn header_verdict(path: &Path) -> DetectResult {
 ///
 /// Returns `true` when the file almost certainly needs the C++ grammar.
 /// Comments and string literals are stripped first, so a keyword inside
-/// either does not count, and neither does what only a C++ compiler reads
-/// (`#ifdef __cplusplus`): a C header offers that beside its C API.
+/// either does not count. Of what only a C++ compiler reads (`#ifdef
+/// __cplusplus`) in a header C also reads, a definition counts
+/// ([`defines_cpp`]) and the rest does not.
 /// `extern "C"` is deliberately not a trigger — it is a C-linkage
 /// declaration that is valid (and common) in headers consumed by both
 /// languages.
@@ -464,7 +466,7 @@ fn is_cpp_text(text: &str) -> bool {
     if saw_raw_string {
         return true;
     }
-    let Some(lines) = header_sniff::code_lines(&stripped) else {
+    let Some((lines, guarded)) = header_sniff::code_lines(&stripped) else {
         return true;
     };
     lines.iter().any(|l| match l {
@@ -476,10 +478,14 @@ fn is_cpp_text(text: &str) -> bool {
         Line::Macro(t) => has_scope_operator(t),
         _ => false,
     }) || header_sniff::declares_cpp(&lines)
+        || guarded.iter().any(|t| defines_cpp(t))
 }
 
-/// Whether a line of code opens with, or holds, something only C++ has.
-fn is_cpp_line(t: &str) -> bool {
+/// Whether a line opens a C++ definition: a namespace, a template, a class
+/// with a base, an access specifier or a virtual member. Under `#ifdef
+/// __cplusplus` that is a body the C grammar cannot read, where a `using`,
+/// a `noexcept` or a `#include <cstdint>` only dresses up the C API.
+fn defines_cpp(t: &str) -> bool {
     if t.starts_with("namespace ") || t == "namespace" {
         return true;
     }
@@ -492,6 +498,12 @@ fn is_cpp_line(t: &str) -> bool {
     has_enum_class(t)
         || has_cxx_base_clause(t)
         || has_access_specifier(t)
+        || has_virtual_member(t)
+}
+
+/// Whether a line of code opens with, or holds, something only C++ has.
+fn is_cpp_line(t: &str) -> bool {
+    defines_cpp(t)
         || t.starts_with("using ")
         // CUDA/HIP execution-space qualifiers: a header holding kernels or
         // device functions is compiled as C++ by nvcc and hipcc.
@@ -500,7 +512,6 @@ fn is_cpp_line(t: &str) -> bool {
         || contains_word(t, "constexpr")
         || contains_word(t, "noexcept")
         || has_scope_operator(t)
-        || has_virtual_member(t)
 }
 
 /// `a::b`, `::b`: the scope operator, and not the two empty operand lists
@@ -1394,6 +1405,8 @@ mod tests {
             "extern \"C\" { struct P { void wait(); }; }",
             "#ifndef __cplusplus\n#error C++ only\n#endif\nint f(int);",
             "#ifdef __cplusplus\nclass W { int n; };\n#endif",
+            "#ifdef __cplusplus\nnamespace a { class B; }\ntemplate <class T> T id(T t);\n#endif\nint f(int);",
+            "#if defined(__cplusplus) && !defined(CI)\nstruct I : J { virtual int f() = 0; };\n#else\ntypedef struct I { int (*f)(struct I *); } I;\n#endif",
             "#define LOG(x) app::log(x)",
         ] {
             assert_eq!(header_lang(src), DetectVerdict::Language("cpp"), "{src}");
@@ -1414,8 +1427,7 @@ mod tests {
             "#define DEF(T) struct T { void f(){} }; \\\n class X; \\\n template <class U>\nint f(int);",
             "/* struct P { void wait(){} }; */\n// class X;\nchar *s = \"class X { };\";",
             "#ifdef __cplusplus\nextern \"C\" {\n#endif\nint f(int);\n#ifdef __cplusplus\n}\n#endif",
-            "#ifdef __cplusplus\nnamespace a { class B; }\ntemplate <class T> T id(T t);\n#endif\nint f(int);",
-            "#if defined(__cplusplus) && !defined(CI)\nstruct I : J { virtual int f() = 0; };\n#else\ntypedef struct I { int (*f)(struct I *); } I;\n#endif",
+            "#ifdef __cplusplus\n#include <cstdint>\nusing std::uint8_t;\nint g() noexcept;\n#else\n#include <stdint.h>\n#endif\nint f(int);",
             "#ifndef __cplusplus\ntypedef int bool;\n#endif\nbool f(void);",
             "#ifdef A\nstruct p {\n#else\nstruct q {\n#endif\n int n;\n};\nint f(int);",
             "#ifdef A\nstruct p {\n#endif\nint f(int);",

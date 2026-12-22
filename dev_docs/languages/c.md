@@ -40,7 +40,7 @@ Fixtures cited below are under `<scratch>/parity/c/` (f1 … f12). Each was run 
 
 - **Extensions `.c`, `.h`, and the embedded-SQL hosts `.sqc`/`.pgc`** (c.rs:26). In the embedded-SQL hosts, `EXEC SQL …;` statements are blanked before parsing (`cgg_lang::embedded_sql`, c.rs:37-45). Fixture f1: `detected_via: "extension:.c"`; fixture (0.15.1) `b.sqc`: `detected_via: extension:.sqc`, `parse_status ok`, `run → helper` high.
 - **`.h` disambiguation** (`header_verdict`, detect.rs:382). It applies to any `.h`, whichever plugin matched the extension first (detect.rs:104-108, 118-120). The order is:
-  1. **Content sniff of the first 256 KiB** (`has_cpp_content`, detect.rs), after comments, strings and what only a C++ compiler reads (`#ifdef __cplusplus`, unless the header has no other code) are stripped. The following make the file C++ (`header-content:cpp`):
+  1. **Content sniff of the first 256 KiB** (`has_cpp_content`, detect.rs), after comments and strings are stripped. Of code only a C++ compiler reads (`#ifdef __cplusplus`) beside C code, only the first 8 KiB counts, and there only a namespace, a template, a class with a base, an access specifier or a virtual member counts (`defines_cpp`). The following make the file C++ (`header-content:cpp`):
      - a C++ stdlib include;
      - `namespace`, `template<`, `enum class`, a base clause or an access specifier;
      - `using`, `constexpr`, `noexcept` or `::`;
