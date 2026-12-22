@@ -806,3 +806,31 @@ pub const SQL_ERROR_MODULES: &[&str] = &[
 /// `import java.sql.SQLException;`, `use sqlx::Error;`,
 /// `import { DatabaseError } from 'pg'`) brings no client API.
 pub const SQL_ERROR_NAME_SUFFIXES: &[&str] = &["Error", "Exception", "Warning"];
+
+/// Methods that hand out a database driver's own object (a DB-API or JDBC
+/// connection's `cursor`/`createStatement`/`prepareStatement`, an ORM's way
+/// down to its driver connection), never an ORM session. In a file whose
+/// only import of a library is of its errors, the calls of such an object
+/// are the library's.
+pub const SQL_DRIVER_OBJECT_METHODS: &[&str] = &[
+    // Python DB-API (PEP 249), SQLAlchemy's and Django's way to it.
+    "cursor",
+    "raw_connection",
+    // JDBC.
+    "createStatement",
+    "prepareStatement",
+    "prepareCall",
+    // JDBC data sources, Doctrine, Laravel.
+    "getConnection",
+    "getPdo",
+    "getNativeConnection",
+];
+
+/// Names a DB-API cursor is handed around by.
+pub const SQL_DRIVER_CURSOR_NAMES: &[&str] = &["cursor", "cur"];
+
+/// Those of [`SQL_DRIVER_OBJECT_METHODS`] by which a library hands over the
+/// driver's connection: what follows belongs to the driver, whichever
+/// library's object it was asked of.
+pub const SQL_DRIVER_HANDOVER_METHODS: &[&str] =
+    &["raw_connection", "getPdo", "getNativeConnection"];

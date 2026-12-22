@@ -621,9 +621,18 @@ pub struct RunMetrics {
     pub cycles: Vec<Vec<CallableId>>,
     pub longest_path_len: u32,
     pub confidence_histogram: ConfidenceHistogram,
-    /// On a rolled-up graph only: the metrics of the analysis it folds.
-    /// The graph counts above (`callables`, `edges`, the histogram and
-    /// their per-language split) are then the rolled-up graph's own.
+    /// On a graph a query narrowed (`--filter`, `-n`, `--since`,
+    /// `--path-from`/`--path-to`, an exclusion): the metrics of the whole
+    /// run. The graph counts above (`callables`, `edges`, the histogram and
+    /// their per-language split) are then those of the narrowed graph; the
+    /// other counters (files, unresolved, stdlib and external calls,
+    /// timings) stay the run's. Kept through `--from-graph`, so a graph
+    /// narrowed twice still says what its run held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_query: Option<Box<RunMetrics>>,
+    /// On a rolled-up graph only: the metrics of the graph it folds (the
+    /// analysis's, or the narrowed graph's when a query ran first). The
+    /// graph counts above are then the rolled-up graph's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before_rollup: Option<Box<RunMetrics>>,
 }

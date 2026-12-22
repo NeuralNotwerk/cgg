@@ -413,7 +413,11 @@ fn link_embedded_sql(
         return;
     }
     let mut procs: HashMap<String, Vec<(CallableId, String)>> = HashMap::new();
-    for c in graph.callables.values().filter(|c| c.language == "sql") {
+    for c in graph
+        .callables
+        .values()
+        .filter(|c| c.language == "sql" && crate::sql_names::is_routine(&c.attributes))
+    {
         procs
             .entry(c.simple_name.to_ascii_uppercase())
             .or_default()
@@ -437,22 +441,28 @@ fn link_embedded_sql(
         let Some(all) = procs.get(&name) else {
             continue;
         };
-        let mut targets: Vec<CallableId> = match &schema {
-            Some(s) => {
-                let want = format!("{s}.{name}");
-                let q: Vec<CallableId> = all
-                    .iter()
-                    .filter(|(_, qn)| qn.ends_with(&want))
-                    .map(|(id, _)| *id)
-                    .collect();
-                if q.is_empty() {
-                    all.iter().map(|(id, _)| *id).collect()
-                } else {
-                    q
-                }
-            }
-            None => all.iter().map(|(id, _)| *id).collect(),
+        // The schema the call writes is respected: that schema's routine,
+        // else one created without a schema (which one it lands in is the
+        // session's: never `high`), never another schema's.
+        use crate::sql_names::{SchemaMatch, schema_match, schema_of};
+        let of = |want: SchemaMatch| -> Vec<CallableId> {
+            all.iter()
+                .filter(|(_, qn)| {
+                    schema
+                        .as_ref()
+                        .is_none_or(|s| schema_match(s, schema_of(qn)) == want)
+                })
+                .map(|(id, _)| *id)
+                .collect()
         };
+        let mut targets = of(SchemaMatch::Same);
+        let unstated = targets.is_empty();
+        if unstated {
+            targets = of(SchemaMatch::Unstated);
+        }
+        if targets.is_empty() {
+            continue;
+        }
         // Copies of one procedure (a sample per directory): the nearest,
         // never `high`.
         let copies = targets.len() > 1;
@@ -480,7 +490,7 @@ fn link_embedded_sql(
         let Some(src) = enclosing_callable(by_file_idx, f, v.site_byte) else {
             continue;
         };
-        let confidence = if targets.len() == 1 && !copies {
+        let confidence = if targets.len() == 1 && !copies && !unstated {
             Confidence::High
         } else {
             Confidence::Medium

@@ -1350,6 +1350,22 @@ pub fn link_file_with_cap(
             continue;
         }
 
+        // SQL routines are named by schema, whatever file creates them: the
+        // cross-file pass binds every SQL call (`sql_names`), with the
+        // whole run in view.
+        if facts.language == "sql" {
+            out.unresolved.push(AuditUnresolvedCall::new(
+                src.or(module_src),
+                facts.file,
+                rref.site_line,
+                rref.site_byte,
+                rref.name.clone(),
+                rref.receiver_hint.clone(),
+                UnresolvedReason::NoCandidateInFile,
+            ));
+            continue;
+        }
+
         // Candidate defs by simple-name match in this file — or, for an
         // Erlang `m:f(…)` naming this file's own module, by qualified name.
         let erlang_own = facts.language == "erlang" && rref.name.contains(':');

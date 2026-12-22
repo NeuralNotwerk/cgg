@@ -547,7 +547,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Go | package imports | params, `var T`, `New*()` | Interface methods, func literals | `.go` |
 | Java | import, import static | params, `Type var`, `new Foo()` | Local variable types; Lombok and record members as synthetic call targets, named by the `lombok.config` chain's accessor, `noIsPrefix` and builder-class defaults; `@Delegate` fields expanded into the delegate type's public methods | `.java`, JSP `.jsp` `.jspf` `.jspx` `.tag` `.tagx` |
 | Apex | none (classes are global) | params, `Type var`, `new Foo()` | Local variable types | `.cls` (not LaTeX), `.trigger` |
-| SQL (procedural) | none (schemas are global) | — | Db2 SQL PL, PL/pgSQL, T-SQL, MySQL `CREATE PROCEDURE`/`FUNCTION`/`TRIGGER`; `CALL`, `EXEC`, `PERFORM`, function calls; `dynamic-sql` attribute (`:parameter` when built from a parameter); top-level script calls under `--module-scope-calls`; reached from C/C++ `EXEC SQL CALL` (`embedded-sql` FFI edge) and from a labelled SQL call in any host language that names the procedure or function (`host-sql` FFI edge, names compared ignoring case; see [SQL labelling](#sql-labelling)) | `.sql` `.db2` `.sqlsp` |
+| SQL (procedural) | none (a call's schema, else the caller's, `dbo`/`public`) | — | Db2 SQL PL, PL/pgSQL, T-SQL, MySQL `CREATE PROCEDURE`/`FUNCTION`/`TRIGGER` (a trigger calls its function); `CALL`, `EXEC`, `PERFORM`, function calls; `dynamic-sql` attribute (`:parameter` when built from a parameter); top-level script calls under `--module-scope-calls`; reached from C/C++ `EXEC SQL CALL` (`embedded-sql` FFI edge) and from a labelled SQL call in any host language that names the procedure or function (`host-sql` FFI edge, names compared ignoring case; see [SQL labelling](#sql-labelling)) | `.sql` `.db2` `.sqlsp` |
 | Kotlin | import, as alias | params, `val x: T`, `Foo()` | Class-as-constructor | `.kt` `.kts` |
 | Lean 4 | import, open | — | def/theorem/abbrev/instance, structures/inductives, tactic lemma refs; macro/typeclass edges need the kernel | `.lean` |
 | C | `#include` transitive (depth 8) | — | Macros as callables; embedded SQL (`EXEC SQL CALL p` → the SQL procedure, `PREPARE` → `dynamic-sql`) | `.c` `.h` `.sqc` `.pgc` |
@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(10806 callables, 38570 edges, 11615 cross-file, 1883ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(10872 callables, 38754 edges, 11661 cross-file, 2402ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -639,131 +639,132 @@ flowchart LR
   N32["cgg::trait_impl_target_from_qn"]
   N33["cgg::debug_check_graph"]
   N34["cgg::edge_metrics"]
-  N35["cgg::keep_one_record_per_call"]
-  N36["cgg::dedup_edges"]
-  N37["cgg::group_unresolved_by_module"]
-  N38["cgg::options::RunOptions::dead_mode"]
-  N39["cgg::options::RunOptions::path_query"]
-  N40["cgg::options::RunOptions::check_path_query"]
-  N41["cgg::outcome::Emission::line"]
-  N42["cgg::outcome::Emission::always"]
-  N43["cgg::query::apply_query"]
-  N44["cgg::query::apply_path_query"]
-  N45["cgg::query::path_note"]
-  N46["cgg::query::apply_exclusions"]
-  N47["cgg::since::resolve_since"]
-  N48["cgg::stable_ids::id_path"]
-  N49["cgg::stable_ids::root_relative"]
-  N50["cgg::stable_ids::tree_path"]
-  N51["cgg::stable_ids::id_roots"]
-  N52["cgg::stable_ids::StableIds::new"]
-  N53["cgg::stable_ids::StableIds::file"]
-  N54["cgg::stable_ids::StableIds::callable"]
-  N55["cgg_core::audit::SkipReason::slug"]
-  N56["cgg_core::external::FileAliases::from_facts"]
-  N57["cgg_core::external::classify_external_with_locals"]
-  N58["cgg_core::frameworks::split_registrar_slot"]
-  N59["cgg_core::graph::Graph::new"]
-  N60["cgg_core::graph::Graph::add_callable"]
-  N61["cgg_core::graph::Graph::settle_synthetic_kinds"]
-  N62["cgg_core::graph::Graph::add_file"]
-  N63["cgg_core::graph::Graph::add_edge"]
-  N64["cgg_core::lang_family::same_family"]
-  N65["cgg_core::profile::enable"]
-  N66["cgg_core::profile::span"]
-  N67["cgg_core::testfile::classify_test_file"]
-  N68["cgg_lang::bridges::workers::settle"]
-  N69["cgg_lang::detect::LanguageDetector&lt;'r&gt;::new"]
-  N70["cgg_lang::detect::LanguageDetector&lt;'r&gt;::with_tree_files"]
-  N71["cgg_lang::eex::settle_views"]
-  N72["cgg_lang::graphql_ops::settle_uses"]
-  N73["cgg_lang::haml::settle_helpers"]
-  N74["cgg_lang::ExtractCtx&lt;'a&gt;::new"]
-  N75["cgg_lang::ExtractCtx&lt;'a&gt;::with_reference_sites"]
-  N76["cgg_lang::ExtractCtx&lt;'a&gt;::with_externals"]
-  N77["cgg_lang::ExtractCtx&lt;'a&gt;::with_property_sites"]
-  N78["cgg_lang::ExtractCtx&lt;'a&gt;::with_tree_files"]
-  N79["cgg_lang::PluginRegistry::with_v1_plugins"]
-  N80["cgg_lang::parser::ParserPool&lt;'r&gt;::new"]
-  N81["cgg_lang::plugins::c_macro::expand"]
-  N82["cgg_lang::plugins::clojure::settle_defn_macros"]
-  N83["cgg_lang::plugins::cpp::unify_declarations"]
-  N84["cgg_lang::plugins::java_lombok::settle_delegates"]
-  N85["cgg_lang::plugins::r::expand_source_dirs"]
-  N86["cgg_lang::plugins::sql::settle_case"]
-  N87["cgg_lang::salesforce::is_lwc_module"]
-  N88["cgg_lang::tree_files::TreeFiles::new"]
-  N89["cgg_resolve::components::ComponentRoots::from_paths"]
-  N90["cgg_resolve::cross_file::resolve"]
-  N91["cgg_resolve::descriptor::link_descriptors"]
-  N92["cgg_resolve::externals::unrecognised_decorators"]
-  N93["cgg_resolve::externals::inventory"]
-  N94["cgg_resolve::externals::fill_branches"]
-  N95["cgg_resolve::factories::merge_top_level"]
-  N96["cgg_resolve::factories::bound_factories"]
-  N97["cgg_resolve::factories::factory_targets"]
-  N98["cgg_resolve::ffi::link_ffi"]
-  N99["cgg_resolve::frameworks::angularjs::di_edges"]
-  N100["cgg_resolve::frameworks::aspnet::view_edges"]
-  N101["cgg_resolve::frameworks::channels::edges"]
-  N102["cgg_resolve::frameworks::csharp_di::di_edges"]
-  N103["cgg_resolve::frameworks::cypress::command_edges"]
-  N104["cgg_resolve::frameworks::haml::cap_template_edges"]
-  N105["cgg_resolve::frameworks::haml::cap_helper_edges"]
-  N106["cgg_resolve::frameworks::haml::partial_edges"]
-  N107["cgg_resolve::frameworks::http::full_routes"]
-  N108["cgg_resolve::frameworks::http::edges"]
-  N109["cgg_resolve::frameworks::inversify::di_edges"]
-  N110["cgg_resolve::frameworks::jinja::edges"]
-  N111["cgg_resolve::frameworks::jsp_tags::tag_edges"]
-  N112["cgg_resolve::frameworks::lombok::delegate_edges"]
-  N113["cgg_resolve::frameworks::detect_with_templates"]
-  N114["cgg_resolve::frameworks::salesforce::aura_edges"]
-  N115["cgg_resolve::frameworks::serverless_plugins::hook_edges"]
-  N116["cgg_resolve::frameworks::shared_state::edges"]
-  N117["cgg_resolve::frameworks::spring::dispatch_edges"]
-  N118["cgg_resolve::handoffs::bind"]
-  N119["cgg_resolve::intra_file::link_file_with_cap"]
-  N120["cgg_resolve::names::owner_from_qn"]
-  N121["cgg_resolve::property_edges::emit"]
-  N122["cgg_resolve::renames::settle_renamed_classes"]
-  N123["cgg_resolve::scope::local_receiver_heads"]
-  N124["cgg_resolve::ts_namespaces::settle"]
-  N125["cgg_resolve::ts_namespaces::settle_typed"]
-  N126["cgg_resolve::type_hints::ts_class_index"]
-  N127["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_ts_classes"]
-  N128["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_rust_methods"]
-  N129["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_owners"]
-  N130["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_bases"]
-  N131["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_groovy_scripts"]
-  N132["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
-  N133["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
-  N134["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
-  N135["cgg_resolve::type_hints::field_index"]
-  N136["cgg_resolve::type_hints::settle_rust_variant_bindings"]
-  N137["cgg_resolve::type_hints::settle_python_member_refs"]
-  N138["cgg_resolve::type_hints::type_alias_index"]
-  N139["cgg_resolve::type_hints::kotlin_type_alias_index"]
-  N140["cgg_resolve::type_hints::macro_index"]
-  N141["cgg_resolve::type_hints::resolve_macro_types"]
-  N142["cgg_resolve::type_hints::build_return_type_map"]
-  N143["cgg_resolve::type_hints::member_owner_index"]
-  N144["cgg_resolve::type_hints::groovy_script_functions"]
-  N145["cgg_resolve::type_hints::class_base_index"]
-  N146["cgg_resolve::type_hints::inherit_member_fields"]
-  N147["cgg_resolve::type_hints::propagate_types_with_fields"]
-  N148["cgg_resolve::type_hints::settle_assoc_call_locals"]
-  N149["cgg_resolve::type_hints::share_go_package_types"]
-  N150["cgg_resolve::type_hints::settle_closure_args"]
-  N151["cgg_resolve::type_hints::settle_implicit_receivers"]
-  N152["cgg_resolve::type_hints::rust_method_index"]
-  N153["cgg_resolve::type_hints::go_result_functions"]
-  N154["cgg_resolve::type_hints::kotlin_scoped_counts"]
-  N155["cgg_resolve::unreachable::cap_unreachable_edges"]
-  N156["cgg_resolve::value_refs::prune"]
-  N157["cgg_resolve::value_refs::prune_paren_less"]
-  N158["cgg_resolve::value_refs::tag_reference_edges"]
-  N159["cgg_walk::walk"]
+  N35["cgg::query_metrics"]
+  N36["cgg::keep_one_record_per_call"]
+  N37["cgg::dedup_edges"]
+  N38["cgg::group_unresolved_by_module"]
+  N39["cgg::options::RunOptions::dead_mode"]
+  N40["cgg::options::RunOptions::path_query"]
+  N41["cgg::options::RunOptions::check_path_query"]
+  N42["cgg::outcome::Emission::line"]
+  N43["cgg::outcome::Emission::always"]
+  N44["cgg::query::apply_query"]
+  N45["cgg::query::apply_path_query"]
+  N46["cgg::query::path_note"]
+  N47["cgg::query::apply_exclusions"]
+  N48["cgg::since::resolve_since"]
+  N49["cgg::stable_ids::id_path"]
+  N50["cgg::stable_ids::root_relative"]
+  N51["cgg::stable_ids::tree_path"]
+  N52["cgg::stable_ids::id_roots"]
+  N53["cgg::stable_ids::StableIds::new"]
+  N54["cgg::stable_ids::StableIds::file"]
+  N55["cgg::stable_ids::StableIds::callable"]
+  N56["cgg_core::audit::SkipReason::slug"]
+  N57["cgg_core::external::FileAliases::from_facts"]
+  N58["cgg_core::external::classify_external_with_locals"]
+  N59["cgg_core::frameworks::split_registrar_slot"]
+  N60["cgg_core::graph::Graph::new"]
+  N61["cgg_core::graph::Graph::add_callable"]
+  N62["cgg_core::graph::Graph::settle_synthetic_kinds"]
+  N63["cgg_core::graph::Graph::add_file"]
+  N64["cgg_core::graph::Graph::add_edge"]
+  N65["cgg_core::lang_family::same_family"]
+  N66["cgg_core::profile::enable"]
+  N67["cgg_core::profile::span"]
+  N68["cgg_core::testfile::classify_test_file"]
+  N69["cgg_lang::bridges::workers::settle"]
+  N70["cgg_lang::detect::LanguageDetector&lt;'r&gt;::new"]
+  N71["cgg_lang::detect::LanguageDetector&lt;'r&gt;::with_tree_files"]
+  N72["cgg_lang::eex::settle_views"]
+  N73["cgg_lang::graphql_ops::settle_uses"]
+  N74["cgg_lang::haml::settle_helpers"]
+  N75["cgg_lang::ExtractCtx&lt;'a&gt;::new"]
+  N76["cgg_lang::ExtractCtx&lt;'a&gt;::with_reference_sites"]
+  N77["cgg_lang::ExtractCtx&lt;'a&gt;::with_externals"]
+  N78["cgg_lang::ExtractCtx&lt;'a&gt;::with_property_sites"]
+  N79["cgg_lang::ExtractCtx&lt;'a&gt;::with_tree_files"]
+  N80["cgg_lang::PluginRegistry::with_v1_plugins"]
+  N81["cgg_lang::parser::ParserPool&lt;'r&gt;::new"]
+  N82["cgg_lang::plugins::c_macro::expand"]
+  N83["cgg_lang::plugins::clojure::settle_defn_macros"]
+  N84["cgg_lang::plugins::cpp::unify_declarations"]
+  N85["cgg_lang::plugins::java_lombok::settle_delegates"]
+  N86["cgg_lang::plugins::r::expand_source_dirs"]
+  N87["cgg_lang::plugins::sql::settle_case"]
+  N88["cgg_lang::salesforce::is_lwc_module"]
+  N89["cgg_lang::tree_files::TreeFiles::new"]
+  N90["cgg_resolve::components::ComponentRoots::from_paths"]
+  N91["cgg_resolve::cross_file::resolve"]
+  N92["cgg_resolve::descriptor::link_descriptors"]
+  N93["cgg_resolve::externals::unrecognised_decorators"]
+  N94["cgg_resolve::externals::inventory"]
+  N95["cgg_resolve::externals::fill_branches"]
+  N96["cgg_resolve::factories::merge_top_level"]
+  N97["cgg_resolve::factories::bound_factories"]
+  N98["cgg_resolve::factories::factory_targets"]
+  N99["cgg_resolve::ffi::link_ffi"]
+  N100["cgg_resolve::frameworks::angularjs::di_edges"]
+  N101["cgg_resolve::frameworks::aspnet::view_edges"]
+  N102["cgg_resolve::frameworks::channels::edges"]
+  N103["cgg_resolve::frameworks::csharp_di::di_edges"]
+  N104["cgg_resolve::frameworks::cypress::command_edges"]
+  N105["cgg_resolve::frameworks::haml::cap_template_edges"]
+  N106["cgg_resolve::frameworks::haml::cap_helper_edges"]
+  N107["cgg_resolve::frameworks::haml::partial_edges"]
+  N108["cgg_resolve::frameworks::http::full_routes"]
+  N109["cgg_resolve::frameworks::http::edges"]
+  N110["cgg_resolve::frameworks::inversify::di_edges"]
+  N111["cgg_resolve::frameworks::jinja::edges"]
+  N112["cgg_resolve::frameworks::jsp_tags::tag_edges"]
+  N113["cgg_resolve::frameworks::lombok::delegate_edges"]
+  N114["cgg_resolve::frameworks::detect_with_templates"]
+  N115["cgg_resolve::frameworks::salesforce::aura_edges"]
+  N116["cgg_resolve::frameworks::serverless_plugins::hook_edges"]
+  N117["cgg_resolve::frameworks::shared_state::edges"]
+  N118["cgg_resolve::frameworks::spring::dispatch_edges"]
+  N119["cgg_resolve::handoffs::bind"]
+  N120["cgg_resolve::intra_file::link_file_with_cap"]
+  N121["cgg_resolve::names::owner_from_qn"]
+  N122["cgg_resolve::property_edges::emit"]
+  N123["cgg_resolve::renames::settle_renamed_classes"]
+  N124["cgg_resolve::scope::local_receiver_heads"]
+  N125["cgg_resolve::ts_namespaces::settle"]
+  N126["cgg_resolve::ts_namespaces::settle_typed"]
+  N127["cgg_resolve::type_hints::ts_class_index"]
+  N128["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_ts_classes"]
+  N129["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_rust_methods"]
+  N130["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_owners"]
+  N131["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_bases"]
+  N132["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_groovy_scripts"]
+  N133["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
+  N134["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
+  N135["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
+  N136["cgg_resolve::type_hints::field_index"]
+  N137["cgg_resolve::type_hints::settle_rust_variant_bindings"]
+  N138["cgg_resolve::type_hints::settle_python_member_refs"]
+  N139["cgg_resolve::type_hints::type_alias_index"]
+  N140["cgg_resolve::type_hints::kotlin_type_alias_index"]
+  N141["cgg_resolve::type_hints::macro_index"]
+  N142["cgg_resolve::type_hints::resolve_macro_types"]
+  N143["cgg_resolve::type_hints::build_return_type_map"]
+  N144["cgg_resolve::type_hints::member_owner_index"]
+  N145["cgg_resolve::type_hints::groovy_script_functions"]
+  N146["cgg_resolve::type_hints::class_base_index"]
+  N147["cgg_resolve::type_hints::inherit_member_fields"]
+  N148["cgg_resolve::type_hints::propagate_types_with_fields"]
+  N149["cgg_resolve::type_hints::settle_assoc_call_locals"]
+  N150["cgg_resolve::type_hints::share_go_package_types"]
+  N151["cgg_resolve::type_hints::settle_closure_args"]
+  N152["cgg_resolve::type_hints::settle_implicit_receivers"]
+  N153["cgg_resolve::type_hints::rust_method_index"]
+  N154["cgg_resolve::type_hints::go_result_functions"]
+  N155["cgg_resolve::type_hints::kotlin_scoped_counts"]
+  N156["cgg_resolve::unreachable::cap_unreachable_edges"]
+  N157["cgg_resolve::value_refs::prune"]
+  N158["cgg_resolve::value_refs::prune_paren_less"]
+  N159["cgg_resolve::value_refs::tag_reference_edges"]
+  N160["cgg_walk::walk"]
   N1 --> N0
   N3 --> N5
   N5 --> N25
@@ -785,210 +786,212 @@ flowchart LR
   N5 --> N26
   N5 --> N23
   N5 -->|4x| N9
-  N5 -->|2x| N35
+  N5 -->|2x| N36
   N5 --> N28
   N5 --> N17
   N5 --> N18
   N5 --> N31
   N5 -->|3x| N13
-  N5 --> N36
-  N5 --> N34
   N5 --> N37
+  N5 -->|2x| N34
+  N5 --> N38
   N5 --> N15
   N5 -->|2x| N33
   N5 --> N14
   N5 --> N12
   N5 --> N11
   N5 --> N29
+  N5 --> N35
   N5 --> N10
-  N50 --> N48
-  N12 --> N79
+  N35 --> N34
+  N51 --> N49
+  N12 --> N80
+  N12 --> N43
   N12 --> N42
-  N12 --> N41
-  N14 --> N42
-  N17 --> N66
-  N24 --> N66
-  N26 --> N66
-  N29 --> N48
-  N29 -->|2x| N54
-  N29 -->|2x| N60
-  N29 --> N53
-  N29 --> N62
+  N14 --> N43
+  N17 --> N67
+  N24 --> N67
+  N26 --> N67
+  N29 --> N49
+  N29 -->|2x| N55
+  N29 -->|2x| N61
+  N29 --> N54
   N29 --> N63
-  N30 -->|2x| N66
-  N31 --> N53
-  N31 --> N62
+  N29 --> N64
+  N30 -->|2x| N67
   N31 --> N54
-  N31 --> N60
   N31 --> N63
-  N5 --> N40
-  N5 --> N38
+  N31 --> N55
+  N31 --> N61
+  N31 --> N64
+  N5 --> N41
+  N5 --> N39
   N5 --> N2
   N5 --> N0
   N5 --> N1
-  N5 --> N58
+  N5 --> N59
+  N5 --> N78
   N5 --> N77
   N5 --> N76
   N5 --> N75
-  N5 --> N74
-  N5 --> N65
-  N5 --> N159
-  N5 --> N88
-  N5 --> N78
+  N5 --> N66
+  N5 --> N160
+  N5 --> N89
   N5 --> N79
-  N5 --> N70
-  N5 --> N69
   N5 --> N80
-  N5 --> N52
-  N5 --> N51
-  N5 --> N59
-  N7 -->|3x| N49
-  N7 -->|12x| N66
-  N7 --> N67
-  N7 --> N50
-  N5 -->|27x| N66
-  N5 --> N64
-  N5 --> N81
-  N5 --> N83
-  N5 --> N82
-  N5 --> N86
-  N5 --> N73
-  N5 --> N84
   N5 --> N71
-  N5 --> N85
-  N5 --> N68
-  N5 --> N72
-  N5 --> N48
+  N5 --> N70
+  N5 --> N81
   N5 --> N53
-  N5 --> N50
-  N5 -->|2x| N49
-  N5 --> N67
-  N5 --> N62
-  N5 --> N120
-  N5 --> N54
+  N5 --> N52
   N5 --> N60
-  N5 --> N156
+  N7 -->|3x| N50
+  N7 -->|12x| N67
+  N7 --> N68
+  N7 --> N51
+  N5 -->|27x| N67
+  N5 --> N65
+  N5 --> N82
+  N5 --> N84
+  N5 --> N83
+  N5 --> N87
+  N5 --> N74
+  N5 --> N85
+  N5 --> N72
+  N5 --> N86
+  N5 --> N69
+  N5 --> N73
+  N5 --> N49
+  N5 --> N54
+  N5 --> N51
+  N5 -->|2x| N50
+  N5 --> N68
+  N5 --> N63
+  N5 --> N121
+  N5 --> N55
+  N5 --> N61
   N5 --> N157
-  N5 --> N142
-  N5 --> N122
-  N5 --> N145
-  N5 -->|?| N128
+  N5 --> N158
+  N5 --> N143
+  N5 --> N123
+  N5 --> N146
+  N5 -->|?| N129
+  N5 -->|?| N132
   N5 -->|?| N131
   N5 -->|?| N130
-  N5 -->|?| N129
-  N5 -->|?| N127
-  N5 -->|?| N133
-  N5 --> N134
-  N5 --> N132
-  N5 --> N153
-  N5 --> N154
-  N5 --> N126
-  N5 --> N143
-  N5 --> N144
-  N5 --> N152
-  N5 --> N146
+  N5 -->|?| N128
+  N5 -->|?| N134
   N5 --> N135
-  N5 --> N140
-  N5 --> N141
-  N5 --> N138
-  N5 --> N139
-  N5 --> N150
-  N5 --> N148
-  N5 --> N149
-  N5 --> N136
-  N5 --> N124
+  N5 --> N133
+  N5 --> N154
+  N5 --> N155
+  N5 --> N127
+  N5 --> N144
+  N5 --> N145
+  N5 --> N153
   N5 --> N147
+  N5 --> N136
+  N5 --> N141
+  N5 --> N142
+  N5 --> N139
+  N5 --> N140
   N5 --> N151
-  N5 --> N125
+  N5 --> N149
+  N5 --> N150
   N5 --> N137
-  N5 --> N119
-  N5 --> N56
-  N5 --> N123
+  N5 --> N125
+  N5 --> N148
+  N5 --> N152
+  N5 --> N126
+  N5 --> N138
+  N5 --> N120
   N5 --> N57
-  N5 --> N89
+  N5 --> N124
+  N5 --> N58
   N5 --> N90
-  N5 --> N95
+  N5 --> N91
   N5 --> N96
   N5 --> N97
-  N5 --> N121
-  N5 --> N87
   N5 --> N98
-  N5 --> N114
-  N5 --> N117
-  N5 --> N102
-  N5 --> N112
-  N5 --> N111
+  N5 --> N122
+  N5 --> N88
   N5 --> N99
-  N5 --> N106
-  N5 --> N110
   N5 --> N115
-  N5 --> N109
-  N5 --> N103
-  N5 --> N100
-  N5 --> N91
-  N5 --> N158
-  N5 --> N116
-  N5 --> N105
-  N5 --> N104
-  N5 --> N155
   N5 --> N118
-  N5 --> N93
+  N5 --> N103
   N5 --> N113
+  N5 --> N112
+  N5 --> N100
   N5 --> N107
+  N5 --> N111
+  N5 --> N116
+  N5 --> N110
+  N5 --> N104
   N5 --> N101
-  N5 -->|2x| N63
-  N5 --> N108
   N5 --> N92
-  N5 -->|2x| N55
-  N5 -->|6x| N41
-  N5 --> N47
-  N5 -->|3x| N42
-  N5 -->|?2x| N61
+  N5 --> N159
+  N5 --> N117
+  N5 --> N106
+  N5 --> N105
+  N5 --> N156
+  N5 --> N119
   N5 --> N94
-  N5 -->|?| N39
-  N5 -->|3x| N46
-  N5 -->|2x| N44
-  N5 --> N43
-  N5 --> N45
-  N10 --> N66
-  N10 --> N52
-  N10 -->|4x| N42
-  N10 --> N41
-  N13 -->|5x| N63
-  N18 --> N66
-  N21 --> N66
-  N21 --> N50
-  N21 --> N48
-  N22 --> N66
-  N22 -->|2x| N49
-  N22 --> N87
-  N23 --> N50
-  N28 -->|2x| N53
-  N28 -->|2x| N62
-  N28 --> N54
-  N28 --> N60
-  N28 --> N63
-  N43 --> N59
-  N83 -->|3x| N64
-  N90 -->|2x| N66
-  N90 -->|5x| N120
-  N90 -->|2x| N64
-  N91 -->|4x| N120
-  N93 -->|4x| N66
-  N98 --> N64
-  N102 --> N120
-  N109 --> N120
-  N113 -->|19x| N66
-  N117 -->|2x| N120
-  N118 --> N66
-  N118 --> N156
-  N118 --> N119
-  N118 --> N90
-  N119 -->|8x| N120
-  N119 --> N64
-  N148 --> N120
-  N151 --> N120
-  N152 --> N120
+  N5 --> N114
+  N5 --> N108
+  N5 --> N102
+  N5 -->|2x| N64
+  N5 --> N109
+  N5 --> N93
+  N5 -->|2x| N56
+  N5 -->|6x| N42
+  N5 --> N48
+  N5 -->|3x| N43
+  N5 -->|?2x| N62
+  N5 --> N95
+  N5 -->|?| N40
+  N5 -->|3x| N47
+  N5 -->|2x| N45
+  N5 --> N44
+  N5 --> N46
+  N10 --> N67
+  N10 --> N53
+  N10 -->|4x| N43
+  N10 --> N42
+  N13 -->|5x| N64
+  N18 --> N67
+  N21 --> N67
+  N21 --> N51
+  N21 --> N49
+  N22 --> N67
+  N22 -->|2x| N50
+  N22 --> N88
+  N23 --> N51
+  N28 -->|2x| N54
+  N28 -->|2x| N63
+  N28 --> N55
+  N28 --> N61
+  N28 --> N64
+  N44 --> N60
+  N84 -->|3x| N65
+  N91 -->|2x| N67
+  N91 -->|5x| N121
+  N91 -->|2x| N65
+  N92 -->|4x| N121
+  N94 -->|4x| N67
+  N99 --> N65
+  N103 --> N121
+  N110 --> N121
+  N114 -->|19x| N67
+  N118 -->|2x| N121
+  N119 --> N67
+  N119 --> N157
+  N119 --> N120
+  N119 --> N91
+  N120 -->|8x| N121
+  N120 --> N65
+  N149 --> N121
+  N152 --> N121
+  N153 --> N121
 ```
 <!-- cgg:end:self -->
 
@@ -1444,7 +1447,8 @@ Two limits, both stated by the tool rather than left to be discovered:
 
 - A saved graph is the **post-query** graph of the run that wrote it.
   Replaying a filtered document can only narrow it further; cgg detects
-  that case (its metrics outnumber its contents) and warns.
+  that case and warns. The document's `metrics` describe what it holds;
+  the whole run's are under `metrics.before_query`.
 - Options needing analysis-time facts the document does not carry —
   `--dead-code` / `--why-live` / `--write-roots`, `--report-unreferenced`,
   `--since`, `--lang`, `--include-external` / `--include-stdlib`,
@@ -1777,7 +1781,9 @@ A call counts when all of these hold (`cgg_core::stdlib::SQL_TEXT_APIS`,
 read by `cgg_lang::sql_text`):
 
 - the file imports the library (`import sqlite3`, `require('pg')`), or
-  names one of its marker methods (Prisma's `$queryRaw` family);
+  names one of its marker methods (Prisma's `$queryRaw` family); a file
+  importing only the library's errors counts only for calls through a
+  driver's own object (`cursor.execute(…)`, `createStatement()`);
 - the callee is one of that library's SQL calls, in the receiver shape it
   takes (`cur.execute(…)`, `pool.query(…)`, `` sql`…` ``, `text("…")`);
 - the text reads as SQL: a literal, a concatenation of literals and
@@ -1791,12 +1797,15 @@ read by `cgg_lang::sql_text`):
 `execute("x")` on an object of an unrelated library, prose (`"Select a
 file."`) and ORM builders with no SQL text (`session.query(User)`,
 `Model.objects.filter(…)`, SQLAlchemy `session.execute(select(User))`)
-are not labelled.
+are not labelled. When a file imports several libraries with the same
+call, the receiver decides which one it is (`psycopg2.connect(…)`'s cursor
+is psycopg2's).
 
 The SQL is read with the same token grammar as `.sql` files. A procedure
 or function it calls (`CALL p`, `EXEC p`, `{call p(?)}`, `callproc("p")`,
 `SELECT f(x)`) that the tree defines in SQL is an edge from the host
-function, `Via::Ffi("host-sql")` (names compared ignoring case; builtins
+function, `Via::Ffi("host-sql")` (names compared ignoring case, a written
+schema respected; builtins
 and system schemas bind nothing; copies narrow to the nearest at
 `medium`), so a migration's functions are reached from the code that
 calls them. `EXEC SQL` statements of C/C++ embedded-SQL hosts are

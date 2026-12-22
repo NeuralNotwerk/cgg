@@ -2728,6 +2728,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         add_external_leaves(&mut graph, &inv.leaves, &mut stable_ids, &id_roots);
         graph.settle_synthetic_kinds();
         externals_report = Some(report);
+        // The leaves are part of the graph the run emits.
+        let mut m = std::mem::take(&mut graph.metrics);
+        edge_metrics(&mut m, &graph);
+        graph.metrics = m;
     }
 
     let (graph, query_stats, path_stats) = {
@@ -2805,13 +2809,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             opts.max_paths, query_stats.paths_emitted,
         )));
     }
-    let graph = query::apply_exclusions(
+    let mut graph = query::apply_exclusions(
         &graph,
         &opts.exclude_partial,
         &opts.exclude_glob,
         &opts.exclude_regex,
     )
     .map_err(|e| anyhow::anyhow!(e))?;
+    query_metrics(&mut graph);
 
     // Last transform on the graph, and deliberately last: it composes
     // with `--filter`, `-n` and `--exclude-*` rather than competing with
@@ -4826,6 +4831,24 @@ pub(crate) fn edge_metrics(metrics: &mut cgg_core::audit::RunMetrics, graph: &Gr
         }
     }
     metrics.confidence_histogram = hist;
+}
+
+/// Make `graph.metrics` describe the graph a query left: when its counts
+/// are not the graph's own, re-read them ([`edge_metrics`]) and keep the
+/// whole run's under `before_query`. A graph already narrowed by an earlier
+/// run (`--from-graph`) keeps the first run's.
+pub(crate) fn query_metrics(graph: &mut Graph) {
+    if graph.metrics.callables == graph.callables.len() as u64
+        && graph.metrics.edges == graph.edges.len() as u64
+    {
+        return;
+    }
+    let mut metrics = std::mem::take(&mut graph.metrics);
+    if metrics.before_query.is_none() {
+        metrics.before_query = Some(Box::new(metrics.clone()));
+    }
+    edge_metrics(&mut metrics, graph);
+    graph.metrics = metrics;
 }
 
 /// Keep one unresolved record per call — `(file, site byte, called

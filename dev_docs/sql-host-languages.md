@@ -535,9 +535,22 @@ java.sql.SQLException;`, `use Doctrine\DBAL\Exception;`, `import {
 PostgresError } from 'postgres'`) does not (`sql_text::brings_client`).
 Such a file handles a library's errors, usually through an ORM
 (SQLAlchemy over asyncpg); its `session.execute(stmt)` is not the
-driver's. The cost: a file that reaches the driver through an in-tree
-wrapper and imports only its errors loses the label (5 callables over
-the 218 corpus repos).
+driver's. Such a file still labels a call through a driver's own object:
+what `cursor()`, `createStatement()`, `prepareStatement()` or
+`getConnection()` returned (`stdlib::SQL_DRIVER_OBJECT_METHODS`), or a
+Python name for a DB-API cursor (`cursor`, `cur`).
+
+**Several libraries, one callee.** When rows of more than one library read
+a call, the receiver decides (`sql_text::receiver`): it is followed through
+the file's bindings, parameter types and fields to a name one library's
+import binds. An object a library hands over from its driver
+(`engine.raw_connection()`) is not that library's, and with no answer the
+first row in table order stands.
+
+**Guessed edges.** Under `--externals` an in-tree edge takes a labelled
+call out of the report only when it rests on more than the called name:
+a `name-only` or `candidates` edge does so only when the receiver names
+the class (`dataService.executeQuery(q)` to `DataService`).
 
 **Statement objects.** A variable whose last binding (no `+=` after it)
 is a call, other than string formatting, rooted in a name an import of
@@ -638,8 +651,6 @@ Known gaps left by the 0.20.0 waves (also in BACKLOG.md):
   `User.where("name = ?", n)` in a file that never names ActiveRecord is
   not labelled; it needs the model's base (`< ApplicationRecord`)
   followed from the receiver.
-- **Two Ruby heredocs on one line** (`execute(<<~A, <<~B)`): the first
-  body is read for both.
 - **Swift/Dart prepare-then-step** through a statement out-parameter:
   `sqlite3_prepare_v2(db, q, -1, &stmt, nil)` is the site and
   `sqlite3_step(stmt)` is no row, so nothing is lost; recorded only so
@@ -649,9 +660,5 @@ Known gaps left by the 0.20.0 waves (also in BACKLOG.md):
   function still carries `sql-call:FMDB`.
 - **Class-level JVM annotations** (`@NamedNativeQuery`, `@SQLDelete` on
   an entity) label the class only when the class is itself a callable.
-- **Go `QueryRow("")`** with an empty literal is read as computed text
-  (`<dynamic>`); seen only in CodeQL test fixtures.
-- **Two SQL libraries in one file sharing a callee** (`execute`): the
-  first row in table order wins; following the receiver would decide.
 - **No corpus use**: R, Julia, Zig, Objective-C, Qt SQL, libpqxx, SOCI
   and SQLiteCpp rows are checked by fixtures only.

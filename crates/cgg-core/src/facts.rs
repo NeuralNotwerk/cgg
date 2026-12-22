@@ -57,6 +57,10 @@ pub const CLOJURE_MULTIMETHOD_ATTR: &str = "multimethod:";
 /// object a module-worker runtime (Cloudflare Workers, Deno) calls.
 pub const DEFAULT_EXPORT_ATTR: &str = "default-export";
 
+/// The attribute of a SQL trigger: the database fires it, and no call names
+/// it.
+pub const SQL_TRIGGER_ATTR: &str = "trigger";
+
 /// The attribute of a Clojure `letfn` spec's callable (WS37): a function
 /// local to its `letfn` form, nested in the definition holding it, reached
 /// by a bare call in the form's scope and never from another file.
@@ -395,6 +399,10 @@ pub struct DefRecord {
     /// the header, `int f(int x) { … }` in the source). A call may leave
     /// those arguments out, so arity narrowing reads this list. Empty
     /// otherwise. Not copied onto the graph.
+    ///
+    /// SQL: the routine's parameter list, `f(a int, b text=)`, a parameter
+    /// a call may leave out ending in `=` and a `VARIADIC` one in `...`;
+    /// empty when none is written in parentheses.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub declared_signature: String,
 

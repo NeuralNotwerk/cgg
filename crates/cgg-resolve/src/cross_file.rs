@@ -2627,7 +2627,17 @@ pub fn resolve(
 
     drop(_sp_idx);
     let _sp_loop = cgg_core::profile::span("xfile::parallel-loop");
+    let sql_routines = crate::sql_names::SqlRoutines::build(facts, &callables_by_span);
     let resolve_file = |facts: &FileFacts, file_has_scoped: bool| -> CrossFileOutput {
+        if facts.language == "sql" {
+            return crate::sql_names::resolve_file(
+                graph,
+                facts,
+                &sql_routines,
+                &callables_by_span,
+                fanout_cap,
+            );
+        }
         {
             let _sp_file = cgg_core::profile::span("xfile::per-file");
             let mut out = CrossFileOutput::default();

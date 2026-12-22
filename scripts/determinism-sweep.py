@@ -69,6 +69,17 @@ CONFIGS = [
 FORMATS = ["json", "mermaid", "dot", "graphml"]
 
 
+def untimed(metrics: dict) -> dict:
+    """Run metrics without timings, nested ones included: a queried or
+    rolled-up document keeps the whole run's under `before_query` or
+    `before_rollup`."""
+    return {
+        k: untimed(v) if isinstance(v, dict) and k.startswith("before_") else v
+        for k, v in metrics.items()
+        if k not in ("wall_ms", "phases", "peak_rss_bytes")
+    }
+
+
 def strip_timings(doc: dict) -> dict:
     """Remove every field whose value legitimately varies between runs.
 
@@ -89,10 +100,7 @@ def strip_timings(doc: dict) -> dict:
     # `file_analyzed` event per file), not nested the way the graph
     # document does. Strip it wherever it appears.
     out.pop("parse_ms", None)
-    m = dict(out.get("metrics") or {})
-    for k in ("wall_ms", "phases", "peak_rss_bytes"):
-        m.pop(k, None)
-    out["metrics"] = m
+    out["metrics"] = untimed(out.get("metrics") or {})
     files = out.get("files")
     if isinstance(files, dict):
         out["files"] = {
