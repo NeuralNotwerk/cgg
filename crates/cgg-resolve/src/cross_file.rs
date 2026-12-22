@@ -4215,6 +4215,25 @@ pub fn resolve(
                         }
                     }
                 };
+                // Rust: `use ext::f;` of a declared crate the tree does not
+                // hold names that crate's `f`, whatever `f` the tree has.
+                let resolved = resolved.filter(|_| {
+                    let outside = lang == "rust"
+                        && by_name
+                        && r.receiver_hint.is_empty()
+                        && !r.dot_call
+                        && rust_imports_only_outside(
+                            &r.name,
+                            &direct_imports,
+                            &rust_path_heads,
+                            facts.manifest_deps.as_ref(),
+                        );
+                    if outside {
+                        external =
+                            direct_imports.get(&r.name).and_then(|p| p.first()).cloned();
+                    }
+                    !outside
+                });
                 // QL: a type, a module or a predicate is only in scope
                 // through the caller's imports. Every language's library
                 // declares an `Expr` with a `getType`; the one the caller
@@ -4866,7 +4885,8 @@ pub fn resolve(
                             || lang == "lua"
                             || lang == "rust"
                                 && rust_imports_only_outside(
-                                    direct_imports.get(&r.name),
+                                    &r.name,
+                                    &direct_imports,
                                     &rust_path_heads,
                                     facts.manifest_deps.as_ref(),
                                 )
@@ -8375,14 +8395,20 @@ fn import_vouches(
 /// these (a module the index names differently, `mod utils;` in a test
 /// target) keeps its reading. No import at all is not such a path.
 fn rust_imports_only_outside(
-    paths: Option<&Vec<String>>,
+    name: &str,
+    imports: &HashMap<String, Vec<String>>,
     vocab: &RustPathVocab,
     deps: Option<&cgg_core::ManifestDeps>,
 ) -> bool {
-    let Some(paths) = paths.filter(|p| !p.is_empty()) else {
+    let Some(paths) = imports.get(name).filter(|p| !p.is_empty()) else {
         return false;
     };
     let declared = |head: &str| {
+        // A dependency goes by the name the manifest gives it.
+        let head = match imports.get(head).map(Vec::as_slice) {
+            Some([package]) if !package.contains("::") => package.as_str(),
+            _ => head,
+        };
         deps.is_some_and(|d| {
             d.normal
                 .iter()

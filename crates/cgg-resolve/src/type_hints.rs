@@ -1667,9 +1667,27 @@ fn propagate_file_types(
     let spans = SpanIndex::build(&facts.definitions);
     if facts.language == "rust" {
         // A pattern over a method-chain `let` (`let x = r.find(); if let
-        // Some(i) = x`) waits for the chain's type.
-        settle_unwrapped_bindings(facts, &spans, true);
-        settle_rust_method_call_locals(facts, &spans, &return_types.rust_methods);
+        // Some(i) = x`) waits for the chain's type, and a chain over what a
+        // pattern binds (`let j = i.next();`) for the pattern's: each round
+        // settles one more level.
+        let markers = |f: &FileFacts| {
+            f.local_types
+                .iter()
+                .filter(|lt| lt.type_name.starts_with(cgg_core::ARG_VAR_PREFIX))
+                .count()
+        };
+        let methods = &return_types.rust_methods;
+        let mut left = usize::MAX;
+        for _ in 0..8 {
+            settle_unwrapped_bindings(facts, &spans, true);
+            settle_rust_method_call_locals(facts, &spans, methods, true);
+            let now = markers(facts);
+            if now == 0 || now == left {
+                break;
+            }
+            left = now;
+        }
+        settle_rust_method_call_locals(facts, &spans, methods, false);
         settle_unwrapped_bindings(facts, &spans, false);
     }
     if facts.language == "go" {
@@ -5121,11 +5139,13 @@ fn rust_generic_substitute(
 /// local untyped: its entry stays, with no type, so a call through it
 /// never takes another function's reading of the name (the file-wide
 /// fallback of Strategy 3). A settled type holds only where the `let` is
-/// in scope ([`FileFacts::rust_pattern_locals`]).
+/// in scope ([`FileFacts::rust_pattern_locals`]). With `defer`, a chain
+/// over a binding not yet settled itself is left for a later pass.
 fn settle_rust_method_call_locals(
     facts: &mut FileFacts,
     spans: &SpanIndex,
     methods: &RustMethodIndex,
+    defer: bool,
 ) {
     if !facts
         .local_types
@@ -5159,20 +5179,43 @@ fn settle_rust_method_call_locals(
         };
         let mut parts = chain.split('|');
         let base = parts.next().unwrap_or("");
+        if defer
+            && facts.local_types[..i]
+                .iter()
+                .rev()
+                .find(|o| o.var_name == base && o.scope_byte < at)
+                .is_some_and(|o| {
+                    o.type_name.starts_with(cgg_core::ARG_VAR_PREFIX)
+                        && wrapped_chain_type(&o.type_name).is_none()
+                })
+        {
+            continue;
+        }
         let steps: Vec<&str> = parts.collect();
+        let element = steps.last().is_some_and(|s| s.starts_with('#'));
         let ty = rust_chain_type(facts, spans, &bindings, methods, i, at, base, &steps)
-            .unwrap_or_default();
+            .unwrap_or_else(|| if element { UNTYPED_ELEMENT } else { "" }.to_string());
         // Later chains read this one's type through the entry itself.
         facts.local_types[i].type_name = ty;
         settled.push(i);
     }
     for i in settled {
         let lt = &facts.local_types[i];
+        if lt.type_name == UNTYPED_ELEMENT {
+            continue;
+        }
         facts
             .rust_pattern_locals
             .push((lt.var_name.clone(), lt.scope_byte));
     }
+    facts
+        .local_types
+        .retain(|lt| lt.type_name != UNTYPED_ELEMENT);
 }
+
+/// Stands for the type of a tuple's element no chain settled: the name is
+/// as untyped as one a pattern the plugin does not read binds.
+const UNTYPED_ELEMENT: &str = "#";
 
 /// What a `?` or `unwrap()` takes out of `Option<T>`, `Result<T, E>` or
 /// any `…Result<T>` alias: `T`. `None` for any other type.
@@ -5302,6 +5345,18 @@ fn rust_chain_type(
                 }
                 cur = rust_unwrapped(peel_rust_pointers(&cur))?;
             }
+            // An element of the tuple yielded (`let (a, b) = x.split();`).
+            m if m.starts_with('#') => {
+                if pending_async {
+                    return None;
+                }
+                let at: usize = m[1..].parse().ok()?;
+                let tuple = cur.trim().strip_prefix('(')?.strip_suffix(')')?;
+                cur = split_top_level(tuple, |c| c == ',', true)
+                    .get(at)?
+                    .trim()
+                    .to_string();
+            }
             m => {
                 if pending_async {
                     return None;
@@ -5369,6 +5424,16 @@ fn rust_chain_type(
                     let head = rust_owner_key(peeled_ret);
                     // `Self::Output`: an associated type, not one to look up.
                     if peeled_ret.starts_with("Self::") {
+                        return None;
+                    }
+                    // A tuple naming a type parameter or `Self` in an element.
+                    if peeled_ret.starts_with('(')
+                        && peeled_ret
+                            .split(|c: char| !c.is_alphanumeric() && c != '_')
+                            .any(|w| {
+                                w == "Self" || d.generics.iter().any(|(p, _)| p == w)
+                            })
+                    {
                         return None;
                     }
                     let ty = if head == "Self" {

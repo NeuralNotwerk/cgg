@@ -1427,6 +1427,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         cgg_resolve::value_refs::prune_paren_less(&mut all_facts);
     }
     let link_started = Instant::now();
+    // Rust: a dependency renamed in `Cargo.toml` goes by its own name.
+    cgg_resolve::rust_modules::settle_renamed_crates(&mut all_facts);
     // `import a.b.Foo as Bar` (Kotlin, Groovy): `Bar` is read as `a.b.Foo`.
     cgg_resolve::renames::settle_renamed_classes(&mut all_facts);
     let kotlin_aliases = {

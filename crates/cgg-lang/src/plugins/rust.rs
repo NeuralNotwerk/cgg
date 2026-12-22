@@ -501,7 +501,8 @@ fn value_positions(
 /// * `src/foo/bar.rs`                   -> `foo::bar`.
 /// * `src/bin/name.rs`                  -> `` (binary roots; no segments).
 /// * `tests/name.rs`                    -> `tests::name`.
-/// * `tests/dir/main.rs`                -> `tests::dir`.
+/// * `tests/dir/main.rs`, `tests/dir/mod.rs` -> `tests::dir`.
+/// * `tests/dir/name.rs`                -> `tests::dir::name`.
 /// * `benches/name.rs`, `examples/name.rs` -> `` (own roots; no segments).
 fn rust_module_path(
     path: &Path,
@@ -541,19 +542,24 @@ fn rust_module_path(
             //   `tests/<dir>/main.rs`     -> tests::<dir>  (cargo's own
             //                                convention: a directory
             //                                target's entry point)
+            //   `tests/<dir>/mod.rs`      -> tests::<dir>  (shared by the
+            //                                targets that declare it)
+            //   `tests/<dir>/<name>.rs`   -> tests::<dir>::<name>
             let rest = &components[1..];
             if rest.is_empty() {
                 return (crate_root, Vec::new());
             }
             let mut mods: Vec<String> = vec!["tests".to_string()];
-            let last = rest.last().map(|s| s.as_str()).unwrap_or("");
-            if rest.len() > 1 && last == "main.rs" {
-                mods.push(rest[rest.len() - 2].clone());
-            } else if let Some(stem) = std::path::Path::new(last)
-                .file_stem()
-                .and_then(|s| s.to_str())
-            {
-                mods.push(stem.to_string());
+            let (last, dirs) = rest.split_last().expect("not empty");
+            mods.extend(dirs.iter().cloned());
+            let own_dir = matches!(last.as_str(), "main.rs" | "mod.rs");
+            if dirs.is_empty() || !own_dir {
+                mods.extend(
+                    std::path::Path::new(last)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(str::to_string),
+                );
             }
             return (crate_root, mods);
         }
@@ -1566,10 +1572,16 @@ impl<'a> Walker<'a> {
                     self.facts.definitions.push(rec);
                 }
                 let typed_before = self.facts.local_types.len();
-                self.infer_let_type(node);
+                let ty = node.child_by_field_name("type");
+                let value = node.child_by_field_name("value");
                 if let Some(p) = node.child_by_field_name("pattern") {
+                    self.infer_let_type(node, p, ty, value);
+                    self.bind_tuple(node, p, ty, value);
                     self.bind_std_variant(p);
-                    if let Some(v) = node.child_by_field_name("value") {
+                    self.bind_annotated_unwrap(node, p, ty);
+                    if let Some(v) = node.child_by_field_name("value")
+                        && self.facts.local_types.len() == typed_before
+                    {
                         self.bind_unwrapped(p, v);
                         // `let c = self.cache.as_mut().unwrap();`, unless
                         // the `let` was typed some other way.
@@ -1581,7 +1593,7 @@ impl<'a> Walker<'a> {
                         // are declared to return, settled once every
                         // file's definitions are known.
                         if self.facts.local_types.len() == typed_before {
-                            self.bind_method_call(node, p, v);
+                            self.bind_method_call(node, p, v, None);
                         }
                     }
                 }
@@ -1838,7 +1850,16 @@ impl<'a> Walker<'a> {
 
     /// Detect `let NAME = |..| {..};` and treat the binding as a
     /// named closure definition.
-    fn infer_let_type(&mut self, node: Node) {
+    ///
+    /// `node` is the declaration `pat` is written in, with the type and the
+    /// initializer that `pat` alone takes ([`Self::bind_tuple`]).
+    fn infer_let_type(
+        &mut self,
+        node: Node,
+        pat: Node,
+        ty: Option<Node>,
+        value: Option<Node>,
+    ) {
         // Infer the type of `let x = Foo::new(...)` / `Foo::builder()` from
         // the initializer's syntax alone (Issue 5): a `Type::assoc_fn()`
         // call (checked against `assoc_fn`'s return type by the resolver),
@@ -1846,10 +1867,9 @@ impl<'a> Walker<'a> {
         // forms were once refused because a file-wide last-write-wins map
         // spread one function's local onto another's; locals are looked
         // up where they are in scope now.
-        let pat = node.child_by_field_name("pattern");
-        let Some(pat) = pat.filter(|p| p.kind() == "identifier") else {
+        if pat.kind() != "identifier" {
             return;
-        };
+        }
         let var_name = self.text(pat).to_string();
         if var_name.is_empty() {
             return;
@@ -1857,10 +1877,7 @@ impl<'a> Walker<'a> {
         // `let x: T = ..` states the type. Since locals are looked up where
         // they are in scope (a later binding of the name hides this one),
         // the written type is the local's, whatever the initializer.
-        if let Some(ty) = node
-            .child_by_field_name("type")
-            .and_then(|t| self.written_local_type(t))
-        {
+        if let Some(ty) = ty.and_then(|t| self.written_local_type(t)) {
             self.facts.local_types.push(cgg_core::LocalType {
                 var_name,
                 type_name: ty,
@@ -1869,7 +1886,7 @@ impl<'a> Walker<'a> {
             });
             return;
         }
-        let Some(val) = node.child_by_field_name("value") else {
+        let Some(val) = value else {
             return;
         };
         // `let x = Type { .. }` builds a `Type`. Only an unqualified name:
@@ -2332,6 +2349,126 @@ impl<'a> Walker<'a> {
         });
     }
 
+    /// `let Some(x): Option<T> = … else`, `let Ok(x): Result<T, E> = …`:
+    /// `x` is a `T`.
+    fn bind_annotated_unwrap(&mut self, decl: Node, pattern: Node, ty: Option<Node>) {
+        let Some(ty) = ty.filter(|t| t.kind() == "generic_type") else {
+            return;
+        };
+        if pattern.kind() != "tuple_struct_pattern" {
+            return;
+        }
+        let head = |n: Node, field: &str| {
+            let text = self.text(n.child_by_field_name(field)?);
+            text.rsplit("::").next().map(str::to_string)
+        };
+        match (
+            head(pattern, "type").as_deref(),
+            head(ty, "type").as_deref(),
+        ) {
+            (Some("Some"), Some("Option")) | (Some("Ok"), Some("Result")) => {}
+            _ => return,
+        }
+        let mut bound = pattern.named_child((pattern.named_child_count() as u32) - 1);
+        while let Some(b) = bound.filter(|b| b.kind() == "mut_pattern") {
+            bound = b.named_child((b.named_child_count() as u32).saturating_sub(1));
+        }
+        let inner = ty
+            .child_by_field_name("type_arguments")
+            .and_then(|a| a.named_child(0))
+            .and_then(|t| self.written_local_type(t));
+        if let (Some(b), Some(type_name)) =
+            (bound.filter(|b| b.kind() == "identifier"), inner)
+        {
+            let var_name = self.text(b).to_string();
+            let scope_byte = decl.start_byte() as u32;
+            self.facts
+                .rust_pattern_locals
+                .push((var_name.clone(), scope_byte));
+            self.facts.local_types.push(cgg_core::LocalType {
+                var_name,
+                type_name,
+                scope_byte,
+                type_module: String::new(),
+            });
+        }
+    }
+
+    /// `let (a, b) = …`: each name of a tuple pattern as the `let` of its
+    /// own that it stands for, from the element of a tuple type or a tuple
+    /// expression, or from the tuple a method chain yields.
+    fn bind_tuple(
+        &mut self,
+        decl: Node,
+        pattern: Node,
+        ty: Option<Node>,
+        value: Option<Node>,
+    ) {
+        if pattern.kind() != "tuple_pattern" {
+            return;
+        }
+        fn elements<'t>(n: Node<'t>) -> Vec<Node<'t>> {
+            n.named_children(&mut n.walk())
+                .filter(|c| !c.kind().contains("comment"))
+                .collect()
+        }
+        // `_` is no named node: the elements are what the commas part.
+        let mut names: Vec<Option<Node>> = vec![None];
+        for c in pattern.children(&mut pattern.walk()) {
+            match c.kind() {
+                "," => names.push(None),
+                // `(a, ..)`: the positions after it are not known.
+                "remaining_field_pattern" => break,
+                _ if c.is_named() => {
+                    if let Some(last) = names.last_mut() {
+                        *last = Some(c);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let types = ty.filter(|t| t.kind() == "tuple_type").map(elements);
+        let values = value
+            .filter(|v| v.kind() == "tuple_expression")
+            .map(elements);
+        for (i, name) in names.into_iter().enumerate() {
+            let Some(mut name) = name else { continue };
+            if name.kind() == "mut_pattern"
+                && let Some(n) = elements(name).pop()
+            {
+                name = n;
+            }
+            let ty = types.as_ref().and_then(|t| t.get(i)).copied();
+            let element = values.as_ref().and_then(|v| v.get(i)).copied();
+            if name.kind() == "tuple_pattern" {
+                self.bind_tuple(decl, name, ty, element);
+                continue;
+            }
+            let before = self.facts.local_types.len();
+            self.infer_let_type(decl, name, ty, element);
+            // Typed where it is in scope, and nowhere else in the file.
+            let typed = self.facts.local_types[before..]
+                .iter()
+                .map(|lt| (lt.var_name.clone(), lt.scope_byte));
+            self.facts.rust_pattern_locals.extend(typed);
+            if self.facts.local_types.len() > before {
+                continue;
+            }
+            match (element, value) {
+                (Some(v), _) => {
+                    self.bind_unwrap_call(name, v);
+                    if self.facts.local_types.len() == before {
+                        self.bind_method_call(decl, name, v, None);
+                    }
+                }
+                (None, Some(v)) if values.is_none() => {
+                    self.bind_method_call(decl, name, v, Some(i));
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// `let inner = self.as_inner();`, `let c = conn.session()?.cursor();`:
     /// a method chain over `self`, `self.<field>` or a plain variable,
     /// recorded as [`cgg_core::ARG_VAR_PREFIX`]`Call:<value byte>:<base>|<step>|…` for
@@ -2340,7 +2477,15 @@ impl<'a> Walker<'a> {
     /// `!` (`unwrap`, `expect`, `unwrap_or_default`) or `.await`. Anything
     /// else in the chain (a field read past `self.<field>`, an index, a
     /// free call) leaves the local unrecorded, as before.
-    fn bind_method_call(&mut self, decl: Node, pattern: Node, value: Node) {
+    /// With `element`, `pattern` binds that element of the tuple the chain
+    /// yields: a last step `#<element>`.
+    fn bind_method_call(
+        &mut self,
+        decl: Node,
+        pattern: Node,
+        value: Node,
+        element: Option<usize>,
+    ) {
         let mut bound = pattern;
         if bound.kind() == "mut_pattern"
             && let Some(n) = bound.named_child(0)
@@ -2442,6 +2587,7 @@ impl<'a> Walker<'a> {
         {
             return;
         }
+        steps.extend(element.map(|i| format!("#{i}")));
         self.facts.local_types.push(cgg_core::LocalType {
             var_name: self.text(bound).to_string(),
             // The binding is in scope after the declaration; the chain is
