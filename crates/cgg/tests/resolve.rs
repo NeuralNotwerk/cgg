@@ -7232,7 +7232,7 @@ fn ts_module_level_bindings_yield_to_locals_and_reassignment() {
             .collect()
     };
     assert_eq!(to("typed"), vec!["Local.emitSignal@local.ts high"]);
-    assert_eq!(to("nsUse"), vec!["Local.emitSignal@local.ts high"]);
+    assert_eq!(to("NS.nsUse"), vec!["Local.emitSignal@local.ts high"]);
     // Before: the module-level `store` typed the parameter and the
     // untyped local as `Local`, at `high`.
     // A `Proxy` stands for its target, not for the class `Proxy`.

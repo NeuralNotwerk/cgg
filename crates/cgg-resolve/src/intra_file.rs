@@ -1207,6 +1207,14 @@ pub fn link_file_with_cap(
             .get(&(facts.file, cgg_core::MODULE_SCOPE_DEF_INDEX))
             .copied()
     });
+    // Definitions by start byte, for the calls `ts_namespaces` settled.
+    let mut defs_at: std::collections::HashMap<u32, Vec<u32>> =
+        std::collections::HashMap::new();
+    if !facts.ns_calls.is_empty() {
+        for (i, d) in facts.definitions.iter().enumerate() {
+            defs_at.entry(d.start_byte).or_default().push(i as u32);
+        }
+    }
     // Call sites by callee name, sorted by byte: what a local's
     // initializer calls (WS33).
     let mut calls_named: std::collections::HashMap<&str, Vec<u32>> =
@@ -1345,8 +1353,26 @@ pub fn link_file_with_cap(
         // Candidate defs by simple-name match in this file — or, for an
         // Erlang `m:f(…)` naming this file's own module, by qualified name.
         let erlang_own = facts.language == "erlang" && rref.name.contains(':');
-        let mut candidates: Vec<(u32, &DefRecord)> = facts
-            .definitions
+        // A TypeScript namespace member, settled by scope: the callee is
+        // its definition here, or another file's (cross-file binds it), or
+        // nothing callable. None of the readings by name below applies.
+        let settled: Option<Vec<(u32, &DefRecord)>> = facts.ns_calls.get(&ri).map(|ns| {
+            ns.defs
+                .iter()
+                .filter(|(file, _)| *file == facts.file)
+                .filter_map(|(_, start)| defs_at.get(start))
+                .flatten()
+                .map(|&i| (i, &facts.definitions[i as usize]))
+                .filter(|(_, d)| d.qualified_name == ns.qn)
+                .collect()
+        });
+        let ns_hidden = facts.ns_hidden.contains_key(&ri);
+        let by_name = if settled.is_some() {
+            &[]
+        } else {
+            facts.definitions.as_slice()
+        };
+        let mut candidates: Vec<(u32, &DefRecord)> = by_name
             .iter()
             .enumerate()
             .filter(|(_, d)| {
@@ -1356,6 +1382,9 @@ pub fn link_file_with_cap(
             // A non-recursive binding is not in scope in its own body
             // (OCaml `let f x = f …` without `rec`, WS14b).
             .filter(|(_, d)| rref.not_def != Some(d.start_byte))
+            // Nor a namespace's member where a parameter or a local hides
+            // the name it is called through.
+            .filter(|(_, d)| !(ns_hidden && facts.ns_members.contains(&d.start_byte)))
             .filter(|(_, d)| !macro_body || !d.attributes.iter().any(|a| a == "macro"))
             // A Clojure `letfn` function is a candidate only inside its
             // form (WS37).
@@ -1499,6 +1528,17 @@ pub fn link_file_with_cap(
                 (!is_method_variant(d.variant) && !is_async_method(d)) || nested_here(*i)
             });
             methods_out_of_scope = (before - candidates.len()) as u32;
+            // TypeScript: a namespace's function is in scope by bare name
+            // only inside the namespace.
+            if !facts.ts_scopes.is_empty() {
+                candidates.retain(|(_, d)| {
+                    crate::ts_namespaces::bare_call_reaches(
+                        facts,
+                        d.start_byte,
+                        rref.site_byte,
+                    )
+                });
+            }
         }
 
         // A bare call reaches the members of the calling type, the types
@@ -2304,6 +2344,12 @@ pub fn link_file_with_cap(
         {
             let keep = candidates[pos];
             candidates = vec![keep];
+        }
+        if let Some(settled) = settled {
+            candidates = settled;
+            (shadowed_by_local, lexically_hidden) = (false, false);
+            (member_doubt, dispatch_guess) = (false, false);
+            methods_out_of_scope = 0;
         }
         match candidates.as_slice() {
             [] => {

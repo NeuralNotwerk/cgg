@@ -3690,11 +3690,17 @@ pub fn resolve(
 
             drop(_sp_imports);
             let _sp_refs = cgg_core::profile::span("xfile::ref-loop");
-            for (r, macro_body) in facts
+            for (ri, r, macro_body) in facts
                 .references
                 .iter()
-                .map(|r| (r, false))
-                .chain(facts.c_macro_body_refs.iter().map(|r| (r, true)))
+                .enumerate()
+                .map(|(ri, r)| (ri, r, false))
+                .chain(
+                    facts
+                        .c_macro_body_refs
+                        .iter()
+                        .map(|r| (usize::MAX, r, true)),
+                )
             {
                 // A string literal that names a callable is never a call.
                 // §8 is explicit: string routing may lower confidence, it
@@ -4148,6 +4154,37 @@ pub fn resolve(
                             Some(cids)
                         }
                     });
+                // A TypeScript namespace member, settled by scope
+                // (`ts_namespaces::settle`): the definitions it names, or
+                // none, whatever the lookup by name above found.
+                let resolved = match facts.ns_calls.get(&ri) {
+                    // A parameter, a local or a nested declaration hides
+                    // the name: it leads to no namespace's member.
+                    None if facts.ns_hidden.contains_key(&ri) => resolved
+                        .map(|mut cids| {
+                            cids.retain(|c| !modix.ts_namespace_member(*c));
+                            cids
+                        })
+                        .filter(|cids| !cids.is_empty()),
+                    None => resolved,
+                    Some(ns) => {
+                        let cids = modix.definitions_at(&ns.qn, &ns.defs);
+                        (external, refused_module, fanout_rec) = (None, None, None);
+                        (no_ctor, by_name, instance_guess) = (false, false, false);
+                        capped = 0;
+                        module_certain = cids.len() == 1;
+                        if cids.is_empty() {
+                            let path = ns.qn.rsplit_once('.').map_or("", |(p, _)| p);
+                            refused_module = Some(path.to_string());
+                            None
+                        } else if cids.len() > 1 && cids.len() > fanout_cap {
+                            capped = cids.len() as u32;
+                            None
+                        } else {
+                            Some(cids)
+                        }
+                    }
+                };
                 // QL: a type, a module or a predicate is only in scope
                 // through the caller's imports. Every language's library
                 // declares an `Expr` with a `getType`; the one the caller
