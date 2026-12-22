@@ -144,10 +144,14 @@ impl<'a> RWalker<'a> {
                         .to_string()
                 })
                 .unwrap_or_default();
+            let (kind, arg) = match func.as_str() {
+                "source" => super::include_path::r(&arg).unwrap_or(("source", arg)),
+                _ => ("import", arg),
+            };
             if !arg.is_empty() {
                 self.facts.imports.push(ImportRecord {
                     scope: None,
-                    kind: if func == "source" { "source" } else { "import" }.into(),
+                    kind: kind.into(),
                     path: arg,
                     alias: String::new(),
                     site_line: (node.start_position().row as u32) + 1,

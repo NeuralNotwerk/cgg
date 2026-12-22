@@ -259,3 +259,76 @@ fn objc_classes_carry_bases_and_protocols_for_rules() {
         .collect();
     assert_eq!(to, ["P::start"]);
 }
+
+#[test]
+fn bash_calls_in_substitutions_and_sources_through_variables() {
+    let es = edges(&[
+        (
+            "main.sh",
+            "DIR=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd)\"\n\
+             source \"$DIR/lib/own.sh\"\n. \"${ROOT}/lib/any.sh\"\n\
+             run() { echo \"$(cap)\"; local x=$(cap2); own_fn; any_fn; }\n\
+             cap() { :; }\ncap2() { :; }\n",
+        ),
+        ("lib/own.sh", "own_fn() { :; }\n"),
+        ("lib/any.sh", "any_fn() { :; }\n"),
+        ("other/own.sh", "own_fn() { :; }\n"),
+        ("other/any.sh", "any_fn() { :; }\n"),
+    ]);
+    assert_eq!(
+        es,
+        BTreeSet::from(
+            [
+                "run -> cap high",
+                "run -> cap2 high",
+                // The file's own directory: exact.
+                "run -> own_fn high",
+                // An unknown directory: the nearest file ending so.
+                "run -> any_fn medium",
+            ]
+            .map(String::from)
+        )
+    );
+}
+
+#[test]
+fn bash_function_of_an_unseen_source_binds_only_a_unique_shell_name() {
+    let es = edges(&[
+        ("plugin.sh", "plug_add() { _debug x; deploy; twin_fn; }\n"),
+        (
+            "host.sh",
+            "_debug() { :; }\ndeploy() { :; }\ntwin_fn() { :; }\n",
+        ),
+        ("copy.sh", "twin_fn() { :; }\n"),
+    ]);
+    assert_eq!(
+        es,
+        BTreeSet::from(["plug_add -> _debug medium".to_string()])
+    );
+}
+
+#[test]
+fn bash_builtin_handlers_are_roots() {
+    let d = dead(&[(
+        "a.sh",
+        "on_exit() { :; }\nclean() { :; }\n_comp() { :; }\nwid() { :; }\n\
+         unused() { :; }\n\
+         f() { trap on_exit EXIT; }\nf\ntrap 'clean; exit 1' INT\n\
+         complete -F _comp cmd\nbind -x '\"\\C-r\": wid'\n",
+    )]);
+    assert_eq!(d.keys().collect::<Vec<_>>(), vec!["unused"]);
+}
+
+/// R's `source()` of a computed path.
+#[test]
+fn r_source_of_a_computed_path() {
+    let es = edges(&[
+        (
+            "app.R",
+            "source(file.path(root, \"R\", \"x.R\"))\ngo <- function() { helper_x() }\n",
+        ),
+        ("R/x.R", "helper_x <- function() 1\n"),
+        ("old/x.R", "helper_x <- function() 2\n"),
+    ]);
+    assert_eq!(es, BTreeSet::from(["go -> helper_x medium".to_string()]));
+}

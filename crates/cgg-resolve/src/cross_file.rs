@@ -40,6 +40,7 @@ use cgg_core::{
 };
 
 use crate::names::owner_from_qn;
+use cgg_lang::plugins::include_path::{DYNAMIC_DIR_KIND, OWN_DIR_KIND};
 
 /// The cause of a resolution that scored `confidence` with `targets`
 /// callables, when nothing more specific is known: `None` at `high`, one
@@ -3052,6 +3053,26 @@ pub fn resolve(
                                 &mut include_visited,
                             );
                         }
+                    }
+                    OWN_DIR_KIND => {
+                        collect_own_dir_include(
+                            imp.path.trim(),
+                            facts,
+                            &include_by_exact,
+                            &include_by_last,
+                            &mut direct_imports,
+                            &mut include_visited,
+                        );
+                    }
+                    DYNAMIC_DIR_KIND => {
+                        collect_dynamic_include(
+                            imp.path.trim(),
+                            facts,
+                            &include_by_exact,
+                            &include_by_last,
+                            &mut direct_imports,
+                            &mut include_visited,
+                        );
                     }
                     "require" => {
                         // Ruby: `require './helper'`
@@ -6513,6 +6534,91 @@ fn starlark_load_target<'a>(
         }
     }
     StarlarkLoad::Nothing
+}
+
+/// How deep a shell-style include's own includes are followed.
+const SOURCE_DEPTH: u8 = 4;
+
+/// The file an include names relative to its own file
+/// ([`cgg_lang::plugins::include_path::OWN_DIR_KIND`]). When no file is
+/// there the directory is another script's (`$0` in a sourced library),
+/// and the path is a guess like any other variable's.
+fn collect_own_dir_include(
+    path: &str,
+    includer: &FileFacts,
+    include_by_exact: &HashMap<&std::path::Path, &FileFacts>,
+    include_by_last: &IncludeByLast<'_>,
+    direct_imports: &mut HashMap<String, Vec<String>>,
+    closure: &mut IncludeClosure,
+) {
+    let dir = includer.path.parent().unwrap_or(std::path::Path::new(""));
+    let full = normalize_lexically(&dir.join(path));
+    if let Some(target) = include_by_exact.get(full.as_path()) {
+        expand_include(
+            target,
+            include_by_exact,
+            include_by_last,
+            direct_imports,
+            SOURCE_DEPTH,
+            closure,
+        );
+        return;
+    }
+    collect_dynamic_include(
+        path.trim_start_matches("./").trim_start_matches("../"),
+        includer,
+        include_by_exact,
+        include_by_last,
+        direct_imports,
+        closure,
+    );
+}
+
+/// The file an include whose directory is a variable names
+/// ([`cgg_lang::plugins::include_path::DYNAMIC_DIR_KIND`]): the literal
+/// rest of the path under the nearest directory above the includer that
+/// holds it, else the files of the tree ending in it, when they are few.
+/// Always a guess: a binding into the file is `medium`.
+fn collect_dynamic_include(
+    path: &str,
+    includer: &FileFacts,
+    include_by_exact: &HashMap<&std::path::Path, &FileFacts>,
+    include_by_last: &IncludeByLast<'_>,
+    direct_imports: &mut HashMap<String, Vec<String>>,
+    closure: &mut IncludeClosure,
+) {
+    let path = std::path::Path::new(path);
+    let near = includer
+        .path
+        .ancestors()
+        .skip(1)
+        .find_map(|d| include_by_exact.get(d.join(path).as_path()));
+    let targets: Vec<&FileFacts> = match near {
+        Some(f) => vec![f],
+        None => path
+            .file_name()
+            .and_then(|last| include_by_last.get(last))
+            .into_iter()
+            .flatten()
+            .filter(|f| f.path.ends_with(path))
+            .copied()
+            .collect(),
+    };
+    if targets.len() > DEFAULT_FANOUT_CAP {
+        return;
+    }
+    let outer = std::mem::replace(&mut closure.guessing, true);
+    for target in targets {
+        expand_include(
+            target,
+            include_by_exact,
+            include_by_last,
+            direct_imports,
+            SOURCE_DEPTH,
+            closure,
+        );
+    }
+    closure.guessing = outer;
 }
 
 /// Collect definitions from an included header file and add them as
@@ -12093,7 +12199,16 @@ fn try_resolve_ref(
             || !module_aliases.is_empty()
             || !unqualified_prefixes.is_empty()
             || lang == "cmake";
-        if has_imports && !r.paren_less {
+        // Bash: a function of a file nothing here is seen to source (a
+        // plugin its host sources, `source "$x"`) is called by name. Only
+        // the tree's one function of a name no command would have.
+        let sourced_elsewhere = lang == "bash"
+            && !has_imports
+            && r.name.contains(['_', ':'])
+            && by_simple
+                .get(&(lang.to_string(), r.name.clone()))
+                .is_some_and(|c| c.len() == 1);
+        if (has_imports || sourced_elsewhere) && !r.paren_less {
             let is_stdlib = cgg_core::stdlib::stdlib_names(lang)
                 .is_some_and(|s| s.contains(r.name.as_str()));
             // Kotlin Multiplatform: one `expect` declaration and its

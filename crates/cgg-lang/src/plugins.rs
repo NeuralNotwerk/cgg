@@ -28,6 +28,7 @@ pub mod groovy;
 mod groovy_next;
 pub mod haskell;
 pub mod hcl;
+pub mod include_path;
 pub mod java;
 mod java_lombok;
 pub use java_lombok::{

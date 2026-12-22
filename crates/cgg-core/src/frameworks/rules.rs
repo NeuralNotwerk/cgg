@@ -16297,6 +16297,25 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // The shell runs a function handed to `trap`, `complete -F`, `bind -x`
+    // or zsh's `compdef`; the Bash plugin records each under the builtin.
+    RuleSpec {
+        id: "bash-builtins",
+        language: "bash",
+        kind: TrustKind::Lifecycle,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["trap", "complete", "bind", "compdef"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "bash-dispatch",
         language: "bash",
