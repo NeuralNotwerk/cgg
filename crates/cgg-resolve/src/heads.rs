@@ -121,6 +121,14 @@ pub(crate) struct WorkspaceVocab {
     /// of the tree is (`vim/lsp.lua` is `vim.lsp`): the parts of a host's
     /// table the tree supplies.
     lua_host_supplied: HashSet<String>,
+    /// Dart, Swift: every type the tree declares or extends, by language.
+    declared_types: HashMap<String, HashSet<String>>,
+    /// Dart: every analyzed file's path in the tree. Swift: every
+    /// directory name of one (a module is a directory).
+    dart_files: Vec<String>,
+    swift_dirs: HashSet<String>,
+    /// C#: every type the tree declares.
+    cs_types: HashSet<String>,
 }
 
 impl WorkspaceVocab {
@@ -228,6 +236,26 @@ impl WorkspaceVocab {
                         v.jvm_segments.extend(p.split('.').map(str::to_string));
                     }
                 }
+                "dart" | "swift" => {
+                    let types = v.declared_types.entry(f.language.clone()).or_default();
+                    for r in &f.view_refs {
+                        if r.kind == cgg_lang::plugins::CLASS_BASES_KIND {
+                            types.extend(r.name.split(['.', ':']).map(str::to_string));
+                        }
+                    }
+                    for d in &f.definitions {
+                        types.extend(
+                            d.qualified_name.split(['.', ':']).map(str::to_string),
+                        );
+                    }
+                    types.extend(f.type_aliases.iter().map(|a| a.name.clone()));
+                    let path = tree(f);
+                    if f.language == "dart" {
+                        v.dart_files.push(path.to_string_lossy().replace('\\', "/"));
+                    } else if let Some(dir) = path.parent() {
+                        v.swift_dirs.extend(normal_components(dir));
+                    }
+                }
                 "java" | "kotlin" | "groovy" => {
                     for p in &f.packages {
                         v.jvm_segments.extend(p.split('.').map(str::to_string));
@@ -239,6 +267,13 @@ impl WorkspaceVocab {
                     }
                 }
                 "csharp" => {
+                    for c in &f.classes {
+                        v.cs_types.insert(bare_type(&c.class_qn).to_string());
+                    }
+                    for d in &f.definitions {
+                        v.cs_types
+                            .extend(d.qualified_name.split('.').map(str::to_string));
+                    }
                     v.cs_declared.extend(f.packages.iter().cloned());
                     for ns in &f.packages {
                         insert_prefixes(ns, &mut v.cs_prefixes);
@@ -479,6 +514,21 @@ impl WorkspaceVocab {
         false
     }
 
+    /// Dart: whether a `package:` URI can name a file of the tree
+    /// (`package:app/src/a.dart` for `lib/src/a.dart`).
+    fn dart_workspace(&self, uri: &str) -> bool {
+        let Some((_, file)) = uri
+            .strip_prefix("package:")
+            .and_then(|rest| rest.split_once('/'))
+        else {
+            return !uri.starts_with("dart:");
+        };
+        self.dart_files.iter().any(|p| {
+            p.strip_suffix(file)
+                .is_some_and(|dir| dir.is_empty() || dir.ends_with('/'))
+        })
+    }
+
     /// A C# namespace or type path (`A.B` / `A.B.Type`) is the tree's when
     /// some prefix of it is a declared namespace, or it is the ancestor of
     /// one.
@@ -497,14 +547,143 @@ impl WorkspaceVocab {
     }
 }
 
+/// A qualified type name's last segment.
+fn bare_type(qn: &str) -> &str {
+    qn.rsplit(['.', ':', '\\']).next().unwrap_or(qn)
+}
+
+/// The field types of each file that come from outside the tree, and the
+/// in-tree extension methods a value of one can still take.
+#[derive(Debug, Default)]
+pub struct OutsideTypes {
+    /// File → the types its fields are declared with, as recorded
+    /// (`Tmpl`, `ak.Producer`).
+    by_file: HashMap<FileId, HashSet<String>>,
+    /// `(language, method)` declared by a Dart `extension` or in a Scala
+    /// implicit class or `extension` clause: reached through any receiver.
+    extensions: HashSet<(String, String)>,
+}
+
+impl OutsideTypes {
+    /// Whether a call of `method` on a field declared `ty` in `file` can
+    /// only enter code outside the tree.
+    pub fn leaves(&self, file: FileId, language: &str, ty: &str, method: &str) -> bool {
+        self.by_file.get(&file).is_some_and(|t| t.contains(ty))
+            && !self
+                .extensions
+                .contains(&(language.to_string(), method.to_string()))
+    }
+}
+
+/// The [`OutsideTypes`] of a run.
+pub fn outside_types(graph: &Graph, facts: &[FileFacts]) -> OutsideTypes {
+    use rayon::prelude::*;
+    let vocab = WorkspaceVocab::build(graph, facts);
+    let by_file = facts
+        .par_iter()
+        .filter_map(|f| {
+            let prefix = crate::type_hints::inherited_field_prefix(&f.language)
+                .filter(|p| !p.is_empty())?;
+            let candidates: std::collections::BTreeSet<String> = f
+                .local_types
+                .iter()
+                .filter(|lt| lt.var_name.starts_with(prefix))
+                // Python and JS/TS read every other recorded field type
+                // whatever it names.
+                .filter(|lt| {
+                    !matches!(f.language.as_str(), "python" | "javascript" | "typescript")
+                        || lt.var_name.ends_with(cgg_core::FIELD_VALUE_SUFFIX)
+                })
+                .filter(|lt| !lt.type_name.is_empty())
+                .map(|lt| lt.type_name.clone())
+                .collect();
+            if candidates.is_empty() {
+                return None;
+            }
+            let heads = FileHeads::build(f, &vocab);
+            let outside: HashSet<String> = candidates
+                .into_iter()
+                .filter(|ty| heads.outside_type(&f.language, ty, &vocab))
+                .collect();
+            (!outside.is_empty()).then_some((f.file, outside))
+        })
+        .collect();
+    let mut extensions = HashSet::new();
+    for f in facts {
+        match f.language.as_str() {
+            "dart" => extensions.extend(
+                f.definitions
+                    .iter()
+                    .filter(|d| d.qualified_name == d.simple_name)
+                    .map(|d| (f.language.clone(), d.simple_name.clone())),
+            ),
+            "scala" => {
+                let implicit: HashSet<&str> = f
+                    .definitions
+                    .iter()
+                    .filter(|d| {
+                        d.signature_hint.contains("implicit ")
+                            && d.signature_hint.contains("class ")
+                    })
+                    .map(|d| d.simple_name.as_str())
+                    .collect();
+                extensions.extend(
+                    f.definitions
+                        .iter()
+                        .filter(|d| {
+                            crate::names::owner_from_qn(&d.qualified_name)
+                                .is_some_and(|o| implicit.contains(bare_type(o)))
+                        })
+                        .map(|d| (f.language.clone(), d.simple_name.clone())),
+                );
+                extensions.extend(
+                    f.view_refs
+                        .iter()
+                        .filter(|v| {
+                            v.kind == cgg_lang::plugins::scala::EXTENSION_METHOD_KIND
+                        })
+                        .map(|v| (f.language.clone(), v.name.clone())),
+                );
+            }
+            _ => {}
+        }
+    }
+    OutsideTypes {
+        by_file,
+        extensions,
+    }
+}
+
 /// [`FileHeads::py_external_params`] for `facts`, given its import
 /// bindings.
 fn py_external_params(
     facts: &FileFacts,
     bound: &HashMap<String, Binding>,
-) -> Vec<(u32, u32, String, String)> {
+) -> Vec<PyExternalParam> {
+    // The web frameworks this file imports whose handlers are passed a
+    // request, by the parameter's name.
+    let requests: Vec<_> = cgg_core::stdlib::PY_REQUEST_PARAMS
+        .iter()
+        .filter(|(framework, _, _)| {
+            bound
+                .values()
+                .any(|b| b.external && b.module.split('.').next() == Some(framework))
+        })
+        .collect();
     let mut out = Vec::new();
     for d in &facts.definitions {
+        if !requests.is_empty()
+            && let Some(first) = py_first_param(&d.signature_hint)
+        {
+            out.extend(requests.iter().filter(|(_, p, _)| *p == first).map(
+                |(framework, p, members)| PyExternalParam {
+                    span: (d.start_byte, d.end_byte),
+                    name: p.to_string(),
+                    module: framework.to_string(),
+                    members: Some(members),
+                },
+            ));
+        }
         if !d.signature_hint.contains(':') {
             continue;
         }
@@ -514,10 +693,38 @@ fn py_external_params(
             }) else {
                 continue;
             };
-            out.push((d.start_byte, d.end_byte, name, b.module.clone()));
+            out.push(PyExternalParam {
+                span: (d.start_byte, d.end_byte),
+                name,
+                module: b.module.clone(),
+                members: None,
+            });
         }
     }
     out
+}
+
+/// A Python parameter that holds a dependency's object.
+#[derive(Debug, Clone)]
+struct PyExternalParam {
+    /// The byte span of the function declaring it.
+    span: (u32, u32),
+    name: String,
+    module: String,
+    /// The members known to be the dependency's own; `None`: all of them
+    /// (the parameter is annotated with the type).
+    members: Option<&'static [&'static str]>,
+}
+
+/// The first parameter of a Python signature after `self`/`cls`, when it
+/// has neither an annotation nor a default.
+fn py_first_param(signature: &str) -> Option<&str> {
+    let (_, params) = signature.split_once('(')?;
+    params
+        .split([',', ')'])
+        .map(str::trim)
+        .find(|p| !matches!(*p, "self" | "cls"))
+        .filter(|p| is_ident(p))
 }
 
 /// One name the calling file binds through an import.
@@ -565,10 +772,14 @@ pub(crate) struct FileHeads {
     /// JS/TS: the test-harness globals the file reaches unbound
     /// ([`cgg_core::FileFacts::harness_globals`]).
     harness_globals: HashSet<String>,
+    /// Dart, Swift: the one module the file imports, when it is outside
+    /// the tree. These imports name no type, so a type the tree does not
+    /// declare is known to be that module's only when there is no other.
+    sole_module: Option<String>,
     /// Python parameters annotated with a type the file imports from a
     /// dependency (`request: Request`, `s: requests.Session`), as (the
     /// function's span, the parameter, the dependency).
-    py_external_params: Vec<(u32, u32, String, String)>,
+    py_external_params: Vec<PyExternalParam>,
     /// The spans of the file's Python definitions, when any parameter is
     /// in [`Self::py_external_params`]: which function a parameter
     /// binding belongs to.
@@ -809,6 +1020,36 @@ impl FileHeads {
                     }
                 }
             }
+            "dart" => {
+                let mut open: Vec<&str> = Vec::new();
+                for imp in imports {
+                    let uri = imp.path.trim();
+                    match imp.kind.as_str() {
+                        "show" => {
+                            for name in imp.alias.split(',') {
+                                bind(name, uri, !vocab.dart_workspace(uri), false);
+                            }
+                        }
+                        "import" => open.push(uri),
+                        _ => {}
+                    }
+                }
+                h.sole_module = match open.as_slice() {
+                    [one] if !vocab.dart_workspace(one) => Some(one.to_string()),
+                    _ => None,
+                };
+            }
+            "swift" => {
+                let mut open = imports.iter().filter(|i| i.kind == "import");
+                h.sole_module = match (open.next(), open.next()) {
+                    (Some(one), None) => {
+                        let module = one.path.trim().split('.').next().unwrap_or("");
+                        (!module.is_empty() && !vocab.swift_dirs.contains(module))
+                            .then(|| module.to_string())
+                    }
+                    _ => None,
+                };
+            }
             "scala" => {
                 for imp in imports {
                     let path = imp.path.trim();
@@ -936,7 +1177,10 @@ impl FileHeads {
     /// `request.state.auth.check()`). Not through a typing or bag type
     /// (`stdlib::PY_OPEN_TYPE_MODULES`), and only where that parameter is
     /// the binding in scope at the site (a nested function's own
-    /// parameter of the name is another value).
+    /// parameter of the name is another value). An unannotated `request`
+    /// is the framework's in a file importing one that passes handlers a
+    /// request (`stdlib::PY_REQUEST_PARAMS`), for that object's own
+    /// members only.
     fn py_external_param_chain(&self, lang: &str, r: &RefRecord) -> Option<String> {
         if lang != "python" || self.py_external_params.is_empty() || r.retyped_receiver {
             return None;
@@ -944,9 +1188,7 @@ impl FileHeads {
         let rh = r.receiver_hint.trim();
         let head = leading_ident(rh);
         let member = rh.get(head.len()..).and_then(|m| m.strip_prefix('.'));
-        if head.is_empty() || !member.is_some_and(is_ident) {
-            return None;
-        }
+        let member = member.filter(|m| !head.is_empty() && is_ident(m))?;
         let binding = self.locals.binding_decl_at(head, r.site_byte)?;
         if !binding.param {
             return None;
@@ -958,8 +1200,12 @@ impl FileHeads {
             .min_by_key(|(s, e)| e - s)?;
         self.py_external_params
             .iter()
-            .find(|(s, e, name, _)| name == head && (*s, *e) == *owner)
-            .map(|(_, _, _, module)| module.clone())
+            .find(|p| {
+                p.name == head
+                    && p.span == *owner
+                    && p.members.is_none_or(|m| m.contains(&member))
+            })
+            .map(|p| p.module.clone())
     }
 
     pub(crate) fn external_head(
@@ -981,6 +1227,8 @@ impl FileHeads {
                 | "csharp"
                 | "cpp"
                 | "ql"
+                | "dart"
+                | "swift"
         ) {
             return None;
         }
@@ -1095,7 +1343,47 @@ impl FileHeads {
             "java" | "kotlin" | "groovy" => self.jvm_package_head(lang, rh, head, vocab),
             "scala" => self.scala_package_head(rh, head, vocab),
             "csharp" => self.cs_namespace_head(rh, head, vocab),
+            "dart" | "swift" if rh == head => self.sole_module_type(lang, head, vocab),
             _ => None,
+        }
+    }
+
+    /// Dart, Swift: the outside module `ty` is from: the only one the file
+    /// imports, for a capitalized name the tree declares nowhere.
+    fn sole_module_type(
+        &self,
+        lang: &str,
+        ty: &str,
+        vocab: &WorkspaceVocab,
+    ) -> Option<String> {
+        (ty.starts_with(char::is_uppercase)
+            && !vocab
+                .declared_types
+                .get(lang)
+                .is_some_and(|t| t.contains(ty)))
+        .then(|| self.sole_module.clone())
+        .flatten()
+    }
+
+    /// Whether a field declared `ty` in this file holds a value of a type
+    /// from outside the tree: its name is bound by an import of an outside
+    /// module, or (C#, whose `using` names no type) the tree declares no
+    /// type of the name.
+    fn outside_type(&self, lang: &str, ty: &str, vocab: &WorkspaceVocab) -> bool {
+        match self.bound.get(leading_ident(ty)) {
+            Some(b) => {
+                b.external
+                    && !(lang == "python"
+                        && cgg_core::stdlib::is_py_open_type_module(&b.module))
+            }
+            None => match lang {
+                "csharp" => {
+                    !self.cs_using_roots.is_empty()
+                        && !vocab.cs_types.contains(leading_ident(ty))
+                }
+                "dart" | "swift" => self.sole_module_type(lang, ty, vocab).is_some(),
+                _ => false,
+            },
         }
     }
 

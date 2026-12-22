@@ -58,18 +58,19 @@ pub use facts::{
     AMBIENT_DECLARATION, ARG_VAR_PREFIX, AssocCallLocal, AttributedContainer,
     CLOJURE_LETFN_ATTR, CLOJURE_MULTIMETHOD_ATTR, CLOJURE_PROTOCOL_ATTR,
     CLOJURE_REEXPORT_KIND, CallAssign, ClassDecl, ClassFieldDecl, ClosureArg,
-    DEFAULT_EXPORT_ATTR, DEREF_SUFFIX, DYN_BEAN_PROPERTY, DYN_MEMBERS_OF,
-    DYN_MODULE_LOADERS, DefRecord, DefVariant, DynUse, ExportRecord, FRIEND_ATTR,
-    FieldType, FileFacts, FnMacro, FunctionReturn, GENERATED_OWNER_ATTR,
-    HASKELL_TYPECLASS_MEMBER_ATTR, HandlerFactory, ImportList, ImportRecord,
-    InlineModule, LocalBinding, LocalType, MODULE_SCOPE_ATTR, MODULE_SCOPE_DEF_INDEX,
-    MacroAlias, MacroInvocation, ManifestDeps, ManifestTarget, MarkupBinding,
-    MemberAlias, MemberPtrTake, ModuleType, NameMention, NsCall, NsHidden,
-    OBJC_SELECTOR_RECEIVER, OPTION_PAYLOAD_SUFFIX, PARTIAL_DECLARATION, QUALIFIER_SLOT,
-    REASSIGNED_LOCAL, RefRecord, STRING_REF_HINT, ScopedType, TestRole, TsHiding,
-    TsMemberKind, TsScope, TsScopeMember, TypeSpan, UnifiedDecl, UnreachableRegion,
-    VALUE_REF_HINT, ValueCopy, ViewRef, Vis, first_template_arg, is_declaration_file,
-    last_scope_segment, looks_like_type_name, template_pointee,
+    Construction, CppUsing, DEFAULT_EXPORT_ATTR, DEREF_SUFFIX, DYN_BEAN_PROPERTY,
+    DYN_MEMBERS_OF, DYN_MODULE_LOADERS, DefRecord, DefVariant, DynUse, ExportRecord,
+    FIELD_VALUE_SUFFIX, FRIEND_ATTR, FieldType, FieldValue, FileFacts, FnMacro,
+    FunctionReturn, GENERATED_OWNER_ATTR, HASKELL_TYPECLASS_MEMBER_ATTR, HandlerFactory,
+    ImportList, ImportRecord, InlineModule, KeyedObject, LocalBinding, LocalType,
+    MODULE_SCOPE_ATTR, MODULE_SCOPE_DEF_INDEX, MacroAlias, MacroInvocation, ManifestDeps,
+    ManifestTarget, MarkupBinding, MemberAlias, MemberPtrTake, ModuleType, NameMention,
+    NsCall, NsHidden, OBJC_SELECTOR_RECEIVER, OPTION_PAYLOAD_SUFFIX, PARTIAL_DECLARATION,
+    QUALIFIER_SLOT, REASSIGNED_LOCAL, RefRecord, SQL_TRIGGER_ATTR, STRING_REF_HINT,
+    ScopedType, TestRole, TsHiding, TsMemberKind, TsScope, TsScopeMember, TypeSpan,
+    UnifiedDecl, UnreachableRegion, VALUE_REF_HINT, ValueCopy, ViewRef, Vis,
+    first_template_arg, is_declaration_file, last_scope_segment, looks_like_type_name,
+    template_pointee,
 };
 pub use frameworks::{
     EntryShape, FRAMEWORK_ENTRY_DISCLAIMER, FRAMEWORK_ENTRY_SENTINEL, FrameworkCoverage,
@@ -92,6 +93,11 @@ pub const STATIC_INITIALIZER_NAME: &str = "<clinit>";
 /// The name an instance initializer block (Java/Groovy `{ … }` in a class
 /// body, Kotlin `init { … }`) is extracted under.
 pub const INSTANCE_INITIALIZER_NAME: &str = "<instance-init>";
+
+/// The name C#'s top-level statements are extracted under, a method of
+/// `Program`. The compiler writes `<Main>$`; the `$` is left out because a
+/// `--filter` pattern reads it as an anchor.
+pub const TOP_LEVEL_STATEMENTS_NAME: &str = "<Main>";
 
 /// The method a JSP page's body becomes (`cgg_lang::jsp`); the page's
 /// class is `Jsp_<stem>`, a tag file's `Tag_<stem>` with `doTag()`.

@@ -117,7 +117,8 @@ fn csharp_top_level_statements_credit_cross_file_callees() {
     write(
         dir.path(),
         "Program.cs",
-        "var builder = WebApplication.CreateBuilder(args);\n\
+        "using Shop.Api;\n\
+         var builder = WebApplication.CreateBuilder(args);\n\
          var app = builder.Build();\n\
          app.MapCatalogApi();\n\
          Helpers.Setup();\n\
@@ -134,13 +135,15 @@ fn csharp_top_level_statements_credit_cross_file_callees() {
          \x20   public static void Setup() { }\n}\n",
     );
     let (roots, findings) = dead(dir.path());
-    assert!(rooted(
-        &roots,
-        "CatalogApi.MapCatalogApi",
-        "toplevel:invocation"
-    ));
-    assert!(rooted(&roots, "Helpers.Setup", "toplevel:invocation"));
-    assert!(findings.contains("CatalogApi.Unused"), "{findings:?}");
+    // The statements are `Program.<Main>`, a root whose edges reach both.
+    assert!(
+        roots.iter().any(|(q, _)| q == "Program.<Main>"),
+        "{roots:?}"
+    );
+    assert_eq!(
+        findings.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["CatalogApi.Unused"]
+    );
 }
 
 #[test]

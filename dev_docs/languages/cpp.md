@@ -44,9 +44,11 @@ Fixtures cited below live under `<scratch>/parity/cpp/` (f1 … f14). Each was r
 
 - **Extensions:** `.cc .cpp .cxx .C .hpp .hh .hxx`, plus the embedded-SQL hosts `.sqC`/`.sqx`, whose `EXEC SQL` statements are blanked before parsing (cpp.rs:34-36, 49-60). The detect.rs test table maps `j.cpp` and `k.cc` to cpp (detect.rs:688-689). In fixture f11, `x.cc` was detected as `extension:.cc`.
 - **`.h` disambiguation** (`header_verdict`, detect.rs:382). `.h` belongs to the C plugin (c.rs:25-27), but a `.h` is re-assigned to cpp in two cases:
-  - **Content sniff** (`has_cpp_content`, detect.rs:426), over the first 8 KiB with comments and strings stripped. The triggers are:
+  - **Content sniff** (`has_cpp_content`, detect.rs), over the first 256 KiB with comments and strings stripped. In a header a C compiler also reads code from, what only a C++ or GPU compiler reads (`#ifdef __cplusplus`, `__CUDACC__`) counts only in the first 8 KiB, and only when it opens a namespace, a template, a class with a base, an access specifier or a virtual member (`defines_cpp`). The triggers are:
     - a raw string `R"(`;
     - a C++ standard-library include (`<vector>`, or any `<…++…>`; the list is `CPP_STDLIB_HEADERS`);
+    - a struct or class with a member function, constructor, destructor, static member, access specifier or base; a reference or defaulted parameter; an `operator` function; `class X;` (`header_sniff::declares_cpp`);
+    - `#ifndef __cplusplus` / `#error`;
     - `namespace`;
     - `template <`;
     - `enum class`;
@@ -162,6 +164,7 @@ Its `base_types` are the enclosing class's bases (cpp.rs:340-355). `visibility` 
 - **Explicit base-qualified member call.** `this->Base::Close()` has the name `Close` and the receiver `Base` (cpp.rs:791-797). Fixture f5: `this->Mid::draw()` gives `Leaf::draw -> Mid::draw`, high.
 - **Chained calls** `p->self()->area()` and `p->get().spin()`: the inner call resolves. The outer call is either fanned out by name at medium (fixture f2, L34; fixture f4, L24) or left unresolved (fixture f2, L35: `Shape::build().area()` is unresolved, `candidates-in-other-files`). Method return types are not used to type a chained receiver (see §05).
 - **`new T(args)`** becomes a reference to `T` with arity (`record_new`, cpp.rs:724-742). It binds the constructor, arity-narrowed. Fixture f2, L41: `new Shape(2)` reaches `Shape::Shape(int)`, high.
+- **Construction by declaration.** `lib::Engine e;`, `Panel p(1);`, `Panel p{1};` and `static Panel p;` reach the constructor that takes the arguments, `high` when one does (`cpp_construct.rs`); several overloads of one arity are each `medium`. Not read: `T y();` (a function), pointers, references, `extern`, class members, arrays, `T x = …;` and a constructor the compiler generates. Test: `a_declaration_of_a_class_object_calls_its_constructor`.
 - **Construction by call.** `Widget(1)` binds the constructors by arity (fixture f1, L12: both one-argument constructors at medium). Fixture f2, L36: `Shape()` binds the zero-argument constructor, high.
 - **Indexed member-pointer call** `(m->*table[i])(…)` is recorded as the name `->*` with the table as receiver (cpp.rs:746-754, 1033-1070). `&Type::method` inside a table initializer is recorded as a `MemberPtrTake` (cpp.rs:835-861). These are consumed only by `cpp_virtual_dispatch` (§06). Tests: `member_pointer_table_and_indexed_call_are_recorded` (cpp.rs:2602) and `cpp_member_pointer_table_reaches_overrides` (cgg/tests/resolve.rs:1419).
 - **Registrar arguments.** The callee text of every call is passed to `registrar::capture` (cpp.rs:289-294), which is gated on the call's last segment being a registrar verb of some rule (registrar.rs:424-440). Identifier arguments then become value references. For C++ the verbs come from `aws-lambda` (`run_handler`), `cpp-callbacks`, `glib-signals`, `zephyr`, `redis-module`, `sqlite-ext`, `esp-idf` and `freertos` (§10). An argument written `&f`, cast, or wrapped in an ALL-CAPS cast macro (`G_CALLBACK(f)`) is captured. With `--reference-edges` these show as `?ref` edges (fixture f8, `src/app.cpp`: six `-->|?ref|` arrows).
@@ -176,7 +179,6 @@ Its `base_types` are the enclosing class's bases (cpp.rs:340-355). `visibility` 
 - **Operator expressions are not call sites.** `v + r` and `a == b` produce no reference, so `operator+` is never called (fixture f2, L47).
 - **Call operator on an object.** `v(5)`, where `v` has `operator()`, is recorded as a bare call to `v` and goes to `external` (fixture f2, L48). C++ has no `call_operator_names` step.
 - **Calling through a function-pointer variable** (`f()`, `fn()`, `lam()`) is `shadowed-by-local` when the name is a parameter or local (§07); otherwise it goes to `external`.
-- **Construction by declaration makes no edge.** `lib::Engine e;`, `Panel p;` and `std::unique_ptr<Shape> up(new Shape())` create no constructor edge (fixture f3). Only the inner `new` binds (fixture f2, L45).
 - **Data-member initializers** (`n_(0)`) are not calls and leave no record. (Base and delegating initializers are calls since WS21; see Supported.)
 - **`std::make_unique<T>()`/`make_shared<T>()`** go to the stdlib bucket only, with no constructor edge (fixtures f2 and f4).
 - **CUDA launches** `k<<<a,b>>>(…)` parse as comparisons and produce no edge. This is why `__global__` is a root (cpp.rs:2706-2718; rules.rs:1381-1384).
@@ -200,7 +202,7 @@ Its `base_types` are the enclosing class's bases (cpp.rs:340-355). `visibility` 
 
 **Not supported or partial:**
 
-- **`using namespace X;` and `using X::f;`** are not recorded as imports; no `using_directive` arm exists in cpp.rs. Bare calls still resolve by name. Fixture f2, L25: `bare()` under `using namespace geo` binds `geo::bare`, high, because only one exists. Fixture f3: `using lib::util; util(3)` binds `lib::util`, high.
+- **`using namespace X;` and `using X::f;`** are not imports: `FileFacts::cpp_using` keeps each with the namespace, class or block it is written in, and `cpp_scope.rs` applies it there, same-file and cross-file. Two directives that bring one name leave the call `medium`. Tests: `cpp_classes.rs`. Fixture f2, L25: `bare()` under `using namespace geo` binds `geo::bare`, high, because only one exists. Fixture f3: `using lib::util; util(3)` binds `lib::util`, high.
 - **Calls are not limited to the include closure when nothing in the closure declares the name.** Fixture f3: `unrelated()` binds `other/unrelated.cpp::unrelated` at medium, although `main.cpp` never includes it.
 - **Not applicable:** `FileFacts::packages`, manifest reading (no CMake/compile_commands/`conanfile`/vcpkg) and `not-in-imported-module` (`modules.rs` has no C++ branch). The cmake plugin is a separate language.
 - **C++20 modules** (`import foo;`, `export module`) are not handled (no arm in cpp.rs).
@@ -234,7 +236,7 @@ Its `base_types` are the enclosing class's bases (cpp.rs:340-355). `visibility` 
 
 - **Bases.** `base_class_clause` is read through `attrs::base_types` (cpp.rs:163; attrs.rs:173) onto every method's `base_types`. Test: `bases_and_virtual_are_recorded_on_methods` (cpp.rs:2559).
 - **Inherited members through a typed receiver.** `l->plain()`, where `Leaf : Mid : Base`, gives `Base::plain`, high (fixture f5, L24-25). This uses the base-chain retry (`resolve_via_bases`, CLAUDE.md step 3).
-- **Bare call inside a member.** The enclosing class is searched first (intra_file.rs:443-473); this is the C++ unqualified-lookup rule. Test: `cpp_bare_call_in_a_member_prefers_the_enclosing_class` (resolve.rs:1084). Fixture f11: `S::run(){ process(); }` gives `S::process`, high, over the global `process`. Inherited bare calls also work: in fixture f5, `plain()` inside `Leaf::tick` gives `Base::plain`, high.
+- **Bare call inside a member.** The enclosing class is searched first (intra_file.rs:443-473); this is the C++ unqualified-lookup rule. Test: `cpp_bare_call_in_a_member_prefers_the_enclosing_class` (resolve.rs:1084). Fixture f11: `S::run(){ process(); }` gives `S::process`, high, over the global `process`. Inherited bare calls also work: in fixture f5, `plain()` inside `Leaf::tick` gives `Base::plain`, high. `cpp_scope.rs` does the lookup for both passes in one order (block `using`s, class, bases, enclosing class, enclosing namespaces with their `using`s) before the fan-out cap; `::f()` starts at the global scope, and an inherited member hides a function of the caller's file. Tests: `cpp_classes.rs`.
 - **Explicit base call.** `Base::draw()` and `this->Mid::draw()` reach exactly that class (fixture f5, L10/L15: high).
 - **Virtual dispatch** (`cpp_virtual_dispatch`, cross_file.rs:3779, resolver `cross-file:cpp-virtual`). For each resolved edge whose target slot is virtual (declared `virtual` anywhere up the base chain, depth 8), the pass adds a `Via::Dynamic` low edge to every same-named override below the owner, uncapped. Destructors and constructors are excluded.
   - It runs **only under `--dynamic-dispatch`**, which `--dead-code` forces on (cross_file.rs:3179-3185).
@@ -375,7 +377,6 @@ Rules with `language: "cpp"` (rules.rs; 27 since 0.14.0). Matching is per exact 
 - Algorithm comparators (`std::sort`).
 - `std::function`/`std::bind` stored targets.
 - `__attribute__((constructor/destructor))`. Fixture f9: `init_ctor` is reported dead.
-- Static-object constructors.
 - `sigaction`.
 - Interrupt vectors other than the CMSIS handler names (`cmsis-vectors`).
 - Unreal (`UFUNCTION` is recorded as an attribute but no rule reads it), Boost.Asio handlers, Crow/Drogon/Pistache/cpprestsdk routes, Google Benchmark, ROS topic callbacks (`create_subscription`; ROS 2 lifecycle callbacks are covered by `ros2-rclcpp`). Arduino `setup`/`loop` (`arduino`) and gRPC C++ services (`grpc-cpp`) have rules since 0.14.0.
@@ -541,7 +542,6 @@ The CHANGELOG reports precision of 30/30 on sampled C++ high-promotion edges, an
   - static-field path receivers;
   - template-parameter (CRTP) receivers (fixtures f4 and f5).
 - **Imports:**
-  - `using namespace` and `using X::f` are not recorded;
   - calls bind by name to files outside the include closure at medium (fixture f3);
   - C++20 modules are unsupported.
 - **Preprocessor:**
@@ -577,7 +577,7 @@ The CHANGELOG reports precision of 30/30 on sampled C++ high-promotion edges, an
 | 01 Detection & parsing | partial | 9 extensions (incl. `.sqC`/`.sqx`) plus `.h` content and sibling sniffing; export/calling-convention/class-body macro rewrite; `.cu`/`.cuh`/`.inl`/`.tpp`/`.ino` are not detected; no `#if` evaluation |
 | 02 Callables extracted | partial | functions, methods, ctors/dtors, operators, templates, out-of-line bodies and prototype unification are good; Catch2/doctest `TEST_CASE` bodies are callables; Unreal/Qt member macros are attributes; no lambdas or conversion operators; namespace functions have kind `method`; friends get the wrong owner |
 | 03 Call-site forms | partial | bare, qualified, template, arrow/dot, casts, `new`, base initializers, function values and member-pointer calls work; operators, call operator, constructions by declaration are missing; `::ns::f` is recorded but unbound |
-| 04 Imports & module resolution | partial | transitive `#include` closure, external-namespace refusal and namespace aliases (narrowing since 0.13.2) work; `using` is not recorded; out-of-closure by-name binds |
+| 04 Imports & module resolution | partial | transitive `#include` closure, external-namespace refusal and namespace aliases (narrowing since 0.13.2) work; `using` declarations and directives apply in their scope; out-of-closure by-name binds |
 | 05 Type inference & receiver typing | partial | params, locals, fields, chains, aliases, macros, casts, template pointee and bare-call return types work; no other `auto`, chained method returns, containers or CRTP |
 | 06 Inheritance, dispatch & overloading | partial | base chains, class-first lookup, arity overloads, `override`/`abstract` markers and virtual/member-pointer fan-out (opt-in) work; qualified calls are fanned out |
 | 07 Scoping & shadowing | partial | locals table (params, lambdas, block declarations) gives `shadowed-by-local`; no lexical narrowing |

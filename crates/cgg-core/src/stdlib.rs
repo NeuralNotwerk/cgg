@@ -10,11 +10,12 @@ use std::sync::OnceLock;
 
 pub mod sql_text;
 pub use sql_text::{
-    SQL_CONTEXT_VERBS, SQL_ERROR_MODULES, SQL_ERROR_NAME_SUFFIXES, SQL_FRAGMENT_KEYWORDS,
-    SQL_IMPORTS_NOT_THE_LIBRARY, SQL_NA, SQL_PENDING, SQL_PROSE_KEYWORDS,
-    SQL_STATEMENT_KEYWORDS, SQL_TEXT_APIS, SQL_VERB_GROUPS, STORED_PROCEDURE_MARKER,
-    SqlCall, SqlGroup, SqlShape, SqlText, SqlTextApi, is_sql_dialect_builtin,
-    sql_text_apis, sql_verb_group,
+    SQL_CONTEXT_VERBS, SQL_DRIVER_CURSOR_NAMES, SQL_DRIVER_HANDOVER_METHODS,
+    SQL_DRIVER_OBJECT_METHODS, SQL_ERROR_MODULES, SQL_ERROR_NAME_SUFFIXES,
+    SQL_FRAGMENT_KEYWORDS, SQL_IMPORTS_NOT_THE_LIBRARY, SQL_NA, SQL_PENDING,
+    SQL_PROSE_KEYWORDS, SQL_STATEMENT_KEYWORDS, SQL_TEXT_APIS, SQL_VERB_GROUPS,
+    STORED_PROCEDURE_MARKER, SqlCall, SqlGroup, SqlShape, SqlText, SqlTextApi,
+    is_sql_dialect_builtin, sql_text_apis, sql_verb_group,
 };
 
 /// Perl: modules whose `use M 'Base', …` names the using package's base
@@ -681,6 +682,11 @@ pub const INERT_ANNOTATIONS: &[&str] = &[
 /// `Attribute` suffix; skipped like [`INERT_ANNOTATIONS`].
 pub const CSHARP_PLATFORM_ATTRIBUTES: &[&str] = &[
     "DllImport",
+    "DefaultDllImportSearchPaths",
+    // C#/WinRT's trimming hint for a cast.
+    "DynamicWindowsRuntimeCast",
+    "DynamicDependency",
+    "GeneratedRegex",
     "LibraryImport",
     "UnmanagedCallersOnly",
     "UnmanagedFunctionPointer",
@@ -829,6 +835,67 @@ pub fn split_top_level_commas(s: &str) -> Vec<&str> {
 /// general name list (`stdlib/rust.txt`) because that list also screens
 /// bare calls, and a crate's own `err!` macro is a bare call.
 pub const RUST_UNTYPED_ADAPTER_METHODS: &[&str] = &["ok", "err", "as_deref"];
+
+/// Methods of PHP's own classes (`Throwable`, `DateTimeInterface`, `PDO`),
+/// of the test doubles PHPUnit and Mockery build, and the verbs nearly
+/// every collection, repository and request class answers. A call of one through a receiver
+/// the resolver could not type is never bound to a lone in-tree method of
+/// that name. Lowercase.
+pub const PHP_UNTYPED_BUILTIN_METHODS: &[&str] = &[
+    "getmessage",
+    "getcode",
+    "getprevious",
+    "getfile",
+    "getline",
+    "gettrace",
+    "gettraceasstring",
+    "format",
+    "modify",
+    "gettimestamp",
+    "fetch",
+    "fetchall",
+    "fetchcolumn",
+    "execute",
+    "current",
+    "next",
+    "valid",
+    "rewind",
+    "count",
+    "method",
+    "expects",
+    "with",
+    "willreturn",
+    "shouldreceive",
+    "shouldhavereceived",
+    "shouldnotreceive",
+    "andreturn",
+    // Collections, repositories, requests.
+    "add",
+    "all",
+    "clear",
+    "each",
+    "exists",
+    "filter",
+    "find",
+    "first",
+    "get",
+    "getitems",
+    "getquery",
+    "has",
+    "is",
+    "isempty",
+    "keys",
+    "last",
+    "map",
+    "merge",
+    "pop",
+    "push",
+    "random",
+    "remove",
+    "set",
+    "toarray",
+    "values",
+];
 
 /// Methods that hand back an element of a container or a stream rather
 /// than an object of the receiver's own library (`q.get()`, `it.next()`,
@@ -1180,6 +1247,94 @@ pub fn is_receiver_library_object_method(lang: &str, library: &str, name: &str) 
     RECEIVER_LIBRARY_OBJECT_METHODS
         .iter()
         .any(|(l, lib, names)| *l == lang && *lib == library && names.contains(&name))
+}
+
+/// Members (read, never called) of a library's values that hold another
+/// object of that library, by `(language, library, names)`; `*` where
+/// every member does (a mock's, a Chai assertion's). The `--externals`
+/// pass stops a receiver at any other member of a library value:
+/// `Path(p).stem` is a `str`, `c.Request` of a gin context an
+/// `http.Request`. Not a database of return types: a row is added only
+/// for a member many programs call through.
+pub const RECEIVER_LIBRARY_MEMBERS: &[(&str, &str, &[&str])] = &[
+    ("python", "unittest", &["*"]),
+    ("python", "pytest_mock", &["*"]),
+    ("python", "importlib", &["loader"]),
+    ("python", "aiohttp", &["router"]),
+    ("python", "asyncio", &["stdin", "stdout", "stderr"]),
+    ("python", "requests", &["headers", "cookies"]),
+    ("python", "httpx", &["headers", "cookies", "url", "request"]),
+    ("python", "starlette", &["headers", "cookies", "url", "app"]),
+    ("python", "temporalio", &["client"]),
+    (
+        "python",
+        "discord",
+        &["response", "followup", "interaction", "channel", "guild"],
+    ),
+    ("python", "openai", OPENAI_RESOURCES),
+    ("javascript", "openai", OPENAI_RESOURCES),
+    ("typescript", "openai", OPENAI_RESOURCES),
+    (
+        "javascript",
+        "axios",
+        &["interceptors", "request", "response"],
+    ),
+    (
+        "typescript",
+        "axios",
+        &["interceptors", "request", "response"],
+    ),
+    ("javascript", "chai", &["*"]),
+    ("typescript", "chai", &["*"]),
+    ("typescript", "@angular/forms", &["control", "root"]),
+    ("typescript", "kysely", &["schema", "fn", "dynamic"]),
+    ("go", "net/http", &["Header"]),
+    ("go", "github.com/gin-gonic/gin", &["Writer"]),
+    ("kotlin", "java.io", JAVA_FILE_MEMBERS),
+    ("groovy", "java.io", JAVA_FILE_MEMBERS),
+    (
+        "kotlin",
+        "com.google.gson",
+        &["asJsonObject", "asJsonArray", "asJsonPrimitive"],
+    ),
+    (
+        "kotlin",
+        "android.content",
+        &["applicationContext", "contentResolver"],
+    ),
+    ("groovy", "com.lesfurets.jenkins", &["helper"]),
+];
+
+/// The resource objects of an OpenAI client.
+const OPENAI_RESOURCES: &[&str] = &[
+    "chat",
+    "completions",
+    "responses",
+    "embeddings",
+    "audio",
+    "transcriptions",
+    "speech",
+    "images",
+    "models",
+    "moderations",
+    "beta",
+    "assistants",
+    "threads",
+    "runs",
+    "messages",
+    "vector_stores",
+    "vectorStores",
+];
+
+/// `java.io.File`'s getters read as properties that return a `File`.
+const JAVA_FILE_MEMBERS: &[&str] = &["parentFile", "absoluteFile", "canonicalFile"];
+
+/// Whether member `name` of a `library` value in `lang` holds another of
+/// that library's objects (`RECEIVER_LIBRARY_MEMBERS`).
+pub fn is_receiver_library_member(lang: &str, library: &str, name: &str) -> bool {
+    RECEIVER_LIBRARY_MEMBERS.iter().any(|(l, lib, names)| {
+        *l == lang && *lib == library && (names.contains(&name) || names == &["*"])
+    })
 }
 
 /// Context managers whose `__enter__` (`__aenter__`) hands back an object
@@ -1943,6 +2098,215 @@ pub const PY_OPEN_TYPE_MODULES: &[&str] = &[
     "argparse",
     "unittest.mock",
     "mock",
+];
+
+/// Python web frameworks that pass a handler its request as the first
+/// parameter: import root, the parameter's conventional name, and the
+/// members of the request object that are the framework's own containers.
+/// Members a program puts its own objects behind (`request.user`,
+/// `request.state`, `request.auth`) are left out.
+pub const PY_REQUEST_PARAMS: &[(&str, &str, &[&str])] = &[
+    (
+        "django",
+        "request",
+        &[
+            "GET", "POST", "COOKIES", "META", "FILES", "headers", "session", "body",
+            "path",
+        ],
+    ),
+    (
+        "rest_framework",
+        "request",
+        &[
+            "data",
+            "query_params",
+            "GET",
+            "POST",
+            "COOKIES",
+            "META",
+            "FILES",
+            "headers",
+            "session",
+        ],
+    ),
+    (
+        "starlette",
+        "request",
+        &[
+            "query_params",
+            "path_params",
+            "headers",
+            "cookies",
+            "session",
+            "url",
+        ],
+    ),
+    (
+        "aiohttp",
+        "request",
+        &[
+            "query",
+            "match_info",
+            "headers",
+            "cookies",
+            "rel_url",
+            "content",
+        ],
+    ),
+    (
+        "sanic",
+        "request",
+        &["args", "form", "files", "headers", "cookies", "json"],
+    ),
+    (
+        "pyramid",
+        "request",
+        &[
+            "params",
+            "GET",
+            "POST",
+            "matchdict",
+            "headers",
+            "cookies",
+            "session",
+        ],
+    ),
+];
+
+/// The methods of Python's builtin containers, by type: what a parameter
+/// whose default is one (`opts={}`) can certainly answer itself.
+pub const PY_CONTAINER_METHODS: &[(&str, &[&str])] = &[
+    (
+        "dict",
+        &[
+            "clear",
+            "copy",
+            "fromkeys",
+            "get",
+            "items",
+            "keys",
+            "pop",
+            "popitem",
+            "setdefault",
+            "update",
+            "values",
+        ],
+    ),
+    (
+        "list",
+        &[
+            "append", "clear", "copy", "count", "extend", "index", "insert", "pop",
+            "remove", "reverse", "sort",
+        ],
+    ),
+    (
+        "set",
+        &[
+            "add",
+            "clear",
+            "copy",
+            "difference",
+            "difference_update",
+            "discard",
+            "intersection",
+            "intersection_update",
+            "isdisjoint",
+            "issubset",
+            "issuperset",
+            "pop",
+            "remove",
+            "symmetric_difference",
+            "symmetric_difference_update",
+            "union",
+            "update",
+        ],
+    ),
+    (
+        "frozenset",
+        &[
+            "copy",
+            "difference",
+            "intersection",
+            "isdisjoint",
+            "issubset",
+            "issuperset",
+            "symmetric_difference",
+            "union",
+        ],
+    ),
+    ("tuple", &["count", "index"]),
+    (
+        "str",
+        &[
+            "capitalize",
+            "casefold",
+            "center",
+            "count",
+            "encode",
+            "endswith",
+            "expandtabs",
+            "find",
+            "format",
+            "format_map",
+            "index",
+            "isalnum",
+            "isalpha",
+            "isascii",
+            "isdecimal",
+            "isdigit",
+            "isidentifier",
+            "islower",
+            "isnumeric",
+            "isprintable",
+            "isspace",
+            "istitle",
+            "isupper",
+            "join",
+            "ljust",
+            "lower",
+            "lstrip",
+            "partition",
+            "removeprefix",
+            "removesuffix",
+            "replace",
+            "rfind",
+            "rindex",
+            "rjust",
+            "rpartition",
+            "rsplit",
+            "rstrip",
+            "split",
+            "splitlines",
+            "startswith",
+            "strip",
+            "swapcase",
+            "title",
+            "translate",
+            "upper",
+            "zfill",
+        ],
+    ),
+];
+
+/// Whether Python's builtin container `ty` has a method `name`.
+pub fn is_py_container_method(ty: &str, name: &str) -> bool {
+    lang_table(PY_CONTAINER_METHODS, ty).contains(&name)
+}
+
+/// Names those modules' types go by: a field annotated with one says
+/// nothing about the object it holds.
+pub const PY_OPEN_TYPES: &[&str] = &[
+    "Any",
+    "Callable",
+    "Mock",
+    "MagicMock",
+    "AsyncMock",
+    "Namespace",
+    "Optional",
+    "Self",
+    "SimpleNamespace",
+    "Type",
+    "Union",
 ];
 
 /// Whether `module` (a Python import path) is, or is inside, one of

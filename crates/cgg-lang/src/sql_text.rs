@@ -56,6 +56,7 @@ use crate::queues::{OPTION_KINDS, split_keyed, unwrap};
 mod dotnet_go_php;
 mod jvm;
 mod native;
+mod receiver;
 mod scripting;
 
 /// `ViewRef::kind` of a labelled call.
@@ -103,8 +104,45 @@ const MAX_TEXT: usize = 64 * 1024;
 const MAX_DEPTH: u8 = 4;
 
 /// The rows a file of `language` with `imports` may use: those whose
-/// library it imports, or whose marker methods its text names.
+/// library it imports, or whose marker methods its text names. A library
+/// the file imports only the errors of is among them, and labels only a
+/// call through a driver's own object ([`imports_errors_only`]).
 pub fn apis_for(
+    language: &str,
+    imports: &[ImportRecord],
+    src: &[u8],
+) -> Vec<&'static SqlTextApi> {
+    let clients = client_apis_for(language, imports, src);
+    let errors: Vec<_> = sql_text_apis(language)
+        .filter(|a| {
+            imports_errors_only(a, imports)
+                && !clients.iter().any(|c| c.library == a.library)
+        })
+        .collect();
+    [clients, errors].concat()
+}
+
+/// Whether the file imports the row's library, and only its error types or
+/// error module ([`brings_client`]).
+fn imports_errors_only(api: &SqlTextApi, imports: &[ImportRecord]) -> bool {
+    let mut any = false;
+    for (i, p) in imports
+        .iter()
+        .flat_map(|i| api.detect.iter().map(move |p| (i, p)))
+    {
+        if import_matches(&i.path, p) {
+            if brings_client(i, p) {
+                return false;
+            }
+            any = true;
+        }
+    }
+    any
+}
+
+/// The rows whose library's client the file reaches: imported, or named by
+/// a marker.
+fn client_apis_for(
     language: &str,
     imports: &[ImportRecord],
     src: &[u8],
@@ -567,6 +605,13 @@ impl Cx<'_> {
         }
     }
 
+    /// Whether `n` is itself a string literal holding no text (`""`), not a
+    /// name bound to one.
+    fn is_empty_literal(&self, n: Node, site: usize) -> bool {
+        self.eval(n, site, MAX_DEPTH)
+            .is_some_and(|b| !b.holes && b.text.trim().is_empty())
+    }
+
     /// An identifier: a parameter (computed), the text its last assignment
     /// holds, else computed.
     fn ident(&self, n: Node, site: usize, depth: u8) -> Built {
@@ -1017,6 +1062,10 @@ fn read_call<'t>(
                 }
                 let r = crate::plugins::sql::read_text(&sql);
                 Some(Reading::text(r, b.holes, b.param))
+            } else if cx.is_empty_literal(v, site) {
+                // `QueryRow("")` sends no statement, and nothing computes
+                // one. A variable that starts empty may be filled later.
+                None
             } else if call.computed {
                 // A constant named, not written (`Sql.FIND`), is fixed.
                 Some(Reading::statement(vec![], vec![], b.holes, b.param))
@@ -1154,6 +1203,7 @@ pub fn collect(
         apis,
         &facts.language,
         &facts.locals,
+        &facts.imports,
         &libraries,
         false,
     );
@@ -1204,7 +1254,7 @@ pub fn text_arg_sites(
         return Vec::new();
     }
     let libraries = library_names(imports, apis);
-    walk(tree, src, apis, language, locals, &libraries, true)
+    walk(tree, src, apis, language, locals, imports, &libraries, true)
         .into_iter()
         .map(|s| TextArgSite {
             byte: s.byte,
@@ -1221,14 +1271,16 @@ pub fn text_arg_sites(
 }
 
 /// Every call of `apis` in the file, read; with `text_args`, each with its
-/// text argument. `libraries` are the names the file's SQL libraries bind
+/// text argument. `imports` are the file's, `libraries` the names the file's SQL libraries bind
 /// ([`library_names`]).
+#[allow(clippy::too_many_arguments)]
 fn walk(
     tree: &tree_sitter::Tree,
     src: &[u8],
     apis: &[&'static SqlTextApi],
     lang: &str,
     locals: &[LocalBinding],
+    imports: &[ImportRecord],
     libraries: &[&str],
     text_args: bool,
 ) -> Vec<Site> {
@@ -1240,16 +1292,29 @@ fn walk(
         libraries,
     };
     let own_reader = scripting::reads(cx.lang);
+    let receivers = receiver::Receivers::new(lang, tree, src, imports, apis);
+    // Rows a client import or a marker admits; the others' library is known
+    // by its errors only.
+    let clients: Vec<&'static SqlTextApi> = {
+        let admitted = client_apis_for(lang, imports, src);
+        apis.iter()
+            .copied()
+            .filter(|a| {
+                !imports_errors_only(a, imports)
+                    || admitted.iter().any(|c| c.library == a.library)
+            })
+            .collect()
+    };
     let mut sites: Vec<Site> = Vec::new();
     let mut cursor = tree.root_node().walk();
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
         crate::push_named_children(&mut stack, node, &mut cursor);
-        if dotnet_go_php::property_site(&cx, node, apis, &mut sites) {
+        if dotnet_go_php::property_site(&cx, node, &clients, &mut sites) {
             continue;
         }
         // `@Query("…")`: the annotated declaration is the host.
-        if !own_reader && let Some(s) = jvm::annotation_site(&cx, node, apis) {
+        if !own_reader && let Some(s) = jvm::annotation_site(&cx, node, &clients) {
             sites.push(s);
             continue;
         }
@@ -1322,53 +1387,90 @@ fn walk(
             }
         };
         let own_args = own.as_ref().map(|c| c.args.as_slice());
-        'apis: for api in apis {
-            for call in api.calls.iter().filter(|c| c.callee == last) {
-                if !shape_admits(call.shape, &receiver, tagged, construct)
-                    || jvm::static_receiver(api, call, &receiver)
-                    || !native::admits(cx.lang, api.library, call.callee, node, src)
-                {
-                    continue;
+        let mut rows: Vec<(&'static SqlTextApi, &SqlCall)> = apis
+            .iter()
+            .flat_map(|api| api.calls.iter().map(move |call| (*api, call)))
+            .filter(|(api, call)| {
+                call.callee == last
+                    && shape_admits(call.shape, &receiver, tagged, construct)
+                    && !jvm::static_receiver(api, call, &receiver)
+                    && native::admits(cx.lang, api.library, call.callee, node, src)
+            })
+            .collect();
+        narrow_to_receiver(
+            &receivers,
+            &clients,
+            if receiver.is_empty() { last } else { &receiver },
+            node.start_byte(),
+            &mut rows,
+        );
+        for (api, call) in rows {
+            let reading = match &own {
+                // A script file the client runs (`psql -f f.sql`).
+                Some(c) if c.script_file => Some(Reading::statement(
+                    vec![scripting::SCRIPT_VERB.into()],
+                    vec![],
+                    false,
+                    false,
+                )),
+                _ => read_call(&cx, node, api.library, call, tagged, own_args).map(
+                    |mut r| {
+                        if jvm::gstring_binds(api, cx.lang, node, src) {
+                            r.dynamic = false;
+                            r.param = false;
+                        }
+                        r
+                    },
+                ),
+            };
+            if let Some(r) = reading {
+                let at = own.as_ref().map_or_else(
+                    || jvm::groovy_site(cx.lang, node).unwrap_or(node),
+                    |c| c.site,
+                );
+                let callee = own
+                    .as_ref()
+                    .and_then(|c| c.claim.clone())
+                    .unwrap_or_else(|| call.callee.to_string());
+                let mut site = Site::new(at, api.library, callee, r, call.group);
+                if text_args {
+                    site.text = text_arg(&cx, node, call, tagged, own_args);
                 }
-                let reading = match &own {
-                    // A script file the client runs (`psql -f f.sql`).
-                    Some(c) if c.script_file => Some(Reading::statement(
-                        vec![scripting::SCRIPT_VERB.into()],
-                        vec![],
-                        false,
-                        false,
-                    )),
-                    _ => read_call(&cx, node, api.library, call, tagged, own_args).map(
-                        |mut r| {
-                            if jvm::gstring_binds(api, cx.lang, node, src) {
-                                r.dynamic = false;
-                                r.param = false;
-                            }
-                            r
-                        },
-                    ),
-                };
-                if let Some(r) = reading {
-                    let at = own.as_ref().map_or_else(
-                        || jvm::groovy_site(cx.lang, node).unwrap_or(node),
-                        |c| c.site,
-                    );
-                    let callee = own
-                        .as_ref()
-                        .and_then(|c| c.claim.clone())
-                        .unwrap_or_else(|| call.callee.to_string());
-                    let mut site = Site::new(at, api.library, callee, r, call.group);
-                    if text_args {
-                        site.text = text_arg(&cx, node, call, tagged, own_args);
-                    }
-                    sites.push(site);
-                    break 'apis;
-                }
+                sites.push(site);
+                break;
             }
         }
     }
     sites.sort_by_key(|s| s.byte);
     sites
+}
+
+/// Leave the rows of the libraries the call's receiver can belong to. A row
+/// outside `clients` (its library known by an error import alone) stays only
+/// for a driver's own object; when several libraries are left, the one the
+/// receiver traces to, if the file says ([`receiver`]).
+fn narrow_to_receiver(
+    receivers: &receiver::Receivers,
+    clients: &[&'static SqlTextApi],
+    written: &str,
+    at: usize,
+    rows: &mut Vec<(&'static SqlTextApi, &SqlCall)>,
+) {
+    let is_client = |a: &SqlTextApi| clients.iter().any(|c| std::ptr::eq(*c, a));
+    if rows.iter().any(|(a, _)| !is_client(a)) && !receivers.is_driver_object(written, at)
+    {
+        rows.retain(|(a, _)| is_client(a));
+    }
+    let Some(first) = rows.first().map(|(a, _)| a.library) else {
+        return;
+    };
+    if rows.iter().all(|(a, _)| a.library == first) {
+        return;
+    }
+    let of = receivers.libraries(written, at);
+    if rows.iter().any(|(a, _)| of.contains(&a.library)) {
+        rows.retain(|(a, _)| of.contains(&a.library));
+    }
 }
 
 /// The argument node a row read its text from ([`TextArgSite::text`]).

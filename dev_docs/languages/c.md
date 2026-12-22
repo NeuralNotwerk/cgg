@@ -40,11 +40,12 @@ Fixtures cited below are under `<scratch>/parity/c/` (f1 … f12). Each was run 
 
 - **Extensions `.c`, `.h`, and the embedded-SQL hosts `.sqc`/`.pgc`** (c.rs:26). In the embedded-SQL hosts, `EXEC SQL …;` statements are blanked before parsing (`cgg_lang::embedded_sql`, c.rs:37-45). Fixture f1: `detected_via: "extension:.c"`; fixture (0.15.1) `b.sqc`: `detected_via: extension:.sqc`, `parse_status ok`, `run → helper` high.
 - **`.h` disambiguation** (`header_verdict`, detect.rs:382). It applies to any `.h`, whichever plugin matched the extension first (detect.rs:104-108, 118-120). The order is:
-  1. **Content sniff of the first 8 KiB** (`has_cpp_content`, detect.rs:426), after comments and strings are stripped. The following make the file C++ (`header-content:cpp`):
+  1. **Content sniff of the first 256 KiB** (`has_cpp_content`, detect.rs), after comments and strings are stripped. Of code only a C++ compiler reads (`#ifdef __cplusplus`) beside C code, only the first 8 KiB counts, and there only a namespace, a template, a class with a base, an access specifier or a virtual member counts (`defines_cpp`). The following make the file C++ (`header-content:cpp`):
      - a C++ stdlib include;
      - `namespace`, `template<`, `enum class`, a base clause or an access specifier;
      - `using`, `constexpr`, `noexcept` or `::`;
      - a `virtual` member;
+     - a struct with a member function, a constructor, a reference or defaulted parameter, an `operator` function or `class X;` (`header_sniff::declares_cpp`);
      - a raw string `R"(…)"`.
 
      `extern "C"` deliberately does not count (detect.rs:266-268). Tests: `h_with_namespace_detected_as_cpp`, `h_with_template_detected_as_cpp`, `h_with_class_inheritance_detected_as_cpp`, `h_with_using_detected_as_cpp`, `h_enum_class_detected_as_cpp`, `h_constexpr_and_noexcept_detected_as_cpp`, `h_scope_resolution_detected_as_cpp`, `header_with_virtual_members_is_cpp`, `pure_c_header_stays_c`, `extern_c_header_stays_c`, `cpp_keyword_inside_comment_does_not_trigger`, `bitfield_struct_stays_c`, `include_next_of_c_header_stays_c` (detect.rs:747-1092).

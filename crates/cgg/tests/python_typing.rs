@@ -371,3 +371,169 @@ class D(object):
         r.edges
     );
 }
+
+#[test]
+fn a_framework_request_and_a_container_default_answer_their_own_calls() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let models = "class Cache:\n    def get(self, k):\n        return k\n\n    \
+                  def describe(self):\n        return 1\n\n\
+                  class User:\n    def poke(self):\n        return 1\n";
+    write(tmp.path(), "models.py", models);
+    write(
+        tmp.path(),
+        "views.py",
+        "from django.http import JsonResponse\n\n\
+         def view(request):\n    request.user.poke()\n    return request.GET.get('a')\n\n\
+         def other(req):\n    return req.GET.get('a')\n",
+    );
+    // No framework in sight: `request` is only a name.
+    write(
+        tmp.path(),
+        "plain.py",
+        "def plain(request):\n    return request.GET.get('a')\n",
+    );
+    write(
+        tmp.path(),
+        "opts.py",
+        "def o(opts={}):\n    opts.describe()\n    return opts.get('x')\n\n\
+         def rebound(opts={}):\n    opts = load()\n    return opts.get('x')\n",
+    );
+    let r = run(tmp.path());
+    let has = |s: &str, d: &str| r.edges.iter().any(|(a, b, _)| a == s && b == d);
+    assert!(has("views.view", "models.User.poke"), "{:?}", r.edges);
+    assert!(has("opts.o", "models.Cache.describe"), "{:?}", r.edges);
+    let doubtful: Vec<&str> = r
+        .records
+        .iter()
+        .filter(|(_, name, _, stage)| {
+            name == "get" && stage == "candidates-in-other-files"
+        })
+        .map(|(_, _, recv, _)| recv.as_str())
+        .collect();
+    // `other`, `plain` and `rebound`.
+    assert_eq!(doubtful.len(), 3, "{:?}", r.records);
+}
+
+#[test]
+fn a_chain_of_typed_fields_or_a_dict_of_objects_names_the_class() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let d = tmp.path();
+    write(d, "requirements.txt", "langgraph\n");
+    write(
+        d,
+        "agents.py",
+        r#"from typing import Any
+
+
+class Writer:
+    def run(self, s):
+        return s
+
+
+class Editor:
+    def run(self, s):
+        return s
+
+
+class Other:
+    def run(self, s):
+        return s
+
+
+class Team:
+    def __init__(self):
+        self.writer = Writer()
+        self.editor: Editor = make()
+        self.loose: Any = make()
+
+
+class Lead:
+    def __init__(self, team: Team):
+        self.team: Team = team
+"#,
+    );
+    write(
+        d,
+        "reg.py",
+        "from agents import Writer, Editor\n\n\
+         AGENTS = {\"writer\": Writer(), \"editor\": Editor()}\n\
+         OPEN = {\"writer\": Writer()}\nOPEN.update(more())\n",
+    );
+    write(
+        d,
+        "flow.py",
+        r#"import reg
+from langgraph.graph import StateGraph
+
+from agents import Editor, Lead, Team, Writer
+from reg import AGENTS, OPEN
+
+
+class Flow:
+    def __init__(self):
+        self.agents = Team()
+        self.pool = {n: Editor() for n in names()}
+
+    def build(self, name):
+        g = StateGraph(dict)
+        g.add_node("chain", self.agents.writer.run)
+        g.add_node("keyed", AGENTS["editor"].run)
+        g.add_node("any", AGENTS[name].run)
+
+    def chain(self, l: Lead):
+        self.agents.editor.run(1)
+        l.team.writer.run(1)
+
+    def loose(self):
+        self.agents.loose.run(1)
+
+    def literal(self):
+        reg.AGENTS["editor"].run(1)
+
+    def fanned(self, name):
+        AGENTS[name].run(1)
+
+    def pooled(self, name):
+        self.pool[name].run(1)
+
+    def opened(self, name):
+        OPEN[name].run(1)
+
+    def missing(self):
+        AGENTS["gone"].run(1)
+
+    def shadowed(self, AGENTS):
+        AGENTS["writer"].run(1)
+
+    def plain(self, agent):
+        agent.run(1)
+"#,
+    );
+    let r = run(d);
+    let of = |src: &str| -> Vec<(&str, &str)> {
+        let src = format!("flow.Flow.{src}");
+        let mut v: Vec<(&str, &str)> = r
+            .edges
+            .iter()
+            .filter(|(s, t, _)| *s == src && t.ends_with(".run"))
+            .map(|(_, t, c)| (t.as_str(), c.as_str()))
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    let (w, e) = ("agents.Writer.run", "agents.Editor.run");
+    assert_eq!(of("chain"), [(e, "medium"), (w, "medium")]);
+    assert_eq!(of("literal"), [(e, "medium")]);
+    assert_eq!(of("fanned"), [(e, "medium"), (w, "medium")]);
+    assert_eq!(of("pooled"), [(e, "medium")]);
+    // A type open to anything, a dict filled elsewhere, a key it does not
+    // hold, a parameter of the dict's name, an untyped parameter.
+    for none in ["loose", "opened", "missing", "shadowed", "plain"] {
+        assert_eq!(of(none), [], "{none}: {:?}", r.edges);
+    }
+    assert_eq!(entry_targets(&r.mermaid, "chain"), [w], "{}", r.mermaid);
+    assert_eq!(entry_targets(&r.mermaid, "keyed"), [e]);
+    let mut any = entry_targets(&r.mermaid, "any");
+    any.sort_unstable();
+    assert_eq!(any, [e, w]);
+}

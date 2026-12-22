@@ -32,6 +32,7 @@ pub mod channels;
 pub mod csharp_di;
 pub mod cypress;
 pub mod deploy;
+mod go_types;
 pub mod graphql;
 pub mod haml;
 pub mod http;
@@ -45,7 +46,9 @@ pub mod shared_state;
 pub mod spring;
 pub mod trpc;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
 
 use rayon::prelude::*;
 
@@ -94,11 +97,14 @@ pub fn detect(
         &cgg_lang::spring::SpringConfig::default(),
         &[],
         &crate::factories::FactoryTargets::new(),
+        &[],
     )
 }
 
 /// [`detect`], plus the Lambda handlers the deployment `templates` name
-/// (`cgg_lang::deploy`).
+/// (`cgg_lang::deploy`), and the paths below their root of the walked
+/// files cgg extracted nothing from (`unparsed`), where a rule's
+/// configuration file may sit (`.mocharc.json`).
 #[allow(clippy::too_many_arguments)]
 pub fn detect_with_templates(
     graph: &Graph,
@@ -110,6 +116,7 @@ pub fn detect_with_templates(
     spring_cfg: &cgg_lang::spring::SpringConfig,
     sls_manifests: &[serverless_plugins::Manifest],
     factories: &crate::factories::FactoryTargets,
+    unparsed: &[String],
 ) -> FrameworkOutcome {
     let mut all: Vec<FrameworkRule> = user_rules
         .iter()
@@ -124,7 +131,7 @@ pub fn detect_with_templates(
     let vocab = crate::heads::WorkspaceVocab::build(graph, facts);
     let evidence = {
         let _s = cgg_core::profile::span("frameworks::detect-scan");
-        Detection::scan(graph, facts, &all, &vocab)
+        Detection::scan(graph, facts, &all, &vocab, unparsed)
     };
     let import_heads = {
         let _s = cgg_core::profile::span("frameworks::import-heads");
@@ -173,6 +180,14 @@ pub fn detect_with_templates(
         .collect();
     let harness = HarnessChoice::build(facts, &active, &evidence);
     let otp_modules = otp_callback_modules(facts);
+    let go_embeds = active
+        .iter()
+        .any(|r| r.language == "go" && !r.base_types.is_empty())
+        .then(|| go_types::GoEmbeds::build(facts));
+    let go_sets = active
+        .iter()
+        .any(|r| r.language == "go" && !r.interfaces.is_empty())
+        .then(|| crate::go_iface::GoMethodSets::build(graph, facts));
     let mut entries: Vec<FrameworkEntry> = active
         .par_iter()
         .flat_map_iter(|rule| {
@@ -209,6 +224,19 @@ pub fn detect_with_templates(
                     &in_tree_imports,
                     &mut entries,
                 );
+                if let Some(embeds) = &go_embeds {
+                    go_types::match_embeds(graph, embeds, rule, &evidence, &mut entries);
+                }
+                go_types::match_fields(graph, facts, rule, &mut entries);
+                if let Some(sets) = &go_sets {
+                    go_types::match_interfaces(
+                        graph,
+                        sets,
+                        rule,
+                        &evidence,
+                        &mut entries,
+                    );
+                }
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-methods");
@@ -341,6 +369,68 @@ struct Detection {
     /// The members of `file_hits` a file holds only through a module it
     /// `use`s ([`elixir_use_evidence`]), not by a marker of its own.
     derived: HashSet<(String, String, FileId)>,
+    /// Rules held only through their JS/TS twin's evidence
+    /// ([`share_twin_evidence`]): active, with no file of their own.
+    shared: HashSet<(String, String)>,
+    /// Rules detected by nothing but their `detect_paths`.
+    path_only: HashSet<(String, String)>,
+}
+
+/// The other half of the JavaScript/TypeScript pair: one project writes
+/// both, so a framework one of them imports or configures is the other's.
+fn twin_language(language: &str) -> Option<&'static str> {
+    match language {
+        "javascript" => Some("typescript"),
+        "typescript" => Some("javascript"),
+        _ => None,
+    }
+}
+
+/// Activate each JS/TS rule whose twin (same id, the other language) has
+/// evidence, where the tree holds files of its language: a TypeScript
+/// suite under a `jest.config.js`, a `.ts` router module whose app is
+/// built in a `.js` file. Such a rule has no hits of its own; what a
+/// single file must carry (`Detection::file_carries`) is unchanged.
+///
+/// Only a test harness, which its own arbitration (`HarnessChoice`) keeps
+/// to test files, and a router rule that judges the receiver of a file
+/// without its evidence (`rules::router_receiver_tokens`). Any other
+/// rule's verbs (`on`) would claim every emitter of the other language.
+fn share_twin_evidence(
+    all: &[FrameworkRule],
+    files_by_language: &BTreeMap<String, u32>,
+    hits: &mut BTreeMap<(String, String), u32>,
+) -> HashSet<(String, String)> {
+    let mut shared = HashSet::new();
+    for r in all {
+        let Some(twin) = twin_language(&r.language) else {
+            continue;
+        };
+        if r.kind != TrustKind::Test
+            && rules::router_receiver_tokens(&r.id, &r.language).is_empty()
+        {
+            continue;
+        }
+        let key = (r.id.clone(), r.language.clone());
+        if files_by_language.contains_key(&r.language)
+            && !hits.contains_key(&key)
+            && hits.contains_key(&(r.id.clone(), twin.to_string()))
+        {
+            shared.insert(key);
+        }
+    }
+    for key in &shared {
+        hits.insert(key.clone(), 0);
+    }
+    shared
+}
+
+/// Whether a `detect_paths` marker names one file (`urls.py`,
+/// `.mocharc.json`), not a directory or a pattern: the only kind a file
+/// of another language, or one cgg does not parse, can answer.
+/// (`*.install` is also a Debian packaging file.)
+fn is_literal_path(marker: &str) -> bool {
+    !marker.contains('*') && !marker.ends_with('/')
 }
 
 impl Detection {
@@ -349,6 +439,7 @@ impl Detection {
         facts: &[FileFacts],
         all: &[FrameworkRule],
         vocab: &crate::heads::WorkspaceVocab,
+        unparsed: &[String],
     ) -> Self {
         let mut hits: BTreeMap<(String, String), u32> = BTreeMap::new();
         let mut files_by_language: BTreeMap<String, u32> = BTreeMap::new();
@@ -357,6 +448,9 @@ impl Detection {
         // another framework (`config/routes.rb` is Hanami's too) counts its
         // path hits only where the tree imports it somewhere.
         let mut imported_rules: HashSet<(String, String)> = HashSet::new();
+
+        // Rules some file proves by more than its path.
+        let mut beyond_path: HashSet<(String, String)> = HashSet::new();
 
         let own_vocabulary = OwnVocabulary::build(graph);
 
@@ -368,7 +462,7 @@ impl Detection {
         }
 
         // (language, import prefix) -> rule indices. Built once.
-        let mut prefix_index: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+        let mut prefix_index: HashMap<(&str, Cow<'_, str>), Vec<usize>> = HashMap::new();
         // `detect` entries holding a `*` are name patterns, matched against
         // every segment of an import: a generated stub's naming convention
         // (`*GrpcKt`, `*_pb2_grpc`), which is all a service file imports.
@@ -383,7 +477,7 @@ impl Detection {
                     continue;
                 }
                 prefix_index
-                    .entry((r.language.as_str(), p.as_str()))
+                    .entry((r.language.as_str(), import_folded(&r.language, p)))
                     .or_default()
                     .push(i);
             }
@@ -424,15 +518,18 @@ impl Detection {
             // Below the root: a marker directory (`app/controllers/`) the
             // tree sits in is not the tree's.
             let path = normalize_path(&f.path_below_root());
-            let call_names: HashSet<&str> = f
-                .references
-                .iter()
-                .filter(|r| {
-                    r.receiver_hint != VALUE_REF_HINT
-                        && r.receiver_hint != STRING_REF_HINT
-                })
-                .map(|r| r.name.as_str())
-                .collect();
+            let mut call_names: HashSet<&str> = HashSet::new();
+            // The same, of calls written with no receiver.
+            let mut bare_calls: HashSet<&str> = HashSet::new();
+            for r in &f.references {
+                if r.receiver_hint != VALUE_REF_HINT && r.receiver_hint != STRING_REF_HINT
+                {
+                    call_names.insert(r.name.as_str());
+                    if r.receiver_hint.is_empty() {
+                        bare_calls.insert(r.name.as_str());
+                    }
+                }
+            }
             // `angular.module`: a `detect_calls` entry with a receiver
             // matches only calls through that receiver.
             let qualified_calls: HashSet<String> = f
@@ -471,8 +568,22 @@ impl Detection {
                         }
                     }
                 }
-                for key in prefix_keys(raw) {
-                    if let Some(ids) = prefix_index.get(&(f.language.as_str(), key)) {
+                let folded = import_folded(&f.language, raw);
+                if let Some(package) = registry_package(&f.language, raw) {
+                    for key in prefix_keys(package) {
+                        if let Some(ids) =
+                            prefix_index.get(&(f.language.as_str(), Cow::Borrowed(key)))
+                        {
+                            import_hits.extend(ids.iter().copied());
+                        }
+                    }
+                }
+                for key in prefix_keys(&folded)
+                    .filter(|k| !cut_at_scheme(&f.language, &folded, k))
+                {
+                    if let Some(ids) =
+                        prefix_index.get(&(f.language.as_str(), Cow::Borrowed(key)))
+                    {
                         import_hits.extend(ids.iter().copied().filter(|i| {
                             !in_tree || own_vocabulary.defines(head, &all[*i])
                         }));
@@ -486,8 +597,8 @@ impl Detection {
                     for (_, orig) in import_names("python", imp) {
                         let sub = format!("{raw}.{orig}");
                         for key in prefix_keys(&sub).filter(|k| k.len() > raw.len()) {
-                            if let Some(ids) =
-                                prefix_index.get(&(f.language.as_str(), key))
+                            if let Some(ids) = prefix_index
+                                .get(&(f.language.as_str(), Cow::Borrowed(key)))
                             {
                                 import_hits.extend(ids.iter().copied());
                             }
@@ -500,8 +611,8 @@ impl Detection {
                 if f.language == "rust" {
                     for (i, _) in raw.match_indices("::") {
                         for key in prefix_keys(&raw[i + 2..]) {
-                            if let Some(ids) =
-                                prefix_index.get(&(f.language.as_str(), key))
+                            if let Some(ids) = prefix_index
+                                .get(&(f.language.as_str(), Cow::Borrowed(key)))
                             {
                                 import_hits.extend(ids.iter().copied());
                             }
@@ -512,7 +623,9 @@ impl Detection {
             // C#: what the project's SDK opens in every file.
             for ns in &f.implicit_usings {
                 for key in prefix_keys(ns) {
-                    if let Some(ids) = prefix_index.get(&(f.language.as_str(), key)) {
+                    if let Some(ids) =
+                        prefix_index.get(&(f.language.as_str(), Cow::Borrowed(key)))
+                    {
                         import_hits.extend(ids.iter().copied());
                     }
                 }
@@ -524,7 +637,9 @@ impl Detection {
             if matches!(f.language.as_str(), "java" | "kotlin" | "csharp") {
                 for pkg in &f.packages {
                     for key in prefix_keys(pkg.trim()) {
-                        if let Some(ids) = prefix_index.get(&(f.language.as_str(), key)) {
+                        if let Some(ids) =
+                            prefix_index.get(&(f.language.as_str(), Cow::Borrowed(key)))
+                        {
                             import_hits.extend(ids.iter().copied());
                         }
                     }
@@ -536,12 +651,15 @@ impl Detection {
                 if hit {
                     imported_rules.insert((rule.id.clone(), rule.language.clone()));
                 }
+                let mut by_path = false;
                 if !hit {
-                    hit = rule.detect_paths.iter().any(|p| path_matches(&path, p));
+                    by_path = rule.detect_paths.iter().any(|p| path_matches(&path, p));
+                    hit = by_path;
                 }
                 if !hit {
                     let calls = rules::detect_calls_for(&rule.id, &rule.language);
                     let quals = rules::registrar_qualifiers(&rule.id, &rule.language);
+                    let bare = rules::detect_calls_bare_only(&rule.id, &rule.language);
                     hit = calls.iter().any(|c| {
                         if let Some(quals) = quals {
                             // Only bare or through the library's namespace
@@ -554,10 +672,35 @@ impl Detection {
                             })
                         } else if c.contains('.') {
                             qualified_calls.contains(*c)
+                        } else if bare {
+                            // A function of the file's own is not the
+                            // framework's global.
+                            bare_calls.contains(c)
+                                && !f.definitions.iter().any(|d| d.simple_name == *c)
                         } else {
                             call_names.contains(c)
                         }
                     });
+                }
+                if !hit
+                    && let Some((name, param, call)) =
+                        rules::detect_hook(&rule.id, &rule.language)
+                {
+                    // The registrar capture keeps the callee as written,
+                    // where an annotated parameter retypes the call's own.
+                    hit = f.references.iter().any(|r| r.context == call)
+                        && f.definitions.iter().any(|d| {
+                            d.simple_name == name
+                                && d.signature_hint
+                                    .split_once('(')
+                                    .and_then(|(_, rest)| rest.split_once(')'))
+                                    .is_some_and(|(params, _)| {
+                                        params
+                                            .split(':')
+                                            .next()
+                                            .is_some_and(|p| p.trim() == param)
+                                    })
+                        });
                 }
                 // A class declared with one of the rule's bases written
                 // namespace-qualified (`class Weather < RubyLLM::Tool`) is
@@ -652,11 +795,57 @@ impl Detection {
                     }
                 }
                 if hit {
+                    if !by_path {
+                        beyond_path.insert((rule.id.clone(), rule.language.clone()));
+                    }
                     *hits
                         .entry((rule.id.clone(), rule.language.clone()))
                         .or_default() += 1;
                     file_hits.insert((rule.id.clone(), rule.language.clone(), f.file));
                 }
+            }
+        }
+
+        // A marker naming one configuration file (`jest.config.ts` over a
+        // JavaScript suite, `.mocharc.json`) is the tree's evidence
+        // whatever language it is written in. It is no file's own.
+        let mut by_file_name: HashMap<String, Vec<(&str, String)>> = HashMap::new();
+        for (language, path) in facts
+            .iter()
+            .map(|f| (f.language.as_str(), normalize_path(&f.path_below_root())))
+            .chain(unparsed.iter().map(|p| ("", normalize_path(p))))
+        {
+            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+            by_file_name.entry(name).or_default().push((language, path));
+        }
+        for r in all {
+            if !r.detect_paths.iter().any(|p| is_literal_path(p))
+                || !files_by_language.contains_key(&r.language)
+            {
+                continue;
+            }
+            let key = (r.id.clone(), r.language.clone());
+            if rules::detect_paths_need_import(&r.id, &r.language)
+                && !imported_rules.contains(&key)
+            {
+                continue;
+            }
+            let n = r
+                .detect_paths
+                .iter()
+                .filter(|p| is_literal_path(p))
+                .filter_map(|p| {
+                    let named = by_file_name.get(p.rsplit('/').next()?)?;
+                    Some(
+                        named
+                            .iter()
+                            .filter(|(l, path)| *l != r.language && path_matches(path, p))
+                            .count(),
+                    )
+                })
+                .sum::<usize>();
+            if n > 0 {
+                *hits.entry(key).or_default() += n as u32;
             }
         }
 
@@ -799,11 +988,20 @@ impl Detection {
             }
         }
 
+        let path_only = hits
+            .keys()
+            .filter(|k| !beyond_path.contains(*k))
+            .cloned()
+            .collect();
+        let shared = share_twin_evidence(all, &files_by_language, &mut hits);
+
         Self {
             hits,
             files_by_language,
             file_hits,
             derived,
+            shared,
+            path_only,
         }
     }
 
@@ -914,6 +1112,20 @@ impl Detection {
             let rule = all.iter().find(|r| r.id == *id && r.language == *language);
             let Some(rule) = rule else { continue };
             let n = *counts.get(&(id.as_str(), language.as_str())).unwrap_or(&0);
+            // A rule active only through its JS/TS twin's evidence, or
+            // through a configuration file the twin's suite runs under, is
+            // no gap of its own.
+            if n == 0 {
+                let key = (id.clone(), language.clone());
+                let twin_entries = twin_language(language)
+                    .and_then(|t| counts.get(&(id.as_str(), t)))
+                    .is_some_and(|n| *n > 0);
+                if self.shared.contains(&key)
+                    || (self.path_only.contains(&key) && twin_entries)
+                {
+                    continue;
+                }
+            }
 
             if rule.has_matchers() {
                 cov.recognised.push(RecognisedFramework {
@@ -974,11 +1186,15 @@ impl Detection {
                     .hits
                     .get(&(r.id.clone(), r.language.clone()))
                     .unwrap_or(&0);
+                let reason = match rules::gap_for(&r.id, &r.language) {
+                    "" => "detected, but no entry point matched its rules".to_string(),
+                    gap => gap.to_string(),
+                };
                 cov.seen_no_rules.push(SeenFramework {
                     id: r.id,
                     language: r.language,
                     files,
-                    reason: "detected, but no entry point matched its rules".to_string(),
+                    reason,
                 });
             } else {
                 i += 1;
@@ -1551,6 +1767,48 @@ fn import_matches(path: &str, prefix: &str) -> bool {
         .is_some_and(|head| head == prefix)
 }
 
+/// `path` as its language compares import names: folded where they ignore
+/// case (`use illuminate\\routing\\Router`, `USE Iso_Fortran_Env`).
+fn import_folded<'a>(language: &str, path: &'a str) -> Cow<'a, str> {
+    if rules::IMPORTS_IGNORE_CASE.contains(&language) {
+        Cow::Owned(path.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(path)
+    }
+}
+
+/// Whether `key`, a cut of the JS/TS specifier `path`, stops before a
+/// scheme's `:`: `bun:test` is a module of its own, not one under `bun`.
+fn cut_at_scheme(language: &str, path: &str, key: &str) -> bool {
+    twin_language(language).is_some()
+        && path
+            .strip_prefix(key)
+            .is_some_and(|rest| rest.starts_with(':'))
+}
+
+/// The package a JS/TS specifier names through a registry scheme:
+/// `express@4` of Deno's `npm:express@4`, `@hono/hono` of
+/// `jsr:@hono/hono`.
+fn registry_package<'a>(language: &str, path: &'a str) -> Option<&'a str> {
+    twin_language(language)?;
+    let rest = path
+        .strip_prefix("npm:")
+        .or_else(|| path.strip_prefix("jsr:"))?;
+    Some(rest.trim_start_matches('/')).filter(|r| !r.is_empty())
+}
+
+/// [`import_matches`] by `language`'s own rules ([`import_folded`],
+/// [`cut_at_scheme`], [`registry_package`]), as the prefix index reads imports.
+fn import_covers(language: &str, path: &str, prefix: &str) -> bool {
+    let p = path.trim().trim_matches(|c| c == '"' || c == '\'');
+    registry_package(language, p).is_some_and(|q| import_matches(q, prefix))
+        || !cut_at_scheme(language, p, prefix)
+            && import_matches(
+                &import_folded(language, p),
+                &import_folded(language, prefix),
+            )
+}
+
 fn normalize_path(p: &str) -> String {
     p.replace('\\', "/")
 }
@@ -1997,7 +2255,10 @@ fn match_attributes(
                 continue;
             }
             if !file_imports
-                && !rule.detect.iter().any(|p| import_matches(key, p))
+                && !rule
+                    .detect
+                    .iter()
+                    .any(|p| import_covers(&rule.language, key, p))
                 && !evidence.carries_for(rule, node.file, marker_head(key), imports)
                 && !implicitly_imported(&rule.language, key)
             {
@@ -2962,6 +3223,9 @@ struct RegistrarIndex<'a> {
     /// value names that type's handler method, never a same-named
     /// function. (An untyped one is dropped from the index.)
     held_by_locals: HashMap<(FileId, u32), String>,
+    /// The registrar calls registrar wrappers make on behalf of their
+    /// callers ([`WrapperOrigins`]).
+    origins: WrapperOrigins<'a>,
 }
 
 /// Whether the local holding handler value `r` was set from a call of
@@ -3068,11 +3332,141 @@ fn local_type_at(f: &FileFacts, name: &str, at: u32) -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
+/// The calls that register through a wrapper
+/// ([`cgg_lang::WRAPPER_SITE_KIND`]), each with the registrar call the
+/// wrapper makes. Which library's registrar that is — its receiver, the
+/// imports around it — is a question about the wrapper's file.
+#[derive(Default)]
+struct WrapperOrigins<'a>(HashMap<FileId, Vec<WrapperOrigin<'a>>>);
+
+struct WrapperOrigin<'a> {
+    start: u32,
+    end: u32,
+    facts: &'a FileFacts,
+    /// The registrar call, as a reference of `facts`.
+    call: cgg_core::RefRecord,
+}
+
+impl<'a> WrapperOrigins<'a> {
+    fn build(facts: &'a [FileFacts], language: &str) -> Self {
+        let sites = |f: &'a FileFacts| {
+            f.view_refs
+                .iter()
+                .filter(|v| v.kind == cgg_lang::WRAPPER_SITE_KIND)
+        };
+        let mut out = Self::default();
+        let mut by_path: HashMap<String, &'a FileFacts> = HashMap::new();
+        for f in facts.iter().filter(|f| f.language == language) {
+            let mut mine = Vec::new();
+            for v in sites(f) {
+                if by_path.is_empty() {
+                    by_path = facts
+                        .iter()
+                        .map(|f| (f.path.display().to_string(), f))
+                        .collect();
+                }
+                let mut parts = v.detail.splitn(3, ':');
+                let (Some(Ok(end)), Some(Ok(byte)), Some(of)) = (
+                    parts.next().map(str::parse),
+                    parts.next().map(str::parse),
+                    parts.next().and_then(|p| by_path.get(p)),
+                ) else {
+                    continue;
+                };
+                mine.push(WrapperOrigin {
+                    start: v.site_byte,
+                    end,
+                    facts: of,
+                    call: cgg_core::RefRecord {
+                        context: v.name.clone(),
+                        receiver_hint: VALUE_REF_HINT.to_string(),
+                        site_byte: byte,
+                        ..Default::default()
+                    },
+                });
+            }
+            if !mine.is_empty() {
+                mine.sort_by_key(|o| (o.start, std::cmp::Reverse(o.end)));
+                out.0.insert(f.file, mine);
+            }
+        }
+        out
+    }
+
+    /// The registrar call behind reference `r` of `f`, when `r` is an
+    /// argument of a wrapper's call.
+    fn of(
+        &self,
+        f: &FileFacts,
+        r: &cgg_core::RefRecord,
+    ) -> Option<(&'a FileFacts, &cgg_core::RefRecord)> {
+        let calls = self.0.get(&f.file)?;
+        let last = calls.partition_point(|o| o.start <= r.site_byte);
+        // Calls nest (`group("/a", () => { add("/b", h) })`), so the
+        // innermost one holding the site is near; a call no wrapper holds
+        // is not looked for through the whole file.
+        calls[..last]
+            .iter()
+            .rev()
+            .take(MAX_WRAPPER_CALL_SCAN)
+            .find(|o| r.site_byte < o.end && o.call.context == r.context)
+            .map(|o| (o.facts, &o.call))
+    }
+}
+
+/// What the receiver of a route verb is called when it is a router.
+const ROUTER_WORDS: &[&str] = &["app", "rout", "server", "srv", "mux", "group"];
+
+/// Whether the receiver `context` calls `verb` through is named like a
+/// router.
+fn router_named(context: &str, verb: &str) -> bool {
+    let receiver = context
+        .strip_suffix(verb)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    ROUTER_WORDS.iter().any(|w| receiver.contains(w))
+}
+
+/// Whether a wrapper in `f` that forwards to `registrar` can register
+/// anything: an HTTP verb (`this.http.put`, a map's `this.delete`) only
+/// through a receiver named like a router, or in a file importing a
+/// framework with that verb.
+pub fn forwards_to_a_router(f: &FileFacts, registrar: &str) -> bool {
+    let verb = registrar.rsplit(['.', ':']).next().unwrap_or(registrar);
+    let lower = verb.to_ascii_lowercase();
+    if verb.len() == registrar.len()
+        || !rules::HTTP_ROUTE_VERBS.contains(&lower.as_str())
+        || router_named(registrar, verb)
+    {
+        return true;
+    }
+    rules::SPECS.iter().any(|spec| {
+        (spec.language == f.language
+            || twin_language(&f.language).is_some_and(|t| t == spec.language))
+            && spec.kind != TrustKind::Test
+            && spec.registrars.iter().any(|v| {
+                let v = cgg_core::frameworks::split_registrar_slot(v).0;
+                v.rsplit(['.', ':'])
+                    .next()
+                    .is_some_and(|v| v.eq_ignore_ascii_case(verb))
+            })
+            && f.imports.iter().any(|i| {
+                spec.detect
+                    .iter()
+                    .any(|d| import_covers(&f.language, &i.path, d))
+            })
+    })
+}
+
+/// How many wrapper calls before a site [`WrapperOrigins::of`] tries.
+const MAX_WRAPPER_CALL_SCAN: usize = 64;
+
 impl<'a> RegistrarIndex<'a> {
     fn build(facts: &'a [FileFacts], language: &str) -> Self {
         let mut by_verb: HashMap<String, Vec<(&'a FileFacts, &'a cgg_core::RefRecord)>> =
             HashMap::new();
         let mut held_by_locals: HashMap<(FileId, u32), String> = HashMap::new();
+        let origins = WrapperOrigins::build(facts, language);
         // Built on first need: only a registrar call through `self`/`this`
         // (or, where a bare call reaches the class's members, a bare one)
         // asks whether the class declares the verb itself.
@@ -3140,10 +3534,13 @@ impl<'a> RegistrarIndex<'a> {
                 // `self.add_route("/p", self.h)` in a class that declares
                 // `add_route` itself (or inherits it from an in-tree base)
                 // calls the class's own method, not a framework's.
+                let at = origins
+                    .of(f, r)
+                    .map_or((f, r.site_byte), |(of, or)| (of, or.site_byte));
                 if own_receiver_call(language, &r.context, verb)
                     && own
                         .get_or_insert_with(|| OwnMembers::build(facts, language))
-                        .declares_at(f, r.site_byte, verb)
+                        .declares_at(at.0, at.1, verb)
                 {
                     continue;
                 }
@@ -3172,6 +3569,7 @@ impl<'a> RegistrarIndex<'a> {
         Self {
             by_verb,
             held_by_locals,
+            origins,
         }
     }
 
@@ -3388,10 +3786,45 @@ struct BaseTypeIndex {
     /// (`CLI::Base < Thor`), and the file so a base matched up the chain
     /// is judged where it is declared (per-file framework evidence).
     by_owner: HashMap<String, Vec<OwnerBases>>,
+    /// C#: (file, start_byte) of each `override` member no type of the
+    /// tree declares ([`outside_overrides`]).
+    outside_overrides: HashSet<(FileId, u32)>,
     /// Objective-C classes whose every ancestor the tree declares, down to
     /// a root class ([`objc_closed_classes`]): none derives from a
     /// library's type.
     closed: HashSet<String>,
+}
+
+/// The C# `override` members whose declaration no in-tree ancestor of
+/// their class holds: a base outside the tree declares them, and calls
+/// them.
+fn outside_overrides(facts: &[FileFacts], language: &str) -> HashSet<(FileId, u32)> {
+    let marked = |d: &cgg_core::DefRecord| d.attributes.iter().any(|a| a == "override");
+    let own = || facts.iter().filter(|f| f.language == language);
+    if language != "csharp" || !own().any(|f| f.definitions.iter().any(marked)) {
+        return HashSet::new();
+    }
+    let hierarchy = crate::dispatch::ClassHierarchy::build(facts);
+    let declared: HashSet<(&str, &str)> = own()
+        .flat_map(|f| &f.definitions)
+        .filter_map(|d| {
+            let owner = crate::names::owner_from_qn(&d.qualified_name)?;
+            Some((owner, d.simple_name.as_str()))
+        })
+        .collect();
+    own()
+        .flat_map(|f| f.definitions.iter().map(move |d| (f, d)))
+        .filter(|(_, d)| marked(d))
+        .filter(|(_, d)| {
+            crate::names::owner_from_qn(&d.qualified_name).is_some_and(|owner| {
+                !hierarchy
+                    .ancestors(language, owner)
+                    .iter()
+                    .any(|a| declared.contains(&(a.as_str(), d.simple_name.as_str())))
+            })
+        })
+        .map(|(f, d)| (f.file, d.start_byte))
+        .collect()
 }
 
 /// The Objective-C classes whose superclass and adopted protocols are all
@@ -3589,6 +4022,7 @@ impl BaseTypeIndex {
         Self {
             bases,
             by_owner,
+            outside_overrides: outside_overrides(facts, language),
             closed,
         }
     }
@@ -4143,7 +4577,10 @@ fn match_base_types(
         let accept = |base: &str, at: FileId| {
             !scoped
                 || implicitly_imported(&rule.language, base)
-                || rule.detect.iter().any(|p| import_matches(base, p))
+                || rule
+                    .detect
+                    .iter()
+                    .any(|p| import_covers(&rule.language, base, p))
                 || qualified_base_named(base, &rule.base_types)
                 || evidence.carries_for(rule, at, marker_head(base), imports)
         };
@@ -4190,11 +4627,30 @@ fn match_base_types(
         let host_constructs = public_members
             && node.kind == CallableKind::Constructor
             && declared_public_instance_member(node);
+        // A C# property is no action, RPC or grain method: such a host
+        // skips its accessors. They run as the class's own code reads the
+        // property, through no recorded call.
+        let host_accessor = public_members
+            && node.language == "csharp"
+            && node.kind == CallableKind::Property;
+        // An override of a member only the framework's side declares is a
+        // hook it calls, whichever ones the rule names. An interface
+        // (`I` and a capital) has no member to override.
+        let interface = {
+            let mut c = own_last_segment(&hit).chars();
+            c.next() == Some('I') && c.next().is_some_and(char::is_uppercase)
+        };
+        let hook = rule.kind != TrustKind::Test
+            && !interface
+            && idx
+                .outside_overrides
+                .contains(&(node.file, node.start_byte));
         let named = if public_members {
             // A constructor is the host's to call, never a dispatched
             // member (an action, an endpoint): only `<init>` in `methods`
             // enters it; a public one is a root mark below.
             let dispatched = node.kind != CallableKind::Constructor
+                && !host_accessor
                 && !skip_names.contains(&node.simple_name.as_str())
                 && !node.attributes.iter().any(|a| {
                     skip_attrs.contains(&crate::deadcode::roots::attribute_verb(a))
@@ -4226,7 +4682,9 @@ fn match_base_types(
         // test code its cases reach through `self`/`$this` across the
         // class hierarchy, which those resolvers bind weakly: a test root
         // mark, not an entry of the harness node.
+        let marked_only = !named && (host_accessor || hook);
         if !named
+            && !marked_only
             && (rule.kind != TrustKind::Test
                 || !rules::TEST_CLASS_MEMBERS_ARE_ROOTS.contains(&rule.language.as_str()))
         {
@@ -4248,6 +4706,10 @@ fn match_base_types(
                 format!("constructs a `{hit}`")
             } else if named {
                 format!("declares `{hit}`")
+            } else if host_accessor {
+                format!("accessor of a `{hit}`")
+            } else if marked_only {
+                format!("overrides a member of a `{hit}`")
             } else {
                 format!("member of a `{hit}` test class")
             },
@@ -5673,9 +6135,73 @@ fn module_relates_to_detect(module: &str, rule: &FrameworkRule) -> bool {
         if p.contains('*') {
             import_segments(module).any(|seg| name_pattern_matches(p, seg))
         } else {
-            import_matches(module, p) || import_matches(p, module)
+            import_covers(&rule.language, module, p)
+                || import_covers(&rule.language, p, module)
         }
     })
+}
+
+/// A method by its simple name.
+type NamedMember<'g> = (&'g str, CallableId);
+
+/// The public methods, by name, of the one type `ty` a registration in `f`
+/// can mean: declared under `qualifier` when the type is written with one,
+/// and of several copies (a hub per sample application) the one whose
+/// directory shares most with `f`'s. Two equally near name neither.
+fn public_members_of<'g>(
+    graph: &'g Graph,
+    by_owner: &HashMap<&str, Vec<CallableId>>,
+    f: &FileFacts,
+    qualifier: Option<&str>,
+    ty: &str,
+) -> Vec<NamedMember<'g>> {
+    let last = last_segment(ty);
+    let qualifier = qualifier.or_else(|| {
+        let head = ty.strip_suffix(last)?.trim_end_matches(['.', ':']);
+        (!head.is_empty()).then(|| last_segment(head))
+    });
+    // One copy: the type's full name and the directory declaring it.
+    let mut copies: BTreeMap<(&str, Option<&Path>), Vec<NamedMember>> = BTreeMap::new();
+    for id in by_owner.get(last).into_iter().flatten() {
+        let Some(n) = graph.callables.get(id) else {
+            continue;
+        };
+        let owner = n
+            .qualified_name
+            .strip_suffix(n.simple_name.as_str())
+            .unwrap_or("")
+            .trim_end_matches(['.', ':']);
+        if qualifier.is_some_and(|q| {
+            let head = owner.strip_suffix(last).unwrap_or("");
+            last_segment(head.trim_end_matches(['.', ':'])) != q
+        }) || n.synthetic
+            || n.kind == CallableKind::Constructor
+            || !declared_public_instance_member(n)
+        {
+            continue;
+        }
+        let dir = graph.files.get(&n.file).and_then(|r| r.path.parent());
+        copies
+            .entry((owner, dir))
+            .or_default()
+            .push((n.simple_name.as_str(), *id));
+    }
+    let near = |dir: Option<&Path>| -> usize {
+        dir.map_or(0, |d| {
+            d.components()
+                .zip(f.path.components())
+                .take_while(|(a, b)| a == b)
+                .count()
+        })
+    };
+    let best = copies.keys().map(|(_, d)| near(*d)).max();
+    let mut nearest = copies
+        .into_iter()
+        .filter(|((_, d), _)| Some(near(*d)) == best);
+    match (nearest.next(), nearest.next()) {
+        (Some((_, members)), None) => members,
+        _ => Vec::new(),
+    }
 }
 
 /// **Shapes B, C and E** — the handler sits in argument position.
@@ -5708,6 +6234,7 @@ fn match_registrars(
     // Each file's parameters and locals, built when a handler named bare
     // must be told from a value binding of that name.
     let mut file_locals: HashMap<FileId, crate::scope::FileLocals> = HashMap::new();
+    let mut members_by_owner: Option<HashMap<&str, Vec<CallableId>>> = None;
 
     // Walk only the references whose verb some registrar of THIS rule
     // names, instead of every reference in the tree once per rule.
@@ -5720,11 +6247,19 @@ fn match_registrars(
         if is_harness && !harness.allows(rule, f) {
             continue;
         }
+        // Registered through an in-tree wrapper: whose registrar it is, is
+        // judged at the wrapper's own call (`gf`, `gr`), in its file.
+        let origin = regs.origins.of(f, r);
+        let (gf, gr) = origin.unwrap_or((f, r));
+        // The evidence of a wrapper's file is a JS/TS twin's too.
+        let carries = evidence.file_carries(&rule.id, &rule.language, gf.file)
+            || (origin.is_some()
+                && evidence.file_carries(&rule.id, &gf.language, gf.file));
         // A rule that registers only in fixed files (Rails'
         // `config/routes.rb`) takes nothing anywhere else.
         let reg_paths = rules::registrar_paths_for(&rule.id, &rule.language);
         if !reg_paths.is_empty()
-            && !graph.files.get(&f.file).is_some_and(|fr| {
+            && !graph.files.get(&gf.file).is_some_and(|fr| {
                 let path = normalize_path(&fr.path_below_root());
                 reg_paths.iter().any(|g| path_matches(&path, g))
             })
@@ -5735,15 +6270,15 @@ fn match_registrars(
         // rule's unless it imports this rule's framework too.
         let yields = rules::yields_in_files_importing(&rule.id, &rule.language);
         if !yields.is_empty()
-            && f.imports.iter().any(|i| {
+            && gf.imports.iter().any(|i| {
                 yields
                     .iter()
                     .any(|p| cgg_lang::channels::import_has_prefix(&i.path, p))
             })
             && !(if rules::yields_unless_through_own_import(&rule.id, &rule.language) {
-                import_heads.through_own_import(rule, f, r)
+                import_heads.through_own_import(rule, gf, gr)
             } else {
-                evidence.file_carries(&rule.id, &rule.language, f.file)
+                carries
             })
         {
             continue;
@@ -5751,7 +6286,7 @@ fn match_registrars(
         // A package-function registrar (`lambda.Start`) is the rule's only
         // through the rule's own import.
         if rules::registrars_through_own_import_only(&rule.id, &rule.language)
-            && !import_heads.through_own_import(rule, f, r)
+            && !import_heads.through_own_import(rule, gf, gr)
         {
             continue;
         }
@@ -5791,6 +6326,14 @@ fn match_registrars(
             } else {
                 r
             };
+            if !r.route.is_empty()
+                && eq_any_ci(
+                    rules::registrars_refuse_routes(&rule.id, &rule.language),
+                    verb,
+                )
+            {
+                continue;
+            }
             // An ambiguous verb needs corroboration — see AMBIGUOUS_VERBS.
             let receiverless = r.context.eq_ignore_ascii_case(verb);
             // A rule's `registrar_args` admits only registrations whose
@@ -5801,7 +6344,7 @@ fn match_registrars(
             }
             // The generic guards a user rule gets (built-in rules opt into
             // each by id): see `user_rule_refuses`.
-            if user_rule_refuses(graph, rule, f, r, verb, receiverless, evidence) {
+            if user_rule_refuses(graph, rule, gf, gr, verb, receiverless, evidence) {
                 continue;
             }
             // Verbs that are a library's only bare or through its
@@ -5819,7 +6362,8 @@ fn match_registrars(
             if receiverless
                 && !is_harness
                 && file_scoped(rule)
-                && !evidence.carries_for(rule, f.file, verb, imports)
+                && !carries
+                && !evidence.carries_for(rule, gf.file, verb, imports)
             {
                 continue;
             }
@@ -5831,8 +6375,8 @@ fn match_registrars(
                 && (rules::foreign_routes(&rule.id, &rule.language)
                     .contains(&r.route.as_str())
                     || foreign_receiver(
-                        f,
-                        r,
+                        gf,
+                        gr,
                         verb,
                         rules::foreign_receiver_modules(&rule.id, &rule.language),
                     ))
@@ -5844,7 +6388,7 @@ fn match_registrars(
             // `http.HandleFunc` in a file that imports chi) is that
             // library's, not this rule's — unless the rule names the
             // receiver itself (`atexit.register`).
-            if !receiverless && import_heads.foreign(rule, f, r) {
+            if !receiverless && import_heads.foreign(rule, gf, gr) {
                 continue;
             }
             // A server or queue takes no route a client names with a
@@ -5877,7 +6421,7 @@ fn match_registrars(
             if eq_any_ci(
                 rules::verbs_need_file_evidence(&rule.id, &rule.language),
                 verb,
-            ) && !evidence.file_carries(&rule.id, &rule.language, f.file)
+            ) && !carries
             {
                 continue;
             }
@@ -5941,7 +6485,7 @@ fn match_registrars(
             // rule's own (`rules::registrars_need_file_evidence`).
             if !receiverless
                 && rules::registrars_need_file_evidence(&rule.id, &rule.language)
-                && !evidence.file_carries(&rule.id, &rule.language, f.file)
+                && !carries
             {
                 continue;
             }
@@ -5981,10 +6525,7 @@ fn match_registrars(
             // Outside the framework's own files, a verb every HTTP client
             // shares counts only through a router-like receiver.
             let tokens = rules::router_receiver_tokens(&rule.id, &rule.language);
-            if !receiverless
-                && !tokens.is_empty()
-                && !evidence.file_carries(&rule.id, &rule.language, f.file)
-            {
+            if !receiverless && !tokens.is_empty() && !carries {
                 let recv = r
                     .context
                     .rsplit_once('.')
@@ -5998,6 +6539,20 @@ fn match_registrars(
                     continue;
                 }
             }
+            // A wrapper in a file with no sign of the framework forwards an
+            // HTTP verb to a router only when it says so: `http.post(url,
+            // data)` in a data module is a client's request, whatever the
+            // module calling it imports.
+            if origin.is_some()
+                && !receiverless
+                && !is_harness
+                && !carries
+                && !rule.detect.is_empty()
+                && rules::HTTP_ROUTE_VERBS.contains(&verb.to_ascii_lowercase().as_str())
+                && !router_named(&r.context, verb)
+            {
+                continue;
+            }
             // In a test file a receiver-qualified route verb is usually a
             // test client's request (`server.get("/api/x", user)` through
             // supertest or a test-server helper), not a route: there it
@@ -6008,9 +6563,9 @@ fn match_registrars(
             if rules::test_files_need_evidence(&rule.id, &rule.language)
                 && graph
                     .files
-                    .get(&f.file)
+                    .get(&gf.file)
                     .is_some_and(|fr| fr.test_role.is_some())
-                && !evidence.file_carries(&rule.id, &rule.language, f.file)
+                && !carries
             {
                 continue;
             }
@@ -6022,10 +6577,10 @@ fn match_registrars(
                 && !receiverless
                 && !names_receiver(rule, &r.context)
                 && !(rules::routeless_in_framework_files(&rule.id, &rule.language)
-                    && evidence.file_carries(&rule.id, &rule.language, f.file)
+                    && carries
                     && routeless_receiver_admits(rule, &r.context, verb))
                 && !(routeless_use_admits(rule, &r.context, verb)
-                    && evidence.carries_through_imports(rule, f.file, imports))
+                    && evidence.carries_through_imports(rule, gf.file, imports))
             {
                 continue;
             }
@@ -6035,7 +6590,7 @@ fn match_registrars(
                 && r.route.is_empty()
                 && !receiverless
                 && rules::named_receivers_need_file_evidence(&rule.id, &rule.language)
-                && !evidence.carries_through_imports(rule, f.file, imports)
+                && !evidence.carries_through_imports(rule, gf.file, imports)
             {
                 continue;
             }
@@ -6153,13 +6708,50 @@ fn match_registrars(
             } else {
                 None
             };
-            if let Some(type_owner) =
-                type_owner.filter(|_| is_value && !rule.methods.is_empty())
-            {
+            // …or whose every public member is called, or whose entry
+            // methods only an object handed over has
+            // (`rules::constructed_methods`).
+            let members = is_value
+                && eq_any_ci(
+                    rules::registrars_enter_public_members(&rule.id, &rule.language),
+                    verb,
+                );
+            let constructed = rules::constructed_methods(&rule.id, &rule.language);
+            if let Some(type_owner) = type_owner.filter(|_| {
+                is_value
+                    && (members || !rule.methods.is_empty() || !constructed.is_empty())
+            }) {
                 let mut any = false;
-                for m in &rule.methods {
-                    let Some(target) = index
-                        .by_owner_method(Some(&type_owner), m, f.file)
+                let public = if members
+                    && (r.slot == cgg_core::QUALIFIER_SLOT || held.is_some())
+                {
+                    public_members_of(
+                        graph,
+                        members_by_owner
+                            .get_or_insert_with(|| index.members_by_owner(graph)),
+                        f,
+                        r.receiver_module.as_deref(),
+                        &type_owner,
+                    )
+                } else {
+                    Vec::new()
+                };
+                let named = rule.methods.iter().map(String::as_str);
+                let named = named.chain(constructed.iter().copied()).map(|m| (m, None));
+                for (m, member) in
+                    public.iter().map(|(m, id)| (*m, Some(*id))).chain(named)
+                {
+                    let Some(target) = member
+                        .or_else(|| index.by_owner_method(Some(&type_owner), m, f.file))
+                        .or_else(|| {
+                            // The package the object's type is written with.
+                            let q = r.receiver_module.as_deref()?;
+                            index.by_owner_path_method(
+                                graph,
+                                &format!("{q}.{type_owner}"),
+                                m,
+                            )
+                        })
                         .or_else(|| {
                             // A held value's type as written may carry its
                             // package (`ipn.Listener`): the owner declared
@@ -6516,7 +7108,11 @@ impl HarnessChoice {
                 .filter(|r| {
                     f.imports
                         .iter()
-                        .any(|i| r.detect.iter().any(|p| import_matches(&i.path, p)))
+                        .any(|i| {
+                            r.detect
+                                .iter()
+                                .any(|p| import_covers(&r.language, &i.path, p))
+                        })
                         // A harness that is a global of its own namespace
                         // (`QUnit.test`, `Deno.test`) owns a file calling it.
                         || rules::detect_calls_for(&r.id, &r.language)
@@ -6534,18 +7130,21 @@ impl HarnessChoice {
                 out.imported.insert(f.file, ids);
             }
         }
-        let mut best: HashMap<String, (u8, u32, usize)> = HashMap::new();
+        let mut best: HashMap<String, (u8, u32, u32, usize)> = HashMap::new();
         for (order, r) in harnesses.iter().enumerate() {
             let rank = rules::harness_globals_rank(&r.id, &r.language);
             if rank == 0 {
                 continue;
             }
-            let hits = evidence
-                .hits
-                .get(&(r.id.clone(), r.language.clone()))
-                .copied()
-                .unwrap_or(0);
-            let key = (rank, hits, usize::MAX - order);
+            let hits = |l: &str| {
+                let key = (r.id.clone(), l.to_string());
+                evidence.hits.get(&key).copied().unwrap_or(0)
+            };
+            // The language's own files say most; the JS/TS twin's tell
+            // apart what they leave level.
+            let own = hits(&r.language);
+            let twin = twin_language(&r.language).map_or(0, hits);
+            let key = (rank, own, twin, usize::MAX - order);
             if best.get(&r.language).is_none_or(|b| key > *b) {
                 best.insert(r.language.clone(), key);
                 out.globals.insert(r.language.clone(), r.id.clone());
@@ -7092,6 +7691,18 @@ impl NameIndex {
             owners_by_method,
             by_stem_method,
         }
+    }
+
+    /// Every method by its owner, in graph order.
+    fn members_by_owner(&self, graph: &Graph) -> HashMap<&str, Vec<CallableId>> {
+        let mut out: HashMap<&str, Vec<CallableId>> = HashMap::new();
+        for ((owner, _), ids) in &self.by_owner_method {
+            out.entry(owner.as_str()).or_default().extend(ids);
+        }
+        for ids in out.values_mut() {
+            ids.sort_by_key(|id| graph.callables.get_index_of(id));
+        }
+        out
     }
 
     /// The one definition of `name` whose owner (the segment before its
@@ -7792,6 +8403,28 @@ mod tests {
             Some("/_middleware")
         );
         assert_eq!(r("lib/helpers.dart"), None);
+    }
+
+    #[test]
+    fn imports_match_by_their_languages_own_rules() {
+        assert!(!import_covers("typescript", "bun:test", "bun"));
+        assert!(import_covers("typescript", "bun", "bun"));
+        assert!(import_covers("typescript", "bun/ffi", "bun"));
+        assert!(import_covers(
+            "javascript",
+            "jsr:@oak/oak@^17",
+            "jsr:@oak/oak"
+        ));
+        assert!(import_covers("typescript", "npm:express@4", "express"));
+        assert!(import_covers("typescript", "npm:/fastify@5", "fastify"));
+        assert!(!import_covers("typescript", "npm:expresso", "express"));
+        assert!(import_covers("rust", "axum::routing::get", "axum"));
+        assert!(import_covers(
+            "php",
+            "illuminate\\Routing\\Router",
+            "Illuminate"
+        ));
+        assert!(!import_covers("python", "Flask", "flask"));
     }
 
     #[test]
@@ -10505,7 +11138,8 @@ mod tests {
                 site_line: 6,
                 site_byte: 60,
                 context: context.into(),
-                route: "x".into(),
+                // An event has a name; `signal.connect(h)` takes none.
+                route: if lang == "python" { "" } else { "x" }.into(),
                 ..Default::default()
             });
             let id = rule.id.clone();

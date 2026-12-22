@@ -24,8 +24,11 @@
 //! 4. **Extension** — case-insensitive match against each plugin's
 //!    extension list. `detected_via = "extension:<ext>"`.
 //! 5. **`.h` ambiguity** — if the extension is `.h`, C++-only syntax in
-//!    the first 8 KiB (e.g. a line beginning `virtual`) picks C++
-//!    (`detected_via = "header-content:cpp"`). Otherwise look for a
+//!    its first 256 KiB (a line beginning `virtual`, a struct with a
+//!    member function, a reference parameter) picks C++
+//!    (`detected_via = "header-content:cpp"`); what sits under
+//!    `#ifdef __cplusplus` in a header C also reads counts only when it
+//!    defines a namespace, a template or a class. Otherwise look for a
 //!    sibling file with the same stem and a C++ extension
 //!    (`.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.hxx`, `.C`, or CUDA/HIP
 //!    `.cu`, `.cuh`, `.hip`) inside the same
@@ -37,6 +40,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::header_sniff::{self, Line};
 use crate::{PluginRegistry, TreeFiles};
 
 /// Result of running the detector on a single path.
@@ -428,75 +432,99 @@ fn header_verdict(path: &Path, tree_files: Option<&TreeFiles>) -> DetectResult {
     }
 }
 
-/// Sniff the head of a `.h` file for C++-only syntax.
+/// Read a `.h` file for C++-only syntax.
 ///
 /// Returns `true` when the file almost certainly needs the C++ grammar.
 /// Comments and string literals are stripped first, so a keyword inside
-/// either does not count. `extern "C"` is deliberately not a trigger —
-/// it is a C-linkage declaration that is valid (and common) in headers
-/// consumed by both languages.
+/// either does not count. Of what only a C++ compiler reads (`#ifdef
+/// __cplusplus`) in a header C also reads, a definition counts
+/// ([`defines_cpp`]) and the rest does not.
+/// `extern "C"` is deliberately not a trigger — it is a C-linkage
+/// declaration that is valid (and common) in headers consumed by both
+/// languages.
 fn has_cpp_content(path: &Path) -> bool {
     use std::io::Read;
-    let Ok(mut f) = fs::File::open(path) else {
+    let Ok(f) = fs::File::open(path) else {
         return false;
     };
-    let mut buf = [0u8; 8192];
-    let n = f.read(&mut buf).unwrap_or(0);
-    if n == 0 {
+    let mut buf = Vec::new();
+    if f.take(HEADER_SNIFF_BYTES).read_to_end(&mut buf).is_err() || buf.is_empty() {
         return false;
     }
-    let head = String::from_utf8_lossy(&buf[..n]);
-    let (stripped, saw_raw_string) = strip_c_lexemes(&head);
+    is_cpp_text(&String::from_utf8_lossy(&buf))
+}
+
+/// How much of a `.h` file is read for C++ syntax.
+const HEADER_SNIFF_BYTES: u64 = 256 * 1024;
+
+fn is_cpp_text(text: &str) -> bool {
+    let (stripped, saw_raw_string) = strip_c_lexemes(text);
     // `R"(…)"` is C++. The stripper stops at it so the contents cannot
     // also be matched as code.
     if saw_raw_string {
         return true;
     }
+    let Some((lines, guarded)) = header_sniff::code_lines(&stripped) else {
+        return true;
+    };
+    lines.iter().any(|l| match l {
+        // A trailing comment has already been removed, so
+        // `#include <vector> // note` still matches, and a
+        // commented-out include does not.
+        Line::Include(t) => has_cpp_include(t),
+        Line::Code(t) => is_cpp_line(t),
+        Line::Macro(t) => has_scope_operator(t),
+        _ => false,
+    }) || header_sniff::declares_cpp(&lines)
+        || guarded.iter().any(|t| defines_cpp(t))
+}
 
-    for line in stripped.lines() {
-        let t = line.trim();
-        if t.is_empty() {
-            continue;
-        }
-        // Includes are checked before the preprocessor skip: the
-        // directive itself starts with `#`. A trailing comment has
-        // already been removed, so `#include <vector> // note` still
-        // matches, and a commented-out include does not.
-        if has_cpp_include(t) {
-            return true;
-        }
-        if t.starts_with('#') {
-            continue;
-        }
-        if t.starts_with("namespace ") || t == "namespace" {
-            return true;
-        }
-        if let Some(rest) = t.strip_prefix("template")
-            && !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-            && rest.trim_start().starts_with('<')
-        {
-            return true;
-        }
-        if has_enum_class(t) || has_cxx_base_clause(t) || has_access_specifier(t) {
-            return true;
-        }
-        if t.starts_with("using ") {
-            return true;
-        }
+/// Whether a line opens a C++ definition: a namespace, a template, a class
+/// with a base, an access specifier or a virtual member. Under `#ifdef
+/// __cplusplus` that is a body the C grammar cannot read, where a `using`,
+/// a `noexcept` or a `#include <cstdint>` only dresses up the C API.
+fn defines_cpp(t: &str) -> bool {
+    if t.starts_with("namespace ") || t == "namespace" {
+        return true;
+    }
+    if let Some(rest) = t.strip_prefix("template")
+        && !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && rest.trim_start().starts_with('<')
+    {
+        return true;
+    }
+    has_enum_class(t)
+        || has_cxx_base_clause(t)
+        || has_access_specifier(t)
+        || has_virtual_member(t)
+}
+
+/// Whether a line of code opens with, or holds, something only C++ has.
+fn is_cpp_line(t: &str) -> bool {
+    defines_cpp(t)
+        || t.starts_with("using ")
         // CUDA/HIP execution-space qualifiers: a header holding kernels or
         // device functions is compiled as C++ by nvcc and hipcc.
-        if contains_word(t, "__global__") || contains_word(t, "__device__") {
-            return true;
-        }
-        if contains_word(t, "constexpr")
-            || contains_word(t, "noexcept")
-            || t.contains("::")
-            || has_virtual_member(t)
-        {
-            return true;
-        }
-    }
-    false
+        || contains_word(t, "__global__")
+        || contains_word(t, "__device__")
+        || contains_word(t, "constexpr")
+        || contains_word(t, "noexcept")
+        || has_scope_operator(t)
+}
+
+/// `a::b`, `::b`: the scope operator, and not the two empty operand lists
+/// of an inline assembly statement (`asm("…" :: "r"(x))`) or an
+/// attribute's vendor (`[[gnu::packed]]`, which C23 has too).
+fn has_scope_operator(line: &str) -> bool {
+    line.match_indices("::").any(|(i, _)| {
+        let attribute = line[..i]
+            .rfind("[[")
+            .is_some_and(|open| !line[open..i].contains("]]"));
+        !attribute
+            && line[i + 2..]
+                .trim_start()
+                .starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '~' | '*'))
+    })
 }
 
 /// C++ standard-library headers that have no `.h` suffix. Matched on
@@ -1353,6 +1381,70 @@ mod tests {
         let reg = reg();
         let det = LanguageDetector::new(&reg);
         det.detect(&dir.path().join("t.h"))
+    }
+
+    fn header_lang(src: &str) -> DetectVerdict {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "t.h", src.as_bytes());
+        let reg = reg();
+        LanguageDetector::new(&reg)
+            .detect(&dir.path().join("t.h"))
+            .verdict
+    }
+
+    #[test]
+    fn a_header_with_cpp_declarations_is_cpp() {
+        for src in [
+            "struct P { void wait(){} };",
+            "class P { public: void wait(){} };",
+            "#ifndef A\n#define A\nstruct P { void wait(){} int n; };\n#endif",
+            "struct P { int n; void wait(int us); };",
+            "struct P\n{\n  P();\n  int n;\n};",
+            "struct P { ~P(); };",
+            "struct P { static int count; };",
+            "struct P { bool empty() const; };",
+            "typedef struct Q : P { int n; } Q;",
+            "struct Q\n  : P\n{ int n; };",
+            "class Fwd;\nint use(int);",
+            "struct V { int x; };\nbool operator==(V a, V b);",
+            "int area(const Rect &r);",
+            "void log_it(int level = 0);",
+            "extern \"C\" { struct P { void wait(); }; }",
+            "#ifndef __cplusplus\n#error C++ only\n#endif\nint f(int);",
+            "#ifdef __cplusplus\nclass W { int n; };\n#endif",
+            "#ifdef __cplusplus\nnamespace a { class B; }\ntemplate <class T> T id(T t);\n#endif\nint f(int);",
+            "#if defined(__cplusplus) && !defined(CI)\nstruct I : J { virtual int f() = 0; };\n#else\ntypedef struct I { int (*f)(struct I *); } I;\n#endif",
+            "#define LOG(x) app::log(x)",
+        ] {
+            assert_eq!(header_lang(src), DetectVerdict::Language("cpp"), "{src}");
+        }
+    }
+
+    #[test]
+    fn a_c_header_is_not_read_as_cpp() {
+        for src in [
+            "struct ops { int (*open)(int fd); void (*close)(void); };",
+            "struct ops { int (WINAPI *open)(int fd); int *(*get[4])(int); };",
+            "struct e { enum res (CALL *conv)(const char *p, int n); char c; };",
+            "struct n { TAILQ_ENTRY(n) link; int bits : WIDTH(3); };",
+            "struct a { int x __attribute__((aligned(4))); char b[SIZE(4)]; };",
+            "struct a { unsigned char d[16] aligned(16); int n; };",
+            "struct o { struct { int a; } in; union { int b; } u; enum { A, B } k; };",
+            "struct s make(int x);\nstruct s twice(int x) { return make(x & 1); }",
+            "#define DEF(T) struct T { void f(){} }; \\\n class X; \\\n template <class U>\nint f(int);",
+            "/* struct P { void wait(){} }; */\n// class X;\nchar *s = \"class X { };\";",
+            "#ifdef __cplusplus\nextern \"C\" {\n#endif\nint f(int);\n#ifdef __cplusplus\n}\n#endif",
+            "#ifdef __cplusplus\n#include <cstdint>\nusing std::uint8_t;\nint g() noexcept;\n#else\n#include <stdint.h>\n#endif\nint f(int);",
+            "#ifndef __cplusplus\ntypedef int bool;\n#endif\nbool f(void);",
+            "#ifdef A\nstruct p {\n#else\nstruct q {\n#endif\n int n;\n};\nint f(int);",
+            "#ifdef A\nstruct p {\n#endif\nint f(int);",
+            "static inline void b(void) { __asm__ volatile (\"\" ::: \"memory\"); }",
+            "static inline int m(int a) { return a & 3; }\nint operator;",
+            "[[gnu::packed]] struct a { int n; };",
+            "int class;\nint old(a, b) int a; int b; { return a; }",
+        ] {
+            assert_eq!(header_lang(src), DetectVerdict::Language("c"), "{src}");
+        }
     }
 
     #[test]

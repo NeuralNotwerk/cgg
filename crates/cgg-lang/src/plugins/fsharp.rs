@@ -491,7 +491,13 @@ impl<'a> FsharpWalker<'a> {
 
     fn record_call(&mut self, node: Node) {
         // application_expression: first child is the callee. May be nested
-        // application_expression (curried application) — descend leftward.
+        // application_expression (curried application) — descend leftward,
+        // from the outermost one only: `f a b` is one call.
+        if node.parent().is_some_and(|p| {
+            p.kind() == "application_expression" && p.child(0) == Some(node)
+        }) {
+            return;
+        }
         let mut cur = node;
         // Where the site is: the application, or the callee itself when
         // the grammar folded it into an operator expression.
@@ -512,11 +518,8 @@ impl<'a> FsharpWalker<'a> {
                         break;
                     }
                     match last_named(first) {
-                        Some(r) if r.kind() == "application_expression" => {
-                            cur = r;
-                            site = r;
-                            continue;
-                        }
+                        // An application of its own: the walk records it.
+                        Some(r) if r.kind() == "application_expression" => break,
                         Some(r) => {
                             first = r;
                             site = r;

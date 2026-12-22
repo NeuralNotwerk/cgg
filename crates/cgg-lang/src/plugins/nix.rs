@@ -195,7 +195,15 @@ impl<'a> NixWalker<'a> {
                 return;
             }
             "apply_expression" => {
-                self.record_call(node);
+                // `f a b` is `(f a) b`: one call, recorded at the
+                // outermost application.
+                let curried = node.parent().is_some_and(|p| {
+                    p.kind() == "apply_expression"
+                        && p.child_by_field_name("function") == Some(node)
+                });
+                if !curried {
+                    self.record_call(node);
+                }
                 self.walk_children(node);
                 return;
             }
@@ -325,7 +333,9 @@ impl<'a> NixWalker<'a> {
 
             // import is a built-in: surface as import record.
             if name == "import" && receiver.is_empty() {
-                let target = node
+                // The innermost application's argument: `import ./h.nix {
+                // … }` applies the imported file to the set.
+                let target = cur
                     .child(1)
                     .map(|n| self.text(n).trim().to_string())
                     .unwrap_or_default();

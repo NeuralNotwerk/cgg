@@ -785,6 +785,44 @@ impl Graph {
     }
 }
 
+/// An argument of an async function, converted, or why it could not be.
+///
+/// napi converts the arguments before it makes the promise, so a failed
+/// conversion throws at the call, where a caller awaiting a promise does
+/// not look. This conversion never fails; the function returns the error,
+/// which rejects the promise.
+pub struct Converted<T>(Result<T>);
+
+impl<T: FromNapiValue> FromNapiValue for Converted<T> {
+    unsafe fn from_napi_value(
+        env: napi::sys::napi_env,
+        value: napi::sys::napi_value,
+    ) -> Result<Self> {
+        // SAFETY: the caller's contract, passed on unchanged.
+        let converted = unsafe { T::from_napi_value(env, value) };
+        // An option read through a getter that threw leaves its exception
+        // pending, which would be thrown at the call: take it, and reject
+        // with it.
+        let mut pending = false;
+        let mut thrown = std::ptr::null_mut();
+        // SAFETY: `env` is valid, and both out-pointers outlive the calls.
+        let taken = converted.is_err()
+            && unsafe {
+                napi::sys::napi_is_exception_pending(env, &mut pending)
+                    == napi::sys::Status::napi_ok
+                    && pending
+                    && napi::sys::napi_get_and_clear_last_exception(env, &mut thrown)
+                        == napi::sys::Status::napi_ok
+            };
+        if taken {
+            // SAFETY: `thrown` is the live value just taken from `env`.
+            let thrown = unsafe { Unknown::from_napi_value(env, thrown)? };
+            return Ok(Converted(Err(Error::from(thrown))));
+        }
+        Ok(Converted(converted))
+    }
+}
+
 /// Analyze a source tree.
 ///
 /// Accepts one path or several. Returns a promise: the analysis runs on
@@ -798,12 +836,18 @@ impl Graph {
 /// const g = await cgg.analyze("./src");
 /// console.log(g.toMermaid());
 /// ```
-#[napi]
+///
+/// Every mistake in the arguments rejects the promise, a wrongly typed
+/// option included; nothing is thrown at the call.
+#[napi(
+    ts_args_type = "paths: string | Array<string>, options?: AnalyzeOptions | undefined | null"
+)]
 pub async fn analyze(
-    paths: Either<String, Vec<String>>,
-    options: Option<AnalyzeOptions>,
+    paths: Converted<Either<String, Vec<String>>>,
+    options: Converted<Option<AnalyzeOptions>>,
 ) -> Result<Graph> {
-    let paths = match paths {
+    let options = options.0?;
+    let paths = match paths.0? {
         Either::A(p) => vec![p],
         Either::B(v) => v,
     };

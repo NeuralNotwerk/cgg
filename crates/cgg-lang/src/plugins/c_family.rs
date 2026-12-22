@@ -334,21 +334,11 @@ pub(crate) fn parse_rewrite(src: &[u8], cpp: bool) -> Option<Vec<u8>> {
     let punct = |i: usize, p: u8| toks.get(i).is_some_and(|t| t.kind == Tok::Punct(p));
     let mut blank: Vec<(usize, usize)> = Vec::new();
     for i in 0..toks.len() {
-        if !is_ident(i) || !is_macro_case(text(&toks[i])) {
-            continue;
-        }
         // `class X_API Name :` / `class X_API Name {` / `class X_API Name final`.
-        if cpp
-            && i > 0
-            && is_ident(i - 1)
-            && matches!(text(&toks[i - 1]), "class" | "struct")
-            && is_ident(i + 1)
-            && text(&toks[i + 1]) != "final"
-            && (punct(i + 2, b':') && !punct(i + 3, b':')
-                || punct(i + 2, b'{')
-                || is_ident(i + 2) && text(&toks[i + 2]) == "final")
-        {
-            blank.push((toks[i].start, toks[i].end));
+        if cpp && is_ident(i) && matches!(text(&toks[i]), "class" | "struct") {
+            class_head_macros(src, &toks, i + 1, &mut blank);
+        }
+        if !is_ident(i) || !is_macro_case(text(&toks[i])) {
             continue;
         }
         // `T* MACRO name(` / `T MACRO ns::name(`: a calling convention
@@ -404,6 +394,50 @@ pub(crate) fn parse_rewrite(src: &[u8], cpp: bool) -> Option<Vec<u8>> {
         out[at] = b';';
     }
     Some(out)
+}
+
+/// Blanks the macros of a class head from token `i`, the one after the
+/// `class`: each upper-case (leading underscores allowed), with or without
+/// arguments, before the class's name and its base clause or body.
+fn class_head_macros(src: &[u8], toks: &[T], i: usize, blank: &mut Vec<(usize, usize)>) {
+    let punct = |i: usize, p: u8| toks.get(i).is_some_and(|t| t.kind == Tok::Punct(p));
+    let ident = |i: usize| {
+        toks.get(i)
+            .filter(|t| t.kind == Tok::Ident)
+            .and_then(|t| std::str::from_utf8(&src[t.start..t.end]).ok())
+    };
+    let mut j = i;
+    while ident(j).is_some_and(|t| is_macro_case(t.trim_start_matches('_'))) {
+        let mut next = j + 1;
+        if punct(next, b'(') {
+            let mut depth = 0usize;
+            loop {
+                if punct(next, b'(') {
+                    depth += 1;
+                } else if punct(next, b')') {
+                    depth -= 1;
+                } else if next >= toks.len() || punct(next, b'{') || punct(next, b';') {
+                    return;
+                }
+                next += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        // The last name is the class's own, macro-cased or not.
+        if ident(next).is_none_or(|t| t == "final") {
+            break;
+        }
+        j = next;
+    }
+    let head = punct(j + 1, b':') && !punct(j + 2, b':')
+        || punct(j + 1, b'{')
+        || punct(j + 1, b'<')
+        || ident(j + 1) == Some("final");
+    if j > i && head {
+        blank.push((toks[i].start, toks[j].start));
+    }
 }
 
 /// Macro invocations on lines of their own in a C++ class body, which the
@@ -618,6 +652,15 @@ mod tests {
             "class               QFoo : public QObject {"
         );
         assert_eq!(rw("struct DLLEXPORT S {", true), "struct           S {");
+        assert_eq!(
+            rw("struct UUID(\"x\") NOVTABLE IFoo : IBase {", true),
+            "struct                    IFoo : IBase {"
+        );
+        assert_eq!(
+            rw("template<> class _LIB_VIS ctype<char> : B {", true),
+            "template<> class          ctype<char> : B {"
+        );
+        assert_eq!(rw("struct UUID(8) NAME;", true), "struct UUID(8) NAME;");
         // A class whose own name is macro-cased keeps it.
         assert_eq!(rw("class CPU : public X {", true), "class CPU : public X {");
         assert_eq!(rw("class FOO final {", true), "class FOO final {");

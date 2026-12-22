@@ -60,7 +60,6 @@ const ROWS: &[(&str, &[(&str, &str)])] = &[
             "package p\nfunc f() int { return 1 }\nvar x = f()\n",
         )],
     ),
-    ("csharp", &[("a.cs", "static void f() {}\nf();\n")]),
     ("cpp", &[("a.cpp", "int f() { return 1; }\nint x = f();\n")]),
     (
         "rust",
@@ -126,6 +125,19 @@ fn edges(dir: &std::path::Path, flag: bool) -> Vec<(String, String)> {
             )
         })
         .collect()
+}
+
+/// C#'s top-level statements are the program's `Main`, flag or not.
+#[test]
+fn csharp_top_level_statements_need_no_flag() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("a.cs"), "static void f() {}\nf();\n").unwrap();
+    for flag in [false, true] {
+        assert_eq!(
+            edges(tmp.path(), flag),
+            [("Program.<Main>".to_string(), "f@a.cs".to_string())]
+        );
+    }
 }
 
 #[test]

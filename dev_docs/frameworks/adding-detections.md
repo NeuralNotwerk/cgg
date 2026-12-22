@@ -44,6 +44,22 @@ false` roots the handler for dead-code purposes without minting an
 entry node; `gap` states what cgg cannot read and makes a matcher-less
 rule legal.
 
+How evidence is counted (`Detection::scan`):
+
+- `detect` compares import paths segment by segment, ignoring case only
+  in languages that do (`rules::IMPORTS_IGNORE_CASE`). A runtime scheme
+  (`bun:test`) is no evidence for the package of that name, and `npm:`
+  and `jsr:` specifiers name theirs.
+- `detect_calls` ignores a bare call of a function the file defines; a
+  rule in `rules::detect_calls_bare_only` ignores receiver calls too
+  (zod's `x.describe()` is no test).
+- `detect_paths` with a literal file name also matches walked files that
+  another language, or none, parses (`.mocharc.json`).
+- The JavaScript and TypeScript rows of a test harness or a router share
+  their evidence (`share_twin_evidence`); no other pair does.
+- `rules::detect_hook` proves a rule by a hook the file defines, where
+  no import has to be written (Sphinx's `setup(app)`).
+
 ```rust
 RuleSpec {
     // One line on what the runtime does that cgg cannot see.
@@ -223,6 +239,20 @@ A `[[framework]]` block in `cgg-deadcode.toml` (README, *Adding a
 framework cgg does not know*) runs through the same engine as a
 `RuleSpec` for entry rules. Client ↔ server tables, queues, HTTP clients
 and bridges have no TOML form: they need a code change.
+
+Go rules match types too (`cgg-resolve/src/frameworks/go_types.rs`).
+`base_types` reads what a method's receiver embeds, resolved to import
+paths by `go_fields::GoTypes`: a plain name needs its package under a
+`detect` prefix, a `*` pattern the rule's evidence in the file declaring
+the embedded type. Only exported methods enter. An interface the framework
+calls goes in `rules::INTERFACES` (`interfaces` in TOML) as
+`"Update/0 Draw/1 Layout/2"`: a type whose method set covers it, promoted
+methods included, enters those methods where its package carries the
+rule's evidence. Prefer it to `methods`, which enters every method of one
+name. A function handed over in a struct field (`cobra.Command{RunE: run}`,
+`e.HTTPErrorHandler = f`) is named in `rules::HANDLER_FIELDS` (`fields` in
+TOML) as `Command.RunE`; function literals and wrapped functions written
+there are not entered.
 
 A user rule is marked `FrameworkRule::user_authored` when `detect` is
 handed it, and gets every registrar guard that holds whatever library it

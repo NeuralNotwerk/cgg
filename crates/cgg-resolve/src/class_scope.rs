@@ -214,8 +214,9 @@ impl FileNames {
                 ("scala", "scala-package") => names.namespaces = vec![path.to_string()],
                 ("scala", "import") => names.scala_import(path),
                 ("php", "package") => {
-                    if names.namespaces.is_empty() {
-                        names.namespaces.push(dotted(path));
+                    let ns = dotted(path);
+                    if !names.namespaces.contains(&ns) {
+                        names.namespaces.push(ns);
                     }
                 }
                 ("php", "use") => {
@@ -388,11 +389,10 @@ pub(crate) struct QualifiedHierarchy {
 
 /// The key of a class or def owner, from the qualified name the plugin
 /// gave it. `None` when it does not look like a type.
-fn owner_key(
-    names: &FileNames,
-    owner: &str,
-    scala_package: Option<&str>,
-) -> Option<String> {
+///
+/// `package`: the Scala package or PHP namespace the owner sits in, where
+/// a file may declare several (`""`: the owner carries it already).
+fn owner_key(names: &FileNames, owner: &str, package: Option<&str>) -> Option<String> {
     let owner = owner.split(['<', '[', '(']).next().unwrap_or(owner).trim();
     if owner.is_empty() {
         return None;
@@ -403,7 +403,7 @@ fn owner_key(
             let path = dotted(owner);
             match names.language.as_str() {
                 "scala" => {
-                    let pkg = scala_package
+                    let pkg = package
                         .map(str::to_string)
                         .or_else(|| names.namespaces.first().cloned())
                         .unwrap_or_default();
@@ -413,10 +413,8 @@ fn owner_key(
                         format!("{pkg}.{path}")
                     }
                 }
-                "php" => match names.namespaces.first() {
-                    Some(ns) if !path.starts_with(&format!("{ns}.")) => {
-                        format!("{ns}.{path}")
-                    }
+                "php" => match package {
+                    Some(ns) if !ns.is_empty() => format!("{ns}.{path}"),
                     _ => path,
                 },
                 "csharp" if !names.file_namespace.is_empty() => {
@@ -1602,6 +1600,8 @@ impl Read {
                 else {
                     continue;
                 };
+                let php_namespace = (f.language == "php")
+                    .then(|| dotted(crate::libscope::php_namespace_at(f, d.start_byte)));
                 let package = if f.language == "scala" {
                     scala_spans
                         .iter()
@@ -1611,7 +1611,7 @@ impl Read {
                         .min_by_key(|t| t.end_byte - t.start_byte)
                         .map(|t| t.package.as_str())
                 } else {
-                    None
+                    php_namespace.as_deref()
                 };
                 let Some(key) = owner_key(&names, prefix, package) else {
                     continue;
