@@ -1225,6 +1225,11 @@ pub fn link_file_with_cap(
     for v in calls_named.values_mut() {
         v.sort_unstable();
     }
+    // A PHP file declaring several namespaces: which function or class a
+    // name means there takes the namespace and its `use`s, which
+    // `libscope::PhpIndex` reads; a name match in the file does not.
+    let php_namespaces = facts.language == "php"
+        && facts.imports.iter().filter(|i| i.kind == "package").count() > 1;
     // Built on the first bare call that needs it.
     let mut member_reach: Option<MemberReach> = None;
     let calls_between = |name: &str, from: u32, to: u32| -> bool {
@@ -1362,6 +1367,9 @@ pub fn link_file_with_cap(
             .filter(|(_, d)| clojure_letfn_visible(facts, d, rref.site_byte))
             .map(|(i, d)| (i as u32, d))
             .collect();
+        if php_namespaces && !rref.value_ref && !rref.receiver_hint.starts_with('$') {
+            candidates.clear();
+        }
 
         // A bare call through a parameter or local calls the value it
         // holds: a definition declared outside the binding's scope is

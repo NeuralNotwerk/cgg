@@ -200,12 +200,11 @@ impl<'a> PhpWalker<'a> {
                         }
                     }
                 }
-                // The class record carries its `extends`/`implements` bases
-                // too, so a class with no method of its own (`abstract
-                // class AppTool extends Tool {}`) still links the chain.
+                // The class record carries them too, so a class with no
+                // method of its own (`abstract class AppTool extends Tool
+                // {}`, `class Job { use Runs; }`) still links the chain.
                 if let Some(i) = class_decl {
-                    self.facts.classes[i].base_types =
-                        super::attrs::base_types(node, self.source);
+                    self.facts.classes[i].base_types.clone_from(&bases);
                 }
                 // `#[AsTool('name', method: 'run')]` on the class registers
                 // the class's `run` (`__invoke` when no method is named):
@@ -380,28 +379,43 @@ impl<'a> PhpWalker<'a> {
     }
 
     /// `use App\Http\Controllers\C;` / `use function ns\f;` /
-    /// `namespace App;`
+    /// `namespace App;` / `namespace App { … }`
     fn record_use(&mut self, node: Node) {
-        let raw = self.text(node).trim().to_string();
-        let body = raw
-            .trim_start_matches("namespace")
-            .trim_start_matches("use")
-            .trim()
-            .trim_start_matches("function")
-            .trim_start_matches("const")
-            .trim()
-            .trim_end_matches(&[';', '{'][..])
-            .trim();
-        if body.is_empty() || body.len() > 400 {
+        // A namespace is read from its name, never from the text: the text
+        // of a braced `namespace A { … }` is its whole body. One without a
+        // name (`namespace { … }`) is the global namespace.
+        if node.kind() == "namespace_definition" {
+            let path = node
+                .child_by_field_name("name")
+                .map(|n| self.text(n).trim().trim_start_matches('\\').to_string())
+                .unwrap_or_default();
+            self.namespace.clone_from(&path);
+            self.facts.imports.push(ImportRecord {
+                scope: None,
+                kind: "package".into(),
+                path,
+                alias: String::new(),
+                site_line: (node.start_position().row as u32) + 1,
+                site_byte: node.start_byte() as u32,
+            });
             return;
         }
-        let kind = if raw.starts_with("namespace") {
-            "package"
-        } else {
-            "use"
+        let raw = self.text(node).trim().to_string();
+        let word = |t: &str, w: &str| -> Option<String> {
+            t.strip_prefix(w)
+                .filter(|r| r.starts_with(char::is_whitespace))
+                .map(|r| r.trim_start().to_string())
         };
-        if kind == "package" {
-            self.namespace = body.trim_start_matches('\\').to_string();
+        let kindless = |t: &str| {
+            word(t, "function")
+                .or_else(|| word(t, "const"))
+                .unwrap_or_else(|| t.to_string())
+        };
+        let body = raw.strip_prefix("use").unwrap_or(&raw).trim();
+        let body = kindless(body.trim_end_matches(';').trim());
+        let body = body.as_str();
+        if body.is_empty() || body.len() > 4000 {
+            return;
         }
         // `use A\{B, C as D};`: each item under the group's prefix.
         let expanded: Vec<String> = match (body.find('{'), body.rfind('}')) {
@@ -411,13 +425,14 @@ impl<'a> PhpWalker<'a> {
                     .split(',')
                     .map(str::trim)
                     .filter(|p| !p.is_empty())
-                    .map(|p| format!("{prefix}{p}"))
+                    .map(|p| format!("{prefix}{}", kindless(p)))
                     .collect()
             }
             _ => body.split(',').map(|p| p.trim().to_string()).collect(),
         };
         for part in &expanded {
-            let part = part.trim();
+            let part = kindless(part.trim());
+            let part = part.as_str();
             if part.is_empty() {
                 continue;
             }
@@ -429,12 +444,8 @@ impl<'a> PhpWalker<'a> {
                 continue;
             }
             self.facts.imports.push(ImportRecord {
-                scope: if kind == "use" {
-                    php_use_scope(node)
-                } else {
-                    None
-                },
-                kind: kind.into(),
+                scope: php_use_scope(node),
+                kind: "use".into(),
                 path,
                 alias,
                 site_line: (node.start_position().row as u32) + 1,
@@ -912,6 +923,31 @@ mod tests {
 
     /// WS14: a grouped `use` names each class under its prefix, and every
     /// class is recorded by its fully qualified name.
+    #[test]
+    fn namespaces_and_uses_are_read_by_name() {
+        let f = extract(
+            "<?php\nnamespace A\\B { use function X\\f; use constants\\C; }\n\
+             namespace { use P\\{function g, const H, Q}; }\n",
+        );
+        let got: Vec<(&str, &str)> = f
+            .imports
+            .iter()
+            .map(|i| (i.kind.as_str(), i.path.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("package", "A\\B"),
+                ("use", "X\\f"),
+                ("use", "constants\\C"),
+                ("package", ""),
+                ("use", "P\\g"),
+                ("use", "P\\H"),
+                ("use", "P\\Q"),
+            ]
+        );
+    }
+
     #[test]
     fn grouped_use_and_class_fqns() {
         let f = extract(

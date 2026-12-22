@@ -2406,7 +2406,7 @@ pub(crate) struct PhpIndex {
     classes: HashMap<String, Vec<FileId>>,
     /// Every declared namespace and each of its ancestors.
     namespaces: HashSet<String>,
-    /// `(file, lowercase class short name, lowercase method)` → callables.
+    /// `(file, class FQN, lowercase method)` → callables.
     methods: HashMap<(FileId, String, String), Vec<CallableId>>,
     /// Function FQN → callables.
     functions: HashMap<String, Vec<CallableId>>,
@@ -2418,7 +2418,7 @@ pub(crate) struct PhpIndex {
     /// the span it is in scope in (`None`: the file; a `use` under one of
     /// several namespaces is that namespace's, `ImportRecord::scope`).
     uses: HashMap<FileId, HashMap<String, Vec<ScopedAlias>>>,
-    /// `(file, lowercase class short name)` → where the class is
+    /// `(file, class FQN)` → where the class is
     /// declared, and its declared bases as written there.
     bases: HashMap<(FileId, String), (u32, Vec<String>)>,
     /// Functions declared inside a conditional (`if (!function_exists(…))`
@@ -2432,6 +2432,16 @@ fn php_ns_at(ns: &[(u32, String)], byte: u32) -> &str {
         .find(|(b, _)| *b <= byte)
         .or(ns.first())
         .map_or("", |(_, n)| n.as_str())
+}
+
+/// The namespace the PHP code of `f` at `byte` is in (`""`: global).
+pub(crate) fn php_namespace_at(f: &FileFacts, byte: u32) -> &str {
+    let mut spaces = f.imports.iter().filter(|i| i.kind == "package");
+    let first = spaces.clone().next();
+    spaces
+        .rfind(|i| i.site_byte <= byte)
+        .or(first)
+        .map_or("", |i| i.path.as_str())
 }
 
 fn php_join(ns: &str, name: &str) -> String {
@@ -2455,7 +2465,7 @@ impl PhpIndex {
                     "package" => {
                         ns.push((imp.site_byte, path.to_string()));
                         let mut cut = path.to_ascii_lowercase();
-                        loop {
+                        while !cut.is_empty() {
                             ix.namespaces.insert(cut.clone());
                             match cut.rsplit_once('\\') {
                                 Some((h, _)) => cut = h.to_string(),
@@ -2492,14 +2502,32 @@ impl PhpIndex {
                 // A class with methods is declared whether or not the
                 // plugin wrote its record.
                 let fqn = php_join(php_ns_at(&ns, d.start_byte), owner);
-                let files = ix.classes.entry(fqn).or_default();
+                let files = ix.classes.entry(fqn.clone()).or_default();
                 if !files.contains(&f.file) {
                     files.push(f.file);
                 }
                 if !d.base_types.is_empty() {
                     ix.bases
-                        .entry((f.file, owner.to_ascii_lowercase()))
+                        .entry((f.file, fqn))
                         .or_insert_with(|| (d.start_byte, d.base_types.clone()));
+                }
+            }
+            for c in &f.classes {
+                // A class with no method of its own (`class Mid extends
+                // Base {}`) carries its bases only here. They are read
+                // where the class is: below its namespace and the `use`s
+                // above it.
+                if !c.base_types.is_empty() {
+                    let at = f
+                        .imports
+                        .iter()
+                        .filter(|i| i.site_line <= c.line)
+                        .map(|i| i.site_byte)
+                        .max()
+                        .unwrap_or(0);
+                    ix.bases
+                        .entry((f.file, c.class_qn.to_ascii_lowercase()))
+                        .or_insert_with(|| (at, c.base_types.clone()));
                 }
             }
             ix.file_ns.insert(f.file, ns);
@@ -2549,17 +2577,17 @@ impl PhpIndex {
                 ix.conditional.insert(c.id);
             }
             ix.file_of.insert(c.id, c.file);
+            let ns = ix
+                .file_ns
+                .get(&c.file)
+                .map_or("", |v| php_ns_at(v, c.start_byte));
             match c.qualified_name.split_once("::") {
                 Some((owner, m)) => ix
                     .methods
-                    .entry((c.file, owner.to_ascii_lowercase(), m.to_ascii_lowercase()))
+                    .entry((c.file, php_join(ns, owner), m.to_ascii_lowercase()))
                     .or_default()
                     .push(c.id),
                 None => {
-                    let ns = ix
-                        .file_ns
-                        .get(&c.file)
-                        .map_or("", |v| php_ns_at(v, c.start_byte));
                     ix.functions
                         .entry(php_join(ns, &c.simple_name))
                         .or_default()
@@ -2658,6 +2686,13 @@ impl PhpIndex {
         if let Some(abs) = name.strip_prefix('\\') {
             return abs.to_ascii_lowercase();
         }
+        // `namespace\f()`: relative to the current namespace, no `use`.
+        if name
+            .get(..10)
+            .is_some_and(|h| h.eq_ignore_ascii_case("namespace\\"))
+        {
+            return self.own_class(file, byte, &name[10..]);
+        }
         let (head, rest) = match name.split_once('\\') {
             Some((h, r)) => (h, Some(r)),
             None => (name, None),
@@ -2670,6 +2705,14 @@ impl PhpIndex {
         }
         let ns = self.file_ns.get(&file).map_or("", |v| php_ns_at(v, byte));
         php_join(ns, name)
+    }
+
+    /// The FQN of the class `owner` the code at `byte` is written in.
+    fn own_class(&self, file: FileId, byte: u32, owner: &str) -> String {
+        php_join(
+            self.file_ns.get(&file).map_or("", |v| php_ns_at(v, byte)),
+            owner,
+        )
     }
 
     /// Whether a fully qualified name lies in a namespace the tree
@@ -2693,12 +2736,11 @@ impl PhpIndex {
                 ClassLookup::External
             };
         };
-        let short = fqn.rsplit('\\').next().unwrap_or(fqn).to_string();
         let mut found: Vec<CallableId> = Vec::new();
         for f in files {
             if let Some(ids) =
                 self.methods
-                    .get(&(*f, short.clone(), method.to_ascii_lowercase()))
+                    .get(&(*f, fqn.to_string(), method.to_ascii_lowercase()))
             {
                 found.extend(ids.iter().copied());
             }
@@ -2708,7 +2750,7 @@ impl PhpIndex {
         }
         // Inherited: the first base that provides it.
         for f in files {
-            let Some((at, bases)) = self.bases.get(&(*f, short.clone())) else {
+            let Some((at, bases)) = self.bases.get(&(*f, fqn.to_string())) else {
                 continue;
             };
             for b in bases {
@@ -2772,7 +2814,7 @@ impl PhpIndex {
                 let (owner, _) = caller_qn?.split_once("::")?;
                 let base = self
                     .bases
-                    .get(&(file, owner.to_ascii_lowercase()))?
+                    .get(&(file, self.own_class(file, r.site_byte, owner)))?
                     .1
                     .first()?;
                 self.class_fqn(file, r.site_byte, base)
@@ -2782,7 +2824,7 @@ impl PhpIndex {
             // dependency's base, external (WS8).
             "this" | "self" | "static" => {
                 let (owner, _) = caller_qn?.split_once("::")?;
-                let fqn = self.class_fqn(file, r.site_byte, owner);
+                let fqn = self.own_class(file, r.site_byte, owner);
                 return match self.class_method(&fqn, &r.name, 0) {
                     ClassLookup::Found(cids, certain) => {
                         Some(match self.one_copy(file, cids) {

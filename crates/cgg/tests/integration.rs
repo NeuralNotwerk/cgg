@@ -92,6 +92,7 @@ pub mod module_scoped_imports;
 pub mod native_extraction_cfam;
 pub mod native_extraction_rustnix;
 pub mod native_misc;
+pub mod php_scope;
 pub mod property_edges;
 pub mod python_agent_frameworks;
 pub mod python_framework_rows;
