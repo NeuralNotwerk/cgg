@@ -1424,7 +1424,8 @@ impl<'a> Walker<'a> {
         // a bare call through it is that member's call (fork.5). The
         // same-named read (`x = obj.x`) is no alias: the locals walk
         // records no binding for it, so a bare `x()` still names `x`,
-        // and none is recorded here either. The decl byte is the
+        // and none is recorded here either. `x = self.x` is one: a bare
+        // `x` never means the member. The decl byte is the
         // statement's — the byte the locals walk reads as the binding's
         // declaration (`scope::FileLocals` matches the two).
         if right.kind() == "attribute" && left.kind() == "identifier" {
@@ -1437,7 +1438,7 @@ impl<'a> Walker<'a> {
                 let head = self.text(obj).to_string();
                 if !name.is_empty()
                     && !member.is_empty()
-                    && name != member
+                    && (name != member || crate::locals::is_own_object("self", &head))
                     && !head.is_empty()
                 {
                     self.facts.member_aliases.push(MemberAlias {
@@ -3273,6 +3274,10 @@ class C:
             !g.member_aliases.iter().any(|a| a.name == "handler"),
             "same-member read must not be recorded as an alias"
         );
+        let own = extract(
+            "class C:\n    def run(self):\n        load = self.load\n        load()\n",
+        );
+        assert!(own.member_aliases.iter().any(|a| a.name == "load"));
     }
 
     #[test]

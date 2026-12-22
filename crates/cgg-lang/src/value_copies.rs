@@ -67,9 +67,20 @@ pub fn collect(
         by_name.entry(b.name.as_str()).or_default().push(b);
     }
     let text = |n: Node| n.utf8_text(src).unwrap_or("").trim();
+    // TypeScript: where a name is assigned. A `let` that is given another
+    // value (`let e = this.e; e = new B()`) is no copy, as a constructed
+    // `let` that is assigned again has no type.
+    let mut assigned: Vec<(&str, u32)> = Vec::new();
     let mut cursor = tree.walk();
     loop {
         let n = cursor.node();
+        if lang == "typescript"
+            && n.kind() == "assignment_expression"
+            && let Some(left) = n.child_by_field_name("left")
+            && left.kind() == "identifier"
+        {
+            assigned.push((text(left), n.start_byte() as u32));
+        }
         if wanted.get(n.kind_id() as usize).copied().unwrap_or(false) {
             let mut pairs = Vec::new();
             declared(lang, n, src, &mut pairs);
@@ -122,6 +133,11 @@ pub fn collect(
                 break;
             }
             if !cursor.goto_parent() {
+                out.retain(|c| {
+                    !assigned.iter().any(|(name, at)| {
+                        *name == c.name && c.start_byte <= *at && *at < c.end_byte
+                    })
+                });
                 return out;
             }
         }

@@ -3911,6 +3911,7 @@ fn binding(
             // `var pick = H.pick`, `const Range = require("./range").Range`,
             // `x = obj.x`: the local is another name for the member it
             // reads, which carries the same name; it shadows nothing.
+            // `const a = this.a` is a value the object holds.
             if aliases_same_member(parent, name, source, prior) {
                 return None;
             }
@@ -3971,8 +3972,19 @@ fn binding(
     None
 }
 
+/// Whether `head`, what a member is read from, is the calling object of a
+/// language where a bare name never reaches that object's members
+/// (JS/TS `this`, Python and Rust `self`), or a member of it.
+pub(crate) fn is_own_object(this: &str, head: &str) -> bool {
+    head.strip_prefix(this)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
 /// Whether a declaration's value is a member access ending in the very
-/// name it declares (`pick = H.pick`).
+/// name it declares (`pick = H.pick`). A read of the calling object's own
+/// member (`const a = this.a`, `e = self.e`) is a value, and the local a
+/// binding, in the languages where the bare name could not mean the
+/// member; elsewhere (Scala, Dart) both names reach the same member.
 fn aliases_same_member(
     binder: Node<'_>,
     name: &str,
@@ -3998,6 +4010,20 @@ fn aliases_same_member(
         value.kind(),
         "member_expression" | "attribute" | "field_expression" | "navigation_expression"
     ) {
+        return false;
+    }
+    let own = match binder.kind() {
+        "variable_declarator" => Some("this"),
+        "assignment" | "let_declaration" => Some("self"),
+        _ => None,
+    };
+    if let Some(this) = own
+        && value
+            .child_by_field_name("object")
+            .or_else(|| value.child_by_field_name("value"))
+            .and_then(|o| o.utf8_text(source).ok())
+            .is_some_and(|o| is_own_object(this, o))
+    {
         return false;
     }
     let last = value

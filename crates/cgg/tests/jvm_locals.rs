@@ -813,3 +813,129 @@ fn externals_do_not_read_another_functions_local() {
         assert!(!has("Foo.baz "), "{file}: {es:#?}");
     }
 }
+
+/// A copy named like the member it reads (`e = self.e`) is a local of the
+/// member's type, whatever another method's local of the name holds
+/// (`m2`), until it is given another value (`m3`). Java, Kotlin, C# and
+/// Swift give the local a declared type, which a later value keeps.
+/// Go types no field selector, so its copies stay untyped.
+#[test]
+fn a_copy_named_like_its_member() {
+    let cases: &[(&str, &str, &str, &str, &[&str])] = &[
+        (
+            "m.py",
+            "class A:\n    def run(self): pass\nclass B:\n    def run(self): pass\nclass C:\n    def __init__(self):\n        self.e = A()\n    def m1(self):\n        e = self.e\n        e.run()\n    def m2(self):\n        e = B()\n        e.run()\n    def m3(self):\n        e = self.e\n        e = B()\n        e.run()\n",
+            "m.C",
+            "m.A.run high",
+            &["m.B.run high"],
+        ),
+        (
+            "m.ts",
+            "class A { run() {} } class B { run() {} }\nclass C { e = new A();\n m1() { const e = this.e; e.run(); }\n m2(e: B) { e.run(); }\n m3() { let e = this.e; e = new B(); e.run(); }\n m4() { let e = this.e; e.run(); } }\n",
+            "C",
+            "A.run high",
+            &["A.run medium", "B.run medium"],
+        ),
+        (
+            "M.java",
+            "class A { void run() {} } class B extends A { void run() {} }\nclass C { A e = new A();\n void m1() { var e = this.e; e.run(); }\n void m2(B e) { e.run(); } }\n",
+            "C",
+            "A.run high",
+            &[],
+        ),
+        (
+            "m.kt",
+            "package m\nclass A { fun run() {} }\nclass B { fun run() {} }\nclass C(val e: A) {\n fun m1() { val e = this.e; e.run() }\n fun m2(e: B) { e.run() } }\n",
+            "m.C",
+            "m.A.run high",
+            &[],
+        ),
+        (
+            "m.groovy",
+            "class A { void run() {} }\nclass B { void run() {} }\nclass C { A e\n void m1() { def e = this.e; e.run() }\n void m2(B e) { e.run() }\n void m3() { def e = this.e; e = new B(); e.run() } }\n",
+            "C",
+            "A.run medium",
+            &[],
+        ),
+        (
+            "m.cs",
+            "class A { public void run() {} } class B { public void run() {} }\nclass C { A e = new A();\n void m1() { var e = this.e; e.run(); }\n void m2(B e) { e.run(); } }\n",
+            "C",
+            "A.run high",
+            &[],
+        ),
+        (
+            "m.swift",
+            "class A { func run() {} }\nclass B { func run() {} }\nclass C { let e: A = A()\n func m1() { let e = self.e; e.run() }\n func m2(e: B) { e.run() } }\n",
+            "C",
+            "A.run high",
+            &[],
+        ),
+        (
+            "m.php",
+            "<?php\nclass A { function run() {} } class B { function run() {} }\nclass C { private A $e;\n function m1() { $e = $this->e; $e->run(); }\n function m2(B $e) { $e->run(); }\n function m3() { $e = $this->e; $e = new B(); $e->run(); } }\n",
+            "C",
+            "A.run high",
+            &[],
+        ),
+        (
+            "src/lib.rs",
+            "pub struct A; impl A { fn run(&self) {} }\npub struct B; impl B { fn run(&self) {} }\npub struct C { e: A }\nimpl C { fn m1(self) { let e = self.e; e.run(); }\n fn m2(&self, e: B) { e.run(); }\n fn m3(self) { let e = self.e; let e = B {}; e.run(); } }\n",
+            "crate.C",
+            "crate.A.run high",
+            &["crate.B.run high"],
+        ),
+    ];
+    for (file, src, class, m1, m3) in cases {
+        let es = edges(&graph(&[(file, src)], &[]));
+        let b = m1.replace("A.run", "B.run").replace("medium", "high");
+        only(&es, &format!("{class}.m1"), "run", &[m1]);
+        only(&es, &format!("{class}.m2"), "run", &[&b]);
+        if !m3.is_empty() {
+            only(&es, &format!("{class}.m3"), "run", m3);
+        }
+        assert!(
+            !es.iter()
+                .any(|e| e.starts_with(&format!("{class}.m3 "))
+                    && e.ends_with("A.run high")),
+            "{file}: {es:#?}"
+        );
+    }
+}
+
+/// `const load = this.load; load()` calls the member, never the file's
+/// function of that name; the languages where a bare name already means
+/// the member are above.
+#[test]
+fn a_member_read_under_its_own_name_calls_the_member() {
+    for (file, src, caller, want) in [
+        (
+            "m.js",
+            "function load() {}\nclass C { load() {}\n g() { const load = this.load; load(); } }\n",
+            "C.g",
+            "C.load high",
+        ),
+        (
+            "m.ts",
+            "function load() {}\nclass C { load() {}\n g() { const load = this.load; load(); } }\n",
+            "C.g",
+            "C.load high",
+        ),
+        (
+            "m.py",
+            "def load(): pass\nclass C:\n    def load(self): pass\n    def g(self):\n        load = self.load\n        load()\n",
+            "m.C.g",
+            "m.C.load high",
+        ),
+        // Another object's member is another name for a module's function.
+        (
+            "n.js",
+            "function load() {}\nfunction g(M) { const load = M.load; load(); }\n",
+            "g",
+            "load high",
+        ),
+    ] {
+        let es = edges(&graph(&[(file, src)], &[]));
+        only(&es, caller, "load", &[want]);
+    }
+}
