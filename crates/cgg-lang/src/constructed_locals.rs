@@ -25,21 +25,21 @@ use std::collections::BTreeMap;
 use cgg_core::{FileFacts, ScopedType};
 use tree_sitter::Node;
 
-struct Binding {
+struct Binding<'t> {
     /// The class of the value, when it is a construction or written.
     ty: Option<String>,
     start: u32,
     end: u32,
-    /// The end of the block the binding is a statement of, and the starts
-    /// of the statements after it there.
-    block: Option<(u32, Vec<u32>)>,
+    /// The assignment or `catch` clause, for the block it binds in: read
+    /// only when the name has other bindings ([`block_after`]).
+    at: Option<Node<'t>>,
 }
 
-struct Frame {
+struct Frame<'t> {
     /// A closure: its bindings are its enclosing function's too.
     closure: bool,
     end: u32,
-    bindings: BTreeMap<String, Vec<Binding>>,
+    bindings: BTreeMap<String, Vec<Binding<'t>>>,
     /// Nested functions and classes, whose names are their own.
     holes: Vec<(u32, u32)>,
     /// The function binds names cgg cannot see (`extract()`, `$$x`).
@@ -48,6 +48,7 @@ struct Frame {
 
 /// Record the constructed locals of a parsed PHP or Ruby file.
 pub fn record(lang: &str, root: Node, src: &[u8], facts: &mut FileFacts) {
+    let _s = cgg_core::profile::span("extract::constructed-locals");
     // Nothing in the file gives a local a class.
     let text = std::str::from_utf8(src).unwrap_or("");
     let typed = match lang {
@@ -136,12 +137,12 @@ fn text<'s>(n: Node, src: &'s [u8]) -> &'s str {
     n.utf8_text(src).unwrap_or("")
 }
 
-fn visit(lang: &str, node: Node, src: &[u8], frames: &mut [(usize, Frame)]) {
+fn visit<'t>(lang: &str, node: Node<'t>, src: &[u8], frames: &mut [(usize, Frame<'t>)]) {
     let kind = node.kind();
     let innermost_is_closure = frames.last().is_some_and(|(_, f)| f.closure);
     // A binding of the innermost scope and, from a closure, of the
     // functions around it.
-    let mut bind = |name: Node, b: &dyn Fn() -> Binding| {
+    let mut bind = |name: Node, b: &dyn Fn() -> Binding<'t>| {
         let name = text(name, src);
         for (_, f) in frames.iter_mut().rev() {
             f.bindings.entry(name.to_string()).or_default().push(b());
@@ -154,7 +155,7 @@ fn visit(lang: &str, node: Node, src: &[u8], frames: &mut [(usize, Frame)]) {
         ty: None,
         start: at.start_byte() as u32,
         end: at.end_byte() as u32,
-        block: None,
+        at: None,
     };
     match (lang, kind) {
         ("php", "assignment_expression" | "augmented_assignment_expression")
@@ -182,11 +183,7 @@ fn visit(lang: &str, node: Node, src: &[u8], frames: &mut [(usize, Frame)]) {
                 ty: ty.clone(),
                 start: node.start_byte() as u32,
                 end: node.end_byte() as u32,
-                // Read only for a construction: it lists the statements
-                // after this one.
-                block: (plain && ty.is_some())
-                    .then(|| own_statement(node))
-                    .flatten(),
+                at: plain.then_some(node),
             });
         }
         // `$a = &$b`: each may change through the other from here on.
@@ -256,16 +253,11 @@ fn visit(lang: &str, node: Node, src: &[u8], frames: &mut [(usize, Frame)]) {
                 return;
             };
             let ty = php_written_type(node, src);
-            let body = node.child_by_field_name("body");
             bind(n, &|| Binding {
                 ty: ty.clone(),
                 start: n.start_byte() as u32,
                 end: n.end_byte() as u32,
-                block: body.map(|b| {
-                    let mut c = b.walk();
-                    let starts = b.named_children(&mut c).map(|s| s.start_byte() as u32);
-                    (b.end_byte() as u32, starts.collect())
-                }),
+                at: Some(node),
             });
         }
         // `use ($m)`: the closure's own copy.
@@ -406,9 +398,23 @@ fn constructed_class(lang: &str, value: Node, src: &[u8]) -> Option<String> {
     .filter(|t| !t.is_empty() && !t.contains(char::is_whitespace))
 }
 
-/// For an assignment that is a statement of its own in a block: the end of
-/// the block and the starts of the statements after it there.
-fn own_statement(assign: Node) -> Option<(u32, Vec<u32>)> {
+/// For an assignment that is a statement of its own in a block, or a
+/// `catch` clause: the end of the block and the starts of the statements
+/// there, after the assignment.
+fn block_after(assign: Node) -> Option<(u32, Vec<u32>)> {
+    let list = |block: Node, from: usize| {
+        let mut c = block.walk();
+        let starts = block
+            .named_children(&mut c)
+            .map(|s| s.start_byte())
+            .filter(|&s| s >= from)
+            .map(|s| s as u32)
+            .collect();
+        (block.end_byte() as u32, starts)
+    };
+    if assign.kind() == "catch_clause" {
+        return assign.child_by_field_name("body").map(|b| list(b, 0));
+    }
     let mut stmt = assign;
     let mut parent = stmt.parent()?;
     if parent.kind() == "expression_statement" {
@@ -432,13 +438,7 @@ fn own_statement(assign: Node) -> Option<(u32, Vec<u32>)> {
     ) {
         return None;
     }
-    let mut rest = Vec::new();
-    let mut next = stmt.next_named_sibling();
-    while let Some(n) = next {
-        rest.push(n.start_byte() as u32);
-        next = n.next_named_sibling();
-    }
-    Some((parent.end_byte() as u32, rest))
+    Some(list(parent, stmt.end_byte()))
 }
 
 fn settle(f: Frame, out: &mut Vec<ScopedType>) {
@@ -466,7 +466,8 @@ fn settle(f: Frame, out: &mut Vec<ScopedType>) {
             continue;
         }
         for b in bs {
-            let (Some(ty), Some((block_end, rest))) = (&b.ty, &b.block) else {
+            let Some(ty) = &b.ty else { continue };
+            let Some((block_end, rest)) = b.at.and_then(block_after) else {
                 continue;
             };
             // The next binding in the block, and the statement of the
@@ -474,9 +475,9 @@ fn settle(f: Frame, out: &mut Vec<ScopedType>) {
             let to = bs
                 .iter()
                 .map(|n| n.start)
-                .filter(|&s| b.end <= s && s < *block_end)
+                .filter(|&s| b.end <= s && s < block_end)
                 .min()
-                .map_or(*block_end, |next| {
+                .map_or(block_end, |next| {
                     let stmt = rest.iter().copied().rfind(|&s| s <= next);
                     stmt.unwrap_or(next)
                 });
