@@ -533,3 +533,28 @@ fn a_comment_s_full_stop_is_no_member_access() {
     )]);
     assert_eq!(e, ["A::a -> A::h high"]);
 }
+
+#[test]
+fn a_using_of_a_function_outside_the_tree_hides_members() {
+    let e = both_ways(
+        "struct O { void swap(int a,int b){} };",
+        "struct P : O { void go(){ using std::swap; swap(1, 2); } void to(){ swap(1, 2); } };",
+    );
+    assert_eq!(e, ["P::to -> O::swap high"]);
+    // An argument's type may still find a free one.
+    let e = both_ways(
+        "namespace n { struct X {}; void swap(X& a,X& b){} }",
+        "void go(n::X& a, n::X& b){ using std::swap; swap(a, b); }",
+    );
+    assert_eq!(e, ["go -> n::swap medium"]);
+}
+
+#[test]
+fn this_reaches_its_class_when_the_tree_lacks_the_declaration() {
+    // `S` is declared in a header that is not there; `Impl` is another.
+    let e = edges(&[(
+        "a.cpp",
+        "struct Impl { int os(){ return 1; } };\nint S::os(){ return 2; }\nint S::go(){ return this->os() + os(); }\n",
+    )]);
+    assert_eq!(e, ["S::go -> S::os high", "S::go -> S::os high"]);
+}

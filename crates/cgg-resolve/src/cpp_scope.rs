@@ -149,8 +149,14 @@ impl CppScope<'_> {
         caller: CallableId,
         cids: &[CallableId],
     ) -> Option<Vec<CallableId>> {
-        let n = self.node(caller)?;
-        self.class_hits(self.scope_path(n), cids)
+        let path = self.scope_path(self.node(caller)?);
+        self.class_hits(path, cids).or_else(|| {
+            // Its class is not in the tree: what is defined beside it is.
+            let home = named_scopes(path);
+            let beside = |c: &CallableId| self.home(*c) == home;
+            let own: Vec<_> = cids.iter().copied().filter(beside).collect();
+            (!home.is_empty() && !own.is_empty()).then_some(own)
+        })
     }
 
     pub(crate) fn members(&self, cids: &[CallableId]) -> Vec<CallableId> {
@@ -436,6 +442,7 @@ impl CppScope<'_> {
         {
             return None;
         }
+        let name = self.node(cids[0])?.simple_name.as_str();
         let path = self.scope_path(from);
         let within = named_scopes(path);
         let found = |cids: Vec<CallableId>, doubt: bool, in_class: bool| {
@@ -458,13 +465,21 @@ impl CppScope<'_> {
             })
             .collect();
         blocks.sort_by_key(|u| u.block.map(|(a, b)| b - a));
+        // One that names a function the tree lacks (`using std::swap;`)
+        // hides the members all the same.
+        let mut hides_members = false;
         for u in blocks {
             let named = self.declared_by(u, &within, cids);
             if !named.is_empty() {
                 return found(named, false, false);
             }
+            hides_members |= last_segment(&u.path) == name;
         }
 
+        if hides_members {
+            let free = |c: &CallableId| self.member_of(*c).is_none();
+            return found(cids.iter().copied().filter(free).collect(), true, false);
+        }
         if let Some(mut hits) = self.class_hits(path, cids) {
             // `using Base::f;` beside the class's own `f`: one set.
             let homes: Vec<String> = hits.iter().map(|h| self.home(*h)).collect();
@@ -561,19 +576,45 @@ impl CppScope<'_> {
                 .map(|((c, _), _)| *c)
                 .collect();
             if near.is_empty() {
+                // The name is declared here, for a function the tree lacks.
+                if call.using.iter().any(|u| {
+                    !u.directive
+                        && u.block.is_none()
+                        && named_scopes(&u.within) == scope
+                        && last_segment(&u.path) == name
+                }) {
+                    break;
+                }
                 if depth == 0 && unknown_class {
                     return None;
                 }
                 continue;
             }
-            let apart = self.keep_fitting(&mut near, call.arity);
+            // None takes the arguments: another's was found by their types.
+            if !near.iter().any(|c| self.takes(*c, call.arity)) {
+                let fits: Vec<CallableId> = free
+                    .iter()
+                    .map(|(c, _)| *c)
+                    .filter(|c| self.takes(*c, call.arity))
+                    .collect();
+                if !fits.is_empty() {
+                    return found(fits, true, false);
+                }
+            }
+            // Two directives that bring the name are never certain.
+            let homes: BTreeSet<&str> = free
+                .iter()
+                .filter(|(c, h)| near.contains(c) && !own(c, h))
+                .map(|(_, h)| h.as_str())
+                .collect();
+            let two_opened = homes.len() > 1;
+            self.keep_fitting(&mut near, call.arity);
             // What the scope declares comes before what a directive opens
             // there; an overload the directive brings may still be it.
             let (declared, opened): (Vec<CallableId>, Vec<CallableId>) = near
                 .into_iter()
                 .partition(|c| free.iter().any(|(f, h)| f == c && own(c, h)));
             let both = !declared.is_empty() && !opened.is_empty();
-            let two_opened = apart && declared.is_empty();
             let near = if declared.is_empty() {
                 opened
             } else {
@@ -674,14 +715,24 @@ impl CppScope<'_> {
             return Vec::new();
         };
         let name = &path[of.len() + 2..];
-        cids.iter()
-            .copied()
-            .filter(|c| self.node(*c).is_some_and(|n| n.simple_name == name))
-            .filter(|c| {
-                let home = self.home(*c);
-                prefixes(within).any(|p| join(p, of) == home)
-            })
-            .collect()
+        if !cids
+            .iter()
+            .any(|c| self.node(*c).is_some_and(|n| n.simple_name == name))
+        {
+            return Vec::new();
+        }
+        let at = |here: &dyn Fn(&str) -> bool| -> Vec<CallableId> {
+            let of = cids.iter().copied();
+            of.filter(|c| here(&self.home(*c))).collect()
+        };
+        let exact = at(&|home| prefixes(within).any(|p| join(p, of) == home));
+        if !exact.is_empty() {
+            return exact;
+        }
+        // A namespace a macro opens is missing from the front.
+        at(&|home| {
+            !home.is_empty() && of.strip_suffix(home).is_some_and(|f| f.ends_with("::"))
+        })
     }
 
     /// Whether opening the namespace `target` opens `home`: itself, or one
@@ -701,14 +752,12 @@ impl CppScope<'_> {
     }
 
     /// Functions of several scopes found together overload each other: of
-    /// such a set, those the argument count fits, if any. Tells whether
-    /// the set was one.
-    fn keep_fitting(&self, cids: &mut Vec<CallableId>, arity: Option<u32>) -> bool {
+    /// such a set, those the argument count fits, if any.
+    fn keep_fitting(&self, cids: &mut Vec<CallableId>, arity: Option<u32>) {
         let apart = cids.iter().any(|c| self.home(*c) != self.home(cids[0]));
         if apart && cids.iter().any(|c| self.takes(*c, arity)) {
             cids.retain(|c| self.takes(*c, arity));
         }
-        apart
     }
 
     /// Whether `c` is a declaration whose definition the tree lacks or
@@ -760,6 +809,10 @@ fn prefixes(path: &str) -> impl Iterator<Item = &str> {
     std::iter::successors(Some(path), |p| {
         (!p.is_empty()).then(|| scope_of(p).unwrap_or(""))
     })
+}
+
+fn last_segment(path: &str) -> &str {
+    path.rsplit("::").next().unwrap_or(path).trim()
 }
 
 fn encloses(outer: &str, inner: &str) -> bool {

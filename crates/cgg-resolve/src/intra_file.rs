@@ -1585,16 +1585,18 @@ pub fn link_file_in(
         // the receiver (Kotlin, Groovy) it is kept, but never `high`.
         let mut member_doubt = false;
         // C++ names are looked up as `cpp_scope` does for every file. A
-        // definition nested in a function (a named closure) is no name of
-        // a scope it knows.
+        // named closure is no name of a scope it knows.
         let mut looked_up = false;
         if let Some(scope) = cpp
             && !macro_body
             && !rref.dot_call
             && !candidates.is_empty()
-            && candidates
-                .iter()
-                .all(|(i, _)| nesting.parent[*i as usize].is_none())
+            && !candidates.iter().any(|(_, d)| {
+                matches!(
+                    d.variant,
+                    DefVariant::NamedClosure | DefVariant::NamedLambda
+                )
+            })
         {
             let ids: Vec<CallableId> = candidates
                 .iter()
