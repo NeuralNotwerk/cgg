@@ -96,6 +96,16 @@ enum Member {
     Dep(String),
 }
 
+/// A type another embeds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Embedded {
+    /// `<import path>.<Type>`, or `<package>.<Type>` for a package of the
+    /// tree no `go.mod` gives a path.
+    pub(crate) path: String,
+    /// The file declaring it, or, outside the tree, the one embedding it.
+    pub(crate) file: FileId,
+}
+
 /// What an import path names.
 enum Import {
     Tree(Vec<usize>),
@@ -284,6 +294,9 @@ impl GoTypes {
         let mut seen: HashSet<(usize, String)> = level.iter().cloned().collect();
         let mut unseen = false;
         let mut dep: Option<String> = None;
+        // An embedded type cgg cannot see sits nearer than this level: at
+        // the same depth, two of one name would not compile.
+        let mut hidden = false;
         for _ in 0..EMBED_DEPTH {
             let mut found: Option<Member> = None;
             for (p, t) in &level {
@@ -295,11 +308,9 @@ impl GoTypes {
                         package: *p,
                         owner: t.clone(),
                         defs: defs.clone(),
-                        certain: !unseen && dep.is_none(),
+                        certain: !hidden,
                     },
-                    (None, Some(Some(ty))) if !unseen && dep.is_none() => {
-                        Member::Field(ty.clone())
-                    }
+                    (None, Some(Some(ty))) if !hidden => Member::Field(ty.clone()),
                     (None, Some(_)) => return None,
                     (None, None) => continue,
                 };
@@ -310,6 +321,7 @@ impl GoTypes {
             if found.is_some() {
                 return found;
             }
+            hidden = unseen || dep.is_some();
             let mut next = Vec::new();
             for (p, t) in &level {
                 let Some(decl) = self.packages[*p].types.get(t) else {
@@ -339,6 +351,78 @@ impl GoTypes {
         dep.filter(|_| !unseen).map(Member::Dep)
     }
 
+    /// Every type each embedding type embeds, itself or through one it
+    /// embeds, nearest first; and, by position, which of these lists a
+    /// method's receiver type has.
+    pub(crate) fn embedded_by_method(
+        &self,
+    ) -> (Vec<Vec<Embedded>>, HashMap<(FileId, u32), usize>) {
+        let mut paths: HashMap<usize, &str> = HashMap::new();
+        for (path, ps) in &self.by_path {
+            for p in ps {
+                let slot = paths.entry(*p).or_insert(path);
+                *slot = (*slot).min(path);
+            }
+        }
+        let mut chains = Vec::new();
+        let mut of_method = HashMap::new();
+        for (p, pkg) in self.packages.iter().enumerate() {
+            for (t, methods) in &pkg.methods {
+                if pkg.types.get(t).is_none_or(|d| d.embeds.is_empty()) {
+                    continue;
+                }
+                for at in methods.values().flatten() {
+                    of_method.insert(*at, chains.len());
+                }
+                chains.push(self.embedded(p, t, &paths));
+            }
+        }
+        (chains, of_method)
+    }
+
+    fn embedded(
+        &self,
+        package: usize,
+        ty: &str,
+        paths: &HashMap<usize, &str>,
+    ) -> Vec<Embedded> {
+        let mut out = Vec::new();
+        let mut level = vec![(package, ty.to_string())];
+        let mut seen: HashSet<(usize, String)> = level.iter().cloned().collect();
+        for _ in 0..EMBED_DEPTH {
+            let mut next = Vec::new();
+            for (p, t) in &level {
+                let Some(decl) = self.packages[*p].types.get(t) else {
+                    continue;
+                };
+                for (text, file) in &decl.embeds {
+                    match self.read(text, *file) {
+                        Some(Ty::Tree(p, t)) => {
+                            if !seen.insert((p, t.clone())) {
+                                continue;
+                            }
+                            let pkg = &self.packages[p];
+                            let path = paths.get(&p).copied().unwrap_or(&pkg.name);
+                            let file = pkg.declared_in(&t).unwrap_or(*file);
+                            out.push(Embedded {
+                                path: format!("{path}.{t}"),
+                                file,
+                            });
+                            next.push((p, t));
+                        }
+                        Some(Ty::Dep(path, t)) => out.push(Embedded {
+                            path: format!("{path}.{t}"),
+                            file: *file,
+                        }),
+                        None => {}
+                    }
+                }
+            }
+            level = next;
+        }
+        out
+    }
+
     /// The type `fields` lead to from `ty`.
     fn walk(&self, mut ty: Ty, fields: &[String]) -> Option<Ty> {
         for field in fields {
@@ -358,6 +442,17 @@ impl GoTypes {
 }
 
 impl Package {
+    /// The first file, in id order, that gives type `t` a field, an
+    /// embedded type or a method.
+    fn declared_in(&self, t: &str) -> Option<FileId> {
+        let decl = self.types.get(t).into_iter().flat_map(|d| {
+            let fields = d.fields.values().flatten().map(|(_, f)| *f);
+            fields.chain(d.embeds.iter().map(|(_, f)| *f))
+        });
+        let methods = self.methods.get(t).into_iter().flat_map(|m| m.values());
+        decl.chain(methods.flatten().map(|(f, _)| *f)).min()
+    }
+
     fn add(&mut self, f: &FileFacts) {
         for a in &f.type_aliases {
             self.types.entry(a.name.clone()).or_default().alias =

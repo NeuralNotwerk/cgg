@@ -340,6 +340,12 @@ type near struct {
 	http.Handler
 }
 
+type beside struct {
+	*client
+	http.Handler
+}
+
+func (b *beside) Beside() { b.Work() }
 func (h *holder) Both() { h.b.Work() }
 func (h *holder) Near() { h.n.Work() }
 "##
@@ -349,6 +355,12 @@ func (h *holder) Near() { h.n.Work() }
         callees(&es, "web.holder.Both")
             .iter()
             .all(|c| c.ends_with("medium")),
+        "{es:#?}"
+    );
+    // At one depth with it, the dependency's cannot have the name.
+    assert_eq!(
+        callees(&es, "web.beside.Beside"),
+        ["web.client.Work high"],
         "{es:#?}"
     );
     assert_eq!(

@@ -1,0 +1,111 @@
+//! Entries of Go types.
+//!
+//! Go writes no base list: a controller embeds the framework's type
+//! (`type UserController struct { web.Controller }`), a gRPC service the
+//! generated `UnimplementedGreeterServer`. A rule's `base_types` are
+//! matched against what a method's receiver type embeds, at any depth and
+//! through the tree's own types.
+
+use std::collections::HashMap;
+
+use cgg_core::frameworks::{EntryShape, FrameworkEntry, FrameworkRule, TrustKind};
+use cgg_core::graph::{CallableNode, Graph};
+use cgg_core::{FileFacts, ids::FileId};
+
+use super::{
+    Detection, base_type_matches, callable_matches_methods, file_in_rule_paths,
+    import_matches, matched_only_with_arguments, tool_owner_route,
+};
+use crate::go_fields::{Embedded, GoTypes};
+
+/// What each Go method's receiver type embeds.
+pub(super) struct GoEmbeds {
+    chains: Vec<Vec<Embedded>>,
+    of_method: HashMap<(FileId, u32), usize>,
+}
+
+impl GoEmbeds {
+    pub(super) fn build(facts: &[FileFacts]) -> Self {
+        let (chains, of_method) = GoTypes::build(facts).embedded_by_method();
+        Self { chains, of_method }
+    }
+}
+
+/// A method the framework can call: a declared one, by an exported name.
+fn callable_from_outside(node: &CallableNode) -> bool {
+    node.language == "go"
+        && !node.synthetic
+        && node.simple_name.starts_with(char::is_uppercase)
+        && !node.attributes.iter().any(|a| a == "abstract")
+}
+
+fn entry(rule: &FrameworkRule, node: &CallableNode, evidence: String) -> FrameworkEntry {
+    FrameworkEntry {
+        framework: rule.id.clone(),
+        kind: rule.kind,
+        shape: EntryShape::BaseType,
+        route: if rule.kind == TrustKind::Tool {
+            tool_owner_route(&node.qualified_name)
+        } else {
+            String::new()
+        },
+        target: node.id,
+        target_name: node.qualified_name.clone(),
+        evidence,
+        file: node.file,
+        site_line: node.start_line,
+        node: rule.node,
+    }
+}
+
+/// The exported methods, those `methods` names or all, of every type
+/// embedding one of the rule's `base_types`. A plain name
+/// (`Controller`) is the type of a package the rule's `detect` names; a
+/// pattern (`Unimplemented*Server`) also takes generated code, in a file
+/// carrying the rule's evidence.
+pub(super) fn match_embeds(
+    graph: &Graph,
+    embeds: &GoEmbeds,
+    rule: &FrameworkRule,
+    evidence: &Detection,
+    out: &mut Vec<FrameworkEntry>,
+) {
+    if rule.language != "go" || rule.base_types.is_empty() {
+        return;
+    }
+    let named = |e: &Embedded| {
+        let written = e.path.rsplit('/').next().unwrap_or(&e.path);
+        rule.base_types.iter().any(|w| {
+            base_type_matches(std::slice::from_ref(w), written)
+                && (rule.detect.is_empty()
+                    || rule.detect.iter().any(|p| import_matches(&e.path, p))
+                    || w.contains('*')
+                        && evidence.file_carries(&rule.id, &rule.language, e.file))
+        })
+    };
+    let hits: Vec<Option<&Embedded>> = embeds
+        .chains
+        .iter()
+        .map(|c| c.iter().find(|e| named(e)))
+        .collect();
+    for node in graph.callables.values() {
+        if !callable_from_outside(node) {
+            continue;
+        }
+        let Some(hit) = embeds
+            .of_method
+            .get(&(node.file, node.start_byte))
+            .and_then(|i| hits[*i])
+        else {
+            continue;
+        };
+        if !(rule.methods.is_empty() || callable_matches_methods(rule, node))
+            || matched_only_with_arguments(rule, node)
+            || !file_in_rule_paths(graph, rule, node.file)
+        {
+            continue;
+        }
+        let written = hit.path.rsplit('/').next().unwrap_or(&hit.path);
+        out.push(entry(rule, node, format!("embeds `{written}`")));
+    }
+}

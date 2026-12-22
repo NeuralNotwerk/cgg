@@ -32,6 +32,7 @@ pub mod channels;
 pub mod csharp_di;
 pub mod cypress;
 pub mod deploy;
+mod go_types;
 pub mod graphql;
 pub mod haml;
 pub mod http;
@@ -173,6 +174,10 @@ pub fn detect_with_templates(
         .collect();
     let harness = HarnessChoice::build(facts, &active, &evidence);
     let otp_modules = otp_callback_modules(facts);
+    let go_embeds = active
+        .iter()
+        .any(|r| r.language == "go" && !r.base_types.is_empty())
+        .then(|| go_types::GoEmbeds::build(facts));
     let mut entries: Vec<FrameworkEntry> = active
         .par_iter()
         .flat_map_iter(|rule| {
@@ -209,6 +214,9 @@ pub fn detect_with_templates(
                     &in_tree_imports,
                     &mut entries,
                 );
+                if let Some(embeds) = &go_embeds {
+                    go_types::match_embeds(graph, embeds, rule, &evidence, &mut entries);
+                }
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-methods");
