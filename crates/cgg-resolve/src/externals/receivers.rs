@@ -841,6 +841,29 @@ impl Follow<'_, '_> {
         // (conservatively), but never the binding whose own initializer is
         // being read (`let interval = interval(d)`: the import), nor one in
         // a definition that does not enclose `at`.
+        // What a destructured `require` declares (`const { X } =
+        // require("m")`) is the import: the first binding of the name at
+        // or after the statement.
+        let first_from = |from: u32| {
+            let records = rv.by_target.get(name).into_iter().flatten().map(|b| b.byte);
+            let locals = rv.locals_of(name).iter().map(|l| l.decl_byte);
+            records.chain(locals).filter(|&d| d >= from).min()
+        };
+        let imports: Vec<(u32, u32)> = rv
+            .facts
+            .external_uses
+            .iter()
+            .filter(|u| {
+                u.form == cgg_lang::externals::FORM_DESTRUCTURED_REQUIRE
+                    && u.alias == name
+            })
+            .filter_map(|u| Some((u.site_byte, first_from(u.site_byte)?)))
+            .collect();
+        let imported_at = |byte: u32| {
+            imports
+                .iter()
+                .any(|&(from, first)| byte == first || (from..first).contains(&byte))
+        };
         let levels = rv.levels(at);
         let records: Vec<&ReceiverBinding> = rv
             .by_target
@@ -850,30 +873,15 @@ impl Follow<'_, '_> {
             .iter()
             .copied()
             .filter(|b| !(b.byte <= at && at < b.end_byte))
+            .filter(|b| !(b.value.is_empty() && imported_at(b.byte)))
             .filter(|b| rv.innermost_def(b.byte).is_none_or(|d| levels.contains(&d)))
             .collect();
         if !records.is_empty() {
             return !records.iter().all(|b| is_import_call(&b.value));
         }
-        // The local a destructured `require` declares (`const { X } =
-        // require("m")`) is the import: the first one declared at or after
-        // the statement.
-        let imported_at = |l: &LocalBinding| {
-            rv.facts.external_uses.iter().any(|u| {
-                u.form == cgg_lang::externals::FORM_DESTRUCTURED_REQUIRE
-                    && u.alias == name
-                    && rv
-                        .locals_of(name)
-                        .iter()
-                        .map(|o| o.decl_byte)
-                        .filter(|&d| d >= u.site_byte)
-                        .min()
-                        == Some(l.decl_byte)
-            })
-        };
         rv.locals_of(name)
             .iter()
-            .any(|l| l.start_byte <= at && at < l.end_byte && !imported_at(l))
+            .any(|l| l.start_byte <= at && at < l.end_byte && !imported_at(l.decl_byte))
     }
 
     /// The value a plain name holds at `at`: the innermost scope that
