@@ -39,6 +39,7 @@ pub mod http;
 pub mod inversify;
 pub mod jinja;
 pub mod jsp_tags;
+mod jvm;
 pub mod lombok;
 pub mod salesforce;
 pub mod serverless_plugins;
@@ -98,13 +99,15 @@ pub fn detect(
         &[],
         &crate::factories::FactoryTargets::new(),
         &[],
+        &[],
     )
 }
 
 /// [`detect`], plus the Lambda handlers the deployment `templates` name
 /// (`cgg_lang::deploy`), and the paths below their root of the walked
 /// files cgg extracted nothing from (`unparsed`), where a rule's
-/// configuration file may sit (`.mocharc.json`).
+/// configuration file may sit (`.mocharc.json`), and the classes and
+/// functions JVM configuration files name (`cgg_lang::jvm_config`).
 #[allow(clippy::too_many_arguments)]
 pub fn detect_with_templates(
     graph: &Graph,
@@ -117,6 +120,7 @@ pub fn detect_with_templates(
     sls_manifests: &[serverless_plugins::Manifest],
     factories: &crate::factories::FactoryTargets,
     unparsed: &[String],
+    jvm_config: &[cgg_lang::jvm_config::NamedEntries],
 ) -> FrameworkOutcome {
     let mut all: Vec<FrameworkRule> = user_rules
         .iter()
@@ -224,6 +228,13 @@ pub fn detect_with_templates(
                     &in_tree_imports,
                     &mut entries,
                 );
+                jvm::match_host_constructed(
+                    graph,
+                    bases,
+                    rule,
+                    &|base, at| accepts_base(rule, &evidence, &in_tree_imports, base, at),
+                    &mut entries,
+                );
                 if let Some(embeds) = &go_embeds {
                     go_types::match_embeds(graph, embeds, rule, &evidence, &mut entries);
                 }
@@ -283,6 +294,7 @@ pub fn detect_with_templates(
             {
                 let _s = cgg_core::profile::span("frameworks::match-parameter-types");
                 match_parameter_types(graph, rule, &mut entries);
+                jvm::match_parameter_annotations(graph, rule, &evidence, &mut entries);
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-containers");
@@ -315,6 +327,7 @@ pub fn detect_with_templates(
     entries.extend(angularjs::entries(graph, facts, ng_templates));
     // Servlets, filters, listeners, beans and interceptors named in XML.
     entries.extend(spring::xml_entries(graph, facts, spring_cfg));
+    entries.extend(jvm::config_entries(graph, jvm_config));
     entries.extend(csharp_di::entries(graph, facts));
     entries.extend(serverless_plugins::entries(graph, facts, sls_manifests));
     // tRPC procedures and GraphQL resolvers, routed by procedure path and
@@ -3939,8 +3952,14 @@ const SPLIT_DECLARATION_LANGS: &[&str] = &["swift", "csharp", "objc", "ruby"];
 
 /// Languages whose plugins record a [`cgg_lang::plugins::CLASS_BASES_KIND`]
 /// view ref per class declaration instead of a `ClassDecl`.
-const CLASS_BASES_VIEW_REF_LANGS: &[&str] =
-    &["swift", "dart", "objc", "javascript", "typescript"];
+const CLASS_BASES_VIEW_REF_LANGS: &[&str] = &[
+    "swift",
+    "dart",
+    "objc",
+    "javascript",
+    "typescript",
+    "groovy",
+];
 
 /// The class declarations of `language`, from `ClassDecl` records or
 /// [`CLASS_BASES_VIEW_REF_LANGS`] view refs, as (full type path, bases as
@@ -4408,6 +4427,25 @@ fn js_module_candidates(
     Some(candidates)
 }
 
+/// Whether `base`, named as a supertype in the file `at`, is `rule`'s own:
+/// written qualified, or in a file carrying the rule's evidence.
+fn accepts_base(
+    rule: &FrameworkRule,
+    evidence: &Detection,
+    imports: &InTreeImports,
+    base: &str,
+    at: FileId,
+) -> bool {
+    !file_scoped(rule)
+        || implicitly_imported(&rule.language, base)
+        || rule
+            .detect
+            .iter()
+            .any(|p| import_covers(&rule.language, base, p))
+        || qualified_base_named(base, &rule.base_types)
+        || evidence.carries_for(rule, at, marker_head(base), imports)
+}
+
 fn match_base_types(
     graph: &Graph,
     facts: &[FileFacts],
@@ -4465,17 +4503,8 @@ fn match_base_types(
         // ObjectListView)`, and only three levels up does anything name
         // Django's `View`. Matching the immediate bases alone sees none
         // of a real application's class-based views.
-        let scoped = file_scoped(rule);
-        let accept = |base: &str, at: FileId| {
-            !scoped
-                || implicitly_imported(&rule.language, base)
-                || rule
-                    .detect
-                    .iter()
-                    .any(|p| import_covers(&rule.language, base, p))
-                || qualified_base_named(base, &rule.base_types)
-                || evidence.carries_for(rule, at, marker_head(base), imports)
-        };
+        let accept =
+            |base: &str, at: FileId| accepts_base(rule, evidence, imports, base, at);
         let context = crate::names::split_last_segment(&node.qualified_name)
             .map(|(o, _)| o)
             .unwrap_or("");

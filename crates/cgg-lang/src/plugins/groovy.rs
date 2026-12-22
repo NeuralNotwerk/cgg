@@ -57,6 +57,11 @@ impl LanguagePlugin for GroovyPlugin {
 /// the `spock` rule reads as a feature method.
 const STRING_NAMED: &str = "string-named";
 
+/// Attribute of a class's method holding a Spock block label at its top
+/// level (`rules::SPOCK_BLOCK_LABELS`), which makes it a feature method
+/// whatever its name.
+const BLOCK_LABELLED: &str = "block-labelled";
+
 /// Type declarations: each names a scope for the members inside it.
 const TYPE_DECLARATIONS: &[&str] = &[
     "class_declaration",
@@ -254,6 +259,9 @@ impl<'a> GroovyWalker<'a> {
                 let named = !name.is_empty();
                 if named {
                     self.scope.push(name);
+                    // A class with no member carries its bases nowhere else.
+                    let path = self.scope.join(".");
+                    super::record_class_bases(self.facts, node, &path, &class_bases);
                 }
                 self.bases.push(class_bases);
                 let first_def = self.facts.definitions.len();
@@ -375,6 +383,12 @@ impl<'a> GroovyWalker<'a> {
         // `def "…"()`: a Spock feature method (`spock` rule).
         if string_named && let Some(d) = self.facts.definitions.get_mut(from) {
             d.attributes.push(STRING_NAMED.to_string());
+        } else if !string_named
+            && self.bases.last().is_some_and(|b| !b.is_empty())
+            && self.holds_spock_block(node)
+            && let Some(d) = self.facts.definitions.get_mut(from)
+        {
+            d.attributes.push(BLOCK_LABELLED.to_string());
         }
         // An interface or `abstract` method: a declaration. An
         // `@interface` element (`String value() default 'x'`) has no body
@@ -384,6 +398,22 @@ impl<'a> GroovyWalker<'a> {
             from,
             node.child_by_field_name("body").is_none() && !keyword("native"),
         );
+    }
+
+    /// Whether a statement of the method's own body carries a Spock block
+    /// label (`expect: x == 1`).
+    fn holds_spock_block(&self, method: Node) -> bool {
+        let Some(body) = method.child_by_field_name("body") else {
+            return false;
+        };
+        let mut c = body.walk();
+        body.named_children(&mut c).any(|s| {
+            s.kind() == "labeled_statement"
+                && s.child_by_field_name("label").is_some_and(|l| {
+                    cgg_core::frameworks::rules::SPOCK_BLOCK_LABELS
+                        .contains(&self.text(l))
+                })
+        })
     }
 
     fn record_def(&mut self, node: Node, simple: &str, variant: DefVariant) {

@@ -35,6 +35,7 @@ pub mod http;
 pub mod inversify;
 pub mod jinja;
 pub mod jsp;
+pub mod jvm_config;
 pub mod locals;
 pub mod lombok;
 pub mod member_aliases;
@@ -116,6 +117,10 @@ pub struct ExtractCtx<'a> {
     /// registration and not one. A user rule naming a verb cgg does not
     /// ship would be inert under that gate, which is what this widens.
     extra_verbs: &'a std::collections::HashSet<String>,
+
+    /// The user-authored framework rules themselves, for
+    /// [`Self::is_user_registrar`].
+    user_rules: &'a [cgg_core::frameworks::FrameworkRule],
 
     /// The language currently being extracted, or `""` for "any".
     ///
@@ -416,6 +421,7 @@ impl<'a> ExtractCtx<'a> {
             externals: false,
             property_sites: false,
             extra_verbs,
+            user_rules: &[],
             language: "",
             test_file: false,
             template: false,
@@ -424,6 +430,38 @@ impl<'a> ExtractCtx<'a> {
             tree_files: None,
             mint_evidence: None,
         }
+    }
+
+    /// The same context, knowing the user's framework rules.
+    #[must_use]
+    pub fn with_user_rules(
+        self,
+        user_rules: &'a [cgg_core::frameworks::FrameworkRule],
+    ) -> Self {
+        Self { user_rules, ..self }
+    }
+
+    /// Whether a user rule of this file's language registers handlers
+    /// through a call written `context`: its verb, and its receiver where
+    /// the rule writes one. A plugin that mints closures for user rules
+    /// only asks this, so a rule of another language changes nothing.
+    pub fn is_user_registrar(&self, context: &str) -> bool {
+        if self.user_rules.is_empty() || self.template {
+            return false;
+        }
+        let context = context.to_ascii_lowercase();
+        self.user_rules
+            .iter()
+            .filter(|r| r.language == self.language)
+            .flat_map(|r| &r.registrars)
+            .any(|v| {
+                let v = cgg_core::frameworks::split_registrar_slot(v)
+                    .0
+                    .to_ascii_lowercase();
+                context
+                    .strip_suffix(v.as_str())
+                    .is_some_and(|head| head.is_empty() || head.ends_with(['.', ':']))
+            })
     }
 
     /// The same context, recording receiver-carrying value references
@@ -707,6 +745,7 @@ impl<'a> ExtractCtx<'a> {
             externals: false,
             property_sites: false,
             extra_verbs: no_extra_verbs(),
+            user_rules: &[],
             language: "",
             test_file: false,
             template: false,
