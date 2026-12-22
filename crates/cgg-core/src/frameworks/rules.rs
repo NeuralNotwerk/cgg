@@ -20181,8 +20181,7 @@ pub const SPECS: &[RuleSpec] = &[
         attributes: NONE,
         registrars: NONE,
         base_types: NONE,
-        // The garbage collector runs a finalizer.
-        methods: &["~*"],
+        methods: NONE,
         string_targets: false,
         node: false,
         gap: "C# hands control to methods that no call expression names. `someEvent += Handler` and `-= Handler` are assignments, not calls, so every event-handler method — and every `+= (s, e) => { … }` lambda — has no caller in the graph. A `static Type()` static constructor runs on first use of the type. A [Serializable] deserialization constructor `Type(SerializationInfo, StreamingContext)` is called by the formatter. Task.Run(() => …), ThreadPool.QueueUserWorkItem and Timer callbacks take a lambda, not a named function. And Activator.CreateInstance, Type.GetMethod(\"name\"), Assembly.CreateInstance and dependency-injection registration name their target by string or by Type object. Grep for `+=` on events, `static <TypeName>(`, `GetMethod(` and `CreateInstance(` and treat what they name as roots.",

@@ -1347,6 +1347,8 @@ pub(crate) fn discover_with(
                 .signature_hint
                 .split_whitespace()
                 .any(|w| w == "static");
+        // The garbage collector runs a finalizer (`~Type()`).
+        let finalizer = lang == "csharp" && node.kind == CallableKind::Destructor;
         // A JSP page's body (`cgg_lang::jsp`): the servlet container runs
         // it for a request, and its `_jspService_N` continuations with it.
         let jsp_page = lang == "java"
@@ -1387,6 +1389,7 @@ pub(crate) fn discover_with(
             || contract
             || jinja_template
             || static_ctor
+            || finalizer
             || jsp_page
             || razor_view
             || haml_view
