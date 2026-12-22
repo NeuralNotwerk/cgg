@@ -908,6 +908,10 @@ pub struct FileFacts {
     /// C++: the file's `using` declarations and directives ([`CppUsing`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cpp_using: Vec<CppUsing>,
+    /// Objective-C: the `@property` names the file declares. A
+    /// `@selector` naming one names an accessor nothing writes out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objc_properties: Vec<String>,
     /// C++: the type parameters of the file's templates (`T`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cpp_type_params: Vec<String>,
@@ -2003,6 +2007,7 @@ impl FileFacts {
             constructions: Vec::new(),
             cpp_using: Vec::new(),
             cpp_type_params: Vec::new(),
+            objc_properties: Vec::new(),
             cpp_rooted: Vec::new(),
             type_aliases: Vec::new(),
             untyped_receivers: Vec::new(),

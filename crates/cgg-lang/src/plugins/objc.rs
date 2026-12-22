@@ -229,6 +229,14 @@ impl<'a> ObjcWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            "property_declaration" if self.reference_sites => {
+                let text = self.text(node).trim_end().trim_end_matches(';');
+                let name = text
+                    .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .find(|w| !w.is_empty())
+                    .map(str::to_string);
+                self.facts.objc_properties.extend(name);
+            }
             // `@selector(tap:)`: the method with that selector.
             "selector_expression" if self.reference_sites => {
                 let t = self.text(node);

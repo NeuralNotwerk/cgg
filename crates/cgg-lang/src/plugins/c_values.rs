@@ -7,7 +7,9 @@
 //! a [`RefRecord::value_ref`] site, only when the run records reference
 //! sites, named the way a call of it would be: bare, or through the
 //! scope a qualified name writes behind `&` (`&ns::f`, `&Class::m`). The
-//! arguments of a macro-style call (`EXPECT_CALL(x, M)`) are not read.
+//! arguments of a macro-style call (`RUN_TEST(f)`) are marked
+//! [`RefRecord::from_macro_arg`]: the macro may hand the function on, or
+//! only paste its name.
 //!
 //! C and C++ have a scope table (`cgg_lang::locals`, WS27): their
 //! parameters and block-scope declarators are pruned there
@@ -116,7 +118,9 @@ pub(super) fn collect(
 /// What [`collect`] gathers: the value sites, the data member names the
 /// file's structs and classes declare ([`data_members`]), and the type
 /// names it declares (`typedef` names, struct/union/enum/class tags, C++
-/// `using` aliases), each sorted.
+/// `using` aliases) with its other names that are never a function's (the
+/// enumerators of an unscoped `enum`, object-like macros standing for no
+/// name), each sorted.
 pub(super) struct Collected {
     pub refs: Vec<RefRecord>,
     pub members: Vec<String>,
@@ -126,15 +130,18 @@ pub(super) struct Collected {
 /// The source right after `n`, past spaces, starts with another
 /// identifier: `DWORD flags` in a prototype an error-recovering parse
 /// read as call arguments. No expression puts two names side by side, so
-/// the first is a type, never a value.
+/// the first is a type, never a value. An Objective-C message does
+/// (`[a take:f with:x]`), the second closed by a colon.
 fn continues_as_identifier(n: Node, src: &[u8]) -> bool {
     let rest = src.get(n.end_byte()..).unwrap_or(&[]);
     let i = rest
         .iter()
         .position(|b| *b != b' ' && *b != b'\t')
         .unwrap_or(rest.len());
-    rest.get(i)
-        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+    let word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    let next = &rest[i..];
+    next.first().is_some_and(|b| word(b) && !b.is_ascii_digit())
+        && next.iter().find(|b| !word(b)) != Some(&b':')
 }
 
 /// The source right after `n`, past spaces, starts with `::` or `(`.
@@ -171,6 +178,12 @@ enum Role {
     Tag,
     /// `template <typename T> …`: its type parameters are types over it.
     Template,
+    /// `enum { STOP }`: `STOP` is a number wherever it is seen.
+    Enumerator,
+    /// `#define LIMIT (4)`.
+    ObjectMacro,
+    /// `[obj take:f with:&g]`.
+    Message,
 }
 
 /// The [`Role`] of every kind id of a grammar (C and C++ name these kinds
@@ -197,6 +210,9 @@ impl Kinds {
                 "struct_specifier" | "union_specifier" | "enum_specifier"
                 | "class_specifier" | "alias_declaration" => Role::Tag,
                 "argument_list" => Role::Args,
+                "enumerator" => Role::Enumerator,
+                "preproc_def" => Role::ObjectMacro,
+                "message_expression" => Role::Message,
                 "call_expression" => Role::Call,
                 "initializer_list" => Role::InitList,
                 "init_declarator" => Role::InitDecl,
@@ -299,16 +315,63 @@ impl Walk<'_, '_> {
                     self.types.insert(text(n, self.src).to_string());
                 }
             }
+            // `enum class`'s are only named through it.
+            Role::Enumerator => {
+                let scoped = parent.and_then(|list| list.parent()).is_some_and(|e| {
+                    let mut c = e.walk();
+                    e.children(&mut c)
+                        .any(|t| matches!(t.kind(), "class" | "struct"))
+                });
+                if !scoped && let Some(n) = node.child_by_field_name("name") {
+                    self.types.insert(text(n, self.src).to_string());
+                }
+            }
+            // One that stands for another name may stand for a function.
+            Role::ObjectMacro => {
+                let value = node
+                    .child_by_field_name("value")
+                    .map_or("", |v| text(v, self.src).trim());
+                let names = |c: char| c.is_alphanumeric() || "_:&() \t".contains(c);
+                let number = value
+                    .trim_start_matches(['(', ' ', '-', '+'])
+                    .starts_with(|c: char| c.is_ascii_digit());
+                if !value.is_empty()
+                    && (number || !value.chars().all(names))
+                    && let Some(n) = node.child_by_field_name("name")
+                {
+                    self.types.insert(text(n, self.src).to_string());
+                }
+            }
+            Role::Message => {
+                let mut c = node.walk();
+                let skip = [
+                    node.child_by_field_name("receiver"),
+                    node.child_by_field_name("method"),
+                ];
+                let mut after_colon = false;
+                for ch in node.children(&mut c) {
+                    if after_colon && ch.is_named() && !skip.contains(&Some(ch)) {
+                        self.value_ref_in(ch, 0, false);
+                    }
+                    after_colon = ch.kind() == ":";
+                }
+            }
             Role::Args => {
                 if let Some(call) = parent.filter(|p| self.kinds.role(*p) == Role::Call) {
                     let callee = call
                         .child_by_field_name("function")
                         .map(|f| text(f, self.src))
                         .unwrap_or("");
-                    if !crate::plugins::registrar::admits(self.ctx, callee)
-                        && !macro_style(callee)
-                    {
+                    if !crate::plugins::registrar::admits(self.ctx, callee) {
+                        let from = self.cands.len();
                         self.values_of_children(node, false);
+                        // What the expansion does with them is not said.
+                        if macro_style(callee) {
+                            for (r, _) in &mut self.cands[from..] {
+                                r.from_macro_arg = true;
+                                r.weak_receiver_type = true;
+                            }
+                        }
                     }
                 }
             }
@@ -483,6 +546,22 @@ impl Walk<'_, '_> {
                     self.value_ref_in(n, depth + 1, addressed);
                 }
             }
+            // `(callback_t) &f` with a type the grammar cannot know reads
+            // as `(callback_t) & f`.
+            "binary_expression" => {
+                let field = |f| v.child_by_field_name(f);
+                let named = |n: Node| n.kind() == "identifier";
+                if let (Some(left), Some(op), Some(right)) =
+                    (field("left"), field("operator"), field("right"))
+                    && op.kind() == "&"
+                    && left.kind() == "parenthesized_expression"
+                    && left.named_child_count() == 1
+                    && left.named_child(0).is_some_and(named)
+                    && matches!(right.kind(), "identifier" | "qualified_identifier")
+                {
+                    self.value_ref_in(right, depth + 1, true);
+                }
+            }
             "conditional_expression" => {
                 for field in ["consequence", "alternative"] {
                     if let Some(b) = v.child_by_field_name(field) {
@@ -496,8 +575,9 @@ impl Walk<'_, '_> {
 }
 
 /// A callee spelled like a macro (`EXPECT_CALL`, `DEFINE_HANDLER`): no
-/// lowercase letter. Its arguments are tokens the expansion pastes — a
-/// field or a method name as often as a function — so they are not read.
+/// lowercase letter. Its arguments are tokens the expansion pastes, a
+/// field or a method name as often as a function, so what they name is a
+/// guess.
 /// A reserved identifier (`__x(…)`) is not excluded: libraries name their
 /// internal registration functions so (`__archive_read_register_format(a,
 /// …, bid, …)`), and skipping them lost those callbacks' references.

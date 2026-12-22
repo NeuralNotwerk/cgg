@@ -5425,6 +5425,9 @@ pub fn resolve(
                         Some(Uncertainty::Overloads)
                     }
                     Some(cids) if cids.len() > 1 => Some(Uncertainty::Candidates),
+                    _ if r.from_macro_arg && r.value_ref => {
+                        Some(Uncertainty::Preprocessor)
+                    }
                     _ if r.weak_receiver_type => Some(Uncertainty::GuessedType),
                     Some(cids)
                         if graph.callables.get(&cids[0]).is_some_and(|n| {

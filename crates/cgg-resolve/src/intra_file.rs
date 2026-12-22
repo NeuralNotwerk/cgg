@@ -2618,7 +2618,7 @@ pub fn link_file_in(
                         resolver_id.clone()
                     },
                     weight: 1,
-                    uncertain: if macro_body {
+                    uncertain: if macro_body || rref.from_macro_arg && rref.value_ref {
                         Some(Uncertainty::Preprocessor)
                     } else if rref.weak_receiver_type || dispatch_guess {
                         Some(Uncertainty::GuessedType)
@@ -2683,7 +2683,9 @@ pub fn link_file_in(
                 }
                 // The set is reached through a receiver whose type was
                 // guessed: which overload is known, the method is not.
-                let uncertain = if rref.weak_receiver_type {
+                let uncertain = if rref.from_macro_arg && rref.value_ref {
+                    Some(Uncertainty::Preprocessor)
+                } else if rref.weak_receiver_type {
                     confidence = Confidence::Medium;
                     Some(Uncertainty::GuessedType)
                 } else if confidence == Confidence::High {
