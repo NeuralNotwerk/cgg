@@ -317,7 +317,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let extract_ctx = cgg_lang::ExtractCtx::new(dead_mode, &extra_verbs)
         .with_reference_sites(opts.reference_edges)
         .with_externals(opts.externals.is_some())
-        .with_property_sites(opts.property_edges);
+        .with_property_sites(opts.property_edges)
+        .with_user_rules(&config.frameworks);
 
     if opts.profile {
         cgg_core::profile::enable();
@@ -2251,6 +2252,19 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     } else {
         let templates = deploy_templates(&outcome.candidates);
         let sls_manifests = serverless_plugin_manifests(&outcome.candidates);
+        // `META-INF/services` and Ktor's `application.conf`.
+        let jvm_config: Vec<_> = if all_facts
+            .iter()
+            .any(|f| matches!(f.language.as_str(), "java" | "kotlin" | "groovy"))
+        {
+            outcome
+                .candidates
+                .par_iter()
+                .filter_map(|c| cgg_lang::jvm_config::read(&tree_files, &c.path))
+                .collect()
+        } else {
+            Vec::new()
+        };
         // Walked files with no facts: where a framework's configuration
         // file may sit (`.mocharc.json`).
         let parsed: HashSet<&Path> = all_facts.iter().map(|f| f.path.as_path()).collect();
@@ -2275,6 +2289,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             &sls_manifests,
             &factory_targets,
             &unparsed,
+            &jvm_config,
         )
     };
     // `--no-test-entries`: a harness case keeps its test-root mark but

@@ -215,7 +215,7 @@ pub(crate) fn record_class_annotations(
 /// (`name`: the class's simple name, or in Swift its full path
 /// `Outer.Inner`, which an `extension` part shares; `detail`: its bases as
 /// written, one per line), for the languages whose plugins record no
-/// `ClassDecl` (JS/TS, Dart, Swift, Objective-C). A class declaring no
+/// `ClassDecl` (JS/TS, Dart, Swift, Objective-C, Groovy). A class declaring no
 /// method carries its bases nowhere else, and only with every class of a
 /// chain recorded can `super.m()` that finds no `m` up the chain be read
 /// as a call into a base outside the tree (`cgg_resolve::cross_file`, the
