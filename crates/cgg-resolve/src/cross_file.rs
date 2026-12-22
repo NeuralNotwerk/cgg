@@ -12040,7 +12040,6 @@ fn try_resolve_ref(
         // means where it is written, not every type of the bare name.
         let cs_named = (lang == "csharp"
             && !r.retyped_receiver
-            && !r.receiver_hint.contains('.')
             && (r.typed_receiver
                 || r.receiver_hint.trim().starts_with(char::is_uppercase)
                 || r.receiver_hint.contains(['.', ':']))

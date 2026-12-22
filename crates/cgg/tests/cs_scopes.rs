@@ -202,3 +202,40 @@ fn an_inherited_property_is_typed_by_the_base_that_declares_it() {
         &["K.C -> i.cs:ITrack.Go high"],
     );
 }
+
+/// `E.X` through the namespace alone names one class, as an import does.
+#[test]
+fn a_qualified_type_of_the_same_namespace_is_certain() {
+    let two = [
+        (
+            "e.cs",
+            "namespace P { public class E { public class X { public void Go() {} public static void S() {} } } }",
+        ),
+        (
+            "d.cs",
+            "namespace P { public class D { public class X { public void Go() {} public static void S() {} } } }",
+        ),
+    ];
+    let body = "class K { E.X f; void A() { E.X x = null; x.Go(); } void B(E.X x) { x.Go(); } \
+                void C() { E.X.S(); } void D() { f.Go(); } }";
+    let same = format!("namespace P {{ {body} }}");
+    check(
+        &[two[0], two[1], ("m.cs", &same)],
+        &[
+            "P.K.A -> e.cs:P.E.X.Go high",
+            "P.K.B -> e.cs:P.E.X.Go high",
+            "P.K.C -> e.cs:P.E.X.S high",
+            "P.K.D -> e.cs:P.E.X.Go high",
+        ],
+    );
+    let used = format!("using P;\nnamespace Q {{ {body} }}");
+    check(
+        &[two[0], two[1], ("m.cs", &used)],
+        &[
+            "Q.K.A -> e.cs:P.E.X.Go high",
+            "Q.K.B -> e.cs:P.E.X.Go high",
+            "Q.K.C -> e.cs:P.E.X.S high",
+            "Q.K.D -> e.cs:P.E.X.Go high",
+        ],
+    );
+}
