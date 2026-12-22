@@ -1709,8 +1709,8 @@ pub fn link_file_with_cap(
             }
         }
 
-        // Elixir: a bare call reaches the calling module's own functions
-        // and those of a module the file `import`s or `use`s — never
+        // Elixir: a bare call reaches the calling module's own function,
+        // else one of a module the file `import`s or `use`s — never
         // another module's function written further up the same file.
         if rref.receiver_hint.is_empty()
             && !rref.dot_call
@@ -1728,9 +1728,15 @@ pub fn link_file_with_cap(
                 })
             };
             let before = candidates.len();
+            let declared = own.is_some()
+                && candidates
+                    .iter()
+                    .any(|(_, d)| module(&d.qualified_name) == own);
             candidates.retain(|(_, d)| match module(&d.qualified_name) {
-                None => true,
-                Some(m) => own.as_deref() == Some(m.as_str()) || imported(&m),
+                None => !declared,
+                Some(m) => {
+                    own.as_deref() == Some(m.as_str()) || !declared && imported(&m)
+                }
             });
             methods_out_of_scope += (before - candidates.len()) as u32;
         }

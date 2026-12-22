@@ -2669,6 +2669,7 @@ pub fn resolve(
     drop(_sp_idx);
     let _sp_loop = cgg_core::profile::span("xfile::parallel-loop");
     let jvm_names = jvm_declared_names(facts);
+    let jvm_scope = crate::jvm_calls::JvmScope::build(facts);
     let resolve_file = |facts: &FileFacts, file_has_scoped: bool| -> CrossFileOutput {
         {
             let _sp_file = cgg_core::profile::span("xfile::per-file");
@@ -3726,6 +3727,14 @@ pub fn resolve(
             }
 
             let heads = crate::heads::FileHeads::build(facts, &vocab);
+            // The declared type of each field, by class, where it may be
+            // another JVM language's class.
+            let jvm_fields: HashMap<(&str, &str), &str> = facts
+                .field_types
+                .iter()
+                .filter(|_| jvm_scope.is_some())
+                .map(|t| ((t.owner.as_str(), t.field.as_str()), t.type_name.as_str()))
+                .collect();
             // Lean: the files this one's `import`s reach, transitively.
             let lean_reach = (lang == "lean").then(|| lean_imports.reach(facts.file));
             let locals = &heads.locals;
@@ -4227,6 +4236,41 @@ pub fn resolve(
                             Some(cids)
                         }
                     });
+                // JVM: a member of a class another language declares is no
+                // same-language class's of its name (`jvm_calls` binds it).
+                let resolved = match (&jvm_scope, resolved) {
+                    (Some(scope), Some(mut cids)) => {
+                        let hint = r.receiver_hint.trim();
+                        let owner = caller_qn
+                            .and_then(crate::names::split_last_segment)
+                            .map(|(o, _)| o);
+                        let field = hint.strip_prefix("this.").unwrap_or(hint);
+                        let ty = if hint.is_empty() {
+                            r.name.as_str()
+                        } else if field == hint && heads.locals.shadows_receiver_head(r) {
+                            hint
+                        } else {
+                            jvm_fields
+                                .get(&(owner.unwrap_or_default(), field))
+                                .copied()
+                                .unwrap_or(hint)
+                        };
+                        if scope.is_foreign(facts.file, &lang, owner, ty) {
+                            // Kotlin's extensions of it stay.
+                            cids.retain(|c| {
+                                kotlin_extensions.ids.contains(c)
+                                    || graph.callables.get(c).is_some_and(|n| {
+                                        owner_from_qn(&n.qualified_name)
+                                            .into_iter()
+                                            .chain([n.simple_name.as_str()])
+                                            .all(|s| !cgg_core::looks_like_type_name(s))
+                                    })
+                            });
+                        }
+                        (!cids.is_empty()).then_some(cids)
+                    }
+                    (_, resolved) => resolved,
+                };
                 // An inherited member: the class declaring it must be an
                 // ancestor by where each base leads, not by name alone.
                 let resolved = match (&base_links, enclosing) {

@@ -169,19 +169,6 @@ impl FileNames {
                 continue;
             }
             match (f.language.as_str(), imp.kind.as_str()) {
-                ("java", "import") => match path.strip_suffix(".*") {
-                    Some(pkg) => names.wildcards.push(pkg.to_string()),
-                    None => {
-                        let alias = if imp.alias.is_empty() {
-                            last_segment(path)
-                        } else {
-                            imp.alias.as_str()
-                        };
-                        names
-                            .singles
-                            .insert(alias.to_string(), Target::Path(path.to_string()));
-                    }
-                },
                 ("dart", "export") => names.exports.push(path.to_string()),
                 ("dart", "part" | "part-of") => names.parts.push(path.to_string()),
                 ("dart", "part-of-library") => names.unnamed_library = true,
@@ -196,21 +183,22 @@ impl FileNames {
                             .or_insert_with(|| Target::Path(path.to_string()));
                     }
                 }
-                // Both plugins record `import b.*` as path `b`, alias `b`:
-                // a lowercase last segment is a package, not a type.
-                ("kotlin" | "groovy", "import") => {
+                // The plugins record `import b.*` as path `b`, alias `b`:
+                // a lowercase last segment is a package, not a type; after
+                // `import a.Outer.*`, `Outer`'s member types are in view.
+                ("java" | "kotlin" | "groovy", "import") => {
                     let path = path.trim_end_matches(".*");
                     let last = last_segment(path);
-                    let alias = if imp.alias.is_empty() {
-                        last
-                    } else {
-                        imp.alias.as_str()
+                    let alias = match imp.alias.as_str() {
+                        "" | "*" => last,
+                        a => a,
                     };
                     if alias != last || cgg_core::looks_like_type_name(last) {
                         names
                             .singles
                             .insert(alias.to_string(), Target::Path(path.to_string()));
-                    } else {
+                    }
+                    if alias == last {
                         names.wildcards.push(path.to_string());
                     }
                 }
@@ -241,23 +229,35 @@ impl FileNames {
                         .insert(alias.to_string(), Target::Path(dotted(path)));
                 }
                 ("typescript" | "javascript" | "python", "from-import") => {
-                    let (orig, local) = split_alias(&imp.alias);
-                    if local == "*" {
-                        names.wildcards.push(path.to_string());
-                    } else if !local.is_empty() && orig != "default" {
-                        names.singles.insert(
-                            local.to_string(),
-                            Target::Module {
-                                spec: path.to_string(),
-                                name: Some(orig.to_string()),
-                            },
-                        );
+                    // One record may hold a whole list, parentheses and all.
+                    for item in imp.alias.split(',') {
+                        let item = item.trim().trim_matches(['(', ')']);
+                        let (orig, local) = split_alias(item);
+                        if local == "*" {
+                            names.wildcards.push(path.to_string());
+                        } else if !local.is_empty() && orig != "default" {
+                            names.singles.insert(
+                                local.to_string(),
+                                Target::Module {
+                                    spec: path.to_string(),
+                                    name: Some(orig.to_string()),
+                                },
+                            );
+                        }
                     }
                 }
                 (
                     "typescript" | "javascript" | "python" | "dart" | "solidity",
                     "import",
                 ) => {
+                    let mut path = path;
+                    // `import a, b as c`: the alias is the last item's.
+                    if f.language == "python"
+                        && let Some((list, last)) = path.rsplit_once(',')
+                    {
+                        names.python_imports(list);
+                        path = last.trim();
+                    }
                     let alias = imp.alias.trim();
                     if !alias.is_empty() {
                         names.singles.insert(
@@ -277,6 +277,24 @@ impl FileNames {
             }
         }
         names
+    }
+
+    /// The items of `import a, b.c as d`.
+    fn python_imports(&mut self, list: &str) {
+        for item in list.split(',') {
+            let (module, local) = split_alias(item);
+            if local == module {
+                self.plain_modules.push(module.to_string());
+            } else {
+                self.singles.insert(
+                    local.to_string(),
+                    Target::Module {
+                        spec: module.to_string(),
+                        name: None,
+                    },
+                );
+            }
+        }
     }
 
     /// `import a.Shape`, `import b._`, `import a.{Outer, X => Y, _}`,
@@ -317,7 +335,10 @@ impl FileNames {
     /// of the file's namespaces it starts with. Groovy records none, so
     /// its package is the run of segments before the first type-like one.
     fn namespace_of(&self, owner: &str) -> String {
-        if self.language == "groovy" {
+        if self.language == "groovy"
+            || matches!(self.language.as_str(), "java" | "kotlin")
+                && self.namespaces.is_empty()
+        {
             let segs: Vec<&str> = owner.split('.').collect();
             let n = segs
                 .iter()
@@ -585,6 +606,16 @@ fn clean_name(written: &str) -> &str {
     clean.trim_end_matches('?').trim()
 }
 
+fn dart_res(found: Vec<String>, known: bool) -> Res {
+    if !found.is_empty() {
+        Res::Found(found)
+    } else if known {
+        Res::External
+    } else {
+        Res::Unresolved
+    }
+}
+
 /// Whether a Dart URI is a path into the tree rather than `dart:async` or
 /// another package's library.
 fn is_dart_path(uri: &str) -> bool {
@@ -736,7 +767,8 @@ impl Ctx<'_> {
             .map(|p| format!("{p}.{head}"))
             .filter(|k| self.declared(k));
         if let Some(first) = hits.next() {
-            if hits.next().is_some() {
+            // A block may repeat the import of the one around it.
+            if hits.any(|k| k != first) {
                 return Res::Unresolved;
             }
             return self.found_or_unresolved(self.finish(&first, rest));
@@ -842,16 +874,24 @@ impl Ctx<'_> {
         if !own.is_empty() {
             return Res::Found(own);
         }
-        let mut seen: HashSet<usize> = library.iter().copied().collect();
-        let mut queue: Vec<usize> = Vec::new();
+        let mut imported: Vec<usize> = Vec::new();
         for n in library.iter().filter_map(|f| self.files[*f].as_ref()) {
             for spec in &n.wildcards {
                 let files = self.modules.files("dart", &n.path, spec);
                 known &= !files.is_empty() || !is_dart_path(spec);
-                queue.extend(files);
+                imported.extend(files);
             }
         }
+        let (found, all_read) = self.exported(imported, w);
+        dart_res(found, known && all_read)
+    }
+
+    /// The declarations of `w` the Dart libraries `queue` offer, `export`s
+    /// followed, and whether every file on the way was read.
+    fn exported(&self, mut queue: Vec<usize>, w: &str) -> (Vec<String>, bool) {
+        let mut seen: HashSet<usize> = HashSet::new();
         let mut found = Vec::new();
+        let mut known = true;
         while let Some(f) = queue.pop() {
             if !seen.insert(f) {
                 continue;
@@ -866,14 +906,8 @@ impl Ctx<'_> {
                 queue.extend(files);
             }
         }
-        if !found.is_empty() {
-            found.sort();
-            Res::Found(found)
-        } else if known {
-            Res::External
-        } else {
-            Res::Unresolved
-        }
+        found.sort();
+        (found, known)
     }
 
     fn resolve_module(&self, names: &FileNames, owner: &str, written: &str) -> Res {
@@ -937,6 +971,12 @@ impl Ctx<'_> {
                 return Res::Unresolved;
             }
             Some(Target::Module { spec, name: None }) if !rest.is_empty() => {
+                if lang == "dart" {
+                    let named = files(spec);
+                    let known = !named.is_empty() || !is_dart_path(spec);
+                    let (found, all_read) = self.exported(named, &rest.join("."));
+                    return dart_res(found, known && all_read);
+                }
                 return found(self.in_files(&files(spec), &rest.join(".")))
                     .unwrap_or(Res::Unresolved);
             }
@@ -1182,6 +1222,9 @@ impl BaseLinks {
 
     /// How the class `ancestor` relates to the class `key`.
     pub(crate) fn kinship(&self, language: &str, key: &str, ancestor: &str) -> Kinship {
+        if key == ancestor {
+            return Kinship::Ancestor;
+        }
         let mut best = Kinship::Unrelated;
         self.climb(language, key, |k, settled| {
             if k == ancestor {
@@ -1262,8 +1305,20 @@ struct Surroundings {
 }
 
 impl Surroundings {
-    fn read(facts: &[FileFacts], langs: &HashMap<String, LangTable>) -> Self {
+    fn read(
+        facts: &[FileFacts],
+        langs: &HashMap<String, LangTable>,
+        files: &[Option<FileNames>],
+    ) -> Self {
         let mut scopes: HashMap<String, HashSet<String>> = HashMap::new();
+        // A namespace whose types have no member is declared all the same.
+        for n in files.iter().flatten() {
+            let set = scopes.entry(n.language.clone()).or_default();
+            for ns in &n.namespaces {
+                set.insert(ns.clone());
+                set.extend(enclosing(ns).map(str::to_string));
+            }
+        }
         for (lang, table) in langs {
             if space(lang) != Space::Dotted {
                 continue;
@@ -1332,6 +1387,13 @@ impl Ctx<'_> {
             Space::Dotted => self.resolve_dotted(names, owner, ns, clean),
             Space::Module => self.resolve_module(names, owner, clean),
         };
+        // A class of another JVM language is not this one's namesake.
+        let other_jvm = |path: &str| {
+            JVM.contains(&lang)
+                && JVM.iter().any(|l| {
+                    *l != lang && langs.get(*l).is_some_and(|t| t.declared.contains(path))
+                })
+        };
         let outside = match placed {
             Res::Found(v) => return Base::Class(v),
             // The whole path is written, in the import or in the base.
@@ -1341,23 +1403,25 @@ impl Ctx<'_> {
                     Some(Target::Path(t)) => format!("{t}{}", &w[head.len()..]),
                     _ => w.clone(),
                 };
-                // A class of another JVM language is not this one's
-                // namesake; a package of the tree may hold an alias or a
-                // generated class.
+                // A package of the tree may hold an alias or a generated
+                // class.
                 let scope = path.rsplit_once('.').map_or("", |(p, _)| p);
                 matches!(lang, "java" | "dart")
-                    || JVM.contains(&lang)
-                        && JVM.iter().any(|l| {
-                            *l != lang
-                                && langs
-                                    .get(*l)
-                                    .is_some_and(|t| t.declared.contains(&path))
-                        })
+                    || other_jvm(&path)
                     || !scope.is_empty() && !around.has_package(lang, scope)
                     || scope.is_empty() && lang == "php"
             }
             Res::Unresolved => {
                 imported_from_outside(names.idx, head)
+                    || std::iter::once(ns)
+                        .chain(names.wildcards.iter().map(String::as_str))
+                        .any(|p| {
+                            other_jvm(&if p.is_empty() {
+                                w.clone()
+                            } else {
+                                format!("{p}.{w}")
+                            })
+                        })
                     || match lang {
                         "java" => simple && java_named,
                         // The file's package, its imports and the default ones: a
@@ -1486,6 +1550,31 @@ impl Read {
                     });
                 }
             }
+            // JS/TS and Dart: a class without a member is recorded here only.
+            for v in &f.view_refs {
+                if v.kind != cgg_lang::plugins::CLASS_BASES_KIND
+                    || space(&f.language) != Space::Module
+                {
+                    continue;
+                }
+                if let Some(key) = owner_key(&names, &v.name, None) {
+                    declare(table, &key);
+                    raws.push(RawBases {
+                        language: f.language.clone(),
+                        namespace: String::new(),
+                        key,
+                        file: idx,
+                        // A computed base (a mixin call) names no class.
+                        written: v
+                            .detail
+                            .lines()
+                            .map(str::trim)
+                            .filter(|b| !b.is_empty() && !b.contains('('))
+                            .map(str::to_string)
+                            .collect(),
+                    });
+                }
+            }
             // Scala records its types as spans, with their packages.
             let scala_spans: Vec<&cgg_core::TypeSpan> = if f.language == "scala" {
                 f.type_spans
@@ -1536,7 +1625,7 @@ impl Read {
                     Some(p) => p.to_string(),
                     None => names.namespace_of(&key),
                 };
-                if exact {
+                if exact && recorded.contains_key(&key) {
                     // A body whose bases its owner's class record does not
                     // write is an anonymous class's.
                     let named = recorded.get(&key) == Some(&&d.base_types);
@@ -1607,14 +1696,20 @@ impl Read {
             HashMap::new();
         let mut outside: HashMap<FileId, HashSet<String>> = HashMap::new();
         if let Some(imported) = links_for {
-            let around = Surroundings::read(facts, &langs);
+            let around = Surroundings::read(facts, &langs, &all_names);
             // Two classes of one file can mean two types by one name.
             let mut inside: HashMap<FileId, HashSet<String>> = HashMap::new();
             let mut place = |file: usize, key: &str, ns: &str, w: &str, named: bool| {
                 let names = all_names[file].as_ref()?;
                 let lang = names.language.as_str();
                 let table = langs.get(lang)?;
-                if !links_bases(lang) || !table.by_stem.contains_key(type_stem(w)) {
+                // A name no class of the tree has, unless an import gives
+                // it to one.
+                let head = clean_name(w).split(['.', '\\', ':']).next()?;
+                if !links_bases(lang)
+                    || !table.by_stem.contains_key(type_stem(clean_name(w)))
+                        && !names.singles.contains_key(head)
+                {
                     return None;
                 }
                 let ctx = Ctx {

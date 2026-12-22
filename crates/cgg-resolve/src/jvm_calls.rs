@@ -16,6 +16,7 @@
 //! belong to a closure's delegate). A Scala class is called from, never
 //! into: its methods carry no package in their names.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use cgg_core::graph::{CallEdge, CallableNode, Confidence, Graph, Uncertainty, Via};
@@ -141,8 +142,18 @@ impl<'a> Names<'a> {
         owner: Option<&str>,
         classes: &HashMap<String, Class>,
     ) -> Option<String> {
+        self.class_among(written, owner, |k| classes.contains_key(k))
+    }
+
+    /// [`Self::class`] among the names `declared` admits.
+    fn class_among(
+        &self,
+        written: &str,
+        owner: Option<&str>,
+        declared: impl Fn(&str) -> bool,
+    ) -> Option<String> {
         let t = type_head(written)?;
-        let known = |k: String| classes.contains_key(&k).then_some(k);
+        let known = |k: String| declared(&k).then_some(k);
         let (head, rest) = t.split_once('.').unwrap_or((t, ""));
         let join = |base: &str| {
             if rest.is_empty() {
@@ -183,12 +194,86 @@ impl<'a> Names<'a> {
     }
 }
 
-struct Found<'a> {
-    methods: Vec<&'a CallableNode>,
-    certain: bool,
+/// Which JVM language declares the class a written type names, for a tree
+/// with several: a member the resolver finds by the type's bare name in
+/// the caller's own language is then another class's.
+pub(crate) struct JvmScope<'a> {
+    /// Package-qualified class name -> the languages declaring it.
+    classes: HashMap<Cow<'a, str>, Vec<&'a str>>,
+    names: HashMap<FileId, Names<'a>>,
 }
 
-pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
+impl<'a> JvmScope<'a> {
+    /// `None` for a tree with one JVM language, or none.
+    pub(crate) fn build(facts: &'a [FileFacts]) -> Option<Self> {
+        if !several_jvm_languages(facts) {
+            return None;
+        }
+        let mut classes: HashMap<Cow<str>, Vec<&str>> = HashMap::new();
+        let mut names = HashMap::new();
+        for f in facts {
+            let lang = f.language.as_str();
+            if CALLERS.contains(&lang) {
+                names.insert(f.file, Names::of(f));
+            }
+            for t in scala_types(f) {
+                let langs = classes.entry(Cow::Owned(t)).or_default();
+                if !langs.contains(&lang) {
+                    langs.push(lang);
+                }
+            }
+            if !CALLEES.contains(&lang) {
+                continue;
+            }
+            let owners = f.classes.iter().map(|c| c.class_qn.as_str()).chain(
+                f.definitions
+                    .iter()
+                    .filter_map(|d| owner_of(&d.qualified_name))
+                    .filter(|o| cgg_core::looks_like_type_name(last(o))),
+            );
+            for o in owners {
+                let langs = classes.entry(Cow::Borrowed(o)).or_default();
+                if !langs.contains(&lang) {
+                    langs.push(lang);
+                }
+            }
+        }
+        Some(JvmScope { classes, names })
+    }
+
+    /// Whether `written`, in `file` inside the class `owner`, names a
+    /// class only languages other than `lang` declare.
+    pub(crate) fn is_foreign(
+        &self,
+        file: FileId,
+        lang: &str,
+        owner: Option<&str>,
+        written: &str,
+    ) -> bool {
+        self.names
+            .get(&file)
+            .and_then(|n| n.class_among(written, owner, |k| self.classes.contains_key(k)))
+            .and_then(|k| self.classes.get(k.as_str()))
+            .is_some_and(|langs| !langs.contains(&lang))
+    }
+}
+
+/// The Scala types a file declares, by package-qualified name.
+fn scala_types(f: &FileFacts) -> impl Iterator<Item = String> {
+    f.type_spans
+        .iter()
+        .filter(|t| f.language == "scala" && !t.name.is_empty() && t.kind != "anon")
+        .map(|t| {
+            let name = t.name.replace("::", ".");
+            if t.package.is_empty() {
+                name
+            } else {
+                format!("{}.{name}", t.package)
+            }
+        })
+}
+
+fn several_jvm_languages(facts: &[FileFacts]) -> bool {
     let mut present: Vec<&str> = facts
         .iter()
         .map(|f| f.language.as_str())
@@ -196,12 +281,26 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
         .collect();
     present.sort_unstable();
     present.dedup();
-    if present.len() < 2 || !present.iter().any(|l| CALLEES.contains(l)) {
+    present.len() > 1 && present.iter().any(|l| CALLEES.contains(l))
+}
+
+struct Found<'a> {
+    methods: Vec<&'a CallableNode>,
+    certain: bool,
+}
+
+pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
+    if !several_jvm_languages(facts) {
         return Vec::new();
     }
 
     let mut classes: HashMap<String, Class> = HashMap::new();
     for (idx, f) in facts.iter().enumerate() {
+        // Known by name alone, so that no other package's class is taken
+        // for one.
+        for t in scala_types(f) {
+            classes.entry(t).or_default().language = "scala";
+        }
         if !CALLEES.contains(&f.language.as_str()) {
             continue;
         }
