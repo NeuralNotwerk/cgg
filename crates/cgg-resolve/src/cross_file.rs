@@ -39,6 +39,7 @@ use cgg_core::{
     ids::{CallableId, FileId, ResolverId},
 };
 
+use crate::kotlin_scope::{Named, Reach};
 use crate::names::owner_from_qn;
 
 /// The cause of a resolution that scored `confidence` with `targets`
@@ -1012,7 +1013,10 @@ impl<'a> OverloadFit<'a> {
                     .and_then(|s| s.get(c).copied())
                     .unwrap_or(node.signature_hint.as_str());
                 !crate::type_hints::rejects_arity(sig, n)
+                    // Defaults only make arguments optional.
                     || crate::type_hints::override_inherits_defaults(self.language, sig)
+                        && crate::type_hints::arity_range(sig)
+                            .is_none_or(|(_, max)| max.is_none_or(|m| n <= m))
             })
         })
     }
@@ -2209,6 +2213,7 @@ pub fn resolve(
     let mut kotlin_extensions = KotlinExtensions {
         by_file: kotlin_ext_by_file,
         ids: kotlin_ext_ids,
+        scopes: crate::kotlin_scope::KotlinScopes::build(graph, facts),
         ..KotlinExtensions::default()
     };
     if facts.iter().any(|f| f.language == "kotlin") {
@@ -2225,7 +2230,7 @@ pub fn resolve(
             );
         }
         for c in graph.callables.values() {
-            if c.language != "kotlin" || c.kind == CallableKind::Constructor {
+            if c.language != "kotlin" {
                 continue;
             }
             let pkg = kotlin_extensions
@@ -2243,7 +2248,9 @@ pub fn resolve(
             if !top_level {
                 continue;
             }
-            if kotlin_extensions.ids.contains(&c.id) {
+            if c.kind == CallableKind::Constructor {
+                kotlin_extensions.top_level_classes.insert(c.id);
+            } else if kotlin_extensions.ids.contains(&c.id) {
                 kotlin_extensions
                     .top_level_pkg
                     .insert(c.id, pkg.to_string());
@@ -7219,8 +7226,12 @@ struct KotlinExtensions {
     /// files them as methods once the file has a package, so they are
     /// told apart by their qualified name (`<package>.<name>`).
     top_level_fns: std::collections::HashSet<CallableId>,
+    /// Classes declared outside any other: what `Foo()` constructs.
+    top_level_classes: std::collections::HashSet<CallableId>,
     /// Kotlin file → (its package, its import paths).
     file_scope: HashMap<FileId, (String, std::collections::HashSet<String>)>,
+    /// Classes and what they inherit, by path.
+    scopes: crate::kotlin_scope::KotlinScopes,
 }
 
 impl KotlinExtensions {
@@ -7245,12 +7256,16 @@ impl KotlinExtensions {
         let Some(c) = graph.callables.get(&cid) else {
             return true;
         };
-        if c.file == caller_file
-            || direct_imports.get(&c.simple_name).is_some_and(|qns| {
-                qns.iter()
-                    .any(|q| kotlin_import_path(q) == c.qualified_name)
-            })
-        {
+        if c.file == caller_file {
+            return true;
+        }
+        if !crate::kotlin_scope::seen_from_other_files(graph, c) {
+            return false;
+        }
+        if direct_imports.get(&c.simple_name).is_some_and(|qns| {
+            qns.iter()
+                .any(|q| kotlin_import_path(q) == c.qualified_name)
+        }) {
             return true;
         }
         let Some(pkg) = self.top_level_pkg.get(&cid) else {
@@ -7280,8 +7295,8 @@ impl KotlinExtensions {
         Some(self.file_scope.get(&c.file).map_or("", |(p, _)| p.as_str()))
     }
 
-    /// Whether `cid` is a top-level function (not an extension, which
-    /// needs a receiver) of the package `caller_file` declares, in another
+    /// Whether `cid` is a top-level class or function (not an extension,
+    /// which needs a receiver) of the package `caller_file` declares, in another
     /// file: what a bare call reaches with no import.
     fn same_package_top_level(
         &self,
@@ -7289,13 +7304,14 @@ impl KotlinExtensions {
         cid: CallableId,
         caller_file: FileId,
     ) -> bool {
-        if !self.top_level_fns.contains(&cid) {
+        if !self.top_level_fns.contains(&cid) && !self.top_level_classes.contains(&cid) {
             return false;
         }
         let Some(c) = graph.callables.get(&cid) else {
             return false;
         };
-        if c.file == caller_file {
+        if c.file == caller_file || !crate::kotlin_scope::seen_from_other_files(graph, c)
+        {
             return false;
         }
         let (Some((own, _)), Some((theirs, _))) = (
@@ -7325,17 +7341,88 @@ impl KotlinExtensions {
         let Some(c) = graph.callables.get(&cid) else {
             return true;
         };
-        if c.file == caller_file
-            || direct_imports.get(&c.simple_name).is_some_and(|qns| {
-                qns.iter()
-                    .any(|q| kotlin_import_path(q) == c.qualified_name)
-            })
-        {
+        if c.file == caller_file {
+            return true;
+        }
+        if !crate::kotlin_scope::seen_from_other_files(graph, c) {
+            return false;
+        }
+        if direct_imports.get(&c.simple_name).is_some_and(|qns| {
+            qns.iter()
+                .any(|q| kotlin_import_path(q) == c.qualified_name)
+        }) {
             return true;
         }
         self.file_scope
             .get(&caller_file)
             .is_none_or(|(own, imports)| own == pkg || imports.contains(pkg))
+    }
+}
+
+impl KotlinExtensions {
+    /// The type of `r`'s receiver: a class name (`type_hints` wrote it),
+    /// a string literal, or `this`.
+    fn receiver_type(
+        &self,
+        caller: &cgg_core::graph::CallableNode,
+        r: &cgg_core::RefRecord,
+    ) -> Named {
+        let rh = r.receiver_hint.trim();
+        if rh == "\"\"" {
+            return Named::Std("String".to_string());
+        }
+        let last = rh.rsplit('.').next().unwrap_or(rh);
+        // `Foo.ext()` is on `Foo`'s companion, unless `Foo` was a value's
+        // type: a name the call wrote is no value.
+        if !last.starts_with(char::is_uppercase) {
+            return Named::Unknown;
+        }
+        self.scopes.named(
+            caller.file,
+            caller
+                .qualified_name
+                .rsplit_once('.')
+                .map_or("", |(p, _)| p),
+            rh,
+        )
+    }
+
+    /// The extensions among `cids` a value of type `ty` takes from
+    /// `caller_file`: those on `ty` itself, else those on a supertype. The
+    /// flag says one callable, on `ty` itself.
+    fn on_type(
+        &self,
+        graph: &Graph,
+        ty: &Named,
+        cids: &[CallableId],
+        caller_file: FileId,
+        direct_imports: &HashMap<String, Vec<String>>,
+        fit: &OverloadFit<'_>,
+    ) -> Option<(Vec<CallableId>, bool)> {
+        let (mut exact, mut wider) = (Vec::new(), Vec::new());
+        for &c in cids {
+            if !self.ids.contains(&c)
+                || !self.receiver_call_target(graph, c, caller_file, direct_imports)
+                || !fit.any_fits(graph, &[c])
+            {
+                continue;
+            }
+            match graph
+                .callables
+                .get(&c)
+                .and_then(|n| self.scopes.extension_takes(n, ty))
+            {
+                Some(true) => exact.push(c),
+                Some(false) => wider.push(c),
+                None => {}
+            }
+        }
+        if exact.is_empty() {
+            return (!wider.is_empty()).then_some((wider, false));
+        }
+        let exact = crate::dispatch::without_kotlin_actuals(graph, exact);
+        let one = exact.len() == 1;
+        Some((exact, one))
     }
 }
 
@@ -10825,6 +10912,39 @@ fn try_resolve_ref(
     {
         return Some(cids);
     }
+    // An extension of the caller's package or a star import, which only
+    // the receiver's type picks. A member of the type wins.
+    if lang == "kotlin"
+        && !r.receiver_hint.is_empty()
+        && !is_super_receiver(lang, &r.receiver_hint)
+        && let Some(caller) = caller_id.and_then(|c| graph.callables.get(&c))
+        && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
+        && cids.iter().any(|c| kotlin_extensions.ids.contains(c))
+    {
+        let ty = kotlin_extensions.receiver_type(caller, r);
+        let fit = OverloadFit::new(lang, r.arity, signatures);
+        let member = match &ty {
+            Named::Class(c) => kotlin_extensions
+                .scopes
+                .member(c, &r.name, &|v| fit.any_fits(graph, v)),
+            Named::Std(_) => Reach::Closed,
+            Named::Unknown => Reach::Open,
+        };
+        if ty != Named::Unknown
+            && !matches!(member, Reach::Declares { .. })
+            && let Some((found, exact)) = kotlin_extensions.on_type(
+                graph,
+                &ty,
+                cids,
+                caller_file,
+                direct_imports,
+                &fit,
+            )
+        {
+            *module_certain = exact && member == Reach::Closed && !r.weak_receiver_type;
+            return Some(found);
+        }
+    }
 
     // Step 0: a call written through a dependency — a module, package,
     // namespace or class the file imports from outside the tree, or a
@@ -10865,6 +10985,15 @@ fn try_resolve_ref(
         } else {
             None
         };
+        // A Kotlin package is no class: its functions do not come before
+        // an import.
+        let member_of_caller = member_of_caller.filter(|cids| {
+            lang != "kotlin"
+                || !cids.iter().all(|c| {
+                    kotlin_extensions.top_level_package(graph, *c).is_some()
+                        || kotlin_extensions.top_level_classes.contains(c)
+                })
+        });
         if member_of_caller.is_some() {
             return member_of_caller;
         }
@@ -11421,6 +11550,48 @@ fn try_resolve_ref(
         {
             return member;
         }
+        // Kotlin: a member the calling class inherits, or an extension's
+        // receiver has, comes before every import and the package.
+        let implicit = if lang == "kotlin"
+            && !r.dot_call
+            && !r.paren_less
+            && let Some(caller) = caller_id.and_then(|c| graph.callables.get(&c))
+        {
+            kotlin_extensions
+                .scopes
+                .implicit_member(caller, &r.name, &|v| fit.any_fits(graph, v))
+        } else {
+            Reach::Open
+        };
+        if let Reach::Declares {
+            class,
+            members,
+            certain,
+        } = &implicit
+        {
+            let owner = class.rsplit('.').next().unwrap_or(class);
+            let own = caller_qn.and_then(owner_from_qn).unwrap_or(owner);
+            let mut set = members.clone();
+            for c in overrides_seen_from(
+                graph,
+                caller_file,
+                overrides_below(lang, &[own], &r.name, by_owner_method, derived_by_base),
+            ) {
+                if !set.contains(&c) {
+                    set.push(c);
+                }
+            }
+            let set = crate::dispatch::without_kotlin_actuals(graph, set);
+            if set.len() > fanout_cap && !one_method(graph, &set, fanout_cap) {
+                *capped = set.len() as u32;
+                return None;
+            }
+            *module_certain = *certain
+                && set.len() == members.len()
+                && !r.loose_self
+                && cert.path(&set);
+            return Some(set);
+        }
         // An exact Java/C# lookup reaches the overload set it lands in, a
         // Rust one every `#[cfg]` twin.
         let with_overloads = |cid: CallableId| -> Vec<CallableId> {
@@ -11940,8 +12111,40 @@ fn try_resolve_ref(
                     kotlin_extensions.same_package_top_level(graph, *c, caller_file)
                 })
                 .collect();
-            if !same.is_empty() && same.len() <= fanout_cap.max(1) {
+            let same = crate::dispatch::without_kotlin_actuals(graph, same);
+            if !same.is_empty()
+                && (same.len() <= fanout_cap.max(1)
+                    || one_method(graph, &same, fanout_cap))
+            {
+                // Nothing nearer has the name: no implicit receiver's
+                // member (`Reach::Closed`), no import of it, and, inside a
+                // lambda, whose receiver the source may not show, no
+                // member of any class of the tree.
+                *module_certain = implicit == Reach::Closed
+                    && (same.len() == 1 || one_method(graph, &same, fanout_cap))
+                    && fit.any_fits(graph, &same)
+                    && !direct_imports.contains_key(&r.name)
+                    && !(r.loose_self && kotlin_extensions.scopes.some_member(&r.name))
+                    && cert.path(&same);
                 return Some(same);
+            }
+            // No function of the name: an extension on an implicit
+            // receiver (`fun W.g() { ext() }`).
+            if let Some(caller) = caller_id.and_then(|c| graph.callables.get(&c)) {
+                for ty in kotlin_extensions.scopes.implicit_types(caller) {
+                    if let Some((found, exact)) = kotlin_extensions.on_type(
+                        graph,
+                        &ty,
+                        cids,
+                        caller_file,
+                        direct_imports,
+                        &fit,
+                    ) {
+                        *module_certain =
+                            exact && implicit == Reach::Closed && !r.loose_self;
+                        return Some(found);
+                    }
+                }
             }
         }
         // Step 1d: global by-simple fallback. Last resort — only when

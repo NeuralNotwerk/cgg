@@ -53,6 +53,7 @@ impl LanguagePlugin for KotlinPlugin {
             facts: &mut facts,
             scope: Vec::new(),
             implicit: Vec::new(),
+            in_lambda: false,
         };
         w.walk(tree.root_node());
         // A data class's `copy`/`componentN`/… : call targets the source
@@ -78,6 +79,9 @@ struct KtWalker<'a, 'c> {
     /// is the *identical* contract Java's rule matches on, and it
     /// produced nothing.
     bases: Vec<Vec<String>>,
+    /// Whether the node being walked sits in a lambda, whose receiver (a
+    /// `T.() -> R` parameter's) the source does not show.
+    in_lambda: bool,
     /// Implicit receivers of the `x.run { … }` / `x.apply { … }` /
     /// `with(x) { … }` lambdas being walked, innermost last; `""` where a
     /// declaration nested in one (a local `fun`, a class, an object
@@ -99,6 +103,21 @@ impl<'a> KtWalker<'a, '_> {
     }
 
     fn walk(&mut self, node: Node) {
+        // A declaration's body starts over with its own receivers.
+        let outer = self.in_lambda;
+        match node.kind() {
+            "lambda_literal" => self.in_lambda = true,
+            "function_declaration"
+            | "class_declaration"
+            | "object_declaration"
+            | "object_literal" => self.in_lambda = false,
+            _ => {}
+        }
+        self.walk_node(node);
+        self.in_lambda = outer;
+    }
+
+    fn walk_node(&mut self, node: Node) {
         if self.reference_sites {
             self.record_callable_reference(node);
         }
@@ -649,6 +668,7 @@ impl<'a> KtWalker<'a, '_> {
             dot_call,
             implicit_receiver,
             typed_receiver,
+            loose_self: bare_call && self.in_lambda,
             arity: call_arity(node),
             ..Default::default()
         });

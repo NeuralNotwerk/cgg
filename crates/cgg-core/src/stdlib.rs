@@ -429,6 +429,41 @@ const JS_GLOBALS: &[&str] = &[
     "HTMLElement",
 ];
 
+/// Kotlin's value types, final or never extended by application code
+/// (`kotlin.*`, `kotlin.collections.*`), beside [`KOTLIN_DEFAULT`].
+const KOTLIN_VALUE_TYPES: &[&str] = &[
+    "String",
+    "Char",
+    "Boolean",
+    "Byte",
+    "Short",
+    "Int",
+    "Long",
+    "Float",
+    "Double",
+    "UByte",
+    "UShort",
+    "UInt",
+    "ULong",
+    "Unit",
+    "Pair",
+    "Triple",
+    "Array",
+    "ByteArray",
+    "ShortArray",
+    "IntArray",
+    "LongArray",
+    "FloatArray",
+    "DoubleArray",
+    "CharArray",
+    "BooleanArray",
+];
+
+/// Whether `name` is a type every Kotlin file names without an import.
+pub fn kotlin_default_type(name: &str) -> bool {
+    KOTLIN_VALUE_TYPES.contains(&name) || KOTLIN_DEFAULT.contains(&name)
+}
+
 /// Whether `language` makes `name` (a type or annotation, its last
 /// segment) visible in every file without an import: [`IMPLICIT_IMPORTS`].
 pub fn implicitly_imported(language: &str, name: &str) -> bool {

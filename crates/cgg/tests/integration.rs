@@ -85,6 +85,7 @@ pub mod jsx_components;
 pub mod jvm_locals;
 pub mod kivy;
 pub mod known_names;
+pub mod kotlin_core;
 pub mod lang_bindings;
 pub mod lib_api;
 pub mod link;

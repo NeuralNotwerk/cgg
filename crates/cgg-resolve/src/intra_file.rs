@@ -140,6 +140,15 @@ fn bare_type_name(t: &str) -> &str {
 /// The receiver type a Kotlin extension declares, from its signature:
 /// `Preference` in `operator fun <T> Preference<Set<T>>.plusAssign(item: T)`.
 fn kotlin_extension_receiver<'s>(sig: &'s str, name: &str) -> Option<&'s str> {
+    let recv = kotlin_extension_receiver_path(sig, name)?;
+    recv.rsplit('.').next()
+}
+
+/// [`kotlin_extension_receiver`] with the path as written (`Outer.Inner`).
+pub(crate) fn kotlin_extension_receiver_path<'s>(
+    sig: &'s str,
+    name: &str,
+) -> Option<&'s str> {
     let at = sig.find("fun ")? + 4;
     let mut rest = sig[at..].trim_start();
     if rest.starts_with('<') {
@@ -162,8 +171,8 @@ fn kotlin_extension_receiver<'s>(sig: &'s str, name: &str) -> Option<&'s str> {
     }
     let recv = &rest[..rest.find(&format!(".{name}("))?];
     let recv = recv.split('<').next()?.trim().trim_end_matches('?');
-    let recv = recv.rsplit('.').next()?;
-    (!recv.is_empty() && recv.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    recv.split('.')
+        .all(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'))
         .then_some(recv)
 }
 

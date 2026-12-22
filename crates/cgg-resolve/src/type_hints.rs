@@ -6035,7 +6035,7 @@ fn kotlin_extension(sig: &str) -> bool {
 /// The type parameters a Kotlin declaration names in the first `<…>` in
 /// front of its parameter list or body (`fun <T, Item : Base> f(…)`,
 /// `class Box<out Item>(…)`): their names, variance and bounds dropped.
-fn kotlin_type_params(sig: &str) -> Vec<&str> {
+pub(crate) fn kotlin_type_params(sig: &str) -> Vec<&str> {
     let stop = sig.find(['(', ':', '{', '=']).unwrap_or(sig.len());
     let Some(open) = sig[..stop].find('<') else {
         return Vec::new();
