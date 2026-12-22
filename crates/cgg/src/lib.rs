@@ -1348,6 +1348,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         cgg_resolve::value_refs::prune_paren_less(&mut all_facts);
     }
     let link_started = Instant::now();
+    // Dart, Scala, Swift: `let x = Db.shared()` is what `shared` returns.
+    let swift_aliases = cgg_resolve::type_hints::swift_type_alias_index(&all_facts);
+    cgg_resolve::member_types::settle_type_members(&mut all_facts, &swift_aliases);
+    cgg_resolve::member_types::settle_scala_applies(&mut all_facts);
+    cgg_resolve::member_types::share_swift_globals(&mut all_facts);
     let return_types_owned: HashMap<(String, String), String> = {
         let _s = cgg_core::profile::span("resolve::type-hints");
         cgg_resolve::type_hints::build_return_type_map(&all_facts)
@@ -1377,6 +1382,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .with_ts_classes(cgg_resolve::type_hints::ts_class_index(&all_facts))
         .with_member_owners(cgg_resolve::type_hints::member_owner_index(&all_facts))
         .with_member_bases(class_bases.clone())
+        .with_extension_members(cgg_resolve::member_types::extension_members(&all_facts))
         .with_groovy_scripts(cgg_resolve::type_hints::groovy_script_functions(&all_facts))
         .with_rust_methods(cgg_resolve::type_hints::rust_method_index(&all_facts));
     // A field a class inherits from an in-tree base types its calls like
@@ -1422,10 +1428,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 &return_types,
                 &field_types,
                 &macro_types,
-                if facts.language == "kotlin" {
-                    &kotlin_aliases
-                } else {
-                    &type_aliases
+                match facts.language.as_str() {
+                    "kotlin" => &kotlin_aliases,
+                    "swift" => &swift_aliases,
+                    _ => &type_aliases,
                 },
             );
         });

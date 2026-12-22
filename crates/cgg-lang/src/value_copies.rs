@@ -8,7 +8,6 @@
 //! return`, Swift `!`, C# and TypeScript `!`, a Rust `&` or `.clone()`, a
 //! Go `&` or `*`). In Go the member may be any variable's (`x := s.db`). A
 //! local with a written type is that type's and is not recorded.
-//! Scala and Dart are not read yet.
 
 use cgg_core::{LocalBinding, ValueCopy};
 use tree_sitter::{Node, Tree};
@@ -36,6 +35,11 @@ fn lang_of(lang: &str) -> Option<Lang> {
         "rust" => (&["let_declaration"], "self."),
         "go" => (&["short_var_declaration", "var_spec"], ""),
         "php" => (&["assignment_expression"], "$this->"),
+        "scala" => (
+            &["val_definition", "var_definition", "case_clause"],
+            "this.",
+        ),
+        "dart" => (&["initialized_variable_definition"], "this."),
         _ => return None,
     };
     Some(Lang { decls, this })
@@ -254,27 +258,8 @@ fn declared<'t>(
         // `if let x = self.d, let d { … }`: each bound name is followed by
         // its value, or by nothing when it is the shorthand for its own.
         "swift" => {
-            let kids: Vec<(Option<&str>, Node)> = (0..n.child_count() as u32)
-                .filter_map(|i| Some((n.field_name_for_child(i), n.child(i)?)))
-                .collect();
-            for (i, (f, name)) in kids.iter().enumerate() {
-                if *f != Some("bound_identifier") {
-                    continue;
-                }
-                match kids.get(i + 1).map(|(_, k)| k.kind()) {
-                    Some("=") => {
-                        // The value runs to the next condition.
-                        if let Some((_, v)) = kids.get(i + 2)
-                            && kids.get(i + 3).is_none_or(|(_, k)| {
-                                matches!(k.kind(), "," | "{" | "else")
-                            })
-                        {
-                            out.push((*name, Value::Expr(*v)));
-                        }
-                    }
-                    Some("," | "{" | "else") => out.push((*name, Value::Expr(*name))),
-                    _ => {}
-                }
+            for (name, value) in optional_bindings(n) {
+                out.push((name, Value::Expr(value.unwrap_or(name))));
             }
         }
         "python" => {
@@ -311,6 +296,28 @@ fn declared<'t>(
                 }
             }
         }
+        // `plan match { case p => … }`: a pattern that is only a name is the
+        // value matched.
+        "scala" if n.kind() == "case_clause" => {
+            if let Some(name) = field("pattern").filter(|p| p.kind() == "identifier")
+                && let Some(m) = n.parent().and_then(|b| b.parent())
+                && m.kind() == "match_expression"
+                && let Some(value) = m.child_by_field_name("value")
+            {
+                out.push((name, Value::Expr(value)));
+            }
+        }
+        "scala" | "dart" => {
+            let typed = field("type").is_some()
+                || n.named_children(&mut c).any(|k| k.kind() == "type");
+            if !typed
+                && let (Some(name), Some(value)) =
+                    (field("pattern").or_else(|| field("name")), field("value"))
+                && name.kind() == "identifier"
+            {
+                out.push((name, Value::Expr(value)));
+            }
+        }
         "php" => {
             if let (Some(name), Some(value)) = (field("left"), field("right"))
                 && name.kind() == "variable_name"
@@ -320,6 +327,35 @@ fn declared<'t>(
         }
         _ => {}
     }
+}
+
+/// The names a Swift `if let x = v, let y {` or `guard let x = v else`
+/// binds, each with its value, `None` for the shorthand (`let y`).
+pub(crate) fn optional_bindings<'t>(n: Node<'t>) -> Vec<(Node<'t>, Option<Node<'t>>)> {
+    let kids: Vec<(Option<&str>, Node)> = (0..n.child_count() as u32)
+        .filter_map(|i| Some((n.field_name_for_child(i), n.child(i)?)))
+        .collect();
+    let mut out = Vec::new();
+    for (i, (f, name)) in kids.iter().enumerate() {
+        if *f != Some("bound_identifier") {
+            continue;
+        }
+        match kids.get(i + 1).map(|(_, k)| k.kind()) {
+            // The value runs to the next condition.
+            Some("=") => {
+                if let Some((_, v)) = kids.get(i + 2)
+                    && kids
+                        .get(i + 3)
+                        .is_none_or(|(_, k)| matches!(k.kind(), "," | "{" | "else"))
+                {
+                    out.push((*name, Some(*v)));
+                }
+            }
+            Some("," | "{" | "else") => out.push((*name, None)),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The variable `value` reads, as a receiver is written: a member of the
@@ -358,7 +394,14 @@ fn source_of(lang: &str, this: &str, value: Node, src: &[u8]) -> Option<String> 
             ("csharp", "postfix_unary_expression") if last_token(v) == "!" => {
                 v.named_child(0)?
             }
-            ("javascript" | "typescript", "member_expression") => {
+            ("scala", "field_expression") => {
+                return member(
+                    v.child_by_field_name("value"),
+                    v.child_by_field_name("field"),
+                );
+            }
+            ("dart", "null_assertion_expression") => v.child_by_field_name("value")?,
+            ("javascript" | "typescript" | "dart", "member_expression") => {
                 return member(
                     v.child_by_field_name("object"),
                     v.child_by_field_name("property"),

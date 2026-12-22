@@ -5,6 +5,10 @@ use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::F
 use std::path::Path;
 use tree_sitter::{Node, Tree};
 
+/// [`cgg_core::ViewRef::kind`] of a method an `extension (x: T)` clause
+/// declares: callable on a value of a type from outside the tree.
+pub const EXTENSION_METHOD_KIND: &str = "scala-extension";
+
 #[derive(Debug)]
 pub struct ScalaPlugin;
 
@@ -38,6 +42,7 @@ impl LanguagePlugin for ScalaPlugin {
             facts: &mut facts,
             scope: Vec::new(),
             package: String::new(),
+            value_fields: Vec::new(),
         };
         w.walk(tree.root_node());
         // A case class's `copy`/`apply`/…: call targets the source never
@@ -74,6 +79,9 @@ struct ScalaWalker<'a> {
     bases: Vec<Vec<String>>,
     /// The package in effect (`package a.b` clauses, chained or block).
     package: String,
+    /// Members with no written type and what their value makes them: class
+    /// path, name, type (`super::field_value_type`).
+    value_fields: Vec<(String, String, String)>,
 }
 
 impl<'a> ScalaWalker<'a> {
@@ -100,6 +108,12 @@ impl<'a> ScalaWalker<'a> {
                 super::field_type("scala", &f.type_name, &params)
                     .map(|t| (f.field_name.clone(), t))
             })
+            .chain(
+                self.value_fields
+                    .iter()
+                    .filter(|(class, _, _)| *class == owner)
+                    .map(|(_, name, ty)| (name.clone(), ty.clone())),
+            )
             .collect();
         super::record_member_fields(
             self.facts, first_def, &owner, "::", "this.", &fields,
@@ -228,6 +242,18 @@ impl<'a> ScalaWalker<'a> {
                     .child_by_field_name("name")
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
+                if std::iter::successors(node.parent(), |p| p.parent())
+                    .take(2)
+                    .any(|p| p.kind() == "extension_definition")
+                {
+                    self.facts.view_refs.push(cgg_core::ViewRef {
+                        kind: EXTENSION_METHOD_KIND.into(),
+                        name: name.clone(),
+                        site_line: node.start_position().row as u32 + 1,
+                        site_byte: node.start_byte() as u32,
+                        detail: String::new(),
+                    });
+                }
                 // `def this(…) = …`: an auxiliary constructor, named after
                 // its class as the primary one is.
                 match self.scope.last() {
@@ -284,6 +310,13 @@ impl<'a> ScalaWalker<'a> {
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
                 if !name.is_empty() {
+                    if node.child_by_field_name("type").is_none()
+                        && let Some(v) = node.child_by_field_name("value")
+                        && let Some(ty) = super::field_value_type("scala", v, self.source)
+                    {
+                        self.value_fields
+                            .push((self.scope.join("::"), name.clone(), ty));
+                    }
                     self.facts.class_fields.push(cgg_core::ClassFieldDecl {
                         class_qn: self.scope.join("::"),
                         field_name: name,
@@ -292,6 +325,29 @@ impl<'a> ScalaWalker<'a> {
                             .map(|t| self.text(t).to_string())
                             .unwrap_or_default(),
                         line: (node.start_position().row as u32) + 1,
+                    });
+                }
+                self.walk_children(node);
+                return;
+            }
+            // `val x = new Db()`, `val x: Db = …` in a function.
+            "val_definition" | "var_definition" => {
+                let name = node
+                    .child_by_field_name("pattern")
+                    .filter(|n| n.kind() == "identifier");
+                let ty = match node.child_by_field_name("type") {
+                    Some(t) => super::field_type("scala", self.text(t), &[]),
+                    None => node.child_by_field_name("value").and_then(|v| {
+                        crate::receiver::value_type("scala", v, self.source)
+                    }),
+                };
+                if let (Some(name), Some(type_name)) = (name, ty) {
+                    let var_name = self.text(name).to_string();
+                    self.facts.local_types.push(cgg_core::LocalType {
+                        var_name,
+                        type_name,
+                        scope_byte: node.start_byte() as u32,
+                        type_module: String::new(),
                     });
                 }
                 self.walk_children(node);
@@ -464,8 +520,34 @@ impl<'a> ScalaWalker<'a> {
             (node.end_position().row as u32) + 1,
         );
         let bases = self.bases.last().cloned().unwrap_or_default();
+        let declared_return = match node.child_by_field_name("return_type") {
+            Some(t) => self.text(t).to_string(),
+            None => node
+                .child_by_field_name("body")
+                .and_then(|b| crate::receiver::constructed_type("scala", b, self.source))
+                .unwrap_or_default(),
+        };
+        // A comment among the annotations may write parentheses, which are
+        // no parameter list.
+        let mut c = node.walk();
+        let commented = node
+            .children(&mut c)
+            .take_while(|k| k.kind() != "identifier")
+            .any(|k| k.kind().ends_with("comment"));
+        let declared_signature = node
+            .child_by_field_name("name")
+            .filter(|_| commented)
+            .and_then(|n| {
+                self.source
+                    .get(n.start_byte()..node.end_byte())
+                    .and_then(|b| std::str::from_utf8(b).ok())
+            })
+            .map(super::extract_signature)
+            .unwrap_or_default();
         self.facts.definitions.push(DefRecord {
             base_types: bases,
+            declared_return,
+            declared_signature,
             simple_name: name.to_string(),
             qualified_name: qn,
             variant,

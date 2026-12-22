@@ -1,0 +1,280 @@
+//! Dart, Scala and Swift: what a variable is typed as from the value it is
+//! declared with, which types the calling file can name, and where a nested
+//! function is visible.
+//!
+//! * A local, field or file-level variable has the type its value says: a
+//!   construction, a bare call, a member of a type (`Db.shared()`). The
+//!   binding in scope at the call decides, never another function's local.
+//! * Scala import clauses bind each name apart, renames included.
+//! * Scala `Foo(…)` is the `apply` its companion declares.
+
+use assert_cmd::Command;
+use std::fs;
+use tempfile::TempDir;
+
+/// The callees of each caller, as `"callee confidence"`, sorted; entry
+/// nodes off.
+struct Calls(Vec<(String, String)>);
+
+impl Calls {
+    fn of(files: &[(&str, &str)]) -> Self {
+        let tmp = TempDir::new().unwrap();
+        for (p, body) in files {
+            let path = tmp.path().join(p);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        }
+        let out = Command::cargo_bin("cgg")
+            .unwrap()
+            .args(["-t", "json", "--no-entry-nodes"])
+            .arg(tmp.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let name = |id: &serde_json::Value| {
+            let c = &g["callables"][id.as_str().unwrap()];
+            c["qualified_name"].as_str().unwrap().replace("::", ".")
+        };
+        let mut calls: Vec<(String, String)> = g["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                let confidence = e["confidence"].as_str().unwrap();
+                (name(&e["src"]), format!("{} {confidence}", name(&e["dst"])))
+            })
+            .collect();
+        calls.sort();
+        Self(calls)
+    }
+
+    #[track_caller]
+    fn check(&self, src: &str, want: &[&str]) {
+        let got: Vec<&str> = self
+            .0
+            .iter()
+            .filter(|(s, _)| s == src)
+            .map(|(_, d)| d.as_str())
+            .collect();
+        assert_eq!(got, want, "callees of {src}");
+    }
+}
+
+const DART_LIB: &str = "class Db { Db(); Db.named(); static Db open() => Db(); void save() {} }\n\
+    class Zz { void save() {} }\n";
+
+#[test]
+fn dart_variables_have_the_type_of_their_value() {
+    let c = Calls::of(&[
+        ("a.dart", DART_LIB),
+        (
+            "b.dart",
+            "import 'a.dart';\n\
+             Db mk() => Db();\n\
+             final store = Db();\n\
+             void built() { var x = Db(); x.save(); }\n\
+             void named() { final x = Db.named(); x.save(); }\n\
+             void opened() { final x = Db.open(); x.save(); }\n\
+             void typed() { Db x = foo(); x.save(); }\n\
+             void made() { final x = mk(); x.save(); }\n\
+             void top() { store.save(); }\n\
+             void unknown() { var x = bar(); x.save(); }\n\
+             void inner() { Db x = z(); { var x = Zz(); x.save(); } }\n\
+             void after() { Db x = z(); { var x = Zz(); } x.save(); }\n\
+             void hidden() { var x = Db(); fn((x) { x.save(); }); }\n\
+             void alias(o) { final Db save2 = o.save2; save2.save(); }\n\
+             class H { final Db db; final z = Zz(); H(this.db);\n\
+               void copy() { final x = this.db; x.save(); }\n\
+               void field() { this.z.save(); } }\n",
+        ),
+    ]);
+    c.check("built", &["Db.save high"]);
+    c.check("named", &["Db.save high"]);
+    c.check("opened", &["Db.open high", "Db.save high"]);
+    c.check("typed", &["Db.save high"]);
+    c.check("made", &["Db.save high", "mk high"]);
+    c.check("top", &["Db.save high"]);
+    let guess = &["Db.save medium", "Zz.save medium"];
+    c.check("unknown", guess);
+    c.check("inner", &["Zz.save high"]);
+    c.check("after", &["Db.save high"]);
+    // The closure's own parameter, of no known type.
+    c.check("hidden", guess);
+    c.check("alias", &["Db.save high"]);
+    c.check("H.copy", &["Db.save high"]);
+    c.check("H.field", &["Zz.save high"]);
+}
+
+#[test]
+fn swift_locals_and_globals_have_the_type_of_their_value() {
+    let c = Calls::of(&[
+        (
+            "a.swift",
+            "class Db { static func shared() -> Db { return Db() }\n\
+               static let inst = Db()\n  func save() {} }\n\
+             class Zz { func save() {} }\n\
+             func mk() -> Db { return Db() }\n\
+             func amk() async throws -> Db { return Db() }\n\
+             let store = Db()\n\
+             let maybe: Db? = nil\n\
+             private let mine = Db()\n",
+        ),
+        (
+            "b.swift",
+            "func made() { let x = mk(); x.save() }\n\
+             func awaited() async throws { let x = try await amk(); x.save() }\n\
+             func shared() { let x = Db.shared(); x.save() }\n\
+             func inst() { let x = Db.inst; x.save() }\n\
+             func unknown() { let x = bar(); x.save() }\n\
+             func global() { store.save() }\n\
+             func hidden(store: Zz) { store.save() }\n\
+             func foreign() { mine.save() }\n\
+             func rebound() { if let maybe { maybe.save() } }\n\
+             func param(d: Db?) { guard let d else { return }; d.save() }\n\
+             func condition() async { let k = Db()\n if try await k.save() { }\n}\n\
+             class H { func make() -> Zz { Zz() }\n\
+               func own() { let q = make(); q.save() } }\n\
+             class K { let store = Zz(); func f() { store.save() } }\n",
+        ),
+    ]);
+    // The bare calls themselves stay unresolved: only the name matches.
+    c.check("made", &["Db.save high"]);
+    c.check("awaited", &["Db.save high"]);
+    c.check("shared", &["Db.save high", "Db.shared high"]);
+    c.check("inst", &["Db.save high"]);
+    let guess = &["Db.save medium", "Zz.save medium"];
+    c.check("unknown", guess);
+    c.check("global", &["Db.save high"]);
+    c.check("hidden", &["Zz.save high"]);
+    // Another file's `private` global is not in scope.
+    c.check("foreign", guess);
+    c.check("rebound", &["Db.save high"]);
+    c.check("param", &["Db.save high"]);
+    c.check("condition", &["Db.save high"]);
+    c.check("H.own", &["H.make high", "Zz.save high"]);
+    c.check("K.f", &["Zz.save high"]);
+}
+
+#[test]
+fn a_swift_typealias_is_the_type_it_names() {
+    let c = Calls::of(&[
+        (
+            "a.swift",
+            "class F { func run() {}; static func st() {} }\n\
+             class Zz { func run() {} }\ntypealias G = F\n",
+        ),
+        (
+            "b.swift",
+            "func a(x: G) { x.run() }\nfunc b() { let y = G(); y.run() }\n\
+             func c() { G.st() }\nclass P { let g: G; func d() { g.run() } }\n",
+        ),
+    ]);
+    c.check("a", &["F.run high"]);
+    c.check("b", &["F.run high"]);
+    c.check("c", &["F.st high"]);
+    c.check("P.d", &["F.run high"]);
+}
+
+#[test]
+fn scala_locals_and_fields_have_the_type_of_their_value() {
+    let c = Calls::of(&[(
+        "a.scala",
+        "package app\n\
+         import org.ext.Http\n\
+         class Db { def save(): Unit = {} }\n\
+         class Zz { def save(): Unit = {}; def get(): Unit = {} }\n\
+         class Holder(val db: Db) {\n\
+         \x20 private val z = new Zz()\n\
+         \x20 def copy(): Unit = { val x = this.db; x.save() }\n\
+         \x20 def field(): Unit = { z.save() }\n}\n\
+         object Rich { implicit class RichDb(d: Db) { def extra(): Unit = {} } }\n\
+         object O {\n\
+         \x20 def mk(): Db = new Db()\n\
+         \x20 def built(): Unit = { val x = new Db(); x.save() }\n\
+         \x20 def typed(): Unit = { val x: Db = foo(); x.save() }\n\
+         \x20 def made(): Unit = { val x = mk(); x.save() }\n\
+         \x20 def outside(): Unit = { val c = new Http(); c.get() }\n\
+         \x20 def unknown(): Unit = { val x = bar(); x.save() }\n\
+         \x20 def shadow(x: Zz): Unit = { val x = new Db(); x.save() }\n\
+         \x20 def matched(d: Db): Unit = d match {\n\
+         \x20   case d if d.ok => d.save()\n\
+         \x20   case other => other.save() }\n\
+         \x20 def taken(d: Db): Unit = pick(d) match { case d => d.save() }\n\
+         }\n",
+    )]);
+    c.check("Holder.copy", &["Db.save high"]);
+    c.check("Holder.field", &["Zz.save high"]);
+    c.check("O.built", &["Db.save high"]);
+    c.check("O.typed", &["Db.save high"]);
+    c.check("O.made", &["Db.save high", "O.mk high"]);
+    c.check("O.outside", &[]);
+    c.check("O.unknown", &["Db.save medium", "Zz.save medium"]);
+    c.check("O.shadow", &["Db.save high"]);
+    // A pattern that is only a name is the value matched.
+    c.check("O.matched", &["Db.save high", "Db.save high"]);
+    c.check("O.taken", &["Db.save medium", "Zz.save medium"]);
+}
+
+#[test]
+fn scala_import_clauses_bind_each_name() {
+    let c = Calls::of(&[
+        (
+            "a.scala",
+            "package a\n\
+             object F { def s(): Unit = {}; def u(): Unit = {} }\n\
+             object G { def v(): Unit = {}; def t(): Unit = {} }\n\
+             class K { def go(): Unit = {} }\n",
+        ),
+        ("c.scala", "package c\nclass Kk { def go(): Unit = {} }\n"),
+        (
+            "b.scala",
+            "package b\n\
+             import a.F.{s => t, u}\n\
+             import a.G, a.K\n\
+             import _root_.a.{K => Kk}\n\
+             object M {\n\
+             \x20 def names(): Unit = { t(); u() }\n\
+             \x20 def second(): Unit = { G.v(); val k = new K(); k.go() }\n\
+             \x20 def renamed(): Unit = { val q = new Kk(); q.go() }\n}\n",
+        ),
+    ]);
+    c.check("M.names", &["F.s high", "F.u high"]);
+    c.check("M.second", &["G.v high", "K.go high"]);
+    c.check("M.renamed", &["K.go high"]);
+}
+
+#[test]
+fn a_scala_companion_apply_is_what_a_bare_construction_calls() {
+    let c = Calls::of(&[
+        (
+            "a.scala",
+            "package p\n\
+             class Sq(x: Double) { def area(): Double = x }\n\
+             object Sq { def apply(x: Double): Sq = new Sq(x) }\n\
+             case class Cc(x: Int)\n\
+             case class Pt(a: Int)\n\
+             object Pt { def apply(a: Int, b: Int): Pt = new Pt(a + b) }\n\
+             object Only { def apply(x: Int): Int = x }\n\
+             object O {\n\
+             \x20 def called(): Unit = { val s = Sq(2.0); s.area() }\n\
+             \x20 def built(): Unit = { new Sq(1.0) }\n\
+             \x20 def generated(): Unit = { Cc(1) }\n\
+             \x20 def overloaded(): Unit = { Pt(1); Pt(1, 2) }\n}\n",
+        ),
+        (
+            "b.scala",
+            "package q\nimport p.{Sq, Only}\n\
+             object R { def d(): Unit = { Sq(3.0); Only(1) } }\n",
+        ),
+    ]);
+    c.check("O.called", &["Sq.apply high", "Sq.area high"]);
+    c.check("O.built", &["Sq.Sq high"]);
+    c.check("O.generated", &["Cc.Cc high"]);
+    c.check("O.overloaded", &["Pt.Pt high", "Pt.apply high"]);
+    c.check("R.d", &["Only.apply high", "Sq.apply high"]);
+}

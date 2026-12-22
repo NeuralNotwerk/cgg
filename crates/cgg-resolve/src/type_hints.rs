@@ -64,6 +64,11 @@ pub struct ReturnTypeIndex<'a> {
     /// `(script, function)` for the functions a Groovy script file declares
     /// ([`groovy_script_functions`]).
     groovy_scripts: std::collections::HashSet<(String, String)>,
+    /// The member names of [`Self::member_owners`], by language, for the
+    /// languages [`crate::member_types::typed_by_value`] names.
+    member_names: HashMap<String, std::collections::HashSet<String>>,
+    /// See [`crate::member_types::extension_members`].
+    extension_members: std::collections::HashSet<(String, String)>,
     /// Rust methods by owner and name, with what each returns
     /// ([`rust_method_index`]).
     rust_methods: RustMethodIndex,
@@ -195,6 +200,14 @@ impl<'a> ReturnTypeIndex<'a> {
         mut self,
         idx: std::collections::HashSet<(String, String, String)>,
     ) -> Self {
+        for (lang, _, member) in &idx {
+            if crate::member_types::typed_by_value(lang) {
+                self.member_names
+                    .entry(lang.clone())
+                    .or_default()
+                    .insert(member.clone());
+            }
+        }
         self.member_owners = idx;
         self
     }
@@ -210,6 +223,23 @@ impl<'a> ReturnTypeIndex<'a> {
             .collect();
         self.member_bases = idx;
         self
+    }
+
+    /// With the members the run's extensions declare.
+    pub fn with_extension_members(
+        mut self,
+        idx: std::collections::HashSet<(String, String)>,
+    ) -> Self {
+        self.extension_members = idx;
+        self
+    }
+
+    /// Whether `member`, which an extension of the tree declares, is no
+    /// member of `ty`: a lookup by the type would miss the extension's.
+    fn only_an_extensions(&self, language: &str, ty: &str, member: &str) -> bool {
+        self.extension_members
+            .contains(&(language.to_string(), member.to_string()))
+            && !self.field_type_known(language, ty, member)
     }
 
     /// With the run's Groovy script functions ([`groovy_script_functions`]).
@@ -312,6 +342,8 @@ impl<'a> ReturnTypeIndex<'a> {
             kotlin_scoped: Default::default(),
             ts_classes: Default::default(),
             member_owners: Default::default(),
+            member_names: Default::default(),
+            extension_members: Default::default(),
             member_bases: Default::default(),
             base_names: Default::default(),
             groovy_scripts: Default::default(),
@@ -342,6 +374,13 @@ impl<'a> ReturnTypeIndex<'a> {
     pub fn with_go_types(mut self, types: crate::go_fields::GoTypes) -> Self {
         self.go_types = types;
         self
+    }
+
+    /// Whether some type of `lang` declares a member named `name`.
+    fn is_member_name(&self, lang: &str, name: &str) -> bool {
+        self.member_names
+            .get(lang)
+            .is_some_and(|names| names.contains(name))
     }
 
     /// The return type every definition of `name` in `lang` declares.
@@ -751,6 +790,11 @@ pub fn kotlin_type_alias_index(all_facts: &[FileFacts]) -> HashMap<String, Strin
     alias_index_of(all_facts, "kotlin")
 }
 
+/// Swift's `typealias G = F` → `F`, as [`type_alias_index`] reads C++'s.
+pub fn swift_type_alias_index(all_facts: &[FileFacts]) -> HashMap<String, String> {
+    alias_index_of(all_facts, "swift")
+}
+
 fn alias_index_of(all_facts: &[FileFacts], language: &str) -> HashMap<String, String> {
     let mut raw: HashMap<String, String> = HashMap::new();
     for facts in all_facts {
@@ -913,9 +957,13 @@ fn capitalize_type(ty: String) -> Option<String> {
 
 /// The named type a definition's signature declares it returns, if any
 /// (a primitive or unit is none).
-fn declared_return<'a>(lang: &str, def: &'a DefRecord) -> Option<&'a str> {
-    extract_return_type(lang, &def.signature_hint)
-        .filter(|ret| ret.starts_with(char::is_uppercase) && !is_primitive(ret))
+pub(crate) fn declared_return<'a>(lang: &str, def: &'a DefRecord) -> Option<&'a str> {
+    let written = if lang == "scala" {
+        named_return(lang, &def.signature_hint, &def.declared_return)
+    } else {
+        extract_return_type(lang, &def.signature_hint)
+    };
+    written.filter(|ret| ret.starts_with(char::is_uppercase) && !is_primitive(ret))
 }
 
 /// Folds one more definition of a name into what its definitions agree
@@ -1531,6 +1579,7 @@ fn read_through_copies(facts: &mut FileFacts) -> Vec<CopiedReceiver> {
         by_name.entry(c.name.as_str()).or_default().push(c);
     }
     let kotlin = facts.language == "kotlin";
+    let by_value = crate::member_types::typed_by_value(&facts.language);
     let member_prefix = if kotlin {
         Some("this.")
     } else if bare_name_reaches_field(&facts.language) {
@@ -1601,9 +1650,23 @@ fn read_through_copies(facts: &mut FileFacts) -> Vec<CopiedReceiver> {
                     && (typed_local || typed_param()))
                 .then(|| src.to_string());
             }
-            return member_prefix
+            let field = member_prefix
                 .filter(|_| bound.is_none() && same_fn)
                 .map(|p| format!("{p}{src}"));
+            // Dart, Scala, Swift: a file-level variable, where the class
+            // has no field of the name. (`if let db` over one keeps the name:
+            // `before_own_copies` steps out of it.)
+            if by_value
+                && bound.is_none()
+                && facts.module_types.iter().any(|m| m.var_name == src)
+                && !facts
+                    .local_types
+                    .iter()
+                    .any(|lt| Some(lt.var_name.as_str()) == field.as_deref())
+            {
+                return (src != name).then(|| src.to_string());
+            }
+            return field;
         }
         None
     };
@@ -1986,6 +2049,57 @@ fn propagate_file_types(
             None => return_types.get(&facts.language, name),
         }
     };
+    let by_value = crate::member_types::typed_by_value(&facts.language);
+    let mut own_copies: HashMap<&str, Vec<&cgg_core::ValueCopy>> = HashMap::new();
+    for c in facts.value_copies.iter().filter(|_| by_value) {
+        if c.name == c.source {
+            own_copies.entry(c.name.as_str()).or_default().push(c);
+        }
+    }
+    // Dart, Scala, Swift: what a bare call `name(…)` at `site` returns, and
+    // whether that is a guess. The calling class's own member first, then
+    // what every definition of the name in the language agrees on; the
+    // file's own functions of the name, where others differ, a guess in a
+    // class when some type declares a member of it, which the call may reach
+    // by inheritance.
+    type MemberReturns<'f> = HashMap<(&'f str, &'f str), Option<Option<&'f str>>>;
+    let member_returns: std::cell::OnceCell<MemberReturns<'_>> =
+        std::cell::OnceCell::new();
+    let member_call_return = |name: &str, site: u32| -> Option<(&str, bool)> {
+        let owner = enclosing_def(facts, &spans, site)
+            .and_then(|d| crate::names::split_last_segment(&d.qualified_name))
+            .map(|(o, _)| o);
+        let own = owner.and_then(|o| {
+            let by_owner = member_returns.get_or_init(|| {
+                let mut m = MemberReturns::new();
+                for d in &facts.definitions {
+                    if let Some((o, _)) =
+                        crate::names::split_last_segment(&d.qualified_name)
+                    {
+                        agree(
+                            m.entry((o, d.simple_name.as_str())).or_default(),
+                            declared_return(&facts.language, d),
+                        );
+                    }
+                }
+                m
+            });
+            by_owner.get(&(o, name)).copied().flatten()
+        });
+        if let Some(ty) = own {
+            return ty.map(|ty| (ty, false));
+        }
+        if imported_name(name) {
+            return None;
+        }
+        if let Some(ty) = return_types.get(&facts.language, name) {
+            return Some((ty, false));
+        }
+        let ty = own_returns_of().0.get(name)?.flatten()?;
+        let member =
+            owner.is_some() && return_types.is_member_name(&facts.language, name);
+        Some((ty, member))
+    };
     let call_results = CALL_RESULT_LANGS.contains(&facts.language.as_str());
     let kotlin_top: std::cell::OnceCell<Vec<bool>> = std::cell::OnceCell::new();
     // Kotlin (WS35): what a bare call `name(…)` at `site` returns. Kotlin
@@ -2112,6 +2226,13 @@ fn propagate_file_types(
     let has_minted = facts.definitions.iter().any(DefRecord::is_minted_closure);
     for (i, rref) in facts.references.iter().enumerate() {
         let rh = rref.receiver_hint.as_str();
+        // `typealias G = F`: `G.make()` and `G().run()` are calls on `F`.
+        if facts.language == "swift"
+            && let Some(ty) = aliases.get(rh)
+        {
+            rewrites.push((i, ty.clone()));
+            continue;
+        }
         // A cast or construction receiver is already its type.
         if rref.typed_receiver {
             continue;
@@ -2173,6 +2294,36 @@ fn propagate_file_types(
                 continue;
             }
         }
+        if by_value
+            && let Some(callee) = call_result_callee(&facts.language, rh).or_else(|| {
+                call_local_names
+                    .contains(rh)
+                    .then(|| {
+                        let locals = file_locals
+                            .get_or_init(|| crate::scope::FileLocals::build(facts));
+                        let ix = local_index_of();
+                        match locals.binding_decl_at(rh, rref.site_byte) {
+                            Some(b) => declared_as(ix, rh, &b).and_then(|lt| {
+                                call_result_callee(&facts.language, &lt.type_name)
+                            }),
+                            None => {
+                                lookup_call_local(facts, &spans, ix, rref.site_byte, rh)
+                            }
+                        }
+                    })
+                    .flatten()
+            })
+        {
+            if let Some((ty, guess)) = member_call_return(callee, rref.site_byte)
+                && !return_types.only_an_extensions(&facts.language, ty, &rref.name)
+            {
+                if guess {
+                    weak.insert(i);
+                }
+                rewrites.push((i, ty.to_string()));
+            }
+            continue;
+        }
         if call_results && let Some(callee) = call_result_callee(&facts.language, rh) {
             if let Some(ty) = call_return(callee) {
                 rewrites.push((i, ty.to_string()));
@@ -2185,6 +2336,7 @@ fn propagate_file_types(
         // so there the reading is a guess.
         if call_results
             && !kotlin
+            && !by_value
             && call_local_names.contains(rh)
             && let Some(callee) =
                 lookup_call_local(facts, &spans, local_index_of(), rref.site_byte, rh)
@@ -2385,6 +2537,27 @@ fn propagate_file_types(
             continue;
         }
 
+        // Where the receiver's name is read from: a copy of its own name
+        // (Swift `if let db {`, `guard let db = db else {`) holds what the
+        // name meant before it.
+        let read_at = if let Some(copies) = own_copies.get(rh) {
+            before_own_copies(
+                copies,
+                file_locals.get_or_init(|| crate::scope::FileLocals::build(facts)),
+                rref.site_byte,
+                rh,
+            )
+        } else {
+            rref.site_byte
+        };
+        // Whether at most one binding of `name` made since `from` holds there.
+        let one_binding_since = |name: &str, from: u32| {
+            let holds = |b: &&&cgg_core::LocalBinding| {
+                b.start_byte <= read_at && read_at < b.end_byte && b.decl_byte >= from
+            };
+            let binds = local_index_of().binds(name);
+            binds.iter().filter(holds).nth(1).is_none()
+        };
         // Strategy 1: parameter type annotations. A Rust parameter a
         // later `let` re-binds no longer has its declared type there.
         // QL records its parameters as locals already read through the
@@ -2399,6 +2572,9 @@ fn propagate_file_types(
             && !rust_bindings
                 .as_ref()
                 .is_some_and(|b| b.shadowed_since(rh, enc.start_byte, rref.site_byte))
+            // Dart, Scala, Swift: a local or a closure's parameter of the
+            // name around the call hides the function's own.
+            && (!by_value || one_binding_since(rh, enc.start_byte))
             // Go (WS23): a declaration in an inner block, or a function
             // literal's own parameter, hides the parameter there; the
             // plugin records it as a local, ended where its block ends.
@@ -2699,9 +2875,52 @@ fn propagate_file_types(
                 .or_else(scoped_or_file_level)
         } else if matches!(facts.language.as_str(), "java" | "python" | "groovy") {
             scoped_or_file_level()
-        } else if matches!(facts.language.as_str(), "swift" | "solidity") {
-            // Swift and Solidity record only declared and constructed
-            // locals (and Solidity state variables, per function): the
+        } else if by_value {
+            // Dart, Scala, Swift: the local or parameter in scope, else the
+            // module's own variable, whose value may be a bare call's.
+            match bound_local(
+                facts,
+                file_locals.get_or_init(|| crate::scope::FileLocals::build(facts)),
+                local_index_of(),
+                read_at,
+                rh,
+            ) {
+                BoundLocal::Typed(ty) => Some((ty, false)),
+                BoundLocal::Untyped => None,
+                BoundLocal::Free => enclosing
+                    .and_then(|d| aliasing_local_type(local_index_of(), d, read_at, rh))
+                    .map(|ty| (ty, false))
+                    .or_else(|| {
+                        let here = enclosing.filter(|_| read_at == rref.site_byte);
+                        let m = module_binding_type(
+                            facts,
+                            local_index_of(),
+                            read_at,
+                            rh,
+                            here,
+                        )?;
+                        let callee = call_result_callee(&facts.language, &m.type_name);
+                        let ty = match callee {
+                            Some(callee) => return_types.get(&facts.language, callee)?,
+                            None => m.type_name.as_str(),
+                        };
+                        Some((ty, m.mutable))
+                    }),
+            }
+            .filter(|(ty, _)| {
+                !ty.is_empty()
+                    && !return_types.only_an_extensions(&facts.language, ty, &rref.name)
+            })
+            .map(|(ty, guess)| {
+                scoped_reading = true;
+                if guess {
+                    weak.insert(i);
+                }
+                ty
+            })
+        } else if facts.language == "solidity" {
+            // Solidity records only declared and constructed
+            // locals (and state variables, per function): the
             // declaration in the calling function, or at file scope, is
             // the one in scope there, never another function's local of
             // the name.
@@ -2918,7 +3137,7 @@ fn propagate_file_types(
         let ty = crate::renames::renamed_type(&renames, &ty).unwrap_or(ty);
         // A local typed `Rect` is a `TRect` when `Rect` is an alias (C++
         // `using`, Kotlin `typealias`; the caller passes each its own).
-        let ty = if matches!(facts.language.as_str(), "cpp" | "kotlin") {
+        let ty = if matches!(facts.language.as_str(), "cpp" | "kotlin" | "swift") {
             aliases.get(&ty).cloned().unwrap_or(ty)
         } else {
             ty
@@ -6477,16 +6696,70 @@ fn bound_local<'a>(
     let Some(b) = locals.binding_decl_at(name, site) else {
         return BoundLocal::Free;
     };
-    // The binding's own declaration starts where the binding's does, or
-    // inside it (`if (o instanceof T x)`), and before its scope.
-    ix.types(name)
-        .iter()
-        .filter(|lt| b.decl <= lt.scope_byte && lt.scope_byte <= b.start)
-        .max_by_key(|lt| lt.scope_byte)
+    declared_as(ix, name, &b)
         .filter(|lt| call_result_callee(&facts.language, &lt.type_name).is_none())
         .map_or(BoundLocal::Untyped, |lt| {
             BoundLocal::Typed(lt.type_name.as_str())
         })
+}
+
+/// The type record of the declaration that makes the binding `b` of `name`:
+/// it starts where the binding's does, or inside it (`if (o instanceof T
+/// x)`), and before its scope.
+fn declared_as<'a>(
+    ix: &LocalIndex<'a>,
+    name: &str,
+    b: &crate::scope::Binding,
+) -> Option<&'a cgg_core::LocalType> {
+    ix.types(name)
+        .iter()
+        .copied()
+        .filter(|lt| b.decl <= lt.scope_byte && lt.scope_byte <= b.start)
+        .max_by_key(|lt| lt.scope_byte)
+}
+
+/// `site`, or the site where the value `name` holds there was read under the
+/// same name: every copy `name = name` in scope is stepped out of.
+fn before_own_copies(
+    copies: &[&cgg_core::ValueCopy],
+    locals: &crate::scope::FileLocals,
+    site: u32,
+    name: &str,
+) -> u32 {
+    let mut site = site;
+    // Each step leaves one binding of the name; bounded all the same.
+    for _ in 0..8 {
+        let Some(copy) = locals.binding_decl_at(name, site).and_then(|b| {
+            copies
+                .iter()
+                .find(|c| b.decl == c.decl_byte && b.start == c.start_byte)
+        }) else {
+            break;
+        };
+        site = copy.value_byte;
+    }
+    site
+}
+
+/// The type written for a local `name` of `def` that the locals table leaves
+/// out, since it is named after the member it reads (`final Db db = o.db`):
+/// the last such declaration before `site`.
+fn aliasing_local_type<'a>(
+    ix: &LocalIndex<'a>,
+    def: &DefRecord,
+    site: u32,
+    name: &str,
+) -> Option<&'a str> {
+    ix.types(name)
+        .iter()
+        .filter(|lt| def.start_byte <= lt.scope_byte && lt.scope_byte <= site)
+        .filter(|lt| {
+            !ix.binds(name)
+                .iter()
+                .any(|b| b.decl_byte <= lt.scope_byte && lt.scope_byte <= b.start_byte)
+        })
+        .max_by_key(|lt| lt.scope_byte)
+        .map(|lt| lt.type_name.as_str())
 }
 
 /// Languages whose untyped locals keep the type the file's other locals of
@@ -6736,7 +7009,7 @@ fn visible_binding_span(
 /// WS35): the call as a receiver (`make().work()`) and a local the plugin
 /// recorded as a call's result (`var t = make()`, type `make()`).
 const CALL_RESULT_LANGS: &[&str] = &[
-    "java", "csharp", "dart", "groovy", "c", "cpp", "objc", "kotlin",
+    "java", "csharp", "dart", "groovy", "c", "cpp", "objc", "kotlin", "scala", "swift",
 ];
 
 /// The function a receiver written as a bare call names: `make()`,
@@ -7010,6 +7283,9 @@ fn extract_return_type<'a>(lang: &str, sig: &'a str) -> Option<&'a str> {
         }
         return nominal_return(lang, ret);
     }
+    if lang == "swift" {
+        return swift_return(sig);
+    }
     // Rust: `fn foo() -> Config`
     if let Some(pos) = sig.find("->") {
         let ret = return_type_text(&sig[pos + 2..]);
@@ -7047,6 +7323,35 @@ fn extract_return_type<'a>(lang: &str, sig: &'a str) -> Option<&'a str> {
         }
     }
     None
+}
+
+/// The class a Swift signature declares after its parameter list (`func
+/// f(_ g: () -> A) async throws -> T`).
+fn swift_return(sig: &str) -> Option<&str> {
+    let (_, close) = param_list_span(sig)?;
+    let mut rest = sig[close + 1..].trim_start();
+    for effect in ["async", "throws", "rethrows"] {
+        rest = rest.strip_prefix(effect).unwrap_or(rest).trim_start();
+    }
+    if rest.starts_with('(') {
+        rest = rest[matching_paren(rest.as_bytes(), 0)? + 1..].trim_start();
+    }
+    named_return("swift", sig, return_type_text(rest.strip_prefix("->")?))
+}
+
+/// The class a return type written `ty` names; `None` for a type parameter
+/// of the function `sig` declares.
+fn named_return<'a>(lang: &str, sig: &str, ty: &'a str) -> Option<&'a str> {
+    let ty = cgg_core::declared_type(lang, ty)?;
+    let ty = ty.split(['<', '[']).next().unwrap_or(ty).trim();
+    let nominal = ty.chars().count() > 1
+        && ty.starts_with(char::is_uppercase)
+        && ty
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
+        && !def_type_params(sig).contains(&ty)
+        && !cgg_core::stdlib::is_top_type(lang, ty);
+    nominal.then_some(ty)
 }
 
 /// Languages that write a function's return type in front of its name

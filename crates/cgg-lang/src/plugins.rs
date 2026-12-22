@@ -135,6 +135,18 @@ pub(crate) fn field_type(
     ok.then(|| t.to_string())
 }
 
+/// The type a field without a written one gets from its value
+/// ([`crate::receiver::value_type`]). Not a bare call's result, whose
+/// callee is looked up only for locals.
+pub(crate) fn field_value_type(
+    lang: &str,
+    value: tree_sitter::Node<'_>,
+    source: &[u8],
+) -> Option<String> {
+    crate::receiver::value_type(lang, value, source)
+        .filter(|t| t.starts_with(char::is_uppercase))
+}
+
 /// The type parameters a class header declares (`class Box<T, U extends
 /// X>`, `class Box[T]`): the first word of each top-level piece of the
 /// first `<…>` or `[…]` group before the body starts. Over-approximate —
