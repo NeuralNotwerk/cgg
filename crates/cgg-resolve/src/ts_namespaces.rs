@@ -499,7 +499,7 @@ impl<'a> Index<'a> {
                 DefVariant::InherentMethod | DefVariant::TraitMethod
             )
         });
-        (!defs.is_empty()).then_some(NsCall { qn, defs })
+        (!defs.is_empty()).then_some(NsCall::new(qn, defs))
     }
 
     fn settle(&self, view: &FileView<'_>, r: &RefRecord) -> Option<NsCall> {
@@ -527,10 +527,9 @@ impl<'a> Index<'a> {
         }
         match self.follow(file, &own, &segs, 0) {
             Path::At(space, path) => self.member(file, space, &path, &r.name, &own, 0),
-            Path::Hidden => Some(NsCall {
-                qn: join(&r.receiver_hint, &r.name),
-                defs: Vec::new(),
-            }),
+            Path::Hidden => {
+                Some(NsCall::new(join(&r.receiver_hint, &r.name), Vec::new()))
+            }
             Path::Unknown => None,
         }
     }
@@ -552,7 +551,7 @@ impl<'a> Index<'a> {
             // the file itself is not this pass's.
             path.rsplit_once('.')?;
             let defs = self.defs_of(file, space, &qn, is_static);
-            return (!defs.is_empty()).then_some(NsCall { qn, defs });
+            return (!defs.is_empty()).then_some(NsCall::new(qn, defs));
         };
         let kinds = self.kinds(space, path, name, own);
         // `export import f = Other.f;` then `A.f()`.
@@ -579,20 +578,20 @@ impl<'a> Index<'a> {
             if defs.is_empty() && (elsewhere || self.merged_class(file, space, path)) {
                 return None;
             }
-            return Some(NsCall { qn, defs });
+            return Some(NsCall::new(qn, defs));
         }
         let defs = self.defs_of(file, space, &qn, is_function);
         if !defs.is_empty() {
-            return Some(NsCall { qn, defs });
+            return Some(NsCall::new(qn, defs));
         }
         if kinds.iter().any(|k| matches!(k, TsMemberKind::Class)) {
             let qn = format!("{qn}.constructor");
             let defs =
                 self.defs_of(file, space, &qn, |d| d.variant == DefVariant::Constructor);
             // A class writing no constructor: the ordinary reading says so.
-            return (!defs.is_empty()).then_some(NsCall { qn, defs });
+            return (!defs.is_empty()).then_some(NsCall::new(qn, defs));
         }
-        (!elsewhere).then_some(NsCall { qn, defs })
+        (!elsewhere).then_some(NsCall::new(qn, defs))
     }
 
     /// Whether a class shares the namespace's name: it may inherit static

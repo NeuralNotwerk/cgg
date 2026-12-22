@@ -1395,14 +1395,21 @@ pub fn link_file_in(
         // A TypeScript namespace member, settled by scope: the callee is
         // its definition here, or another file's (cross-file binds it), or
         // nothing callable. None of the readings by name below applies.
+        // Where another file holds some of the definitions, cross-file
+        // binds the call to all of them at once.
+        let by_place =
+            crate::modules::SETTLED_BY_PLACE.contains(&facts.language.as_str());
         let settled: Option<Vec<(u32, &DefRecord)>> = facts.ns_calls.get(&ri).map(|ns| {
+            if by_place && ns.defs.iter().any(|(file, _)| *file != facts.file) {
+                return Vec::new();
+            }
             ns.defs
                 .iter()
                 .filter(|(file, _)| *file == facts.file)
                 .filter_map(|(_, start)| defs_at.get(start))
                 .flatten()
                 .map(|&i| (i, &facts.definitions[i as usize]))
-                .filter(|(_, d)| d.qualified_name == ns.qn)
+                .filter(|(_, d)| by_place || d.qualified_name == ns.qn)
                 .collect()
         });
         let ns_hidden = facts.ns_hidden.contains_key(&ri);
@@ -2525,7 +2532,8 @@ pub fn link_file_in(
         if let Some(settled) = settled {
             candidates = settled;
             (shadowed_by_local, lexically_hidden) = (false, false);
-            (member_doubt, dispatch_guess) = (false, false);
+            member_doubt = facts.ns_calls.get(&ri).is_some_and(|ns| ns.doubtful);
+            dispatch_guess = false;
             methods_out_of_scope = 0;
         }
         match candidates.as_slice() {
@@ -2641,6 +2649,7 @@ pub fn link_file_in(
                 if (src.is_some() || module_src.is_some())
                     && binds_same_name_set(&facts.language)
                     && (looked_up
+                        || by_place && facts.ns_calls.contains_key(&ri)
                         || rest
                             .iter()
                             .all(|(_, d)| d.qualified_name == first.qualified_name)) =>

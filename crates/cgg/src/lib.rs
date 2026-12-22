@@ -1127,6 +1127,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             }
         }
         cgg_lang::plugins::r::expand_source_dirs(&mut r_facts);
+        cgg_lang::plugins::r::settle_packages(&mut r_facts, &tree_files);
     }
 
     // Cloudflare Workers RPC: a binding names the class its worker's
@@ -1426,6 +1427,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         let _s = cgg_core::profile::span("resolve::ts-namespaces");
         cgg_resolve::ts_namespaces::settle(&mut all_facts);
     }
+    cgg_resolve::r_packages::settle(&mut all_facts);
     {
         // Per-file and independent: each call only mutates its own facts.
         let _s = cgg_core::profile::span("resolve::type-propagate");

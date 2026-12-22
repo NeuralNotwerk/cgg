@@ -67,7 +67,10 @@ fn stamp_bases(facts: &mut FileFacts) {
         return;
     }
     for d in &mut facts.definitions {
-        let package = d.qualified_name.rsplit_once("::").map_or("main", |(p, _)| p);
+        let package = d
+            .qualified_name
+            .rsplit_once("::")
+            .map_or("main", |(p, _)| p);
         if let Some(b) = bases.get(package) {
             d.base_types.clone_from(b);
         }

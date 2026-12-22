@@ -92,6 +92,7 @@ pub mod jvm_locals;
 pub mod kivy;
 pub mod known_names;
 pub mod lang_bindings;
+pub mod language_modules;
 pub mod lib_api;
 pub mod link;
 pub mod module_scope;

@@ -66,11 +66,11 @@ pub use facts::{
     MODULE_SCOPE_ATTR, MODULE_SCOPE_DEF_INDEX, MacroAlias, MacroInvocation, ManifestDeps,
     ManifestTarget, MarkupBinding, MemberAlias, MemberPtrTake, ModuleType, NameMention,
     NsCall, NsHidden, OBJC_SELECTOR_RECEIVER, OPTION_PAYLOAD_SUFFIX, PARTIAL_DECLARATION,
-    QUALIFIER_SLOT, REASSIGNED_LOCAL, RefRecord, SQL_TRIGGER_ATTR, STRING_REF_HINT,
-    ScopedType, TestRole, TsHiding, TsMemberKind, TsScope, TsScopeMember, TypeSpan,
-    UnifiedDecl, UnreachableRegion, VALUE_REF_HINT, ValueCopy, ViewRef, Vis,
-    first_template_arg, is_declaration_file, last_scope_segment, looks_like_type_name,
-    template_pointee,
+    QUALIFIER_SLOT, REASSIGNED_LOCAL, RPackage, RefRecord, SQL_TRIGGER_ATTR,
+    STRING_REF_HINT, ScopedType, TestRole, TsHiding, TsMemberKind, TsScope,
+    TsScopeMember, TypeSpan, UnifiedDecl, UnreachableRegion, VALUE_REF_HINT, ValueCopy,
+    ViewRef, Vis, first_template_arg, is_declaration_file, last_scope_segment,
+    looks_like_type_name, template_pointee,
 };
 pub use frameworks::{
     EntryShape, FRAMEWORK_ENTRY_DISCLAIMER, FRAMEWORK_ENTRY_SENTINEL, FrameworkCoverage,

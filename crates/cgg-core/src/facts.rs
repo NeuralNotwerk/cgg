@@ -385,7 +385,8 @@ pub struct DefRecord {
 
     /// Declared inside a conditional statement (PHP `if (!function_exists
     /// ('f')) { function f() … }`): a fallback that exists only when no
-    /// other definition was loaded. Not copied onto the graph.
+    /// other definition was loaded. R: assigned under an `if`. Not copied
+    /// onto the graph.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub conditional: bool,
 
@@ -755,6 +756,22 @@ pub struct FieldValue {
     pub targets: Vec<(FileId, u32)>,
 }
 
+/// The R package a file belongs to, from the `DESCRIPTION` above it
+/// ([`FileFacts::r_package`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RPackage {
+    /// Its name (`Package:`), as `pkg::f()` writes it.
+    pub name: String,
+    /// The directory of its `DESCRIPTION`, which tells two packages of one
+    /// name apart.
+    pub root: String,
+    /// The place of an `R/` file in the order the package loads them; a
+    /// later file's function replaces an earlier one of its name. `None`
+    /// for a file under `tests/`, which sees the package's functions and
+    /// adds none.
+    pub load_order: Option<u32>,
+}
+
 /// What a call through a TypeScript namespace, or on a Go receiver typed
 /// through struct fields, names ([`FileFacts::ns_calls`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -765,6 +782,20 @@ pub struct NsCall {
     /// Empty when the name is no callable the call can reach: a member the
     /// namespace does not export, or one holding a value (a Go field).
     pub defs: Vec<(FileId, u32)>,
+    /// Something the tree does not show may answer the name instead: the
+    /// edge is never `high`.
+    pub doubtful: bool,
+}
+
+impl NsCall {
+    /// The name `qn` leads to `defs` and nothing else.
+    pub fn new(qn: String, defs: Vec<(FileId, u32)>) -> Self {
+        NsCall {
+            qn,
+            defs,
+            doubtful: false,
+        }
+    }
 }
 
 /// A value a JavaScript/TypeScript file binds inside a function or a block
@@ -1037,9 +1068,18 @@ pub struct FileFacts {
     /// before linking (`cgg_resolve::ts_namespaces`, and `go_fields` for a
     /// Go call on a field's value, `s.db.Get()`), once the references
     /// no longer change places; a call absent here is no namespace's.
+    /// R: the package function a call names (`r_packages`).
     /// In-memory only.
     #[serde(skip)]
     pub ns_calls: HashMap<usize, NsCall>,
+    /// The start bytes of the definitions bound at the file's own level,
+    /// not inside a function or a call's argument, where the plugin tells
+    /// them apart (R).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub module_level_defs: Vec<u32>,
+    /// R: the package the file belongs to, read by the driver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r_package: Option<RPackage>,
     /// Go: the calls whose receiver's declared type is a dependency's
     /// (`s.hc.Do()`, `hc *http.Client`), by index in
     /// [`Self::references`], with the import path. No callable of the tree
@@ -2011,6 +2051,8 @@ impl FileFacts {
             type_spans: Vec::new(),
             ts_scopes: Vec::new(),
             ns_calls: HashMap::new(),
+            module_level_defs: Vec::new(),
+            r_package: None,
             dep_receivers: HashMap::new(),
             field_values: Vec::new(),
             ts_hiding: Vec::new(),

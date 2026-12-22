@@ -216,6 +216,9 @@ pub(crate) struct ModuleIndex<'a> {
     /// TypeScript and Go callables' start bytes, for [`Self::definitions_at`],
     /// and whether each is a function.
     start_of: HashMap<CallableId, (u32, bool)>,
+    /// The callables of [`SETTLED_BY_PLACE`]'s languages, by where they
+    /// start.
+    by_place: HashMap<(FileId, u32), Vec<CallableId>>,
     /// The TypeScript namespaces of the files that write any.
     ts_namespaces: HashMap<FileId, FileNamespaces<'a>>,
     /// Lua: module name's last segment (a file stem, or the directory of
@@ -243,6 +246,11 @@ pub(crate) struct ModuleIndex<'a> {
     owner_members: HashSet<(&'a str, &'a str)>,
 }
 
+/// Languages whose settled calls ([`FileFacts::ns_calls`]) name their
+/// definitions by file and start byte alone: one function's definitions
+/// may be spread over files that spell its qualified name differently.
+pub(crate) const SETTLED_BY_PLACE: &[&str] = &["r"];
+
 fn indexed(lang: &str) -> bool {
     matches!(lang, "javascript" | "typescript" | "python" | "go" | "lua")
 }
@@ -264,6 +272,12 @@ impl<'a> ModuleIndex<'a> {
         };
         let mut per_file: HashMap<FileId, Vec<(u32, u32, CallableId)>> = HashMap::new();
         for c in graph.callables.values() {
+            if SETTLED_BY_PLACE.contains(&c.language.as_str()) {
+                ix.by_place
+                    .entry((c.file, c.start_byte))
+                    .or_default()
+                    .push(c.id);
+            }
             if !indexed(&c.language) {
                 continue;
             }
@@ -1105,6 +1119,11 @@ impl<'a> ModuleIndex<'a> {
     ) -> Vec<CallableId> {
         let mut out: Vec<CallableId> = Vec::new();
         for (file, start) in defs {
+            for id in self.by_place.get(&(*file, *start)).into_iter().flatten() {
+                if !out.contains(id) {
+                    out.push(*id);
+                }
+            }
             for id in self.by_file_qn.get(&(*file, qn)).into_iter().flatten() {
                 if self.start_of.get(id).is_some_and(|(s, _)| s == start)
                     && !out.contains(id)

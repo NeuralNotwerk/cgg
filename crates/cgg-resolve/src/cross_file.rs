@@ -5209,9 +5209,12 @@ pub fn resolve(
                                     )
                             })
                     });
+                let settled_doubt = facts.ns_calls.get(&ri).is_some_and(|c| c.doubtful);
                 let confidence = match &resolved {
                     _ if guessed => Confidence::Low,
-                    _ if untyped_fallback || crate_narrowed => Confidence::Medium,
+                    _ if untyped_fallback || crate_narrowed || settled_doubt => {
+                        Confidence::Medium
+                    }
                     // A definition found by name alone (step 1d), with
                     // nothing anchoring it: in the C family no declaration
                     // in the include closure; in Lua, a function of a
