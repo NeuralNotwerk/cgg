@@ -33033,6 +33033,13 @@ pub fn host_constructs(id: &str, language: &str) -> bool {
     )
 }
 
+/// Test harnesses whose base types count only where the file naming one
+/// imports the harness: every Kotest spec's chain ends in a class declared
+/// with that import, and `FunSpec` is any project's own class elsewhere.
+pub fn test_bases_need_evidence(id: &str, language: &str) -> bool {
+    matches!((id, language), ("kotest", "kotlin"))
+}
+
 /// The bases of [`host_constructs`] rows that name none in `base_types`
 /// because their methods enter by name alone.
 pub fn host_constructed_bases(id: &str, language: &str) -> &'static [&'static str] {

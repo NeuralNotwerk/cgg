@@ -1198,7 +1198,9 @@ pub fn class_base_index(all_facts: &[FileFacts]) -> ClassBases {
             }
         }
         for v in &facts.view_refs {
-            if v.kind != cgg_lang::plugins::CLASS_BASES_KIND {
+            // Groovy's are read by the framework rules only: a class with
+            // no member is no source of inherited fields here.
+            if v.kind != cgg_lang::plugins::CLASS_BASES_KIND || lang == "groovy" {
                 continue;
             }
             let class = v.name.rsplit(['.', ':']).next().unwrap_or(&v.name);

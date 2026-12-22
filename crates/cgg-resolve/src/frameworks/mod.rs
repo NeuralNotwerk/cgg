@@ -1906,9 +1906,11 @@ fn file_in_rule_paths(graph: &Graph, rule: &FrameworkRule, file: FileId) -> bool
 /// Not a test harness: its base classes are reached through the
 /// framework's own subclasses (`django.test.TestCase` is a
 /// `unittest.TestCase`) that no import of the tree names, and its cases
-/// hang off one harness node whatever the file imports.
+/// hang off one harness node whatever the file imports
+/// ([`rules::test_bases_need_evidence`] names the exceptions).
 fn file_scoped(rule: &FrameworkRule) -> bool {
-    rule.kind != TrustKind::Test
+    (rule.kind != TrustKind::Test
+        || rules::test_bases_need_evidence(&rule.id, &rule.language))
         && !rule.detect.is_empty()
         && rules::FILE_SCOPED_EVIDENCE.contains(&rule.language.as_str())
 }

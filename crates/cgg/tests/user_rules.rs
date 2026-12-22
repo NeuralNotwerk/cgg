@@ -389,3 +389,41 @@ fn an_unknown_rule_field_is_still_an_error() {
         .assert()
         .failure();
 }
+
+/// Java: a lambda handed to a user rule's registrar is minted and entered;
+/// one handed to another call, or under a rule of another language, stays
+/// part of its method.
+#[test]
+fn a_java_lambda_is_a_user_registrars_handler() {
+    let body = "package com.ex;\nimport org.acme.bus.Bus;\nclass App {\n  Bus bus;\n\
+                \x20 void setup() {\n    bus.on(\"message\", m -> onMessage(m));\n\
+                \x20   bus.on(\"error\", (e) -> { onError(e); });\n\
+                \x20   bus.off(\"gone\", x -> other(x));\n  }\n\
+                \x20 void onMessage(Object m) { }\n  void onError(Object e) { }\n\
+                \x20 void other(Object x) { }\n}\n";
+    let tmp = TempDir::new().unwrap();
+    write(tmp.path(), "src/App.java", body);
+    for registrar in ["on", "bus.on"] {
+        write(
+            tmp.path(),
+            "rules.toml",
+            &rule("java", "org.acme.bus", registrar, None),
+        );
+        let g = run(tmp.path());
+        assert_eq!(entries(&g).len(), 2, "{g}");
+        let entered = entered(&g);
+        assert!(
+            entered.iter().all(|e| e.contains("handler_at_")) && entered.len() == 2,
+            "{entered:?}"
+        );
+        assert!(!g.contains("handler_at_8"), "{g}");
+    }
+    for (language, registrar) in [("kotlin", "on"), ("java", "queue.on")] {
+        write(
+            tmp.path(),
+            "rules.toml",
+            &rule(language, "org.acme.bus", registrar, None),
+        );
+        assert!(!run(tmp.path()).contains("handler_at_"), "{language}");
+    }
+}
