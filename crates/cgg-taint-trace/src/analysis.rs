@@ -1192,7 +1192,12 @@ pub(crate) fn analyze(
                 let callable_start = callable.start_byte as usize;
                 let callable_end = callable.end_byte as usize;
                 (callable_start <= definition.start && definition.end <= callable_end)
-                    || (definition.start <= callable_start
+                    // A JavaScript or TypeScript callable strictly inside a
+                    // definition is not that definition: a method an
+                    // interface declares has no body, and is no second name
+                    // for the function around it.
+                    || (language == AnalysisLanguage::Python
+                        && definition.start <= callable_start
                         && callable_end <= definition.end)
             })
             .min_by_key(|definition| {
