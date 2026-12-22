@@ -3314,6 +3314,53 @@ const CELERY_SIGNAL_DECORATORS: &[&str] = &[
     "*.user_preload_options.connect",
 ];
 
+/// The Catch2 and doctest macros whose block is a test case, with the
+/// prefixed spellings both libraries offer
+/// (`cgg_core::stdlib::C_FN_DEFINING_MACROS` names the callables).
+const CPP_TEST_CASE_MACROS: &[&str] = &[
+    "TEST_CASE",
+    "SCENARIO",
+    "SCENARIO_METHOD",
+    "CATCH_TEST_CASE",
+    "CATCH_SCENARIO",
+    "CATCH_TEST_CASE_METHOD",
+    "CATCH_TEST_CASE_PERSISTENT_FIXTURE",
+    "CATCH_TEMPLATE_TEST_CASE",
+    "CATCH_TEMPLATE_TEST_CASE_SIG",
+    "CATCH_TEMPLATE_TEST_CASE_METHOD",
+    "CATCH_TEMPLATE_TEST_CASE_METHOD_SIG",
+    "CATCH_TEMPLATE_PRODUCT_TEST_CASE",
+    "CATCH_TEMPLATE_PRODUCT_TEST_CASE_SIG",
+    "CATCH_TEMPLATE_PRODUCT_TEST_CASE_METHOD",
+    "CATCH_TEMPLATE_PRODUCT_TEST_CASE_METHOD_SIG",
+    "CATCH_TEMPLATE_LIST_TEST_CASE",
+    "CATCH_TEMPLATE_LIST_TEST_CASE_METHOD",
+    "DOCTEST_TEST_CASE",
+    "DOCTEST_SCENARIO",
+    "DOCTEST_TEST_CASE_FIXTURE",
+    "DOCTEST_TEST_CASE_TEMPLATE",
+    "DOCTEST_TEST_CASE_TEMPLATE_DEFINE",
+    "DOCTEST_SCENARIO_TEMPLATE",
+    "DOCTEST_SCENARIO_TEMPLATE_DEFINE",
+    "TEST_CASE_METHOD",
+    "TEST_CASE_PERSISTENT_FIXTURE",
+    "TEMPLATE_TEST_CASE",
+    "TEMPLATE_TEST_CASE_SIG",
+    "TEMPLATE_TEST_CASE_METHOD",
+    "TEMPLATE_TEST_CASE_METHOD_SIG",
+    "TEMPLATE_PRODUCT_TEST_CASE",
+    "TEMPLATE_PRODUCT_TEST_CASE_SIG",
+    "TEMPLATE_PRODUCT_TEST_CASE_METHOD",
+    "TEMPLATE_PRODUCT_TEST_CASE_METHOD_SIG",
+    "TEMPLATE_LIST_TEST_CASE",
+    "TEMPLATE_LIST_TEST_CASE_METHOD",
+    "TEST_CASE_FIXTURE",
+    "TEST_CASE_TEMPLATE",
+    "TEST_CASE_TEMPLATE_DEFINE",
+    "SCENARIO_TEMPLATE",
+    "SCENARIO_TEMPLATE_DEFINE",
+];
+
 pub const SPECS: &[RuleSpec] = &[
     // ---------------------------------------------------------------
     // Python
@@ -20273,7 +20320,15 @@ pub const SPECS: &[RuleSpec] = &[
         // tree-sitter-cpp reads `TEST(Suite, Name) { … }` as a function
         // definition named for the macro. Name-only, so it applies only
         // in a test file or one that includes gtest.
-        methods: &["TEST", "TEST_F", "TEST_P", "TYPED_TEST", "TYPED_TEST_P"],
+        methods: &[
+            "TEST",
+            "TEST_F",
+            "TEST_P",
+            "TYPED_TEST",
+            "TYPED_TEST_P",
+            "GTEST_TEST",
+            "GTEST_TEST_F",
+        ],
         string_targets: false,
         node: true,
         gap: "",
@@ -20299,6 +20354,62 @@ pub const SPECS: &[RuleSpec] = &[
             "TearDownTestSuite",
             "SetUpTestCase",
             "TearDownTestCase",
+        ],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // `AddGlobalTestEnvironment(new Env)` and `listeners.Append(new L)`:
+    // gtest calls the hooks of both around the run.
+    RuleSpec {
+        id: "gtest-environment",
+        language: "cpp",
+        kind: TrustKind::Test,
+        detect: &["gtest", "gmock", "gtest/gtest.h", "gmock/gmock.h"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["testing::Environment"],
+        methods: &["SetUp", "TearDown"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "gtest-listener",
+        language: "cpp",
+        kind: TrustKind::Test,
+        detect: &["gtest", "gmock", "gtest/gtest.h", "gmock/gmock.h"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "testing::TestEventListener",
+            "testing::EmptyTestEventListener",
+        ],
+        methods: &[
+            "OnTestProgramStart",
+            "OnTestIterationStart",
+            "OnEnvironmentsSetUpStart",
+            "OnEnvironmentsSetUpEnd",
+            "OnTestSuiteStart",
+            "OnTestCaseStart",
+            "OnTestStart",
+            "OnTestDisabled",
+            "OnTestPartResult",
+            "OnTestEnd",
+            "OnTestSuiteEnd",
+            "OnTestCaseEnd",
+            "OnEnvironmentsTearDownStart",
+            "OnEnvironmentsTearDownEnd",
+            "OnTestIterationEnd",
+            "OnTestProgramEnd",
         ],
         string_targets: false,
         node: true,
@@ -20343,6 +20454,10 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // Catch2 and doctest: the plugin names a case `<MACRO>_at_<line>` and
+    // keeps the invocation as its attribute. Read only in a file that
+    // includes the library ([`evidence_from_includes`]): `TEST_CASE` is
+    // other harnesses' macro and many trees' own.
     RuleSpec {
         id: "cpp-test-macros",
         language: "cpp",
@@ -20353,16 +20468,110 @@ pub const SPECS: &[RuleSpec] = &[
             "catch2",
             "catch.hpp",
             "catch_all.hpp",
+            "catch_amalgamated.hpp",
+            "catch_test_macros.hpp",
         ],
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: NONE,
+        attributes: CPP_TEST_CASE_MACROS,
+        registrars: &["METHOD_AS_TEST_CASE", "REGISTER_TEST_CASE"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "cgg reads a Catch2 or doctest case only as `TEST_CASE(\"…\") { … }` and the forms like it, in a file that includes the library. doctest's TEST_CASE_CLASS, written in a class body, is not read, and a case whose macro is wrapped in a macro of the tree's own is not entered. Grep for TEST_CASE_CLASS and for `#define` lines naming TEST_CASE, and treat those bodies as live.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Criterion (C): `Test(suite, name) { … }` is a function the C plugin
+    // names `suite::name`, the invocation its attribute.
+    RuleSpec {
+        id: "criterion-c",
+        language: "c",
+        kind: TrustKind::Test,
+        detect: &["criterion"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["Test", "ParameterizedTest", "ParameterizedTestParameters", "Theory"],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "doctest and Catch2 declare a test with a macro whose argument is a STRING. cgg reads TEST_CASE(\"name\"), TEST_CASE_METHOD, SCENARIO and doctest's TEST_CASE_TEMPLATE and TEST_CASE_FIXTURE bodies as callables named <MACRO>_at_<line> (the calls inside them are edges, so what they call is live), but no rule mints a test entry for them, so the blocks themselves appear among dead-code findings; SUBCASE and SECTION blocks are part of their case, and Catch2's TEMPLATE_TEST_CASE, TEST_SUITE wrappers and other forms are not read at all. Grep for `TEMPLATE_TEST_CASE(` and treat each such block, and every function it reaches, as live.",
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Unity (ThrowTheSwitch) and its fixture add-on: `RUN_TEST(f)` runs a
+    // case, `setUp`/`tearDown` run around each, and ESP-IDF registers its
+    // `TEST_CASE("…", "[tag]") { … }`.
+    RuleSpec {
+        id: "unity",
+        language: "c",
+        kind: TrustKind::Test,
+        detect: &["unity.h", "unity_fixture.h", "unity_test_runner.h"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &[
+            "TEST",
+            "IGNORE_TEST",
+            "TEST_SETUP",
+            "TEST_TEAR_DOWN",
+            "TEST_GROUP_RUNNER",
+            "TEST_CASE",
+            "TEST_CASE_MULTIPLE_STAGES",
+            "TEST_CASE_MULTIPLE_DEVICES",
+        ],
+        registrars: &["RUN_TEST"],
+        base_types: NONE,
+        methods: &["setUp", "tearDown", "suiteSetUp", "suiteTearDown"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "unity",
+        language: "cpp",
+        kind: TrustKind::Test,
+        detect: &["unity.h", "unity_fixture.h", "unity_test_runner.h"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["TEST_CASE"],
+        registrars: &["RUN_TEST"],
+        base_types: NONE,
+        methods: &["setUp", "tearDown", "suiteSetUp", "suiteTearDown"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Linux: a symbol exported to loadable modules, whose callers need not
+    // be in the tree. The macro is read only in a file including a
+    // `linux/` header; the kernel's own files reach `linux/export.h`
+    // through others.
+    RuleSpec {
+        id: "linux-export",
+        language: "c",
+        kind: TrustKind::Public,
+        detect: &["linux"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "EXPORT_SYMBOL",
+            "EXPORT_SYMBOL_GPL",
+            "EXPORT_SYMBOL_NS",
+            "EXPORT_SYMBOL_NS_GPL",
+            "EXPORT_SYMBOL_FOR_MODULES",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -32761,7 +32970,11 @@ pub fn methods_case_sensitive(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
         ("gtest", "cpp")
-            | ("gtest-fixture", "cpp")
+            | (
+                "gtest-fixture" | "gtest-environment" | "gtest-listener",
+                "cpp"
+            )
+            | ("unity", "c" | "cpp")
             | ("libfuzzer", "c" | "cpp")
             | (_, "go")
             | ("boost-test", "cpp")
@@ -33226,6 +33439,8 @@ pub fn methods_are_free_functions(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
         ("arduino", "c" | "cpp")
+            // Unity's `setUp`, never a CppUnit fixture's.
+            | ("unity", "c" | "cpp")
             | ("glsl-shader", "glsl")
             // `setUpModule`, never a class's method of that name.
             | ("py-unittest-module", "python")
@@ -33471,14 +33686,34 @@ pub fn attributes_yield_to(id: &str, language: &str) -> &'static [&'static str] 
 /// framework's own rule covers the app, and most apps declare none of
 /// these (a Flask app with no `@app.cli.command` has no CLI to miss).
 pub fn silent_when_empty(id: &str, language: &str) -> bool {
-    matches!((id, language), ("flask-cli" | "sphinx-extension", "python"))
+    matches!(
+        (id, language),
+        ("flask-cli" | "sphinx-extension", "python")
+            // A program including `<linux/input.h>` exports no symbol, and
+            // most gtest suites declare no environment or listener.
+            | ("linux-export", "c")
+            | ("gtest-environment" | "gtest-listener", "cpp")
+    )
 }
 
 /// Rules whose attributes count only in a file carrying the rule's own
 /// evidence, even in a language whose attributes are not import-scoped:
 /// HIP's `__global__` is also CUDA's.
 pub fn attributes_need_file_evidence(id: &str, language: &str) -> bool {
-    matches!((id, language), ("hip", "cpp"))
+    matches!((id, language), ("hip", "cpp")) || evidence_from_includes(id, language)
+}
+
+/// C and C++ rules whose macros and hooks are common names (`TEST_CASE`,
+/// `Test`, `setUp`), read only in a file that includes the library: by its
+/// own `#include`, one whose path ends in the header (a vendored
+/// `external/catch.hpp`), or one anywhere in its `#include "…"` closure.
+pub fn evidence_from_includes(id: &str, language: &str) -> bool {
+    matches!(
+        (id, language),
+        ("cpp-test-macros", "cpp")
+            | ("criterion-c" | "linux-export", "c")
+            | ("unity", "c" | "cpp")
+    )
 }
 
 /// Imports that hand a file to another framework: a rule sharing verbs
@@ -33664,7 +33899,7 @@ pub fn methods_need_file_evidence(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
         ("vue-lifecycle", "javascript" | "typescript") | ("sphinx-extension", "python")
-    )
+    ) || evidence_from_includes(id, language)
 }
 
 /// Registrar verbs whose first argument is the handler, never a string:
@@ -34289,7 +34524,7 @@ pub fn test_file_suffix(id: &str, language: &str) -> Option<&'static str> {
 /// `std::`, while `bus.signal(3, on_event)` is a method of the program's.
 pub fn registrar_qualifiers(id: &str, language: &str) -> Option<&'static [&'static str]> {
     match (id, language) {
-        ("c-callbacks", "c") => Some(&[""]),
+        ("c-callbacks" | "linux-export", "c") => Some(&[""]),
         ("cpp-callbacks", "cpp") => Some(&["", "std"]),
         // Imported functions called bare (`onMounted(…)`, `watch(…)`,
         // `defineEventHandler(…)`): `fs.watch(p, cb)` and

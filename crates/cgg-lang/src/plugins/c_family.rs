@@ -64,8 +64,22 @@ pub(crate) fn fn_macro_def(
             let (s, c) = (ident(0)?, ident(1)?);
             (c.clone(), format!("{s}::{c}"), DefVariant::FreeFunction)
         }
+        FnMacroNaming::ParamsSuiteCase => {
+            let (s, c) = (ident(1)?, ident(2)?);
+            (c.clone(), format!("{s}::{c}"), DefVariant::FreeFunction)
+        }
+        FnMacroNaming::SuiteCaseSuffix(suffix) => {
+            let (s, c) = (ident(0)?, format!("{}{suffix}", ident(1)?));
+            (c.clone(), format!("{s}::{c}"), DefVariant::FreeFunction)
+        }
+        FnMacroNaming::Symbol(prefix, suffix) => {
+            let n = format!("{prefix}{}{suffix}", ident(0)?);
+            (n.clone(), n, DefVariant::FreeFunction)
+        }
         FnMacroNaming::Described => {
-            if !parts.iter().any(|p| p.trim_start().starts_with('"')) {
+            // Catch2 and doctest take an anonymous `TEST_CASE() { … }`.
+            let anonymous = cpp && inner.trim().is_empty();
+            if !anonymous && !parts.iter().any(|p| p.trim_start().starts_with('"')) {
                 return None;
             }
             let n = format!("{macro_name}_at_{line}");
@@ -321,10 +335,12 @@ const NOT_A_TYPE_BEFORE: &[&str] = &[
 /// The same-length rewrite `parse_source` hands the grammar, or `None`
 /// when nothing needs blanking.
 pub(crate) fn parse_rewrite(src: &[u8], cpp: bool) -> Option<Vec<u8>> {
-    // Cheap pre-check: nothing macro-cased at all means nothing to do.
+    // Cheap pre-check: nothing macro-cased at all, and no Criterion case
+    // with parameters, means nothing to do.
     if !src
         .windows(2)
         .any(|w| w[0].is_ascii_uppercase() && w[1].is_ascii_uppercase())
+        && (cpp || !src.windows(8).any(|w| matches!(w, b"Theory((" | b"zedTest(")))
     {
         return None;
     }
@@ -337,6 +353,9 @@ pub(crate) fn parse_rewrite(src: &[u8], cpp: bool) -> Option<Vec<u8>> {
         // `class X_API Name :` / `class X_API Name {` / `class X_API Name final`.
         if cpp && is_ident(i) && matches!(text(&toks[i]), "class" | "struct") {
             class_head_macros(src, &toks, i + 1, &mut blank);
+        }
+        if is_ident(i) && punct(i + 1, b'(') {
+            test_macro_args(src, &toks, i, cpp, &mut blank);
         }
         if !is_ident(i) || !is_macro_case(text(&toks[i])) {
             continue;
@@ -386,7 +405,7 @@ pub(crate) fn parse_rewrite(src: &[u8], cpp: bool) -> Option<Vec<u8>> {
     }
     let mut out = src.to_vec();
     for (s, e) in blank {
-        for b in &mut out[s..e] {
+        for b in out[s..e].iter_mut().filter(|b| **b != b'\n') {
             *b = b' ';
         }
     }
@@ -394,6 +413,73 @@ pub(crate) fn parse_rewrite(src: &[u8], cpp: bool) -> Option<Vec<u8>> {
         out[at] = b';';
     }
     Some(out)
+}
+
+/// Blanks what the grammar cannot read in the arguments of the test-case
+/// macro at token `i`, so the block after it stays a block:
+///
+/// - the type arguments after a described case's string
+///   (`TEMPLATE_TEST_CASE("adds", "[math]", int, float) {`), which read as
+///   the start of a declaration and swallow the items that follow;
+/// - a Criterion case's parameters, its first argument
+///   (`Theory((int a, int b), suite, name) {`).
+fn test_macro_args(
+    src: &[u8],
+    toks: &[T],
+    i: usize,
+    cpp: bool,
+    blank: &mut Vec<(usize, usize)>,
+) {
+    let punct = |i: usize, p: u8| toks.get(i).is_some_and(|t| t.kind == Tok::Punct(p));
+    let name = std::str::from_utf8(&src[toks[i].start..toks[i].end]).unwrap_or("");
+    let naming = fn_defining_macro(name, cpp);
+    let params_first = naming == Some(FnMacroNaming::ParamsSuiteCase);
+    if !params_first && !(cpp && naming == Some(FnMacroNaming::Described)) {
+        return;
+    }
+    // The macro's closing parenthesis, and the end of its first argument.
+    let (mut depth, mut comma, mut close) = (0usize, None, None);
+    for (k, t) in toks.iter().enumerate().skip(i + 1) {
+        match t.kind {
+            Tok::Punct(b'(') => depth += 1,
+            Tok::Punct(b')') => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(k);
+                    break;
+                }
+            }
+            Tok::Punct(b',') if depth == 1 => {
+                comma.get_or_insert(t.end);
+            }
+            Tok::Punct(b';') => return,
+            _ => {}
+        }
+    }
+    let Some(close) = close.filter(|k| punct(k + 1, b'{')) else {
+        return;
+    };
+    if params_first {
+        blank.extend(comma.map(|end| (toks[i + 1].end, end)));
+        return;
+    }
+    // A plain `TEST_CASE("adds", "[math]")` reads as a call already; only
+    // identifiers after the string can be types.
+    let args = &src[toks[i + 1].end..toks[close].start];
+    let Some(open) = args.iter().position(|b| *b == b'"') else {
+        return;
+    };
+    let mut end = open + 1;
+    while end < args.len() && args[end] != b'"' {
+        end += if args[end] == b'\\' { 2 } else { 1 };
+    }
+    let from = toks[i + 1].end + end + 1;
+    if toks[i + 2..close]
+        .iter()
+        .any(|t| t.kind == Tok::Ident && t.start >= from)
+    {
+        blank.push((from, toks[close].start));
+    }
 }
 
 /// Blanks the macros of a class head from token `i`, the one after the
@@ -614,10 +700,9 @@ pub(crate) fn fn_macro_block(node: Node, src: &[u8], cpp: bool) -> Option<FnMacr
     }
     let mut a = node.parent();
     while let Some(p) = a {
-        if matches!(
-            p.kind(),
-            "compound_statement" | "function_definition" | "lambda_expression"
-        ) {
+        if matches!(p.kind(), "function_definition" | "lambda_expression")
+            || p.kind() == "compound_statement" && !(cpp && is_test_suite_block(p, src))
+        {
             return None;
         }
         a = p.parent();
@@ -629,6 +714,18 @@ pub(crate) fn fn_macro_block(node: Node, src: &[u8], cpp: bool) -> Option<FnMacr
         node.start_position().row as u32 + 1,
         cpp,
     )
+}
+
+/// Whether the block `body` is the one of a macro that groups test cases
+/// (`TEST_SUITE("math") { … }`), so what it holds is at item position.
+fn is_test_suite_block(body: Node, src: &[u8]) -> bool {
+    body.prev_named_sibling()
+        .filter(|s| s.kind() == "expression_statement")
+        .and_then(|s| s.named_child(0))
+        .filter(|c| c.kind() == "call_expression")
+        .and_then(|c| c.child_by_field_name("function"))
+        .and_then(|f| f.utf8_text(src).ok())
+        .is_some_and(|f| cgg_core::stdlib::CPP_TEST_SUITE_MACROS.contains(&f))
 }
 
 #[cfg(test)]

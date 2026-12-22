@@ -252,6 +252,19 @@ impl<'a> CWalker<'a> {
                     node.start_position().row as u32 + 1,
                     false,
                 )
+            })
+            .or_else(|| {
+                // One argument reads as a type and a parenthesised name:
+                // `TEST_SETUP(Led) { … }`.
+                let ty = node
+                    .child_by_field_name("type")
+                    .filter(|_| decl.kind() == "parenthesized_declarator")?;
+                super::c_family::fn_macro_def(
+                    self.text(ty),
+                    self.text(decl),
+                    node.start_position().row as u32 + 1,
+                    false,
+                )
             });
         let (name, qualified, variant, attributes) = match macro_def {
             Some(d) => (d.simple, d.qualified, d.variant, vec![d.attribute]),

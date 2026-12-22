@@ -660,7 +660,9 @@ impl Detection {
             }
 
             for (ri, rule) in candidates {
-                let mut hit = import_hits.contains(ri);
+                let mut hit = import_hits.contains(ri)
+                    || (rules::evidence_from_includes(&rule.id, &rule.language)
+                        && includes_vendored(f, &rule.detect));
                 if hit {
                     imported_rules.insert((rule.id.clone(), rule.language.clone()));
                 }
@@ -917,19 +919,25 @@ impl Detection {
             .iter()
             .filter(|r| {
                 matches!(r.language.as_str(), "c" | "cpp")
-                    && !r.registrars.is_empty()
-                    && rules::registrars_need_file_evidence(&r.id, &r.language)
+                    && (!r.registrars.is_empty()
+                        && rules::registrars_need_file_evidence(&r.id, &r.language)
+                        || rules::evidence_from_includes(&r.id, &r.language))
             })
             .collect();
         if !gated.is_empty() {
             let calls_verb = |f: &FileFacts, r: &FrameworkRule| {
                 f.language == r.language
                     && !file_hits.contains(&(r.id.clone(), r.language.clone(), f.file))
-                    && f.references.iter().any(|x| {
+                    && (f.references.iter().any(|x| {
                         r.registrars
                             .iter()
                             .any(|v| v == &x.name || x.context.ends_with(v.as_str()))
-                    })
+                    }) || f.definitions.iter().any(|d| {
+                        r.methods.contains(&d.simple_name)
+                            || d.attributes.iter().any(|a| {
+                                r.attributes.iter().any(|m| m == attribute_key(a))
+                            })
+                    }))
             };
             let want = |f: &FileFacts| gated.iter().any(|r| calls_verb(f, r));
             let closures = crate::cross_file::c_include_closures(facts, &want);
@@ -937,6 +945,9 @@ impl Detection {
                 let by_id: HashMap<FileId, &FileFacts> =
                     facts.iter().map(|f| (f.file, f)).collect();
                 let names = |f: &FileFacts, r: &FrameworkRule| {
+                    if rules::evidence_from_includes(&r.id, &r.language) {
+                        return includes_vendored(f, &r.detect);
+                    }
                     f.imports.iter().any(|imp| {
                         let raw = imp
                             .path
@@ -964,7 +975,15 @@ impl Detection {
                         }
                     }
                 }
-                file_hits.extend(found);
+                for (id, language, file) in found {
+                    // No file of the rule's own language need name the
+                    // library itself (`.cpp` cases over a `.h` that does).
+                    if rules::evidence_from_includes(&id, &language) {
+                        beyond_path.insert((id.clone(), language.clone()));
+                        *hits.entry((id.clone(), language.clone())).or_default() += 1;
+                    }
+                    file_hits.insert((id, language, file));
+                }
             }
         }
 
@@ -1754,6 +1773,19 @@ fn prefix_keys(path: &str) -> impl Iterator<Item = &str> {
             .filter(|&(i, c)| matches!(c, '.' | '/' | ':' | '\\') || (c == '@' && i > 0))
             .map(move |(i, _)| &path[..i]),
     )
+}
+
+/// Whether a C or C++ file includes one of the headers `detect` names,
+/// directly or under a directory of its own (`external/catch.hpp`,
+/// `../unity/unity.h`): `detect` matches the include from some path
+/// segment on.
+fn includes_vendored(f: &FileFacts, detect: &[String]) -> bool {
+    f.imports.iter().any(|imp| {
+        let raw = imp.path.trim();
+        std::iter::once(raw)
+            .chain(raw.match_indices('/').map(|(i, _)| &raw[i + 1..]))
+            .any(|tail| detect.iter().any(|p| import_matches(tail, p)))
+    })
 }
 
 /// The predicate the prefix index replaces. Kept as the definition of
@@ -3906,11 +3938,15 @@ impl BaseTypeIndex {
         } else {
             HashMap::new()
         };
+        let cpp_types = cpp_declared_types(facts, language);
         let expand_in = |f: &FileFacts, declared: &[String]| -> Vec<String> {
             let mut out = match php.get(&f.file) {
                 Some(names) => names.expand(declared),
                 None => declared.to_vec(),
             };
+            if language == "cpp" && !f.cpp_using.is_empty() {
+                cpp_using_bases(f, declared, &cpp_types, &mut out);
+            }
             if !aliases.is_empty() {
                 for d in declared {
                     let bare = d.split(['<', '(']).next().unwrap_or(d).trim();
@@ -4041,6 +4077,50 @@ impl BaseTypeIndex {
             by_owner,
             outside_overrides: outside_overrides(facts, language),
             closed,
+        }
+    }
+}
+
+/// The names of the C++ classes the tree declares, when some file opens a
+/// namespace (`using namespace testing;`): see [`cpp_using_bases`].
+fn cpp_declared_types<'a>(facts: &'a [FileFacts], language: &str) -> HashSet<&'a str> {
+    let own = || facts.iter().filter(|f| f.language == language);
+    if language != "cpp" || !own().any(|f| f.cpp_using.iter().any(|u| u.directive)) {
+        return HashSet::new();
+    }
+    own()
+        .flat_map(|f| &f.classes)
+        .map(|c| last_segment(&c.class_qn))
+        .collect()
+}
+
+/// Adds to `out` the qualified spelling of each base a C++ file writes bare
+/// through a `using`: under `using ::testing::Test;` the base `Test` is
+/// `testing::Test`. Under `using namespace testing;` it is too, unless the
+/// tree declares a class of that name.
+fn cpp_using_bases(
+    f: &FileFacts,
+    declared: &[String],
+    tree_types: &HashSet<&str>,
+    out: &mut Vec<String>,
+) {
+    for d in declared {
+        let bare = d.split('<').next().unwrap_or(d).trim();
+        if bare.contains("::") {
+            continue;
+        }
+        for u in f.cpp_using.iter().filter(|u| u.block.is_none()) {
+            let path = u.path.trim_start_matches("::");
+            let full = if u.directive && !tree_types.contains(bare) {
+                format!("{path}::{bare}")
+            } else if !u.directive && path.contains("::") && last_segment(path) == bare {
+                path.to_string()
+            } else {
+                continue;
+            };
+            if !out.contains(&full) {
+                out.push(full);
+            }
         }
     }
 }
@@ -6372,6 +6452,10 @@ fn match_registrars(
             // The generic guards a user rule gets (built-in rules opt into
             // each by id): see `user_rule_refuses`.
             if user_rule_refuses(graph, rule, gf, gr, verb, receiverless, evidence) {
+                continue;
+            }
+            // A macro read only where the library is included.
+            if rules::evidence_from_includes(&rule.id, &rule.language) && !carries {
                 continue;
             }
             // Verbs that are a library's only bare or through its
