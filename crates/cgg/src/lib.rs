@@ -517,6 +517,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // `lombok.config` files by directory, for the Java plugin's Lombok
     // naming defaults.
     let lombok_files = lombok_configs(&outcome.candidates);
+    // The `using`s each C# project declares for all its files.
+    let cs_usings = langs_enabled("csharp")
+        .then(|| cs_project_usings(&outcome.candidates, &tree_files))
+        .flatten();
     // Jinja/Django templates are read as Python only in a run holding
     // Python (`cgg_lang::jinja`).
     let jinja_on = langs_enabled("python")
@@ -730,6 +734,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     let mut f =
                         p.extract(&ctx, FileId::new(0), &cand.path, &out.tree, &bytes);
                     drop(file_scope);
+                    if lang == "csharp"
+                        && let Some(usings) = &cs_usings
+                    {
+                        usings.apply(&cand.path, &mut f);
+                    }
                     // Where the file sits in the tree, before any pass
                     // reads its path (the bridges below key shaders by
                     // it; the settle passes look for `helpers/` and
@@ -3773,6 +3782,34 @@ fn tag_libraries(
         }
     }
     out
+}
+
+/// The project-wide `using`s of the walked C# sources and project files,
+/// `None` when the walk holds no C# source.
+fn cs_project_usings(
+    candidates: &[cgg_walk::FileCandidate],
+    tree_files: &cgg_lang::TreeFiles,
+) -> Option<cgg_lang::cs_project::ProjectUsings> {
+    use cgg_lang::cs_project as cs;
+    let _s = cgg_core::profile::span("parse::cs-project-usings");
+    let sources: Vec<&std::path::Path> = candidates
+        .iter()
+        .map(|c| c.path.as_path())
+        .filter(|p| cs::is_source(p))
+        .collect();
+    if sources.is_empty() {
+        return None;
+    }
+    let globals: Vec<(&std::path::Path, Vec<cs::Using>)> = sources
+        .par_iter()
+        .map(|p| (*p, cs::global_usings_of(p)))
+        .filter(|(_, u)| !u.is_empty())
+        .collect();
+    Some(cs::ProjectUsings::build(
+        candidates.iter().map(|c| c.path.as_path()),
+        &globals,
+        tree_files,
+    ))
 }
 
 /// Every walked `lombok.config`, parsed, by its directory.

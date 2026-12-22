@@ -180,21 +180,29 @@ impl<'a> FrameworkAnnotations<'a> {
         // attribute: it is the framework's only when each of them (the
         // platform's own aside, which INERT and language markers cover)
         // is under that one framework's prefix.
-        let mut owner = None;
-        for ns in facts
-            .imports
-            .iter()
-            .filter(|i| i.kind == "using" && i.alias.is_empty() && i.visible_at(at))
-            .map(|i| i.path.trim().trim_start_matches("global::"))
-            .filter(|ns| !self.in_tree(ns) && !is_platform_namespace("csharp", ns))
-        {
-            let f = self.framework_of("csharp", &format!("{ns}.{name}"))?;
-            if owner.is_some_and(|o| o != f) {
-                return None;
+        // The project's own `using`s are asked only when the file writes
+        // no such one.
+        for ambient in [false, true] {
+            let mut owner = None;
+            for ns in facts
+                .imports
+                .iter()
+                .filter(|i| i.kind == "using" && i.alias.is_empty() && i.visible_at(at))
+                .filter(|i| i.is_ambient() == ambient)
+                .map(|i| i.path.trim())
+                .filter(|ns| !self.in_tree(ns) && !is_platform_namespace("csharp", ns))
+            {
+                let f = self.framework_of("csharp", &format!("{ns}.{name}"))?;
+                if owner.is_some_and(|o| o != f) {
+                    return None;
+                }
+                owner = Some(f);
             }
-            owner = Some(f);
+            if owner.is_some() {
+                return owner;
+            }
         }
-        owner
+        None
     }
 
     fn in_tree(&self, package: &str) -> bool {

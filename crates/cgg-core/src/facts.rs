@@ -752,6 +752,13 @@ pub struct FileFacts {
     /// source slice with a structural tag. Task 6 consumes these for
     /// scope-aware resolution.
     pub imports: Vec<ImportRecord>,
+    /// C#: the namespaces the project's SDK opens in every file
+    /// (`<ImplicitUsings>`). Kept apart from [`Self::imports`]: they are
+    /// there whether or not the project uses them, so they are evidence
+    /// that a framework is present and never a reason to call another
+    /// import ambiguous.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub implicit_usings: Vec<String>,
     /// Local variable type annotations: (var_name, type_name, scope_byte).
     /// Used by the type propagator to rewrite receiver_hints.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1450,6 +1457,13 @@ impl ImportRecord {
         self.scope
             .is_none_or(|(start, end)| start <= site && site < end)
     }
+
+    /// Whether the file does not write this import: its project declares
+    /// it for every file (a C# `global using` of another file, a
+    /// `<Using>` item of the project file). It has no line.
+    pub fn is_ambient(&self) -> bool {
+        self.kind.starts_with("using") && self.site_line == 0
+    }
 }
 
 /// A local variable with a known type (from explicit declaration).
@@ -1681,6 +1695,7 @@ impl FileFacts {
             definitions: Vec::new(),
             references: Vec::new(),
             imports: Vec::new(),
+            implicit_usings: Vec::new(),
             local_types: Vec::new(),
             assoc_call_locals: Vec::new(),
             module_types: Vec::new(),

@@ -849,7 +849,7 @@ fn symbols_of(doc: &serde_json::Value, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// C#: a project's `global using`s apply in every file below it; a
+/// C#: a project's `global using`s apply in every file of it; a
 /// `Microsoft.*` package is third-party; a typed receiver is attributed
 /// when the file's namespaces come from one third-party library, whatever
 /// `System` namespaces sit beside them; a keyword type is `System`.
@@ -857,6 +857,11 @@ fn symbols_of(doc: &serde_json::Value, name: &str) -> Vec<String> {
 fn csharp_global_usings_and_typed_receivers() {
     let tmp = TempDir::new().unwrap();
     let d = tmp.path();
+    write(
+        d,
+        "src/App/App.csproj",
+        "<Project Sdk=\"Microsoft.NET.Sdk\"/>",
+    );
     write(
         d,
         "src/App/GlobalUsings.cs",

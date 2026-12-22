@@ -1601,6 +1601,46 @@ fn rust_child_module_path(
         .then(|| format!("{own_module}::{path}"))
 }
 
+/// C#: the types of files with a file-scoped `namespace N;`, whose
+/// members' qualified names carry no namespace (`T.Go`, not `N.T.Go`), by
+/// the name those carry, with the namespaces that declare one.
+#[derive(Default)]
+struct CsFileScopedTypes<'a> {
+    namespaces: HashMap<&'a str, std::collections::BTreeSet<&'a str>>,
+}
+
+impl<'a> CsFileScopedTypes<'a> {
+    fn build(facts: &'a [FileFacts]) -> Self {
+        let mut out = Self::default();
+        if !facts.iter().any(|f| {
+            f.language == "csharp" && f.imports.iter().any(|i| i.kind == "using-static")
+        }) {
+            return out;
+        }
+        for f in facts.iter().filter(|f| f.language == "csharp") {
+            let ns = f.packages.first().map_or("", String::as_str);
+            for d in &f.definitions {
+                if let Some((owner, _)) =
+                    crate::names::split_last_segment(&d.qualified_name)
+                {
+                    out.namespaces.entry(owner).or_default().insert(ns);
+                }
+            }
+        }
+        out
+    }
+
+    /// How the members of the type `path` (`N.T`) are spelled, when that
+    /// is `T` and no other namespace declares a `T` spelled so.
+    fn spelled<'p>(&self, path: &'p str) -> Option<&'p str> {
+        path.match_indices('.').find_map(|(i, _)| {
+            let (ns, owner) = (&path[..i], &path[i + 1..]);
+            let declared = self.namespaces.get(owner)?;
+            (declared.len() == 1 && declared.contains(ns)).then_some(owner)
+        })
+    }
+}
+
 /// Resolve call-site references across files using import tables.
 pub fn resolve(
     graph: &Graph,
@@ -2556,6 +2596,7 @@ pub fn resolve(
     // so a call through an import of a dependency is never name-matched
     // onto a workspace callable (FINDINGS A1; see `heads`).
     let vocab = crate::heads::WorkspaceVocab::build(graph, facts);
+    let cs_file_scoped = CsFileScopedTypes::build(facts);
     // Import → file, for calls written through a workspace module
     // (FINDINGS A4/A5; see `modules`).
     let modix = crate::modules::ModuleIndex::build(graph, facts, &vocab);
@@ -2852,7 +2893,14 @@ pub fn resolve(
                         if !imp.alias.is_empty() {
                             module_aliases.insert(imp.alias.clone(), full.to_string());
                         } else if let Some(last) = full.rsplit('.').next() {
-                            module_aliases.insert(last.to_string(), full.to_string());
+                            // The file's own come first, and win.
+                            if imp.is_ambient() {
+                                module_aliases
+                                    .entry(last.to_string())
+                                    .or_insert_with(|| full.to_string());
+                            } else {
+                                module_aliases.insert(last.to_string(), full.to_string());
+                            }
                         }
                     }
                     "using-static" => {
@@ -2862,6 +2910,8 @@ pub fn resolve(
                         // at resolve time we try `X.Y.<name>` directly.
                         let full = imp.path.trim().to_string();
                         unqualified_prefixes.push(full.clone());
+                        unqualified_prefixes
+                            .extend(cs_file_scoped.spelled(&full).map(str::to_string));
                         direct_imports
                             .entry("__using_static__".into())
                             .or_default()
@@ -19095,7 +19145,7 @@ mod tests {
         );
         assert!(dsts.is_empty(), "{dsts:?}");
         assert_eq!(why, vec![external("Path")]);
-        // Imported by a `using`, or by a `global using` anywhere.
+        // Imported by a `using`, the file's own or its project's.
         let (dsts, _) = ext_case(
             "csharp",
             t,
@@ -19105,16 +19155,17 @@ mod tests {
             vec![],
         );
         assert_eq!(dsts, vec!["Acme.Util.Path.Combine".to_string()]);
-        let mut globals =
-            facts_for(9, "GlobalUsings.cs", "csharp", vec![], vec![], vec![]);
-        globals.imports = vec![import("using", "global using Acme.Util", "")];
+        let ambient = ImportRecord {
+            site_line: 0,
+            ..import("using", "Acme.Util", "")
+        };
         let (dsts, _) = ext_case(
             "csharp",
             t,
             caller,
             vec![call("Combine", "Path")],
+            vec![ambient],
             vec![],
-            vec![globals],
         );
         assert_eq!(dsts, vec!["Acme.Util.Path.Combine".to_string()]);
     }

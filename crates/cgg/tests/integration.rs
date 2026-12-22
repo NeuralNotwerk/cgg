@@ -36,6 +36,7 @@ pub mod channels_trpc;
 pub mod cli;
 pub mod cli_surface;
 pub mod confidence;
+pub mod cs_project_usings;
 pub mod csharp_di;
 pub mod deep_nesting;
 pub mod deploy_templates;
