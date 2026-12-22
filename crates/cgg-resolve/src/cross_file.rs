@@ -2658,6 +2658,13 @@ pub fn resolve(
             let _sp_file = cgg_core::profile::span("xfile::per-file");
             let mut out = CrossFileOutput::default();
             let lang = facts.language.clone();
+            // PHP: `$this-><name>` of every property with a written type.
+            let php_typed_fields: std::collections::HashSet<&str> = facts
+                .local_types
+                .iter()
+                .filter(|_| lang == "php")
+                .map(|lt| lt.var_name.as_str())
+                .collect();
             // Zig: an `@import` bound to no name of its own
             // (`const f = @import("x.zig").f;`) still makes the file one
             // that imports, for step 1d's gate.
@@ -4529,6 +4536,15 @@ pub fn resolve(
                     } else {
                         resolved
                     };
+                let resolved = resolved.or_else(|| {
+                    (lang == "php"
+                        && external.is_none()
+                        && refused_module.is_none()
+                        && !php_typed_fields.contains(r.receiver_hint.as_str()))
+                    .then(|| php_lone_method(graph, r, caller_qn, &by_simple, &stub_ids))
+                    .flatten()
+                    .map(|c| vec![c])
+                });
                 // An overload set (or any several candidates) the call's
                 // argument count can tell apart.
                 // Several lookups keep one callable per qualified name
@@ -8057,6 +8073,64 @@ const IMPORT_NAMED_BY_NAME_LANGS: &[&str] = &[
     "go",
     "php",
 ];
+
+/// PHP: the one method of the tree an untyped receiver's call can name
+/// (`$helper->describe()`, `$row->owner->label()`), as a guess by name.
+///
+/// PHP programs hold more objects of their libraries' classes than most,
+/// so several same-named methods bind nothing: only a name one class of
+/// the tree declares, callable from here (never another class's `private`
+/// or `protected` method), and not one PHP's own classes answer
+/// (`stdlib::PHP_UNTYPED_BUILTIN_METHODS`). The caller rules out a
+/// receiver whose declared type the tree does not know.
+fn php_lone_method(
+    graph: &Graph,
+    r: &cgg_core::RefRecord,
+    caller_qn: Option<&str>,
+    by_simple: &HashMap<(String, String), Vec<CallableId>>,
+    stub_ids: &std::collections::HashSet<CallableId>,
+) -> Option<CallableId> {
+    let path = r.receiver_hint.strip_prefix('$')?;
+    if r.value_ref
+        || r.typed_receiver
+        || !path
+            .split("->")
+            .map(|s| s.trim_end_matches('?'))
+            .all(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        || cgg_core::stdlib::PHP_UNTYPED_BUILTIN_METHODS
+            .contains(&r.name.to_ascii_lowercase().as_str())
+    {
+        return None;
+    }
+    let caller_owner = caller_qn.and_then(owner_from_qn);
+    let methods: Vec<CallableId> = by_simple
+        .get(&("php".to_string(), r.name.clone()))?
+        .iter()
+        .copied()
+        .filter(|c| {
+            graph.callables.get(c).is_some_and(|n| {
+                let owner = owner_from_qn(&n.qualified_name);
+                owner.is_some()
+                    && (owner == caller_owner
+                        || !n
+                            .signature_hint
+                            .split('(')
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .any(|w| matches!(w, "private" | "protected")))
+            })
+        })
+        .collect();
+    match methods.as_slice() {
+        [one] => Some(*one),
+        _ => {
+            // An interface's declaration beside its one implementation.
+            let mut bodies = methods.iter().filter(|c| !stub_ids.contains(c));
+            bodies.next().copied().filter(|_| bodies.next().is_none())
+        }
+    }
+}
 
 /// Whether a Ruby class and everything it inherits or mixes in is
 /// declared in the tree.

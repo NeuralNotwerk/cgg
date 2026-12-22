@@ -1,4 +1,4 @@
-//! PHP and Ruby locals built by a construction.
+//! PHP and Ruby locals whose class the code around them settles.
 //!
 //! Neither language declares a local's type, so `$m = new Mid(); $m->run()`
 //! and `m = Mid.new; m.run` left the receiver untyped. A local whose value
@@ -11,7 +11,10 @@
 //!   the end of its block, or to the statement of that block in which the
 //!   name is bound again (the whole statement: it may be a loop).
 //!
-//! Anything else that binds the name (a parameter, a loop or `rescue`
+//! A PHP closure's typed parameter (`function (Blueprint $t)`) and a
+//! `catch (E $e)` variable have the class written there, read the same way.
+//!
+//! Anything else that binds the name (another parameter, a loop or `rescue`
 //! variable, a destructuring, a reference) is a binding of unknown value.
 //! A closure shares its function's names here, so a rebinding on either
 //! side counts for both; a nested function, class or method is a scope of
@@ -23,7 +26,7 @@ use cgg_core::{FileFacts, ScopedType};
 use tree_sitter::Node;
 
 struct Binding {
-    /// The class constructed, when the value is a construction.
+    /// The class of the value, when it is a construction or written.
     ty: Option<String>,
     start: u32,
     end: u32,
@@ -119,6 +122,7 @@ fn text<'s>(n: Node, src: &'s [u8]) -> &'s str {
 
 fn visit(lang: &str, node: Node, src: &[u8], frames: &mut [(usize, Frame)]) {
     let kind = node.kind();
+    let innermost_is_closure = frames.last().is_some_and(|(_, f)| f.closure);
     // A binding of the innermost scope and, from a closure, of the
     // functions around it.
     let mut bind = |name: Node, b: &dyn Fn() -> Binding| {
@@ -195,16 +199,54 @@ fn visit(lang: &str, node: Node, src: &[u8], frames: &mut [(usize, Frame)]) {
                 each_target(n, &mut |t| bind(t, &|| unknown(node)));
             }
         }
-        (
-            "php",
-            "simple_parameter"
-            | "variadic_parameter"
-            | "property_promotion_parameter"
-            | "catch_clause",
-        ) => {
+        ("php", "variadic_parameter" | "property_promotion_parameter") => {
             if let Some(n) = node.child_by_field_name("name") {
                 bind(n, &|| unknown(node));
             }
+        }
+        // A function's own typed parameter is read from its signature; a
+        // closure is no callable, so its parameter is typed here. To the
+        // function around it the name is another variable.
+        ("php", "simple_parameter") => {
+            let Some(n) = node.child_by_field_name("name") else {
+                return;
+            };
+            let ty = php_written_type(node, src);
+            if ty.is_none() || !innermost_is_closure {
+                bind(n, &|| unknown(node));
+                return;
+            }
+            for (i, (_, f)) in frames.iter_mut().rev().enumerate() {
+                let mut b = unknown(node);
+                if i == 0 {
+                    b.ty.clone_from(&ty);
+                }
+                f.bindings
+                    .entry(text(n, src).to_string())
+                    .or_default()
+                    .push(b);
+                if !f.closure {
+                    break;
+                }
+            }
+        }
+        // The caught object, for the handler's block.
+        ("php", "catch_clause") => {
+            let Some(n) = node.child_by_field_name("name") else {
+                return;
+            };
+            let ty = php_written_type(node, src);
+            let body = node.child_by_field_name("body");
+            bind(n, &|| Binding {
+                ty: ty.clone(),
+                start: n.start_byte() as u32,
+                end: n.end_byte() as u32,
+                block: body.map(|b| {
+                    let mut c = b.walk();
+                    let starts = b.named_children(&mut c).map(|s| s.start_byte() as u32);
+                    (b.end_byte() as u32, starts.collect())
+                }),
+            });
         }
         // `use ($m)`: the closure's own copy.
         ("php", "anonymous_function_use_clause") => {
@@ -269,6 +311,12 @@ fn visit(lang: &str, node: Node, src: &[u8], frames: &mut [(usize, Frame)]) {
         }
         _ => {}
     }
+}
+
+/// The one class a PHP parameter or `catch` declares for its variable.
+fn php_written_type(node: Node, src: &[u8]) -> Option<String> {
+    let t = node.child_by_field_name("type")?;
+    crate::plugins::field_type("php", text(t, src), &[])
 }
 
 fn mark_opaque(frames: &mut [(usize, Frame)]) {
@@ -496,6 +544,16 @@ mod tests {
             // A closure's parameter of the name.
             ("$m = new A; $f = function ($m) { /*HERE*/ };", vec!["-"]),
             ("$m = new A; $f = fn() => $m->g(/*HERE*/);", vec!["A"]),
+            // A typed closure parameter, the closure's alone.
+            (
+                "$f = function (?T $m) { /*HERE*/ }; $f = fn(T $m) => g(/*HERE*/); /*HERE*/",
+                vec!["T", "T", "-"],
+            ),
+            ("$f = function (T|U $m) { /*HERE*/ };", vec!["-"]),
+            (
+                "try {} catch (E $m) { /*HERE*/ } catch (F|G $m) { /*HERE*/ } /*HERE*/",
+                vec!["E", "-", "-"],
+            ),
             // A nested function's names are its own.
             (
                 "$m = new A; function g() { /*HERE*/ } /*HERE*/",

@@ -830,6 +830,67 @@ pub fn split_top_level_commas(s: &str) -> Vec<&str> {
 /// bare calls, and a crate's own `err!` macro is a bare call.
 pub const RUST_UNTYPED_ADAPTER_METHODS: &[&str] = &["ok", "err", "as_deref"];
 
+/// Methods of PHP's own classes (`Throwable`, `DateTimeInterface`, `PDO`),
+/// of the test doubles PHPUnit and Mockery build, and the verbs nearly
+/// every collection, repository and request class answers. A call of one through a receiver
+/// the resolver could not type is never bound to a lone in-tree method of
+/// that name. Lowercase.
+pub const PHP_UNTYPED_BUILTIN_METHODS: &[&str] = &[
+    "getmessage",
+    "getcode",
+    "getprevious",
+    "getfile",
+    "getline",
+    "gettrace",
+    "gettraceasstring",
+    "format",
+    "modify",
+    "gettimestamp",
+    "fetch",
+    "fetchall",
+    "fetchcolumn",
+    "execute",
+    "current",
+    "next",
+    "valid",
+    "rewind",
+    "count",
+    "method",
+    "expects",
+    "with",
+    "willreturn",
+    "shouldreceive",
+    "shouldhavereceived",
+    "shouldnotreceive",
+    "andreturn",
+    // Collections, repositories, requests.
+    "add",
+    "all",
+    "clear",
+    "each",
+    "exists",
+    "filter",
+    "find",
+    "first",
+    "get",
+    "getitems",
+    "getquery",
+    "has",
+    "is",
+    "isempty",
+    "keys",
+    "last",
+    "map",
+    "merge",
+    "pop",
+    "push",
+    "random",
+    "remove",
+    "set",
+    "toarray",
+    "values",
+];
+
 /// Methods that hand back an element of a container or a stream rather
 /// than an object of the receiver's own library (`q.get()`, `it.next()`,
 /// `rows.first()`). The `--externals` pass follows a receiver back

@@ -193,3 +193,50 @@ fn a_ruby_constructed_local_reaches_what_its_class_inherits() {
         ]
     );
 }
+
+#[test]
+fn an_untyped_receiver_reaches_the_one_method_of_the_name() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "h.php",
+        r"<?php
+namespace Lib;
+class Helper {
+  function describe() {}
+  private function secret() {}
+  function dup() {}
+  function format() {}
+}
+class Second { function dup() {} }
+interface Sink { function put(); }
+class FileSink implements Sink { function put() {} }
+",
+    );
+    write(
+        tmp.path(),
+        "c.php",
+        r"<?php
+namespace App;
+class C {
+  private \Vendor\Repo $repo;
+  private $plain;
+  function a($h) { $h->describe(); }
+  function b($h) { $h->secret(); $h->dup(); $h->format('Y'); $h->put(); }
+  function c() { $this->repo->describe(); $this->plain->describe(); }
+  function d() { return function (\Vendor\Table $t) { $t->describe(); }; }
+  function e() { try { f(); } catch (\Vendor\Oops $e) { $e->describe(); } }
+  function g($h) { $h->one()->describe(); }
+}
+",
+    );
+    assert_eq!(
+        edges(tmp.path()),
+        [
+            "C::a -> Helper::describe@h.php:4 medium",
+            "C::b -> FileSink::put@h.php:11 medium",
+            // Not through `$repo`, whose class is a dependency's.
+            "C::c -> Helper::describe@h.php:4 medium",
+        ]
+    );
+}
