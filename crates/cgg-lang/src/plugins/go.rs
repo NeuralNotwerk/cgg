@@ -256,7 +256,7 @@ impl<'a> Walker<'a> {
                     // through the registrar it forwards to.
                     let context = self
                         .ctx
-                        .wrapper_registrar(&context)
+                        .wrapper_registrar(&context, node.start_byte() as u32)
                         .map(str::to_string)
                         .unwrap_or(context);
                     let extra =

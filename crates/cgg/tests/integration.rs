@@ -101,6 +101,7 @@ pub mod python_typing;
 pub mod razor;
 pub mod receiver_copies;
 pub mod receiver_scope;
+pub mod registrar_engine;
 pub mod registrar_shapes;
 pub mod resolve;
 pub mod rollup;

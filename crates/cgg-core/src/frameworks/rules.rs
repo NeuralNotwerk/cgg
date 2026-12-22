@@ -67,6 +67,17 @@ pub struct RuleSpec {
 
 const NONE: &[&str] = &[];
 
+/// Mocha's configuration files.
+const MOCHA_CONFIGS: &[&str] = &[
+    ".mocharc.js",
+    ".mocharc.cjs",
+    ".mocharc.mjs",
+    ".mocharc.json",
+    ".mocharc.jsonc",
+    ".mocharc.yml",
+    ".mocharc.yaml",
+];
+
 /// The Swing/AWT contracts whose members the toolkit calls: listener
 /// interfaces and their adapters, models, renderers and editors, and the
 /// components whose painting and sizing hooks it drives (`swing` rows).
@@ -7142,7 +7153,6 @@ pub const SPECS: &[RuleSpec] = &[
             "MapPatch",
             "MapMethods",
             "MapGroup",
-            "MapHub",
         ],
         base_types: NONE,
         methods: NONE,
@@ -8979,7 +8989,7 @@ pub const SPECS: &[RuleSpec] = &[
         kind: TrustKind::Network,
         detect: &["jsr:@std/http", "@std/http", "https://deno.land"],
         detect_paths: NONE,
-        detect_calls: NONE,
+        detect_calls: &["Deno.serve"],
         attributes: NONE,
         registrars: &["serve"],
         base_types: NONE,
@@ -8996,7 +9006,7 @@ pub const SPECS: &[RuleSpec] = &[
         kind: TrustKind::Network,
         detect: &["jsr:@std/http", "@std/http", "https://deno.land"],
         detect_paths: NONE,
-        detect_calls: NONE,
+        detect_calls: &["Deno.serve"],
         attributes: NONE,
         registrars: &["serve"],
         base_types: NONE,
@@ -9656,7 +9666,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &["MapGrpcService"],
         base_types: &["$.$Base"],
         methods: NONE,
         string_targets: false,
@@ -9814,12 +9824,14 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &[
+            "get", "post", "put", "delete", "patch", "head", "options", "all",
+        ],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for tide; routes are registered as `app.at(\"/path\").get(handler)` — also .post/.put/.delete/.patch/.all — nested with `app.at(\"/x\").nest(sub_app)` and wrapped with `app.with(middleware)`. Find the `tide::new()` / `tide::with_state(...)` server value in main, grep for every `.at(` applied to it, and read the handler passed to the verb call that immediately follows; each is an HTTP entry point.",
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -21300,6 +21312,7 @@ pub const SPECS: &[RuleSpec] = &[
             "jest.setup.cjs",
             "jest.setup.mts",
             "jest.setup.cts",
+            "jest.config.json",
         ],
         detect_calls: NONE,
         attributes: NONE,
@@ -21340,7 +21353,7 @@ pub const SPECS: &[RuleSpec] = &[
         language: "javascript",
         kind: TrustKind::Test,
         detect: &["mocha"],
-        detect_paths: &[".mocharc.js", ".mocharc.cjs", ".mocharc.mjs"],
+        detect_paths: MOCHA_CONFIGS,
         detect_calls: NONE,
         attributes: NONE,
         registrars: &[
@@ -21730,6 +21743,7 @@ pub const SPECS: &[RuleSpec] = &[
             "jest.setup.cjs",
             "jest.setup.mts",
             "jest.setup.cts",
+            "jest.config.json",
         ],
         detect_calls: NONE,
         attributes: NONE,
@@ -21770,7 +21784,7 @@ pub const SPECS: &[RuleSpec] = &[
         language: "typescript",
         kind: TrustKind::Test,
         detect: &["mocha"],
-        detect_paths: &[".mocharc.js", ".mocharc.cjs", ".mocharc.mjs"],
+        detect_paths: MOCHA_CONFIGS,
         detect_calls: NONE,
         attributes: NONE,
         registrars: &[
@@ -23763,6 +23777,31 @@ pub const SPECS: &[RuleSpec] = &[
         registrars: &["connect"],
         base_types: NONE,
         methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // A Sphinx extension: `def setup(app)` is called by name when the
+    // module is loaded, and what it hands `app.connect("event", f)` runs
+    // when the build emits the event. A project's own `conf.py` is one too.
+    RuleSpec {
+        id: "sphinx-extension",
+        language: "python",
+        kind: TrustKind::Lifecycle,
+        detect: &["sphinx"],
+        detect_paths: &[
+            "docs/conf.py",
+            "doc/conf.py",
+            "docs/source/conf.py",
+            "doc/source/conf.py",
+        ],
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["app.connect", "app.add_role"],
+        base_types: NONE,
+        methods: &["setup"],
         string_targets: false,
         node: true,
         gap: "",
@@ -27086,7 +27125,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: &["Tool", "McpTool", "McpResource", "McpPrompt", "McpComplete"],
-        registrars: NONE,
+        registrars: &["FunctionToolCallback.builder"],
         base_types: &["ToolCallback", "FunctionCallback"],
         methods: &["call"],
         string_targets: false,
@@ -27104,7 +27143,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: &["Tool", "McpTool", "McpResource", "McpPrompt", "McpComplete"],
-        registrars: NONE,
+        registrars: &["FunctionToolCallback.builder"],
         base_types: &["ToolCallback", "FunctionCallback"],
         methods: &["call"],
         string_targets: false,
@@ -28244,7 +28283,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &["MapHub"],
         base_types: &["Hub", "DynamicHub", "HubWithPresence"],
         methods: NONE,
         string_targets: false,
@@ -32802,6 +32841,8 @@ pub fn methods_are_free_functions(id: &str, language: &str) -> bool {
             | ("glsl-shader", "glsl")
             // `setUpModule`, never a class's method of that name.
             | ("py-unittest-module", "python")
+            // An extension module's `setup(app)`.
+            | ("sphinx-extension", "python")
     )
 }
 
@@ -32941,6 +32982,52 @@ pub fn foreign_receivers(id: &str, language: &str) -> ForeignReceivers {
     }
 }
 
+/// The methods a framework calls on an object handed to one of the rule's
+/// registrars (`r.Handle("/x", &Files{})`, `c.AddJob(spec, job)`), for a
+/// rule whose `methods` cannot name them: those would also be entered on
+/// a base type, or make the rule's detection read every type's members.
+pub fn constructed_methods(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        // An `http.Handler`.
+        ("gorilla-mux" | "chi" | "httprouter", "go") => &["ServeHTTP"],
+        ("robfig-cron", "go") => &["Run"],
+        // `lambda.StartHandler(h)`: a `lambda.Handler`.
+        ("aws-lambda-go", "go") => &["Invoke"],
+        // `socket.on("x", new ChatListener())`: `Emitter.Listener` of the
+        // client, `DataListener` of the server.
+        ("socket-io", "java") => &["call", "onData"],
+        // `FunctionToolCallback.builder("x", new Weather())`: a
+        // `Function`/`BiFunction`, `Consumer` or `Supplier`.
+        ("spring-ai", "java") => &["apply", "accept", "get"],
+        ("spring-ai", "kotlin") => &["apply", "accept", "get", "invoke"],
+        _ => NONE,
+    }
+}
+
+/// Registrar verbs whose object or type argument has every public method
+/// called: Temporal's `w.RegisterActivity(&Activities{})`, a SignalR hub
+/// (`app.MapHub<ChatHub>("/chat")`), a gRPC service
+/// (`app.MapGrpcService<Greeter>()`).
+pub fn registrars_enter_public_members(
+    id: &str,
+    language: &str,
+) -> &'static [&'static str] {
+    match (id, language) {
+        ("temporal", "go") => &["RegisterActivity"],
+        ("signalr", "csharp") => &["MapHub"],
+        ("grpc-dotnet", "csharp") => &["MapGrpcService"],
+        _ => NONE,
+    }
+}
+
+/// Registrar verbs that name what they register as a type argument.
+pub fn registrars_take_type_arguments(language: &str) -> &'static [&'static str] {
+    match language {
+        "csharp" => &["MapHub", "MapGrpcService"],
+        _ => NONE,
+    }
+}
+
 /// Registrar verbs that hand over a class under a URL prefix written
 /// first: Django REST framework's `router.register(prefix, ViewSet)`,
 /// whose router serves the class's action methods. Such a call counts only
@@ -32994,7 +33081,7 @@ pub fn attributes_yield_to(id: &str, language: &str) -> &'static [&'static str] 
 /// framework's own rule covers the app, and most apps declare none of
 /// these (a Flask app with no `@app.cli.command` has no CLI to miss).
 pub fn silent_when_empty(id: &str, language: &str) -> bool {
-    matches!((id, language), ("flask-cli", "python"))
+    matches!((id, language), ("flask-cli" | "sphinx-extension", "python"))
 }
 
 /// Rules whose attributes count only in a file carrying the rule's own
@@ -33186,8 +33273,18 @@ pub fn methods_only_through_registrars(id: &str, language: &str) -> bool {
 pub fn methods_need_file_evidence(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
-        ("vue-lifecycle", "javascript" | "typescript")
+        ("vue-lifecycle", "javascript" | "typescript") | ("sphinx-extension", "python")
     )
+}
+
+/// Registrar verbs whose first argument is the handler, never a string:
+/// Django's `signal.connect(receiver)`. `app.connect("builder-inited", f)`
+/// is another library's `connect`.
+pub fn registrars_refuse_routes(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("django-hooks", "python") => &["connect"],
+        _ => NONE,
+    }
 }
 
 /// Rules whose registrars are package functions of the framework
@@ -33591,7 +33688,9 @@ pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
         (
             "mcp-go" | "mcp-go-hooks" | "mcp-go-sdk" | "mcp-go-sdk-middleware",
             "go"
-        ) | ("starlette", "python")
+        ) | ("starlette" | "sphinx-extension", "python")
+            // `app.at("/x").get(h)`: a map's and a cache's verbs too.
+            | ("tide", "rust")
             // `parallel_for` is TBB's, Kokkos' and PPL's verb too.
             | ("sycl", "cpp")
             // `x.Get("/x", h)` is every Go router's (and cache's) verb: a
@@ -33801,6 +33900,36 @@ pub fn detect_calls_for(id: &str, language: &str) -> &'static [&'static str] {
         .map(|s| s.detect_calls)
         .unwrap_or(NONE)
 }
+
+/// Rules whose `detect_calls` are everyday words, evidence only when
+/// called with no receiver: `describe("x", …)` is a suite,
+/// `z.string().describe("x")` a schema's method. (The other tables name
+/// a library's own functions, which count through any receiver:
+/// `vim.api.nvim_create_autocmd`, `item.get_global_id()`.)
+pub fn detect_calls_bare_only(id: &str, language: &str) -> bool {
+    matches!(
+        (id, language),
+        ("js-test-globals", "javascript" | "typescript") | ("hubitat", "groovy")
+    )
+}
+
+/// A hook a file defines that proves its rule with no import, as
+/// (function, its one parameter, call it makes through that parameter):
+/// a Sphinx extension is a module whose `setup(app)` calls
+/// `app.connect(…)`, and need not import Sphinx.
+pub fn detect_hook(
+    id: &str,
+    language: &str,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    match (id, language) {
+        ("sphinx-extension", "python") => Some(("setup", "app", "app.connect")),
+        _ => None,
+    }
+}
+
+/// Languages whose module and namespace names ignore case, so an import
+/// matches a `detect` prefix whatever case either is written in.
+pub const IMPORTS_IGNORE_CASE: &[&str] = &["php", "powershell", "fortran", "vhdl"];
 
 /// Why a built-in rule cannot enumerate entries, if it cannot.
 pub fn gap_for(id: &str, language: &str) -> &'static str {

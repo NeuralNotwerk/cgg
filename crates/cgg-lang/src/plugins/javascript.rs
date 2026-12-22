@@ -536,7 +536,7 @@ impl<'a> JsWalker<'a> {
 
     /// The registrar a callee written through a file-level alias stands
     /// for; the callee itself otherwise.
-    fn registrar_context(&self, callee: String) -> String {
+    fn registrar_context(&self, callee: String, call: Node) -> String {
         // A chain split across lines (`angular.\n  module('m').\n
         // component`) is the same callee as the one-line form.
         let callee = if callee.contains(char::is_whitespace) {
@@ -548,7 +548,10 @@ impl<'a> JsWalker<'a> {
             Some(target) => target.clone(),
             // A call of an in-tree registrar wrapper registers through
             // the registrar it forwards to.
-            None => match self.ctx.wrapper_registrar(&callee) {
+            None => match self
+                .ctx
+                .wrapper_registrar(&callee, call.start_byte() as u32)
+            {
                 Some(target) => target.to_string(),
                 None => callee,
             },
@@ -2795,7 +2798,7 @@ impl<'a> JsWalker<'a> {
         // Shape B/E: `app.get('/x', listUsers)` and
         // `new Worker('./w.js')`. Both put the handler in argument
         // position, where the callee alone says nothing.
-        let context = self.registrar_context(context);
+        let context = self.registrar_context(context, node);
         let extra = super::registrar::capture(&self.ctx, node, self.source, &context);
         extra.into_facts(self.facts);
     }
@@ -2873,7 +2876,16 @@ impl<'a> JsWalker<'a> {
             .then(|| func.child_by_field_name("function"))
             .flatten();
         let context =
-            self.registrar_context(self.text(curried.unwrap_or(func)).to_string());
+            self.registrar_context(self.text(curried.unwrap_or(func)).to_string(), node);
+        // A call of a registrar wrapper: the registrar was admitted where
+        // the wrapper calls it.
+        let wrapped = super::registrar::through_wrapper(
+            &self.ctx,
+            curried.and(Some(func)).unwrap_or(node),
+            self.source,
+            &context,
+        )
+        .is_some();
         // `Cypress.Commands.add("login", fn)`: the command `cy.login()`
         // runs, named for the exact link `cgg_resolve::frameworks::cypress`
         // makes, its inline function minted like a handler's.
@@ -2887,17 +2899,22 @@ impl<'a> JsWalker<'a> {
         // from minting a synthesized handler per block — four thousand
         // of them on TypeORM, none of which any rule could use.
         if !cypress
-            && (!super::registrar::admits_in(&self.ctx, &context, self.source)
-                || !super::registrar::named_registration_ok(
-                    self.ctx.language,
-                    &context,
-                    curried.and(Some(func)).unwrap_or(node),
-                    self.source,
-                ))
+            && (!super::registrar::admits_call(
+                &self.ctx,
+                &context,
+                curried.and(Some(func)).unwrap_or(node),
+                self.source,
+            ) || !super::registrar::named_registration_ok(
+                self.ctx.language,
+                &context,
+                curried.and(Some(func)).unwrap_or(node),
+                self.source,
+            ))
         {
             return;
         }
         if curried.is_none()
+            && !wrapped
             && !self.ctx.bare_only_verb_admitted(
                 &context,
                 &self.facts.imports,
