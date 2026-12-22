@@ -8900,7 +8900,8 @@ impl<'e, 'a> Frame<'e, 'a> {
         };
         // A hand-off or boundary edge at this callee is the call: a
         // same-named imported value is not also invoked.
-        let claimed = self.function.is_some() && site_claimed(call, self.edges);
+        let claimed = self.function.is_some()
+            && site_claimed(call, self.edges, self.e.graph, &self.file.source);
         if claimed {
             callee_value.callables.clear();
         }
@@ -8909,7 +8910,8 @@ impl<'e, 'a> Frame<'e, 'a> {
         // call the rules name: its sources, sinks, sanitizers and models
         // apply, and a request/response channel returns its handler's
         // reply.
-        let silent = claimed && site_silent(call, self.edges);
+        let silent =
+            claimed && site_silent(call, self.edges, self.e.graph, &self.file.source);
         if silent {
             graph_targets.clear();
         }
@@ -9245,7 +9247,7 @@ impl<'e, 'a> Frame<'e, 'a> {
     /// behind, because the client's arguments are not their parameters.
     fn response_value(&mut self, call: Node<'a>, line: u32) -> Value {
         let mut out = Taint::default();
-        for id in response_targets(call, self.edges) {
+        for id in response_targets(call, self.edges, self.e.graph, &self.file.source) {
             self.e.depend(self.unit, Dep::Summary(id));
             let Some(summary) = self.e.summaries.borrow().get(&id).cloned() else {
                 continue;

@@ -2047,7 +2047,10 @@ fn nested_call_holds(call: Node<'_>, site: usize) -> bool {
     let mut cursor = call.walk();
     let mut stack: Vec<Node<'_>> = call.named_children(&mut cursor).collect();
     while let Some(node) = stack.pop() {
-        if node.kind() == "call" && node.start_byte() <= site && site < node.end_byte() {
+        if site < node.start_byte() || node.end_byte() <= site {
+            continue;
+        }
+        if CALL_KINDS.contains(&node.kind()) {
             return true;
         }
         let mut cursor = node.walk();
@@ -2081,37 +2084,68 @@ fn edge_claims(
     }
 }
 
-fn site_claimed(call: Node<'_>, edges: &[EdgeEntry]) -> bool {
-    claim(call, edges, true)
+fn site_claimed(
+    call: Node<'_>,
+    edges: &[EdgeEntry],
+    graph: &Graph,
+    source: &[u8],
+) -> bool {
+    claim(call, edges, graph, source, true)
 }
 
 /// A claim whose call returns no value at the site: the handler's return
 /// is not the call's (a boundary keeps the unknown-call policy instead).
-fn site_silent(call: Node<'_>, edges: &[EdgeEntry]) -> bool {
-    claim(call, edges, false)
+fn site_silent(
+    call: Node<'_>,
+    edges: &[EdgeEntry],
+    graph: &Graph,
+    source: &[u8],
+) -> bool {
+    claim(call, edges, graph, source, false)
 }
 
-fn claim(call: Node<'_>, edges: &[EdgeEntry], boundary: bool) -> bool {
+fn claim(
+    call: Node<'_>,
+    edges: &[EdgeEntry],
+    graph: &Graph,
+    source: &[u8],
+    boundary: bool,
+) -> bool {
     let callee_span = call
         .child_by_field_name("function")
         .map(|node| node.start_byte()..node.end_byte())
         .unwrap_or_else(|| call.start_byte()..call.end_byte());
     let call_span = call.start_byte()..call.end_byte();
-    let mut nested = None;
+    let mut chain = None;
     edges.iter().any(|edge| {
         if !boundary && edge.role == EdgeRole::Boundary {
             return false;
         }
-        let nested =
-            *nested.get_or_insert_with(|| nested_call_holds(call, edge.site as usize));
+        let registration = edge.role == EdgeRole::Registration;
         edge_claims(
             edge.role,
             edge.site,
             callee_span.clone(),
             call_span.clone(),
-            nested,
-        )
+            registration && nested_call_holds(call, edge.site as usize),
+        ) && (registration || owns_edge(call, edge, &mut chain, graph, source))
     })
+}
+
+/// Whether an edge whose site lies in `call`'s callee is `call`'s, and not
+/// that of another call of the chain sharing the site byte.
+fn owns_edge<'t>(
+    call: Node<'t>,
+    edge: &EdgeEntry,
+    chain: &mut Option<Vec<Node<'t>>>,
+    graph: &Graph,
+    source: &[u8],
+) -> bool {
+    if edge.site as usize != call.start_byte() {
+        return true;
+    }
+    let chain = chain.get_or_insert_with(|| same_start_chain(call));
+    owns_shared_site(call, chain, graph.callables.get(&edge.dst), source)
 }
 
 fn access_key(
@@ -2270,11 +2304,8 @@ fn call_targets(
     for edge in edges.iter().filter(|edge| {
         edge_matches(edge.role, edge.site, callee_span.clone(), call_span.clone())
     }) {
-        if edge.site as usize == call.start_byte() {
-            let chain = chain.get_or_insert_with(|| same_start_chain(call));
-            if !owns_shared_site(call, chain, graph.callables.get(&edge.dst), source) {
-                continue;
-            }
+        if !owns_edge(call, edge, &mut chain, graph, source) {
+            continue;
         }
         if !out.contains(&edge.dst) {
             out.push(edge.dst);
@@ -2408,15 +2439,22 @@ fn owns_shared_site(
 }
 /// The handlers a request/response channel edge at this call's callee
 /// reaches: their return is the call's response.
-fn response_targets(call: Node<'_>, edges: &[EdgeEntry]) -> Vec<CallableId> {
+fn response_targets(
+    call: Node<'_>,
+    edges: &[EdgeEntry],
+    graph: &Graph,
+    source: &[u8],
+) -> Vec<CallableId> {
     let callee = call
         .child_by_field_name("function")
         .map(|node| node.start_byte()..node.end_byte())
         .unwrap_or_else(|| call.start_byte()..call.end_byte());
+    let mut chain = None;
     let mut out = Vec::new();
     for edge in edges {
         if edge.role == EdgeRole::Response
             && callee.contains(&(edge.site as usize))
+            && owns_edge(call, edge, &mut chain, graph, source)
             && !out.contains(&edge.dst)
         {
             out.push(edge.dst);
@@ -2730,7 +2768,7 @@ fn augment_dynamic_edges(
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             if !call_targets(call, base, graph, &file.source).is_empty()
-                || site_claimed(call, base)
+                || site_claimed(call, base, graph, &file.source)
             {
                 return;
             }
