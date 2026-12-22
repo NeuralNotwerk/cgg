@@ -67,7 +67,7 @@ pub use facts::{
     OBJC_SELECTOR_RECEIVER, OPTION_PAYLOAD_SUFFIX, PARTIAL_DECLARATION, QUALIFIER_SLOT,
     REASSIGNED_LOCAL, RefRecord, STRING_REF_HINT, ScopedType, TestRole, TsHiding,
     TsMemberKind, TsScope, TsScopeMember, TypeSpan, UnifiedDecl, UnreachableRegion,
-    VALUE_REF_HINT, ViewRef, Vis, first_template_arg, is_declaration_file,
+    VALUE_REF_HINT, ValueCopy, ViewRef, Vis, first_template_arg, is_declaration_file,
     last_scope_segment, looks_like_type_name, template_pointee,
 };
 pub use frameworks::{

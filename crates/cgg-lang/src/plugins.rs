@@ -122,7 +122,13 @@ pub(crate) fn field_type(
     let t = cgg_core::declared_type(lang, raw.trim())?.trim();
     let t = t.split(['<', '[']).next().unwrap_or(t).trim();
     let t = t.strip_prefix('\\').unwrap_or(t);
-    let ok = t.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+    // Java, C# and Groovy also write a type by its full path (`com.x.Foo`).
+    let named = if matches!(lang, "java" | "csharp" | "groovy") {
+        t.rsplit('.').next().unwrap_or(t)
+    } else {
+        t
+    };
+    let ok = named.chars().next().is_some_and(|c| c.is_ascii_uppercase())
         && t.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '\\'))
         && !type_params.iter().any(|p| p == t);

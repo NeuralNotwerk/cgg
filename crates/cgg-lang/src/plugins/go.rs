@@ -944,11 +944,11 @@ impl<'a> Walker<'a> {
                     None
                 };
                 // A declared type holds only for a value built here (a
-                // call's result, a composite literal): `var f T =
+                // call's result, a composite literal, `nil`): `var f T =
                 // pkg.Func` holds a function, whose bare call is the
                 // function's (`member_aliases`), not a method of `T`.
                 let built = value.is_none_or(|v| {
-                    matches!(v.kind(), "call_expression" | "composite_literal")
+                    matches!(v.kind(), "call_expression" | "composite_literal" | "nil")
                         || (v.kind() == "unary_expression"
                             && v.child_by_field_name("operand")
                                 .is_some_and(|o| o.kind() == "composite_literal"))

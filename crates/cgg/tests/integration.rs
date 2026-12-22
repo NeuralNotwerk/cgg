@@ -82,6 +82,7 @@ pub mod jinja;
 pub mod js_server_shapes;
 pub mod jsp;
 pub mod jsx_components;
+pub mod jvm_locals;
 pub mod kivy;
 pub mod known_names;
 pub mod lang_bindings;

@@ -1006,6 +1006,13 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             &f.locals,
                         );
                         f.member_aliases.append(&mut aliases);
+                        // `var x = this.d; x.m()`: `x` has `d`'s type.
+                        f.value_copies = cgg_lang::value_copies::collect(
+                            &f.language,
+                            &out.tree,
+                            &bytes,
+                            &f.locals,
+                        );
                     }
                     // Calls that send SQL to a database
                     // (`cgg_lang::sql_text`): labels in the default
@@ -1432,6 +1439,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .collect();
     // Each class's in-tree bases, for the per-method field languages:
     // what a field's type inherits, and the fields a class inherits.
+    // `import a.b.Foo as Bar` (Kotlin, Groovy): `Bar` is read as `a.b.Foo`.
+    cgg_resolve::renames::settle_renamed_classes(&mut all_facts);
     let class_bases = cgg_resolve::type_hints::class_base_index(&all_facts);
     // Indexed once for the whole run, not once per receiver. The
     // lowercasing Strategy 4 needs depends only on this map, and doing
@@ -1443,6 +1452,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .with_ts_classes(cgg_resolve::type_hints::ts_class_index(&all_facts))
         .with_member_owners(cgg_resolve::type_hints::member_owner_index(&all_facts))
         .with_member_bases(class_bases.clone())
+        .with_groovy_scripts(cgg_resolve::type_hints::groovy_script_functions(&all_facts))
         .with_rust_methods(cgg_resolve::type_hints::rust_method_index(&all_facts));
     // A field a class inherits from an in-tree base types its calls like
     // one the class declares (`this.svc.find()` in a subclass).

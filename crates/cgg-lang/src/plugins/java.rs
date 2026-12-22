@@ -402,6 +402,26 @@ impl<'a> JavaWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            "enhanced_for_statement"
+            | "catch_formal_parameter"
+            | "resource"
+            | "instanceof_expression"
+            | "type_pattern"
+            | "record_pattern_component" => {
+                self.record_bound_type(node);
+                self.walk_children(node);
+                return;
+            }
+            // A lambda's typed parameter; a method's are read from its
+            // signature.
+            "formal_parameter"
+                if node
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .is_some_and(|p| p.kind() == "lambda_expression") =>
+            {
+                self.record_bound_type(node);
+            }
             "provides_module_directive" => {
                 // `provides Iface with Impl, Other;` in module-info.java:
                 // ServiceLoader constructs each provider through its
@@ -858,74 +878,161 @@ impl<'a> JavaWalker<'a> {
         self.text(t).to_string()
     }
 
-    fn record_local_type(&mut self, node: Node) {
-        // local_variable_declaration -> type_identifier + variable_declarator
-        let type_node = node
-            .children(&mut node.walk())
-            .find(|c| c.kind() == "type_identifier" || c.kind() == "generic_type");
-
-        let var_node = node
-            .children(&mut node.walk())
-            .find(|c| c.kind() == "variable_declarator");
-        let Some(var_node) = var_node else { return };
-        let var_name = var_node
-            .child_by_field_name("name")
-            .map(|n| self.text(n).to_string())
-            .unwrap_or_default();
-        if var_name.is_empty() {
-            return;
+    /// The class a written type names, type arguments dropped: `Foo<T>` is
+    /// `Foo`, `Map.Entry<K, V>` is `Map.Entry`, `com.x.Foo` keeps its
+    /// path, so a nested or qualified type is that one class and not any
+    /// class of its last name. `None` for an array, a primitive, `var`, a
+    /// union (`catch (A | B e)`).
+    fn declared_class(&self, t: Node) -> Option<String> {
+        if !matches!(
+            t.kind(),
+            "type_identifier" | "generic_type" | "scoped_type_identifier"
+        ) {
+            return None;
         }
-
-        // Try explicit type first
-        if let Some(type_node) = type_node {
-            let type_name = if type_node.kind() == "generic_type" {
-                type_node
-                    .child(0)
-                    .map(|n| self.text(n).to_string())
-                    .unwrap_or_default()
-            } else {
-                self.text(type_node).to_string()
-            };
-            if !type_name.is_empty() && type_name.starts_with(char::is_uppercase) {
-                self.facts.local_types.push(cgg_core::LocalType {
-                    var_name,
-                    type_name,
-                    scope_byte: node.start_byte() as u32,
-                    type_module: String::new(),
-                });
-                return;
+        let mut depth = 0usize;
+        let mut name = String::new();
+        for ch in self.text(t).chars() {
+            match ch {
+                '<' => depth += 1,
+                '>' => depth = depth.saturating_sub(1),
+                _ if depth == 0 && !ch.is_whitespace() => name.push(ch),
+                _ => {}
             }
         }
+        // An annotated segment (`java.lang.@Nullable String`) is left out.
+        let last = name.rsplit('.').next().unwrap_or("");
+        (last.starts_with(char::is_uppercase) && !name.contains('@')).then_some(name)
+    }
 
-        // Infer from `new Foo(...)` on RHS (covers `var x = new Foo()`)
-        if let Some(value) = var_node.child_by_field_name("value")
-            && value.kind() == "object_creation_expression"
-            && let Some(t) = value.child_by_field_name("type")
+    fn push_local_type(&mut self, name: Node, type_name: String, decl: Node) {
+        self.facts.local_types.push(cgg_core::LocalType {
+            var_name: self.text(name).to_string(),
+            type_name,
+            scope_byte: decl.start_byte() as u32,
+            type_module: String::new(),
+        });
+    }
+
+    /// The variable a construct other than a declaration statement binds
+    /// with a written type: `for (T x : xs)`, `catch (T e)`, `try (T r =
+    /// …)`, `o instanceof T x`, `case T x`, a record pattern's `T x`, a
+    /// lambda's `(T x) ->`.
+    fn record_bound_type(&mut self, node: Node) {
+        let mut c = node.walk();
+        let named: Vec<Node> = node.named_children(&mut c).collect();
+        let name = node
+            .child_by_field_name("name")
+            .or_else(|| {
+                // The patterns' names carry no field.
+                matches!(node.kind(), "type_pattern" | "record_pattern_component")
+                    .then(|| named.iter().rev().find(|n| n.kind() == "identifier"))
+                    .flatten()
+                    .copied()
+            })
+            .filter(|n| n.kind() == "identifier");
+        let ty = node
+            .child_by_field_name("type")
+            .or_else(|| node.child_by_field_name("right"))
+            .or_else(|| {
+                // `catch_type` names one class, or several (`A | B`).
+                let t = named.iter().find(|n| n.kind() == "catch_type")?;
+                (t.named_child_count() == 1).then(|| t.named_child(0))?
+            })
+            .or_else(|| {
+                named
+                    .iter()
+                    .copied()
+                    .find(|n| self.declared_class(*n).is_some())
+            });
+        if let (Some(name), Some(ty)) = (name, ty)
+            && let Some(ty) = self.declared_class(ty)
+            // `for (T x : xs)`: a type variable names no class.
+            && !self.is_type_variable(node, &ty)
         {
-            let type_name = self.type_without_args(t);
-            if !type_name.is_empty() && type_name.starts_with(char::is_uppercase) {
-                self.facts.local_types.push(cgg_core::LocalType {
-                    var_name,
-                    type_name,
-                    scope_byte: node.start_byte() as u32,
-                    type_module: String::new(),
-                });
+            // A lambda's parameters are bound from its parameter list on.
+            let decl = match (node.kind(), node.parent()) {
+                ("formal_parameter", Some(list)) => list,
+                _ => node,
+            };
+            self.push_local_type(name, ty, decl);
+        }
+    }
+
+    /// Whether `name` is a type parameter of a method or class around
+    /// `node`.
+    fn is_type_variable(&self, node: Node, name: &str) -> bool {
+        let mut at = node.parent();
+        while let Some(n) = at {
+            if let Some(params) = n.child_by_field_name("type_parameters") {
+                let mut c = params.walk();
+                if params
+                    .named_children(&mut c)
+                    .any(|p| p.named_child(0).is_some_and(|id| self.text(id) == name))
+                {
+                    return true;
+                }
+            }
+            at = n.parent();
+        }
+        false
+    }
+
+    fn record_local_type(&mut self, node: Node) {
+        // local_variable_declaration -> type + variable_declarator…
+        // A local of a primitive or array type is recorded with no class,
+        // so that no other `x` of the file types it.
+        let written = node.child_by_field_name("type");
+        let declared = written.and_then(|t| self.declared_class(t)).or_else(|| {
+            (node.kind() == "local_variable_declaration"
+                && written.is_some_and(|t| self.text(t) != "var"))
+            .then(String::new)
+        });
+        let mut c = node.walk();
+        let vars: Vec<Node> = node
+            .children(&mut c)
+            .filter(|c| c.kind() == "variable_declarator")
+            .collect();
+        for var in vars {
+            self.record_declarator_type(node, var, declared.as_deref());
+        }
+    }
+
+    fn record_declarator_type(&mut self, node: Node, var: Node, declared: Option<&str>) {
+        let Some(name) = var
+            .child_by_field_name("name")
+            .filter(|n| !self.text(*n).is_empty())
+        else {
+            return;
+        };
+        // Explicit type first (`T x[]` is an array of them).
+        if let Some(ty) = declared
+            && var.child_by_field_name("dimensions").is_none()
+        {
+            self.push_local_type(name, ty.to_string(), node);
+            return;
+        }
+        let Some(value) = var.child_by_field_name("value") else {
+            return;
+        };
+        // Infer from `new Foo(...)` on RHS (covers `var x = new Foo()`)
+        if value.kind() == "object_creation_expression" {
+            if let Some(ty) = value
+                .child_by_field_name("type")
+                .and_then(|t| self.declared_class(t))
+            {
+                self.push_local_type(name, ty, node);
             }
             return;
         }
         // `var t = make()`: the bare call's result, recorded as `make()`
         // for type propagation to read the callee's declared return type.
-        if let Some(value) = var_node.child_by_field_name("value")
-            && value.kind() == "method_invocation"
+        if value.kind() == "method_invocation"
             && value.child_by_field_name("object").is_none()
             && let Some(callee) = value.child_by_field_name("name")
         {
-            self.facts.local_types.push(cgg_core::LocalType {
-                var_name,
-                type_name: format!("{}()", self.text(callee)),
-                scope_byte: node.start_byte() as u32,
-                type_module: String::new(),
-            });
+            let ty = format!("{}()", self.text(callee));
+            self.push_local_type(name, ty, node);
         }
     }
 }

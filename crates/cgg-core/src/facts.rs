@@ -1031,6 +1031,15 @@ pub struct FileFacts {
     /// one is the call `head.member(…)`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub member_aliases: Vec<MemberAlias>,
+    /// Untyped locals that hold another variable's value as it is (`var x
+    /// = this.d;`, `val d = d ?: return`): each has that variable's type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub value_copies: Vec<ValueCopy>,
+    /// In-tree classes the file imports under another name, as (name,
+    /// class path), sorted: Kotlin and Groovy `import a.b.Foo as Bar`. Set
+    /// by the resolver, which knows what the tree declares.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub renamed_classes: Vec<(String, String)>,
     /// `--module-scope-calls`: the synthetic `<module>` caller of the
     /// file's top-level references. Kept out of
     /// [`FileFacts::definitions`] on purpose: every reader of that list
@@ -1354,6 +1363,25 @@ pub struct MemberAlias {
     pub member: String,
     /// Where the declaration starts (the binding's `decl_byte`).
     pub decl_byte: u32,
+}
+
+/// A local declared with no type and given another variable's value (see
+/// [`FileFacts::value_copies`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValueCopy {
+    /// The local (`x`).
+    pub name: String,
+    /// What it copies, as a receiver is written: a member of the calling
+    /// object (`this.d`, `self.d`, `$this->d`) or a bare name (`d`).
+    pub source: String,
+    /// Where the copied value is read: what a bare `source` names is
+    /// decided here (in `val d = d` it is not the new `d`).
+    pub value_byte: u32,
+    /// Where the declaration starts (the binding's `decl_byte`).
+    pub decl_byte: u32,
+    /// The span the local is in scope over.
+    pub start_byte: u32,
+    pub end_byte: u32,
 }
 
 /// A container type's name and body span (see [`FileFacts::type_spans`]).
@@ -1858,6 +1886,8 @@ impl FileFacts {
             host_global_writes: Vec::new(),
             import_lists: Vec::new(),
             member_aliases: Vec::new(),
+            value_copies: Vec::new(),
+            renamed_classes: Vec::new(),
             module_scope: None,
             attributed_containers: Vec::new(),
             markup_bindings: Vec::new(),

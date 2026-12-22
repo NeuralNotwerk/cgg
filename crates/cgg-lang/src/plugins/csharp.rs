@@ -525,6 +525,11 @@ impl<'a> Walker<'a> {
                 self.walk_children(node);
                 return;
             }
+            "using_statement" => self.record_local_type(node),
+            "foreach_statement"
+            | "declaration_pattern"
+            | "catch_declaration"
+            | "declaration_expression" => self.record_bound_type(node),
             // `public Svc S { get; } = Make();`: an auto-property's
             // initializer runs like a field's (an expression body `=> …`
             // is a getter, recorded elsewhere).
@@ -819,6 +824,30 @@ impl<'a> Walker<'a> {
             .collect::<Vec<_>>()
             .join(".");
         super::record_member_fields(self.facts, first_def, &owner, ".", "this.", &fields);
+    }
+
+    /// The variable a construct other than a declaration statement binds
+    /// with a written type: `foreach (T x in xs)`, `is T x`, `catch (T e)`,
+    /// `out T x`, `using (T x = …)`.
+    fn record_bound_type(&mut self, node: Node) {
+        let name = if node.kind() == "foreach_statement" {
+            node.child_by_field_name("left")
+        } else {
+            node.child_by_field_name("name")
+        };
+        let ty = node
+            .child_by_field_name("type")
+            .and_then(|t| super::field_type("csharp", self.text(t), &[]));
+        if let (Some(name), Some(type_name)) = (name, ty)
+            && name.kind() == "identifier"
+        {
+            self.facts.local_types.push(cgg_core::LocalType {
+                var_name: self.text(name).to_string(),
+                type_name,
+                scope_byte: node.start_byte() as u32,
+                type_module: String::new(),
+            });
+        }
     }
 
     fn record_local_type(&mut self, node: Node) {
