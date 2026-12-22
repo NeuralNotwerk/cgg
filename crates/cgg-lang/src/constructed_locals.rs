@@ -48,32 +48,48 @@ struct Frame {
 
 /// Record the constructed locals of a parsed PHP or Ruby file.
 pub fn record(lang: &str, root: Node, src: &[u8], facts: &mut FileFacts) {
+    // Nothing in the file gives a local a class.
+    let text = std::str::from_utf8(src).unwrap_or("");
+    let typed = match lang {
+        "php" => ["new ", "catch", "fn", "function"].as_slice(),
+        _ => [".new"].as_slice(),
+    };
+    if !typed.iter().any(|t| text.contains(t)) {
+        return;
+    }
     let mut out = Vec::new();
     let mut frames: Vec<(usize, Frame)> = Vec::new();
     let mut cursor = root.walk();
     loop {
         let node = cursor.node();
-        if let Some(closure) = frame_kind(lang, node.kind()) {
-            if !closure {
-                let hole = (node.start_byte() as u32, node.end_byte() as u32);
-                for (_, f) in &mut frames {
-                    f.holes.push(hole);
-                }
+        // A token or a bare name: most of the tree, and none of it binds.
+        if node.child_count() == 0 && !frames.is_empty() {
+            if cursor.goto_next_sibling() {
+                continue;
             }
-            frames.push((
-                node.id(),
-                Frame {
-                    closure,
-                    end: node.end_byte() as u32,
-                    bindings: BTreeMap::new(),
-                    holes: Vec::new(),
-                    opaque: false,
-                },
-            ));
-        }
-        visit(lang, node, src, &mut frames);
-        if cursor.goto_first_child() {
-            continue;
+        } else {
+            if let Some(closure) = frame_kind(lang, node.kind()) {
+                if !closure {
+                    let hole = (node.start_byte() as u32, node.end_byte() as u32);
+                    for (_, f) in &mut frames {
+                        f.holes.push(hole);
+                    }
+                }
+                frames.push((
+                    node.id(),
+                    Frame {
+                        closure,
+                        end: node.end_byte() as u32,
+                        bindings: BTreeMap::new(),
+                        holes: Vec::new(),
+                        opaque: false,
+                    },
+                ));
+            }
+            visit(lang, node, src, &mut frames);
+            if cursor.goto_first_child() {
+                continue;
+            }
         }
         loop {
             if frames
@@ -166,7 +182,11 @@ fn visit(lang: &str, node: Node, src: &[u8], frames: &mut [(usize, Frame)]) {
                 ty: ty.clone(),
                 start: node.start_byte() as u32,
                 end: node.end_byte() as u32,
-                block: plain.then(|| own_statement(node)).flatten(),
+                // Read only for a construction: it lists the statements
+                // after this one.
+                block: (plain && ty.is_some())
+                    .then(|| own_statement(node))
+                    .flatten(),
             });
         }
         // `$a = &$b`: each may change through the other from here on.
