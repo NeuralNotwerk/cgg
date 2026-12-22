@@ -2326,8 +2326,11 @@ impl Pass {
         // first: an unrelated in-tree namesake never changes how a site is
         // named. The refusal speaks for a site they left unread, or read as
         // a guess.
+        // Dart and Swift imports name no type: the resolver infers the
+        // module as the rungs above do, and has nothing to add.
         if let UnresolvedReason::ExternalModule { module } = &c.reason
             && !left_library
+            && !matches!(lang, "dart" | "swift")
             && found.as_ref().is_none_or(|f| {
                 matches!(
                     f.3,

@@ -2682,8 +2682,11 @@ know](#adding-a-framework-cgg-does-not-know).
   groups, which were sampled for precision only); a chain that reads a
   member cgg does not know to be the library's own type is unattributed
   past it (`subprocess.run(…).stdout.strip()`); a call that the graph
-  binds in-tree by a guess, such as `this.field.send()` with one `send` in
-  the tree, is not listed as leaving it; Apex is
+  binds in-tree by a guess is not listed as leaving it, such as
+  `this.field.send()` with one `send` in the tree when no import shows
+  where the field's type is from (a Swift or Dart type beside several
+  imports, a Scala, Swift or Dart field typed only by what it is built
+  with); Apex is
   not attributed at all (it has no import mechanism). A program or library
   name built at run time is `<dynamic>`, and
   dependency manifests are never read for attribution (Rust `Cargo.toml`
