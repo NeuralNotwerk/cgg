@@ -302,6 +302,14 @@ impl<'a> RustModules<'a> {
         None
     }
 
+    /// Whether `qualified_name` is an item of one of the file's modules, not
+    /// a member of a type (nor a function nested in one).
+    pub(crate) fn declares(&self, qualified_name: &str) -> bool {
+        qualified_name
+            .rsplit_once("::")
+            .is_some_and(|(module, _)| self.by_path.contains_key(module))
+    }
+
     /// The module a path receiver written at `site` names, when it is
     /// relative: `super`, `self::a`, `crate::x::y`.
     pub(crate) fn receiver_path(&self, receiver: &str, site: u32) -> Option<String> {

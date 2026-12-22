@@ -702,6 +702,9 @@ fn rust_cfg_twins(
     let Some(owner) = crate::names::full_owner_from_qn(&n.qualified_name) else {
         return vec![cid];
     };
+    // A macro and a function may share a name; neither is the other's twin.
+    let is_macro =
+        |n: &cgg_core::graph::CallableNode| n.attributes.iter().any(|a| a == "macro");
     let twins: Vec<CallableId> = by_full_owner_method
         .get(&(n.language.clone(), owner.to_string(), n.simple_name.clone()))
         .map(|v| {
@@ -709,7 +712,9 @@ fn rust_cfg_twins(
                 .copied()
                 .filter(|c| {
                     graph.callables.get(c).is_some_and(|m| {
-                        m.file == n.file && m.qualified_name == n.qualified_name
+                        m.file == n.file
+                            && m.qualified_name == n.qualified_name
+                            && is_macro(m) == is_macro(n)
                     })
                 })
                 .collect()
@@ -2286,6 +2291,21 @@ pub fn resolve(
             let in_module = inline
                 .as_ref()
                 .map_or_else(|| own_module.clone(), |m| m.import_module(imp));
+            // `pub use macros::web_get as get;` re-exports an attribute
+            // macro, which no call names: `web::get()` is the function a
+            // glob beside it brings.
+            let attribute_macro = by_qn
+                .get(&("rust".to_string(), target.clone()))
+                .and_then(|c| graph.callables.get(c))
+                .is_some_and(|n| {
+                    n.attributes.iter().any(|a| {
+                        a.starts_with("#[proc_macro_attribute")
+                            || a.starts_with("#[proc_macro_derive")
+                    })
+                });
+            if attribute_macro {
+                continue;
+            }
             if imp.kind == "pub-use" {
                 let alias_qn = format!("{crate_root}::{exported_name}");
                 if in_module == own_module {
@@ -4561,6 +4581,7 @@ pub fn resolve(
                             .filter(|c| {
                                 graph.callables.get(c).is_none_or(|n| {
                                     n.file != facts.file
+                                        || !m.declares(&n.qualified_name)
                                         || !crate::rust_modules::scoped_by_module(
                                             &n.attributes,
                                         )
@@ -9077,6 +9098,25 @@ fn rust_owner_certain(
     if direct_imports.contains_key(bare) {
         return imported_from_crate(bare);
     }
+    // A type the calling module itself declares, before any of that name
+    // elsewhere in the crate.
+    let own_module = cids.iter().all(|c| {
+        graph.callables.get(c).is_some_and(|n| {
+            n.file == cert.caller_file
+                && crate::names::split_last_segment(&n.qualified_name)
+                    .and_then(|(owner, _)| crate::names::split_last_segment(owner))
+                    .and_then(|(module, _)| {
+                        caller_qn?.strip_prefix(module)?.strip_prefix("::")
+                    })
+                    .is_some_and(|rest| {
+                        !rest.contains("::")
+                            || rest.starts_with(|c: char| c == '<' || c.is_uppercase())
+                    })
+        })
+    });
+    if own_module {
+        return true;
+    }
     caller_qn.is_some_and(|q| crate_of(q) == krate)
         && cids.iter().all(|c| {
             graph.callables.get(c).is_some_and(|n| {
@@ -11257,8 +11297,12 @@ fn try_resolve_ref(
         {
             return member;
         }
-        // An exact Java/C# lookup reaches the overload set it lands in.
+        // An exact Java/C# lookup reaches the overload set it lands in, a
+        // Rust one every `#[cfg]` twin.
         let with_overloads = |cid: CallableId| -> Vec<CallableId> {
+            if lang == "rust" {
+                return rust_cfg_twins(graph, cid, by_full_owner_method);
+            }
             if !matches!(lang, "java" | "csharp") {
                 return vec![cid];
             }
