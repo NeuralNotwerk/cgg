@@ -191,17 +191,12 @@ impl FileNames {
                     }
                 }
                 ("csharp", "using") => {
-                    let p = path.strip_prefix("global using ").unwrap_or(path).trim();
-                    let p = p.strip_prefix("global::").unwrap_or(p);
-                    if p.starts_with("static ") {
-                        continue;
-                    }
                     if imp.alias.is_empty() {
-                        names.wildcards.push(p.to_string());
+                        names.wildcards.push(path.to_string());
                     } else {
                         names
                             .singles
-                            .insert(imp.alias.clone(), Target::Path(dotted(p)));
+                            .insert(imp.alias.clone(), Target::Path(dotted(path)));
                     }
                 }
                 ("scala", "scala-package") => names.namespaces = vec![path.to_string()],

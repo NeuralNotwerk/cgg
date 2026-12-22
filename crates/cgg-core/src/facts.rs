@@ -787,6 +787,13 @@ pub struct FileFacts {
     /// source slice with a structural tag. Task 6 consumes these for
     /// scope-aware resolution.
     pub imports: Vec<ImportRecord>,
+    /// C#: the namespaces the project's SDK opens in every file
+    /// (`<ImplicitUsings>`). Kept apart from [`Self::imports`]: they are
+    /// there whether or not the project uses them, so they are evidence
+    /// that a framework is present and never a reason to call another
+    /// import ambiguous.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub implicit_usings: Vec<String>,
     /// Local variable type annotations: (var_name, type_name, scope_byte).
     /// Used by the type propagator to rewrite receiver_hints.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1096,6 +1103,12 @@ pub struct FileFacts {
     /// cannot say (a `mod.rs` that only declares and re-exports).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module_path: Option<String>,
+    /// Rust: the inline modules (`mod m { … }`) of the file, in source
+    /// order, so an enclosing one comes before those inside it. Each is
+    /// a scope of its own: it sees neither the `use`s nor the items of
+    /// the module around it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline_modules: Vec<InlineModule>,
     /// Rust: the [`LocalType`]s (`var_name`, `scope_byte`) that a pattern
     /// binds (`if let Some(c) = x`, `Kind::Chunked(state, _) =>`), filled
     /// as type propagation settles them. Such a type holds only where its
@@ -1513,7 +1526,9 @@ pub struct ImportRecord {
     pub site_byte: u32,
     /// The byte span `[start, end)` of the function body or block the
     /// import is written in, when the language scopes such an import to
-    /// it (a Python `import` inside a `def`, a Rust `use` inside a block,
+    /// it (a Python `import` inside a `def`, a Rust `use` inside a block
+    /// or an inline `mod`, whose nested modules do not inherit it
+    /// ([`FileFacts::inline_modules`]),
     /// a Scala `import` in a block or class body, an Elixir `import`/
     /// `alias` inside a `def`). `None` for an import at module level,
     /// which is visible to the whole file. The resolver lets a scoped
@@ -1521,6 +1536,16 @@ pub struct ImportRecord {
     /// ([`ImportRecord::visible_at`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<(u32, u32)>,
+}
+
+/// An inline module of a file ([`FileFacts::inline_modules`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InlineModule {
+    /// The byte span `[start, end)` of the module's body.
+    pub start_byte: u32,
+    pub end_byte: u32,
+    /// The module's path below the file's own module (`tests`, `a::b`).
+    pub path: String,
 }
 
 /// An import's name list: the names it admits (`import M (f, g)`) or,
@@ -1556,6 +1581,13 @@ impl ImportRecord {
     pub fn visible_at(&self, site: u32) -> bool {
         self.scope
             .is_none_or(|(start, end)| start <= site && site < end)
+    }
+
+    /// Whether the file does not write this import: its project declares
+    /// it for every file (a C# `global using` of another file, a
+    /// `<Using>` item of the project file). It has no line.
+    pub fn is_ambient(&self) -> bool {
+        self.kind.starts_with("using") && self.site_line == 0
     }
 }
 
@@ -1788,6 +1820,7 @@ impl FileFacts {
             definitions: Vec::new(),
             references: Vec::new(),
             imports: Vec::new(),
+            implicit_usings: Vec::new(),
             local_types: Vec::new(),
             assoc_call_locals: Vec::new(),
             module_types: Vec::new(),
@@ -1836,6 +1869,7 @@ impl FileFacts {
             handler_factories: Vec::new(),
             manifest_deps: None,
             module_path: None,
+            inline_modules: Vec::new(),
             rust_pattern_locals: Vec::new(),
             rust_trait_spans: Vec::new(),
             c_macro_directives: Vec::new(),

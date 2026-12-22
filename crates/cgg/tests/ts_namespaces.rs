@@ -557,3 +557,23 @@ function nested() { function N() {} N.other(); }
     ]);
     assert_eq!(got, high(&[("u", "N.other"), ("plain", "N.other")]));
 }
+
+/// A method of a call's result is made through no name: a parameter called
+/// (`bind(x).to()`) says nothing of what the result holds, so the reading
+/// by name stays, a guess.
+#[test]
+fn a_method_of_a_hidden_functions_result_keeps_its_reading() {
+    let got = edges(&[
+        ("a.ts", "export namespace N { export function toIt() {} }\n"),
+        (
+            "b.ts",
+            "export function u(bind: any) { bind(1).toIt(); }
+export function direct(bind: any) { bind.toIt(); }
+",
+        ),
+    ]);
+    assert_eq!(
+        got,
+        BTreeSet::from([("u".into(), "N.toIt".into(), "medium".into())])
+    );
+}

@@ -91,7 +91,8 @@ impl LanguagePlugin for GoPlugin {
         // The module path(s) this file is importable under, so the
         // resolver can tell `example.com/app/internal/jobs` (workspace)
         // from `github.com/google/uuid` (a dependency).
-        let (modules, package_path) = super::manifest::go_module_info(path);
+        let (modules, package_path) =
+            super::manifest::go_module_info(path, ctx.tree_files());
         facts.packages = modules;
 
         let mut w = Walker {

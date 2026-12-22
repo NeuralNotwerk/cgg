@@ -75,13 +75,13 @@ fn manifest_in(dir: &Path, m: &str) -> Option<std::path::PathBuf> {
             .ok()?
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == ext))
+            .filter(|p| is_regular_file(p) && p.extension().is_some_and(|x| x == ext))
             .collect();
         hits.sort();
         return hits.into_iter().next();
     }
     let p = dir.join(m);
-    if !p.is_file() {
+    if !is_regular_file(&p) {
         return None;
     }
     if m == "DESCRIPTION" && !is_r_description(&p) {
@@ -90,13 +90,24 @@ fn manifest_in(dir: &Path, m: &str) -> Option<std::path::PathBuf> {
     Some(p)
 }
 
+/// Whether `p` itself is a regular file. The walk follows no symlink, and
+/// one named like a manifest would put a name read from outside the tree
+/// into a group label.
+fn is_regular_file(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
+}
+
 fn is_r_description(p: &Path) -> bool {
     read_head(p).is_some_and(|t| t.lines().any(|l| l.starts_with("Package:")))
 }
 
-/// The first 64 KiB of a file, lossily: a manifest's name is near its top.
+/// The first 64 KiB of a regular file, lossily: a manifest's name is near
+/// its top.
 fn read_head(p: &Path) -> Option<String> {
     use std::io::Read;
+    if !is_regular_file(p) {
+        return None;
+    }
     let mut buf = Vec::new();
     std::fs::File::open(p)
         .ok()?

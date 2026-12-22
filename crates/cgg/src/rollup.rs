@@ -1025,7 +1025,16 @@ fn root_package_name(dir: &Path, root: &crate::stable_ids::IdRoot) -> String {
         }
     };
     match crate::package_manifest::declared_name(dir) {
-        Some(name) if !dir.join(&name).exists() => format!("{}{name}", root.prefix),
+        // A declared name is the tree's text: only one that stays below the
+        // root is asked for on disk.
+        Some(name)
+            if !Path::new(&name)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+                || !dir.join(&name).exists() =>
+        {
+            format!("{}{name}", root.prefix)
+        }
         _ => fallback(),
     }
 }

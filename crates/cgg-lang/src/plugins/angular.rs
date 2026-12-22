@@ -275,13 +275,7 @@ fn read_sibling(
     if rel.is_empty() || rel.contains("://") || Path::new(rel).is_absolute() {
         return None;
     }
-    let file = tree_files?.admit(&path.parent()?.join(rel))?;
-    if std::fs::metadata(&file)
-        .map_or(true, |m| !m.is_file() || m.len() > MAX_TEMPLATE_BYTES)
-    {
-        return None;
-    }
-    std::fs::read_to_string(&file).ok()
+    tree_files?.read_text(&path.parent()?.join(rel), MAX_TEMPLATE_BYTES)
 }
 
 /// Reads a template's bindings; `first_line` is the line its text starts

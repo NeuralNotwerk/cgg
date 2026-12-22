@@ -138,17 +138,20 @@ impl FileView<'_> {
     }
 }
 
-/// The identifier a call's receiver starts with, or its bare name.
-fn head_of(r: &RefRecord) -> &str {
+/// The name a call is made through: the head of a dotted receiver
+/// (`N.C`, `N!`, `N?.C`), or its bare name. A method of a call's result
+/// (`make(x).f()`) is made through none.
+fn head_of(r: &RefRecord) -> Option<&str> {
     let recv = r.receiver_hint.trim();
-    if recv.is_empty() {
-        return &r.name;
-    }
     let recv = recv.strip_prefix("new ").unwrap_or(recv);
-    let end = recv
-        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-        .unwrap_or(recv.len());
-    &recv[..end]
+    if recv.is_empty() {
+        return (!r.dot_call).then_some(r.name.as_str());
+    }
+    let mut segs = recv
+        .split('.')
+        .map(|s| s.trim().trim_end_matches(['!', '?']));
+    let head = segs.next()?;
+    (plain_ident(head) && segs.all(plain_ident)).then_some(head)
 }
 
 impl<'a> Index<'a> {
@@ -629,10 +632,11 @@ pub fn settle(facts: &mut [FileFacts]) {
             }
             let view = ix.view(fi);
             for (ri, r) in f.references.iter().enumerate() {
-                if view.hidden(head_of(r), r.site_byte, false) {
+                let head = head_of(r);
+                if let Some(head) = head.filter(|h| view.hidden(h, r.site_byte, false)) {
                     let hides = NsHidden {
                         receiver: r.receiver_hint.clone(),
-                        names_namespace: names.contains(head_of(r)),
+                        names_namespace: names.contains(head),
                     };
                     hidden.push((fi, ri, hides));
                 } else if typescript && let Some(call) = ix.settle(&view, r) {

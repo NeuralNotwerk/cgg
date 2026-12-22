@@ -42,7 +42,8 @@ impl LanguagePlugin for DartPlugin {
         // The package this file belongs to (`pubspec.yaml` `name:`), and
         // the directory it is rooted at: `package:<name>/x.dart` is
         // `<root>/lib/x.dart`.
-        if let Some((name, root)) = super::manifest::dart_package(path) {
+        if let Some((name, root)) = super::manifest::dart_package(path, ctx.tree_files())
+        {
             facts.packages.push(name);
             facts.imports.push(ImportRecord {
                 scope: None,

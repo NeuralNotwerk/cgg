@@ -152,7 +152,7 @@ impl LanguagePlugin for CSharpPlugin {
                 signature: &d.signature_hint,
             })
             .collect();
-        let bindings = super::markup::bindings(path, &handlers);
+        let bindings = super::markup::bindings(path, &handlers, ctx.tree_files());
         facts.markup_bindings = bindings;
         facts
     }
@@ -920,30 +920,14 @@ impl<'a> Walker<'a> {
     }
 
     fn record_using(&mut self, node: Node) {
-        // `using A;` | `using A = B;` | `using static A;`
-        let text = self.text(node).trim().to_string();
-        let is_static = text.starts_with("using static ");
-        let body = text
-            .trim_start_matches("using")
-            .trim()
-            .trim_start_matches("static")
-            .trim()
-            .trim_end_matches(';')
-            .trim()
-            .to_string();
-
-        let (path, alias) = if let Some((lhs, rhs)) = body.split_once('=') {
-            (rhs.trim().to_string(), lhs.trim().to_string())
-        } else {
-            (body.clone(), String::new())
+        let Some(using) = crate::cs_project::Using::parse(self.text(node)) else {
+            return;
         };
-
-        let kind = if is_static { "using-static" } else { "using" };
         self.facts.imports.push(ImportRecord {
             scope: cs_using_scope(node),
-            kind: kind.into(),
-            path,
-            alias,
+            kind: using.kind().into(),
+            path: using.path,
+            alias: using.alias,
             site_line: (node.start_position().row as u32) + 1,
             site_byte: node.start_byte() as u32,
         });
@@ -1916,8 +1900,7 @@ class Foo {
 
     #[test]
     fn using_directive_captured() {
-        let src =
-            "using System; using Sys = System; using static System.Math;\nclass C {}\n";
+        let src = "global using static N.T;\nusing System; using Sys = System; using static System.Math;\nclass C {}\n";
         let f = extract(src);
         let usings: Vec<(String, String, String)> = f
             .imports
@@ -1926,6 +1909,7 @@ class Foo {
             .collect();
         assert!(usings.contains(&("using".into(), "System".into(), "".into())));
         assert!(usings.contains(&("using".into(), "System".into(), "Sys".into())));
+        assert!(usings.contains(&("using-static".into(), "N.T".into(), "".into())));
         assert!(usings.contains(&(
             "using-static".into(),
             "System.Math".into(),

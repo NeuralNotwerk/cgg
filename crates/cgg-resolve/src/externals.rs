@@ -744,10 +744,6 @@ struct Pass {
     tails: std::cell::RefCell<HashMap<String, HashSet<String>>>,
     tree: TreeNames,
     vocab: WorkspaceVocab,
-    /// C# `global using` namespaces with the directory of the file
-    /// declaring them: in force in every C# file below that directory
-    /// (the project the file belongs to).
-    cs_globals: Vec<(String, String)>,
 }
 
 impl Pass {
@@ -1163,17 +1159,6 @@ impl Pass {
             if is_identity_kind(lang, kind) {
                 continue;
             }
-            // A C# `global using N` (path `global using N`) is `using N`.
-            let path = if lang == "csharp" && kind == "using" {
-                let p = path.trim();
-                p.strip_prefix("global")
-                    .map(str::trim_start)
-                    .and_then(|r| r.strip_prefix("using"))
-                    .map(str::trim_start)
-                    .unwrap_or(p)
-            } else {
-                path
-            };
             match kind {
                 "from-import" | "import-member" | "refer" if !path.trim().is_empty() => {
                     let module = path.trim();
@@ -1570,18 +1555,6 @@ impl Pass {
                         class,
                         false,
                     );
-                }
-            }
-        }
-        // C#: the project's `global using`s are in force here too.
-        if lang == "csharp" && !self.cs_globals.is_empty() {
-            let p = facts.path.to_string_lossy().replace('\\', "/");
-            for (dir, module) in &self.cs_globals {
-                if p.starts_with(dir.as_str()) {
-                    let class = self.classify(lang, "using", module);
-                    if class != Class::Internal {
-                        ctx.wildcards.insert(module.clone());
-                    }
                 }
             }
         }
@@ -2782,37 +2755,6 @@ struct LibAcc {
 }
 
 /// Build the inventory.
-/// `Some(namespace)` for a C# `global using N;`, which the plugin records
-/// as a `using` whose path keeps the `global using` words (as
-/// `heads::cs_global_using` reads it).
-fn csharp_global(imp: &cgg_core::ImportRecord) -> Option<&str> {
-    if imp.kind != "using" || !imp.alias.trim().is_empty() {
-        return None;
-    }
-    let rest = imp.path.trim().strip_prefix("global")?.trim_start();
-    let rest = rest.strip_prefix("using")?.trim_start();
-    (!rest.starts_with("static ") && !rest.is_empty()).then_some(rest)
-}
-
-fn csharp_global_usings(facts: &[FileFacts]) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for f in facts.iter().filter(|f| f.language == "csharp") {
-        let p = f.path.to_string_lossy().replace('\\', "/");
-        let dir = p
-            .rsplit_once('/')
-            .map(|(d, _)| format!("{d}/"))
-            .unwrap_or_default();
-        for i in f.imports.iter() {
-            if let Some(ns) = csharp_global(i) {
-                out.push((dir.clone(), ns.to_string()));
-            }
-        }
-    }
-    out.sort();
-    out.dedup();
-    out
-}
-
 pub fn inventory(
     graph: &Graph,
     facts: &[FileFacts],
@@ -2827,7 +2769,6 @@ pub fn inventory(
             tails: Default::default(),
             tree: TreeNames::build(facts),
             vocab: WorkspaceVocab::build(graph, facts),
-            cs_globals: csharp_global_usings(facts),
         }
     };
     let by_file: HashMap<FileId, &FileFacts> =
@@ -2944,7 +2885,10 @@ pub fn inventory(
             )
         });
         cov.0.files += 1;
-        cov.0.imports += ctx.imports.len() as u64;
+        // A project's `global using` is an import site of the file writing
+        // it only (`ImportRecord::is_ambient`, line 0 elsewhere).
+        let written = |i: &&ClassifiedImport| lang != "csharp" || i.line != 0;
+        cov.0.imports += ctx.imports.iter().filter(written).count() as u64;
         for i in &f.imports {
             if !is_identity_kind(&lang, &i.kind) {
                 cov.1.insert(i.kind.clone());
@@ -2965,7 +2909,7 @@ pub fn inventory(
                 .unwrap_or_else(|| format!("<toplevel>::{path}"))
         };
         // Imports into the inventory.
-        for imp in &ctx.imports {
+        for imp in ctx.imports.iter().filter(written) {
             let kind = match imp.class {
                 Class::Internal => continue,
                 Class::Stdlib => ExternalKind::Stdlib,

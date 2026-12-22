@@ -10,10 +10,15 @@
 //! when it lies under a `go.mod` `module` path found in the tree, an npm
 //! specifier when it names a `package.json` found in the tree.
 //!
-//! Both lookups walk up from the file to the nearest manifest, exactly as
-//! the toolchains do, and read nothing else.
+//! Every lookup walks up from the file to the nearest manifest, as the
+//! toolchains do, and asks the run's [`TreeFiles`] for it: inside a scan
+//! root only a manifest the walk admitted is read, above it only those
+//! `tree_files::ANCESTOR_MANIFESTS` names, up to the repository's root.
+//! Without a gate (a direct `extract` call) no manifest is read.
 
 use std::path::Path;
+
+use crate::TreeFiles;
 
 /// `path` made absolute against the working directory, symlinks kept, so
 /// a walk up its directories reaches the same manifests whatever spelling
@@ -80,13 +85,19 @@ fn fold_parent_dirs(path: &Path) -> std::path::PathBuf {
 /// `go.mod` (`example.com/app` + `internal/jobs`). `None` without a
 /// `go.mod` or a `module` directive. One read of the manifest serves
 /// both.
-pub(crate) fn go_module_info(path: &Path) -> (Vec<String>, Option<String>) {
+pub(crate) fn go_module_info(
+    path: &Path,
+    tree_files: Option<&TreeFiles>,
+) -> (Vec<String>, Option<String>) {
+    let Some(tree_files) = tree_files else {
+        return (Vec::new(), None);
+    };
     let path = &*absolute(path);
     let mut dir = path.parent();
     while let Some(d) = dir {
         let gomod = d.join("go.mod");
-        if gomod.is_file() {
-            let Ok(text) = std::fs::read_to_string(&gomod) else {
+        if tree_files.has_manifest(&gomod) {
+            let Some(text) = tree_files.manifest(&gomod) else {
                 return (Vec::new(), None);
             };
             let package = go_mod_module(&text).map(|module| {
@@ -120,14 +131,18 @@ pub(crate) fn go_module_info(path: &Path) -> (Vec<String>, Option<String>) {
 /// The `name:` of the `pubspec.yaml` nearest above a Dart file, and the
 /// directory it sits in — the package's root, whose `lib/` a
 /// `package:<name>/…` import names. `None` outside any package.
-pub(crate) fn dart_package(path: &Path) -> Option<(String, std::path::PathBuf)> {
+pub(crate) fn dart_package(
+    path: &Path,
+    tree_files: Option<&TreeFiles>,
+) -> Option<(String, std::path::PathBuf)> {
+    let tree_files = tree_files?;
     let walked = path;
     let path = &*absolute(path);
     let mut dir = path.parent();
     while let Some(d) = dir {
         let spec = d.join("pubspec.yaml");
-        if spec.is_file() {
-            let text = std::fs::read_to_string(&spec).ok()?;
+        if tree_files.has_manifest(&spec) {
+            let text = tree_files.manifest(&spec)?;
             let name = text.lines().find_map(|l| {
                 // Top level only: an indented `name:` belongs to a nested map.
                 let rest = l.strip_prefix("name:")?;
@@ -296,7 +311,13 @@ pub(crate) struct JsModuleInfo {
     pub(crate) exported_as: Vec<String>,
 }
 
-pub(crate) fn js_module_manifest(path: &Path) -> JsModuleInfo {
+pub(crate) fn js_module_manifest(
+    path: &Path,
+    tree_files: Option<&TreeFiles>,
+) -> JsModuleInfo {
+    let Some(tree_files) = tree_files else {
+        return JsModuleInfo::default();
+    };
     let path = &*absolute(path);
     let mut out: Vec<String> = Vec::new();
     let mut own: Option<String> = None;
@@ -306,7 +327,7 @@ pub(crate) fn js_module_manifest(path: &Path) -> JsModuleInfo {
     let mut dir = path.parent();
     while let Some(d) = dir {
         if !npm_done
-            && let Some(m) = read_jsonc(&d.join("package.json"))
+            && let Some(m) = read_jsonc(&d.join("package.json"), tree_files)
             && let Some(name) = json_name(&m)
         {
             if own.is_none() {
@@ -317,7 +338,7 @@ pub(crate) fn js_module_manifest(path: &Path) -> JsModuleInfo {
             npm_done = true;
         }
         for f in ["deno.json", "deno.jsonc", "jsr.json"] {
-            let Some(m) = read_jsonc(&d.join(f)) else {
+            let Some(m) = read_jsonc(&d.join(f), tree_files) else {
                 continue;
             };
             if let Some(name) = json_name(&m)
@@ -338,9 +359,10 @@ pub(crate) fn js_module_manifest(path: &Path) -> JsModuleInfo {
         if !ts_done {
             for f in ["tsconfig.json", "jsconfig.json"] {
                 let p = d.join(f);
-                if p.is_file() {
+                if tree_files.has_manifest(&p) {
                     ts_done = true;
-                    tsconfig_paths(&p, 0, &mut out);
+                    let mut reads = MAX_TSCONFIG_READS;
+                    tsconfig_paths(&p, tree_files, &mut Vec::new(), &mut reads, &mut out);
                 }
             }
         }
@@ -517,13 +539,30 @@ fn normalize_path(p: &Path) -> std::path::PathBuf {
     out
 }
 
+/// Most config files one lookup reads: `extends` may be a list, so the
+/// depth bound alone lets a few files name each other without end.
+const MAX_TSCONFIG_READS: u8 = 64;
+
+/// Longest `extends` chain followed from a tsconfig.
+const MAX_TSCONFIG_DEPTH: usize = 4;
+
 /// `compilerOptions.paths` keys of one tsconfig and its relative
-/// `extends` chain (bounded: a config chain can be cyclic).
-fn tsconfig_paths(p: &Path, depth: u8, out: &mut Vec<String>) {
-    if depth > 4 {
+/// `extends` chain; `chain` holds the configs being read, so one that
+/// extends itself, directly or not, ends there. Only the `paths` keys are
+/// taken, and only to match import specifiers against.
+fn tsconfig_paths(
+    p: &Path,
+    tree_files: &TreeFiles,
+    chain: &mut Vec<std::path::PathBuf>,
+    reads: &mut u8,
+    out: &mut Vec<String>,
+) {
+    let at = normalize_path(p);
+    if chain.len() > MAX_TSCONFIG_DEPTH || *reads == 0 || chain.contains(&at) {
         return;
     }
-    let Some(cfg) = read_jsonc(p) else {
+    *reads -= 1;
+    let Some(cfg) = tree_files.extended_config(p).and_then(|t| parse_jsonc(&t)) else {
         return;
     };
     if let Some(paths) = cfg
@@ -540,20 +579,23 @@ fn tsconfig_paths(p: &Path, depth: u8, out: &mut Vec<String>) {
         }
         _ => Vec::new(),
     };
+    chain.push(at);
     for parent in parents.into_iter().filter(|e| is_local_target(e)) {
         if let Some(base) = p.parent() {
             // `"extends": "./tsconfig.base"` names `tsconfig.base.json`.
             let named = base.join(parent);
-            let next = if named.is_file() {
+            let json = named.extension().is_some_and(|e| e == "json");
+            let next = if json || tree_files.contains(&named) {
                 named
             } else {
                 let mut with_ext = named.into_os_string();
                 with_ext.push(".json");
                 with_ext.into()
             };
-            tsconfig_paths(&next, depth + 1, out);
+            tsconfig_paths(&next, tree_files, chain, reads, out);
         }
     }
+    chain.pop();
 }
 
 fn is_local_target(s: &str) -> bool {
@@ -570,14 +612,14 @@ fn json_name(m: &serde_json::Value) -> Option<String> {
 
 /// A JSON manifest, tolerating the comments and trailing commas that
 /// `tsconfig.json` and `deno.jsonc` allow.
-fn read_jsonc(p: &Path) -> Option<serde_json::Value> {
-    if !p.is_file() {
-        return None;
-    }
-    let text = std::fs::read_to_string(p).ok()?;
-    serde_json::from_str(&text)
+fn read_jsonc(p: &Path, tree_files: &TreeFiles) -> Option<serde_json::Value> {
+    parse_jsonc(&tree_files.manifest(p)?)
+}
+
+fn parse_jsonc(text: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(text)
         .ok()
-        .or_else(|| serde_json::from_str(&strip_jsonc(&text)).ok())
+        .or_else(|| serde_json::from_str(&strip_jsonc(text)).ok())
 }
 
 /// Remove `//` and `/* */` comments outside strings, then any comma that
@@ -672,8 +714,14 @@ mod tests {
             "// header\nmodule example.com/app\n\nreplace example.com/lib => ../lib\n",
         )
         .unwrap();
-        let (mods, deep) = go_module_info(&sub.join("jobs.go"));
-        let (_, root) = go_module_info(&tmp.join("main.go"));
+        let files = TreeFiles::new([tmp.join("go.mod")], std::slice::from_ref(&tmp));
+        let (mods, deep) = go_module_info(&sub.join("jobs.go"), Some(&files));
+        let (_, root) = go_module_info(&tmp.join("main.go"), Some(&files));
+        // No gate, no read.
+        assert_eq!(
+            go_module_info(&tmp.join("main.go"), None),
+            (Vec::new(), None)
+        );
         std::fs::remove_dir_all(&tmp).ok();
         assert_eq!(
             mods,
@@ -721,7 +769,16 @@ mod tests {
             r#"{"compilerOptions": {"paths": {"@shared/*": ["../shared/*"]}}}"#,
         )
         .unwrap();
-        let info = js_module_manifest(&sub.join("index.ts"));
+        let walked = [
+            "pkg/package.json",
+            "pkg/src/package.json",
+            "deno.json",
+            "pkg/tsconfig.json",
+            "pkg/tsconfig.base.json",
+        ]
+        .map(|f| tmp.join(f));
+        let files = TreeFiles::new(walked, std::slice::from_ref(&tmp));
+        let info = js_module_manifest(&sub.join("index.ts"), Some(&files));
         let (names, own) = (info.names, info.own);
         // The file's own package: the nearest manifest that names one.
         assert_eq!(own.as_deref(), Some("@acme/core"));
@@ -742,6 +799,32 @@ mod tests {
             !names.iter().any(|n| n == "fmt"),
             "a remote import is not local"
         );
+    }
+
+    /// A cycle of `extends` ends at its first repeat, and lists that fan
+    /// out end at a fixed number of reads.
+    #[test]
+    fn tsconfig_extends_cycles_and_fan_out_are_bounded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let (a, b) = (root.join("a.json"), root.join("b.json"));
+        let config = |extends: &str, key: &str| {
+            format!(
+                "{{\"extends\":{extends},\"compilerOptions\":{{\"paths\":{{\"{key}\":[]}}}}}}"
+            )
+        };
+        std::fs::write(&b, config("\"./a.json\"", "@b/*")).unwrap();
+        let files = TreeFiles::new([a.clone(), b.clone()], std::slice::from_ref(&root));
+        let read = || {
+            let (mut reads, mut out) = (MAX_TSCONFIG_READS, Vec::new());
+            tsconfig_paths(&a, &files, &mut Vec::new(), &mut reads, &mut out);
+            (MAX_TSCONFIG_READS - reads, out)
+        };
+        std::fs::write(&a, config("\"./b\"", "@a/*")).unwrap();
+        assert_eq!(read(), (2, vec!["@a/*".to_string(), "@b/*".to_string()]));
+        let list = vec!["\"./b.json\""; 200].join(",");
+        std::fs::write(&a, config(&format!("[{list}]"), "@a/*")).unwrap();
+        assert_eq!(read().0, MAX_TSCONFIG_READS);
     }
 
     #[test]
