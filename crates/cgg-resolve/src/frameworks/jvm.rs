@@ -132,6 +132,12 @@ pub(super) fn match_host_constructed(
     if !rules::host_constructs(&rule.id, &rule.language) {
         return;
     }
+    let mut wanted = rule.base_types.clone();
+    wanted.extend(
+        rules::host_constructed_bases(&rule.id, &rule.language)
+            .iter()
+            .map(|b| b.to_string()),
+    );
     struct Class<'g> {
         ctors: Vec<(CallableId, &'g CallableNode)>,
         bases: &'g [String],
@@ -164,7 +170,7 @@ pub(super) fn match_host_constructed(
                 context,
                 node.file,
                 &idx.by_owner,
-                &rule.base_types,
+                &wanted,
                 false,
                 accept,
             )?;
@@ -303,7 +309,7 @@ pub(super) fn config_entries(
                         ids.iter().filter(move |id| {
                             graph
                                 .callables
-                                .get(id)
+                                .get(*id)
                                 .and_then(|n| graph.files.get(&n.file))
                                 .is_some_and(|f| kotlin_file_class(&f.path) == class)
                         })
@@ -311,7 +317,7 @@ pub(super) fn config_entries(
                     from_file
                         .chain(functions.get(name).into_iter().flatten())
                         .filter(|id| {
-                            graph.callables.get(id).is_some_and(|n| {
+                            graph.callables.get(*id).is_some_and(|n| {
                                 n.language == e.language
                                     && n.signature_hint
                                         .split(|c: char| {

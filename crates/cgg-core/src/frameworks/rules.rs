@@ -33033,6 +33033,29 @@ pub fn host_constructs(id: &str, language: &str) -> bool {
     )
 }
 
+/// The bases of [`host_constructs`] rows that name none in `base_types`
+/// because their methods enter by name alone.
+pub fn host_constructed_bases(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("android-broadcastreceiver", "kotlin") => &[
+            "BroadcastReceiver",
+            "AppWidgetProvider",
+            "GlanceAppWidgetReceiver",
+            "DeviceAdminReceiver",
+        ],
+        ("android-worker", "kotlin") => &[
+            "Worker",
+            "CoroutineWorker",
+            "ListenableWorker",
+            "RxWorker",
+            "RemoteCoroutineWorker",
+            "RemoteListenableWorker",
+        ],
+        ("android-jobservice", "kotlin") => &["JobService"],
+        _ => NONE,
+    }
+}
+
 /// Labels that open a block of a Spock feature method. A method of a
 /// `Specification` holding one at its top level is a feature, whatever its
 /// name; the Groovy plugin marks it `block-labelled`.
