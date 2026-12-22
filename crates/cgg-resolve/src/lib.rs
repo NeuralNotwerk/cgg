@@ -35,6 +35,7 @@ mod rust_modules;
 mod scope;
 pub use scope::local_receiver_heads;
 mod spans;
+mod sql_names;
 pub mod stack_graphs_resolver;
 pub mod type_hints;
 pub mod unreachable;
