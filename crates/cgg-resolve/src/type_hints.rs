@@ -4292,7 +4292,7 @@ fn strip_java_generics(s: &str) -> String {
 /// trailing closure (`{`) takes any next parameter. Every parameter left
 /// over must have a default. `None` when the list cannot be read or a
 /// parameter's label cannot be.
-pub(crate) fn swift_accepts_labels(sig: &str, labels: &[String]) -> Option<bool> {
+fn swift_accepts_labels(sig: &str, labels: &[String]) -> Option<bool> {
     if labels.is_empty() {
         return None;
     }
@@ -4365,6 +4365,89 @@ pub(crate) fn swift_accepts_labels(sig: &str, labels: &[String]) -> Option<bool>
         }
     }
     Some(params[i..].iter().all(|p| p.optional || p.variadic))
+}
+
+/// Whether a Kotlin function declared with `sig` can take a call writing
+/// these arguments ([`cgg_core::RefRecord::arg_labels`]): a named one
+/// fills the parameter of the name, the others fill in order (a `vararg`
+/// takes any number), and a trailing lambda is the last parameter's,
+/// which a value type cannot be. Every parameter left over must have a
+/// default. `None` for an `override`, which writes neither its defaults
+/// nor necessarily its overridden names, and for a list that cannot be
+/// read.
+fn kotlin_accepts_labels(sig: &str, labels: &[String]) -> Option<bool> {
+    if labels.is_empty() || override_inherits_defaults("kotlin", sig) {
+        return None;
+    }
+    let (open, end) = param_list_span(sig)?;
+    if matching_paren(sig.as_bytes(), open) != Some(end) {
+        return None;
+    }
+    let list = &sig[open + 1..end];
+    if list.contains("//") || list.contains("/*") {
+        return None;
+    }
+    struct P<'a> {
+        name: &'a str,
+        ty: &'a str,
+        optional: bool,
+        vararg: bool,
+        filled: bool,
+    }
+    let mut params: Vec<P> = Vec::new();
+    for p in split_top_level(list, |c| c == ',', false) {
+        let p = p.trim();
+        if p.is_empty() {
+            continue;
+        }
+        let (head, ty) = p.split_once(':')?;
+        params.push(P {
+            name: head.split_whitespace().last()?,
+            ty: ty.split('=').next().unwrap_or(ty).trim(),
+            optional: has_top_level_eq(p),
+            vararg: head.split_whitespace().any(|w| w == "vararg"),
+            filled: false,
+        });
+    }
+    let mut next = 0usize;
+    for l in labels {
+        let slot = match l.as_str() {
+            "{" => {
+                let last = params.len().checked_sub(1);
+                last.filter(|&i| {
+                    !params[i].filled
+                        && !cgg_core::stdlib::kotlin_value_type(
+                            params[i].ty.trim_end_matches('?'),
+                        )
+                })
+            }
+            "_" => {
+                let at = next;
+                if !params.get(at).is_some_and(|p| p.vararg) {
+                    next += 1;
+                }
+                (at < params.len()).then_some(at)
+            }
+            name => params.iter().position(|p| p.name == name && !p.filled),
+        };
+        let Some(i) = slot else { return Some(false) };
+        params[i].filled = true;
+    }
+    Some(params.iter().all(|p| p.filled || p.optional || p.vararg))
+}
+
+/// The languages whose calls record their argument labels, for telling
+/// overloads apart ([`accepts_labels`]).
+pub(crate) const LABEL_LANGS: &[&str] = &["swift", "kotlin"];
+
+/// Whether a function declared with `sig` can take a call writing these
+/// argument labels; `None` when that cannot be told.
+pub(crate) fn accepts_labels(lang: &str, sig: &str, labels: &[String]) -> Option<bool> {
+    match lang {
+        "swift" => swift_accepts_labels(sig, labels),
+        "kotlin" => kotlin_accepts_labels(sig, labels),
+        _ => None,
+    }
 }
 
 /// TypeScript's optional parameter, `x?: T` (its name, before the type's

@@ -2896,11 +2896,14 @@ fn overloads_for_arity(
     } else {
         fits
     };
-    // Swift: then by the labels the call writes (WS28).
-    let labeled: Vec<u32> = if language == "swift" && !rref.arg_labels.is_empty() {
+    // Swift, Kotlin: then by the labels the call writes (WS28).
+    let labeled: Vec<u32> = if crate::type_hints::LABEL_LANGS.contains(&language)
+        && !rref.arg_labels.is_empty()
+    {
         fits.iter()
             .filter(|(_, d)| {
-                crate::type_hints::swift_accepts_labels(
+                crate::type_hints::accepts_labels(
+                    language,
                     &d.signature_hint,
                     &rref.arg_labels,
                 ) != Some(false)

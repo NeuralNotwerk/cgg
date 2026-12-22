@@ -609,7 +609,9 @@ pub struct RefRecord {
     /// trailing closure — when any argument is labeled (WS28). Swift
     /// overloads are told apart by their labels as often as by their
     /// count (`init(count:)`, `init(data:)`); see
-    /// `type_hints::swift_accepts_labels`. Empty otherwise.
+    /// `type_hints::accepts_labels`. Kotlin: the same, a named argument's
+    /// name being its label, when the call names one or ends in a lambda.
+    /// Empty otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arg_labels: Vec<String>,
 

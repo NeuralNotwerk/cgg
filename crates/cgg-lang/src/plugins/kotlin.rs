@@ -697,6 +697,7 @@ impl<'a> KtWalker<'a, '_> {
             typed_receiver,
             loose_self: bare_call && self.in_lambda,
             arity: call_arity(node),
+            arg_labels: call_labels(node, self.source),
             ..Default::default()
         });
         // A registration call (Ktor's `get("/x") { … }`, `onCallReceive
@@ -1063,6 +1064,41 @@ fn call_arity(call: Node) -> Option<u32> {
         }
     }
     Some(n)
+}
+
+/// The call's arguments by name ([`RefRecord::arg_labels`]): `_` for a
+/// positional one, `{` for a trailing lambda; empty when it has neither a
+/// name nor a trailing lambda, or a spread.
+fn call_labels(call: Node, source: &[u8]) -> Vec<String> {
+    if call_arity(call).is_none() {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for suffix in call.named_children(&mut call.walk()) {
+        if suffix.kind() != "call_suffix" {
+            continue;
+        }
+        for part in suffix.named_children(&mut suffix.walk()) {
+            if part.kind() == "annotated_lambda" {
+                out.push("{".to_string());
+            }
+            for a in part.named_children(&mut part.walk()).filter(|a| {
+                part.kind() == "value_arguments" && a.kind() == "value_argument"
+            }) {
+                let named = a.children(&mut a.walk()).any(|c| c.kind() == "=");
+                let label = a
+                    .named_child(0)
+                    .filter(|_| named)
+                    .and_then(|n| n.utf8_text(source).ok())
+                    .unwrap_or("_");
+                out.push(label.to_string());
+            }
+        }
+    }
+    if out.iter().all(|l| l == "_") {
+        out.clear();
+    }
+    out
 }
 
 /// The modifiers a member declaration may open with.

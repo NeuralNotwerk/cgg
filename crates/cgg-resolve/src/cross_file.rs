@@ -4593,6 +4593,31 @@ pub fn resolve(
                     let cids = narrow_by_arity(graph, &lang, r.arity, cids, &signatures);
                     narrow_by_labels(graph, &lang, &r.arg_labels, cids)
                 });
+                // The labels leaving only the caller itself, behind another
+                // receiver: no edge is drawn for it, so say the site is
+                // unresolved.
+                let resolved = resolved.filter(|cids| {
+                    let only_itself = lookup_len > 1
+                        && lang == "kotlin"
+                        && !r.arg_labels.is_empty()
+                        && !matches!(r.receiver_hint.as_str(), "" | "this")
+                        && enclosing.is_some_and(|e| cids.as_slice() == [e]);
+                    if only_itself {
+                        capped = 0;
+                        out.unresolved.push(AuditUnresolvedCall::new(
+                            enclosing,
+                            facts.file,
+                            r.site_line,
+                            r.site_byte,
+                            r.name.clone(),
+                            r.receiver_hint.clone(),
+                            UnresolvedReason::CandidatesInOtherFiles {
+                                candidates: lookup_len as u32,
+                            },
+                        ));
+                    }
+                    !only_itself
+                });
                 // A function nested in another function is visible by name
                 // only inside it, never from another file (WS33). A call
                 // through a receiver may still reach one — a factory's
@@ -9786,8 +9811,8 @@ pub(crate) fn narrow_by_arity(
     if fits.is_empty() { cids } else { fits }
 }
 
-/// Swift: the candidates whose parameter labels can take the call's
-/// argument labels ([`crate::type_hints::swift_accepts_labels`]).
+/// Swift, Kotlin: the candidates whose parameters can take the call's
+/// argument labels ([`crate::type_hints::accepts_labels`]).
 /// One-sided like [`narrow_by_arity`]: a list that cannot be read stays,
 /// and a filter that would empty the set leaves it as it was.
 pub(crate) fn narrow_by_labels(
@@ -9796,7 +9821,10 @@ pub(crate) fn narrow_by_labels(
     labels: &[String],
     cids: Vec<CallableId>,
 ) -> Vec<CallableId> {
-    if lang != "swift" || labels.is_empty() || cids.len() < 2 {
+    if labels.is_empty()
+        || cids.len() < 2
+        || !crate::type_hints::LABEL_LANGS.contains(&lang)
+    {
         return cids;
     }
     let fits: Vec<CallableId> = cids
@@ -9804,7 +9832,7 @@ pub(crate) fn narrow_by_labels(
         .copied()
         .filter(|c| {
             graph.callables.get(c).is_none_or(|node| {
-                crate::type_hints::swift_accepts_labels(&node.signature_hint, labels)
+                crate::type_hints::accepts_labels(lang, &node.signature_hint, labels)
                     != Some(false)
             })
         })

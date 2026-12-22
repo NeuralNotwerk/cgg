@@ -459,6 +459,11 @@ const KOTLIN_VALUE_TYPES: &[&str] = &[
     "BooleanArray",
 ];
 
+/// Whether `name` is one of Kotlin's own value classes: no lambda is one.
+pub fn kotlin_value_type(name: &str) -> bool {
+    KOTLIN_VALUE_TYPES.contains(&name)
+}
+
 /// Whether `name` is a type every Kotlin file names without an import.
 pub fn kotlin_default_type(name: &str) -> bool {
     KOTLIN_VALUE_TYPES.contains(&name) || KOTLIN_DEFAULT.contains(&name)

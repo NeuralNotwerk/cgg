@@ -346,3 +346,62 @@ fun use(c: C, d: D, b: B) { c.g(); c.k(); d.w(); A.x(); B.In.y(); b.after() }
         assert!(es.contains(&format!("use -> {m} high")), "{m}: {es:#?}");
     }
 }
+
+/// A trailing lambda is the last parameter's, and a named argument the
+/// parameter's of the name: overloads the count alone keeps are told
+/// apart, in the calling file and across files.
+#[test]
+fn a_trailing_lambda_and_named_arguments_pick_the_overload() {
+    const DECLS: &str = r##"package p
+class In { fun f(a: Int, b: Int = 0) {} fun f(a: String, block: () -> Unit = {}) {} }
+fun g(a: Int, b: Int, block: () -> Unit = {}) {}
+fun g(a: Int, block: () -> Unit = {}) {}
+fun n(x: Int) {}
+fun n(y: String) {}
+fun both(a: Int, block: () -> Unit) {}
+fun both(a: String, block: () -> Unit) {}
+"##;
+    let calls = r##"
+fun lambda(i: In) { i.f("") { } }
+fun required() { g(1) { } }
+fun named() { n(y = "") }
+fun neither() { both(x()) { } }
+"##;
+    let picked = |doc: &serde_json::Value, caller: &str| -> Vec<String> {
+        doc["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| {
+                doc["callables"][e["src"].as_str().unwrap()]["qualified_name"]
+                    == format!("p.{caller}")
+            })
+            .map(|e| {
+                format!(
+                    "{} {}",
+                    doc["callables"][e["dst"].as_str().unwrap()]["signature_hint"]
+                        .as_str()
+                        .unwrap(),
+                    e["confidence"].as_str().unwrap()
+                )
+            })
+            .collect()
+    };
+    let same = format!("{DECLS}{calls}");
+    let apart = format!("package p{calls}");
+    for files in [
+        vec![("p/a.kt", same.as_str())],
+        vec![("p/a.kt", DECLS), ("p/b.kt", apart.as_str())],
+    ] {
+        let doc = graph(&files, &[]);
+        for (caller, want) in [
+            ("lambda", "fun f(a: String, block: () -> Unit = {}) high"),
+            ("required", "fun g(a: Int, block: () -> Unit = {}) high"),
+            ("named", "fun n(y: String) high"),
+        ] {
+            assert_eq!(picked(&doc, caller), [want], "{caller}: {doc:#}");
+        }
+        // Only the first argument's type tells these apart.
+        assert_eq!(picked(&doc, "neither").len(), 2);
+    }
+}
