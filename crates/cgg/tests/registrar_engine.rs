@@ -211,3 +211,76 @@ fn a_sphinx_event_is_not_a_django_signal() {
     );
     assert_eq!(got.len(), 5, "{got:#?}");
 }
+
+/// Two closures on one line, in each plugin that mints them: each has its
+/// own name and its own entry, and one alone on its line keeps the short
+/// form.
+#[test]
+fn closures_sharing_a_line_have_names_of_their_own() {
+    for (files, short, columns) in [
+        (
+            &[(
+                "a.test.js",
+                "describe('a', () => { it('b', () => {}); });\nit('c', () => {});\n",
+            )][..],
+            "handler_at_2",
+            &["handler_at_1_15", "handler_at_1_31"][..],
+        ),
+        (
+            &[(
+                "m.go",
+                "package main\nimport \"github.com/gin-gonic/gin\"\nfunc main() {\n\tr := gin.Default()\n\
+                 \tr.GET(\"/a\", func(c *gin.Context) {}); r.GET(\"/b\", func(c *gin.Context) {})\n\
+                 \tr.GET(\"/c\", func(c *gin.Context) {})\n}\n",
+            )],
+            "main.handler_at_6",
+            &["main.handler_at_5_14", "main.handler_at_5_52"],
+        ),
+        (
+            &[(
+                "r.php",
+                "<?php\nuse Illuminate\\Support\\Facades\\Route;\n\
+                 Route::get('/a', function () {}); Route::get('/b', fn () => 1);\n\
+                 Route::get('/c', function () {});\n",
+            )],
+            "handler_at_4",
+            &["handler_at_3_18", "handler_at_3_52"],
+        ),
+        (
+            &[(
+                "a.rb",
+                "require 'sinatra'\nget('/a') { 1 }; get('/b') { 2 }\nget('/c') { 3 }\n",
+            )],
+            "handler_at_3",
+            &["handler_at_2_11", "handler_at_2_28"],
+        ),
+        (
+            &[(
+                "c.clj",
+                "(ns app.c (:require [compojure.core :refer [GET defroutes]]))\n\
+                 (defroutes r (GET \"/a\" [] (str 1)) (GET \"/b\" [] (str 2)))\n",
+            )],
+            "",
+            &["handler_at_2_27", "handler_at_2_49"],
+        ),
+    ] {
+        let tmp = tree(files);
+        let (g, _) = run(tmp.path());
+        let names: Vec<&str> = g["callables"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter_map(|c| c["qualified_name"].as_str())
+            .filter(|n| n.contains("handler_at"))
+            .collect();
+        for want in columns.iter().chain([&short]) {
+            assert!(names.iter().any(|n| n.ends_with(want)), "{want}: {names:?}");
+        }
+        let distinct: BTreeSet<&&str> = names.iter().collect();
+        assert_eq!(distinct.len(), names.len(), "{names:?}");
+        let got = entries(tmp.path());
+        for want in columns {
+            assert!(got.iter().any(|e| e.ends_with(want)), "{want}: {got:#?}");
+        }
+    }
+}

@@ -737,6 +737,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     let mut f =
                         p.extract(&ctx, FileId::new(0), &cand.path, &out.tree, &bytes);
                     drop(file_scope);
+                    // Before any pass below names a closure.
+                    cgg_lang::closure_names::tell_apart(&mut f, &bytes);
                     if lang == "csharp"
                         && let Some(usings) = &cs_usings
                     {

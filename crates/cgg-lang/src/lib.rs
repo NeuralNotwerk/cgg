@@ -16,6 +16,7 @@
 pub mod angularjs;
 pub mod bridges;
 pub mod channels;
+pub mod closure_names;
 pub mod closure_types;
 pub mod cs_project;
 pub mod csharp_di;
