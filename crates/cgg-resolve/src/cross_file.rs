@@ -39,6 +39,7 @@ use cgg_core::{
     ids::{CallableId, FileId, ResolverId},
 };
 
+use crate::class_scope::{BaseLinks, Kinship};
 use crate::names::owner_from_qn;
 use cgg_lang::plugins::include_path::{DYNAMIC_DIR_KIND, OWN_DIR_KIND};
 
@@ -480,6 +481,28 @@ fn call_operator_names(lang: &str) -> &'static [&'static str] {
 /// Store the bare type name: the owner index is keyed that way, and a
 /// base is written as `generic.ObjectListView` or `Handler<T>` as often
 /// as plainly.
+/// Marks a base in `bases_by_owner` that names a type outside the tree
+/// while the tree declares an unrelated class of its bare name: no lookup
+/// by name finds it, and the chain is known to go on.
+const OUTSIDE_BASE: char = '^';
+
+/// [`push_bare_base`], reading `b` in the scope of the file that wrote it.
+fn push_scoped_base(
+    slot: &mut Vec<String>,
+    b: &str,
+    file: FileId,
+    links: Option<&BaseLinks>,
+) {
+    if links.is_some_and(|l| l.is_outside(file, b)) {
+        let marked = format!("{OUTSIDE_BASE}{}", crate::dispatch::type_stem(b));
+        if !slot.contains(&marked) {
+            slot.push(marked);
+        }
+    } else {
+        push_bare_base(slot, b);
+    }
+}
+
 fn push_bare_base(slot: &mut Vec<String>, b: &str) {
     let bare = b.split(['<', '[']).next().unwrap_or(b).trim();
     let bare = bare.rsplit(['.', ':', '\\']).next().unwrap_or(bare);
@@ -1168,7 +1191,7 @@ pub(crate) enum SuperWalk {
 }
 
 impl SuperChains {
-    pub(crate) fn build(facts: &[FileFacts]) -> Self {
+    pub(crate) fn build(facts: &[FileFacts], links: Option<&BaseLinks>) -> Self {
         let mut out = SuperChains::default();
         for f in facts {
             if !matches!(
@@ -1195,6 +1218,8 @@ impl SuperChains {
                     }
                     let read = if b.contains('(') {
                         None
+                    } else if links.is_some_and(|l| l.is_outside(f.file, b)) {
+                        Some(format!("{OUTSIDE_BASE}{b}"))
                     } else {
                         let b = b.split('<').next().unwrap_or(b).trim();
                         Some(b.rsplit('.').next().unwrap_or(b).trim().to_string())
@@ -2051,6 +2076,25 @@ pub fn resolve(
     // bodiless `class Middle(Base): pass` has no method to carry its
     // bases and the chain would otherwise end at it; then from methods,
     // for plugins that record bases only there.
+    // What the tree declares as its own modules / packages / namespaces,
+    // so a call through an import of a dependency is never name-matched
+    // onto a workspace callable (FINDINGS A1; see `heads`).
+    let vocab = crate::heads::WorkspaceVocab::build(graph, facts);
+    // Each base read in the scope that wrote it (`class_scope`): one that
+    // names a type outside the tree is no same-named class of it.
+    let base_links = {
+        let _sp = cgg_core::profile::span("xfile::base-links");
+        let heads: std::cell::RefCell<HashMap<usize, crate::heads::FileHeads>> =
+            Default::default();
+        BaseLinks::build(facts, &|file, name| {
+            heads
+                .borrow_mut()
+                .entry(file)
+                .or_insert_with(|| crate::heads::FileHeads::build(&facts[file], &vocab))
+                .binding(name)
+                .is_some_and(|(_, external, _)| external)
+        })
+    };
     let mut bases_by_owner: HashMap<(String, String), Vec<String>> = HashMap::new();
     // Class qualified path -> bases as written (qualifier kept). QL's
     // `X.super.m()` and C++'s `X::m()` choose the named base even when
@@ -2105,7 +2149,7 @@ pub fn resolve(
                 .entry((f.language.clone(), owner.to_string()))
                 .or_default();
             for b in &c.base_types {
-                push_bare_base(slot, b);
+                push_scoped_base(slot, b, f.file, base_links.as_ref());
             }
         }
     }
@@ -2139,13 +2183,13 @@ pub fn resolve(
                 .entry((f.language.clone(), owner.to_string()))
                 .or_default();
             for b in bases {
-                push_bare_base(slot, b);
+                push_scoped_base(slot, b, f.file, base_links.as_ref());
             }
         }
     }
     // The bases a method's own record names when they are not its
     // class's: a Java anonymous class body. `super.m()` there names them.
-    let super_chains = SuperChains::build(facts);
+    let super_chains = SuperChains::build(facts, base_links.as_ref());
     let mut own_bases: HashMap<CallableId, Vec<String>> = HashMap::new();
     let by_span: HashMap<(FileId, u32), CallableId> = if exact_classes.is_empty() {
         HashMap::new()
@@ -2167,7 +2211,7 @@ pub fn resolve(
             if exact_classes.contains(&(f.language.clone(), owner.to_string())) {
                 let mut mine: Vec<String> = Vec::new();
                 for b in &d.base_types {
-                    push_bare_base(&mut mine, b);
+                    push_scoped_base(&mut mine, b, f.file, base_links.as_ref());
                 }
                 let class = bases_by_owner.get(&(f.language.clone(), owner.to_string()));
                 if class.is_none_or(|c| *c != mine)
@@ -2184,7 +2228,7 @@ pub fn resolve(
                 .entry((f.language.clone(), owner.to_string()))
                 .or_default();
             for b in &d.base_types {
-                push_bare_base(slot, b);
+                push_scoped_base(slot, b, f.file, base_links.as_ref());
             }
         }
     }
@@ -2611,10 +2655,6 @@ pub fn resolve(
     // only into its own output. Collecting in parallel and concatenating
     // in input order keeps the edge sequence identical to the serial
     // form, which the determinism test in crates/cgg/tests pins.
-    // What the tree declares as its own modules / packages / namespaces,
-    // so a call through an import of a dependency is never name-matched
-    // onto a workspace callable (FINDINGS A1; see `heads`).
-    let vocab = crate::heads::WorkspaceVocab::build(graph, facts);
     let cs_file_scoped = CsFileScopedTypes::build(facts);
     // Import → file, for calls written through a workspace module
     // (FINDINGS A4/A5; see `modules`).
@@ -4187,6 +4227,24 @@ pub fn resolve(
                             Some(cids)
                         }
                     });
+                // An inherited member: the class declaring it must be an
+                // ancestor by where each base leads, not by name alone.
+                let resolved = match (&base_links, enclosing) {
+                    (Some(links), Some(caller)) => resolved.and_then(|cids| {
+                        InheritedCall {
+                            graph,
+                            lang: &lang,
+                            links,
+                            caller,
+                            receiver: r.receiver_hint.trim(),
+                            method: &r.name,
+                            bases_by_owner: &bases_by_owner,
+                            by_owner_method: &by_owner_method,
+                        }
+                        .settle(cids, &mut module_certain)
+                    }),
+                    _ => resolved,
+                };
                 // A TypeScript namespace member, settled by scope
                 // (`ts_namespaces::settle`): the definitions it names, or
                 // none, whatever the lookup by name above found.
@@ -8616,7 +8674,124 @@ fn csharp_extension_target(sig: &str) -> Option<(String, bool)> {
     Some((bare, generic))
 }
 
-/// `start` and every type it inherits from through recorded bases (bare/// `start` and every type it inherits from through recorded bases (bare
+/// A call that may have found an inherited member through
+/// `bases_by_owner`, whose bare names several classes can share.
+struct InheritedCall<'a> {
+    graph: &'a Graph,
+    lang: &'a str,
+    links: &'a BaseLinks,
+    caller: CallableId,
+    receiver: &'a str,
+    method: &'a str,
+    bases_by_owner: &'a HashMap<(String, String), Vec<String>>,
+    by_owner_method: &'a HashMap<(String, String, String), Vec<CallableId>>,
+}
+
+impl InheritedCall<'_> {
+    fn class_of(&self, c: CallableId) -> Option<&str> {
+        let n = self.graph.callables.get(&c)?;
+        self.links.def_key(n.file, n.start_byte)
+    }
+
+    /// Whether `ancestor` is up the bare-name bases of `class`.
+    fn up(&self, class: &str, ancestor: &str) -> bool {
+        has_ancestor(self.lang, class, ancestor, self.bases_by_owner)
+    }
+
+    /// `cids` without the members of a same-named class that is no
+    /// ancestor of the class the call is on; when none is left, the
+    /// nearest ancestor's. `certain` stays only when the scope that wrote
+    /// each base on the way settles it.
+    fn settle(
+        &self,
+        cids: Vec<CallableId>,
+        certain: &mut bool,
+    ) -> Option<Vec<CallableId>> {
+        if !crate::class_scope::links_bases(self.lang) {
+            return Some(cids);
+        }
+        let caller = self.graph.callables.get(&self.caller)?;
+        let own = self.class_of(self.caller);
+        let on_self = self.receiver.is_empty()
+            || self.receiver == "this"
+            || is_super_receiver(self.lang, self.receiver)
+            || crate::intra_file::self_receiver_reaches_bases(self.lang, self.receiver);
+        let on = match own {
+            Some(own) if on_self => crate::class_scope::key_stem(own),
+            None if on_self => return Some(cids),
+            _ => crate::dispatch::type_stem(self.receiver),
+        };
+        let mut classes: Option<Vec<String>> = None;
+        let mut kept = Vec::with_capacity(cids.len());
+        for &c in &cids {
+            let Some(target) = self.class_of(c) else {
+                kept.push(c);
+                continue;
+            };
+            let stem = crate::class_scope::key_stem(target);
+            // A base outside the tree has its name, and none of the tree's
+            // does: the member was found by that name.
+            if stem != on
+                && self.up(on, &format!("{OUTSIDE_BASE}{stem}"))
+                && !self.up(on, stem)
+            {
+                *certain = false;
+                continue;
+            }
+            // Declared by the class itself, or not found up its bases.
+            if stem == on || !self.up(on, stem) {
+                kept.push(c);
+                continue;
+            }
+            let classes = classes.get_or_insert_with(|| match own {
+                Some(own) if on_self => vec![own.to_string()],
+                _ => self
+                    .links
+                    .classes_named(self.lang, caller.file, own, self.receiver),
+            });
+            let kin: Vec<Kinship> = classes
+                .iter()
+                .map(|k| self.links.kinship(self.lang, k, target))
+                .collect();
+            if !kin.is_empty() && kin.iter().all(|k| *k == Kinship::Unrelated) {
+                continue;
+            }
+            if kin.iter().any(|k| *k != Kinship::Ancestor) {
+                *certain = false;
+            }
+            kept.push(c);
+        }
+        if !kept.is_empty() {
+            return Some(kept);
+        }
+        *certain = false;
+        for k in classes.into_iter().flatten() {
+            let mut found = Vec::new();
+            self.links.climb(self.lang, &k, |up, _| {
+                let key = (
+                    self.lang.to_string(),
+                    crate::class_scope::key_stem(up).to_string(),
+                    self.method.to_string(),
+                );
+                found = self
+                    .by_owner_method
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|c| self.class_of(*c) == Some(up))
+                    .collect();
+                !found.is_empty()
+            });
+            if !found.is_empty() {
+                return Some(found);
+            }
+        }
+        None
+    }
+}
+
+/// `start` and every type it inherits from through recorded bases (bare
 /// names, depth 8).
 fn with_ancestors(
     lang: &str,

@@ -90,6 +90,13 @@ struct FileNames {
     wildcards: Vec<String>,
     /// Python `import a.b` with no alias: names reachable as `a.b.X`.
     plain_modules: Vec<String>,
+    /// Dart: the libraries the file hands on (`export 'x.dart'`).
+    exports: Vec<String>,
+    /// Dart: the files that form one library with it (`part 'x.dart'`,
+    /// `part of 'lib.dart'`), whose names and imports they share.
+    parts: Vec<String>,
+    /// Dart: `part of a.b;`, which names no file.
+    unnamed_library: bool,
 }
 
 fn last_segment(path: &str) -> &str {
@@ -125,6 +132,9 @@ impl FileNames {
             singles: HashMap::new(),
             wildcards: Vec::new(),
             plain_modules: Vec::new(),
+            exports: Vec::new(),
+            parts: Vec::new(),
+            unnamed_library: false,
         };
         match f.language.as_str() {
             "java" | "kotlin" | "csharp" => {
@@ -172,6 +182,20 @@ impl FileNames {
                             .insert(alias.to_string(), Target::Path(path.to_string()));
                     }
                 },
+                ("dart", "export") => names.exports.push(path.to_string()),
+                ("dart", "part" | "part-of") => names.parts.push(path.to_string()),
+                ("dart", "part-of-library") => names.unnamed_library = true,
+                // `import static a.Outer.Inner;` brings a member type in too.
+                ("java" | "groovy", "from-import") => {
+                    if imp.alias == "*" {
+                        names.wildcards.push(path.to_string());
+                    } else if cgg_core::looks_like_type_name(&imp.alias) {
+                        names
+                            .singles
+                            .entry(imp.alias.clone())
+                            .or_insert_with(|| Target::Path(path.to_string()));
+                    }
+                }
                 // Both plugins record `import b.*` as path `b`, alias `b`:
                 // a lowercase last segment is a package, not a type.
                 ("kotlin" | "groovy", "import") => {
@@ -551,6 +575,22 @@ impl ModuleIndex {
     }
 }
 
+/// A written base without type arguments, constructor arguments or `?`.
+fn clean_name(written: &str) -> &str {
+    let clean = written
+        .split(['<', '[', '('])
+        .next()
+        .unwrap_or(written)
+        .trim();
+    clean.trim_end_matches('?').trim()
+}
+
+/// Whether a Dart URI is a path into the tree rather than `dart:async` or
+/// another package's library.
+fn is_dart_path(uri: &str) -> bool {
+    !uri.contains(':')
+}
+
 /// What resolving one base found.
 enum Res {
     /// These declared classes.
@@ -564,6 +604,9 @@ enum Res {
 struct Ctx<'a> {
     table: &'a LangTable,
     modules: &'a ModuleIndex,
+    /// Every file's names, by index: a package's `__init__.py` hands on
+    /// what it imports.
+    files: &'a [Option<FileNames>],
     /// The previous pass's bases, for inherited member types.
     prev: &'a HashMap<String, Vec<String>>,
 }
@@ -731,6 +774,108 @@ impl Ctx<'_> {
             .collect()
     }
 
+    /// Python: what the modules `files` import under `name` from other
+    /// modules of the tree (`pkg/__init__.py`'s `from .shape import
+    /// Shape`), completed by `rest`.
+    fn handed_on(
+        &self,
+        files: &[usize],
+        name: &str,
+        rest: &[&str],
+        depth: u8,
+    ) -> Vec<String> {
+        let mut out = Vec::new();
+        if depth > 4 {
+            return out;
+        }
+        for names in files.iter().filter_map(|g| self.files.get(*g)?.as_ref()) {
+            let mut via: Vec<(&str, &str)> = Vec::new();
+            match names.singles.get(name) {
+                Some(Target::Module {
+                    spec,
+                    name: Some(orig),
+                }) => via.push((spec, orig)),
+                Some(_) => {}
+                None => via.extend(names.wildcards.iter().map(|w| (w.as_str(), name))),
+            }
+            for (spec, orig) in via {
+                let named = self.modules.files(&names.language, &names.path, spec);
+                let tail = std::iter::once(orig)
+                    .chain(rest.iter().copied())
+                    .collect::<Vec<_>>()
+                    .join(".");
+                let mut hits = self.in_files(&named, &tail);
+                if hits.is_empty() {
+                    hits = self.handed_on(&named, orig, rest, depth + 1);
+                }
+                out.extend(hits);
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Dart: `w` in the files of the library `names` is part of, then in
+    /// what those import, `export`s followed. Outside the tree when every
+    /// import could be read and none of the tree's declares it.
+    fn resolve_dart(&self, names: &FileNames, w: &str) -> Res {
+        let mut library = vec![names.idx];
+        let mut known = !names.unnamed_library;
+        let mut i = 0;
+        while i < library.len() {
+            if let Some(n) = self.files[library[i]].as_ref() {
+                for p in &n.parts {
+                    let files = self.modules.files("dart", &n.path, p);
+                    // A generated part (`x.g.dart`) may be missing.
+                    known &= !files.is_empty();
+                    for f in files {
+                        if !library.contains(&f) {
+                            library.push(f);
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        let own = self.in_files(&library, w);
+        if !own.is_empty() {
+            return Res::Found(own);
+        }
+        let mut seen: HashSet<usize> = library.iter().copied().collect();
+        let mut queue: Vec<usize> = Vec::new();
+        for n in library.iter().filter_map(|f| self.files[*f].as_ref()) {
+            for spec in &n.wildcards {
+                let files = self.modules.files("dart", &n.path, spec);
+                known &= !files.is_empty() || !is_dart_path(spec);
+                queue.extend(files);
+            }
+        }
+        let mut found = Vec::new();
+        while let Some(f) = queue.pop() {
+            if !seen.insert(f) {
+                continue;
+            }
+            found.extend(self.in_files(&[f], w));
+            let Some(n) = self.files[f].as_ref() else {
+                continue;
+            };
+            for spec in n.exports.iter().chain(&n.parts) {
+                let files = self.modules.files("dart", &n.path, spec);
+                known &= !files.is_empty() || !is_dart_path(spec);
+                queue.extend(files);
+            }
+        }
+        if !found.is_empty() {
+            found.sort();
+            Res::Found(found)
+        } else if known {
+            Res::External
+        } else {
+            Res::Unresolved
+        }
+    }
+
     fn resolve_module(&self, names: &FileNames, owner: &str, written: &str) -> Res {
         let w = dotted(written);
         let segs: Vec<&str> = w.split('.').map(str::trim).collect();
@@ -769,7 +914,13 @@ impl Ctx<'_> {
                     .chain(rest.iter().copied())
                     .collect::<Vec<_>>()
                     .join(".");
-                if let Some(r) = found(self.in_files(&files(spec), &tail)) {
+                let named = files(spec);
+                if let Some(r) = found(self.in_files(&named, &tail)) {
+                    return r;
+                }
+                if lang == "python"
+                    && let Some(r) = found(self.handed_on(&named, orig, rest, 0))
+                {
                     return r;
                 }
                 // Python `from pkg import mod`: a submodule.
@@ -800,6 +951,9 @@ impl Ctx<'_> {
             }
         }
         // 4. Modules imported whole.
+        if lang == "dart" {
+            return self.resolve_dart(names, &w);
+        }
         let mut all = Vec::new();
         for spec in &names.wildcards {
             all.extend(self.in_files(&files(spec), &w));
@@ -823,12 +977,7 @@ impl Ctx<'_> {
         if !crate::dispatch::is_inheritable_base(stem) {
             return Vec::new();
         }
-        let clean = written
-            .split(['<', '[', '('])
-            .next()
-            .unwrap_or(written)
-            .trim();
-        let clean = clean.trim_end_matches('?').trim();
+        let clean = clean_name(written);
         let res = match space(&names.language) {
             Space::Bare => return vec![stem.to_string()],
             Space::Dotted => self.resolve_dotted(names, owner, ns, clean),
@@ -905,8 +1054,355 @@ fn walk(start: &str, bases: &HashMap<String, Vec<String>>) -> Vec<String> {
     out
 }
 
-impl QualifiedHierarchy {
-    pub(crate) fn build(facts: &[FileFacts]) -> Self {
+/// Whether the import of a name in a file (by its index in the facts)
+/// names something outside the tree.
+pub(crate) type ImportedFromOutside<'a> = &'a dyn Fn(usize, &str) -> bool;
+
+/// Where a written base leads.
+enum Base {
+    /// The one declared class its scope settles (several for copies of a
+    /// module).
+    Class(Vec<String>),
+    /// A type outside the tree: no class of the tree, whatever its name.
+    Outside,
+    /// Not settled: any declared class of the bare name.
+    Open(Vec<String>),
+}
+
+/// The declared classes' bases, each with whether its scope settles it.
+/// Unlike [`QualifiedHierarchy::ancestors`], a base the inheritance pass
+/// ignores (`Protocol`, `Enum`) is kept: the tree may declare one.
+pub(crate) struct BaseLinks {
+    langs: HashMap<String, LangTable>,
+    /// As [`QualifiedHierarchy`]'s.
+    def_keys: HashMap<(FileId, u32), String>,
+    /// language -> class key -> (base key, settled), in written order.
+    links: HashMap<String, HashMap<String, Vec<(String, bool)>>>,
+    /// Bases as written in a file that name a type outside the tree while
+    /// the tree declares an unrelated class of that bare name.
+    outside: HashMap<FileId, HashSet<String>>,
+    files: Vec<Option<FileNames>>,
+    index_of: HashMap<FileId, usize>,
+    modules: ModuleIndex,
+}
+
+/// How an inherited member's class relates to the class it is called on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kinship {
+    /// Every base on the way is settled by the scope that wrote it.
+    Ancestor,
+    /// Reached only through a base that is not.
+    Perhaps,
+    /// Not an ancestor.
+    Unrelated,
+}
+
+/// The languages [`BaseLinks`] reads the bases of.
+pub(crate) fn links_bases(language: &str) -> bool {
+    space(language) != Space::Bare && language != "solidity"
+}
+
+impl BaseLinks {
+    /// `None` when no file is of a language it reads.
+    pub(crate) fn build(
+        facts: &[FileFacts],
+        imported_from_outside: ImportedFromOutside<'_>,
+    ) -> Option<Self> {
+        if !facts.iter().any(|f| links_bases(&f.language)) {
+            return None;
+        }
+        let read = Read::of(facts, Some(imported_from_outside));
+        Some(BaseLinks {
+            langs: read.langs,
+            def_keys: read.def_keys,
+            links: read.links,
+            outside: read.outside,
+            files: read.files,
+            index_of: facts.iter().enumerate().map(|(i, f)| (f.file, i)).collect(),
+            modules: read.modules,
+        })
+    }
+
+    /// Whether `written`, a base some class of `file` declares, is a type
+    /// outside the tree with an unrelated namesake in it.
+    pub(crate) fn is_outside(&self, file: FileId, written: &str) -> bool {
+        self.outside
+            .get(&file)
+            .is_some_and(|s| s.contains(written.trim()))
+    }
+
+    /// The key of the class owning the definition at `(file, start)`.
+    pub(crate) fn def_key(&self, file: FileId, start: u32) -> Option<&str> {
+        self.def_keys.get(&(file, start)).map(String::as_str)
+    }
+
+    /// The classes the type name `written` can mean at a site in `file`,
+    /// inside the class `owner`: the one its scopes name, else every
+    /// class of the bare name.
+    pub(crate) fn classes_named(
+        &self,
+        language: &str,
+        file: FileId,
+        owner: Option<&str>,
+        written: &str,
+    ) -> Vec<String> {
+        let Some(table) = self.langs.get(language) else {
+            return Vec::new();
+        };
+        let ctx = Ctx {
+            table,
+            modules: &self.modules,
+            files: &self.files,
+            prev: &table.bases,
+        };
+        let w = clean_name(written);
+        if let Some(names) = self
+            .index_of
+            .get(&file)
+            .and_then(|i| self.files[*i].as_ref())
+        {
+            // A class's body sees its own members: read the name as if
+            // written one level further in.
+            let inner = owner.map(|o| format!("{o}.{}", type_stem(w)));
+            let ns = owner
+                .map(|o| names.namespace_of(o))
+                .unwrap_or_else(|| names.namespaces.first().cloned().unwrap_or_default());
+            let placed = match space(language) {
+                Space::Dotted => {
+                    ctx.resolve_dotted(names, inner.as_deref().unwrap_or(&ns), &ns, w)
+                }
+                _ => ctx.resolve_module(names, inner.as_deref().unwrap_or(""), w),
+            };
+            if let Res::Found(v) = placed {
+                return v;
+            }
+        }
+        table.by_stem.get(type_stem(w)).cloned().unwrap_or_default()
+    }
+
+    /// How the class `ancestor` relates to the class `key`.
+    pub(crate) fn kinship(&self, language: &str, key: &str, ancestor: &str) -> Kinship {
+        let mut best = Kinship::Unrelated;
+        self.climb(language, key, |k, settled| {
+            if k == ancestor {
+                best = if settled {
+                    Kinship::Ancestor
+                } else {
+                    Kinship::Perhaps
+                };
+                return true;
+            }
+            false
+        });
+        best
+    }
+
+    /// Visits the ancestors of `key`, nearest first and those reached
+    /// through settled bases before the others, until `visit` returns
+    /// `true`. Bounded (depth 8) and cycle-safe.
+    pub(crate) fn climb(
+        &self,
+        language: &str,
+        key: &str,
+        mut visit: impl FnMut(&str, bool) -> bool,
+    ) {
+        let Some(links) = self.links.get(language) else {
+            return;
+        };
+        let mut seen: HashSet<&str> = HashSet::from([key]);
+        let mut open: Vec<&str> = Vec::new();
+        for settled_only in [true, false] {
+            let mut frontier: Vec<&str> = if settled_only {
+                vec![key]
+            } else {
+                std::mem::take(&mut open)
+            };
+            for depth in 0..8 {
+                let mut next: Vec<&str> = Vec::new();
+                for t in frontier {
+                    // The second round starts at the unsettled bases.
+                    if !settled_only && depth == 0 {
+                        if !seen.insert(t) {
+                            continue;
+                        }
+                        if visit(t, false) {
+                            return;
+                        }
+                    }
+                    for (b, settled) in links.get(t).into_iter().flatten() {
+                        if settled_only && !settled {
+                            open.push(b);
+                            continue;
+                        }
+                        if !seen.insert(b) {
+                            continue;
+                        }
+                        if visit(b, settled_only) {
+                            return;
+                        }
+                        next.push(b);
+                    }
+                }
+                if next.is_empty() {
+                    break;
+                }
+                frontier = next;
+            }
+        }
+    }
+}
+
+/// Package and namespace paths, and type aliases, that decide whether an
+/// unplaced base can be the tree's.
+struct Surroundings {
+    /// (language, every proper prefix of a declared class's path).
+    scopes: HashMap<String, HashSet<String>>,
+    /// (language, alias name).
+    aliases: HashSet<(String, String)>,
+}
+
+impl Surroundings {
+    fn read(facts: &[FileFacts], langs: &HashMap<String, LangTable>) -> Self {
+        let mut scopes: HashMap<String, HashSet<String>> = HashMap::new();
+        for (lang, table) in langs {
+            if space(lang) != Space::Dotted {
+                continue;
+            }
+            let set = scopes.entry(lang.clone()).or_default();
+            for k in &table.declared {
+                for p in enclosing(k) {
+                    if !set.insert(p.to_string()) {
+                        break;
+                    }
+                }
+            }
+        }
+        let aliases = facts
+            .iter()
+            .flat_map(|f| {
+                f.type_aliases
+                    .iter()
+                    .map(|a| (f.language.clone(), type_stem(&a.name).to_string()))
+            })
+            .collect();
+        Surroundings { scopes, aliases }
+    }
+
+    fn has_scope(&self, language: &str, path: &str) -> bool {
+        self.scopes.get(language).is_some_and(|s| s.contains(path))
+    }
+
+    /// Whether some JVM language of the tree declares the package `path`.
+    fn has_package(&self, language: &str, path: &str) -> bool {
+        if JVM.contains(&language) {
+            JVM.iter().any(|l| self.has_scope(l, path))
+        } else {
+            self.has_scope(language, path)
+        }
+    }
+}
+
+/// Languages whose classes extend each other's.
+const JVM: &[&str] = &["java", "kotlin", "groovy", "scala"];
+
+impl Ctx<'_> {
+    /// Where `written`, a base `owner` declares, leads. `java_named` as
+    /// [`Ctx::resolve`]'s `strict_java`.
+    #[allow(clippy::too_many_arguments)]
+    fn base(
+        &self,
+        langs: &HashMap<String, LangTable>,
+        around: &Surroundings,
+        imported_from_outside: ImportedFromOutside<'_>,
+        names: &FileNames,
+        owner: &str,
+        ns: &str,
+        written: &str,
+        java_named: bool,
+    ) -> Base {
+        let lang = names.language.as_str();
+        let clean = clean_name(written);
+        let w = dotted(clean);
+        let head = w.split('.').next().unwrap_or(&w);
+        let simple = !w.contains('.');
+        let placed = match space(lang) {
+            Space::Bare => {
+                return Base::Class(vec![type_stem(clean).to_string()]);
+            }
+            Space::Dotted => self.resolve_dotted(names, owner, ns, clean),
+            Space::Module => self.resolve_module(names, owner, clean),
+        };
+        let outside = match placed {
+            Res::Found(v) => return Base::Class(v),
+            // The whole path is written, in the import or in the base.
+            Res::External => {
+                let path = match names.singles.get(head) {
+                    Some(Target::Path(t)) if simple => t.clone(),
+                    Some(Target::Path(t)) => format!("{t}{}", &w[head.len()..]),
+                    _ => w.clone(),
+                };
+                // A class of another JVM language is not this one's
+                // namesake; a package of the tree may hold an alias or a
+                // generated class.
+                let scope = path.rsplit_once('.').map_or("", |(p, _)| p);
+                matches!(lang, "java" | "dart")
+                    || JVM.contains(&lang)
+                        && JVM.iter().any(|l| {
+                            *l != lang
+                                && langs
+                                    .get(*l)
+                                    .is_some_and(|t| t.declared.contains(&path))
+                        })
+                    || !scope.is_empty() && !around.has_package(lang, scope)
+                    || scope.is_empty() && lang == "php"
+            }
+            Res::Unresolved => {
+                imported_from_outside(names.idx, head)
+                    || match lang {
+                        "java" => simple && java_named,
+                        // The file's package, its imports and the default ones: a
+                        // script has more of those than are listed.
+                        "kotlin" => {
+                            simple
+                                && !names.path.ends_with(".kts")
+                                && !around
+                                    .aliases
+                                    .contains(&(lang.to_string(), clean.to_string()))
+                        }
+                        // No fallback to the global namespace for a class name.
+                        "php" => true,
+                        "ruby" => {
+                            !simple
+                                && !self.declared(head)
+                                && !around.has_scope(lang, head)
+                        }
+                        _ => false,
+                    }
+            }
+        };
+        if outside {
+            Base::Outside
+        } else {
+            Base::Open(self.fallback(lang, clean))
+        }
+    }
+}
+
+/// What one read of the facts gives [`QualifiedHierarchy`] and
+/// [`BaseLinks`].
+struct Read {
+    langs: HashMap<String, LangTable>,
+    def_keys: HashMap<(FileId, u32), String>,
+    method_bases: HashMap<(FileId, u32), Vec<String>>,
+    links: HashMap<String, HashMap<String, Vec<(String, bool)>>>,
+    outside: HashMap<FileId, HashSet<String>>,
+    files: Vec<Option<FileNames>>,
+    modules: ModuleIndex,
+}
+
+impl Read {
+    /// `links` and `outside` only with `links_for`.
+    fn of(facts: &[FileFacts], links_for: Option<ImportedFromOutside<'_>>) -> Self {
         let mut langs: HashMap<String, LangTable> = HashMap::new();
         let mut def_keys: HashMap<(FileId, u32), String> = HashMap::new();
         let mut modules = ModuleIndex::default();
@@ -1080,6 +1576,7 @@ impl QualifiedHierarchy {
                 let ctx = Ctx {
                     table: &langs[&r.language],
                     modules: &modules,
+                    files: &all_names,
                     prev: prev.get(&r.language).unwrap_or(&empty),
                 };
                 let slot = next
@@ -1106,6 +1603,80 @@ impl QualifiedHierarchy {
                 break;
             }
         }
+        let mut links: HashMap<String, HashMap<String, Vec<(String, bool)>>> =
+            HashMap::new();
+        let mut outside: HashMap<FileId, HashSet<String>> = HashMap::new();
+        if let Some(imported) = links_for {
+            let around = Surroundings::read(facts, &langs);
+            // Two classes of one file can mean two types by one name.
+            let mut inside: HashMap<FileId, HashSet<String>> = HashMap::new();
+            let mut place = |file: usize, key: &str, ns: &str, w: &str, named: bool| {
+                let names = all_names[file].as_ref()?;
+                let lang = names.language.as_str();
+                let table = langs.get(lang)?;
+                if !links_bases(lang) || !table.by_stem.contains_key(type_stem(w)) {
+                    return None;
+                }
+                let ctx = Ctx {
+                    table,
+                    modules: &modules,
+                    files: &all_names,
+                    prev: prev.get(lang).unwrap_or(&empty),
+                };
+                let (keys, settled) =
+                    match ctx.base(&langs, &around, imported, names, key, ns, w, named) {
+                        Base::Outside => {
+                            outside
+                                .entry(facts[file].file)
+                                .or_default()
+                                .insert(w.trim().to_string());
+                            return None;
+                        }
+                        Base::Class(v) => (v, true),
+                        Base::Open(v) => (v, false),
+                    };
+                inside
+                    .entry(facts[file].file)
+                    .or_default()
+                    .insert(w.trim().to_string());
+                Some((keys, settled))
+            };
+            for r in &raws {
+                for w in &r.written {
+                    let Some((keys, settled)) =
+                        place(r.file, &r.key, &r.namespace, w, true)
+                    else {
+                        continue;
+                    };
+                    let slot = links
+                        .entry(r.language.clone())
+                        .or_default()
+                        .entry(r.key.clone())
+                        .or_default();
+                    for k in keys {
+                        if k == r.key {
+                            continue;
+                        }
+                        match slot.iter_mut().find(|(b, _)| *b == k) {
+                            Some((_, s)) => *s |= settled,
+                            None => slot.push((k, settled)),
+                        }
+                    }
+                }
+            }
+            for (_, _, key, ns, idx, written, named) in &method_raws {
+                if !named {
+                    for w in written {
+                        place(*idx, key, ns, w, false);
+                    }
+                }
+            }
+            for (file, names) in &mut outside {
+                if let Some(also) = inside.get(file) {
+                    names.retain(|n| !also.contains(n));
+                }
+            }
+        }
         let mut method_bases: HashMap<(FileId, u32), Vec<String>> = HashMap::new();
         for (file, start, key, ns, idx, written, named) in method_raws {
             let Some(names) = all_names[idx].as_ref() else {
@@ -1114,6 +1685,7 @@ impl QualifiedHierarchy {
             let ctx = Ctx {
                 table: &langs[&names.language],
                 modules: &modules,
+                files: &all_names,
                 prev: prev.get(&names.language).unwrap_or(&empty),
             };
             let mut v: Vec<String> = Vec::new();
@@ -1136,10 +1708,25 @@ impl QualifiedHierarchy {
                 v.sort();
             }
         }
-        QualifiedHierarchy {
+        Read {
             langs,
             def_keys,
             method_bases,
+            links,
+            outside,
+            files: all_names,
+            modules,
+        }
+    }
+}
+
+impl QualifiedHierarchy {
+    pub(crate) fn build(facts: &[FileFacts]) -> Self {
+        let read = Read::of(facts, None);
+        QualifiedHierarchy {
+            langs: read.langs,
+            def_keys: read.def_keys,
+            method_bases: read.method_bases,
             memo: RefCell::default(),
         }
     }
