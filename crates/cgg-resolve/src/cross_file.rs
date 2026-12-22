@@ -11620,6 +11620,15 @@ fn try_resolve_ref(
                 && cert.path(&set);
             return Some(set);
         }
+        // Kotlin: no member claims the name, so an explicit import does,
+        // whatever member of the name the file itself declares elsewhere.
+        if lang == "kotlin"
+            && !r.dot_call
+            && let Some((module, true, _)) = heads.binding(&r.name)
+        {
+            *external_out = Some(module.to_string());
+            return None;
+        }
         // An exact Java/C# lookup reaches the overload set it lands in, a
         // Rust one every `#[cfg]` twin.
         let with_overloads = |cid: CallableId| -> Vec<CallableId> {

@@ -1651,6 +1651,19 @@ pub fn link_file_with_cap(
                     }
                 }
             }
+            // Kotlin's classes and their bases are read by path across
+            // files (`kotlin_scope`), an enclosing class's members among
+            // them: left to cross-file. In a lambda the receiver is not
+            // shown, and the file's own candidate stays the guess, unless
+            // the file imports the name.
+            if doubt
+                && facts.language == "kotlin"
+                && (!rref.loose_self
+                    || facts.imports.iter().any(|i| i.alias == rref.name))
+            {
+                candidates.clear();
+                doubt = false;
+            }
             member_doubt = doubt;
             methods_out_of_scope += (before - candidates.len()) as u32;
         }
@@ -4039,8 +4052,8 @@ mod tests {
     /// A bare call in a member reaches the members of its own type, the
     /// types enclosing it, its bases and imports — never those of an
     /// unrelated type of the same file, which bound `high` before 0.18.2.
-    /// Kotlin and Groovy keep it (a lambda with receiver or a closure
-    /// delegate may supply the receiver), and C++ (namespace functions
+    /// Groovy keeps it (a closure delegate may supply the receiver; Kotlin
+    /// only in a lambda), and C++ (namespace functions
     /// recorded like members, argument-dependent lookup), at medium.
     #[test]
     fn a_bare_call_reaches_only_members_in_scope() {
@@ -4055,7 +4068,7 @@ mod tests {
             ("ql", "::", None),
             ("fsharp", ".", None),
             ("powershell", ".", None),
-            ("kotlin", ".", Some(Confidence::Medium)),
+            ("kotlin", ".", None),
             ("groovy", ".", Some(Confidence::Medium)),
         ] {
             let q = |o: &str, n: &str| format!("{o}{sep}{n}");
@@ -4126,9 +4139,9 @@ mod tests {
         }
     }
 
-    /// A Kotlin extension's body sees its receiver's members; one of
-    /// another type is kept beside it as a guess (a lambda with receiver),
-    /// which makes the in-scope one a guess too.
+    /// A Kotlin extension's body sees its receiver's members; a name
+    /// another type of the file declares as well is left to cross-file,
+    /// which reads the receiver by its path.
     #[test]
     fn a_kotlin_extension_reaches_its_receiver_type() {
         assert_eq!(
@@ -4174,10 +4187,8 @@ mod tests {
             .iter()
             .map(|e| (e.site_byte, e.dst.as_u32(), e.confidence))
             .collect();
-        assert_eq!(
-            got,
-            vec![(110, 0, Confidence::Medium), (120, 1, Confidence::High)]
-        );
+        // `set` is `Other`'s too.
+        assert_eq!(got, vec![(120, 1, Confidence::High)]);
     }
 
     /// C++: an anonymous namespace is transparent, and a body a macro

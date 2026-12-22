@@ -596,9 +596,20 @@ impl<'a> KtWalker<'a, '_> {
 
         // Infer from RHS constructor: val x = Foo(...) or val x = Foo.create(...)
         // The RHS is a sibling of variable_declaration in property_declaration
+        // `val x get() = Foo(…)`: the getter's expression is the value.
         let call = node
             .children(&mut node.walk())
-            .find(|c| c.kind() == "call_expression");
+            .find(|c| c.kind() == "call_expression")
+            .or_else(|| {
+                let getter = crate::property_reads::accessors(node)
+                    .find(|a| a.kind() == "getter")?;
+                let body = getter
+                    .named_children(&mut getter.walk())
+                    .find(|c| c.kind() == "function_body")?;
+                body.child(0).filter(|c| c.kind() == "=")?;
+                body.named_child(0)
+                    .filter(|c| c.kind() == "call_expression")
+            });
         if let Some(call) = call {
             let callee = call.child(0);
             if let Some(callee) = callee {
@@ -669,7 +680,12 @@ impl<'a> KtWalker<'a, '_> {
             }
             _ => return,
         };
-        let (recv, typed_receiver) = recv;
+        let (mut recv, typed_receiver) = recv;
+        // `Foo.Companion.m()` is `Foo.m()`: a companion's members are
+        // recorded as its class's.
+        if let Some(class) = recv.strip_suffix(".Companion") {
+            recv.truncate(class.len());
+        }
         if name.is_empty() {
             return;
         }
@@ -763,6 +779,7 @@ impl<'a> KtWalker<'a, '_> {
     /// is dropped before resolution when no callable carries the name
     /// (`value_refs::prune`).
     fn record_callable_reference(&mut self, node: Node) {
+        let mut typed_receiver = false;
         let (name_node, recv) = match node.kind() {
             "callable_reference" => {
                 let mut c = node.walk();
@@ -801,7 +818,15 @@ impl<'a> KtWalker<'a, '_> {
                 let Some(base) = node.named_child(0) else {
                     return;
                 };
-                (name, self.receiver_text(base))
+                // `Foo()::m` is a `Foo`'s, as `Foo().m()` is.
+                let p = crate::receiver::peel("kotlin", base, self.source);
+                match p.type_name() {
+                    Some(t) => {
+                        typed_receiver = true;
+                        (name, t)
+                    }
+                    None => (name, self.receiver_text(p.node)),
+                }
             }
             _ => return,
         };
@@ -812,6 +837,7 @@ impl<'a> KtWalker<'a, '_> {
         self.facts.references.push(RefRecord {
             name,
             receiver_hint: recv,
+            typed_receiver,
             site_line: (name_node.start_position().row as u32) + 1,
             site_byte: name_node.start_byte() as u32,
             value_ref: true,

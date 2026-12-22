@@ -405,3 +405,101 @@ fun neither() { both(x()) { } }
         assert_eq!(picked(&doc, "neither").len(), 2);
     }
 }
+
+/// A bare call reaches the members of the classes around it, an `inner`
+/// class's outer ones as surely as its own, before another class's; an
+/// extension reaches its receiver's generated `copy`.
+#[test]
+fn an_enclosing_classs_member_is_the_one_meant() {
+    let doc = graph(
+        &[(
+            "a.kt",
+            r##"package p
+class Outer {
+    fun help() {}
+    inner class Mid { fun a() { help() }
+        inner class Deep { fun b() { help() } } }
+    class Nested { fun c() { make() } }
+    fun d() = object : Runnable { override fun run() { help() } }
+    companion object { fun make() {} }
+}
+class Other { fun help() {} fun make() {} }
+data class S(val a: String, val b: Int = 1)
+data class T(val b: Int)
+fun S.withB(b: Int): S { return copy(b = b) }
+fun use() { Outer.Companion.make() }
+"##,
+        )],
+        &[],
+    );
+    let es = edges(&doc);
+    for (caller, member, want) in [
+        ("p.Outer.Mid.a", "help", "p.Outer.help high"),
+        ("p.Outer.Mid.Deep.b", "help", "p.Outer.help high"),
+        ("p.Outer.run", "help", "p.Outer.help high"),
+        ("p.Outer.Nested.c", "make", "p.Outer.make medium"),
+        ("p.withB", "copy", "p.S.copy high"),
+        ("p.use", "make", "p.Outer.make high"),
+    ] {
+        only(&es, caller, member, &[want]);
+    }
+}
+
+/// `get()` on the line after a property is that property's getter: its
+/// expression types the property, and `--property-edges` enters it.
+#[test]
+fn a_getter_on_its_own_line_is_the_propertys() {
+    const SRC: &str = r##"package p
+class Conn { fun open() {} }
+class Other { fun open() {} }
+fun calc(): Conn = Conn()
+class B {
+    val made
+        get() = Conn()
+    val read: Conn
+        // Computed each time.
+        get() { return calc() }
+    fun u() { made.open() }
+}
+fun reads(b: B) { b.read }
+"##;
+    let es = edges(&graph(&[("a.kt", SRC)], &[]));
+    only(&es, "p.B.u", "open", &["p.Conn.open high"]);
+    only(&es, "p.B", "calc", &["p.calc high"]);
+    let es = edges(&graph(&[("a.kt", SRC)], &["--property-edges"]));
+    only(&es, "p.B.read", "calc", &["p.calc high"]);
+    only(&es, "p.reads", "read", &["p.B.read high"]);
+}
+
+/// `Foo()::m` names `Foo`'s `m`.
+#[test]
+fn a_reference_bound_to_a_construction_is_its_types() {
+    let files = [(
+        "a.kt",
+        "class Foo { fun m() {} }\nclass Zz { fun m() {} }\nfun h(f: () -> Unit) {}\nfun c() { h(Foo()::m) }\n",
+    )];
+    only(&edges(&graph(&files, &[])), "c", "m", &[]);
+    let es = edges(&graph(&files, &["--reference-edges"]));
+    only(&es, "c", "m", &["Foo.m high"]);
+}
+
+/// An imported name no member claims is the import's, in a file that
+/// declares a member of it too.
+#[test]
+fn an_import_wins_over_an_unrelated_member_of_the_file() {
+    let doc = graph(
+        &[(
+            "a.kt",
+            r##"package p
+import ext.json.put
+class M { fun put(a: Int) {} fun own() { put(1) } }
+class K { fun f() { put("a", 1) } fun g() { build { put("a", 1) } } }
+"##,
+        )],
+        &[],
+    );
+    let es = edges(&doc);
+    only(&es, "p.K.f", "put", &[]);
+    only(&es, "p.K.g", "put", &[]);
+    only(&es, "p.M.own", "put", &["p.M.put high"]);
+}

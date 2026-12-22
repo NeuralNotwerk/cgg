@@ -78,6 +78,8 @@ pub(crate) struct KotlinScopes {
     members: HashMap<String, HashMap<String, Vec<CallableId>>>,
     /// Names some class of the tree declares as a member.
     member_names: HashSet<String>,
+    /// The `inner` classes, whose bodies see the outer instance.
+    inner: HashSet<String>,
 }
 
 /// Whether some overload of a set can take the call's arguments.
@@ -266,16 +268,28 @@ impl KotlinScopes {
             ..Self::default()
         };
         for c in graph.callables.values() {
-            if c.synthetic || !matches!(c.language.as_str(), "kotlin" | "java") {
+            // A data class's `copy` and `componentN` are members too.
+            let derived = c.attributes.iter().any(|a| a.starts_with("derive:"));
+            if c.synthetic && !derived
+                || !matches!(c.language.as_str(), "kotlin" | "java")
+            {
                 continue;
+            }
+            if c.kind == CallableKind::Constructor
+                && c.signature_hint
+                    .split_once("class ")
+                    .is_some_and(|(m, _)| m.split_whitespace().any(|w| w == "inner"))
+            {
+                s.inner.insert(c.qualified_name.clone());
             }
             let Some((owner, _)) = c.qualified_name.rsplit_once('.') else {
                 continue;
             };
             // An object expression's member is not its class's.
-            if s.names
-                .expression_bases
-                .contains_key(&(c.file, c.start_byte))
+            if !derived
+                && s.names
+                    .expression_bases
+                    .contains_key(&(c.file, c.start_byte))
             {
                 continue;
             }
@@ -361,9 +375,9 @@ impl KotlinScopes {
 
     /// The types whose members the body of `caller` names bare, nearest
     /// first: an extension's receiver, the supertypes of an object
-    /// expression, then the enclosing classes. The flag says the type is
-    /// the innermost of its kind (an outer class's member is only reached
-    /// from an `inner` class).
+    /// expression, then the enclosing classes. The flag says the type's
+    /// instance is in scope: the innermost class's, and an outer one's
+    /// from `inner` classes only.
     fn implicit(&self, caller: &CallableNode) -> Vec<(Named, bool)> {
         let mut out = Vec::new();
         let around = self.class_around(caller);
@@ -393,10 +407,10 @@ impl KotlinScopes {
             }));
         }
         let mut cur = around;
-        let mut innermost = true;
+        let mut in_scope = true;
         while let Some(c) = cur {
-            out.push((Named::Class(c.to_string()), innermost));
-            innermost = false;
+            out.push((Named::Class(c.to_string()), in_scope));
+            in_scope &= self.inner.contains(c);
             cur = self.names.class_above(c);
         }
         out
@@ -424,7 +438,7 @@ impl KotlinScopes {
         let mut open = false;
         // Every type has these: they are the nearest receiver's.
         let universal = matches!(name, "toString" | "hashCode" | "equals");
-        for (ty, innermost) in self.implicit(caller) {
+        for (ty, in_scope) in self.implicit(caller) {
             if universal && !matches!(ty, Named::Class(_)) {
                 return Reach::Open;
             }
@@ -438,7 +452,7 @@ impl KotlinScopes {
                         return Reach::Declares {
                             class,
                             members,
-                            certain: certain && innermost && !open,
+                            certain: certain && in_scope && !open,
                         };
                     }
                     Reach::Open => open = true,
