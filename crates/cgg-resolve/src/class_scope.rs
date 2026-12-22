@@ -157,9 +157,15 @@ impl FileNames {
                 }
             }
             "python" => {
-                if let Some(m) = f.packages.first() {
-                    names.qn_prefix = format!("{m}.");
-                }
+                let m = f.packages.first().map_or("", String::as_str);
+                // The package of `p/__init__.py` is `p`, and its classes
+                // are named `p.__init__.C`.
+                let own = f.path.file_stem().is_some_and(|n| n == "__init__");
+                names.qn_prefix = [m, if own { "__init__" } else { "" }]
+                    .into_iter()
+                    .filter(|p| !p.is_empty())
+                    .map(|p| format!("{p}."))
+                    .collect();
             }
             _ => {}
         }

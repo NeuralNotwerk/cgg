@@ -519,3 +519,21 @@ fn an_elixir_module_calls_its_own_function_over_a_used_ones() {
     assert!(!e.iter().any(|e| e.starts_with("M.P.u -> M.f")), "{e:#?}");
     assert!(e.iter().any(|e| e.starts_with("M.P.v -> M.g")), "{e:#?}");
 }
+
+/// A class written in a package's `__init__.py` is the one an import of the
+/// package names.
+#[test]
+fn python_base_in_a_package_init() {
+    let got = edges(&[
+        ("p/__init__.py", "class S:\n    def fc(self): pass\n"),
+        (
+            "q.py",
+            "from p import S\nclass M(S):\n    def a(self): pass\n\
+             class O(M):\n    def fc(self):\n        super().fc()\n",
+        ),
+    ]);
+    assert!(
+        got.iter().any(|e| e == "q.O.fc -> p.__init__.S.fc high"),
+        "{got:#?}"
+    );
+}
