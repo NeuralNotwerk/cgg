@@ -5928,6 +5928,9 @@ fn module_relates_to_detect(module: &str, rule: &FrameworkRule) -> bool {
     })
 }
 
+/// A method by its simple name.
+type NamedMember<'g> = (&'g str, CallableId);
+
 /// The public methods, by name, of the one type `ty` a registration in `f`
 /// can mean: declared under `qualifier` when the type is written with one,
 /// and of several copies (a hub per sample application) the one whose
@@ -5938,15 +5941,14 @@ fn public_members_of<'g>(
     f: &FileFacts,
     qualifier: Option<&str>,
     ty: &str,
-) -> Vec<(&'g str, CallableId)> {
+) -> Vec<NamedMember<'g>> {
     let last = last_segment(ty);
     let qualifier = qualifier.or_else(|| {
         let head = ty.strip_suffix(last)?.trim_end_matches(['.', ':']);
         (!head.is_empty()).then(|| last_segment(head))
     });
     // One copy: the type's full name and the directory declaring it.
-    let mut copies: BTreeMap<(&str, Option<&Path>), Vec<(&str, CallableId)>> =
-        BTreeMap::new();
+    let mut copies: BTreeMap<(&str, Option<&Path>), Vec<NamedMember>> = BTreeMap::new();
     for id in by_owner.get(last).into_iter().flatten() {
         let Some(n) = graph.callables.get(id) else {
             continue;

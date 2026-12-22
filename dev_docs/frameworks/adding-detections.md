@@ -44,6 +44,22 @@ false` roots the handler for dead-code purposes without minting an
 entry node; `gap` states what cgg cannot read and makes a matcher-less
 rule legal.
 
+How evidence is counted (`Detection::scan`):
+
+- `detect` compares import paths segment by segment, ignoring case only
+  in languages that do (`rules::IMPORTS_IGNORE_CASE`). A runtime scheme
+  (`bun:test`) is no evidence for the package of that name, and `npm:`
+  and `jsr:` specifiers name theirs.
+- `detect_calls` ignores a bare call of a function the file defines; a
+  rule in `rules::detect_calls_bare_only` ignores receiver calls too
+  (zod's `x.describe()` is no test).
+- `detect_paths` with a literal file name also matches walked files that
+  another language, or none, parses (`.mocharc.json`).
+- The JavaScript and TypeScript rows of a test harness or a router share
+  their evidence (`share_twin_evidence`); no other pair does.
+- `rules::detect_hook` proves a rule by a hook the file defines, where
+  no import has to be written (Sphinx's `setup(app)`).
+
 ```rust
 RuleSpec {
     // One line on what the runtime does that cgg cannot see.

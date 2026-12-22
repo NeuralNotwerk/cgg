@@ -1450,8 +1450,9 @@ Two limits, both stated by the tool rather than left to be discovered:
 A node cgg minted rather than read from a definition carries
 `"synthetic": true` and a `synthetic_kind` saying which sort it is.
 `closure` (a callback handed to a registrar or test block, named
-`handler_at_<line>`, or by its key path when it is written in an options
-object: `serve.fetch`, `methods.tasks.insert`), `generated` (a derive, record
+`handler_at_<line>` (`handler_at_<line>_<column>` when two start on one
+line), or by its key path when it is written in an options object:
+`serve.fetch`, `methods.tasks.insert`), `generated` (a derive, record
 or Lombok member), `module` and `toplevel` are code in the tree, with a real
 file (only a closure's span is its own: a generated member's may be empty, and
 the module and top-level callers' are). `entry` (a `<framework-entry>` node),
