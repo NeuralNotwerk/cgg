@@ -494,7 +494,8 @@ fn push_scoped_base(
             }
         }
     } else {
-        push_bare_base(slot, b);
+        // `class Base(W)` for `from t import Widget as W`.
+        push_bare_base(slot, links.map_or(b, |l| l.declared_name(file, b)));
     }
 }
 

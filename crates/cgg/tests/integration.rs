@@ -19,6 +19,7 @@ pub mod audit_reconcile;
 pub mod bare_fields;
 pub mod bare_scope;
 pub mod base_declarations;
+pub mod base_scope;
 pub mod c_macro_calls;
 pub mod channels;
 pub mod channels_bridges;

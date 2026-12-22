@@ -32,10 +32,11 @@ pub struct CppTables {
     bases: HashMap<String, Vec<String>>,
     /// Type alias → the bare names it stands for, every file's kept.
     aliases: HashMap<String, Vec<String>>,
+    read: CppBases,
 }
 
 /// The bases C++ classes write, read in the scope that wrote them.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct CppBases {
     /// Every scope name the tree declares: namespaces, their aliases,
     /// classes, type aliases.
@@ -193,7 +194,10 @@ impl CppTables {
         read: &CppBases,
         id_of: impl Fn(&FileFacts, usize) -> Option<CallableId>,
     ) -> Self {
-        let mut t = Self::default();
+        let mut t = Self {
+            read: read.clone(),
+            ..Self::default()
+        };
         for f in facts.iter().filter(|f| f.language == "cpp") {
             for a in &f.type_aliases {
                 let to = a.replacement.split('<').next().unwrap_or(&a.replacement);
@@ -332,6 +336,27 @@ impl CppScope<'_> {
     /// under a `using namespace` leaves the namespace off its class.
     fn is_class_name(&self, name: &str) -> bool {
         self.tables.by_name.contains_key(name)
+    }
+
+    /// Whether each of `hits`, members the class scopes of `path` declare or
+    /// inherit, is reached through bases whose scope names the class.
+    fn inherits_settled(&self, path: &str, hits: &[CallableId]) -> bool {
+        let around: Vec<&str> = std::iter::successors(Some(path), |p| scope_of(p))
+            .map(cpp_class_name)
+            .collect();
+        hits.iter().all(|h| {
+            self.member_of(*h).map(cpp_class_name).is_none_or(|m| {
+                around
+                    .iter()
+                    .any(|c| *c == m || self.tables.read.settles(c, m))
+            })
+        })
+    }
+
+    /// Whether what [`Self::of_this`] found for `caller` is certain.
+    pub(crate) fn this_settled(&self, caller: CallableId, hits: &[CallableId]) -> bool {
+        self.node(caller)
+            .is_none_or(|n| self.inherits_settled(self.scope_path(n), hits))
     }
 
     /// The candidates the class scopes of `path` declare or inherit: those
@@ -650,7 +675,8 @@ impl CppScope<'_> {
             let mut seen = BTreeSet::new();
             hits.retain(|c| seen.insert(*c));
             self.keep_fitting(&mut hits, call.arity);
-            return found(hits, false, true);
+            let doubt = !self.inherits_settled(path, &hits);
+            return found(hits, doubt, true);
         }
         if !from.simple_name.contains(|c: char| c.is_ascii_lowercase()) {
             return None;

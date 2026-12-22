@@ -1762,7 +1762,10 @@ pub fn link_file_in(
                     "this" => scope
                         .of_this(caller, &ids)
                         .or_else(|| Some(scope.members(&ids)).filter(|m| !m.is_empty()))
-                        .map(|m| (m, false)),
+                        .map(|m| {
+                            let doubt = !scope.this_settled(caller, &m);
+                            (m, doubt)
+                        }),
                     "" => scope
                         .lookup(
                             &crate::cpp_scope::NameCall {
