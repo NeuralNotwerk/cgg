@@ -52,11 +52,6 @@ fn entries_for(path: &Path) -> Option<Option<&'static ConfigEntries>> {
         .map(Some)
 }
 
-/// Whether [`read`] would open `path`.
-pub fn is_candidate(path: &Path) -> bool {
-    entries_for(path).is_some()
-}
-
 /// The names the walked file `path` lists; `None` when it lists none.
 pub fn read(files: &crate::TreeFiles, path: &Path) -> Option<NamedEntries> {
     let entries = entries_for(path)?;

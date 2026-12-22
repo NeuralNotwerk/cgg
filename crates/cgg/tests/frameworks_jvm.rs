@@ -180,7 +180,8 @@ const CASES: &[Case] = &[
             "Jobs.kt",
             "package demo\nimport org.quartz.Job\nimport org.quartz.JobExecutionContext\nclass Cleanup : Job {\n  override fun execute(c: JobExecutionContext) { run() }\n  private fun run() {}\n}\n",
         )],
-        coverage: "quartz (schedule, 1 entry)",
+        // The job and its class node, which the scheduler constructs.
+        coverage: "quartz (schedule, 2 entries)",
         node: "schedule::quartz::",
     },
     // ---- BPMN delegates ----
