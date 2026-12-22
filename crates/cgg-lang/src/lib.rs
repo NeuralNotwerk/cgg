@@ -385,8 +385,9 @@ pub struct WrapperTarget {
 pub struct WrapperCalls {
     /// Module-level functions, by name.
     pub by_name: std::collections::HashMap<String, WrapperTarget>,
-    /// Methods, by the start byte of each call.
-    pub by_site: std::collections::HashMap<u32, WrapperTarget>,
+    /// Methods, by the start byte and the method name of each call: the
+    /// calls of one chain (`svc.put(d).then(f)`) all start at one byte.
+    pub by_site: std::collections::HashMap<(u32, String), WrapperTarget>,
 }
 
 impl WrapperCalls {
@@ -522,8 +523,11 @@ impl<'a> ExtractCtx<'a> {
     /// through `this`/`self`.
     pub fn wrapper_target(&self, callee: &str, at: u32) -> Option<&'a WrapperTarget> {
         let w = self.wrappers?;
-        if let Some(t) = w.by_site.get(&at) {
-            return Some(t);
+        if !w.by_site.is_empty() {
+            let method = callee.rsplit(['.', ')']).next().unwrap_or(callee);
+            if let Some(t) = w.by_site.get(&(at, method.to_string())) {
+                return Some(t);
+            }
         }
         let (head, name) = match callee.rsplit_once('.') {
             Some((h, n)) => (Some(h), n),

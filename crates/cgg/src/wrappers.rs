@@ -57,19 +57,24 @@ fn collect<'a>(
         {
             continue;
         }
-        let sites: HashMap<u32, &str> = f
+        let sites: HashMap<(u32, &str), &str> = f
             .view_refs
             .iter()
             .filter(|v| v.kind == cgg_lang::WRAPPER_SITE_KIND)
-            .filter_map(|v| Some((v.site_byte, v.detail.split_once(':')?.1)))
+            .filter_map(|v| {
+                Some(((v.site_byte, v.name.as_str()), v.detail.split_once(':')?.1))
+            })
             .collect();
         for v in &f.view_refs {
             if v.kind != cgg_lang::REGISTRAR_WRAPPER_KIND {
                 continue;
             }
+            if !cgg_resolve::frameworks::forwards_to_a_router(f, &v.detail) {
+                continue;
+            }
             let (owner, name) = v.name.rsplit_once("::").unwrap_or(("", &v.name));
             // A wrapper of a wrapper registers where the inner one does.
-            let site = match sites.get(&v.site_byte) {
+            let site = match sites.get(&(v.site_byte, v.detail.as_str())) {
                 Some(site) => (*site).to_string(),
                 None => format!("{}:{}", v.site_byte, f.path.display()),
             };
@@ -327,7 +332,8 @@ pub(crate) fn calls(facts: &[Option<&FileFacts>]) -> Vec<(usize, WrapperCalls)> 
                 at += 1;
             };
             if let Some(w) = found {
-                mine.by_site.insert(r.site_byte, w.target.clone());
+                mine.by_site
+                    .insert((r.site_byte, r.name.clone()), w.target.clone());
             }
         }
         if !mine.is_empty() {

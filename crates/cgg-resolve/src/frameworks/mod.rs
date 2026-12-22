@@ -3391,6 +3391,47 @@ impl<'a> WrapperOrigins<'a> {
 /// What the receiver of a route verb is called when it is a router.
 const ROUTER_WORDS: &[&str] = &["app", "rout", "server", "srv", "mux", "group"];
 
+/// Whether the receiver `context` calls `verb` through is named like a
+/// router.
+fn router_named(context: &str, verb: &str) -> bool {
+    let receiver = context
+        .strip_suffix(verb)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    ROUTER_WORDS.iter().any(|w| receiver.contains(w))
+}
+
+/// Whether a wrapper in `f` that forwards to `registrar` can register
+/// anything: an HTTP verb (`this.http.put`, a map's `this.delete`) only
+/// through a receiver named like a router, or in a file importing a
+/// framework with that verb.
+pub fn forwards_to_a_router(f: &FileFacts, registrar: &str) -> bool {
+    let verb = registrar.rsplit(['.', ':']).next().unwrap_or(registrar);
+    let lower = verb.to_ascii_lowercase();
+    if verb.len() == registrar.len()
+        || !rules::HTTP_ROUTE_VERBS.contains(&lower.as_str())
+        || router_named(registrar, verb)
+    {
+        return true;
+    }
+    rules::SPECS.iter().any(|spec| {
+        (spec.language == f.language
+            || twin_language(&f.language).is_some_and(|t| t == spec.language))
+            && spec.kind != TrustKind::Test
+            && spec.registrars.iter().any(|v| {
+                let v = cgg_core::frameworks::split_registrar_slot(v).0;
+                v.rsplit(['.', ':'])
+                    .next()
+                    .is_some_and(|v| v.eq_ignore_ascii_case(verb))
+            })
+            && f.imports.iter().any(|i| {
+                spec.detect
+                    .iter()
+                    .any(|d| import_covers(&f.language, &i.path, d))
+            })
+    })
+}
+
 /// How many wrapper calls before a site [`WrapperOrigins::of`] tries.
 const MAX_WRAPPER_CALL_SCAN: usize = 64;
 
@@ -6336,13 +6377,7 @@ fn match_registrars(
                 && !carries
                 && !rule.detect.is_empty()
                 && rules::HTTP_ROUTE_VERBS.contains(&verb.to_ascii_lowercase().as_str())
-                && !ROUTER_WORDS.iter().any(|w| {
-                    r.context
-                        .strip_suffix(verb)
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .contains(w)
-                })
+                && !router_named(&r.context, verb)
             {
                 continue;
             }

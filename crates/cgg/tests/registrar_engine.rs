@@ -653,3 +653,53 @@ fn tide_routes_enter_their_handlers() {
     has(&got, "network::tide::post(\"/items\") -> crate::add");
     assert_eq!(got.len(), 2, "{got:#?}");
 }
+
+/// Every call of a chain starts at one byte: `.subscribe(cb)` after a
+/// wrapper method's call is no call of the wrapper, and mints nothing.
+#[test]
+fn a_call_chained_on_a_wrapper_method_registers_nothing() {
+    let tmp = tree(&[
+        (
+            "svc.ts",
+            "export class DataService {\n  constructor(private http: HttpClient) {}\n  \
+             putThing(d: any) { return this.http.put('/x', d); }\n}\n",
+        ),
+        (
+            "page.ts",
+            "import { DataService } from './svc';\nfunction done() {}\nexport class Page {\n  \
+             constructor(private svc: DataService) {}\n  save(d: any) {\n    \
+             this.svc.putThing(d).subscribe(() => {\n      done();\n    });\n  }\n}\n",
+        ),
+    ]);
+    let out = Command::new(env!("CARGO_BIN_EXE_cgg"))
+        .arg(tmp.path())
+        .args(["-t", "json"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("handler_at_"), "{text}");
+    assert!(text.contains("Page.save"), "{text}");
+}
+
+/// A method over a map's `delete` is no wrapper of a router's: a callback
+/// handed to a same-named method belongs to its enclosing function.
+#[test]
+fn a_wrapper_of_a_non_router_verb_mints_nothing() {
+    let store = |import: &str, field: &str| {
+        format!(
+            "{import}export class Store {{\n  replace(k, f) {{ return this.{field}.delete(k, f); }}\n}}\n\
+             function done() {{}}\nexport function clean(x) {{\n  const s = new Store();\n  \
+             return s.replace(/a/, () => {{ done(); }});\n}}\n"
+        )
+    };
+    let text = |body: &str| {
+        let tmp = tree(&[("m.js", body)]);
+        serde_json::to_string(&run(tmp.path()).0).unwrap()
+    };
+    assert!(!text(&store("", "map")).contains("handler_at_"));
+    // Through a router, by its name or by the file's import, it is one.
+    assert!(text(&store("", "router")).contains("handler_at_"));
+    assert!(
+        text(&store("import express from 'express';\n", "r")).contains("handler_at_")
+    );
+}
