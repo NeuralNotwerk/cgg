@@ -3388,6 +3388,41 @@ struct BaseTypeIndex {
     /// (`CLI::Base < Thor`), and the file so a base matched up the chain
     /// is judged where it is declared (per-file framework evidence).
     by_owner: HashMap<String, Vec<OwnerBases>>,
+    /// C#: (file, start_byte) of each `override` member no type of the
+    /// tree declares ([`outside_overrides`]).
+    outside_overrides: HashSet<(FileId, u32)>,
+}
+
+/// The C# `override` members whose declaration no in-tree ancestor of
+/// their class holds: a base outside the tree declares them, and calls
+/// them.
+fn outside_overrides(facts: &[FileFacts], language: &str) -> HashSet<(FileId, u32)> {
+    let marked = |d: &cgg_core::DefRecord| d.attributes.iter().any(|a| a == "override");
+    let own = || facts.iter().filter(|f| f.language == language);
+    if language != "csharp" || !own().any(|f| f.definitions.iter().any(marked)) {
+        return HashSet::new();
+    }
+    let hierarchy = crate::dispatch::ClassHierarchy::build(facts);
+    let declared: HashSet<(&str, &str)> = own()
+        .flat_map(|f| &f.definitions)
+        .filter_map(|d| {
+            let owner = crate::names::owner_from_qn(&d.qualified_name)?;
+            Some((owner, d.simple_name.as_str()))
+        })
+        .collect();
+    own()
+        .flat_map(|f| f.definitions.iter().map(move |d| (f, d)))
+        .filter(|(_, d)| marked(d))
+        .filter(|(_, d)| {
+            crate::names::owner_from_qn(&d.qualified_name).is_some_and(|owner| {
+                !hierarchy
+                    .ancestors(language, owner)
+                    .iter()
+                    .any(|a| declared.contains(&(a.as_str(), d.simple_name.as_str())))
+            })
+        })
+        .map(|(f, d)| (f.file, d.start_byte))
+        .collect()
 }
 
 impl BaseTypeIndex {
@@ -3529,7 +3564,11 @@ impl BaseTypeIndex {
         if language == "javascript" || language == "typescript" {
             add_js_import_aliases(facts, language, &mut by_owner);
         }
-        Self { bases, by_owner }
+        Self {
+            bases,
+            by_owner,
+            outside_overrides: outside_overrides(facts, language),
+        }
     }
 }
 
@@ -4118,11 +4157,30 @@ fn match_base_types(
         let host_constructs = public_members
             && node.kind == CallableKind::Constructor
             && declared_public_instance_member(node);
+        // A C# property is no action, RPC or grain method: such a host
+        // skips its accessors. They run as the class's own code reads the
+        // property, through no recorded call.
+        let host_accessor = public_members
+            && node.language == "csharp"
+            && node.kind == CallableKind::Property;
+        // An override of a member only the framework's side declares is a
+        // hook it calls, whichever ones the rule names. An interface
+        // (`I` and a capital) has no member to override.
+        let interface = {
+            let mut c = own_last_segment(&hit).chars();
+            c.next() == Some('I') && c.next().is_some_and(char::is_uppercase)
+        };
+        let hook = rule.kind != TrustKind::Test
+            && !interface
+            && idx
+                .outside_overrides
+                .contains(&(node.file, node.start_byte));
         let named = if public_members {
             // A constructor is the host's to call, never a dispatched
             // member (an action, an endpoint): only `<init>` in `methods`
             // enters it; a public one is a root mark below.
             let dispatched = node.kind != CallableKind::Constructor
+                && !host_accessor
                 && !skip_names.contains(&node.simple_name.as_str())
                 && !node.attributes.iter().any(|a| {
                     skip_attrs.contains(&crate::deadcode::roots::attribute_verb(a))
@@ -4154,7 +4212,9 @@ fn match_base_types(
         // test code its cases reach through `self`/`$this` across the
         // class hierarchy, which those resolvers bind weakly: a test root
         // mark, not an entry of the harness node.
+        let marked_only = !named && (host_accessor || hook);
         if !named
+            && !marked_only
             && (rule.kind != TrustKind::Test
                 || !rules::TEST_CLASS_MEMBERS_ARE_ROOTS.contains(&rule.language.as_str()))
         {
@@ -4176,6 +4236,10 @@ fn match_base_types(
                 format!("constructs a `{hit}`")
             } else if named {
                 format!("declares `{hit}`")
+            } else if host_accessor {
+                format!("accessor of a `{hit}`")
+            } else if marked_only {
+                format!("overrides a member of a `{hit}`")
             } else {
                 format!("member of a `{hit}` test class")
             },

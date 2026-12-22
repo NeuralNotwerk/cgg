@@ -28964,6 +28964,21 @@ pub const SPECS: &[RuleSpec] = &[
             "BackgroundWorkerBase",
             "IDataSeedContributor",
             "AbpModule",
+            // Bases whose hooks are `override`s: `OnModelCreating`,
+            // `Define`, `AfterTenantCreated`. An override is entered by
+            // the matcher, not by `methods`.
+            "AbpDbContext",
+            "AbpInterceptor",
+            "BlobProviderBase",
+            "BundleContributor",
+            "DistributedEventBusBase",
+            "EfCoreDatabaseMigrationEventHandlerBase",
+            "EfCoreRepository",
+            "EfCoreRuntimeDatabaseMigratorBase",
+            "FeatureDefinitionProvider",
+            "PermissionDefinitionProvider",
+            "SettingDefinitionProvider",
+            "TemplateDefinitionProvider",
         ],
         methods: &[
             "HandleEventAsync",

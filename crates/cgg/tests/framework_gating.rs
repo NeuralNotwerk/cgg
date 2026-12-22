@@ -495,3 +495,58 @@ fn a_packages_own_usings_are_csharp_evidence() {
         );
     }
 }
+
+/// ABP: a service's accessors are no endpoints, and what a class
+/// overrides of an ABP base is called by ABP; its own helpers are not.
+#[test]
+fn abp_accessors_and_overridden_hooks_are_live_without_an_entry() {
+    let dir = TempDir::new().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        "S.cs",
+        "using Volo.Abp.Application.Services;\nnamespace App;\n\
+         public abstract class Middle : CrudAppService<Book> {\n\
+         \x20   protected virtual Task Inner() { return null; }\n}\n\
+         public class BookAppService : Middle {\n\
+         \x20   protected IRepo Repo { get; }\n\
+         \x20   public string Name { get; set; }\n\
+         \x20   public Task Go() { return null; }\n\
+         \x20   protected override Task Filter(int n) { return Mine(); }\n\
+         \x20   protected override Task Inner() { return null; }\n\
+         \x20   protected Task Mine() { return null; }\n\
+         \x20   protected Task Unused() { return null; }\n}\n",
+    );
+    write(
+        d,
+        "Db.cs",
+        "using Volo.Abp.EntityFrameworkCore;\nnamespace App;\n\
+         public class Db : AbpDbContext<Db> {\n\
+         \x20   protected override void OnModelCreating(ModelBuilder b) { }\n\
+         \x20   protected void Other() { }\n}\n",
+    );
+    let entered: Vec<String> = entries(d).into_iter().collect();
+    assert_eq!(
+        entered,
+        [
+            "<framework-entry>::network::abp-appservice::BookAppService.Go -> BookAppService.Go"
+        ]
+    );
+    let roots = rule_roots(d);
+    for live in [
+        "BookAppService.get",
+        "BookAppService.set",
+        "BookAppService.Filter",
+    ] {
+        assert!(roots.contains(live), "{live}: {roots:?}");
+    }
+    assert!(roots.contains("Db.OnModelCreating"), "{roots:?}");
+    for not in [
+        "BookAppService.Inner",
+        "BookAppService.Mine",
+        "BookAppService.Unused",
+        "Db.Other",
+    ] {
+        assert!(!roots.contains(not), "{not}: {roots:?}");
+    }
+}
