@@ -1265,6 +1265,24 @@ pub(crate) fn discover_with(
             continue;
         }
 
+        // The database fires a trigger; nothing calls it by name.
+        if lang == "sql"
+            && node
+                .attributes
+                .iter()
+                .any(|a| a == cgg_core::SQL_TRIGGER_ATTR)
+        {
+            set.push(
+                graph,
+                *id,
+                RootKind::LifecycleCallback,
+                "sql:trigger",
+                "fired by the database".to_string(),
+                &mut seen,
+            );
+            continue;
+        }
+
         // Trait methods invoked by syntax, an operator, or a derive. Not
         // for an impl a macro stamped out: rooting every generated
         // `Display`/`From` would make the whole generated surface — and

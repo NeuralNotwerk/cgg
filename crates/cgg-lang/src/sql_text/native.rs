@@ -537,22 +537,50 @@ fn between<'s>(l: Node, r: Node, src: &'s [u8]) -> &'s str {
     slice(src, l.end_byte(), r.start_byte().max(l.end_byte())).trim()
 }
 
-/// The body of a Ruby heredoc: the first `heredoc_body` after its
-/// beginning, among the children of the statement holding it or an
-/// ancestor of it (a heredoc's body follows the line it opens on).
+/// The body of a Ruby heredoc, among the children of the statement holding
+/// it or an ancestor of it. The bodies follow the line their heredocs open
+/// on, in the order they open (`execute(<<~A, <<~B)`), so it is the one
+/// after those of the heredocs opened before it on its line.
 fn heredoc_body(beginning: Node) -> Option<Node> {
     let mut a = beginning.parent();
     for _ in 0..8 {
         let n = a?;
         let mut c = n.walk();
-        if let Some(b) = n.named_children(&mut c).find(|ch| {
-            ch.kind() == "heredoc_body" && ch.start_byte() >= beginning.end_byte()
-        }) {
-            return Some(b);
+        let bodies: Vec<Node> = n
+            .named_children(&mut c)
+            .filter(|ch| {
+                ch.kind() == "heredoc_body" && ch.start_byte() >= beginning.end_byte()
+            })
+            .collect();
+        if let Some(first) = bodies.first() {
+            let before = heredocs_opened_before(n, beginning, first.start_byte());
+            return bodies.get(before).copied();
         }
         a = n.parent();
     }
     None
+}
+
+/// How many heredocs under `n` open before `beginning` on its line. Only
+/// what starts before `until`, the first body, is walked.
+fn heredocs_opened_before(n: Node, beginning: Node, until: usize) -> usize {
+    let row = beginning.start_position().row;
+    let mut count = 0;
+    let mut stack = vec![n];
+    while let Some(x) = stack.pop() {
+        if x.start_byte() >= until.min(beginning.start_byte())
+            || x.end_position().row < row
+        {
+            continue;
+        }
+        if x.kind() == "heredoc_beginning" {
+            count += 1;
+            continue;
+        }
+        let mut c = x.walk();
+        stack.extend(x.named_children(&mut c));
+    }
+    count
 }
 
 /// A C-family `#define NAME "…"` of the file (the last before `site`).

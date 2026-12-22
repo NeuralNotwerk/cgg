@@ -124,8 +124,11 @@ pub fn collect(
             continue;
         };
         // The same-named read (`const load = obj.load`) is no alias: the
-        // name the call writes is the member's own.
-        if name == member || name.is_empty() {
+        // name the call writes is the member's own. `const load =
+        // this.load` is one: a bare `load` never means the member.
+        let own = matches!(lang, "javascript" | "typescript")
+            && crate::locals::is_own_object("this", head);
+        if name.is_empty() || (name == member && !own) {
             continue;
         }
         // The binding this declaration made: the latest declaration of
@@ -209,6 +212,13 @@ mod tests {
                 "function g(){ const load = obj.load; const x = obj.make(); }"
             )
             .is_empty()
+        );
+        assert_eq!(
+            aliases(
+                "javascript",
+                "function g(){ const load = this.load; load(); }"
+            ),
+            vec![t("load", "this", "load")]
         );
         assert!(aliases("go", "package p\nfunc g(){ v := x.Load() }").is_empty());
     }

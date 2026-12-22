@@ -145,3 +145,202 @@ fn embedded_sql_hosts_call_procedures() {
         .collect();
     assert_eq!(dynamic, vec!["run_dyn"]);
 }
+
+/// `(caller, callee, confidence)` of every edge.
+fn graded(g: &serde_json::Value) -> Vec<(String, String, String)> {
+    let conf = g["edges"].as_array().unwrap().iter();
+    edges(g)
+        .into_iter()
+        .zip(conf.map(|e| e["confidence"].as_str().unwrap().to_string()))
+        .map(|((s, d), c)| (s, d, c))
+        .collect()
+}
+
+fn callees(g: &serde_json::Value, caller: &str) -> Vec<(String, String)> {
+    let mut out: Vec<_> = graded(g)
+        .into_iter()
+        .filter(|(s, _, _)| s == caller)
+        .map(|(_, d, c)| (d, c))
+        .collect();
+    out.sort();
+    out
+}
+
+fn pairs(want: &[(&str, &str)]) -> Vec<(String, String)> {
+    want.iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
+#[test]
+fn a_bare_call_binds_the_only_procedure_of_the_name_in_another_file() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "a.sql",
+        "CREATE PROCEDURE p() BEGIN SELECT 1; END;\n",
+    );
+    write(
+        tmp.path(),
+        "b.sql",
+        "CREATE PROCEDURE q() BEGIN CALL p(); END;\n",
+    );
+    let g = graph(tmp.path(), &[]);
+    assert_eq!(callees(&g, "q"), pairs(&[("p", "medium")]));
+}
+
+/// A call naming a schema never binds another schema's routine, and says so
+/// in the audit; a bare call prefers the caller's own schema.
+#[test]
+fn schema_qualifiers_are_respected() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "a.sql",
+        "CREATE PROCEDURE one.Shared AS BEGIN SELECT 1; END\nGO\n\
+         CREATE PROCEDURE two.Shared AS BEGIN SELECT 2; END\nGO\n\
+         CREATE PROCEDURE one.caller AS BEGIN EXEC Shared; END\nGO\n",
+    );
+    write(
+        tmp.path(),
+        "b.sql",
+        "CREATE PROCEDURE three.lost AS BEGIN EXEC other.Shared; END\nGO\n\
+         CREATE PROCEDURE three.named AS BEGIN EXEC [two].[Shared]; END\nGO\n",
+    );
+    let g = graph(tmp.path(), &[]);
+    assert_eq!(callees(&g, "three.lost"), pairs(&[]));
+    assert_eq!(callees(&g, "three.named"), pairs(&[("two.Shared", "high")]));
+    assert_eq!(callees(&g, "one.caller"), pairs(&[("one.Shared", "high")]));
+    assert!(
+        g["unresolved"].to_string().contains("other"),
+        "a refused call leaves a record: {}",
+        g["unresolved"]
+    );
+}
+
+/// A host program's `EXEC SQL CALL` respects the schema too.
+#[test]
+fn embedded_calls_respect_the_schema() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "p.sql",
+        "CREATE PROCEDURE one.settle() BEGIN SELECT 1; END;\n",
+    );
+    write(
+        tmp.path(),
+        "app.sqc",
+        "#include <stdio.h>\nEXEC SQL INCLUDE SQLCA;\n\
+         int right(void)\n{\n  EXEC SQL CALL one.settle();\n  return 0;\n}\n\
+         int wrong(void)\n{\n  EXEC SQL CALL two.settle();\n  return 0;\n}\n",
+    );
+    let g = graph(tmp.path(), &[]);
+    assert_eq!(
+        callees(&g, "right")
+            .into_iter()
+            .map(|(d, _)| d)
+            .collect::<Vec<_>>(),
+        ["one.settle"]
+    );
+    assert_eq!(callees(&g, "wrong"), pairs(&[]));
+}
+
+/// An overloaded call binds the overloads its argument count leaves, in the
+/// same file and from another.
+#[test]
+fn overloads_are_narrowed_by_argument_count() {
+    let tmp = TempDir::new().unwrap();
+    let body = "RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql;";
+    write(
+        tmp.path(),
+        "a.sql",
+        &format!(
+            "CREATE FUNCTION f(a int) {body}\nCREATE FUNCTION f(a int, b int) {body}\n\
+             CREATE FUNCTION g() RETURNS int AS $$ BEGIN RETURN f(1, 2); END; $$ LANGUAGE plpgsql;\n"
+        ),
+    );
+    write(
+        tmp.path(),
+        "b.sql",
+        "CREATE FUNCTION h() RETURNS int AS $$ BEGIN PERFORM f(1); END; $$ LANGUAGE plpgsql;\n",
+    );
+    let g = graph(tmp.path(), &[]);
+    let line = |caller: &str| -> Vec<u64> {
+        let c = &g["callables"];
+        g["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| c[e["src"].as_str().unwrap()]["qualified_name"] == caller)
+            .map(|e| {
+                c[e["dst"].as_str().unwrap()]["start_line"]
+                    .as_u64()
+                    .unwrap()
+            })
+            .collect()
+    };
+    assert_eq!(line("g"), [2], "two arguments: the second f");
+    assert_eq!(line("h"), [1], "one argument: the first f");
+}
+
+/// Every trigger form calls its function, is a root for dead code, and
+/// leaves no external named after the `PROCEDURE` keyword.
+#[test]
+fn triggers_call_their_function_and_are_roots() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "a.sql",
+        "CREATE FUNCTION tf() RETURNS trigger AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql;\n\
+         CREATE TRIGGER t1 BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf();\n\
+         CREATE CONSTRAINT TRIGGER t2 AFTER INSERT ON t DEFERRABLE FOR EACH ROW EXECUTE PROCEDURE tf();\n\
+         CREATE EVENT TRIGGER t3 ON ddl_command_start EXECUTE FUNCTION tf();\n\
+         GRANT EXECUTE ON FUNCTION tf() TO bob;\n",
+    );
+    let g = graph(tmp.path(), &["--include-external"]);
+    for t in ["t1", "t2", "t3"] {
+        assert_eq!(callees(&g, t), pairs(&[("tf", "high")]), "{t}");
+    }
+    assert_eq!(edges(&g).len(), 3, "{:?}", edges(&g));
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .args(["--dead-code", "--no-graph", "-q"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    for name in ["tf", "t1", "t2", "t3"] {
+        assert!(
+            !text
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| w == name),
+            "{name} is reached: {text}"
+        );
+    }
+}
+
+/// REGRESSION: a migration history redefines a function with other
+/// signatures; a file that defines the one its call fits calls that one.
+#[test]
+fn a_same_file_definition_wins_over_other_migrations() {
+    let tmp = TempDir::new().unwrap();
+    let body = "RETURNS float AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql;";
+    for i in 0..12 {
+        write(
+            tmp.path(),
+            &format!("m{i}/up.sql"),
+            &format!("CREATE FUNCTION rank(score{i} int, at{i} time) {body}\n"),
+        );
+    }
+    write(
+        tmp.path(),
+        "last/up.sql",
+        &format!(
+            "CREATE FUNCTION rank(score numeric, published time) {body}\n\
+             CREATE FUNCTION scaled(a numeric, b time) RETURNS float AS $$ BEGIN \
+             RETURN rank(a, b); END; $$ LANGUAGE plpgsql;\n"
+        ),
+    );
+    let g = graph(tmp.path(), &[]);
+    assert_eq!(callees(&g, "scaled"), pairs(&[("rank", "high")]));
+}

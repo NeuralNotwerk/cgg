@@ -34,6 +34,7 @@ use cgg_core::{
 };
 
 use crate::heads::WorkspaceVocab;
+use crate::ts_namespaces::FileNamespaces;
 
 /// Re-export chains longer than this are not followed (a cycle is cut by
 /// the visited set first).
@@ -212,6 +213,11 @@ pub(crate) struct ModuleIndex<'a> {
     go_imports: HashMap<FileId, Vec<(String, String, bool)>>,
     /// The file each indexed callable is declared in.
     file_of: HashMap<CallableId, FileId>,
+    /// TypeScript callables' start bytes, for [`Self::definitions_at`],
+    /// and whether each is a function.
+    start_of: HashMap<CallableId, (u32, bool)>,
+    /// The TypeScript namespaces of the files that write any.
+    ts_namespaces: HashMap<FileId, FileNamespaces<'a>>,
     /// Lua: module name's last segment (a file stem, or the directory of
     /// an `init.lua`) → each file's path segments as a module path
     /// (`a/b.lua` and `a/b/init.lua` are both `a.b`).
@@ -250,6 +256,10 @@ impl<'a> ModuleIndex<'a> {
         let mut ix = ModuleIndex {
             js_alias_prefixes: vocab.js_alias_prefixes.clone(),
             js_known_packages: vocab.npm_packages.clone(),
+            ts_namespaces: facts
+                .iter()
+                .filter_map(|f| Some((f.file, FileNamespaces::of(f)?)))
+                .collect(),
             ..ModuleIndex::default()
         };
         let mut per_file: HashMap<FileId, Vec<(u32, u32, CallableId)>> = HashMap::new();
@@ -276,6 +286,12 @@ impl<'a> ModuleIndex<'a> {
                 && let Some((owner, _)) = qn.rsplit_once('.')
             {
                 ix.js_owners.insert((c.file, owner));
+            }
+            if c.language == "typescript" {
+                ix.start_of.insert(
+                    c.id,
+                    (c.start_byte, c.kind == cgg_core::CallableKind::Function),
+                );
             }
             // A synthetic callable (`--module-scope-calls`' `<module>`,
             // which spans the whole file) encloses nothing: as a parent it
@@ -1081,6 +1097,25 @@ impl<'a> ModuleIndex<'a> {
         true
     }
 
+    /// The callables named `qn` that start at one of `defs`.
+    pub(crate) fn definitions_at(
+        &self,
+        qn: &str,
+        defs: &[(FileId, u32)],
+    ) -> Vec<CallableId> {
+        let mut out: Vec<CallableId> = Vec::new();
+        for (file, start) in defs {
+            for id in self.by_file_qn.get(&(*file, qn)).into_iter().flatten() {
+                if self.start_of.get(id).is_some_and(|(s, _)| s == start)
+                    && !out.contains(id)
+                {
+                    out.push(*id);
+                }
+            }
+        }
+        out
+    }
+
     fn js_probe(&self, base: &Path) -> Option<FileId> {
         let raw = base.to_string_lossy();
         let has_ext = base
@@ -1129,6 +1164,33 @@ impl<'a> ModuleIndex<'a> {
             .unwrap_or_default()
     }
 
+    /// Whether the callable `id`, named `qn` in `m`, is a member of a
+    /// TypeScript namespace the namespace does not export.
+    fn ts_hidden(&self, m: FileId, qn: &str, id: CallableId) -> bool {
+        self.ts_namespaces.get(&m).is_some_and(|ns| {
+            ns.hides(qn, self.start_of.get(&id).is_some_and(|(_, f)| *f))
+        })
+    }
+
+    /// Whether `id` is a function, constructor or static method a
+    /// TypeScript namespace holds.
+    pub(crate) fn ts_namespace_member(&self, id: CallableId) -> bool {
+        self.start_of.get(&id).is_some_and(|(at, _)| {
+            self.file_of
+                .get(&id)
+                .and_then(|m| self.facts.get(m))
+                .is_some_and(|f| f.ns_members.contains(at))
+        })
+    }
+
+    /// Whether `m` declares the TypeScript namespace `path`: its members
+    /// are known, so a miss there is one.
+    fn ts_namespace(&self, m: FileId, path: &str) -> bool {
+        self.ts_namespaces
+            .get(&m)
+            .is_some_and(|ns| ns.declares(path))
+    }
+
     /// What `m` exports as `path.name` (`path` empty: the export `name`
     /// itself; `["Runner"]`: member `name` of the export `Runner`;
     /// `["default"]`: of the default export).
@@ -1165,6 +1227,7 @@ impl<'a> ModuleIndex<'a> {
                     v.iter()
                         .copied()
                         .filter(|c| !self.nested.contains(c))
+                        .filter(|c| !self.ts_hidden(m, &key, *c))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -2309,6 +2372,14 @@ impl FileModules {
                 other => Some(other),
             };
         }
+        // The receiver is a TypeScript namespace the module writes, whose
+        // members are all known: nothing else is one.
+        let namespace = match &b.kind {
+            JsKind::Named(orig) => with_head(orig, &rest),
+            _ => rest.clone(),
+        }
+        .join(".");
+        let in_namespace = |t: FileId| ix.ts_namespace(t, &namespace);
         let pick = ix.js_pick(&b.targets, |t| {
             let mut certain = true;
             let mut ids = match &b.kind {
@@ -2325,17 +2396,14 @@ impl FileModules {
                             &mut seen,
                         );
                     }
-                    if ids.is_empty() && rest.is_empty() && !constructed {
+                    if ids.is_empty() && !constructed {
                         // `new ns.Runner()`: the class's constructor, as
-                        // for `new Runner()` after a named import.
+                        // for `new Runner()` after a named import; `new
+                        // ns.A.Runner()` through a TypeScript namespace.
+                        let mut class = rest.clone();
+                        class.push(r.name.clone());
                         for ctor in ctor_names {
-                            ids = ix.js_lookup(
-                                t,
-                                std::slice::from_ref(&r.name),
-                                ctor,
-                                0,
-                                &mut seen,
-                            );
+                            ids = ix.js_lookup(t, &class, ctor, 0, &mut seen);
                             if !ids.is_empty() {
                                 break;
                             }
@@ -2358,10 +2426,22 @@ impl FileModules {
                     }
                 }
                 JsKind::Named(orig) => {
-                    ix.js_lookup(t, &with_head(orig, &rest), &r.name, 0, &mut seen)
+                    let mut path = with_head(orig, &rest);
+                    let mut ids = ix.js_lookup(t, &path, &r.name, 0, &mut seen);
+                    if ids.is_empty() && !constructed {
+                        // `new A.Runner()`, `A` a TypeScript namespace.
+                        path.push(r.name.clone());
+                        for ctor in ctor_names {
+                            ids = ix.js_lookup(t, &path, ctor, 0, &mut seen);
+                            if !ids.is_empty() {
+                                break;
+                            }
+                        }
+                    }
+                    ids
                 }
             };
-            if ids.is_empty() && rest.is_empty() {
+            if ids.is_empty() && rest.is_empty() && !in_namespace(t) {
                 let class = match &b.kind {
                     JsKind::Named(orig) => Some(orig.as_str()),
                     _ => None,
@@ -2390,6 +2470,17 @@ impl FileModules {
             // module whose exports cgg can read: anything else — a
             // property path, an instance, a class whose bases may hold the
             // method — keeps the resolver's other readings.
+            Pick::Miss if b.targets.files.iter().any(|(t, _)| in_namespace(*t)) => {
+                // `new A.C()`, `C` writing no constructor, is told apart
+                // from a member `A` does not export.
+                let class = format!("{namespace}.{}", r.name);
+                let declares = |t| ix.js_declares_class(t, &class);
+                Some(if b.targets.files.iter().any(|(t, _)| declares(*t)) {
+                    Scoped::NoCtor
+                } else {
+                    Scoped::Refused(b.spec.clone())
+                })
+            }
             Pick::Miss => {
                 if rest.is_empty()
                     && !constructed

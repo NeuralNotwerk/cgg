@@ -284,7 +284,31 @@ fn a_namespace_import_alias_reads_as_its_target() {
         )],
         &[],
     );
-    let mut receivers: Vec<(u64, String)> = g["unresolved"]
+    let callables = &g["callables"];
+    let mut bound: Vec<(u64, &str, &str)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["site_line"].as_u64().unwrap(),
+                callables[e["dst"].as_str().unwrap()]["qualified_name"]
+                    .as_str()
+                    .unwrap(),
+                e["confidence"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    bound.sort_unstable();
+    assert_eq!(
+        bound,
+        vec![
+            (7, "Shapes.Polygons.make", "high"),
+            (8, "Shapes.Polygons.make", "high"),
+        ]
+    );
+    // Outside the namespace the alias is not in scope.
+    let open: Vec<(u64, &str)> = g["unresolved"]
         .as_array()
         .unwrap()
         .iter()
@@ -292,20 +316,11 @@ fn a_namespace_import_alias_reads_as_its_target() {
         .map(|u| {
             (
                 u["site_line"].as_u64().unwrap(),
-                u["receiver_hint"].as_str().unwrap_or_default().to_string(),
+                u["receiver_hint"].as_str().unwrap_or_default(),
             )
         })
         .collect();
-    receivers.sort();
-    assert_eq!(
-        receivers,
-        vec![
-            (7, "Shapes.Polygons".to_string()),
-            (8, "Shapes.Polygons".to_string()),
-            // Outside the namespace the alias is not in scope.
-            (11, "P".to_string()),
-        ]
-    );
+    assert_eq!(open, vec![(11, "P")]);
 }
 
 #[test]

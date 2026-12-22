@@ -43,8 +43,21 @@ impl LanguagePlugin for JuliaPlugin {
             facts: &mut facts,
             scope: Vec::new(),
             in_signature: false,
+            modules: Vec::new(),
         };
         w.walk(tree.root_node());
+        // A module of a file declaring several has its own `using`s: one
+        // beside it does not see them. A file's only module is the file.
+        let modules = std::mem::take(&mut w.modules);
+        if modules.len() > 1 {
+            for imp in &mut facts.imports {
+                imp.scope = modules
+                    .iter()
+                    .filter(|(s, e)| *s <= imp.site_byte && imp.site_byte < *e)
+                    .min_by_key(|(s, e)| e - s)
+                    .copied();
+            }
+        }
         facts
     }
 }
@@ -56,6 +69,8 @@ struct JuliaWalker<'a> {
     scope: Vec<String>,
     /// Inside a function signature: its parameters are no values.
     in_signature: bool,
+    /// The span of every module declared in the file.
+    modules: Vec<(u32, u32)>,
 }
 
 impl<'a> JuliaWalker<'a> {
@@ -80,6 +95,8 @@ impl<'a> JuliaWalker<'a> {
                 if let Some(name_node) = node.child_by_field_name("name") {
                     let name = self.text(name_node).to_string();
                     if !name.is_empty() {
+                        self.modules
+                            .push((node.start_byte() as u32, node.end_byte() as u32));
                         self.scope.push(name);
                         self.walk_children(node);
                         self.scope.pop();

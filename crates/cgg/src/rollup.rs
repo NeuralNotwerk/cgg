@@ -651,11 +651,13 @@ fn apply_counted(
     // rolled-up JSON document would contradict its own edges (it reported
     // the 3,503 high edges of the analysis beside 40 group edges). The
     // run's other counters (files, unresolved, external and stdlib calls,
-    // timings) describe the analysis and are kept; the analysis's own
-    // graph counts stay under `before_rollup`.
+    // timings) describe the analysis and are kept; the graph counts of
+    // what it folds stay under `before_rollup`, and a queried graph's whole
+    // run beside them under `before_query`.
     let mut metrics = graph.metrics.clone();
     metrics.before_rollup = None;
     let mut rolled = metrics.clone();
+    metrics.before_query = None;
     crate::edge_metrics(&mut rolled, &out);
     rolled.before_rollup = Some(Box::new(metrics));
     out.metrics = rolled;
@@ -1025,7 +1027,16 @@ fn root_package_name(dir: &Path, root: &crate::stable_ids::IdRoot) -> String {
         }
     };
     match crate::package_manifest::declared_name(dir) {
-        Some(name) if !dir.join(&name).exists() => format!("{}{name}", root.prefix),
+        // A declared name is the tree's text: only one that stays below the
+        // root is asked for on disk.
+        Some(name)
+            if !Path::new(&name)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+                || !dir.join(&name).exists() =>
+        {
+            format!("{}{name}", root.prefix)
+        }
         _ => fallback(),
     }
 }

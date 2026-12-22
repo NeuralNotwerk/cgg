@@ -1,7 +1,8 @@
-//! Demand-driven Python taint analysis over a cgg call graph.
+//! Demand-driven Python, JavaScript and TypeScript taint analysis over a cgg
+//! call graph.
 //!
-//! Reparses the graph's Python files once, slices the call graph to
-//! components that hold both a source and a sink, and computes
+//! Reparses the graph's files once, slices the call graph to the functions a
+//! source's data can reach on its way to a sink ([`engine`]), and computes
 //! compositional per-function summaries shared by every rule of the run.
 
 mod engine;
@@ -1192,7 +1193,12 @@ pub(crate) fn analyze(
                 let callable_start = callable.start_byte as usize;
                 let callable_end = callable.end_byte as usize;
                 (callable_start <= definition.start && definition.end <= callable_end)
-                    || (definition.start <= callable_start
+                    // A JavaScript or TypeScript callable strictly inside a
+                    // definition is not that definition: a method an
+                    // interface declares has no body, and is no second name
+                    // for the function around it.
+                    || (language == AnalysisLanguage::Python
+                        && definition.start <= callable_start
                         && callable_end <= definition.end)
             })
             .min_by_key(|definition| {
@@ -1394,7 +1400,7 @@ pub(crate) fn analyze(
             "cgg.taint.v1 supports Python, JavaScript and TypeScript syntax"
         },
         "control-flow reachability is not path-sensitive",
-        "access paths are bounded to four segments after the root; a deeper path widens to a prefix of itself (to its first field when a bounded path is extended)",
+        "access paths are read to three segments after the root (`a.b.c.d.e` as `a.b.c.d.*`), and one built up across calls is bounded to four, then widens to its first field",
         "unknown external calls conservatively propagate argument taint to their return",
         if report_language == "python" {
             "dynamic Python method fan-out is capped at 64 candidate methods per call site"
@@ -1888,9 +1894,9 @@ fn edge_role(via: &Via) -> EdgeRole {
     }
 }
 
-/// Each caller's edges, for both the reachability relation (`active_units`,
-/// bottom-up order) and evaluation. Every edge is kept: dropping a hand-off
-/// would also drop its callee's analysis component.
+/// Each caller's edges, for both the slice (`Engine::slice`) and evaluation.
+/// Every edge is kept: dropping a hand-off would also drop its callee from the
+/// slice.
 /// The callable each definition span stands for, keyed by `key`. Several
 /// graph callables can settle on one definition (a bodiless declaration and
 /// the function enclosing it, or a declaration wrapper and the function it
@@ -2047,7 +2053,10 @@ fn nested_call_holds(call: Node<'_>, site: usize) -> bool {
     let mut cursor = call.walk();
     let mut stack: Vec<Node<'_>> = call.named_children(&mut cursor).collect();
     while let Some(node) = stack.pop() {
-        if node.kind() == "call" && node.start_byte() <= site && site < node.end_byte() {
+        if site < node.start_byte() || node.end_byte() <= site {
+            continue;
+        }
+        if CALL_KINDS.contains(&node.kind()) {
             return true;
         }
         let mut cursor = node.walk();
@@ -2081,38 +2090,75 @@ fn edge_claims(
     }
 }
 
-fn site_claimed(call: Node<'_>, edges: &[EdgeEntry]) -> bool {
-    claim(call, edges, true)
+fn site_claimed(
+    call: Node<'_>,
+    edges: &[EdgeEntry],
+    graph: &Graph,
+    source: &[u8],
+) -> bool {
+    claim(call, edges, graph, source, true)
 }
 
 /// A claim whose call returns no value at the site: the handler's return
 /// is not the call's (a boundary keeps the unknown-call policy instead).
-fn site_silent(call: Node<'_>, edges: &[EdgeEntry]) -> bool {
-    claim(call, edges, false)
+fn site_silent(
+    call: Node<'_>,
+    edges: &[EdgeEntry],
+    graph: &Graph,
+    source: &[u8],
+) -> bool {
+    claim(call, edges, graph, source, false)
 }
 
-fn claim(call: Node<'_>, edges: &[EdgeEntry], boundary: bool) -> bool {
+fn claim(
+    call: Node<'_>,
+    edges: &[EdgeEntry],
+    graph: &Graph,
+    source: &[u8],
+    boundary: bool,
+) -> bool {
     let callee_span = call
         .child_by_field_name("function")
         .map(|node| node.start_byte()..node.end_byte())
         .unwrap_or_else(|| call.start_byte()..call.end_byte());
     let call_span = call.start_byte()..call.end_byte();
-    let mut nested = None;
+    let mut chain = None;
     edges.iter().any(|edge| {
         if !boundary && edge.role == EdgeRole::Boundary {
             return false;
         }
-        let nested =
-            *nested.get_or_insert_with(|| nested_call_holds(call, edge.site as usize));
+        let registration = edge.role == EdgeRole::Registration;
         edge_claims(
             edge.role,
             edge.site,
             callee_span.clone(),
             call_span.clone(),
-            nested,
-        )
+            registration && nested_call_holds(call, edge.site as usize),
+        ) && (registration || owns_edge(call, edge, &mut chain, graph, source))
     })
 }
+
+/// Whether an edge whose site lies in `call`'s callee is `call`'s, and not
+/// that of another call of the chain sharing the site byte.
+fn owns_edge<'t>(
+    call: Node<'t>,
+    edge: &EdgeEntry,
+    chain: &mut Option<Vec<Node<'t>>>,
+    graph: &Graph,
+    source: &[u8],
+) -> bool {
+    if edge.site as usize != call.start_byte() {
+        return true;
+    }
+    let chain = chain.get_or_insert_with(|| same_start_chain(call));
+    owns_shared_site(call, chain, graph.callables.get(&edge.dst), source)
+}
+
+/// Segments after the root an access path is read with: `cfg.a.b.c` whole,
+/// anything deeper as `cfg.a.b.c.*`. One below the engine's
+/// `MAX_PATH_SEGMENTS`, which leaves the `.*` its own segment, so a
+/// `global:` selector can only name the first three.
+const MAX_WRITTEN_SEGMENTS: usize = 3;
 
 fn access_key(
     language: AnalysisLanguage,
@@ -2134,7 +2180,7 @@ fn access_key(
                     .child_by_field_name("attribute")
                     .or_else(|| node.child_by_field_name("property"))
                     .and_then(|attribute| attribute.utf8_text(source).ok())?;
-                if segments.len() < 3 {
+                if segments.len() < MAX_WRITTEN_SEGMENTS {
                     segments.push(format!(".{attribute}"));
                 } else if segments.last().is_none_or(|segment| segment != ".*") {
                     segments.push(".*".to_string());
@@ -2165,7 +2211,7 @@ fn access_key(
                         }
                     })
                     .unwrap_or_else(|| "*".to_string());
-                if segments.len() < 3 {
+                if segments.len() < MAX_WRITTEN_SEGMENTS {
                     segments.push(format!("[{index}]"));
                 } else if segments.last().is_none_or(|segment| segment != ".*") {
                     segments.push(".*".to_string());
@@ -2270,11 +2316,8 @@ fn call_targets(
     for edge in edges.iter().filter(|edge| {
         edge_matches(edge.role, edge.site, callee_span.clone(), call_span.clone())
     }) {
-        if edge.site as usize == call.start_byte() {
-            let chain = chain.get_or_insert_with(|| same_start_chain(call));
-            if !owns_shared_site(call, chain, graph.callables.get(&edge.dst), source) {
-                continue;
-            }
+        if !owns_edge(call, edge, &mut chain, graph, source) {
+            continue;
         }
         if !out.contains(&edge.dst) {
             out.push(edge.dst);
@@ -2408,15 +2451,22 @@ fn owns_shared_site(
 }
 /// The handlers a request/response channel edge at this call's callee
 /// reaches: their return is the call's response.
-fn response_targets(call: Node<'_>, edges: &[EdgeEntry]) -> Vec<CallableId> {
+fn response_targets(
+    call: Node<'_>,
+    edges: &[EdgeEntry],
+    graph: &Graph,
+    source: &[u8],
+) -> Vec<CallableId> {
     let callee = call
         .child_by_field_name("function")
         .map(|node| node.start_byte()..node.end_byte())
         .unwrap_or_else(|| call.start_byte()..call.end_byte());
+    let mut chain = None;
     let mut out = Vec::new();
     for edge in edges {
         if edge.role == EdgeRole::Response
             && callee.contains(&(edge.site as usize))
+            && owns_edge(call, edge, &mut chain, graph, source)
             && !out.contains(&edge.dst)
         {
             out.push(edge.dst);
@@ -2490,6 +2540,14 @@ fn augment_dynamic_edges(
         ))
     });
 
+    let references = ReferenceIndex::new(graph);
+    let mut specs_by_registrar: HashMap<&str, Vec<&RegistrarSpec>> = HashMap::new();
+    for spec in &registrar_specs {
+        specs_by_registrar
+            .entry(spec.registrar.as_str())
+            .or_default()
+            .push(spec);
+    }
     let mut registry_targets: HashMap<(String, usize), Vec<CallableId>> = HashMap::new();
     // The names written as registered values (`register("k", Selected)`):
     // a registered class has no callable of its own.
@@ -2507,8 +2565,11 @@ fn augment_dynamic_edges(
             };
             let written = written.replace(char::is_whitespace, "");
             let leaf = written.rsplit('.').next().unwrap_or(&written);
+            let Some(specs) = specs_by_registrar.get(leaf) else {
+                return;
+            };
             let arguments = call_arguments(call);
-            for spec in registrar_specs.iter().filter(|spec| spec.registrar == leaf) {
+            for spec in specs {
                 let Some(argument_index) = spec.parameter.checked_sub(spec.offset) else {
                     continue;
                 };
@@ -2518,7 +2579,7 @@ fn augment_dynamic_edges(
                 let Ok(reference) = argument.utf8_text(&file.source) else {
                     continue;
                 };
-                let targets = reference_targets(graph, reference);
+                let targets = reference_targets(&references, reference);
                 let name = last_segment(reference.trim()).to_string();
                 let names = registry_names
                     .entry((spec.registry.clone(), spec.slot))
@@ -2719,7 +2780,7 @@ fn augment_dynamic_edges(
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             if !call_targets(call, base, graph, &file.source).is_empty()
-                || site_claimed(call, base)
+                || site_claimed(call, base, graph, &file.source)
             {
                 return;
             }
@@ -3126,16 +3187,47 @@ fn binding_slots(node: Node<'_>, source: &[u8]) -> Vec<(usize, String)> {
         .collect()
 }
 
-fn reference_targets(graph: &Graph, reference: &str) -> Vec<CallableId> {
-    let reference = reference.replace(char::is_whitespace, "");
-    let suffix = format!(".{reference}");
-    let callables = || {
-        graph
+/// The Python callables a dotted reference may name, by the last segment of
+/// their qualified name and by simple name: a scan of every callable per
+/// reference took half of a large tree's run.
+struct ReferenceIndex<'g> {
+    by_tail: HashMap<&'g str, Vec<&'g CallableNode>>,
+    by_simple_name: HashMap<&'g str, Vec<&'g CallableNode>>,
+}
+
+impl<'g> ReferenceIndex<'g> {
+    fn new(graph: &'g Graph) -> Self {
+        let mut index = Self {
+            by_tail: HashMap::new(),
+            by_simple_name: HashMap::new(),
+        };
+        for callable in graph
             .callables
             .values()
             .filter(|callable| callable.language == "python" && !callable.synthetic)
-    };
-    let mut targets: Vec<_> = callables()
+        {
+            let qualified = callable.qualified_name.as_str();
+            let tail = qualified.rsplit('.').next().unwrap_or(qualified);
+            index.by_tail.entry(tail).or_default().push(callable);
+            index
+                .by_simple_name
+                .entry(callable.simple_name.as_str())
+                .or_default()
+                .push(callable);
+        }
+        index
+    }
+}
+
+fn reference_targets(index: &ReferenceIndex<'_>, reference: &str) -> Vec<CallableId> {
+    let reference = reference.replace(char::is_whitespace, "");
+    let suffix = format!(".{reference}");
+    let tail = reference.rsplit('.').next().unwrap_or(&reference);
+    let mut targets: Vec<_> = index
+        .by_tail
+        .get(tail)
+        .into_iter()
+        .flatten()
         .filter(|callable| {
             callable.qualified_name == reference
                 || callable.qualified_name.ends_with(&suffix)
@@ -3153,17 +3245,21 @@ fn reference_targets(graph: &Graph, reference: &str) -> Vec<CallableId> {
         // declaration belongs to `Base`. Resolve the method leaf only after
         // the exact class-qualified lookup failed.
         targets.extend(
-            callables()
-                .filter(|callable| {
-                    callable.kind == CallableKind::Method
-                        && callable.simple_name == method
-                })
+            index
+                .by_simple_name
+                .get(method)
+                .into_iter()
+                .flatten()
+                .filter(|callable| callable.kind == CallableKind::Method)
                 .map(|callable| callable.id),
         );
     } else if targets.is_empty() && !reference.contains('.') {
         targets.extend(
-            callables()
-                .filter(|callable| callable.simple_name == reference)
+            index
+                .by_simple_name
+                .get(reference.as_str())
+                .into_iter()
+                .flatten()
                 .map(|callable| callable.id),
         );
     }

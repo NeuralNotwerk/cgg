@@ -40,8 +40,8 @@
 use std::fs;
 use std::path::Path;
 
-use crate::PluginRegistry;
 use crate::header_sniff::{self, Line};
+use crate::{PluginRegistry, TreeFiles};
 
 /// Result of running the detector on a single path.
 #[derive(Debug, Clone)]
@@ -65,17 +65,32 @@ pub enum DetectVerdict {
 #[derive(Debug)]
 pub struct LanguageDetector<'r> {
     registry: &'r PluginRegistry,
+    tree_files: Option<&'r TreeFiles>,
 }
 
 impl<'r> LanguageDetector<'r> {
     pub fn new(registry: &'r PluginRegistry) -> Self {
-        Self { registry }
+        Self {
+            registry,
+            tree_files: None,
+        }
+    }
+
+    /// The same detector, knowing which files the walk admitted: what
+    /// tells a plain `.h` beside a C++ source from a C one. Without them
+    /// such a header is C.
+    #[must_use]
+    pub fn with_tree_files(self, tree_files: &'r TreeFiles) -> Self {
+        Self {
+            tree_files: Some(tree_files),
+            ..self
+        }
     }
 
     /// Detect the language of a file at `path`. The function may read
-    /// the first line of the file for shebang checks and may `readdir`
-    /// the parent directory for `.h` disambiguation; neither opens the
-    /// full file.
+    /// the first line of the file for shebang checks, and asks the walked
+    /// files (`with_tree_files`) for a same-stem C++ sibling of a `.h`;
+    /// neither opens the full file.
     pub fn detect(&self, path: &Path) -> DetectResult {
         // --- Rule 1: shebang --------------------------------------------------
         if let Some(line) = read_shebang(path)
@@ -158,7 +173,7 @@ impl<'r> LanguageDetector<'r> {
                 // Rule 3: `.h` needs special handling, regardless of
                 // whether extension matched C or C++ first.
                 if ext.eq_ignore_ascii_case(".h") {
-                    return header_verdict(path);
+                    return header_verdict(path, self.tree_files);
                 }
                 return DetectResult {
                     verdict: DetectVerdict::Language(lang),
@@ -170,7 +185,7 @@ impl<'r> LanguageDetector<'r> {
             let lower = ext.to_ascii_lowercase();
             if let Some(lang) = self.match_ext(&lower) {
                 if lower == ".h" {
-                    return header_verdict(path);
+                    return header_verdict(path, self.tree_files);
                 }
                 return DetectResult {
                     verdict: DetectVerdict::Language(lang),
@@ -384,7 +399,7 @@ fn interpreter_matches(interp: &str, needle: &str) -> bool {
 
 /// Disambiguate `.h`: prefer C++ when the file content contains
 /// C++-only syntax or a sibling source file with the same stem is C++.
-fn header_verdict(path: &Path) -> DetectResult {
+fn header_verdict(path: &Path, tree_files: Option<&TreeFiles>) -> DetectResult {
     // Rule 3a: content sniffing — C++-only constructs in the first 8 KiB.
     if has_cpp_content(path) {
         return DetectResult {
@@ -395,37 +410,20 @@ fn header_verdict(path: &Path) -> DetectResult {
 
     // Rule 3b: sibling heuristic — `foo.h` next to `foo.cpp`.
     // CUDA and HIP sources are C++ (nvcc and hipcc compile them as such).
+    // Only a sibling the walk admitted counts: the directory itself is
+    // never listed.
     const CPP_EXTS: &[&str] = &[
-        ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".C", ".cu", ".cuh", ".hip",
+        "cpp", "cc", "cxx", "hpp", "hh", "hxx", "C", "cu", "cuh", "hip",
     ];
-    // A file at the top of a root given as `.` has the empty parent,
-    // which names no directory to read: it is the working directory.
-    if let (Some(stem), Some(dir)) = (
-        path.file_stem(),
-        path.parent().map(|d| {
-            if d.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                d
-            }
-        }),
-    ) && let Ok(entries) = fs::read_dir(dir)
+    if let Some(files) = tree_files
+        && CPP_EXTS
+            .iter()
+            .any(|ext| files.contains(&path.with_extension(ext)))
     {
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.file_stem() != Some(stem) {
-                continue;
-            }
-            if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
-                let dotext = format!(".{ext}");
-                if CPP_EXTS.iter().any(|c| *c == dotext) {
-                    return DetectResult {
-                        verdict: DetectVerdict::Language("cpp"),
-                        detected_via: "header-heuristic:cpp".into(),
-                    };
-                }
-            }
-        }
+        return DetectResult {
+            verdict: DetectVerdict::Language("cpp"),
+            detected_via: "header-heuristic:cpp".into(),
+        };
     }
 
     DetectResult {
@@ -1082,13 +1080,20 @@ mod tests {
     #[test]
     fn header_sibling_picks_cpp() {
         let reg = reg();
-        let det = LanguageDetector::new(&reg);
         let tmp = TempDir::new().unwrap();
         write(tmp.path(), "x.h", b"#pragma once\n");
         write(tmp.path(), "x.cpp", b"#include \"x.h\"\n");
+        let walked = [tmp.path().join("x.h"), tmp.path().join("x.cpp")];
+        let files = TreeFiles::new(walked, &[tmp.path().to_path_buf()]);
+        let det = LanguageDetector::new(&reg).with_tree_files(&files);
         let r = det.detect(&tmp.path().join("x.h"));
         assert_eq!(r.verdict, DetectVerdict::Language("cpp"));
         assert_eq!(r.detected_via, "header-heuristic:cpp");
+        // A source the walk did not admit says nothing about the header.
+        let files = TreeFiles::new([tmp.path().join("x.h")], &[tmp.path().to_path_buf()]);
+        let det = LanguageDetector::new(&reg).with_tree_files(&files);
+        let r = det.detect(&tmp.path().join("x.h"));
+        assert_eq!(r.verdict, DetectVerdict::Language("c"));
     }
 
     #[test]
@@ -1117,8 +1122,10 @@ mod tests {
     #[test]
     fn header_beside_cuda_or_hip_source_is_cpp() {
         let reg = reg();
-        let det = LanguageDetector::new(&reg);
         let tmp = TempDir::new().unwrap();
+        let walked = ["a.h", "a.hip", "b.h", "b.cu"].map(|f| tmp.path().join(f));
+        let files = TreeFiles::new(walked, &[tmp.path().to_path_buf()]);
+        let det = LanguageDetector::new(&reg).with_tree_files(&files);
         write(tmp.path(), "a.h", b"#pragma once\nint a(void);\n");
         write(tmp.path(), "a.hip", b"#include \"a.h\"\n");
         write(tmp.path(), "b.h", b"#pragma once\nint b(void);\n");

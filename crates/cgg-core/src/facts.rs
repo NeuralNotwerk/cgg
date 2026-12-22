@@ -13,6 +13,7 @@
 //! smallest-enclosing-range containment).
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::graph::CallableKind;
@@ -55,6 +56,10 @@ pub const CLOJURE_MULTIMETHOD_ATTR: &str = "multimethod:";
 /// `const w = {…}; export default w` or `module.exports = {…}`): the
 /// object a module-worker runtime (Cloudflare Workers, Deno) calls.
 pub const DEFAULT_EXPORT_ATTR: &str = "default-export";
+
+/// The attribute of a SQL trigger: the database fires it, and no call names
+/// it.
+pub const SQL_TRIGGER_ATTR: &str = "trigger";
 
 /// The attribute of a Clojure `letfn` spec's callable (WS37): a function
 /// local to its `letfn` form, nested in the definition holding it, reached
@@ -394,6 +399,10 @@ pub struct DefRecord {
     /// the header, `int f(int x) { … }` in the source). A call may leave
     /// those arguments out, so arity narrowing reads this list. Empty
     /// otherwise. Not copied onto the graph.
+    ///
+    /// SQL: the routine's parameter list, `f(a int, b text=)`, a parameter
+    /// a call may leave out ending in `=` and a `VARIADIC` one in `...`;
+    /// empty when none is written in parentheses.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub declared_signature: String,
 
@@ -713,6 +722,40 @@ pub struct RefRecord {
     pub slot: String,
 }
 
+/// What a call through a TypeScript namespace names
+/// ([`FileFacts::ns_calls`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NsCall {
+    /// The callable's qualified name (`A.B.f`, `A.B.C.constructor`).
+    pub qn: String,
+    /// The definitions of it the call can reach, as `(file, start byte)`.
+    /// Empty when the name is no callable the call can reach: a member the
+    /// namespace does not export, or one holding a value.
+    pub defs: Vec<(FileId, u32)>,
+}
+
+/// A value a JavaScript/TypeScript file binds inside a function or a block
+/// and the span it is in scope in ([`FileFacts::ts_hiding`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TsHiding {
+    pub name: String,
+    pub start_byte: u32,
+    pub end_byte: u32,
+    /// The name is a type there as well (a class, an enum).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub names_type: bool,
+}
+
+/// A call whose head or bare name a value hides ([`FileFacts::ns_hidden`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NsHidden {
+    /// The receiver as written.
+    pub receiver: String,
+    /// A namespace of the tree has the hidden name: a capitalised one is
+    /// the value all the same, not a type.
+    pub names_namespace: bool,
+}
+
 /// Ends a TypeScript call marker (`f() as ReturnType`) that the JS/TS
 /// plugin read off a computed annotation (`ReturnType<typeof f>`) rather
 /// than a bare call's value: the resolver reads `f`'s declared return type
@@ -752,6 +795,13 @@ pub struct FileFacts {
     /// source slice with a structural tag. Task 6 consumes these for
     /// scope-aware resolution.
     pub imports: Vec<ImportRecord>,
+    /// C#: the namespaces the project's SDK opens in every file
+    /// (`<ImplicitUsings>`). Kept apart from [`Self::imports`]: they are
+    /// there whether or not the project uses them, so they are evidence
+    /// that a framework is present and never a reason to call another
+    /// import ambiguous.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub implicit_usings: Vec<String>,
     /// Local variable type annotations: (var_name, type_name, scope_byte).
     /// Used by the type propagator to rewrite receiver_hints.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -944,6 +994,33 @@ pub struct FileFacts {
     /// level).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub type_spans: Vec<TypeSpan>,
+    /// TypeScript: the file's own scope and its `namespace` blocks, each
+    /// with the names it declares ([`TsScope`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ts_scopes: Vec<TsScope>,
+    /// TypeScript: the namespace member a call names, by the call's index
+    /// in [`Self::references`]: `A.B.f()`, a bare `f()` inside `namespace
+    /// A.B`, `new A.B.C()`, `A.B.C.m()`. Settled over the whole tree
+    /// before linking (`cgg_resolve::ts_namespaces`), once the references
+    /// no longer change places; a call absent here is no namespace's.
+    /// In-memory only.
+    #[serde(skip)]
+    pub ns_calls: HashMap<usize, NsCall>,
+    /// JavaScript/TypeScript: what hides a namespace's name: parameters,
+    /// locals, nested functions, classes and enums, by the language's own
+    /// scopes (a `var` its whole function, a `let` its whole block).
+    /// [`Self::locals`] does not serve: it leaves some of these out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ts_hiding: Vec<TsHiding>,
+    /// The calls whose head or bare name [`Self::ts_hiding`] hides, by
+    /// index in [`Self::references`]: none names a member of a namespace. Only filled when the tree has a
+    /// namespace. In-memory only.
+    #[serde(skip)]
+    pub ns_hidden: HashMap<usize, NsHidden>,
+    /// The start bytes of the functions, constructors and static methods
+    /// the file's namespaces hold. In-memory only.
+    #[serde(skip)]
+    pub ns_members: std::collections::HashSet<u32>,
     /// The table a module file returns, as `(key, local)` for each field
     /// naming a file-level function (Lua `return { check = check_phase }`):
     /// a caller's `m.check()` through a `require` of the file runs
@@ -972,6 +1049,15 @@ pub struct FileFacts {
     /// one is the call `head.member(…)`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub member_aliases: Vec<MemberAlias>,
+    /// Untyped locals that hold another variable's value as it is (`var x
+    /// = this.d;`, `val d = d ?: return`): each has that variable's type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub value_copies: Vec<ValueCopy>,
+    /// In-tree classes the file imports under another name, as (name,
+    /// class path), sorted: Kotlin and Groovy `import a.b.Foo as Bar`. Set
+    /// by the resolver, which knows what the tree declares.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub renamed_classes: Vec<(String, String)>,
     /// `--module-scope-calls`: the synthetic `<module>` caller of the
     /// file's top-level references. Kept out of
     /// [`FileFacts::definitions`] on purpose: every reader of that list
@@ -1044,6 +1130,12 @@ pub struct FileFacts {
     /// cannot say (a `mod.rs` that only declares and re-exports).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module_path: Option<String>,
+    /// Rust: the inline modules (`mod m { … }`) of the file, in source
+    /// order, so an enclosing one comes before those inside it. Each is
+    /// a scope of its own: it sees neither the `use`s nor the items of
+    /// the module around it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline_modules: Vec<InlineModule>,
     /// Rust: the [`LocalType`]s (`var_name`, `scope_byte`) that a pattern
     /// binds (`if let Some(c) = x`, `Kind::Chunked(state, _) =>`), filled
     /// as type propagation settles them. Such a type holds only where its
@@ -1291,6 +1383,25 @@ pub struct MemberAlias {
     pub decl_byte: u32,
 }
 
+/// A local declared with no type and given another variable's value (see
+/// [`FileFacts::value_copies`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValueCopy {
+    /// The local (`x`).
+    pub name: String,
+    /// What it copies, as a receiver is written: a member of the calling
+    /// object (`this.d`, `self.d`, `$this->d`) or a bare name (`d`).
+    pub source: String,
+    /// Where the copied value is read: what a bare `source` names is
+    /// decided here (in `val d = d` it is not the new `d`).
+    pub value_byte: u32,
+    /// Where the declaration starts (the binding's `decl_byte`).
+    pub decl_byte: u32,
+    /// The span the local is in scope over.
+    pub start_byte: u32,
+    pub end_byte: u32,
+}
+
 /// A container type's name and body span (see [`FileFacts::type_spans`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypeSpan {
@@ -1417,8 +1528,8 @@ pub struct CppUsing {
 }
 
 /// C++: an object made by its declaration (`T x;`, `T x(args);`,
-/// `T x{args};`) or by a `new`. Kept apart from the calls: most types have no constructor in the
-/// tree, and such a site is nothing to report.
+/// `T x{args};`) or by a `new`. Kept apart from the calls: most types have
+/// no constructor in the tree, and such a site is nothing to report.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Construction {
     /// The type as written, without qualifiers and template arguments
@@ -1431,6 +1542,51 @@ pub struct Construction {
     /// Written with braces: an `initializer_list` constructor takes any
     /// number of arguments.
     pub braced: bool,
+}
+
+/// The names one TypeScript scope declares: the body of a `namespace` (or
+/// `module A {}`) block, or the file itself.
+///
+/// `namespace A.B { … }` gives two scopes over one span, `A` (declaring
+/// `B`) and `A.B`. Blocks of one path merge, across files too when they
+/// are [`TsScope::global`]; each sees every name of its own block and the
+/// exported names of the others.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TsScope {
+    /// The namespace's full path (`A.B`); empty for the file.
+    pub path: String,
+    pub start_byte: u32,
+    pub end_byte: u32,
+    /// Visible to every file: the file is a script (it has no top-level
+    /// `import` or `export`), or the block sits in `declare global`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub global: bool,
+    /// `declare namespace`: what it declares is written elsewhere, often
+    /// in JavaScript.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ambient: bool,
+    pub members: Vec<TsScopeMember>,
+}
+
+/// One name a [`TsScope`] declares (values only, not types).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TsScopeMember {
+    pub name: String,
+    pub exported: bool,
+    pub kind: TsMemberKind,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TsMemberKind {
+    /// A variable, an enum: called only when a function is written there.
+    #[default]
+    Value,
+    Function,
+    Class,
+    Namespace,
+    /// `import P = A.B;`: another name for the path held.
+    Alias(String),
 }
 
 /// A top-level import / use / include descriptor — not yet interpreted.
@@ -1448,7 +1604,9 @@ pub struct ImportRecord {
     pub site_byte: u32,
     /// The byte span `[start, end)` of the function body or block the
     /// import is written in, when the language scopes such an import to
-    /// it (a Python `import` inside a `def`, a Rust `use` inside a block,
+    /// it (a Python `import` inside a `def`, a Rust `use` inside a block
+    /// or an inline `mod`, whose nested modules do not inherit it
+    /// ([`FileFacts::inline_modules`]),
     /// a Scala `import` in a block or class body, an Elixir `import`/
     /// `alias` inside a `def`). `None` for an import at module level,
     /// which is visible to the whole file. The resolver lets a scoped
@@ -1456,6 +1614,16 @@ pub struct ImportRecord {
     /// ([`ImportRecord::visible_at`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<(u32, u32)>,
+}
+
+/// An inline module of a file ([`FileFacts::inline_modules`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InlineModule {
+    /// The byte span `[start, end)` of the module's body.
+    pub start_byte: u32,
+    pub end_byte: u32,
+    /// The module's path below the file's own module (`tests`, `a::b`).
+    pub path: String,
 }
 
 /// An import's name list: the names it admits (`import M (f, g)`) or,
@@ -1491,6 +1659,13 @@ impl ImportRecord {
     pub fn visible_at(&self, site: u32) -> bool {
         self.scope
             .is_none_or(|(start, end)| start <= site && site < end)
+    }
+
+    /// Whether the file does not write this import: its project declares
+    /// it for every file (a C# `global using` of another file, a
+    /// `<Using>` item of the project file). It has no line.
+    pub fn is_ambient(&self) -> bool {
+        self.kind.starts_with("using") && self.site_line == 0
     }
 }
 
@@ -1723,6 +1898,7 @@ impl FileFacts {
             definitions: Vec::new(),
             references: Vec::new(),
             imports: Vec::new(),
+            implicit_usings: Vec::new(),
             local_types: Vec::new(),
             assoc_call_locals: Vec::new(),
             module_types: Vec::new(),
@@ -1754,10 +1930,17 @@ impl FileFacts {
             locals: Vec::new(),
             harness_globals: Vec::new(),
             type_spans: Vec::new(),
+            ts_scopes: Vec::new(),
+            ns_calls: HashMap::new(),
+            ts_hiding: Vec::new(),
+            ns_hidden: HashMap::new(),
+            ns_members: std::collections::HashSet::new(),
             module_returns: Vec::new(),
             host_global_writes: Vec::new(),
             import_lists: Vec::new(),
             member_aliases: Vec::new(),
+            value_copies: Vec::new(),
+            renamed_classes: Vec::new(),
             module_scope: None,
             attributed_containers: Vec::new(),
             markup_bindings: Vec::new(),
@@ -1769,6 +1952,7 @@ impl FileFacts {
             handler_factories: Vec::new(),
             manifest_deps: None,
             module_path: None,
+            inline_modules: Vec::new(),
             rust_pattern_locals: Vec::new(),
             rust_trait_spans: Vec::new(),
             c_macro_directives: Vec::new(),

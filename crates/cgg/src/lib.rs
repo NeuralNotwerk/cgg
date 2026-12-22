@@ -383,7 +383,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         ),
     };
     let config = match &config_path {
-        Some(p) => deadcode::config::DeadCodeConfigFile::load(p)?,
+        // Named by the caller: read as given.
+        Some(p) if opts.roots.is_some() => deadcode::config::DeadCodeConfigFile::load(p)?,
+        Some(p) => deadcode::config::DeadCodeConfigFile::load_discovered(p)?,
         None => deadcode::config::DeadCodeConfigFile::default(),
     };
 
@@ -437,9 +439,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let walk_started = Instant::now();
     let outcome = walk(&cfg).context("walking input paths")?;
     let walk_ms = walk_started.elapsed().as_secs_f64() * 1000.0;
-    // An extractor reading a file besides its own (Angular `templateUrl`)
-    // reads only one the walk admitted, under a root: never outside the
-    // tree it was given.
+    // An extractor reading a file besides its own (Angular `templateUrl`,
+    // a package manifest, markup beside a code-behind) reads only one the
+    // walk admitted, under a root; above it, only the manifests that name
+    // a subdirectory's package (`cgg_lang::tree_files`).
     let tree_files = cgg_lang::TreeFiles::new(
         outcome.candidates.iter().map(|c| c.path.clone()),
         &opts.paths,
@@ -448,7 +451,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
 
     // --- Phase 2: detect + parse + extract --------------------------------
     let registry = PluginRegistry::with_v1_plugins();
-    let detector = LanguageDetector::new(&registry);
+    let detector = LanguageDetector::new(&registry).with_tree_files(&tree_files);
     let pool = ParserPool::new(&registry);
 
     let mut events: Vec<AuditEvent> =
@@ -517,6 +520,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // `lombok.config` files by directory, for the Java plugin's Lombok
     // naming defaults.
     let lombok_files = lombok_configs(&outcome.candidates);
+    // The `using`s each C# project declares for all its files.
+    let cs_usings = langs_enabled("csharp")
+        .then(|| cs_project_usings(&outcome.candidates, &tree_files))
+        .flatten();
     // Jinja/Django templates are read as Python only in a run holding
     // Python (`cgg_lang::jinja`).
     let jinja_on = langs_enabled("python")
@@ -730,6 +737,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     let mut f =
                         p.extract(&ctx, FileId::new(0), &cand.path, &out.tree, &bytes);
                     drop(file_scope);
+                    if lang == "csharp"
+                        && let Some(usings) = &cs_usings
+                    {
+                        usings.apply(&cand.path, &mut f);
+                    }
                     // Where the file sits in the tree, before any pass
                     // reads its path (the bridges below key shaders by
                     // it; the settle passes look for `helpers/` and
@@ -994,6 +1006,13 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             &f.locals,
                         );
                         f.member_aliases.append(&mut aliases);
+                        // `var x = this.d; x.m()`: `x` has `d`'s type.
+                        f.value_copies = cgg_lang::value_copies::collect(
+                            &f.language,
+                            &out.tree,
+                            &bytes,
+                            &f.locals,
+                        );
                     }
                     // Calls that send SQL to a database
                     // (`cgg_lang::sql_text`): labels in the default
@@ -1420,6 +1439,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .collect();
     // Each class's in-tree bases, for the per-method field languages:
     // what a field's type inherits, and the fields a class inherits.
+    // `import a.b.Foo as Bar` (Kotlin, Groovy): `Bar` is read as `a.b.Foo`.
+    cgg_resolve::renames::settle_renamed_classes(&mut all_facts);
     let class_bases = cgg_resolve::type_hints::class_base_index(&all_facts);
     // Indexed once for the whole run, not once per receiver. The
     // lowercasing Strategy 4 needs depends only on this map, and doing
@@ -1431,6 +1452,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .with_ts_classes(cgg_resolve::type_hints::ts_class_index(&all_facts))
         .with_member_owners(cgg_resolve::type_hints::member_owner_index(&all_facts))
         .with_member_bases(class_bases.clone())
+        .with_groovy_scripts(cgg_resolve::type_hints::groovy_script_functions(&all_facts))
         .with_rust_methods(cgg_resolve::type_hints::rust_method_index(&all_facts));
     // A field a class inherits from an in-tree base types its calls like
     // one the class declares (`this.svc.find()` in a subclass).
@@ -1460,6 +1482,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     all_facts
         .par_iter_mut()
         .for_each(cgg_resolve::type_hints::rewrite_member_alias_calls);
+    // Calls through a TypeScript `namespace`, read by scope as written:
+    // before propagation rewrites receivers to their types.
+    {
+        let _s = cgg_core::profile::span("resolve::ts-namespaces");
+        cgg_resolve::ts_namespaces::settle(&mut all_facts);
+    }
     {
         // Per-file and independent: each call only mutates its own facts.
         let _s = cgg_core::profile::span("resolve::type-propagate");
@@ -1478,6 +1506,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         });
     }
     cgg_resolve::type_hints::settle_implicit_receivers(&mut all_facts);
+    {
+        let _s = cgg_core::profile::span("resolve::ts-namespaces");
+        cgg_resolve::ts_namespaces::settle_typed(&mut all_facts);
+    }
     // Python (fork.5): `x = a.b.c` locals become the member calls they
     // are, and dotted receivers type through the run-wide field table.
     // Per-file and independent, like the propagation above.
@@ -2709,6 +2741,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         add_external_leaves(&mut graph, &inv.leaves, &mut stable_ids, &id_roots);
         graph.settle_synthetic_kinds();
         externals_report = Some(report);
+        // The leaves are part of the graph the run emits.
+        let mut m = std::mem::take(&mut graph.metrics);
+        edge_metrics(&mut m, &graph);
+        graph.metrics = m;
     }
 
     let (graph, query_stats, path_stats) = {
@@ -2786,13 +2822,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             opts.max_paths, query_stats.paths_emitted,
         )));
     }
-    let graph = query::apply_exclusions(
+    let mut graph = query::apply_exclusions(
         &graph,
         &opts.exclude_partial,
         &opts.exclude_glob,
         &opts.exclude_regex,
     )
     .map_err(|e| anyhow::anyhow!(e))?;
+    query_metrics(&mut graph);
 
     // Last transform on the graph, and deliberately last: it composes
     // with `--filter`, `-n` and `--exclude-*` rather than competing with
@@ -3703,48 +3740,65 @@ fn salesforce_markup(
     id_roots: &[stable_ids::IdRoot],
 ) -> Vec<cgg_resolve::frameworks::salesforce::MarkupDoc> {
     let _s = cgg_core::profile::span("frameworks::salesforce-markup");
-    candidates
+    let markup: Vec<&cgg_walk::FileCandidate> = candidates
         .par_iter()
         .filter(|c| {
             cgg_lang::salesforce::is_markup(&stable_ids::root_relative(&c.path, id_roots))
         })
+        .collect();
+    if markup.is_empty() {
+        return Vec::new();
+    }
+    // The templates and scripts of each bundle: the walked files beside
+    // its main module, by directory, sorted. The directory itself is never
+    // listed, so an ignored file or a symlink is not read.
+    let mut bundles: HashMap<&Path, Vec<&Path>> = markup
+        .iter()
+        .filter_map(|c| Some((c.path.parent()?, Vec::new())))
+        .collect();
+    for c in candidates {
+        if c.path.extension().is_some_and(|e| e == "html" || e == "js")
+            && let Some(files) = c.path.parent().and_then(|d| bundles.get_mut(d))
+        {
+            files.push(&c.path);
+        }
+    }
+    for files in bundles.values_mut() {
+        files.sort_unstable();
+        files.dedup();
+    }
+    let beside = |path: &Path, ext: &str| -> Vec<&Path> {
+        path.parent()
+            .and_then(|d| bundles.get(d))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|p| p.extension().is_some_and(|e| e == ext))
+            .collect()
+    };
+    markup
+        .par_iter()
         .filter_map(|cand| {
             let bytes = read_file(&cand.path).ok()?;
             if cgg_lang::salesforce::is_lwc_module(&stable_ids::root_relative(
                 &cand.path, id_roots,
             )) {
                 // The bundle's templates sit beside its main module.
-                let mut html: Vec<std::path::PathBuf> = cand
-                    .path
-                    .parent()
-                    .and_then(|d| std::fs::read_dir(d).ok())
+                let templates: Vec<Vec<u8>> = beside(&cand.path, "html")
                     .into_iter()
-                    .flatten()
-                    .filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| p.extension().is_some_and(|e| e == "html"))
+                    .filter_map(|p| read_file(p).ok())
                     .collect();
-                html.sort();
-                let templates: Vec<Vec<u8>> =
-                    html.iter().filter_map(|p| std::fs::read(p).ok()).collect();
                 return Some(cgg_resolve::frameworks::salesforce::MarkupDoc {
                     path: cand.path.to_string_lossy().replace('\\', "/"),
                     markup: cgg_lang::salesforce::read_lwc(&bytes, &templates),
                 });
             }
             let mut markup = cgg_lang::salesforce::read(&cand.path, &bytes)?;
-            if markup.kind == "aura"
-                && let Some(dir) = cand.path.parent()
-                && let Ok(rd) = std::fs::read_dir(dir)
-            {
-                let mut js: Vec<std::path::PathBuf> = rd
-                    .filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| p.extension().is_some_and(|e| e == "js"))
-                    .collect();
-                js.sort();
-                for p in js {
-                    if let Ok(src) = std::fs::read(&p) {
+            if markup.kind == "aura" {
+                for p in beside(&cand.path, "js") {
+                    if let Ok(src) = read_file(p) {
                         for (byte, m) in cgg_lang::salesforce::aura_apex_calls(&src) {
-                            markup.apex_calls.push((p.clone(), byte, m));
+                            markup.apex_calls.push((p.to_path_buf(), byte, m));
                         }
                     }
                 }
@@ -3786,6 +3840,34 @@ fn tag_libraries(
         }
     }
     out
+}
+
+/// The project-wide `using`s of the walked C# sources and project files,
+/// `None` when the walk holds no C# source.
+fn cs_project_usings(
+    candidates: &[cgg_walk::FileCandidate],
+    tree_files: &cgg_lang::TreeFiles,
+) -> Option<cgg_lang::cs_project::ProjectUsings> {
+    use cgg_lang::cs_project as cs;
+    let _s = cgg_core::profile::span("parse::cs-project-usings");
+    let sources: Vec<&std::path::Path> = candidates
+        .iter()
+        .map(|c| c.path.as_path())
+        .filter(|p| cs::is_source(p))
+        .collect();
+    if sources.is_empty() {
+        return None;
+    }
+    let globals: Vec<(&std::path::Path, Vec<cs::Using>)> = sources
+        .par_iter()
+        .map(|p| (*p, cs::global_usings_of(p)))
+        .filter(|(_, u)| !u.is_empty())
+        .collect();
+    Some(cs::ProjectUsings::build(
+        candidates.iter().map(|c| c.path.as_path()),
+        &globals,
+        tree_files,
+    ))
 }
 
 /// Every walked `lombok.config`, parsed, by its directory.
@@ -4762,6 +4844,24 @@ pub(crate) fn edge_metrics(metrics: &mut cgg_core::audit::RunMetrics, graph: &Gr
         }
     }
     metrics.confidence_histogram = hist;
+}
+
+/// Make `graph.metrics` describe the graph a query left: when its counts
+/// are not the graph's own, re-read them ([`edge_metrics`]) and keep the
+/// whole run's under `before_query`. A graph already narrowed by an earlier
+/// run (`--from-graph`) keeps the first run's.
+pub(crate) fn query_metrics(graph: &mut Graph) {
+    if graph.metrics.callables == graph.callables.len() as u64
+        && graph.metrics.edges == graph.edges.len() as u64
+    {
+        return;
+    }
+    let mut metrics = std::mem::take(&mut graph.metrics);
+    if metrics.before_query.is_none() {
+        metrics.before_query = Some(Box::new(metrics.clone()));
+    }
+    edge_metrics(&mut metrics, graph);
+    graph.metrics = metrics;
 }
 
 /// Keep one unresolved record per call — `(file, site byte, called

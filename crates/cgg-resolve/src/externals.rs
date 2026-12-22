@@ -21,7 +21,7 @@ use cgg_core::externals::{
     ExternalsSpec, Handoff, ImportSite, LanguageCoverage, Library, SymbolUse,
     UnattributedGroup,
 };
-use cgg_core::graph::{Confidence, Graph};
+use cgg_core::graph::{Confidence, Graph, Uncertainty};
 use cgg_core::ids::{CallableId, FileId};
 use cgg_core::stdlib::{
     self, FORK_LIBRARY, JS_SPAWN_MODULES, LIBRARY_LOAD_APIS, OS_BINDING_MODULES,
@@ -726,6 +726,10 @@ struct FileCtx<'a> {
     /// module but a local or parameter binds it there (`def f(parser,
     /// token): token.split_contents()`): the value, never the module.
     head_shadowed: HashSet<u32>,
+    /// Sites whose receiver is a local of their own function that no type
+    /// record of the file describes: `constructed` is about another local
+    /// of the name (issue #44).
+    typed_elsewhere: HashSet<u32>,
     /// JS/TS names bound to a module's default export (`import express
     /// from "express"`): the library's own entry point, read like the
     /// module itself when a receiver is followed back to a call of it.
@@ -744,10 +748,6 @@ struct Pass {
     tails: std::cell::RefCell<HashMap<String, HashSet<String>>>,
     tree: TreeNames,
     vocab: WorkspaceVocab,
-    /// C# `global using` namespaces with the directory of the file
-    /// declaring them: in force in every C# file below that directory
-    /// (the project the file belongs to).
-    cs_globals: Vec<(String, String)>,
 }
 
 impl Pass {
@@ -1020,6 +1020,7 @@ impl Pass {
                 .collect(),
             harness_shadowed: HashSet::new(),
             head_shadowed: HashSet::new(),
+            typed_elsewhere: HashSet::new(),
         };
         if !ctx.harness.is_empty()
             && let Some(h) = heads.as_ref()
@@ -1163,17 +1164,6 @@ impl Pass {
             if is_identity_kind(lang, kind) {
                 continue;
             }
-            // A C# `global using N` (path `global using N`) is `using N`.
-            let path = if lang == "csharp" && kind == "using" {
-                let p = path.trim();
-                p.strip_prefix("global")
-                    .map(str::trim_start)
-                    .and_then(|r| r.strip_prefix("using"))
-                    .map(str::trim_start)
-                    .unwrap_or(p)
-            } else {
-                path
-            };
             match kind {
                 "from-import" | "import-member" | "refer" if !path.trim().is_empty() => {
                     let module = path.trim();
@@ -1573,22 +1563,10 @@ impl Pass {
                 }
             }
         }
-        // C#: the project's `global using`s are in force here too.
-        if lang == "csharp" && !self.cs_globals.is_empty() {
-            let p = facts.path.to_string_lossy().replace('\\', "/");
-            for (dir, module) in &self.cs_globals {
-                if p.starts_with(dir.as_str()) {
-                    let class = self.classify(lang, "using", module);
-                    if class != Class::Internal {
-                        ctx.wildcards.insert(module.clone());
-                    }
-                }
-            }
-        }
         // Locals typed from a construction through an import: one head
         // for every record of the name, or none.
         let mut heads_of: HashMap<&str, Option<&str>> = HashMap::new();
-        for t in &facts.local_types {
+        for t in facts.local_types.iter().filter(|t| !t.type_name.is_empty()) {
             let head = if t.type_module.is_empty() {
                 leading_ident(&t.type_name)
             } else {
@@ -1633,6 +1611,17 @@ impl Pass {
                     && locals.shadows_receiver_head(r)
                 {
                     ctx.head_shadowed.insert(r.site_byte);
+                }
+                if ctx.constructed.contains_key(head)
+                    && let Some(b) = locals.binding_decl_at(head, r.site_byte)
+                    && !facts.local_types.iter().any(|t| {
+                        t.var_name == head
+                            && !t.type_name.is_empty()
+                            && b.decl <= t.scope_byte
+                            && t.scope_byte < b.end
+                    })
+                {
+                    ctx.typed_elsewhere.insert(r.site_byte);
                 }
             }
         }
@@ -2152,9 +2141,12 @@ impl Pass {
         // A receiver propagation left as written whose every type record
         // is a construction through such an import (`const hub = new
         // Hub()` at module level): the same reading, from the file's types.
-        let from_types = (found.is_none() && !chain && !qual.contains('.'))
-            .then(|| ctx.constructed.get(head.as_str()).copied())
-            .flatten();
+        let from_types = (found.is_none()
+            && !chain
+            && !qual.contains('.')
+            && !ctx.typed_elsewhere.contains(&c.site_byte))
+        .then(|| ctx.constructed.get(head.as_str()).copied())
+        .flatten();
         let written_module = r
             .and_then(|r| r.receiver_module.as_deref())
             .filter(|m| !m.is_empty())
@@ -2781,38 +2773,86 @@ struct LibAcc {
     outside_tests: bool,
 }
 
-/// Build the inventory.
-/// `Some(namespace)` for a C# `global using N;`, which the plugin records
-/// as a `using` whose path keeps the `global using` words (as
-/// `heads::cs_global_using` reads it).
-fn csharp_global(imp: &cgg_core::ImportRecord) -> Option<&str> {
-    if imp.kind != "using" || !imp.alias.trim().is_empty() {
-        return None;
+/// The calls the graph binds in the tree on evidence, by (file, line,
+/// callee simple name): what may outweigh a SQL label. An edge drawn from
+/// the called name alone (`name-only`, `candidates`) is weaker than the SQL
+/// API the label was read from (`session.createNativeQuery(q)` guessed to be
+/// an unrelated class's method), so it counts only when the receiver names
+/// the class too: `Spec.run(q)`, or `dataService.query(q)` to
+/// `DataService.query`.
+fn sql_calls_in_tree(
+    graph: &Graph,
+    facts: &HashMap<FileId, &FileFacts>,
+) -> HashSet<(FileId, u32, String)> {
+    // Only the files that have a SQL label to weigh.
+    let labelled: HashSet<FileId> = facts
+        .iter()
+        .filter(|(_, f)| {
+            f.view_refs
+                .iter()
+                .any(|v| v.kind == cgg_lang::sql_text::TEXT_KIND)
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    let mut out = HashSet::new();
+    if labelled.is_empty() {
+        return out;
     }
-    let rest = imp.path.trim().strip_prefix("global")?.trim_start();
-    let rest = rest.strip_prefix("using")?.trim_start();
-    (!rest.starts_with("static ") && !rest.is_empty()).then_some(rest)
-}
-
-fn csharp_global_usings(facts: &[FileFacts]) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for f in facts.iter().filter(|f| f.language == "csharp") {
-        let p = f.path.to_string_lossy().replace('\\', "/");
-        let dir = p
-            .rsplit_once('/')
-            .map(|(d, _)| format!("{d}/"))
-            .unwrap_or_default();
-        for i in f.imports.iter() {
-            if let Some(ns) = csharp_global(i) {
-                out.push((dir.clone(), ns.to_string()));
-            }
+    let owner = |qn: &str| {
+        let tail = process::name_tail(qn);
+        let head = qn.strip_suffix(tail).unwrap_or("");
+        process::name_tail(head.trim_end_matches(['.', ':', '#'])).to_string()
+    };
+    let owners: HashSet<String> = graph
+        .callables
+        .values()
+        .filter(|c| !c.synthetic)
+        .map(|c| owner(&c.qualified_name))
+        .collect();
+    let mut receivers: HashMap<(FileId, u32, &str), Vec<&str>> = HashMap::new();
+    for id in &labelled {
+        for r in &facts[id].references {
+            receivers
+                .entry((*id, r.site_line, r.name.as_str()))
+                .or_default()
+                .push(process::name_tail(&r.receiver_hint));
         }
     }
-    out.sort();
-    out.dedup();
+    for e in &graph.edges {
+        let (Some(src), Some(dst)) =
+            (graph.callables.get(&e.src), graph.callables.get(&e.dst))
+        else {
+            continue;
+        };
+        if dst.synthetic || !labelled.contains(&src.file) {
+            continue;
+        }
+        let name = process::name_tail(&dst.qualified_name);
+        let guess = matches!(
+            e.uncertain,
+            Some(Uncertainty::NameOnly | Uncertainty::Candidates)
+        );
+        let named = || {
+            let class = owner(&dst.qualified_name);
+            receivers
+                .get(&(src.file, e.site_line, name))
+                .is_some_and(|rs| {
+                    rs.iter().any(|r| {
+                        !r.is_empty()
+                            && (r.eq_ignore_ascii_case(&class)
+                                || r.starts_with(char::is_uppercase)
+                                    && owners.contains(*r))
+                    })
+                })
+        };
+        if !guess || named() {
+            out.insert((src.file, e.site_line, name.to_string()));
+        }
+    }
     out
 }
 
+/// Build the inventory.
 pub fn inventory(
     graph: &Graph,
     facts: &[FileFacts],
@@ -2827,7 +2867,6 @@ pub fn inventory(
             tails: Default::default(),
             tree: TreeNames::build(facts),
             vocab: WorkspaceVocab::build(graph, facts),
-            cs_globals: csharp_global_usings(facts),
         }
     };
     let by_file: HashMap<FileId, &FileFacts> =
@@ -2859,6 +2898,8 @@ pub fn inventory(
             })
         })
         .collect();
+
+    let sql_in_tree = sql_calls_in_tree(graph, &by_file);
 
     let mut libs: BTreeMap<(ExternalKind, String, String), LibAcc> = BTreeMap::new();
     let mut unattributed: BTreeMap<(String, String), UnattributedGroup> = BTreeMap::new();
@@ -2944,7 +2985,10 @@ pub fn inventory(
             )
         });
         cov.0.files += 1;
-        cov.0.imports += ctx.imports.len() as u64;
+        // A project's `global using` is an import site of the file writing
+        // it only (`ImportRecord::is_ambient`, line 0 elsewhere).
+        let written = |i: &&ClassifiedImport| lang != "csharp" || i.line != 0;
+        cov.0.imports += ctx.imports.iter().filter(written).count() as u64;
         for i in &f.imports {
             if !is_identity_kind(&lang, &i.kind) {
                 cov.1.insert(i.kind.clone());
@@ -2965,7 +3009,7 @@ pub fn inventory(
                 .unwrap_or_else(|| format!("<toplevel>::{path}"))
         };
         // Imports into the inventory.
-        for imp in &ctx.imports {
+        for imp in ctx.imports.iter().filter(written) {
             let kind = match imp.class {
                 Class::Internal => continue,
                 Class::Stdlib => ExternalKind::Stdlib,
@@ -3256,7 +3300,7 @@ pub fn inventory(
         // in the tree: a `sql` site of their own.
         for (k, (byte, line, t)) in sql_sites.iter().enumerate() {
             if sql_claimed[k]
-                || in_tree_calls.contains(&(rec.file, *line, t.callee.clone()))
+                || sql_in_tree.contains(&(rec.file, *line, t.callee.clone()))
             {
                 continue;
             }

@@ -69,7 +69,7 @@ impl LanguagePlugin for TypeScriptPlugin {
         source: &[u8],
     ) -> FileFacts {
         let mut facts = FileFacts::new(file, path.to_path_buf(), "typescript");
-        let manifest = super::manifest::js_module_manifest(path);
+        let manifest = super::manifest::js_module_manifest(path, ctx.tree_files());
         facts.packages = manifest.names;
         let own_package = manifest.own;
         let exported_as = manifest.exported_as;
@@ -85,6 +85,8 @@ impl LanguagePlugin for TypeScriptPlugin {
         super::javascript::push_package_name(&mut out, own_package, exported_as);
         super::javascript::mark_default_exports(&mut out, tree.root_node(), source);
         mark_module_augmentations(&mut out, tree.root_node(), source);
+        out.ts_scopes = super::ts_namespaces::scopes(tree.root_node(), source);
+        out.ts_hiding = super::ts_namespaces::hiding(tree.root_node(), source);
         // Angular: injector-constructed classes, and the members their
         // templates call.
         super::angular::collect(tree, source, path, ctx.tree_files(), &mut out);

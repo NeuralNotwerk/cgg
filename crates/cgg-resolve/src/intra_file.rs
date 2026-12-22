@@ -244,8 +244,10 @@ impl MemberReach {
             // of names it brings into scope.
             // Solidity `using L for T` attaches `L`'s functions to values
             // of `T` (`x.f()`); a bare `f()` still names no library member.
+            // A C# namespace the project opens brings types, not members.
             if DECLARATION_RECORD_KINDS.contains(&imp.kind.as_str())
                 || imp.kind == "using-for"
+                || imp.kind == "using" && imp.alias.is_empty() && imp.is_ambient()
             {
                 continue;
             }
@@ -766,6 +768,92 @@ pub(crate) fn julia_module_sees(
         })
 }
 
+/// F#: the byte at which the bare name of the function `callee_qn`, written
+/// at `written`, comes into scope for code of `caller_qn` at `site`: where
+/// it is written when its module is the caller's or one around it, else the
+/// last `open` of its module before the site. `None` when neither holds. A
+/// later binding hides an earlier one.
+fn fsharp_bound_at(
+    facts: &FileFacts,
+    caller_qn: &str,
+    callee_qn: &str,
+    written: u32,
+    site: u32,
+) -> Option<u32> {
+    let module = |qn: &'_ str| qn.rsplit_once('.').map_or(0, |(m, _)| m.len());
+    let from = &caller_qn[..module(caller_qn)];
+    let to = &callee_qn[..module(callee_qn)];
+    let around = to.is_empty()
+        || from
+            .strip_prefix(to)
+            .is_some_and(|r| r.is_empty() || r.starts_with('.'));
+    if around {
+        return (written <= site).then_some(written);
+    }
+    facts
+        .imports
+        .iter()
+        .filter(|i| i.kind == "open" && i.site_byte <= site && i.visible_at(site))
+        .filter(|i| {
+            let p = i.path.trim();
+            to.strip_suffix(p)
+                .is_some_and(|head| head.is_empty() || head.ends_with('.'))
+        })
+        .map(|i| i.site_byte)
+        .max()
+}
+
+/// The candidates for a bare Rust name that the inline modules of the file
+/// leave in scope at `rref` (`RustModules::in_scope`). Macros, code a macro
+/// generated, and calls inside it have no module of their own to judge by
+/// and pass through.
+fn rust_in_scope<'f>(
+    facts: &'f FileFacts,
+    modules: &crate::rust_modules::RustModules<'_>,
+    nesting: &Nesting,
+    candidates: Vec<Candidate<'f>>,
+    enclosing: Option<usize>,
+    rref: &cgg_core::RefRecord,
+) -> Vec<Candidate<'f>> {
+    use crate::rust_modules::scoped_by_module;
+    if candidates.is_empty()
+        || !candidates
+            .iter()
+            .all(|(_, d)| scoped_by_module(&d.attributes))
+        || enclosing.is_some_and(|i| !scoped_by_module(&facts.definitions[i].attributes))
+    {
+        return candidates;
+    }
+    // A function nested in another is an item of that function's body, not
+    // of the module; one whose function does not hold the site is a last
+    // resort, for a name no `use` brings (the lexical scoping marks it).
+    let site = rref.site_byte;
+    let (local, items): (Vec<Candidate>, Vec<Candidate>) = candidates
+        .into_iter()
+        .partition(|(i, _)| nesting.parent[*i as usize].is_some());
+    let around: Vec<Candidate> = local
+        .iter()
+        .copied()
+        .filter(|(i, _)| {
+            nesting.parent[*i as usize].is_some_and(|p| {
+                let p = &facts.definitions[p];
+                p.start_byte <= site && site < p.end_byte
+            })
+        })
+        .collect();
+    if !around.is_empty() {
+        return around;
+    }
+    let def = |c: Candidate<'f>| (c.1.start_byte, c.1.qualified_name.as_str());
+    if let Some(found) = modules.in_scope(&items, def, &rref.name, site) {
+        return found;
+    }
+    if local.is_empty() || modules.imports_name(&rref.name, site) {
+        return Vec::new();
+    }
+    local
+}
+
 /// Lua: where a `local` function's binding comes into scope, `None` for
 /// any other definition. `local function f` is in scope from its own
 /// start (its body may recurse); `local f = function … end` only after the
@@ -1102,6 +1190,7 @@ pub fn link_file_in(
 
     let locals = crate::scope::FileLocals::build(facts);
     let nesting = Nesting::build(&facts.definitions);
+    let rust_modules = crate::rust_modules::RustModules::build(facts);
     let spans = SpanIndex::build(&facts.definitions);
     // Built on the first `self`/`this` call that needs it.
     let file_classes: std::cell::OnceCell<FileClasses> = std::cell::OnceCell::new();
@@ -1129,6 +1218,14 @@ pub fn link_file_in(
             .get(&(facts.file, cgg_core::MODULE_SCOPE_DEF_INDEX))
             .copied()
     });
+    // Definitions by start byte, for the calls `ts_namespaces` settled.
+    let mut defs_at: std::collections::HashMap<u32, Vec<u32>> =
+        std::collections::HashMap::new();
+    if !facts.ns_calls.is_empty() {
+        for (i, d) in facts.definitions.iter().enumerate() {
+            defs_at.entry(d.start_byte).or_default().push(i as u32);
+        }
+    }
     // Call sites by callee name, sorted by byte: what a local's
     // initializer calls (WS33).
     let mut calls_named: std::collections::HashMap<&str, Vec<u32>> =
@@ -1234,6 +1331,19 @@ pub fn link_file_in(
                 .filter(|(_, d)| d.simple_name == rref.name)
                 .map(|(i, _)| i as u32)
                 .collect();
+            let matches = match &rust_modules {
+                Some(m) => {
+                    let named = matches
+                        .into_iter()
+                        .map(|i| (i, &facts.definitions[i as usize]))
+                        .collect();
+                    rust_in_scope(facts, m, &nesting, named, enclosing, rref)
+                        .into_iter()
+                        .map(|(i, _)| i)
+                        .collect()
+                }
+                None => matches,
+            };
             if let [cand_idx] = matches.as_slice() {
                 let dst_def = &facts.definitions[*cand_idx as usize];
                 // Anything but a closure bound to the same simple name is
@@ -1258,11 +1368,45 @@ pub fn link_file_in(
             continue;
         }
 
+        // SQL routines are named by schema, whatever file creates them: the
+        // cross-file pass binds every SQL call (`sql_names`), with the
+        // whole run in view.
+        if facts.language == "sql" {
+            out.unresolved.push(AuditUnresolvedCall::new(
+                src.or(module_src),
+                facts.file,
+                rref.site_line,
+                rref.site_byte,
+                rref.name.clone(),
+                rref.receiver_hint.clone(),
+                UnresolvedReason::NoCandidateInFile,
+            ));
+            continue;
+        }
+
         // Candidate defs by simple-name match in this file — or, for an
         // Erlang `m:f(…)` naming this file's own module, by qualified name.
         let erlang_own = facts.language == "erlang" && rref.name.contains(':');
-        let mut candidates: Vec<(u32, &DefRecord)> = facts
-            .definitions
+        // A TypeScript namespace member, settled by scope: the callee is
+        // its definition here, or another file's (cross-file binds it), or
+        // nothing callable. None of the readings by name below applies.
+        let settled: Option<Vec<(u32, &DefRecord)>> = facts.ns_calls.get(&ri).map(|ns| {
+            ns.defs
+                .iter()
+                .filter(|(file, _)| *file == facts.file)
+                .filter_map(|(_, start)| defs_at.get(start))
+                .flatten()
+                .map(|&i| (i, &facts.definitions[i as usize]))
+                .filter(|(_, d)| d.qualified_name == ns.qn)
+                .collect()
+        });
+        let ns_hidden = facts.ns_hidden.contains_key(&ri);
+        let by_name = if settled.is_some() {
+            &[]
+        } else {
+            facts.definitions.as_slice()
+        };
+        let mut candidates: Vec<(u32, &DefRecord)> = by_name
             .iter()
             .enumerate()
             .filter(|(_, d)| {
@@ -1272,6 +1416,9 @@ pub fn link_file_in(
             // A non-recursive binding is not in scope in its own body
             // (OCaml `let f x = f …` without `rec`, WS14b).
             .filter(|(_, d)| rref.not_def != Some(d.start_byte))
+            // Nor a namespace's member where a parameter or a local hides
+            // the name it is called through.
+            .filter(|(_, d)| !(ns_hidden && facts.ns_members.contains(&d.start_byte)))
             .filter(|(_, d)| !macro_body || !d.attributes.iter().any(|a| a == "macro"))
             // A Clojure `letfn` function is a candidate only inside its
             // form (WS37).
@@ -1393,9 +1540,39 @@ pub fn link_file_in(
             && bare_call_is_never_a_method(&facts.language)
         {
             let before = candidates.len();
-            candidates
-                .retain(|(_, d)| !is_method_variant(d.variant) && !is_async_method(d));
+            // Rust: a function nested in a method's body is recorded under
+            // the method's type; inside that body it is called bare.
+            // A method of an `impl` written in that body is not: its owner
+            // differs from the enclosing function's.
+            let nested_here = |i: u32| {
+                let owner = |d: &'_ DefRecord| -> usize {
+                    d.qualified_name.len() - d.simple_name.len()
+                };
+                facts.language == "rust"
+                    && nesting.parent[i as usize].is_some_and(|p| {
+                        let (d, p) =
+                            (&facts.definitions[i as usize], &facts.definitions[p]);
+                        p.start_byte <= rref.site_byte
+                            && rref.site_byte < p.end_byte
+                            && d.qualified_name.get(..owner(d))
+                                == p.qualified_name.get(..owner(p))
+                    })
+            };
+            candidates.retain(|(i, d)| {
+                (!is_method_variant(d.variant) && !is_async_method(d)) || nested_here(*i)
+            });
             methods_out_of_scope = (before - candidates.len()) as u32;
+            // TypeScript: a namespace's function is in scope by bare name
+            // only inside the namespace.
+            if !facts.ts_scopes.is_empty() {
+                candidates.retain(|(_, d)| {
+                    crate::ts_namespaces::bare_call_reaches(
+                        facts,
+                        d.start_byte,
+                        rref.site_byte,
+                    )
+                });
+            }
         }
 
         // A bare call reaches the members of the calling type, the types
@@ -1585,6 +1762,38 @@ pub fn link_file_in(
                 .retain(|(_, d)| arity_admits(&d.signature_hint, &d.simple_name, a));
         }
 
+        // Rust: `use a::f as g; g()` calls `a::f`, and `use a::E as H`
+        // makes `H` that type: a `g` or `H` some other inline module of the
+        // file declares is not in scope by its bare name.
+        if facts.language == "rust"
+            && !candidates.is_empty()
+            && let Some(caller) = enclosing
+        {
+            let rh = rref.receiver_hint.as_str();
+            let written = if rh.is_empty() { &rref.name } else { rh };
+            let renamed = !written.contains("::")
+                && facts.imports.iter().any(|i| {
+                    i.alias == written
+                        && i.visible_at(rref.site_byte)
+                        && i.path.rsplit("::").next() != Some(written)
+                });
+            if renamed {
+                let caller_qn = facts.definitions[caller].qualified_name.as_str();
+                let in_scope = |qn: &str| {
+                    // The module declaring the function, or the type.
+                    let mut module = qn.rsplit_once("::").map_or("", |(m, _)| m);
+                    if !rh.is_empty() {
+                        module = module.rsplit_once("::").map_or("", |(m, _)| m);
+                    }
+                    module.is_empty()
+                        || caller_qn
+                            .strip_prefix(module)
+                            .is_some_and(|r| r.starts_with("::"))
+                };
+                candidates.retain(|(_, d)| in_scope(&d.qualified_name));
+            }
+        }
+
         // Elixir: a bare call reaches the calling module's own functions
         // and those of a module the file `import`s or `use`s — never
         // another module's function written further up the same file.
@@ -1624,6 +1833,18 @@ pub fn link_file_in(
             candidates.retain(|(_, d)| {
                 julia_module_sees(facts, caller_qn, &d.qualified_name, rref.site_byte)
             });
+            methods_out_of_scope += (before - candidates.len()) as u32;
+        }
+
+        // Rust: an inline module sees its own items and what its `use`s
+        // bring, never a sibling module's function, nor one of the module
+        // around it.
+        if rref.receiver_hint.is_empty()
+            && !rref.dot_call
+            && let Some(m) = &rust_modules
+        {
+            let before = candidates.len();
+            candidates = rust_in_scope(facts, m, &nesting, candidates, enclosing, rref);
             methods_out_of_scope += (before - candidates.len()) as u32;
         }
 
@@ -1725,6 +1946,28 @@ pub fn link_file_in(
             // call is the last one bound before it (two `let pkgVer` in two
             // `do` blocks of one test). Constructors of one type are an
             // overload set, never bindings that shadow each other.
+            // F#: a function of another module comes into scope at the
+            // `open` that brings it, not where it is written.
+            if candidates.len() > 1
+                && facts.language == "fsharp"
+                && candidates.iter().all(|(i, d)| {
+                    nesting.parent[*i as usize].is_none()
+                        && d.variant == DefVariant::FreeFunction
+                })
+                && let Some(caller) = enclosing
+            {
+                let caller = facts.definitions[caller].qualified_name.as_str();
+                let bound = |d: &DefRecord| {
+                    fsharp_bound_at(facts, caller, &d.qualified_name, d.start_byte, site)
+                };
+                if let Some(best) = candidates
+                    .iter()
+                    .filter_map(|c| bound(c.1).map(|at| (at, *c)))
+                    .max_by_key(|(at, (_, d))| (*at, d.start_byte))
+                {
+                    candidates = vec![best.1];
+                }
+            }
             if candidates.len() > 1
                 && matches!(facts.language.as_str(), "ocaml" | "fsharp" | "lua")
                 && !candidates
@@ -1811,8 +2054,41 @@ pub fn link_file_in(
                 candidates.retain(|(_, d)| encloses(d) == Some(best));
             }
         }
+        // Rust: `super::f()`, `self::a::f()` and `crate::x::f()` written in
+        // an inline module name one path of the tree; a type named bare is
+        // the module's own before one of the same name in another module.
+        let mut rust_path = false;
+        if let Some(m) = &rust_modules
+            && !rh.is_empty()
+            && candidates
+                .iter()
+                .any(|(_, d)| crate::rust_modules::scoped_by_module(&d.attributes))
+        {
+            let written = rref
+                .path_receiver
+                .then(|| m.receiver_path(rh, rref.site_byte))
+                .flatten();
+            let want = written.or_else(|| {
+                (candidates.len() > 1 && rh.starts_with(char::is_uppercase))
+                    .then(|| m.own_path(rh, rref.site_byte))
+            });
+            if let Some(want) = want {
+                let want = format!("{want}::{}", rref.name);
+                let exact: Vec<(u32, &DefRecord)> = candidates
+                    .iter()
+                    .copied()
+                    .filter(|(_, d)| d.qualified_name == want)
+                    .collect();
+                if !exact.is_empty() {
+                    candidates = exact;
+                    rust_path = true;
+                }
+            }
+        }
         let is_self = rh == "self" || rh == "Self" || rh == "cls" || rh == "this";
-        if is_self {
+        if rust_path {
+            // Settled by the path above.
+        } else if is_self {
             // `self`/`Self`-qualified call. The owner is the *enclosing
             // method's* type. We resolve it from the enclosing definition,
             // but that owner is **derived** (and wrong when the enclosing
@@ -2176,6 +2452,12 @@ pub fn link_file_in(
         {
             let keep = candidates[pos];
             candidates = vec![keep];
+        }
+        if let Some(settled) = settled {
+            candidates = settled;
+            (shadowed_by_local, lexically_hidden) = (false, false);
+            (member_doubt, dispatch_guess) = (false, false);
+            methods_out_of_scope = 0;
         }
         match candidates.as_slice() {
             [] => {

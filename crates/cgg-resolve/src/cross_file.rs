@@ -678,18 +678,6 @@ impl CopyScope<'_> {
     }
 }
 
-/// The copies of `cid`'s qualified name a path lookup means. `by_qn`
-/// keeps one callable per qualified name, the one indexed last, so an
-/// exact path (`Util.go()`) written against a class copied into several
-/// directories bound whichever copy came last.
-///
-/// A name one file carries is `cid` itself (an overload set is expanded
-/// later). Carriers in files of different packages are distinct
-/// declarations, not copies: only those whose package the caller sees
-/// (its own, or one it imports) remain, and when that settles nothing the
-/// lookup's own answer stands. Copies — one package, or none declared —
-/// narrow to the group nearest the caller (`nearest_class_copies`); a
-/// tie, or a nearest group over the fan-out cap, is ambiguous (`None`).
 /// A Rust callable and its `#[cfg]` twins: every callable of the same
 /// file and qualified name (`by_qn` keeps one of them). Bound together,
 /// as an overload set, never one picked by indexing order.
@@ -707,6 +695,9 @@ fn rust_cfg_twins(
     let Some(owner) = crate::names::full_owner_from_qn(&n.qualified_name) else {
         return vec![cid];
     };
+    // A macro and a function may share a name; neither is the other's twin.
+    let is_macro =
+        |n: &cgg_core::graph::CallableNode| n.attributes.iter().any(|a| a == "macro");
     let twins: Vec<CallableId> = by_full_owner_method
         .get(&(n.language.clone(), owner.to_string(), n.simple_name.clone()))
         .map(|v| {
@@ -714,7 +705,9 @@ fn rust_cfg_twins(
                 .copied()
                 .filter(|c| {
                     graph.callables.get(c).is_some_and(|m| {
-                        m.file == n.file && m.qualified_name == n.qualified_name
+                        m.file == n.file
+                            && m.qualified_name == n.qualified_name
+                            && is_macro(m) == is_macro(n)
                     })
                 })
                 .collect()
@@ -726,6 +719,18 @@ fn rust_cfg_twins(
     twins
 }
 
+/// The copies of `cid`'s qualified name a path lookup means. `by_qn`
+/// keeps one callable per qualified name, the one indexed last, so an
+/// exact path (`Util.go()`) written against a class copied into several
+/// directories bound whichever copy came last.
+///
+/// A name one file carries is `cid` itself (an overload set is expanded
+/// later). Carriers in files of different packages are distinct
+/// declarations, not copies: only those whose package the caller sees
+/// (its own, or one it imports) remain, and when that settles nothing the
+/// lookup's own answer stands. Copies — one package, or none declared —
+/// narrow to the group nearest the caller (`nearest_class_copies`); a
+/// tie, or a nearest group over the fan-out cap, is ambiguous (`None`).
 fn qn_copies_near(
     graph: &Graph,
     cid: CallableId,
@@ -1483,33 +1488,15 @@ pub const DEFAULT_FANOUT_CAP: usize = 5;
 /// resolve `self::`/`super::` in that file's own `use`/`pub use`
 /// imports back to a workspace-qualified path.
 ///
-/// The Rust plugin (`rust.rs`) does not put the module path on
-/// `FileFacts` directly — only the crate root, as a synthetic
-/// `"crate-root"` import. This recovers it from the file's own
-/// definitions: every definition's `qualified_name` is
-/// `crate_root::mod_a::mod_b::(Type::)leaf`, so the longest common
-/// prefix across all of them, with each one's own leaf dropped, is the
-/// module (and, for a file whose definitions all live in one `impl`
-/// block, the type) that `self`/`super` are relative to. A file with no
-/// definitions of its own (a re-export-only `lib.rs`) falls back to the
-/// crate root, same as `self::x` meaning `crate::x` there.
-///
-/// **Known limitation, stated so it is not mistaken for a bug later.**
-/// The single-`impl` case yields `module::Type` where the module alone
-/// was wanted, so a `self::`-relative `use` in such a file rewrites to
-/// a path that matches nothing. It fails *closed* — the import simply
-/// does not resolve and no edge is invented — which is why it is not
-/// fixed here: a fix (drop a trailing UpperCamelCase segment — reliable
-/// in Rust because `non_camel_case_types` keeps types that shape and
-/// `non_snake_case` keeps modules lowercase) changes the
-/// resolved edge set, and that belongs in a change measured on its
-/// own rather than folded into this one.
+/// The Rust plugin states it (`FileFacts::module_path`). Facts without it
+/// recover it from the file's own definitions: every definition's
+/// `qualified_name` is `crate_root::mod_a::mod_b::(Type::)leaf`, so the
+/// longest common prefix across all of them, with each one's own leaf
+/// dropped, is the module (or, for a file of one `impl` block, the type: a
+/// `self::` import then matches nothing). A file with no definitions of its
+/// own falls back to the crate root.
 fn rust_own_module(facts: &FileFacts, crate_root: &str) -> String {
-    // No definition to read it from (a `mod.rs` that only declares and
-    // re-exports): the module the plugin derived from the file's place.
-    if facts.definitions.is_empty()
-        && let Some(m) = facts.module_path.as_deref().filter(|m| !m.is_empty())
-    {
+    if let Some(m) = facts.module_path.as_deref().filter(|m| !m.is_empty()) {
         return m.to_string();
     }
     let mut prefix: Option<Vec<&str>> = None;
@@ -1541,7 +1528,11 @@ fn rust_own_module(facts: &FileFacts, crate_root: &str) -> String {
 /// (`ImportRecord` is documented as "not yet interpreted"); resolution
 /// is this crate's job. Any other leading segment (an external crate,
 /// or a sibling module named literally) is left untouched.
-fn rewrite_rust_use_path(path: &str, crate_root: &str, own_module: &str) -> String {
+pub(crate) fn rewrite_rust_use_path(
+    path: &str,
+    crate_root: &str,
+    own_module: &str,
+) -> String {
     if let Some(rest) = path.strip_prefix("crate::") {
         return format!("{crate_root}::{rest}");
     }
@@ -1604,6 +1595,46 @@ fn rust_child_module_path(
         .module_paths
         .contains(&format!("{own_module}::{head}"))
         .then(|| format!("{own_module}::{path}"))
+}
+
+/// C#: the types of files with a file-scoped `namespace N;`, whose
+/// members' qualified names carry no namespace (`T.Go`, not `N.T.Go`), by
+/// the name those carry, with the namespaces that declare one.
+#[derive(Default)]
+struct CsFileScopedTypes<'a> {
+    namespaces: HashMap<&'a str, std::collections::BTreeSet<&'a str>>,
+}
+
+impl<'a> CsFileScopedTypes<'a> {
+    fn build(facts: &'a [FileFacts]) -> Self {
+        let mut out = Self::default();
+        if !facts.iter().any(|f| {
+            f.language == "csharp" && f.imports.iter().any(|i| i.kind == "using-static")
+        }) {
+            return out;
+        }
+        for f in facts.iter().filter(|f| f.language == "csharp") {
+            let ns = f.packages.first().map_or("", String::as_str);
+            for d in &f.definitions {
+                if let Some((owner, _)) =
+                    crate::names::split_last_segment(&d.qualified_name)
+                {
+                    out.namespaces.entry(owner).or_default().insert(ns);
+                }
+            }
+        }
+        out
+    }
+
+    /// How the members of the type `path` (`N.T`) are spelled, when that
+    /// is `T` and no other namespace declares a `T` spelled so.
+    fn spelled<'p>(&self, path: &'p str) -> Option<&'p str> {
+        path.match_indices('.').find_map(|(i, _)| {
+            let (ns, owner) = (&path[..i], &path[i + 1..]);
+            let declared = self.namespaces.get(owner)?;
+            (declared.len() == 1 && declared.contains(ns)).then_some(owner)
+        })
+    }
 }
 
 /// Resolve call-site references across files using import tables.
@@ -2287,6 +2318,7 @@ pub fn resolve(
             })
             .unwrap_or_else(|| "crate".to_string());
         let own_module = rust_own_module(f, &crate_root);
+        let inline = crate::rust_modules::RustModules::build(f);
         for imp in &f.imports {
             if imp.kind != "pub-use" && imp.kind != "use" {
                 continue;
@@ -2303,15 +2335,41 @@ pub fn resolve(
             } else {
                 imp.alias.clone()
             };
+            // The module the `use` is written in: an inline `mod prelude {
+            // pub use … }` exports under its own path.
+            let in_module = inline
+                .as_ref()
+                .map_or_else(|| own_module.clone(), |m| m.import_module(imp));
+            // `pub use macros::web_get as get;` re-exports an attribute
+            // macro, which no call names: `web::get()` is the function a
+            // glob beside it brings.
+            let attribute_macro = by_qn
+                .get(&("rust".to_string(), target.clone()))
+                .and_then(|c| graph.callables.get(c))
+                .is_some_and(|n| {
+                    n.attributes.iter().any(|a| {
+                        a.starts_with("#[proc_macro_attribute")
+                            || a.starts_with("#[proc_macro_derive")
+                    })
+                });
+            if attribute_macro {
+                continue;
+            }
             if imp.kind == "pub-use" {
                 let alias_qn = format!("{crate_root}::{exported_name}");
-                reexports.insert(("rust".to_string(), alias_qn), target.clone());
+                if in_module == own_module {
+                    reexports.insert(("rust".to_string(), alias_qn), target.clone());
+                } else {
+                    reexports
+                        .entry(("rust".to_string(), alias_qn))
+                        .or_insert_with(|| target.clone());
+                }
                 // The item is exported by the module writing the `pub use`
                 // (`report::views::build` for `pub use model::build;` in
                 // `views/mod.rs`), not only at the crate root. A name the
                 // module defines itself is found before any re-export.
-                let module_qn = format!("{own_module}::{exported_name}");
-                if own_module != crate_root && module_qn != target {
+                let module_qn = format!("{in_module}::{exported_name}");
+                if in_module != crate_root && module_qn != target {
                     reexports
                         .entry(("rust".to_string(), module_qn))
                         .or_insert_with(|| target.clone());
@@ -2326,7 +2384,7 @@ pub fn resolve(
             // type keeps the import-table reading, which binds every
             // `#[cfg]` twin and never leaks into a sibling file. An
             // earlier `pub use` at the crate root wins.
-            let local_qn = format!("{own_module}::{exported_name}");
+            let local_qn = format!("{in_module}::{exported_name}");
             let names_a_module = rust_path_heads.module_paths.contains(&target)
                 && target.rsplit("::").next().is_some_and(|s| {
                     s.starts_with(|c: char| c.is_lowercase() || c == '_')
@@ -2589,6 +2647,7 @@ pub fn resolve(
     // so a call through an import of a dependency is never name-matched
     // onto a workspace callable (FINDINGS A1; see `heads`).
     let vocab = crate::heads::WorkspaceVocab::build(graph, facts);
+    let cs_file_scoped = CsFileScopedTypes::build(facts);
     // Import → file, for calls written through a workspace module
     // (FINDINGS A4/A5; see `modules`).
     let modix = crate::modules::ModuleIndex::build(graph, facts, &vocab);
@@ -2601,7 +2660,17 @@ pub fn resolve(
 
     drop(_sp_idx);
     let _sp_loop = cgg_core::profile::span("xfile::parallel-loop");
+    let sql_routines = crate::sql_names::SqlRoutines::build(facts, &callables_by_span);
     let resolve_file = |facts: &FileFacts, file_has_scoped: bool| -> CrossFileOutput {
+        if facts.language == "sql" {
+            return crate::sql_names::resolve_file(
+                graph,
+                facts,
+                &sql_routines,
+                &callables_by_span,
+                fanout_cap,
+            );
+        }
         {
             let _sp_file = cgg_core::profile::span("xfile::per-file");
             let mut out = CrossFileOutput::default();
@@ -2630,6 +2699,7 @@ pub fn resolve(
             let rust_module_for_use = rust_crate_root
                 .as_deref()
                 .map(|cr| rust_own_module(facts, cr));
+            let rust_inline = crate::rust_modules::RustModules::build(facts);
 
             // Variable -> its inferred type, for resolving a call *on an
             // instance* (`agent("prompt")` → `Agent.__call__`). A name
@@ -2738,9 +2808,11 @@ pub fn resolve(
                                 continue;
                             }
                             // Java `import static a.b.C.m;` arrives with the
-                            // member already on the path.
+                            // member already on the path, Groovy's with its
+                            // other name if it has one (`… as n`).
                             let qn = if lang == "java"
                                 && module.rsplit('.').next() == Some(src)
+                                || lang == "groovy"
                             {
                                 module.to_string()
                             } else {
@@ -2885,7 +2957,19 @@ pub fn resolve(
                         if !imp.alias.is_empty() {
                             module_aliases.insert(imp.alias.clone(), full.to_string());
                         } else if let Some(last) = full.rsplit('.').next() {
-                            module_aliases.insert(last.to_string(), full.to_string());
+                            // One of the project's never displaces the
+                            // file's own, and an outside one binds no
+                            // name: `Serilog.ILogger` stays the type's
+                            // own spelling.
+                            if imp.is_ambient() {
+                                if vocab.declares_import(&lang, full) {
+                                    module_aliases
+                                        .entry(last.to_string())
+                                        .or_insert_with(|| full.to_string());
+                                }
+                            } else {
+                                module_aliases.insert(last.to_string(), full.to_string());
+                            }
                         }
                     }
                     "using-static" => {
@@ -2895,6 +2979,8 @@ pub fn resolve(
                         // at resolve time we try `X.Y.<name>` directly.
                         let full = imp.path.trim().to_string();
                         unqualified_prefixes.push(full.clone());
+                        unqualified_prefixes
+                            .extend(cs_file_scoped.spelled(&full).map(str::to_string));
                         direct_imports
                             .entry("__using_static__".into())
                             .or_default()
@@ -3248,6 +3334,11 @@ pub fn resolve(
                         match lang.as_str() {
                             // Scala / Java-style: `import pkg.{A,B}` or `import pkg.A`.
                             "scala" | "java" | "kotlin" | "groovy" => {
+                                let renamed = crate::renames::RENAMING_LANGS
+                                    .contains(&lang.as_str())
+                                    .then(|| crate::renames::import_rename(imp))
+                                    .flatten()
+                                    .map(|(alias, _)| alias);
                                 if let Some(idx) = path.rfind('.') {
                                     let prefix = &path[..idx];
                                     let suffix = &path[idx + 1..];
@@ -3264,7 +3355,9 @@ pub fn resolve(
                                             let (src, alias) = match name.split_once("=>")
                                             {
                                                 Some((s, a)) => (s.trim(), a.trim()),
-                                                None => (name, name),
+                                                // `import a.b.f as g` binds
+                                                // `g` only.
+                                                None => (name, renamed.unwrap_or(name)),
                                             };
                                             direct_imports
                                                 .entry(alias.to_string())
@@ -3739,11 +3832,17 @@ pub fn resolve(
                 .collect();
 
             let _sp_refs = cgg_core::profile::span("xfile::ref-loop");
-            for (r, macro_body) in facts
+            for (ri, r, macro_body) in facts
                 .references
                 .iter()
-                .map(|r| (r, false))
-                .chain(facts.c_macro_body_refs.iter().map(|r| (r, true)))
+                .enumerate()
+                .map(|(ri, r)| (ri, r, false))
+                .chain(
+                    facts
+                        .c_macro_body_refs
+                        .iter()
+                        .map(|r| (usize::MAX, r, true)),
+                )
             {
                 // A string literal that names a callable is never a call.
                 // §8 is explicit: string routing may lower confidence, it
@@ -4154,77 +4253,141 @@ pub fn resolve(
                 let mut by_name = false;
                 let mut instance_guess = false;
                 let super_recv = is_super_receiver(&lang, &r.receiver_hint);
-                let resolved = try_resolve_ref(
-                    graph,
-                    facts.file,
-                    &lang,
-                    r,
-                    &heads,
-                    &vocab,
-                    &mut external,
-                    &direct_imports,
-                    &module_aliases,
-                    &unqualified_prefixes,
-                    file_has_scoped,
-                    &scoped_simple,
-                    &module_files,
-                    &by_qn,
-                    &by_simple,
-                    &by_owner_method,
-                    &by_full_owner_method,
-                    &std_owner_trait_impls,
-                    &reexports,
-                    &bases_by_owner,
-                    &base_paths_by_owner,
-                    &ql_scope,
-                    &derived_by_base,
-                    &zig_packages,
-                    &known_owners,
-                    &stub_ids,
-                    &signatures,
-                    &var_types,
-                    caller_qn,
-                    enclosing,
-                    fanout_cap,
-                    &rust_path_heads,
-                    &workspace_owner_names,
-                    &class_record_langs,
-                    &own_bases,
-                    &super_chains,
-                    &kotlin_extensions,
-                    &modix,
-                    &file_mods,
-                    &libix,
-                    &phpix,
-                    &scala_wild,
-                    &qn_collisions,
-                    &multi_file_qns,
-                    &file_pkgs,
-                    &overloads,
-                    &unique_owners,
-                    &mut refused_module,
-                    &mut module_certain,
-                    &mut capped,
-                    &mut no_ctor,
-                    &mut fanout_rec,
-                    components,
-                    &mut by_name,
-                    &mut instance_guess,
-                )
-                .and_then(|cids| {
-                    if super_recv {
-                        without_own_class(
-                            graph,
-                            &lang,
-                            &r.name,
-                            caller_qn,
-                            &by_owner_method,
-                            cids,
-                        )
-                    } else {
-                        Some(cids)
+                // Rust: `super::f()`, `super::super::x::f()`, `self::f()` and
+                // `crate::x::f()` name one path, read from the module the
+                // call is written in: a method's own path would count its
+                // type as a module.
+                let anchored = match (&rust_crate_root, &rust_module_for_use) {
+                    (Some(root), Some(own))
+                        if r.path_receiver
+                            && matches!(
+                                r.receiver_hint.split("::").next(),
+                                Some("super" | "self" | "crate")
+                            ) =>
+                    {
+                        let path = rust_inline
+                            .as_ref()
+                            .and_then(|m| m.receiver_path(&r.receiver_hint, r.site_byte))
+                            .unwrap_or_else(|| {
+                                rewrite_rust_use_path(&r.receiver_hint, root, own)
+                            });
+                        let qn = format!("{path}::{}", r.name);
+                        lookup_with_reexports(&lang, &qn, &by_qn, &reexports)
+                            .map(|c| rust_cfg_twins(graph, c, &by_full_owner_method))
                     }
-                });
+                    _ => None,
+                };
+                if let Some([one]) = anchored.as_deref() {
+                    module_certain = graph.callables.get(one).is_some_and(|n| {
+                        !qn_collisions
+                            .contains(&(n.language.clone(), n.qualified_name.clone()))
+                    });
+                }
+                let resolved = anchored
+                    .or_else(|| {
+                        try_resolve_ref(
+                            graph,
+                            facts.file,
+                            &lang,
+                            r,
+                            &heads,
+                            &vocab,
+                            &mut external,
+                            &direct_imports,
+                            &module_aliases,
+                            &unqualified_prefixes,
+                            file_has_scoped,
+                            &scoped_simple,
+                            &module_files,
+                            &by_qn,
+                            &by_simple,
+                            &by_owner_method,
+                            &by_full_owner_method,
+                            &std_owner_trait_impls,
+                            &reexports,
+                            &bases_by_owner,
+                            &base_paths_by_owner,
+                            &ql_scope,
+                            &derived_by_base,
+                            &zig_packages,
+                            &known_owners,
+                            &stub_ids,
+                            &signatures,
+                            &var_types,
+                            caller_qn,
+                            enclosing,
+                            fanout_cap,
+                            &rust_path_heads,
+                            &workspace_owner_names,
+                            &class_record_langs,
+                            &own_bases,
+                            &super_chains,
+                            &kotlin_extensions,
+                            &modix,
+                            &file_mods,
+                            &libix,
+                            &phpix,
+                            &scala_wild,
+                            &qn_collisions,
+                            &multi_file_qns,
+                            &file_pkgs,
+                            &overloads,
+                            &unique_owners,
+                            &mut refused_module,
+                            &mut module_certain,
+                            &mut capped,
+                            &mut no_ctor,
+                            &mut fanout_rec,
+                            components,
+                            &mut by_name,
+                            &mut instance_guess,
+                        )
+                    })
+                    .and_then(|cids| {
+                        if super_recv {
+                            without_own_class(
+                                graph,
+                                &lang,
+                                &r.name,
+                                caller_qn,
+                                &by_owner_method,
+                                cids,
+                            )
+                        } else {
+                            Some(cids)
+                        }
+                    });
+                // A TypeScript namespace member, settled by scope
+                // (`ts_namespaces::settle`): the definitions it names, or
+                // none, whatever the lookup by name above found.
+                let resolved = match facts.ns_calls.get(&ri) {
+                    // A parameter, a local or a nested declaration hides
+                    // the name: it leads to no namespace's member.
+                    None if facts.ns_hidden.contains_key(&ri) => resolved
+                        .map(|mut cids| {
+                            cids.retain(|c| !modix.ts_namespace_member(*c));
+                            cids
+                        })
+                        .filter(|cids| !cids.is_empty()),
+                    None => resolved,
+                    Some(ns) => {
+                        let cids = modix.definitions_at(&ns.qn, &ns.defs);
+                        (external, refused_module, fanout_rec) = (None, None, None);
+                        (no_ctor, by_name, instance_guess) = (false, false, false);
+                        capped = 0;
+                        module_certain = cids.len() == 1;
+                        if cids.is_empty() {
+                            let path = ns.qn.rsplit_once('.').map_or("", |(p, _)| p);
+                            refused_module = Some(path.to_string());
+                            None
+                        } else if cids.len() > 1 && cids.len() > fanout_cap {
+                            capped = cids.len() as u32;
+                            None
+                        } else {
+                            Some(cids)
+                        }
+                    }
+                };
                 // C++: the scopes around the caller decide which of the
                 // names the include closure brings is meant.
                 let mut adl_open = false;
@@ -4786,6 +4949,35 @@ pub fn resolve(
                 // stands in for it, so `--dynamic-dispatch` (and the
                 // dead-code pass, which forces it) fans out from there.
                 let mut crate_narrowed = false;
+                // Rust: a function of another inline module of this file is
+                // out of a bare name's reach unless a `use` brings it.
+                let resolved = match (resolved, &rust_inline) {
+                    (Some(cids), Some(m)) if by_name && r.receiver_hint.is_empty() => {
+                        let kept: Vec<CallableId> = cids
+                            .iter()
+                            .copied()
+                            .filter(|c| {
+                                graph.callables.get(c).is_none_or(|n| {
+                                    n.file != facts.file
+                                        || !m.declares(&n.qualified_name)
+                                        || !crate::rust_modules::scoped_by_module(
+                                            &n.attributes,
+                                        )
+                                        || m.in_scope(
+                                            &[(n.start_byte, n.qualified_name.as_str())],
+                                            |d| d,
+                                            &r.name,
+                                            r.site_byte,
+                                        )
+                                        .is_some()
+                                })
+                            })
+                            .collect();
+                        crate_narrowed = kept.len() < cids.len();
+                        (!kept.is_empty()).then_some(kept)
+                    }
+                    (resolved, _) => resolved,
+                };
                 let resolved = match resolved {
                     Some(cids) if lang == "rust" && !module_certain => {
                         let mut kept: Vec<CallableId> = Vec::with_capacity(cids.len());
@@ -5777,6 +5969,9 @@ fn self_call_doubts<'e>(
 /// come in a fixed order (by the indices of the scoped imports they
 /// see), so output stays deterministic.
 fn scoped_import_views(facts: &FileFacts) -> Option<Vec<FileFacts>> {
+    if let Some(modules) = crate::rust_modules::RustModules::build(facts) {
+        return rust_module_views(facts, &modules);
+    }
     let scoped: Vec<usize> = facts
         .imports
         .iter()
@@ -5797,26 +5992,63 @@ fn scoped_import_views(facts: &FileFacts) -> Option<Vec<FileFacts>> {
             .collect();
         groups.entry(key).or_default().push(r.clone());
     }
+    let visible = |key: &Vec<usize>, n: usize| {
+        facts.imports[n].scope.is_none() || key.binary_search(&n).is_ok()
+    };
+    Some(import_views(facts, groups, visible))
+}
+
+/// One view of `facts` per group of call sites, holding the imports
+/// `visible` admits for the group's key.
+fn import_views<K>(
+    facts: &FileFacts,
+    groups: std::collections::BTreeMap<K, Vec<cgg_core::RefRecord>>,
+    visible: impl Fn(&K, usize) -> bool,
+) -> Vec<FileFacts> {
     let mut base = facts.clone();
     base.references = Vec::new();
     base.imports = Vec::new();
-    Some(
-        groups
-            .into_iter()
-            .map(|(key, references)| {
-                let mut view = base.clone();
-                view.imports = facts
-                    .imports
-                    .iter()
-                    .enumerate()
-                    .filter(|(n, i)| i.scope.is_none() || key.contains(n))
-                    .map(|(_, i)| i.clone())
-                    .collect();
-                view.references = references;
-                view
-            })
-            .collect(),
-    )
+    groups
+        .into_iter()
+        .map(|(key, references)| {
+            let mut view = base.clone();
+            view.imports = facts
+                .imports
+                .iter()
+                .enumerate()
+                .filter(|(n, _)| visible(&key, *n))
+                .map(|(_, i)| i.clone())
+                .collect();
+            view.references = references;
+            view
+        })
+        .collect()
+}
+
+/// [`scoped_import_views`] of a Rust file with inline modules: a call site
+/// sees the `use`s of its own module, not those of the module around it
+/// unless a glob brings them.
+fn rust_module_views(
+    facts: &FileFacts,
+    modules: &crate::rust_modules::RustModules<'_>,
+) -> Option<Vec<FileFacts>> {
+    let mut sets = HashMap::new();
+    let mut groups: std::collections::BTreeMap<Vec<usize>, Vec<cgg_core::RefRecord>> =
+        std::collections::BTreeMap::new();
+    for r in &facts.references {
+        let key: &Vec<usize> = sets
+            .entry(modules.place(r.site_byte))
+            .or_insert_with(|| modules.imports_at(r.site_byte));
+        match groups.get_mut(key) {
+            Some(g) => g.push(r.clone()),
+            None => {
+                groups.insert(key.clone(), vec![r.clone()]);
+            }
+        }
+    }
+    Some(import_views(facts, groups, |key, n| {
+        key.binary_search(&n).is_ok()
+    }))
 }
 
 /// C++ virtual calls and indexed member-pointer tables.
@@ -9312,6 +9544,25 @@ fn rust_owner_certain(
     if direct_imports.contains_key(bare) {
         return imported_from_crate(bare);
     }
+    // A type the calling module itself declares, before any of that name
+    // elsewhere in the crate.
+    let own_module = cids.iter().all(|c| {
+        graph.callables.get(c).is_some_and(|n| {
+            n.file == cert.caller_file
+                && crate::names::split_last_segment(&n.qualified_name)
+                    .and_then(|(owner, _)| crate::names::split_last_segment(owner))
+                    .and_then(|(module, _)| {
+                        caller_qn?.strip_prefix(module)?.strip_prefix("::")
+                    })
+                    .is_some_and(|rest| {
+                        !rest.contains("::")
+                            || rest.starts_with(|c: char| c == '<' || c.is_uppercase())
+                    })
+        })
+    });
+    if own_module {
+        return true;
+    }
     caller_qn.is_some_and(|q| crate_of(q) == krate)
         && cids.iter().all(|c| {
             graph.callables.get(c).is_some_and(|n| {
@@ -9830,7 +10081,11 @@ fn narrow_owner_paths(
     rh: &str,
     caller_qn: Option<&str>,
 ) -> Vec<CallableId> {
-    if cids.len() < 2 || !matches!(lang, "java" | "kotlin" | "scala" | "groovy" | "ruby")
+    if cids.len() < 2
+        || !matches!(
+            lang,
+            "java" | "kotlin" | "scala" | "groovy" | "ruby" | "csharp"
+        )
     {
         return cids.to_vec();
     }
@@ -11492,8 +11747,12 @@ fn try_resolve_ref(
         {
             return member;
         }
-        // An exact Java/C# lookup reaches the overload set it lands in.
+        // An exact Java/C# lookup reaches the overload set it lands in, a
+        // Rust one every `#[cfg]` twin.
         let with_overloads = |cid: CallableId| -> Vec<CallableId> {
+            if lang == "rust" {
+                return rust_cfg_twins(graph, cid, by_full_owner_method);
+            }
             if !matches!(lang, "java" | "csharp") {
                 return vec![cid];
             }
@@ -12229,7 +12488,30 @@ fn try_resolve_ref(
             // until we hit a match. Shortest prefix first (just the
             // crate) is the most common hit. Limit to `::` joiner —
             // dot-joined languages don't have this resolution rule.
+            //
+            // A head the file's own `use` names is that item: the import
+            // step below binds it, never a same-named one of this crate.
+            // One of a crate outside the tree is no item of this crate.
+            let head_imported = lang == "rust"
+                && rh.split("::").next().is_some_and(|first| {
+                    direct_imports.get(first).is_some_and(|qns| {
+                        let rest = rh.strip_prefix(first).unwrap_or("");
+                        qns.iter().any(|base| {
+                            let path = format!("{base}{rest}::{}", r.name);
+                            lookup_with_reexports(lang, &path, by_qn, reexports).is_some()
+                        })
+                    }) || rust_external_import(
+                        first,
+                        rust_path_heads,
+                        workspace_owner_names,
+                        direct_imports,
+                        module_aliases,
+                        caller_qn,
+                    )
+                    .is_some()
+                });
             if lang == "rust"
+                && !head_imported
                 && let Some(qn) = caller_qn
             {
                 let segs: Vec<&str> = qn.split("::").collect();
@@ -12263,9 +12545,18 @@ fn try_resolve_ref(
             {
                 // The one path the file imports the head by, looked up
                 // exactly: what the import names, not a match by name.
-                let one_import = qns.len() == 1;
+                // Rust: a file and a block of it may both `use` one item.
+                let rest = rh.strip_prefix(first).unwrap_or("");
+                let one_import = qns.len() == 1
+                    || lang == "rust" && {
+                        let mut hits = qns.iter().map(|base| {
+                            let path = format!("{base}{rest}::{}", r.name);
+                            lookup_with_reexports(lang, &path, by_qn, reexports)
+                        });
+                        let one = hits.next().flatten();
+                        one.is_some() && hits.all(|h| h == one)
+                    };
                 for base in qns {
-                    let rest = rh.strip_prefix(first).unwrap_or("");
                     let rewritten_colon =
                         format!("{base}{}::{}", rest.replace('.', "::"), r.name);
                     let rewritten_dot = format!("{base}{rest}.{}", r.name);
@@ -19411,7 +19702,7 @@ mod tests {
         );
         assert!(dsts.is_empty(), "{dsts:?}");
         assert_eq!(why, vec![external("Path")]);
-        // Imported by a `using`, or by a `global using` anywhere.
+        // Imported by a `using`, the file's own or its project's.
         let (dsts, _) = ext_case(
             "csharp",
             t,
@@ -19421,16 +19712,17 @@ mod tests {
             vec![],
         );
         assert_eq!(dsts, vec!["Acme.Util.Path.Combine".to_string()]);
-        let mut globals =
-            facts_for(9, "GlobalUsings.cs", "csharp", vec![], vec![], vec![]);
-        globals.imports = vec![import("using", "global using Acme.Util", "")];
+        let ambient = ImportRecord {
+            site_line: 0,
+            ..import("using", "Acme.Util", "")
+        };
         let (dsts, _) = ext_case(
             "csharp",
             t,
             caller,
             vec![call("Combine", "Path")],
+            vec![ambient],
             vec![],
-            vec![globals],
         );
         assert_eq!(dsts, vec!["Acme.Util.Path.Combine".to_string()]);
     }

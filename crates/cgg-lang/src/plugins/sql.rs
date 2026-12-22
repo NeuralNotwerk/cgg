@@ -411,7 +411,10 @@ fn extract_tokens(toks: &[Tok<'_>], source: &[u8], facts: &mut FileFacts) {
         // `CALL p(…)`, `PERFORM f(…)`.
         if t.is("CALL") || t.is("PERFORM") {
             if let Some((name, at)) = dotted_name(toks, k + 1) {
-                refs.push(call(&name, t.line, toks[at].start));
+                refs.push(RefRecord {
+                    arity: argument_count(toks, at + 1),
+                    ..call(&name, t.line, toks[at].start)
+                });
             }
             continue;
         }
@@ -430,8 +433,16 @@ fn extract_tokens(toks: &[Tok<'_>], source: &[u8], facts: &mut FileFacts) {
                 }
             };
             // `EXECUTE AS OWNER` / `EXECUTE AS USER = …`: a security
-            // context, not a call.
-            if n.is("AS") {
+            // context, not a call; `GRANT EXECUTE ON p`: a privilege.
+            if n.is("AS") || n.is("ON") {
+                continue;
+            }
+            // A trigger's `EXECUTE FUNCTION f()` (PostgreSQL; `EXECUTE
+            // PROCEDURE` in older versions, and Informix's own call form).
+            if n.is("FUNCTION") || n.is("PROCEDURE") {
+                if let Some((name, at)) = dotted_name(toks, j + 1) {
+                    refs.push(call(&name, toks[at].line, toks[at].start));
+                }
                 continue;
             }
             if n.is("IMMEDIATE") {
@@ -533,7 +544,10 @@ fn extract_tokens(toks: &[Tok<'_>], source: &[u8], facts: &mut FileFacts) {
             .step_by(2)
             .filter_map(|x| toks[x].ident())
             .collect();
-        refs.push(call(&name.join("."), t.line, t.start));
+        refs.push(RefRecord {
+            arity: argument_count(toks, k + 1),
+            ..call(&name.join("."), t.line, t.start)
+        });
         if name.len() > 1
             && name
                 .last()
@@ -606,6 +620,72 @@ fn dotted_name(toks: &[Tok<'_>], k: usize) -> Option<(String, usize)> {
     Some((parts.join("."), at))
 }
 
+/// The arguments written in the parentheses at token `k`: `None` when there
+/// are none to read.
+fn argument_count(toks: &[Tok<'_>], k: usize) -> Option<u32> {
+    Some(parenthesized(toks, k)?.len() as u32)
+}
+
+/// The comma-separated items of the parenthesized list opening at token
+/// `k`, each as its tokens. `()` holds none; a list a `;` cuts or longer
+/// than any routine takes is not read.
+fn parenthesized<'t, 'a>(toks: &'t [Tok<'a>], k: usize) -> Option<Vec<&'t [Tok<'a>]>> {
+    if !toks.get(k)?.punct("(") {
+        return None;
+    }
+    let mut items = Vec::new();
+    let mut depth = 0;
+    let mut from = k + 1;
+    for (i, t) in toks.iter().enumerate().skip(k).take(4096) {
+        if t.punct(";") {
+            return None;
+        } else if t.punct("(") {
+            depth += 1;
+        } else if t.punct(")") {
+            depth -= 1;
+            if depth == 0 {
+                if i > from || !items.is_empty() {
+                    items.push(&toks[from..i]);
+                }
+                return Some(items);
+            }
+        } else if t.punct(",") && depth == 1 {
+            items.push(&toks[from..i]);
+            from = i + 1;
+        }
+    }
+    None
+}
+
+/// A routine's parameter list as `DefRecord::declared_signature` holds it:
+/// `f(a int, b text=, c int...)`. A default and an `OUT` parameter (which a
+/// `CALL` passes and a function call does not) may be left out.
+fn declared_signature(toks: &[Tok<'_>], name: &str, k: usize) -> String {
+    let Some(items) = parenthesized(toks, k) else {
+        return String::new();
+    };
+    let params: Vec<String> = items
+        .iter()
+        .map(|p| {
+            let default = p.iter().position(|t| t.is("DEFAULT") || t.punct("="));
+            let mut s = p[..default.unwrap_or(p.len())]
+                .iter()
+                .map(|t| t.text.to_ascii_lowercase())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let out = p.iter().take(2).any(|t| t.is("OUT") || t.is("OUTPUT"))
+                || p.last().is_some_and(|t| t.is("OUT") || t.is("OUTPUT"));
+            if p.first().is_some_and(|t| t.is("VARIADIC")) {
+                s.push_str("...");
+            } else if default.is_some() || out {
+                s.push('=');
+            }
+            s
+        })
+        .collect();
+    format!("{name}({})", params.join(", "))
+}
+
 /// Schemas whose procedures and functions ship with the database.
 const SYSTEM_SCHEMAS: &[&str] = &[
     "sys",
@@ -655,12 +735,22 @@ fn def_name_sites(toks: &[Tok<'_>]) -> HashSet<u32> {
         if ["PROCEDURE", "PROC", "FUNCTION", "TRIGGER"]
             .iter()
             .any(|w| t.is(w))
-            && let Some((_, at)) = dotted_name(toks, k + 1)
+            && let Some((_, at)) = dotted_name(toks, routine_name_at(toks, k + 1))
         {
             out.insert(toks[at].start);
         }
     }
     out
+}
+
+/// Past the `IF NOT EXISTS` (MySQL, SQLite) between a routine's keyword and
+/// its name.
+fn routine_name_at(toks: &[Tok<'_>], k: usize) -> usize {
+    let clause = ["IF", "NOT", "EXISTS"]
+        .iter()
+        .enumerate()
+        .all(|(i, w)| toks.get(k + i).is_some_and(|t| t.is(w)));
+    if clause { k + 3 } else { k }
 }
 
 /// A definition starting at token `i`, and the token index after it.
@@ -684,6 +774,22 @@ fn definition(toks: &[Tok<'_>], i: usize, source: &[u8]) -> Option<(Def, usize)>
             j += 1;
         }
     }
+    // PostgreSQL `CONSTRAINT TRIGGER` and `EVENT TRIGGER`, SQLite `TEMP
+    // TRIGGER`, Oracle `EDITIONABLE`.
+    if toks.get(j).is_some_and(|t| {
+        [
+            "CONSTRAINT",
+            "EVENT",
+            "TEMP",
+            "TEMPORARY",
+            "EDITIONABLE",
+            "NONEDITIONABLE",
+        ]
+        .iter()
+        .any(|w| t.is(w))
+    }) {
+        j += 1;
+    }
     let kw = toks.get(j)?;
     let trigger = kw.is("TRIGGER");
     if !(kw.is("PROCEDURE") || kw.is("PROC") || kw.is("FUNCTION") || trigger) {
@@ -692,7 +798,7 @@ fn definition(toks: &[Tok<'_>], i: usize, source: &[u8]) -> Option<(Def, usize)>
     if t.is("ALTER") && trigger {
         return None;
     }
-    let (qn, name_at) = dotted_name(toks, j + 1)?;
+    let (qn, name_at) = dotted_name(toks, routine_name_at(toks, j + 1))?;
     let simple = qn.rsplit('.').next().unwrap_or(&qn).to_string();
     let params = parameters(toks, name_at + 1);
     // The body.
@@ -752,9 +858,16 @@ fn definition(toks: &[Tok<'_>], i: usize, source: &[u8]) -> Option<(Def, usize)>
         .unwrap_or("")
         .trim()
         .to_string();
+    // A trigger takes no arguments: the parentheses after its name are
+    // not its own.
+    let declared_signature = if trigger {
+        String::new()
+    } else {
+        declared_signature(toks, &simple, name_at + 1)
+    };
     let mut attributes = Vec::new();
     if trigger {
-        attributes.push("trigger".to_string());
+        attributes.push(cgg_core::SQL_TRIGGER_ATTR.to_string());
     }
     if plpgsql {
         attributes.push("plpgsql".to_string());
@@ -768,6 +881,7 @@ fn definition(toks: &[Tok<'_>], i: usize, source: &[u8]) -> Option<(Def, usize)>
         start_byte: t.start,
         end_byte: end_tok.end,
         signature_hint: sig,
+        declared_signature,
         visibility: "public".into(),
         attributes,
         ..Default::default()

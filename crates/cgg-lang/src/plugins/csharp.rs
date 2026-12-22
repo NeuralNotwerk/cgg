@@ -152,7 +152,7 @@ impl LanguagePlugin for CSharpPlugin {
                 signature: &d.signature_hint,
             })
             .collect();
-        let bindings = super::markup::bindings(path, &handlers);
+        let bindings = super::markup::bindings(path, &handlers, ctx.tree_files());
         facts.markup_bindings = bindings;
         facts
     }
@@ -525,6 +525,11 @@ impl<'a> Walker<'a> {
                 self.walk_children(node);
                 return;
             }
+            "using_statement" => self.record_local_type(node),
+            "foreach_statement"
+            | "declaration_pattern"
+            | "catch_declaration"
+            | "declaration_expression" => self.record_bound_type(node),
             // `public Svc S { get; } = Make();`: an auto-property's
             // initializer runs like a field's (an expression body `=> …`
             // is a getter, recorded elsewhere).
@@ -821,6 +826,30 @@ impl<'a> Walker<'a> {
         super::record_member_fields(self.facts, first_def, &owner, ".", "this.", &fields);
     }
 
+    /// The variable a construct other than a declaration statement binds
+    /// with a written type: `foreach (T x in xs)`, `is T x`, `catch (T e)`,
+    /// `out T x`, `using (T x = …)`.
+    fn record_bound_type(&mut self, node: Node) {
+        let name = if node.kind() == "foreach_statement" {
+            node.child_by_field_name("left")
+        } else {
+            node.child_by_field_name("name")
+        };
+        let ty = node
+            .child_by_field_name("type")
+            .and_then(|t| super::field_type("csharp", self.text(t), &[]));
+        if let (Some(name), Some(type_name)) = (name, ty)
+            && name.kind() == "identifier"
+        {
+            self.facts.local_types.push(cgg_core::LocalType {
+                var_name: self.text(name).to_string(),
+                type_name,
+                scope_byte: node.start_byte() as u32,
+                type_module: String::new(),
+            });
+        }
+    }
+
     fn record_local_type(&mut self, node: Node) {
         // local_declaration_statement -> variable_declaration -> type + variable_declarator
         let var_decl = node
@@ -920,30 +949,14 @@ impl<'a> Walker<'a> {
     }
 
     fn record_using(&mut self, node: Node) {
-        // `using A;` | `using A = B;` | `using static A;`
-        let text = self.text(node).trim().to_string();
-        let is_static = text.starts_with("using static ");
-        let body = text
-            .trim_start_matches("using")
-            .trim()
-            .trim_start_matches("static")
-            .trim()
-            .trim_end_matches(';')
-            .trim()
-            .to_string();
-
-        let (path, alias) = if let Some((lhs, rhs)) = body.split_once('=') {
-            (rhs.trim().to_string(), lhs.trim().to_string())
-        } else {
-            (body.clone(), String::new())
+        let Some(using) = crate::cs_project::Using::parse(self.text(node)) else {
+            return;
         };
-
-        let kind = if is_static { "using-static" } else { "using" };
         self.facts.imports.push(ImportRecord {
             scope: cs_using_scope(node),
-            kind: kind.into(),
-            path,
-            alias,
+            kind: using.kind().into(),
+            path: using.path,
+            alias: using.alias,
             site_line: (node.start_position().row as u32) + 1,
             site_byte: node.start_byte() as u32,
         });
@@ -1916,8 +1929,7 @@ class Foo {
 
     #[test]
     fn using_directive_captured() {
-        let src =
-            "using System; using Sys = System; using static System.Math;\nclass C {}\n";
+        let src = "global using static N.T;\nusing System; using Sys = System; using static System.Math;\nclass C {}\n";
         let f = extract(src);
         let usings: Vec<(String, String, String)> = f
             .imports
@@ -1926,6 +1938,7 @@ class Foo {
             .collect();
         assert!(usings.contains(&("using".into(), "System".into(), "".into())));
         assert!(usings.contains(&("using".into(), "System".into(), "Sys".into())));
+        assert!(usings.contains(&("using-static".into(), "N.T".into(), "".into())));
         assert!(usings.contains(&(
             "using-static".into(),
             "System.Math".into(),
