@@ -1610,8 +1610,8 @@ and Lua. Also: the head of a call chain (medium), a JS/TS test-harness
 global the file does not bind (`harness-global`: `cy`, `jest`, `vi`, …,
 medium), and a sole wildcard import (low). A receiver whose type cgg's own
 propagation inferred is read as the source wrote it, never as
-`qualified-import`. In C# a project's `global using`s count in every file
-below the file declaring them, a `Microsoft.*` namespace other than
+`qualified-import`. In C# a project's `global using`s and `<Using>` items
+count in every file of that project, a `Microsoft.*` namespace other than
 `Microsoft.CSharp`/`Microsoft.Win32` is a package (EF Core, ASP.NET
 Core), not the standard library, and a typed receiver is attributed (low)
 when the file's namespace imports come from one third-party library,

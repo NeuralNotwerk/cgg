@@ -108,8 +108,8 @@ fn header_usings(text: &str) -> (Vec<Using>, bool) {
             None
         } else if rest.starts_with("//") || rest.starts_with('#') {
             rest.find('\n')
-        } else if rest.starts_with("/*") {
-            rest[2..].find("*/").map(|i| i + 3)
+        } else if let Some(comment) = rest.strip_prefix("/*") {
+            comment.find("*/").map(|i| i + 3)
         } else {
             let mut words = rest;
             let directive = eat_word(&mut words, "extern")

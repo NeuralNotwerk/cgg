@@ -2893,11 +2893,16 @@ pub fn resolve(
                         if !imp.alias.is_empty() {
                             module_aliases.insert(imp.alias.clone(), full.to_string());
                         } else if let Some(last) = full.rsplit('.').next() {
-                            // The file's own come first, and win.
+                            // One of the project's never displaces the
+                            // file's own, and an outside one binds no
+                            // name: `Serilog.ILogger` stays the type's
+                            // own spelling.
                             if imp.is_ambient() {
-                                module_aliases
-                                    .entry(last.to_string())
-                                    .or_insert_with(|| full.to_string());
+                                if vocab.declares_import(&lang, full) {
+                                    module_aliases
+                                        .entry(last.to_string())
+                                        .or_insert_with(|| full.to_string());
+                                }
                             } else {
                                 module_aliases.insert(last.to_string(), full.to_string());
                             }

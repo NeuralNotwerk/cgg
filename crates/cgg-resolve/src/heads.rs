@@ -774,7 +774,12 @@ impl FileHeads {
                         continue;
                     }
                     let path = imp.path.trim();
-                    if let Some(root) = path.split('.').next() {
+                    // Only what the file writes: a type spelled in full
+                    // (`Serilog.ILogger`) may still take an in-tree
+                    // extension method.
+                    if !imp.is_ambient()
+                        && let Some(root) = path.split('.').next()
+                    {
                         h.cs_using_roots.insert(root.to_string());
                     }
                     if imp.alias.trim().is_empty() {

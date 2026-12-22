@@ -216,3 +216,20 @@ fn a_projects_usings_are_framework_evidence() {
         assert!(err.contains("xunit (test, 1 entry)"), "{global:?}: {err}");
     }
 }
+
+/// The library-gated side channels read a file's imports while it is
+/// extracted: the project's count there too.
+#[test]
+fn a_projects_usings_reach_the_message_channels() {
+    let send =
+        "public class C { IMediator m; public void Run() { m.Send(new Ping()); } }\n";
+    let rest = "public class Ping : IRequest {}\n\
+                public class PingHandler : IRequestHandler<Ping> { public Task Handle(Ping p, CancellationToken t) => null; }\n";
+    let linked = |global: &str| {
+        edges(&[("G.cs", global), ("C.cs", send), ("P.cs", rest)])
+            .iter()
+            .any(|(f, d, _)| f == "C.cs" && d == "PingHandler.Handle")
+    };
+    assert!(linked("global using MediatR;"));
+    assert!(!linked(""));
+}
