@@ -502,9 +502,31 @@ impl WorkspaceVocab {
 fn py_external_params(
     facts: &FileFacts,
     bound: &HashMap<String, Binding>,
-) -> Vec<(u32, u32, String, String)> {
+) -> Vec<PyExternalParam> {
+    // The web frameworks this file imports whose handlers are passed a
+    // request, by the parameter's name.
+    let requests: Vec<_> = cgg_core::stdlib::PY_REQUEST_PARAMS
+        .iter()
+        .filter(|(framework, _, _)| {
+            bound
+                .values()
+                .any(|b| b.external && b.module.split('.').next() == Some(framework))
+        })
+        .collect();
     let mut out = Vec::new();
     for d in &facts.definitions {
+        if !requests.is_empty()
+            && let Some(first) = py_first_param(&d.signature_hint)
+        {
+            out.extend(requests.iter().filter(|(_, p, _)| *p == first).map(
+                |(framework, p, members)| PyExternalParam {
+                    span: (d.start_byte, d.end_byte),
+                    name: p.to_string(),
+                    module: framework.to_string(),
+                    members: Some(members),
+                },
+            ));
+        }
         if !d.signature_hint.contains(':') {
             continue;
         }
@@ -514,10 +536,38 @@ fn py_external_params(
             }) else {
                 continue;
             };
-            out.push((d.start_byte, d.end_byte, name, b.module.clone()));
+            out.push(PyExternalParam {
+                span: (d.start_byte, d.end_byte),
+                name,
+                module: b.module.clone(),
+                members: None,
+            });
         }
     }
     out
+}
+
+/// A Python parameter that holds a dependency's object.
+#[derive(Debug, Clone)]
+struct PyExternalParam {
+    /// The byte span of the function declaring it.
+    span: (u32, u32),
+    name: String,
+    module: String,
+    /// The members known to be the dependency's own; `None`: all of them
+    /// (the parameter is annotated with the type).
+    members: Option<&'static [&'static str]>,
+}
+
+/// The first parameter of a Python signature after `self`/`cls`, when it
+/// has neither an annotation nor a default.
+fn py_first_param(signature: &str) -> Option<&str> {
+    let (_, params) = signature.split_once('(')?;
+    params
+        .split([',', ')'])
+        .map(str::trim)
+        .find(|p| !matches!(*p, "self" | "cls"))
+        .filter(|p| is_ident(p))
 }
 
 /// One name the calling file binds through an import.
@@ -568,7 +618,7 @@ pub(crate) struct FileHeads {
     /// Python parameters annotated with a type the file imports from a
     /// dependency (`request: Request`, `s: requests.Session`), as (the
     /// function's span, the parameter, the dependency).
-    py_external_params: Vec<(u32, u32, String, String)>,
+    py_external_params: Vec<PyExternalParam>,
     /// The spans of the file's Python definitions, when any parameter is
     /// in [`Self::py_external_params`]: which function a parameter
     /// binding belongs to.
@@ -936,7 +986,10 @@ impl FileHeads {
     /// `request.state.auth.check()`). Not through a typing or bag type
     /// (`stdlib::PY_OPEN_TYPE_MODULES`), and only where that parameter is
     /// the binding in scope at the site (a nested function's own
-    /// parameter of the name is another value).
+    /// parameter of the name is another value). An unannotated `request`
+    /// is the framework's in a file importing one that passes handlers a
+    /// request (`stdlib::PY_REQUEST_PARAMS`), for that object's own
+    /// members only.
     fn py_external_param_chain(&self, lang: &str, r: &RefRecord) -> Option<String> {
         if lang != "python" || self.py_external_params.is_empty() || r.retyped_receiver {
             return None;
@@ -944,9 +997,7 @@ impl FileHeads {
         let rh = r.receiver_hint.trim();
         let head = leading_ident(rh);
         let member = rh.get(head.len()..).and_then(|m| m.strip_prefix('.'));
-        if head.is_empty() || !member.is_some_and(is_ident) {
-            return None;
-        }
+        let member = member.filter(|m| !head.is_empty() && is_ident(m))?;
         let binding = self.locals.binding_decl_at(head, r.site_byte)?;
         if !binding.param {
             return None;
@@ -958,8 +1009,12 @@ impl FileHeads {
             .min_by_key(|(s, e)| e - s)?;
         self.py_external_params
             .iter()
-            .find(|(s, e, name, _)| name == head && (*s, *e) == *owner)
-            .map(|(_, _, _, module)| module.clone())
+            .find(|p| {
+                p.name == head
+                    && p.span == *owner
+                    && p.members.is_none_or(|m| m.contains(&member))
+            })
+            .map(|p| p.module.clone())
     }
 
     pub(crate) fn external_head(

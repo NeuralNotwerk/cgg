@@ -371,3 +371,45 @@ class D(object):
         r.edges
     );
 }
+
+#[test]
+fn a_framework_request_and_a_container_default_answer_their_own_calls() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let models = "class Cache:\n    def get(self, k):\n        return k\n\n    \
+                  def describe(self):\n        return 1\n\n\
+                  class User:\n    def poke(self):\n        return 1\n";
+    write(tmp.path(), "models.py", models);
+    write(
+        tmp.path(),
+        "views.py",
+        "from django.http import JsonResponse\n\n\
+         def view(request):\n    request.user.poke()\n    return request.GET.get('a')\n\n\
+         def other(req):\n    return req.GET.get('a')\n",
+    );
+    // No framework in sight: `request` is only a name.
+    write(
+        tmp.path(),
+        "plain.py",
+        "def plain(request):\n    return request.GET.get('a')\n",
+    );
+    write(
+        tmp.path(),
+        "opts.py",
+        "def o(opts={}):\n    opts.describe()\n    return opts.get('x')\n\n\
+         def rebound(opts={}):\n    opts = load()\n    return opts.get('x')\n",
+    );
+    let r = run(tmp.path());
+    let has = |s: &str, d: &str| r.edges.iter().any(|(a, b, _)| a == s && b == d);
+    assert!(has("views.view", "models.User.poke"), "{:?}", r.edges);
+    assert!(has("opts.o", "models.Cache.describe"), "{:?}", r.edges);
+    let doubtful: Vec<&str> = r
+        .records
+        .iter()
+        .filter(|(_, name, _, stage)| {
+            name == "get" && stage == "candidates-in-other-files"
+        })
+        .map(|(_, _, recv, _)| recv.as_str())
+        .collect();
+    // `other`, `plain` and `rebound`.
+    assert_eq!(doubtful.len(), 3, "{:?}", r.records);
+}

@@ -2002,6 +2002,199 @@ pub const PY_OPEN_TYPE_MODULES: &[&str] = &[
     "mock",
 ];
 
+/// Python web frameworks that pass a handler its request as the first
+/// parameter: import root, the parameter's conventional name, and the
+/// members of the request object that are the framework's own containers.
+/// Members a program puts its own objects behind (`request.user`,
+/// `request.state`, `request.auth`) are left out.
+pub const PY_REQUEST_PARAMS: &[(&str, &str, &[&str])] = &[
+    (
+        "django",
+        "request",
+        &[
+            "GET", "POST", "COOKIES", "META", "FILES", "headers", "session", "body",
+            "path",
+        ],
+    ),
+    (
+        "rest_framework",
+        "request",
+        &[
+            "data",
+            "query_params",
+            "GET",
+            "POST",
+            "COOKIES",
+            "META",
+            "FILES",
+            "headers",
+            "session",
+        ],
+    ),
+    (
+        "starlette",
+        "request",
+        &[
+            "query_params",
+            "path_params",
+            "headers",
+            "cookies",
+            "session",
+            "url",
+        ],
+    ),
+    (
+        "aiohttp",
+        "request",
+        &[
+            "query",
+            "match_info",
+            "headers",
+            "cookies",
+            "rel_url",
+            "content",
+        ],
+    ),
+    (
+        "sanic",
+        "request",
+        &["args", "form", "files", "headers", "cookies", "json"],
+    ),
+    (
+        "pyramid",
+        "request",
+        &[
+            "params",
+            "GET",
+            "POST",
+            "matchdict",
+            "headers",
+            "cookies",
+            "session",
+        ],
+    ),
+];
+
+/// The methods of Python's builtin containers, by type: what a parameter
+/// whose default is one (`opts={}`) can certainly answer itself.
+pub const PY_CONTAINER_METHODS: &[(&str, &[&str])] = &[
+    (
+        "dict",
+        &[
+            "clear",
+            "copy",
+            "fromkeys",
+            "get",
+            "items",
+            "keys",
+            "pop",
+            "popitem",
+            "setdefault",
+            "update",
+            "values",
+        ],
+    ),
+    (
+        "list",
+        &[
+            "append", "clear", "copy", "count", "extend", "index", "insert", "pop",
+            "remove", "reverse", "sort",
+        ],
+    ),
+    (
+        "set",
+        &[
+            "add",
+            "clear",
+            "copy",
+            "difference",
+            "difference_update",
+            "discard",
+            "intersection",
+            "intersection_update",
+            "isdisjoint",
+            "issubset",
+            "issuperset",
+            "pop",
+            "remove",
+            "symmetric_difference",
+            "symmetric_difference_update",
+            "union",
+            "update",
+        ],
+    ),
+    (
+        "frozenset",
+        &[
+            "copy",
+            "difference",
+            "intersection",
+            "isdisjoint",
+            "issubset",
+            "issuperset",
+            "symmetric_difference",
+            "union",
+        ],
+    ),
+    ("tuple", &["count", "index"]),
+    (
+        "str",
+        &[
+            "capitalize",
+            "casefold",
+            "center",
+            "count",
+            "encode",
+            "endswith",
+            "expandtabs",
+            "find",
+            "format",
+            "format_map",
+            "index",
+            "isalnum",
+            "isalpha",
+            "isascii",
+            "isdecimal",
+            "isdigit",
+            "isidentifier",
+            "islower",
+            "isnumeric",
+            "isprintable",
+            "isspace",
+            "istitle",
+            "isupper",
+            "join",
+            "ljust",
+            "lower",
+            "lstrip",
+            "partition",
+            "removeprefix",
+            "removesuffix",
+            "replace",
+            "rfind",
+            "rindex",
+            "rjust",
+            "rpartition",
+            "rsplit",
+            "rstrip",
+            "split",
+            "splitlines",
+            "startswith",
+            "strip",
+            "swapcase",
+            "title",
+            "translate",
+            "upper",
+            "zfill",
+        ],
+    ),
+];
+
+/// Whether Python's builtin container `ty` has a method `name`.
+pub fn is_py_container_method(ty: &str, name: &str) -> bool {
+    lang_table(PY_CONTAINER_METHODS, ty).contains(&name)
+}
+
 /// Whether `module` (a Python import path) is, or is inside, one of
 /// [`PY_OPEN_TYPE_MODULES`].
 pub fn is_py_open_type_module(module: &str) -> bool {
