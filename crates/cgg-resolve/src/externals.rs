@@ -726,6 +726,10 @@ struct FileCtx<'a> {
     /// module but a local or parameter binds it there (`def f(parser,
     /// token): token.split_contents()`): the value, never the module.
     head_shadowed: HashSet<u32>,
+    /// Sites whose receiver is a local of their own function that no type
+    /// record of the file describes: `constructed` is about another local
+    /// of the name (issue #44).
+    typed_elsewhere: HashSet<u32>,
     /// JS/TS names bound to a module's default export (`import express
     /// from "express"`): the library's own entry point, read like the
     /// module itself when a receiver is followed back to a call of it.
@@ -1020,6 +1024,7 @@ impl Pass {
                 .collect(),
             harness_shadowed: HashSet::new(),
             head_shadowed: HashSet::new(),
+            typed_elsewhere: HashSet::new(),
         };
         if !ctx.harness.is_empty()
             && let Some(h) = heads.as_ref()
@@ -1588,7 +1593,7 @@ impl Pass {
         // Locals typed from a construction through an import: one head
         // for every record of the name, or none.
         let mut heads_of: HashMap<&str, Option<&str>> = HashMap::new();
-        for t in &facts.local_types {
+        for t in facts.local_types.iter().filter(|t| !t.type_name.is_empty()) {
             let head = if t.type_module.is_empty() {
                 leading_ident(&t.type_name)
             } else {
@@ -1633,6 +1638,17 @@ impl Pass {
                     && locals.shadows_receiver_head(r)
                 {
                     ctx.head_shadowed.insert(r.site_byte);
+                }
+                if ctx.constructed.contains_key(head)
+                    && let Some(b) = locals.binding_decl_at(head, r.site_byte)
+                    && !facts.local_types.iter().any(|t| {
+                        t.var_name == head
+                            && !t.type_name.is_empty()
+                            && b.decl <= t.scope_byte
+                            && t.scope_byte < b.end
+                    })
+                {
+                    ctx.typed_elsewhere.insert(r.site_byte);
                 }
             }
         }
@@ -2152,9 +2168,12 @@ impl Pass {
         // A receiver propagation left as written whose every type record
         // is a construction through such an import (`const hub = new
         // Hub()` at module level): the same reading, from the file's types.
-        let from_types = (found.is_none() && !chain && !qual.contains('.'))
-            .then(|| ctx.constructed.get(head.as_str()).copied())
-            .flatten();
+        let from_types = (found.is_none()
+            && !chain
+            && !qual.contains('.')
+            && !ctx.typed_elsewhere.contains(&c.site_byte))
+        .then(|| ctx.constructed.get(head.as_str()).copied())
+        .flatten();
         let written_module = r
             .and_then(|r| r.receiver_module.as_deref())
             .filter(|m| !m.is_empty())

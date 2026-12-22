@@ -1227,9 +1227,9 @@ mod tests {
                 .find(|l| l.var_name == v)
                 .map(|l| l.type_name.clone())
         };
-        // A nested type is the inner type, never its outer one.
-        assert_eq!(ty("r").as_deref(), Some("Reader"));
-        assert_eq!(ty("b"), None);
+        // A nested or package-qualified type keeps its path.
+        assert_eq!(ty("r").as_deref(), Some("Hpack.Reader"));
+        assert_eq!(ty("b").as_deref(), Some("okio.Buffer"));
     }
 
     #[test]

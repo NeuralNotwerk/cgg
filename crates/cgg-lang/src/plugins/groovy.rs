@@ -1261,7 +1261,8 @@ mod tests {
     }
 
     /// `def t = make()` and an untyped field record the bare call's
-    /// result; a typed field and a call through a receiver do not. The
+    /// result; a call through a receiver does not, and a local's written
+    /// type is its type. The
     /// typed field is recorded as the declared type of `this.c` in each
     /// method of the class instead (issue #18).
     #[test]
@@ -1289,7 +1290,7 @@ mod tests {
                 ("a", "make()"),
                 ("b", "build()"),
                 ("t", "tool()"),
-                ("s", "name()")
+                ("s", "String")
             ]
         );
     }

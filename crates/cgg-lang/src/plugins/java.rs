@@ -947,6 +947,8 @@ impl<'a> JavaWalker<'a> {
             });
         if let (Some(name), Some(ty)) = (name, ty)
             && let Some(ty) = self.declared_class(ty)
+            // `for (T x : xs)`: a type variable names no class.
+            && !self.is_type_variable(node, &ty)
         {
             // A lambda's parameters are bound from its parameter list on.
             let decl = match (node.kind(), node.parent()) {
@@ -955,6 +957,25 @@ impl<'a> JavaWalker<'a> {
             };
             self.push_local_type(name, ty, decl);
         }
+    }
+
+    /// Whether `name` is a type parameter of a method or class around
+    /// `node`.
+    fn is_type_variable(&self, node: Node, name: &str) -> bool {
+        let mut at = node.parent();
+        while let Some(n) = at {
+            if let Some(params) = n.child_by_field_name("type_parameters") {
+                let mut c = params.walk();
+                if params
+                    .named_children(&mut c)
+                    .any(|p| p.named_child(0).is_some_and(|id| self.text(id) == name))
+                {
+                    return true;
+                }
+            }
+            at = n.parent();
+        }
+        false
     }
 
     fn record_local_type(&mut self, node: Node) {

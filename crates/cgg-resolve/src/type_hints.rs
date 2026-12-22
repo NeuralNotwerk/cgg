@@ -58,6 +58,11 @@ pub struct ReturnTypeIndex<'a> {
     /// `(language, class)` → the bases it names, for the same languages
     /// ([`class_base_index`]): a member a base declares is the class's too.
     member_bases: ClassBases,
+    /// Every class some class of the run names as a base, by language.
+    base_names: std::collections::HashSet<(String, String)>,
+    /// `(script, function)` for the functions a Groovy script file declares
+    /// ([`groovy_script_functions`]).
+    groovy_scripts: std::collections::HashSet<(String, String)>,
     /// Rust methods by owner and name, with what each returns
     /// ([`rust_method_index`]).
     rust_methods: RustMethodIndex,
@@ -195,8 +200,47 @@ impl<'a> ReturnTypeIndex<'a> {
 
     /// With the run's class bases ([`class_base_index`]).
     pub fn with_member_bases(mut self, idx: ClassBases) -> Self {
+        self.base_names = idx
+            .0
+            .iter()
+            .flat_map(|((lang, _), bases)| {
+                bases.iter().map(|b| (lang.clone(), b.clone()))
+            })
+            .collect();
         self.member_bases = idx;
         self
+    }
+
+    /// With the run's Groovy script functions ([`groovy_script_functions`]).
+    pub fn with_groovy_scripts(
+        mut self,
+        idx: std::collections::HashSet<(String, String)>,
+    ) -> Self {
+        self.groovy_scripts = idx;
+        self
+    }
+
+    /// Whether `ty` is the class of a Groovy script that declares `member`:
+    /// `new Utils().stash()` calls `def stash()` of `Utils.groovy`, whose
+    /// path names no class, so a lookup by owner cannot find it.
+    fn is_script_function(&self, language: &str, ty: &str, member: &str) -> bool {
+        language == "groovy"
+            && self.groovy_scripts.contains(&(
+                ty.rsplit('.').next().unwrap_or(ty).to_string(),
+                member.to_string(),
+            ))
+    }
+
+    /// Whether a receiver merely guessed to be a `ty` may be read as one
+    /// for a call of `member`: an in-tree type declares or inherits it, or
+    /// in-tree classes extend `ty` (an interface's own members may have no
+    /// body, so no definition).
+    fn guess_reaches(&self, language: &str, ty: &str, member: &str) -> bool {
+        self.field_type_known(language, ty, member)
+            || self.base_names.contains(&(
+                language.to_string(),
+                ty.rsplit('.').next().unwrap_or(ty).to_string(),
+            ))
     }
 
     /// Whether a class field's declared type `ty` can type a call of
@@ -267,6 +311,8 @@ impl<'a> ReturnTypeIndex<'a> {
             ts_classes: Default::default(),
             member_owners: Default::default(),
             member_bases: Default::default(),
+            base_names: Default::default(),
+            groovy_scripts: Default::default(),
             rust_methods: Default::default(),
         }
     }
@@ -1026,6 +1072,25 @@ pub fn member_owner_index(
     out
 }
 
+/// `(script, function)` for each function a Groovy script file declares
+/// outside a class: the script is the class its file names.
+pub fn groovy_script_functions(
+    all_facts: &[FileFacts],
+) -> std::collections::HashSet<(String, String)> {
+    let mut out = std::collections::HashSet::new();
+    for facts in all_facts.iter().filter(|f| f.language == "groovy") {
+        let Some(stem) = facts.path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        for d in &facts.definitions {
+            if def_owner_bare(d).is_none_or(|o| !o.starts_with(char::is_uppercase)) {
+                out.insert((stem.to_string(), d.simple_name.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// `(language, bare class name)` → the bare names of the bases it
 /// declares, for the languages whose plugins record typed class fields
 /// ([`member_field_prefix`]). Read from class records, from the bases
@@ -1427,7 +1492,7 @@ pub fn propagate_types_with_fields(
 ) {
     let copied = read_through_copies(facts);
     propagate_file_types(facts, return_types, fields, macros, aliases);
-    settle_copies(facts, copied);
+    settle_copies(facts, copied, return_types);
 }
 
 /// A receiver [`read_through_copies`] replaced: the reference's index, the
@@ -1544,17 +1609,50 @@ fn read_through_copies(facts: &mut FileFacts) -> Vec<CopiedReceiver> {
 
 /// Undo [`read_through_copies`] where the propagation typed nothing, and
 /// name the local, not what it copies, as the receiver written.
-fn settle_copies(facts: &mut FileFacts, copied: Vec<CopiedReceiver>) {
+///
+/// A copy of something with no known type (`val c = other.c`) is an untyped
+/// local, so it keeps the guess such a local gets ([`agreed_local_type`]).
+fn settle_copies(
+    facts: &mut FileFacts,
+    copied: Vec<CopiedReceiver>,
+    return_types: &ReturnTypeIndex<'_>,
+) {
     if copied.is_empty() {
         return;
     }
     // Groovy's `def` local may be given a value of another type later.
     let reassignable = facts.language == "groovy";
     let mut written: HashMap<(u32, String), (String, String)> = HashMap::new();
-    for (i, local, src) in copied {
+    let guesses: Vec<Option<String>> = if GUESSED_LOCAL_LANGS
+        .contains(&facts.language.as_str())
+        && copied
+            .iter()
+            .any(|(i, _, src)| facts.references[*i].receiver_hint == *src)
+    {
+        let ix = LocalIndex::build(facts);
+        copied
+            .iter()
+            .map(|(i, local, _)| {
+                let member = &facts.references[*i].name;
+                agreed_local_type(facts, &ix, local)
+                    .filter(|t| return_types.guess_reaches(&facts.language, t, member))
+                    .map(str::to_string)
+            })
+            .collect()
+    } else {
+        vec![None; copied.len()]
+    };
+    for ((i, local, src), guess) in copied.into_iter().zip(guesses) {
         let r = &mut facts.references[i];
         if r.receiver_hint == src {
-            r.receiver_hint = local;
+            if let Some(ty) = guess {
+                r.receiver_hint = ty;
+                r.weak_receiver_type = true;
+                let entry = (r.site_byte, r.name.clone(), local);
+                facts.written_receivers.push(entry);
+            } else {
+                r.receiver_hint = local;
+            }
             continue;
         }
         r.weak_receiver_type |= reassignable;
@@ -2408,6 +2506,10 @@ fn propagate_file_types(
         // lambda's `r ->`) keeps, as a guess, the one type every other `r`
         // of the file is declared with, when that type has the member.
         let bound_here = std::cell::Cell::new(false);
+        let guessed = || {
+            agreed_local_type(facts, local_index_of(), rh)
+                .filter(|ty| return_types.guess_reaches(&facts.language, ty, &rref.name))
+        };
         let scoped_or_file_level = || {
             if facts.locals.is_empty() {
                 return local_type_map.get(rh).copied();
@@ -2421,16 +2523,30 @@ fn propagate_file_types(
             ) {
                 BoundLocal::Typed(ty) => {
                     bound_here.set(true);
-                    (!ty.is_empty()).then_some(ty)
+                    (!ty.is_empty()
+                        && !return_types.is_script_function(
+                            &facts.language,
+                            ty,
+                            &rref.name,
+                        ))
+                    .then_some(ty)
                 }
-                BoundLocal::Untyped => agreed_local_type(facts, local_index_of(), rh)
-                    .filter(|ty| {
-                        return_types.field_type_known(&facts.language, ty, &rref.name)
-                    }),
+                BoundLocal::Untyped => guessed(),
                 BoundLocal::Free => file_level_types
                     .get_or_init(|| file_level_types_of(facts, local_index_of()))
                     .get(rh)
-                    .copied(),
+                    .copied()
+                    // A Kotlin property may declare no type (`val r =
+                    // rule()`), and a Python name is not always recorded
+                    // as a local; elsewhere a field names its own type.
+                    .filter(|ty| {
+                        !kotlin || call_result_callee(&facts.language, ty).is_none()
+                    })
+                    .or_else(|| {
+                        (kotlin || facts.language == "python")
+                            .then(guessed)
+                            .flatten()
+                    }),
             }
         };
         let local_ty = if cpp {
@@ -6352,6 +6468,10 @@ fn bound_local<'a>(
             BoundLocal::Typed(lt.type_name.as_str())
         })
 }
+
+/// Languages whose untyped locals keep the type the file's other locals of
+/// the name agree on, as a guess.
+const GUESSED_LOCAL_LANGS: &[&str] = &["java", "python", "groovy", "csharp", "kotlin"];
 
 /// The type every declaration of `name` in the file that names a class
 /// gives it, when they agree.
