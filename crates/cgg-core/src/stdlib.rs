@@ -1343,6 +1343,10 @@ pub const RECEIVER_TYPE_PRESERVING_OPERATORS: &[TypePreservingOperator] = &[
 /// (`NSSelectorFromString(@"tap:")`): a literal argument names a method.
 pub const OBJC_SELECTOR_FROM_STRING: &[&str] = &["NSSelectorFromString"];
 
+/// Objective-C root classes (and the `NSObject` protocol): a class whose
+/// superclasses end here inherits nothing a library calls by name.
+pub const OBJC_ROOT_CLASSES: &[&str] = &["NSObject", "NSProxy"];
+
 /// Objective-C macros that define a method of the `@implementation` they
 /// sit in (`RCT_EXPORT_METHOD(sel:(T)a b:(U)c) { … }`, React Native's
 /// bridge), with the index of the macro argument holding the selector.

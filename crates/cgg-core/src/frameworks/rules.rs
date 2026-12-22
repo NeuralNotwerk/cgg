@@ -14426,7 +14426,7 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         string_targets: false,
         node: true,
-        gap: "cgg enters `test…` methods and `setUp`/`tearDown` (`WithError` too, instance and class) in a test file or one importing XCTest. Not entered: `-invokeTest` overrides; a block passed to `measureBlock:` or `waitForExpectationsWithTimeout:handler:` belongs to the method holding it.",
+        gap: "cgg enters `test…` methods and `setUp`/`tearDown` (`WithError` too, instance and class) in a test file or one importing XCTest, except in a class whose ancestry the tree shows whole without `XCTestCase`. Not entered: `-invokeTest` overrides; a block passed to `measureBlock:` or `waitForExpectationsWithTimeout:handler:` belongs to the method holding it.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -33718,6 +33718,38 @@ pub fn methods_take_no_arguments(id: &str, language: &str) -> &'static [&'static
         ("xctest", "objc" | "swift") => &["test*"],
         _ => NONE,
     }
+}
+
+/// The `methods` of a rule that take only a selector with an argument: a
+/// delegate message names its sender (`tableView:numberOfRowsInSection:`),
+/// so `- (UITableView *)tableView` is a getter, never one of them.
+pub fn methods_take_an_argument(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("cocoa-delegate", "objc") => &[
+            "URLSession",
+            "tableView",
+            "collectionView",
+            "pickerView",
+            "searchBar",
+            "webView",
+            "splitViewController",
+            "navigationController",
+            "tabBarController",
+            "gestureRecognizer",
+            "imagePickerController",
+            "locationManager",
+            "centralManager",
+        ],
+        _ => NONE,
+    }
+}
+
+/// Name-matched rows whose host only runs subclasses of its own type, in a
+/// language whose class may be declared where cgg cannot read its bases:
+/// a class is refused only when its whole ancestry is in the tree. XCTest
+/// runs `XCTestCase` subclasses, never an `NSObject` helper's `testX`.
+pub fn methods_need_library_base(id: &str, language: &str) -> bool {
+    matches!((id, language), ("xctest", "objc"))
 }
 
 /// Base-type rows whose host calls the named members whatever their

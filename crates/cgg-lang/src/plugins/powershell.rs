@@ -35,6 +35,7 @@ impl LanguagePlugin for PowerShellPlugin {
             source,
             facts: &mut facts,
             scope: Vec::new(),
+            bases: Vec::new(),
         };
         w.walk(tree.root_node());
         facts
@@ -45,6 +46,8 @@ struct PowerShellWalker<'a> {
     source: &'a [u8],
     facts: &'a mut FileFacts,
     scope: Vec<String>,
+    /// The bases of each class of `scope`, as written.
+    bases: Vec<Vec<String>>,
 }
 
 impl<'a> PowerShellWalker<'a> {
@@ -72,9 +75,20 @@ impl<'a> PowerShellWalker<'a> {
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
                 if !name.is_empty() {
+                    // `class A : B, IFoo`: every later name is a base.
+                    let mut c = node.walk();
+                    let bases = node
+                        .children(&mut c)
+                        .take_while(|k| k.kind() != "{")
+                        .filter(|k| k.kind() == "simple_name")
+                        .skip(1)
+                        .map(|k| self.text(k).to_string())
+                        .collect();
+                    self.bases.push(bases);
                     self.scope.push(name);
                     self.walk_children(node);
                     self.scope.pop();
+                    self.bases.pop();
                 } else {
                     self.walk_children(node);
                 }
@@ -214,6 +228,7 @@ impl<'a> PowerShellWalker<'a> {
             signature_hint: super::extract_signature(self.text(node)),
             visibility: String::new(),
             attributes: Vec::new(),
+            base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
         });
     }

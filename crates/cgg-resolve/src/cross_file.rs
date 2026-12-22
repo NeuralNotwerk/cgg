@@ -5399,10 +5399,12 @@ pub fn resolve(
         // Every language with a `self`/`this` receiver or a bare call
         // reaching members, not only the Java/C# classes
         // `derived_by_base` keeps for bare calls.
+        add_side_recorded_bases(facts, &mut bases_by_owner);
         let derived_by_any_base = derived_index_for(&bases_by_owner, |lang| {
             crate::intra_file::self_receiver_reaches_bases(lang, "self")
                 || crate::intra_file::self_receiver_reaches_bases(lang, "this")
                 || BARE_MEMBER_DISPATCH_LANGS.contains(&lang)
+                || SELF_SITE_ONLY_LANGS.contains(&lang)
         });
         let doubts = self_call_doubts(
             graph,
@@ -5503,6 +5505,117 @@ const BARE_MEMBER_DISPATCH_LANGS: &[&str] = &[
     "java", "apex", "csharp", "kotlin", "groovy", "scala", "swift", "dart", "ruby", "cpp",
 ];
 
+/// Languages whose call through the instance (`[self m]`, `$self->m`,
+/// `$this.M()`, F#'s `x.M()` in `member x.C`) dispatches on the run-time
+/// type, read by [`self_call_doubts`] only: a bare call there never
+/// reaches a member, and the inherited lookup is not
+/// [`crate::intra_file::self_receiver_reaches_bases`]'s.
+const SELF_SITE_ONLY_LANGS: &[&str] = &["objc", "perl", "powershell", "fsharp"];
+
+/// Whether `r` calls a member of the calling object in one of the
+/// languages of [`SELF_SITE_ONLY_LANGS`]. F# names its instance per member
+/// (`member x.C`), read from `instances` ([`fsharp_instances`]).
+fn self_site_only(
+    lang: &str,
+    r: &cgg_core::RefRecord,
+    instances: &[(u32, u32, &str)],
+) -> bool {
+    match lang {
+        "objc" => r.receiver_hint == "self",
+        "perl" => r.invocant,
+        "powershell" => r.receiver_hint.eq_ignore_ascii_case("this"),
+        "fsharp" => {
+            !r.receiver_hint.is_empty()
+                && instances.iter().any(|&(s, e, name)| {
+                    s <= r.site_byte && r.site_byte < e && name == r.receiver_hint
+                })
+        }
+        _ => false,
+    }
+}
+
+/// `(start, end, instance name)` of every F# member of `f`: `x` of
+/// `override x.M() = …`. Empty for another language.
+fn fsharp_instances(f: &FileFacts) -> Vec<(u32, u32, &str)> {
+    if f.language != "fsharp" {
+        return Vec::new();
+    }
+    f.definitions
+        .iter()
+        .filter_map(|d| {
+            let member = format!(".{}", d.simple_name);
+            let head = &d.signature_hint[..d.signature_hint.find(&member)?];
+            let name = head
+                .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+                .next()?;
+            (!name.is_empty()).then_some((d.start_byte, d.end_byte, name))
+        })
+        .collect()
+}
+
+/// Perl's bases by full package name, for [`perl_derives`].
+fn perl_packages(facts: &[FileFacts]) -> HashMap<&str, Vec<&str>> {
+    let mut out: HashMap<&str, Vec<&str>> = HashMap::new();
+    for f in facts.iter().filter(|f| f.language == "perl") {
+        for i in f.imports.iter().filter(|i| i.kind == "perl-isa") {
+            out.entry(i.alias.trim()).or_default().push(i.path.trim());
+        }
+    }
+    out
+}
+
+/// Whether the package of `sub` derives from the package of `caller`:
+/// [`overrides_below`] matches packages by their last segment, which
+/// several packages may share (`A::Base`, `B::Base`).
+fn perl_derives(isa: &HashMap<&str, Vec<&str>>, sub: &str, caller: &str) -> bool {
+    let pkg = |qn| crate::names::split_last_segment(qn).map(|(p, _)| p);
+    let (Some(start), Some(want)) = (pkg(sub), pkg(caller)) else {
+        return false;
+    };
+    let mut seen = std::collections::HashSet::from([start]);
+    let mut stack = vec![start];
+    while let Some(p) = stack.pop() {
+        for b in isa.get(p).into_iter().flatten() {
+            if *b == want {
+                return true;
+            }
+            if seen.insert(b) {
+                stack.push(b);
+            }
+        }
+    }
+    false
+}
+
+/// Bases recorded beside the definitions, for [`self_call_doubts`] alone:
+/// Objective-C superclasses (often written in a header another plugin
+/// reads) and Perl's `use parent` / `@ISA`. Added after every edge is
+/// resolved, so no lookup of the resolver reads them.
+fn add_side_recorded_bases(
+    facts: &[FileFacts],
+    bases_by_owner: &mut HashMap<(String, String), Vec<String>>,
+) {
+    for f in facts {
+        for (class, superclass) in crate::dispatch::objc_superclasses(f) {
+            let slot = bases_by_owner
+                .entry(("objc".to_string(), class.to_string()))
+                .or_default();
+            push_bare_base(slot, superclass);
+        }
+        if f.language != "perl" {
+            continue;
+        }
+        for i in f.imports.iter().filter(|i| i.kind == "perl-isa") {
+            let owner = i.alias.rsplit("::").next().unwrap_or(&i.alias);
+            let base = i.path.rsplit("::").next().unwrap_or(&i.path);
+            let slot = bases_by_owner
+                .entry(("perl".to_string(), owner.to_string()))
+                .or_default();
+            push_bare_base(slot, base);
+        }
+    }
+}
+
 /// One `high` edge [`self_call_doubts`] lowers: its key, its site's line,
 /// and the overrides below the caller's class the call can dispatch to.
 struct SelfCallDoubt {
@@ -5514,7 +5627,8 @@ struct SelfCallDoubt {
 /// Whether a member is dispatched on the run-time type, read from its
 /// declaration: never a `private` or `static` one (a subclass's
 /// same-named member hides it), in C# only a `virtual`, `abstract` or
-/// `override` one (or an interface member), in C++ only a `virtual` one
+/// `override` one (or an interface member), in F# only an `abstract`,
+/// `default` or `override` one, in C++ only a `virtual` one
 /// (or one an override below names with `override`).
 fn dispatched_member(
     graph: &Graph,
@@ -5537,6 +5651,9 @@ fn dispatched_member(
                 .any(|w| matches!(w.as_str(), "virtual" | "abstract" | "override"))
                 || dst.attributes.iter().any(|a| a == "abstract")
         }
+        "fsharp" => w
+            .iter()
+            .any(|w| matches!(w.as_str(), "abstract" | "default" | "override")),
         "cpp" => {
             dst.attributes
                 .iter()
@@ -5570,7 +5687,9 @@ fn self_call_doubts<'e>(
     // `true` for a bare site, whose callee must be a member the calling
     // class declares or inherits.
     let mut sites: HashMap<(FileId, u32, &str), bool> = HashMap::new();
+    let perl_isa = perl_packages(facts);
     for f in facts {
+        let instances = fsharp_instances(f);
         let bare_lang = BARE_MEMBER_DISPATCH_LANGS.contains(&f.language.as_str());
         for r in &f.references {
             if crate::intra_file::self_receiver_reaches_bases(
@@ -5578,6 +5697,7 @@ fn self_call_doubts<'e>(
                 &r.receiver_hint,
             ) || matches!(f.language.as_str(), "scala" | "cpp" | "apex")
                 && r.receiver_hint == "this"
+                || self_site_only(&f.language, r, &instances)
             {
                 sites.insert((f.file, r.site_byte, r.name.as_str()), false);
             } else if bare_lang
@@ -5663,6 +5783,24 @@ fn self_call_doubts<'e>(
         )
         .into_iter()
         .filter(|c| *c != e.dst)
+        .filter(|c| {
+            lang != "perl"
+                || graph
+                    .callables
+                    .get(c)
+                    .is_some_and(|n| perl_derives(&perl_isa, &n.qualified_name, cur))
+        })
+        // Objective-C methods are named by their first keyword; only the
+        // same selector overrides.
+        .filter(|c| {
+            lang != "objc"
+                || graph.callables.get(c).is_none_or(|n| {
+                    crate::dispatch::same_objc_selector(
+                        &n.signature_hint,
+                        &dst.signature_hint,
+                    )
+                })
+        })
         .collect();
         if !dispatched_member(graph, dst, &overrides) {
             continue;

@@ -1,0 +1,261 @@
+//! Calls everyday Objective-C, Bash, PowerShell, Groovy and Elixir write:
+//! an instance call a subclass can take over, a command substitution, a
+//! file included through a variable, a scoped function name, a module's
+//! exports, a property read of a Java getter, a `use`d module.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use assert_cmd::prelude::*;
+use std::process::Command;
+use tempfile::TempDir;
+
+/// The JSON `args` print over `files`.
+fn run(files: &[(&str, &str)], args: &[&str]) -> serde_json::Value {
+    let dir = TempDir::new().unwrap();
+    for (rel, body) in files {
+        let p = dir.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap_or(Path::new("."))).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    let out = Command::cargo_bin("cgg")
+        .expect("cgg binary")
+        .args(["--jobs", "1"])
+        .args(args)
+        .arg(dir.path())
+        .assert()
+        .success();
+    serde_json::from_slice(&out.get_output().stdout).expect("json")
+}
+
+/// Every edge as `caller -> callee confidence`, `::` written as `.`.
+fn edges(files: &[(&str, &str)]) -> BTreeSet<String> {
+    let doc = run(files, &["-t", "json", "--no-entry-nodes"]);
+    let name = |id: &serde_json::Value| -> String {
+        doc["callables"][id.as_str().unwrap_or_default()]["qualified_name"]
+            .as_str()
+            .unwrap_or_default()
+            .replace("::", ".")
+    };
+    doc["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            format!(
+                "{} -> {} {}",
+                name(&e["src"]),
+                name(&e["dst"]),
+                e["confidence"].as_str().unwrap_or_default()
+            )
+        })
+        .collect()
+}
+
+/// Dead findings: qualified name (`::` as `.`) to confidence.
+fn dead(files: &[(&str, &str)]) -> BTreeMap<String, String> {
+    let doc = run(
+        files,
+        &[
+            "--dead-code",
+            "--no-graph",
+            "--dead-code-format",
+            "json",
+            "--dead-code-confidence",
+            "low",
+        ],
+    );
+    doc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["qualified_name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .replace("::", "."),
+                f["confidence"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[track_caller]
+fn has(es: &BTreeSet<String>, want: &[&str]) {
+    for w in want {
+        assert!(es.contains(*w), "missing `{w}`: {es:#?}");
+    }
+}
+
+#[track_caller]
+fn lacks(es: &BTreeSet<String>, prefix: &str) {
+    assert!(!es.iter().any(|e| e.starts_with(prefix)), "{es:#?}");
+}
+
+const OBJC: &[(&str, &str)] = &[
+    ("A.h", "@interface A : NSObject\n- (void)m;\n@end\n"),
+    (
+        "A.m",
+        "#import \"A.h\"\n@implementation A\n- (void)m {}\n\
+         - (void)key:(int)a one:(int)b {}\n- (void)solo {}\n\
+         - (void)c { [self m]; [self key:1 one:2]; [self solo]; }\n\
+         + (void)k { [self k2]; }\n+ (void)k2 {}\n@end\n",
+    ),
+    ("B.h", "#import \"A.h\"\n@interface B : A\n@end\n"),
+    (
+        "B.m",
+        "#import \"B.h\"\n@implementation B\n- (void)m {}\n\
+         - (void)key:(int)a two:(int)b {}\n+ (void)k2 {}\n@end\n",
+    ),
+];
+
+#[test]
+fn objc_self_call_is_open_to_a_subclass_override() {
+    let es = edges(OBJC);
+    has(
+        &es,
+        &[
+            "A.c -> A.m medium",
+            "A.c -> B.m medium",
+            "A.k -> A.k2 medium",
+            "A.k -> B.k2 medium",
+            "A.c -> A.solo high",
+            // `key:two:` is another selector, not an override.
+            "A.c -> A.key high",
+        ],
+    );
+    lacks(&es, "A.c -> B.key");
+}
+
+#[test]
+fn instance_calls_of_other_class_languages_are_open_too() {
+    has(
+        &edges(&[(
+            "a.ps1",
+            "class A {\n [void] M() { }\n [void] N() { }\n \
+             [void] C() { $this.M(); $this.N() }\n}\n\
+             class B : A {\n [void] M() { }\n}\n",
+        )]),
+        &["A.C -> A.M medium", "A.C -> B.M medium", "A.C -> A.N high"],
+    );
+    let es = edges(&[
+        (
+            "P/A.pm",
+            "package P::A;\nsub m { }\nsub n { }\n\
+             sub c { my $self = shift; $self->m(); $self->n(); }\n1;\n",
+        ),
+        (
+            "P/B.pm",
+            "package P::B;\nuse parent 'P::A';\nsub m { }\n1;\n",
+        ),
+        // Another package named `A`: its subclass overrides nothing of P::A.
+        ("Q/A.pm", "package Q::A;\nsub x { }\n1;\n"),
+        (
+            "Q/C.pm",
+            "package Q::C;\nuse parent 'Q::A';\nsub n { }\n1;\n",
+        ),
+    ]);
+    has(
+        &es,
+        &[
+            "P.A.c -> P.A.m medium",
+            "P.A.c -> P.B.m medium",
+            "P.A.c -> P.A.n high",
+        ],
+    );
+    lacks(&es, "P.A.c -> Q");
+    has(
+        &edges(&[(
+            "a.fs",
+            "module X\ntype A() =\n  abstract member M: unit -> unit\n  \
+             default this.M() = ()\n  member this.N() = ()\n  \
+             member this.C() = this.M(); this.N()\n\
+             type B() =\n  inherit A()\n  override this.M() = ()\n",
+        )]),
+        &["A.C -> A.M medium", "A.C -> B.M medium", "A.C -> A.N high"],
+    );
+}
+
+#[test]
+fn objc_entry_rules_read_the_class_and_the_selector() {
+    let doc = run(
+        &[
+            (
+                "Base.h",
+                "#import <XCTest/XCTest.h>\n@interface Base : XCTestCase\n@end\n",
+            ),
+            (
+                "FooTests.m",
+                "#import <XCTest/XCTest.h>\n#import \"Base.h\"\n\
+                 @interface Helper : NSObject\n@end\n\
+                 @implementation Helper\n- (void)testLike {}\n@end\n\
+                 @interface FooTests : Base\n@end\n\
+                 @implementation FooTests\n- (void)testReal {}\n@end\n\
+                 @implementation Unseen\n- (void)testUnknown {}\n@end\n",
+            ),
+        ],
+        &["-t", "json"],
+    );
+    let entered: BTreeSet<&str> = doc["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["resolver"] == "framework-entry")
+        .filter_map(|e| doc["callables"][e["dst"].as_str()?]["qualified_name"].as_str())
+        .collect();
+    assert_eq!(
+        entered,
+        BTreeSet::from(["FooTests::testReal", "Unseen::testUnknown"])
+    );
+
+    // A delegate message carries its sender; `- tableView` is a getter.
+    let d = dead(&[(
+        "V.m",
+        "#import <UIKit/UIKit.h>\n@interface V : UIViewController\n@end\n\
+         @implementation V\n- (UITableView *)tableView { return 0; }\n\
+         - (int)webView:(id)w didFail:(int)e { return 0; }\n@end\n",
+    )]);
+    assert!(d.contains_key("V.tableView"), "{d:?}");
+    assert!(!d.contains_key("V.webView"), "{d:?}");
+}
+
+/// A user rule's `base_types` reaches an Objective-C class through the
+/// superclass and the protocols its header writes.
+#[test]
+fn objc_classes_carry_bases_and_protocols_for_rules() {
+    let dir = TempDir::new().unwrap();
+    for (name, body) in [
+        ("P.h", "@interface P : Host <Pluggable>\n@end\n"),
+        (
+            "P.m",
+            "#import <Host/Host.h>\n#import \"P.h\"\n@implementation P\n- (void)start {}\n@end\n",
+        ),
+        (
+            "Q.m",
+            "#import <Host/Host.h>\n@interface Q : NSObject\n@end\n@implementation Q\n- (void)start {}\n@end\n",
+        ),
+        (
+            "cgg-deadcode.toml",
+            "[[framework]]\nid = \"host\"\nlanguage = \"objc\"\ndetect = [\"<Host\"]\nbase_types = [\"Pluggable\"]\nmethods = [\"start\"]\n",
+        ),
+    ] {
+        fs::write(dir.path().join(name), body).unwrap();
+    }
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .args(["-t", "json", "--jobs", "1"])
+        .arg(dir.path())
+        .assert()
+        .success();
+    let text = String::from_utf8_lossy(&out.get_output().stdout).into_owned();
+    let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let to: Vec<&str> = doc["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| doc["callables"][e["dst"].as_str()?]["qualified_name"].as_str())
+        .collect();
+    assert_eq!(to, ["P::start"]);
+}

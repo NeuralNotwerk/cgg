@@ -47,6 +47,7 @@ pub mod dispatch_certainty;
 pub mod eex;
 pub mod entry_scoping;
 pub mod erb;
+pub mod everyday_calls;
 pub mod externals;
 pub mod externals_ffi;
 pub mod externals_handles;

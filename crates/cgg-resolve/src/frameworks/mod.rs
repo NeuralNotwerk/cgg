@@ -3388,6 +3388,58 @@ struct BaseTypeIndex {
     /// (`CLI::Base < Thor`), and the file so a base matched up the chain
     /// is judged where it is declared (per-file framework evidence).
     by_owner: HashMap<String, Vec<OwnerBases>>,
+    /// Objective-C classes whose every ancestor the tree declares, down to
+    /// a root class ([`objc_closed_classes`]): none derives from a
+    /// library's type.
+    closed: HashSet<String>,
+}
+
+/// The Objective-C classes whose superclass and adopted protocols are all
+/// declared in the tree, transitively, down to `NSObject`/`NSProxy`. A
+/// class with no superclass written anywhere is not among them: its
+/// `@interface` was not seen.
+fn objc_closed_classes(facts: &[FileFacts]) -> HashSet<String> {
+    use cgg_core::stdlib::OBJC_ROOT_CLASSES;
+    let mut bases: HashMap<String, Vec<String>> = HashMap::new();
+    for f in facts {
+        for (name, list) in crate::dispatch::objc_class_records(f) {
+            bases.entry(name).or_default().extend(list);
+        }
+    }
+    let rooted: HashSet<&str> = facts
+        .iter()
+        .flat_map(crate::dispatch::objc_superclasses)
+        .map(|(class, _)| class)
+        .collect();
+    // A category alone (`@interface UIView (Extra)`) declares no class.
+    let protocols: HashSet<&str> = facts
+        .iter()
+        .flat_map(|f| &f.view_refs)
+        .filter(|v| v.kind == cgg_lang::plugins::objc::OBJC_PROTOCOL_KIND)
+        .map(|v| v.name.as_str())
+        .collect();
+    let closed = |class: &str| {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut stack = vec![class];
+        while let Some(c) = stack.pop() {
+            if OBJC_ROOT_CLASSES.contains(&c) || !seen.insert(c) {
+                continue;
+            }
+            if !rooted.contains(c) && !protocols.contains(c) {
+                return false;
+            }
+            match bases.get(c) {
+                Some(list) => stack.extend(list.iter().map(String::as_str)),
+                None => return false,
+            }
+        }
+        true
+    };
+    rooted
+        .iter()
+        .filter(|c| closed(c))
+        .map(|c| c.to_string())
+        .collect()
 }
 
 impl BaseTypeIndex {
@@ -3529,7 +3581,16 @@ impl BaseTypeIndex {
         if language == "javascript" || language == "typescript" {
             add_js_import_aliases(facts, language, &mut by_owner);
         }
-        Self { bases, by_owner }
+        let closed = if language == "objc" {
+            objc_closed_classes(facts)
+        } else {
+            HashSet::new()
+        };
+        Self {
+            bases,
+            by_owner,
+            closed,
+        }
     }
 }
 
@@ -3542,7 +3603,7 @@ const SPLIT_DECLARATION_LANGS: &[&str] = &["swift", "csharp", "objc", "ruby"];
 /// Languages whose plugins record a [`cgg_lang::plugins::CLASS_BASES_KIND`]
 /// view ref per class declaration instead of a `ClassDecl`.
 const CLASS_BASES_VIEW_REF_LANGS: &[&str] =
-    &["swift", "dart", "objc", "javascript", "typescript"];
+    &["swift", "dart", "javascript", "typescript"];
 
 /// The class declarations of `language`, from `ClassDecl` records or
 /// [`CLASS_BASES_VIEW_REF_LANGS`] view refs, as (full type path, bases as
@@ -3552,6 +3613,16 @@ fn class_records<'a>(
     language: &'a str,
 ) -> impl Iterator<Item = (&'a FileFacts, String, Vec<String>)> + 'a {
     let view_refs = CLASS_BASES_VIEW_REF_LANGS.contains(&language);
+    // Objective-C: superclasses and adopted protocols, most of them written
+    // in headers the C or C++ plugin extracts.
+    let objc = facts
+        .iter()
+        .filter(move |_| language == "objc")
+        .flat_map(|f| {
+            crate::dispatch::objc_class_records(f)
+                .into_iter()
+                .map(move |(class, bases)| (f, class, bases))
+        });
     facts
         .iter()
         .filter(move |f| f.language == language)
@@ -3578,6 +3649,7 @@ fn class_records<'a>(
                 });
             decls.chain(refs)
         })
+        .chain(objc)
 }
 
 /// [`SPLIT_DECLARATION_LANGS`]: every base each part of a type names,
@@ -4503,7 +4575,20 @@ fn match_methods(
         if !(callable_matches_methods(rule, node) || path_match()) {
             continue;
         }
-        if matched_only_with_arguments(rule, node) {
+        if matched_only_with_arguments(rule, node)
+            || rules::methods_take_an_argument(&rule.id, &rule.language)
+                .contains(&node.simple_name.as_str())
+                && !declares_parameters(node)
+        {
+            continue;
+        }
+        // The host runs the methods of its own base's subclasses: a class
+        // whose ancestry the tree shows whole, with no library type in
+        // it, is not one.
+        if rules::methods_need_library_base(&rule.id, &rule.language)
+            && crate::names::owner_from_qn(&node.qualified_name)
+                .is_some_and(|o| idx.closed.contains(o))
+        {
             continue;
         }
         // A module-worker runtime calls the default-exported object's
