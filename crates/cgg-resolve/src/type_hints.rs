@@ -2357,6 +2357,12 @@ fn propagate_file_types(
                 .min_by_key(|(s, e, _)| (e - s, std::cmp::Reverse(*s)))
                 .map(|(_, _, ty)| *ty)
         }) {
+            // A Ruby class may answer a method cgg sees no `def` of
+            // (`method_missing`, a gem reopening it): the receiver is
+            // then read as written.
+            if facts.language == "ruby" {
+                fallback.insert(i);
+            }
             rewrites.push((i, ty.to_string()));
             continue;
         }

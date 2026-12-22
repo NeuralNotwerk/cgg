@@ -647,6 +647,8 @@ fn nearest_class_copies(
 struct CopyScope<'a> {
     caller_file: FileId,
     file_pkgs: &'a HashMap<FileId, String>,
+    /// PHP: the namespace of each callable (`""`: the global one).
+    php_pkgs: &'a HashMap<CallableId, &'a str>,
     direct_imports: &'a HashMap<String, Vec<String>>,
     unqualified_prefixes: &'a [String],
     fanout_cap: usize,
@@ -658,9 +660,9 @@ impl CopyScope<'_> {
     fn sees_package(&self, pkg: &str) -> bool {
         let under = |path: &str| {
             path == pkg
-                || path
-                    .strip_prefix(pkg)
-                    .is_some_and(|rest| rest.starts_with('.') || rest.starts_with("::"))
+                || path.strip_prefix(pkg).is_some_and(|rest| {
+                    rest.starts_with(['.', '\\']) || rest.starts_with("::")
+                })
         };
         self.file_pkgs
             .get(&self.caller_file)
@@ -723,7 +725,10 @@ fn rust_cfg_twins(
 /// later). Carriers in files of different packages are distinct
 /// declarations, not copies: only those whose package the caller sees
 /// (its own, or one it imports) remain, and when that settles nothing the
-/// lookup's own answer stands. Copies — one package, or none declared —
+/// lookup's own answer stands — except in PHP, where the caller's `use`
+/// and namespace name one class exactly (`libscope::PhpIndex`, asked
+/// first): a class of the name in another namespace is none of the
+/// caller's, so the call stays unbound. Copies — one package, or none declared —
 /// narrow to the group nearest the caller (`nearest_class_copies`); a
 /// tie, or a nearest group over the fan-out cap, is ambiguous (`None`).
 fn qn_copies_near(
@@ -759,7 +764,11 @@ fn qn_copies_near(
     if all.len() < 2 {
         return Some(vec![cid]);
     }
+    let php = n.language == "php";
     let pkg_of = |c: &CallableId| {
+        if php {
+            return scope.php_pkgs.get(c).copied().unwrap_or("");
+        }
         graph
             .callables
             .get(c)
@@ -778,7 +787,7 @@ fn qn_copies_near(
             })
             .collect();
         if seen.is_empty() || seen.len() == all.len() {
-            return Some(vec![cid]);
+            return (!php).then(|| vec![cid]);
         }
         all = seen;
         if all.len() < 2 {
@@ -1773,6 +1782,21 @@ pub fn resolve(
                 .map(|p| (f.file, p.clone()))
         })
         .collect();
+    // PHP records each `namespace` as an import, and one file may declare
+    // several: kept per definition.
+    let php_files: HashMap<FileId, &FileFacts> = facts
+        .iter()
+        .filter(|f| f.language == "php")
+        .map(|f| (f.file, f))
+        .collect();
+    let php_pkgs: HashMap<CallableId, &str> = graph
+        .callables
+        .iter()
+        .filter_map(|(id, n)| {
+            let f = php_files.get(&n.file)?;
+            Some((*id, crate::libscope::php_namespace_at(f, n.start_byte)))
+        })
+        .collect();
     let export_lists = ExportLists::build(facts);
     let lean_imports = LeanImports::build(facts);
     let mut multi_file_qns: std::collections::HashSet<(String, String)> =
@@ -2044,6 +2068,20 @@ pub fn resolve(
         .map(|(l, o, _)| (l.clone(), o.clone()))
         .collect();
 
+    // Every class and module the tree's Ruby declares, by its bare name.
+    let ruby_classes: std::collections::HashSet<&str> = known_owners
+        .iter()
+        .filter(|(l, _)| l == "ruby")
+        .map(|(_, o)| o.as_str())
+        .chain(
+            facts
+                .iter()
+                .filter(|f| f.language == "ruby")
+                .flat_map(|f| f.classes.iter())
+                .map(|c| c.class_qn.rsplit("::").next().unwrap_or(&c.class_qn)),
+        )
+        .collect();
+
     // Owner type -> its declared bases, for walking the inheritance
     // chain when a method is inherited rather than declared. Seeded from
     // class records where the plugin writes them (Python), because a
@@ -2065,8 +2103,20 @@ pub fn resolve(
         // Ruby's class records serve framework base matching; its
         // methods already carry their class's bases here, and reading
         // the records too moved bare calls between same-named members
-        // of a class and its base (rubygems `render_forbidden`).
+        // of a class and its base (rubygems `render_forbidden`). Only a
+        // class with no method of its own (`class Mid < Base; end`), whose
+        // bases nothing else carries, is read from its record.
         if f.language == "ruby" {
+            for c in &f.classes {
+                let owner = c.class_qn.rsplit("::").next().unwrap_or(&c.class_qn);
+                let key = (f.language.clone(), owner.to_string());
+                if !known_owners.contains(&key) {
+                    let slot = bases_by_owner.entry(key).or_default();
+                    for b in &c.base_types {
+                        push_bare_base(slot, b);
+                    }
+                }
+            }
             continue;
         }
         for c in &f.classes {
@@ -2642,6 +2692,13 @@ pub fn resolve(
             let _sp_file = cgg_core::profile::span("xfile::per-file");
             let mut out = CrossFileOutput::default();
             let lang = facts.language.clone();
+            // PHP: `$this-><name>` of every property with a written type.
+            let php_typed_fields: std::collections::HashSet<&str> = facts
+                .local_types
+                .iter()
+                .filter(|_| lang == "php")
+                .map(|lt| lt.var_name.as_str())
+                .collect();
             // Zig: an `@import` bound to no name of its own
             // (`const f = @import("x.zig").f;`) still makes the file one
             // that imports, for step 1d's gate.
@@ -4169,6 +4226,7 @@ pub fn resolve(
                             &qn_collisions,
                             &multi_file_qns,
                             &file_pkgs,
+                            &php_pkgs,
                             &overloads,
                             &unique_owners,
                             &mut refused_module,
@@ -4466,7 +4524,18 @@ pub fn resolve(
                         // package's, or outside the tree).
                         || (lang == "go"
                             && refused_module.is_none()
-                            && external.is_none()) =>
+                            && external.is_none())
+                        // Ruby: a class of the tree may answer a method no
+                        // `def` in it shows (`method_missing`, a mixin at
+                        // run time). An object of a class the tree does not
+                        // declare, or whose base it does not (`User <
+                        // ActiveRecord::Base`), has that library's.
+                        || (lang == "ruby"
+                            && ruby_chain_in_tree(
+                                &r.receiver_hint,
+                                &ruby_classes,
+                                &bases_by_owner,
+                            )) =>
                     {
                         facts
                             .untyped_receivers
@@ -4525,6 +4594,7 @@ pub fn resolve(
                                     &qn_collisions,
                                     &multi_file_qns,
                                     &file_pkgs,
+                                    &php_pkgs,
                                     &overloads,
                                     &unique_owners,
                                     &mut m2,
@@ -4579,6 +4649,15 @@ pub fn resolve(
                     } else {
                         resolved
                     };
+                let resolved = resolved.or_else(|| {
+                    (lang == "php"
+                        && external.is_none()
+                        && refused_module.is_none()
+                        && !php_typed_fields.contains(r.receiver_hint.as_str()))
+                    .then(|| php_lone_method(graph, r, caller_qn, &by_simple, &stub_ids))
+                    .flatten()
+                    .map(|c| vec![c])
+                });
                 // An overload set (or any several candidates) the call's
                 // argument count can tell apart.
                 // Several lookups keep one callable per qualified name
@@ -8108,6 +8187,77 @@ const IMPORT_NAMED_BY_NAME_LANGS: &[&str] = &[
     "php",
 ];
 
+/// PHP: the one method of the tree an untyped receiver's call can name
+/// (`$helper->describe()`, `$row->owner->label()`), as a guess by name.
+///
+/// PHP programs hold more objects of their libraries' classes than most,
+/// so several same-named methods bind nothing: only a name one class of
+/// the tree declares, callable from here (never another class's `private`
+/// or `protected` method), and not one PHP's own classes answer
+/// (`stdlib::PHP_UNTYPED_BUILTIN_METHODS`). The caller rules out a
+/// receiver whose declared type the tree does not know.
+fn php_lone_method(
+    graph: &Graph,
+    r: &cgg_core::RefRecord,
+    caller_qn: Option<&str>,
+    by_simple: &HashMap<(String, String), Vec<CallableId>>,
+    stub_ids: &std::collections::HashSet<CallableId>,
+) -> Option<CallableId> {
+    let path = r.receiver_hint.strip_prefix('$')?;
+    if r.value_ref
+        || r.typed_receiver
+        || !path
+            .split("->")
+            .map(|s| s.trim_end_matches('?'))
+            .all(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        || cgg_core::stdlib::PHP_UNTYPED_BUILTIN_METHODS
+            .contains(&r.name.to_ascii_lowercase().as_str())
+    {
+        return None;
+    }
+    let caller_owner = caller_qn.and_then(owner_from_qn);
+    let methods: Vec<CallableId> = by_simple
+        .get(&("php".to_string(), r.name.clone()))?
+        .iter()
+        .copied()
+        .filter(|c| {
+            graph.callables.get(c).is_some_and(|n| {
+                let owner = owner_from_qn(&n.qualified_name);
+                owner.is_some()
+                    && (owner == caller_owner
+                        || !n
+                            .signature_hint
+                            .split('(')
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .any(|w| matches!(w, "private" | "protected")))
+            })
+        })
+        .collect();
+    match methods.as_slice() {
+        [one] => Some(*one),
+        _ => {
+            // An interface's declaration beside its one implementation.
+            let mut bodies = methods.iter().filter(|c| !stub_ids.contains(c));
+            bodies.next().copied().filter(|_| bodies.next().is_none())
+        }
+    }
+}
+
+/// Whether a Ruby class and everything it inherits or mixes in is
+/// declared in the tree.
+fn ruby_chain_in_tree(
+    class: &str,
+    ruby_classes: &std::collections::HashSet<&str>,
+    bases_by_owner: &HashMap<(String, String), Vec<String>>,
+) -> bool {
+    let class = crate::names::split_last_segment(class).map_or(class, |(_, c)| c);
+    with_ancestors("ruby", vec![class.to_string()], bases_by_owner)
+        .iter()
+        .all(|c| ruby_classes.contains(c.as_str()))
+}
+
 /// Whether an import the file writes for `name` vouches for `callee`,
 /// a definition found by name alone: it names the callee's qualified
 /// path ([`import_names_callee`]); in Rust, it is a path of the caller's
@@ -10547,6 +10697,7 @@ fn try_resolve_ref(
     multi_file_qns: &std::collections::HashSet<(String, String)>,
     // The package or namespace each file declares first (`FileFacts::packages`).
     file_pkgs: &HashMap<FileId, String>,
+    php_pkgs: &HashMap<CallableId, &str>,
     // `(file, qualified name)` → the overload set it declares.
     overloads: &HashMap<(FileId, &str), Vec<CallableId>>,
     // Owner names one declaration site owns (see `unique_owner_names`).
@@ -10581,6 +10732,7 @@ fn try_resolve_ref(
     let copy_scope = CopyScope {
         caller_file,
         file_pkgs,
+        php_pkgs,
         direct_imports,
         unqualified_prefixes,
         fanout_cap,

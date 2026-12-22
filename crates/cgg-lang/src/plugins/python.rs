@@ -144,6 +144,11 @@ impl LanguagePlugin for PythonPlugin {
         out.exports = py_dunder_all(tree, source);
         retain_scoped_value_refs(&mut out);
         type_keyed_handlers(&mut out, tree.root_node(), source);
+        crate::keyed_objects::record(&mut out, tree.root_node(), source, &|v| {
+            (v.kind() == "call")
+                .then(|| constructor_type(v.child_by_field_name("function")?, source))
+                .flatten()
+        });
         out
     }
 }
@@ -270,7 +275,7 @@ fn subscript_key(receiver: &str) -> Option<String> {
 
 /// The text of a plain string literal (`"plan"`, `'plan'`): no
 /// prefix, interpolation or concatenation.
-fn plain_string(n: Node, source: &[u8]) -> Option<String> {
+pub(crate) fn plain_string(n: Node, source: &[u8]) -> Option<String> {
     if n.kind() != "string" {
         return None;
     }
@@ -1028,6 +1033,7 @@ impl<'a> Walker<'a> {
 
         self.record_wrapper_decorators(node, &simple);
         self.record_splat_params(node);
+        self.record_container_defaults(node);
         self.facts.definitions.push(DefRecord {
             simple_name: simple,
             qualified_name: qn,
@@ -1127,6 +1133,55 @@ impl<'a> Walker<'a> {
                 start_byte: params.end_byte() as u32,
                 end_byte: func.end_byte() as u32,
             });
+        }
+    }
+
+    /// `def f(opts={})`: nothing declares the parameter's type, but its
+    /// default says what the body may do with it. A call of a method the
+    /// container has (`opts.get`) is the container's; any other
+    /// (`opts.describe()`) keeps the untyped reading. Only for a name the
+    /// function binds nowhere else.
+    fn record_container_defaults(&mut self, func: Node) {
+        let (Some(params), Some(body)) = (
+            func.child_by_field_name("parameters"),
+            func.child_by_field_name("body"),
+        ) else {
+            return;
+        };
+        let mut c = params.walk();
+        let typed: Vec<(String, &'static str)> = params
+            .named_children(&mut c)
+            .filter(|p| p.kind() == "default_parameter")
+            .filter_map(|p| {
+                let id = p.child_by_field_name("name")?;
+                let ty = self.container_literal_type(p.child_by_field_name("value")?)?;
+                Some((self.text(id).to_string(), ty))
+            })
+            .filter(|(name, _)| python_binding_count(func, name, self.source) == 1)
+            .collect();
+        if typed.is_empty() {
+            return;
+        }
+        let mut stack = vec![body];
+        while let Some(n) = stack.pop() {
+            if n.kind() == "attribute"
+                && let (Some(o), Some(m)) = (
+                    n.child_by_field_name("object"),
+                    n.child_by_field_name("attribute"),
+                )
+                && o.kind() == "identifier"
+                && let Some((name, ty)) = typed.iter().find(|(t, _)| t == self.text(o))
+                && cgg_core::stdlib::is_py_container_method(ty, self.text(m))
+            {
+                self.facts.scoped_types.push(cgg_core::ScopedType {
+                    name: name.clone(),
+                    type_name: ty.to_string(),
+                    start_byte: n.start_byte() as u32,
+                    end_byte: n.end_byte() as u32,
+                });
+            }
+            let mut c = n.walk();
+            stack.extend(n.named_children(&mut c));
         }
     }
 

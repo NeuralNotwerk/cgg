@@ -1054,6 +1054,14 @@ pub struct FileFacts {
     /// file returns by name (`return f`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub module_returns: Vec<(String, String)>,
+    /// PHP: the fully qualified name of each trait the file declares. A
+    /// trait's method comes before an inherited one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub php_traits: Vec<String>,
+    /// The objects a file keeps in dicts it builds (see [`KeyedObject`]).
+    /// Python only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyed_objects: Vec<KeyedObject>,
     /// Lua: the dotted paths under a host global
     /// ([`crate::stdlib::LUA_HOST_GLOBALS`]) this file writes, as written
     /// less a leading `_G.` (`kong.db` for `kong.db = DB.new()`,
@@ -1679,6 +1687,26 @@ pub struct LocalType {
     pub type_module: String,
 }
 
+/// One value of a dict the file builds: `AGENTS = {"writer": Writer()}`,
+/// `self.agents["editor"] = Editor()`. A call through the dict
+/// (`AGENTS[name].run()`) reaches the classes of its values.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyedObject {
+    /// The dict as written: `AGENTS`, `self.agents`.
+    pub container: String,
+    /// The string key; `None` for a key cgg cannot read, which may be any
+    /// (a variable, a comprehension's).
+    pub key: Option<String>,
+    /// The class constructed there; empty when the value may be anything.
+    pub class: String,
+    /// The span the name means this dict in: the module, the function, or
+    /// for `self.x` the class.
+    pub start_byte: u32,
+    pub end_byte: u32,
+    /// Bound at module level, so another file may import it.
+    pub module_level: bool,
+}
+
 /// A typed binding declared at module, file or package level (see
 /// [`FileFacts::module_types`]). It is the binding a name means inside a
 /// callable only where no local or parameter of that callable binds the
@@ -1929,6 +1957,8 @@ impl FileFacts {
             ns_hidden: HashMap::new(),
             ns_members: std::collections::HashSet::new(),
             module_returns: Vec::new(),
+            php_traits: Vec::new(),
+            keyed_objects: Vec::new(),
             host_global_writes: Vec::new(),
             import_lists: Vec::new(),
             member_aliases: Vec::new(),
