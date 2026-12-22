@@ -403,6 +403,7 @@ impl FrameworkRule {
             || !rules::member_sources_for(&self.id, &self.language).is_empty()
             || !rules::signature_methods_for(&self.id, &self.language).is_empty()
             || !rules::parameter_annotations_for(&self.id, &self.language).is_empty()
+            || rules::OBJECT_MEMBERS.iter().any(|m| m.id == self.id)
             || !rules::container_attributes_for(&self.id, &self.language).is_empty()
             || !rules::markup_kinds_for(&self.id, &self.language).is_empty()
             || rules::FILE_ROUTERS

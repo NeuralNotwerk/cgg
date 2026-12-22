@@ -86,6 +86,7 @@ pub mod inheritance_scope;
 pub mod inversify;
 pub mod java_lombok;
 pub mod jinja;
+pub mod js_framework_roots;
 pub mod js_server_shapes;
 pub mod jsp;
 pub mod jsx_components;

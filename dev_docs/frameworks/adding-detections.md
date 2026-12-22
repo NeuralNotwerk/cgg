@@ -48,8 +48,12 @@ How evidence is counted (`Detection::scan`):
 
 - `detect` compares import paths segment by segment, ignoring case only
   in languages that do (`rules::IMPORTS_IGNORE_CASE`). A runtime scheme
-  (`bun:test`) is no evidence for the package of that name, and `npm:`
-  and `jsr:` specifiers name theirs.
+  (`bun:test`) is no evidence for the package of that name; `npm:` and
+  `jsr:` specifiers and module-CDN URLs (`https://esm.sh/hono@4`,
+  `https://deno.land/x/oak@v12/mod.ts`) name theirs.
+- A JS/TS member a framework calls by its place in an options object
+  (`{ label, click() {} }`) is a row of `rules::OBJECT_MEMBERS`, not a
+  registrar.
 - `detect_calls` ignores a bare call of a function the file defines; a
   rule in `rules::detect_calls_bare_only` ignores receiver calls too
   (zod's `x.describe()` is no test).

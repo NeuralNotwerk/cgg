@@ -1983,6 +1983,12 @@ static PREFIX_OPTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\bprefix\s*:\s*["'`](/[^"'`$\s]*)["'`]"#).unwrap());
 
 fn register_prefixes(whole: &str, out: &mut Vec<ViewRef>) {
+    // What every `register(…)` of the file loads, prefixed or not.
+    let registered: Vec<&str> = REGISTER_CALL
+        .find_iter(whole)
+        .filter_map(|m| whole[m.end()..].split([',', ')']).next())
+        .map(str::trim)
+        .collect();
     for m in REGISTER_CALL.find_iter(whole) {
         let open = m.end() - 1;
         let Some(close) = matching_close(whole, open) else {
@@ -2021,8 +2027,49 @@ fn register_prefixes(whole: &str, out: &mut Vec<ViewRef>) {
             let head = first.split('.').next().unwrap_or(first);
             let lines = uses_of(whole, 0, head);
             out.push(mount_ref(whole, start, &p, None, &lines, Some(first)));
+            // A plugin function of this file, registered once: its routes
+            // are under the prefix.
+            if registered.iter().filter(|n| **n == first).count() == 1
+                && let Some((from, to)) = function_span(whole, first)
+            {
+                out.push(mount_ref(
+                    whole,
+                    from,
+                    &p,
+                    Some(line_at(whole, to)),
+                    &[],
+                    None,
+                ));
+            }
         }
     }
+}
+
+/// The byte span of the one JS/TS function `name` declares in the file
+/// (`async function v1(app) { … }`, `const v1 = async (app) => { … }`),
+/// through its body's closing brace.
+fn function_span(whole: &str, name: &str) -> Option<(usize, usize)> {
+    let name = regex::escape(name);
+    let decl = Regex::new(&format!(
+        r"(?m)^\s*(?:export\s+(?:default\s+)?)?(?:(?:async\s+)?function\s+{name}\s*\(|(?:const|let|var)\s+{name}\s*(?::[^=\n]+)?=\s*(?:async\s*)?(?:function\b[^(\n]*)?\()"
+    ))
+    .ok()?;
+    let mut found = decl.find_iter(whole);
+    let m = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    let params = matching_close(whole, m.end() - 1)?;
+    // The body, past a return type or an arrow; an expression body
+    // (`=> app.get(…)`) has no brace before its first call.
+    let tail = whole.get(params + 1..)?;
+    let brace = tail.find('{')?;
+    if tail[..brace].contains([';', '(']) {
+        return None;
+    }
+    let end = matching_close(whole, params + 1 + brace)?;
+    let from = m.start() + m.as_str().len() - m.as_str().trim_start().len();
+    Some((from, end))
 }
 
 /// Verbs that open a route group, whose path, when computed, leaves the
