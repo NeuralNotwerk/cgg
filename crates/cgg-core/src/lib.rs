@@ -61,7 +61,7 @@ pub use facts::{
     DEFAULT_EXPORT_ATTR, DEREF_SUFFIX, DYN_MEMBERS_OF, DYN_MODULE_LOADERS, DefRecord,
     DefVariant, DynUse, ExportRecord, FRIEND_ATTR, FieldType, FileFacts, FnMacro,
     FunctionReturn, GENERATED_OWNER_ATTR, HASKELL_TYPECLASS_MEMBER_ATTR, HandlerFactory,
-    ImportList, ImportRecord, LocalBinding, LocalType, MODULE_SCOPE_ATTR,
+    ImportList, ImportRecord, InlineModule, LocalBinding, LocalType, MODULE_SCOPE_ATTR,
     MODULE_SCOPE_DEF_INDEX, MacroAlias, MacroInvocation, ManifestDeps, ManifestTarget,
     MarkupBinding, MemberAlias, MemberPtrTake, ModuleType, NameMention,
     OBJC_SELECTOR_RECEIVER, OPTION_PAYLOAD_SUFFIX, PARTIAL_DECLARATION, QUALIFIER_SLOT,

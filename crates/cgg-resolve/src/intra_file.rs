@@ -766,6 +766,57 @@ pub(crate) fn julia_module_sees(
         })
 }
 
+/// The candidates for a bare Rust name that the inline modules of the file
+/// leave in scope at `rref` (`RustModules::in_scope`). Macros, code a macro
+/// generated, and calls inside it have no module of their own to judge by
+/// and pass through.
+fn rust_in_scope<'f>(
+    facts: &'f FileFacts,
+    modules: &crate::rust_modules::RustModules<'_>,
+    nesting: &Nesting,
+    candidates: Vec<Candidate<'f>>,
+    enclosing: Option<usize>,
+    rref: &cgg_core::RefRecord,
+) -> Vec<Candidate<'f>> {
+    use crate::rust_modules::scoped_by_module;
+    if candidates.is_empty()
+        || !candidates
+            .iter()
+            .all(|(_, d)| scoped_by_module(&d.attributes))
+        || enclosing.is_some_and(|i| !scoped_by_module(&facts.definitions[i].attributes))
+    {
+        return candidates;
+    }
+    // A function nested in another is an item of that function's body, not
+    // of the module; one whose function does not hold the site is a last
+    // resort, for a name no `use` brings (the lexical scoping marks it).
+    let site = rref.site_byte;
+    let (local, items): (Vec<Candidate>, Vec<Candidate>) = candidates
+        .into_iter()
+        .partition(|(i, _)| nesting.parent[*i as usize].is_some());
+    let around: Vec<Candidate> = local
+        .iter()
+        .copied()
+        .filter(|(i, _)| {
+            nesting.parent[*i as usize].is_some_and(|p| {
+                let p = &facts.definitions[p];
+                p.start_byte <= site && site < p.end_byte
+            })
+        })
+        .collect();
+    if !around.is_empty() {
+        return around;
+    }
+    let def = |c: Candidate<'f>| (c.1.start_byte, c.1.qualified_name.as_str());
+    if let Some(found) = modules.in_scope(&items, def, &rref.name, site) {
+        return found;
+    }
+    if local.is_empty() || modules.imports_name(&rref.name, site) {
+        return Vec::new();
+    }
+    local
+}
+
 /// Lua: where a `local` function's binding comes into scope, `None` for
 /// any other definition. `local function f` is in scope from its own
 /// start (its body may recurse); `local f = function … end` only after the
@@ -1091,6 +1142,7 @@ pub fn link_file_with_cap(
 
     let locals = crate::scope::FileLocals::build(facts);
     let nesting = Nesting::build(&facts.definitions);
+    let rust_modules = crate::rust_modules::RustModules::build(facts);
     let spans = SpanIndex::build(&facts.definitions);
     // Built on the first `self`/`this` call that needs it.
     let file_classes: std::cell::OnceCell<FileClasses> = std::cell::OnceCell::new();
@@ -1216,6 +1268,19 @@ pub fn link_file_with_cap(
                 .filter(|(_, d)| d.simple_name == rref.name)
                 .map(|(i, _)| i as u32)
                 .collect();
+            let matches = match &rust_modules {
+                Some(m) => {
+                    let named = matches
+                        .into_iter()
+                        .map(|i| (i, &facts.definitions[i as usize]))
+                        .collect();
+                    rust_in_scope(facts, m, &nesting, named, enclosing, rref)
+                        .into_iter()
+                        .map(|(i, _)| i)
+                        .collect()
+                }
+                None => matches,
+            };
             if let [cand_idx] = matches.as_slice() {
                 let dst_def = &facts.definitions[*cand_idx as usize];
                 // Anything but a closure bound to the same simple name is
@@ -1558,6 +1623,18 @@ pub fn link_file_with_cap(
             methods_out_of_scope += (before - candidates.len()) as u32;
         }
 
+        // Rust: an inline module sees its own items and what its `use`s
+        // bring, never a sibling module's function, nor one of the module
+        // around it.
+        if rref.receiver_hint.is_empty()
+            && !rref.dot_call
+            && let Some(m) = &rust_modules
+        {
+            let before = candidates.len();
+            candidates = rust_in_scope(facts, m, &nesting, candidates, enclosing, rref);
+            methods_out_of_scope += (before - candidates.len()) as u32;
+        }
+
         // Julia: inside an outer constructor (`Circle(r::Int) =
         // Circle(Float64(r))`) a call of the type's name is another
         // method — the struct's default constructor, which is no callable
@@ -1751,8 +1828,41 @@ pub fn link_file_with_cap(
                 candidates.retain(|(_, d)| encloses(d) == Some(best));
             }
         }
+        // Rust: `super::f()`, `self::a::f()` and `crate::x::f()` written in
+        // an inline module name one path of the tree; a type named bare is
+        // the module's own before one of the same name in another module.
+        let mut rust_path = false;
+        if let Some(m) = &rust_modules
+            && !rh.is_empty()
+            && candidates
+                .iter()
+                .any(|(_, d)| crate::rust_modules::scoped_by_module(&d.attributes))
+        {
+            let written = rref
+                .path_receiver
+                .then(|| m.receiver_path(rh, rref.site_byte))
+                .flatten();
+            let want = written.or_else(|| {
+                (candidates.len() > 1 && rh.starts_with(char::is_uppercase))
+                    .then(|| m.own_path(rh, rref.site_byte))
+            });
+            if let Some(want) = want {
+                let want = format!("{want}::{}", rref.name);
+                let exact: Vec<(u32, &DefRecord)> = candidates
+                    .iter()
+                    .copied()
+                    .filter(|(_, d)| d.qualified_name == want)
+                    .collect();
+                if !exact.is_empty() {
+                    candidates = exact;
+                    rust_path = true;
+                }
+            }
+        }
         let is_self = rh == "self" || rh == "Self" || rh == "cls" || rh == "this";
-        if is_self {
+        if rust_path {
+            // Settled by the path above.
+        } else if is_self {
             // `self`/`Self`-qualified call. The owner is the *enclosing
             // method's* type. We resolve it from the enclosing definition,
             // but that owner is **derived** (and wrong when the enclosing

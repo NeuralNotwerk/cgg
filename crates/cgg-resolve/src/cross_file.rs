@@ -1500,11 +1500,7 @@ pub const DEFAULT_FANOUT_CAP: usize = 5;
 /// resolved edge set, and that belongs in a change measured on its
 /// own rather than folded into this one.
 fn rust_own_module(facts: &FileFacts, crate_root: &str) -> String {
-    // No definition to read it from (a `mod.rs` that only declares and
-    // re-exports): the module the plugin derived from the file's place.
-    if facts.definitions.is_empty()
-        && let Some(m) = facts.module_path.as_deref().filter(|m| !m.is_empty())
-    {
+    if let Some(m) = facts.module_path.as_deref().filter(|m| !m.is_empty()) {
         return m.to_string();
     }
     let mut prefix: Option<Vec<&str>> = None;
@@ -1536,7 +1532,11 @@ fn rust_own_module(facts: &FileFacts, crate_root: &str) -> String {
 /// (`ImportRecord` is documented as "not yet interpreted"); resolution
 /// is this crate's job. Any other leading segment (an external crate,
 /// or a sibling module named literally) is left untouched.
-fn rewrite_rust_use_path(path: &str, crate_root: &str, own_module: &str) -> String {
+pub(crate) fn rewrite_rust_use_path(
+    path: &str,
+    crate_root: &str,
+    own_module: &str,
+) -> String {
     if let Some(rest) = path.strip_prefix("crate::") {
         return format!("{crate_root}::{rest}");
     }
@@ -2264,6 +2264,7 @@ pub fn resolve(
             })
             .unwrap_or_else(|| "crate".to_string());
         let own_module = rust_own_module(f, &crate_root);
+        let inline = crate::rust_modules::RustModules::build(f);
         for imp in &f.imports {
             if imp.kind != "pub-use" && imp.kind != "use" {
                 continue;
@@ -2280,15 +2281,26 @@ pub fn resolve(
             } else {
                 imp.alias.clone()
             };
+            // The module the `use` is written in: an inline `mod prelude {
+            // pub use … }` exports under its own path.
+            let in_module = inline
+                .as_ref()
+                .map_or_else(|| own_module.clone(), |m| m.import_module(imp));
             if imp.kind == "pub-use" {
                 let alias_qn = format!("{crate_root}::{exported_name}");
-                reexports.insert(("rust".to_string(), alias_qn), target.clone());
+                if in_module == own_module {
+                    reexports.insert(("rust".to_string(), alias_qn), target.clone());
+                } else {
+                    reexports
+                        .entry(("rust".to_string(), alias_qn))
+                        .or_insert_with(|| target.clone());
+                }
                 // The item is exported by the module writing the `pub use`
                 // (`report::views::build` for `pub use model::build;` in
                 // `views/mod.rs`), not only at the crate root. A name the
                 // module defines itself is found before any re-export.
-                let module_qn = format!("{own_module}::{exported_name}");
-                if own_module != crate_root && module_qn != target {
+                let module_qn = format!("{in_module}::{exported_name}");
+                if in_module != crate_root && module_qn != target {
                     reexports
                         .entry(("rust".to_string(), module_qn))
                         .or_insert_with(|| target.clone());
@@ -2303,7 +2315,7 @@ pub fn resolve(
             // type keeps the import-table reading, which binds every
             // `#[cfg]` twin and never leaks into a sibling file. An
             // earlier `pub use` at the crate root wins.
-            let local_qn = format!("{own_module}::{exported_name}");
+            let local_qn = format!("{in_module}::{exported_name}");
             let names_a_module = rust_path_heads.module_paths.contains(&target)
                 && target.rsplit("::").next().is_some_and(|s| {
                     s.starts_with(|c: char| c.is_lowercase() || c == '_')
@@ -2597,6 +2609,7 @@ pub fn resolve(
             let rust_module_for_use = rust_crate_root
                 .as_deref()
                 .map(|cr| rust_own_module(facts, cr));
+            let rust_inline = crate::rust_modules::RustModules::build(facts);
 
             // Variable -> its inferred type, for resolving a call *on an
             // instance* (`agent("prompt")` → `Agent.__call__`). A name
@@ -4538,6 +4551,34 @@ pub fn resolve(
                 // stands in for it, so `--dynamic-dispatch` (and the
                 // dead-code pass, which forces it) fans out from there.
                 let mut crate_narrowed = false;
+                // Rust: a function of another inline module of this file is
+                // out of a bare name's reach unless a `use` brings it.
+                let resolved = match (resolved, &rust_inline) {
+                    (Some(cids), Some(m)) if by_name && r.receiver_hint.is_empty() => {
+                        let kept: Vec<CallableId> = cids
+                            .iter()
+                            .copied()
+                            .filter(|c| {
+                                graph.callables.get(c).is_none_or(|n| {
+                                    n.file != facts.file
+                                        || !crate::rust_modules::scoped_by_module(
+                                            &n.attributes,
+                                        )
+                                        || m.in_scope(
+                                            &[(n.start_byte, n.qualified_name.as_str())],
+                                            |d| d,
+                                            &r.name,
+                                            r.site_byte,
+                                        )
+                                        .is_some()
+                                })
+                            })
+                            .collect();
+                        crate_narrowed = kept.len() < cids.len();
+                        (!kept.is_empty()).then_some(kept)
+                    }
+                    (resolved, _) => resolved,
+                };
                 let resolved = match resolved {
                     Some(cids) if lang == "rust" && !module_certain => {
                         let mut kept: Vec<CallableId> = Vec::with_capacity(cids.len());
@@ -5509,6 +5550,9 @@ fn self_call_doubts<'e>(
 /// come in a fixed order (by the indices of the scoped imports they
 /// see), so output stays deterministic.
 fn scoped_import_views(facts: &FileFacts) -> Option<Vec<FileFacts>> {
+    if let Some(modules) = crate::rust_modules::RustModules::build(facts) {
+        return rust_module_views(facts, &modules);
+    }
     let scoped: Vec<usize> = facts
         .imports
         .iter()
@@ -5529,26 +5573,63 @@ fn scoped_import_views(facts: &FileFacts) -> Option<Vec<FileFacts>> {
             .collect();
         groups.entry(key).or_default().push(r.clone());
     }
+    let visible = |key: &Vec<usize>, n: usize| {
+        facts.imports[n].scope.is_none() || key.binary_search(&n).is_ok()
+    };
+    Some(import_views(facts, groups, visible))
+}
+
+/// One view of `facts` per group of call sites, holding the imports
+/// `visible` admits for the group's key.
+fn import_views<K>(
+    facts: &FileFacts,
+    groups: std::collections::BTreeMap<K, Vec<cgg_core::RefRecord>>,
+    visible: impl Fn(&K, usize) -> bool,
+) -> Vec<FileFacts> {
     let mut base = facts.clone();
     base.references = Vec::new();
     base.imports = Vec::new();
-    Some(
-        groups
-            .into_iter()
-            .map(|(key, references)| {
-                let mut view = base.clone();
-                view.imports = facts
-                    .imports
-                    .iter()
-                    .enumerate()
-                    .filter(|(n, i)| i.scope.is_none() || key.contains(n))
-                    .map(|(_, i)| i.clone())
-                    .collect();
-                view.references = references;
-                view
-            })
-            .collect(),
-    )
+    groups
+        .into_iter()
+        .map(|(key, references)| {
+            let mut view = base.clone();
+            view.imports = facts
+                .imports
+                .iter()
+                .enumerate()
+                .filter(|(n, _)| visible(&key, *n))
+                .map(|(_, i)| i.clone())
+                .collect();
+            view.references = references;
+            view
+        })
+        .collect()
+}
+
+/// [`scoped_import_views`] of a Rust file with inline modules: a call site
+/// sees the `use`s of its own module, not those of the module around it
+/// unless a glob brings them.
+fn rust_module_views(
+    facts: &FileFacts,
+    modules: &crate::rust_modules::RustModules<'_>,
+) -> Option<Vec<FileFacts>> {
+    let mut sets = HashMap::new();
+    let mut groups: std::collections::BTreeMap<Vec<usize>, Vec<cgg_core::RefRecord>> =
+        std::collections::BTreeMap::new();
+    for r in &facts.references {
+        let key: &Vec<usize> = sets
+            .entry(modules.place(r.site_byte))
+            .or_insert_with(|| modules.imports_at(r.site_byte));
+        match groups.get_mut(key) {
+            Some(g) => g.push(r.clone()),
+            None => {
+                groups.insert(key.clone(), vec![r.clone()]);
+            }
+        }
+    }
+    Some(import_views(facts, groups, |key, n| {
+        key.binary_search(&n).is_ok()
+    }))
 }
 
 /// C++ virtual calls and indexed member-pointer tables.
