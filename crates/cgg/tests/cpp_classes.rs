@@ -57,3 +57,68 @@ fn a_header_of_structs_with_inline_methods_is_cpp() {
         assert_eq!(edges(&[("a.h", h), user]), ["c -> P::wait high"], "{h}");
     }
 }
+
+#[test]
+fn a_base_chain_passes_through_classes_with_no_member() {
+    let e = edges(&[(
+        "a.cpp",
+        r#"
+struct Base { void run(){} };
+struct Mid : Base {};
+struct Leaf : Mid { void c(){ run(); } };
+struct Zz { void run(){} };
+void f() { Leaf l; l.run(); Mid m; m.run(); }
+"#,
+    )]);
+    assert_eq!(
+        e,
+        [
+            "Leaf::c -> Base::run high",
+            "f -> Base::run high",
+            "f -> Base::run high",
+        ]
+    );
+    // A macro in the class head, a template base, virtual and second bases,
+    // a namespace.
+    let e = edges(&[
+        (
+            "a.h",
+            r#"
+namespace n {
+struct Other { void no(){} };
+struct Base { void run(){} };
+template <class T> struct Tpl : public Other, public virtual Base {};
+class MY_EXPORT Mid final : public Tpl<int> {};
+}
+struct Zz { void run(){} };
+"#,
+        ),
+        (
+            "b.cpp",
+            "#include \"a.h\"\nvoid f() { n::Mid m; m.run(); }\n",
+        ),
+    ]);
+    assert_eq!(e, ["f -> n::Base::run high"]);
+}
+
+#[test]
+fn a_second_class_of_the_name_keeps_a_typed_receiver_uncertain() {
+    let files = |other: &str| {
+        edges(&[
+            (
+                "a.h",
+                "namespace a { struct Ref { bool ok(){ return true; } }; }\n",
+            ),
+            ("b.h", other),
+            (
+                "c.cpp",
+                "#include \"a.h\"\n#include \"b.h\"\nvoid f(a::Ref r){ r.ok(); }\n",
+            ),
+        ])
+    };
+    assert_eq!(files("struct Q {};\n"), ["f -> a::Ref::ok high"]);
+    assert_eq!(
+        files("namespace b { struct Ref {}; }\n"),
+        ["f -> a::Ref::ok medium"]
+    );
+}

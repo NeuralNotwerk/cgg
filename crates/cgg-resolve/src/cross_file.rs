@@ -2052,6 +2052,8 @@ pub fn resolve(
                     Some((_, owner)) => owner,
                     None => continue,
                 }
+            } else if f.language == "cpp" {
+                cpp_class_name(&c.class_qn)
             } else {
                 match c.class_qn.rsplit('.').next() {
                     Some(owner) => owner,
@@ -5593,12 +5595,16 @@ fn cpp_virtual_dispatch(
                     .entry((f.language.clone(), owner.to_string()))
                     .or_default();
                 for b in &d.base_types {
-                    let bare = b.split(['<', '[']).next().unwrap_or(b).trim();
-                    let bare = bare.rsplit(['.', ':', '\\']).next().unwrap_or(bare);
-                    if !bare.is_empty() && !slot.iter().any(|x| x == bare) {
-                        slot.push(bare.to_string());
-                    }
+                    push_bare_base(slot, b);
                 }
+            }
+        }
+        for c in f.classes.iter().filter(|c| !c.base_types.is_empty()) {
+            let slot = bases_by_owner
+                .entry((f.language.clone(), cpp_class_name(&c.class_qn).to_string()))
+                .or_default();
+            for b in &c.base_types {
+                push_bare_base(slot, b);
             }
         }
         for t in &f.member_ptr_takes {
@@ -8568,7 +8574,8 @@ fn unique_owner_names(graph: &Graph) -> std::collections::HashSet<(String, Strin
 /// reads from class declarations: from `ClassDecl` records, or from
 /// `class-bases` view refs (`cgg_lang::plugins::CLASS_BASES_KIND`, simple
 /// names, a Swift full path).
-const MEMBERLESS_CLASS_DECL_LANGS: &[&str] = &["java", "csharp", "kotlin", "python"];
+const MEMBERLESS_CLASS_DECL_LANGS: &[&str] =
+    &["java", "csharp", "kotlin", "python", "cpp"];
 const MEMBERLESS_CLASS_VIEW_LANGS: &[&str] =
     &["javascript", "typescript", "dart", "swift"];
 
@@ -8584,7 +8591,7 @@ fn unique_owner_names_with(
 ) -> std::collections::HashSet<(String, String)> {
     // One declaration site: an owner path, and the file or directory
     // where the language needs one (see above).
-    type Site<'g> = (&'g str, Option<&'g std::path::Path>);
+    type Site<'g> = (std::borrow::Cow<'g, str>, Option<&'g std::path::Path>);
     fn site_of<'g>(
         graph: &'g Graph,
         lang: &str,
@@ -8593,11 +8600,16 @@ fn unique_owner_names_with(
     ) -> Site<'g> {
         let file_path = || graph.files.get(&file).map(|f| f.path.as_path());
         match lang {
-            "java" | "kotlin" | "groovy" | "python" | "cpp" | "ruby" | "objc" => {
-                (path, None)
+            // An out-of-line member spells its class's template arguments
+            // (`Box<T>::get`), the class itself does not.
+            "cpp" if path.contains('<') => {
+                (crate::cpp_scope::without_template_args(path).into(), None)
             }
-            "go" | "csharp" => (path, file_path().and_then(|p| p.parent())),
-            _ => (path, file_path()),
+            "java" | "kotlin" | "groovy" | "python" | "cpp" | "ruby" | "objc" => {
+                (path.into(), None)
+            }
+            "go" | "csharp" => (path.into(), file_path().and_then(|p| p.parent())),
+            _ => (path.into(), file_path()),
         }
     }
     fn note<'g>(
@@ -8611,7 +8623,7 @@ fn unique_owner_names_with(
                 v.insert(Some(site));
             }
             std::collections::hash_map::Entry::Occupied(mut o) => {
-                if o.get().is_some_and(|s| s != site) {
+                if o.get().as_ref().is_some_and(|s| *s != site) {
                     o.insert(None);
                 }
             }
@@ -8629,7 +8641,10 @@ fn unique_owner_names_with(
         let path =
             crate::names::split_last_segment(&c.qualified_name).map_or("", |(p, _)| p);
         let site: Site<'_> = if lang == "rust" {
-            (c.qualified_name.split("::").next().unwrap_or(""), None)
+            (
+                c.qualified_name.split("::").next().unwrap_or("").into(),
+                None,
+            )
         } else {
             site_of(graph, lang, path, c.file)
         };
@@ -8649,7 +8664,11 @@ fn unique_owner_names_with(
             continue;
         };
         for path in decls {
-            let owner = path.rsplit(['.', ':']).next().unwrap_or(path);
+            let owner = if lang == "cpp" {
+                cpp_class_name(path)
+            } else {
+                path.rsplit(['.', ':']).next().unwrap_or(path)
+            };
             if owner.is_empty() || owned_in_file.contains(&(f.file, owner)) {
                 continue;
             }
@@ -8660,6 +8679,32 @@ fn unique_owner_names_with(
         .filter(|(_, v)| v.is_some())
         .map(|((l, o), _)| (l.to_string(), o.to_string()))
         .collect()
+}
+
+/// The name of a C++ class as its members' owner reads
+/// (`names::owner_from_qn`): the last segment of its path, template
+/// arguments dropped (`a::Box<b::T>` → `Box`).
+pub(crate) fn cpp_class_name(class_qn: &str) -> &str {
+    let mut depth = 0usize;
+    let mut start = 0;
+    let mut end = class_qn.len();
+    for (i, c) in class_qn.char_indices() {
+        match c {
+            '<' => {
+                if depth == 0 {
+                    end = i;
+                }
+                depth += 1;
+            }
+            '>' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 => {
+                start = i + 1;
+                end = class_qn.len();
+            }
+            _ => {}
+        }
+    }
+    class_qn[start..end].trim()
 }
 
 /// What the tree says about owners (types, classes, modules), for judging

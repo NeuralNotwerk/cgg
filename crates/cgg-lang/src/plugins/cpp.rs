@@ -210,6 +210,15 @@ impl<'a> CppWalker<'a> {
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
                 let class_bases = super::attrs::base_types(node, self.source);
+                // A forward declaration (`class X;`) or an elaborated type
+                // (`struct stat st;`) declares no bases.
+                if !name.is_empty() && node.child_by_field_name("body").is_some() {
+                    self.facts.classes.push(cgg_core::ClassDecl {
+                        class_qn: self.qn(&name),
+                        base_types: class_bases.clone(),
+                        line: node.start_position().row as u32 + 1,
+                    });
+                }
                 if !name.is_empty() {
                     self.scope.push(name.clone());
                     self.class_stack.push(name);
@@ -3163,6 +3172,51 @@ void call_event(Module* m, int i) { (m->*table[i])(0); }
                 .iter()
                 .map(|d| &d.qualified_name)
                 .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn class_declarations_are_recorded_with_their_bases() {
+        let src = r#"
+struct Base { void run(); };
+struct Mid : Base {};
+class Fwd;
+struct stat st;
+namespace a { namespace { class Far final : public virtual b::Mid, private Mix<int> {}; } }
+template <class T> struct Tpl : Base { struct In : Tpl {}; };
+class API_EXPORT Exp : public Base {};
+class __declspec(dllexport) Dll : public Base {};
+class EXPORTED(1) Call : public Base { int n; };
+class alignas(16) Al : public Base {};
+class [[nodiscard]] At : Base {};
+class API Fin final : public Base { void f(); };
+class Outer::Inner : Base {};
+template <> struct Tpl<int> : Mid {};
+"#;
+        let src = super::super::c_family::parse_rewrite(src.as_bytes(), true).unwrap();
+        let f = extract(std::str::from_utf8(&src).unwrap());
+        let got: Vec<String> = f
+            .classes
+            .iter()
+            .map(|c| format!("{}: {}", c.class_qn, c.base_types.join(", ")))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "Base: ",
+                "Mid: Base",
+                "a::(anonymous)::Far: b::Mid, Mix<int>",
+                "Tpl: Base",
+                "Tpl::In: Tpl",
+                "Exp: Base",
+                "Dll: Base",
+                "Call: Base",
+                "Al: Base",
+                "At: Base",
+                "Fin: Base",
+                "Outer::Inner: Base",
+                "Tpl<int>: Mid",
+            ]
         );
     }
 
