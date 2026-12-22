@@ -3301,11 +3301,12 @@ pub fn resolve(
                         match lang.as_str() {
                             // Scala / Java-style: `import pkg.{A,B}` or `import pkg.A`.
                             "scala" | "java" | "kotlin" | "groovy" => {
-                                let renamed = crate::renames::RENAMING_LANGS
-                                    .contains(&lang.as_str())
-                                    .then(|| crate::renames::import_rename(imp))
-                                    .flatten()
-                                    .map(|(alias, _)| alias);
+                                let renamed = (lang == "scala"
+                                    || crate::renames::RENAMING_LANGS
+                                        .contains(&lang.as_str()))
+                                .then(|| crate::renames::import_rename(imp))
+                                .flatten()
+                                .map(|(alias, _)| alias);
                                 if let Some(idx) = path.rfind('.') {
                                     let prefix = &path[..idx];
                                     let suffix = &path[idx + 1..];
@@ -11790,24 +11791,31 @@ fn try_resolve_ref(
                     return Some(ids);
                 }
             }
-            // `(object, the package it is imported from)`.
-            let mut owners: Vec<(&str, &str)> = Vec::new();
+            // `(object, the package it is imported from, the member)`: the
+            // member an import renames (`import a.F.{s => t}`) is the one
+            // its path names.
+            let mut owners: Vec<(&str, &str, &str)> = Vec::new();
             if let Some(paths) = direct_imports.get(&r.name) {
                 for path in paths {
-                    if let Some((obj_path, _)) = path.rsplit_once('.')
+                    if let Some((obj_path, member)) = path.rsplit_once('.')
                         && let Some((pkg, o)) = obj_path.rsplit_once('.')
                     {
-                        owners.push((o, pkg));
+                        owners.push((o, pkg, member));
                     }
                 }
             }
+            let explicit = owners.len();
             for p in unqualified_prefixes {
                 if let Some((pkg, o)) = p.rsplit_once('.') {
-                    owners.push((o, pkg));
+                    owners.push((o, pkg, &r.name));
                 }
             }
             let mut found: Vec<CallableId> = Vec::new();
-            for (o, pkg) in owners {
+            for (i, (o, pkg, member)) in owners.into_iter().enumerate() {
+                // An explicit import hides what a wildcard one brings.
+                if i >= explicit && !found.is_empty() {
+                    break;
+                }
                 // The object the import names lives in that package: a
                 // same-named class elsewhere (`case class Cast` beside
                 // `object Cast`) is not it.
@@ -11827,14 +11835,14 @@ fn try_resolve_ref(
                     })
                 };
                 let ids = by_owner_method
-                    .get(&(lang.to_string(), o.to_string(), r.name.clone()))
+                    .get(&(lang.to_string(), o.to_string(), member.to_string()))
                     .map(|v| v.iter().copied().filter(in_pkg).collect::<Vec<_>>())
                     .filter(|v| !v.is_empty())
                     .or_else(|| {
                         resolve_via_bases(
                             lang,
                             o,
-                            &r.name,
+                            member,
                             by_owner_method,
                             bases_by_owner,
                         )
@@ -21990,11 +21998,7 @@ mod tests {
         let caller = mfile(
             "ui/Page.scala",
             &["Page::show"],
-            vec![import(
-                "import",
-                "org.json4s.JsonMethods.{compact,render}",
-                "",
-            )],
+            vec![import("import", "org.json4s.JsonMethods.render", "")],
         );
         let (dsts, why) = module_case_each(
             "scala",

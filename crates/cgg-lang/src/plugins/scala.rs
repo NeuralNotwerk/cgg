@@ -488,19 +488,6 @@ impl<'a> ScalaWalker<'a> {
     }
 
     fn record_import(&mut self, node: Node) {
-        // tree-sitter-scala flattens the import: `import a.b.{X,Y}` =>
-        // `import` `a` `.` `b` `.` `namespace_selectors{X,Y}`. The
-        // simplest reliable reconstruction is the node's own text with
-        // the leading "import" stripped and whitespace collapsed.
-        let raw = self.text(node);
-        let path = raw
-            .trim_start_matches("import")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join("");
-        if path.is_empty() {
-            return;
-        }
         // An import in a block or a class, object or trait body is in
         // scope there only; one at the top of the file (or of a
         // `package p` clause) is the whole file's.
@@ -513,14 +500,29 @@ impl<'a> ScalaWalker<'a> {
                 "with_template_body",
             ],
         );
-        self.facts.imports.push(ImportRecord {
-            scope,
-            kind: "import".into(),
-            path,
-            alias: String::new(),
-            site_line: (node.start_position().row as u32) + 1,
-            site_byte: node.start_byte() as u32,
-        });
+        // tree-sitter-scala flattens the import: `import a.b.{X,Y}` =>
+        // `import` `a` `.` `b` `.` `namespace_selectors{X,Y}`, so its names
+        // are read from its text, one record each.
+        let raw = self.text(node);
+        let lead = raw.find("import").map_or(0, |i| i + "import".len());
+        let records: Vec<ImportRecord> = imported_names(&raw[lead..])
+            .into_iter()
+            .map(|(at, path, alias)| {
+                let at = lead + at;
+                ImportRecord {
+                    scope,
+                    kind: "import".into(),
+                    path,
+                    alias,
+                    site_line: (node.start_position().row
+                        + raw[..at].matches('\n').count())
+                        as u32
+                        + 1,
+                    site_byte: (node.start_byte() + at) as u32,
+                }
+            })
+            .collect();
+        self.facts.imports.extend(records);
     }
 
     fn record_call(&mut self, node: Node) {
@@ -709,6 +711,54 @@ impl<'a> ScalaWalker<'a> {
             .filter(|a| a.kind() == "arguments")
             .map(super::arg_count)
     }
+}
+
+/// Each name an `import` clause list brings in, as `(offset, path, alias)`:
+/// `a.b.{C, D => E}, c._` is `a.b.C`, `a.b.D` as `E`, and `c._`. Scala 3's
+/// `D as E` reads the same; a hidden name (`D => _`) and a `given` selector
+/// bring in none. `_root_.` is dropped.
+fn imported_names(list: &str) -> Vec<(usize, String, String)> {
+    let mut out = Vec::new();
+    let mut add = |at: usize, prefix: &str, selector: &str| {
+        let words: Vec<&str> = selector.split_whitespace().collect();
+        let (name, alias) = match words.as_slice() {
+            [name] => match name.split_once("=>") {
+                Some((n, a)) => (n, a),
+                None => (*name, ""),
+            },
+            [name, "=>" | "as", alias] => (*name, *alias),
+            _ => return,
+        };
+        if name.is_empty() || name == "given" || alias == "_" {
+            return;
+        }
+        let path = format!("{prefix}{name}");
+        let path = path.strip_prefix("_root_.").unwrap_or(&path).to_string();
+        let alias = if path.rsplit('.').next() == Some(alias) {
+            String::new()
+        } else {
+            alias.to_string()
+        };
+        out.push((at, path, alias));
+    };
+    let (mut prefix, mut start) = (String::new(), 0);
+    for (i, c) in list.char_indices().chain([(list.len(), ',')]) {
+        if !matches!(c, '{' | '}' | ',') {
+            continue;
+        }
+        let piece = &list[start..i];
+        let at = start + (piece.len() - piece.trim_start().len());
+        if c == '{' {
+            prefix = piece.split_whitespace().collect();
+        } else {
+            add(at, &prefix, piece);
+            if c == '}' {
+                prefix.clear();
+            }
+        }
+        start = i + 1;
+    }
+    out
 }
 
 /// Whether `node` (an identifier or a field access) stands where an
@@ -1150,5 +1200,25 @@ mod tests {
         let plain = extract_with_refs(src, false);
         assert!(value_refs(&plain).is_empty());
         assert!(plain.data_members.is_empty());
+    }
+
+    #[test]
+    fn an_import_clause_list_is_split_into_names() {
+        let names = |list: &str| -> Vec<String> {
+            imported_names(list)
+                .into_iter()
+                .map(|(at, path, alias)| format!("{at} {path} {alias}").trim_end().into())
+                .collect()
+        };
+        assert_eq!(names("a.b.C"), ["0 a.b.C"]);
+        assert_eq!(names("a.G, a.K"), ["0 a.G", "5 a.K"]);
+        assert_eq!(
+            names("a.b.{C, D => E}, c._"),
+            ["5 a.b.C", "8 a.b.D E", "17 c._"]
+        );
+        assert_eq!(names("a.{D as E}"), ["3 a.D E"]);
+        assert_eq!(names("_root_.a.K"), ["0 a.K"]);
+        // `=> _` hides a name, and `given` names no member.
+        assert_eq!(names("a.{D => _, given, _}"), ["18 a._"]);
     }
 }

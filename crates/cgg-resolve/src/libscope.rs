@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use cgg_core::{
-    FileFacts, RefRecord,
+    FileFacts, ImportRecord, RefRecord,
     graph::Graph,
     ids::{CallableId, FileId},
 };
@@ -98,7 +98,7 @@ struct ScalaImports {
     wild: Vec<String>,
     /// Imports written in a block or a class body, by the span they are
     /// in scope in (`ImportRecord::scope`); not in `exact` or `wild`.
-    scoped: Vec<((u32, u32), String)>,
+    scoped: Vec<((u32, u32), ImportRecord)>,
 }
 
 impl ScalaImports {
@@ -118,8 +118,8 @@ impl ScalaImports {
             wild: self.wild.clone(),
             scoped: Vec::new(),
         };
-        for (_, path) in around {
-            scala_import(path, &mut im);
+        for (_, imp) in around {
+            scala_import(imp, &mut im);
         }
         std::borrow::Cow::Owned(im)
     }
@@ -826,8 +826,8 @@ impl<'a> LibIndex<'a> {
             let mut im = ScalaImports::default();
             for imp in f.imports.iter().filter(|i| i.kind == "import") {
                 match imp.scope {
-                    Some(span) => im.scoped.push((span, imp.path.clone())),
-                    None => scala_import(&imp.path, &mut im),
+                    Some(span) => im.scoped.push((span, imp.clone())),
+                    None => scala_import(imp, &mut im),
                 }
             }
             self.scala_imports.insert(f.file, im);
@@ -1152,7 +1152,10 @@ impl<'a> LibIndex<'a> {
         // import is around the site).
         let table = self.scala_imports.get(&file)?;
         if !table.exact.contains_key(head)
-            && !table.scoped.iter().any(|(_, p)| p.contains(head))
+            && !table
+                .scoped
+                .iter()
+                .any(|(_, i)| i.alias == head || i.path.contains(head))
         {
             return None;
         }
@@ -1189,6 +1192,12 @@ impl<'a> LibIndex<'a> {
         // A receiver typed from a value is the class; one written as a
         // name is the object (a companion's members are not the class's).
         let want_object = !r.typed_receiver;
+        // `new KK()` with `import a.{K => KK}` constructs a `K`.
+        let name = if r.name == rh {
+            target.rsplit('.').next().unwrap_or(target)
+        } else {
+            &r.name
+        };
         let mut preferred: Vec<CallableId> = Vec::new();
         let mut other: Vec<CallableId> = Vec::new();
         let mut guessed = false;
@@ -1198,7 +1207,7 @@ impl<'a> LibIndex<'a> {
         // a guess between them; a companion of the other kind is not.
         let (mut ptypes, mut otypes) = (0usize, 0usize);
         for &t in types {
-            let Some((cids, g)) = self.scala_member(t, &r.name) else {
+            let Some((cids, g)) = self.scala_member(t, name) else {
                 continue;
             };
             let is_object = self.scala_types[t].kind == "object";
@@ -2834,29 +2843,12 @@ enum ClassLookup {
     Unknown,
 }
 
-/// One Scala `import` (whitespace removed: `a.b.{X,Y=>Z}`, `a.b._`,
-/// `a.b.*`, `a.b.X`) into the file's table.
-fn scala_import(path: &str, im: &mut ScalaImports) {
-    let path = path.trim();
-    if let Some((prefix, sel)) = path.split_once(".{") {
-        for item in sel.trim_end_matches('}').split(',') {
-            let item = item.trim();
-            match item.split_once("=>") {
-                Some((_, "_")) => {}
-                Some((from, to)) => {
-                    im.exact.insert(
-                        to.trim().to_string(),
-                        format!("{prefix}.{}", from.trim()),
-                    );
-                }
-                None if item == "_" || item == "*" => im.wild.push(prefix.to_string()),
-                None if !item.is_empty() => {
-                    im.exact
-                        .insert(item.to_string(), format!("{prefix}.{item}"));
-                }
-                None => {}
-            }
-        }
+/// One Scala import (`a.b.X`, `a.b.X` as `Y`, `a.b._`, `a.b.*`) into the
+/// file's table.
+fn scala_import(imp: &ImportRecord, im: &mut ScalaImports) {
+    let path = imp.path.trim();
+    if !imp.alias.is_empty() {
+        im.exact.insert(imp.alias.clone(), path.to_string());
         return;
     }
     if let Some(prefix) = path.strip_suffix("._").or_else(|| path.strip_suffix(".*")) {
