@@ -513,3 +513,143 @@ fn constructed_handler_objects_enter_their_methods() {
     }
     assert_eq!(got.len(), 8, "{got:#?}");
 }
+
+/// A route written as a constant of another file is that constant's
+/// value, for every language whose registrar arguments are captured.
+#[test]
+fn a_route_constant_of_another_file_is_read() {
+    for (files, want) in [
+        (
+            &[
+                (
+                    "routes/routes.go",
+                    "package routes\nconst (\n\tUsers = \"/users\"\n\tPosts string = \"/posts\"\n)\n",
+                ),
+                (
+                    "other/routes.go",
+                    "package other\nconst Users = \"/wrong\"\n",
+                ),
+                ("local.go", "package main\nconst Local = \"/local\"\n"),
+                (
+                    "main.go",
+                    "package main\nimport (\n\t\"github.com/gin-gonic/gin\"\n\t\"x/routes\"\n)\n\
+                     func users(c *gin.Context) {}\nfunc local(c *gin.Context) {}\nfunc main() {\n\
+                     \tr := gin.Default()\n\tr.GET(routes.Users, users)\n\tr.GET(Local, local)\n\
+                     \tr.POST(routes.Posts, func(c *gin.Context) {})\n}\n",
+                ),
+            ][..],
+            &[
+                "gin::get(\"/users\") -> main.users",
+                "gin::get(\"/local\") -> main.local",
+                "gin::post(\"/posts\") -> main.handler_at_12",
+            ][..],
+        ),
+        (
+            &[
+                (
+                    "paths.js",
+                    "export const USERS = '/users';\nexport const ROUTES = { posts: '/posts' };\n\
+                     export const API = 'https://x.test/a';\n",
+                ),
+                (
+                    "app.js",
+                    "import express from 'express';\nimport { USERS as U, ROUTES, API } from './paths';\n\
+                     import * as P from './paths';\nconst app = express();\nfunction users(q, s) {}\n\
+                     function posts(q, s) {}\nfunction again(q, s) {}\nfunction api(q, s) {}\n\
+                     app.get(U, users);\napp.get(ROUTES.posts, posts);\napp.post(P.USERS, again);\n\
+                     app.get(API, api);\n",
+                ),
+            ],
+            &[
+                "express::get(\"/users\") -> users",
+                "express::get(\"/posts\") -> posts",
+                "express::post(\"/users\") -> again",
+            ],
+        ),
+        (
+            &[
+                ("app/__init__.py", ""),
+                ("app/paths.py", "USERS = \"/users\"\nPOSTS = \"/posts\"\n"),
+                (
+                    "app/main.py",
+                    "from flask import Flask\nfrom app import paths\nfrom app.paths import POSTS\n\
+                     app = Flask(__name__)\ndef users(): pass\ndef posts(): pass\n\
+                     app.add_url_rule(paths.USERS, view_func=users)\n\
+                     app.add_url_rule(POSTS, view_func=posts)\n",
+                ),
+            ],
+            &[
+                "flask::add_url_rule(\"/users\") -> app.main.users",
+                "flask::add_url_rule(\"/posts\") -> app.main.posts",
+            ],
+        ),
+        (
+            &[
+                ("src/paths.rs", "pub const USERS: &str = \"/users\";\n"),
+                (
+                    "src/main.rs",
+                    "mod paths;\nuse axum::{Router, routing::get};\nasync fn users() {}\n\
+                     async fn add() {}\nfn main() { let app = Router::new()\n\
+                     .route(paths::USERS, get(users).post(add)); }\n",
+                ),
+            ],
+            &[
+                "axum::get(\"/users\") -> crate::users",
+                "axum::post(\"/users\") -> crate::add",
+            ],
+        ),
+        (
+            &[
+                (
+                    "Paths.cs",
+                    "public static class Paths { public const string Users = \"/users\"; }\n",
+                ),
+                (
+                    "Program.cs",
+                    "using Microsoft.AspNetCore.Builder;\n\
+                     var app = WebApplication.CreateBuilder(args).Build();\n\
+                     app.MapGet(Paths.Users, H.Users);\n\
+                     static class H { public static string Users() => \"\"; }\n",
+                ),
+            ],
+            &["aspnet-minimal::mapget(\"/users\") -> H.Users"],
+        ),
+        (
+            &[
+                (
+                    "Paths.php",
+                    "<?php\nnamespace App;\nclass Paths { const USERS = '/users'; }\n",
+                ),
+                (
+                    "web.php",
+                    "<?php\nuse Illuminate\\Support\\Facades\\Route;\nuse App\\Paths;\n\
+                     class UserController { public function index() {} }\n\
+                     Route::get(Paths::USERS, [UserController::class, 'index']);\n",
+                ),
+            ],
+            &["laravel::get(\"/users\") -> UserController::index"],
+        ),
+    ] {
+        let tmp = tree(files);
+        let got = entries(tmp.path());
+        for w in want {
+            assert!(got.iter().any(|e| e.ends_with(w)), "{w}: {got:#?}");
+        }
+        assert_eq!(got.len(), want.len(), "{got:#?}");
+    }
+}
+
+#[test]
+fn tide_routes_enter_their_handlers() {
+    let tmp = tree(&[(
+        "src/main.rs",
+        "use tide::Request;\nasync fn list(r: Request<()>) -> tide::Result { todo!() }\n\
+         async fn add(r: Request<()>) -> tide::Result { todo!() }\n\
+         async fn main() -> tide::Result<()> {\n    let mut app = tide::new();\n    \
+         app.at(\"/items\").get(list).post(add);\n    Ok(())\n}\n",
+    )]);
+    let got = entries(tmp.path());
+    has(&got, "network::tide::get(\"/items\") -> crate::list");
+    has(&got, "network::tide::post(\"/items\") -> crate::add");
+    assert_eq!(got.len(), 2, "{got:#?}");
+}

@@ -9824,12 +9824,14 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &[
+            "get", "post", "put", "delete", "patch", "head", "options", "all",
+        ],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for tide; routes are registered as `app.at(\"/path\").get(handler)` — also .post/.put/.delete/.patch/.all — nested with `app.at(\"/x\").nest(sub_app)` and wrapped with `app.with(middleware)`. Find the `tide::new()` / `tide::with_state(...)` server value in main, grep for every `.at(` applied to it, and read the handler passed to the verb call that immediately follows; each is an HTTP entry point.",
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -33687,6 +33689,8 @@ pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
             "mcp-go" | "mcp-go-hooks" | "mcp-go-sdk" | "mcp-go-sdk-middleware",
             "go"
         ) | ("starlette" | "sphinx-extension", "python")
+            // `app.at("/x").get(h)`: a map's and a cache's verbs too.
+            | ("tide", "rust")
             // `parallel_for` is TBB's, Kokkos' and PPL's verb too.
             | ("sycl", "cpp")
             // `x.Get("/x", h)` is every Go router's (and cache's) verb: a

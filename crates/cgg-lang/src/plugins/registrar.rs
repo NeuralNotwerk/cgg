@@ -1352,10 +1352,24 @@ fn first_arg_is_empty_string(call: Node, source: &[u8]) -> bool {
 /// (`r.GET(usersPath, h)` with `const usersPath = "/users"`,
 /// `@app.get(USERS)` with `USERS = "/users"`): the constant's value when
 /// every declaration of the name in the file agrees and it is a URL path.
-/// A constant declared in another file of the package is not read, nor
-/// one in a minified file: its reused short names are not constants, and
-/// a whole-file scan per call there is quadratic.
+/// A constant of another file is the pipeline's to read
+/// ([`crate::ROUTE_CONSTANT_KIND`]). None is read in a minified file: its
+/// reused short names are not constants, and a whole-file scan per call
+/// there is quadratic.
 fn constant_route(call: Node, source: &[u8]) -> Option<String> {
+    let text = constant_argument(call, source)?;
+    let (owner, name) = match text.rsplit_once(['.', ':']) {
+        Some((owner, name)) => (Some(last_segment(owner.trim_end_matches(':'))), name),
+        None => (None, text),
+    };
+    crate::route_constant(text, || {
+        crate::route_constant_in(std::str::from_utf8(source).ok()?, owner, name)
+    })
+}
+
+/// The first argument of `call` when it is written as a constant may be:
+/// a name, or a path of them.
+fn constant_argument<'s>(call: Node, source: &'s [u8]) -> Option<&'s str> {
     if on_minified_line(call, source) {
         return None;
     }
@@ -1376,14 +1390,7 @@ fn constant_route(call: Node, source: &[u8]) -> Option<String> {
     {
         return None;
     }
-    let name = text.rsplit(['.', ':']).next()?;
-    if name.is_empty() {
-        return None;
-    }
-    let v = crate::route_constant(name, || {
-        crate::channels::string_constant(std::str::from_utf8(source).ok()?, name)
-    })?;
-    is_url_path(&v).then_some(v)
+    (!text.ends_with(['.', ':'])).then_some(text)
 }
 
 /// Whether `call` sits on a line longer than [`crate::MINIFIED_LINE_BYTES`],
@@ -1440,20 +1447,70 @@ pub(crate) fn route_of(call: Node, source: &[u8]) -> String {
 }
 
 /// The path a [`PATH_BUILDER_VERBS`] call in `call`'s receiver names
-/// (`web::resource("/x").to(h)`).
+/// (`web::resource("/x").to(h)`), through the route verbs chained before
+/// this one (tide's `app.at("/x").get(list).post(add)`).
 fn builder_route(call: Node, source: &[u8]) -> Option<String> {
-    let callee = callee_of(call)?;
-    let recv = ["operand", "object", "receiver", "value"]
-        .iter()
-        .find_map(|f| callee.child_by_field_name(f))?;
-    if !recv.kind().contains("call") {
-        return None;
+    let mut cur = call;
+    for _ in 0..8 {
+        let callee = callee_of(cur)?;
+        let recv = ["operand", "object", "receiver", "value"]
+            .iter()
+            .find_map(|f| callee.child_by_field_name(f))?;
+        if !recv.kind().contains("call") {
+            return None;
+        }
+        // The callee's own name: its text holds the whole chain.
+        let verb = callee_of(recv)?.utf8_text(source).ok()?;
+        let verb = last_segment(verb.trim());
+        if PATH_BUILDER_VERBS.contains(&verb) {
+            return string_arg_of(recv, source);
+        }
+        if !cgg_core::frameworks::rules::HTTP_ROUTE_VERBS.contains(&verb) {
+            return None;
+        }
+        cur = recv;
     }
-    let verb = callee_of(recv)?.utf8_text(source).ok()?;
-    PATH_BUILDER_VERBS
-        .contains(&last_segment(verb.trim()))
-        .then(|| string_arg_of(recv, source))
-        .flatten()
+    None
+}
+
+/// The [`crate::ROUTE_CONSTANT_KIND`] record of a handler call that takes
+/// its path from a constant of the call around it: axum's
+/// `.route(paths::USERS, get(users))`.
+pub(crate) fn enclosing_route_constant(
+    call: Node,
+    source: &[u8],
+    context: &str,
+) -> Option<cgg_core::ViewRef> {
+    let mut cur = call;
+    for _ in 0..2 {
+        cur = enclosing_call(cur)?;
+        let verb = callee_of(cur)?.utf8_text(source).ok()?;
+        let named = arguments_of(cur).is_some_and(|a| a.named_child_count() > 1);
+        if named
+            && cgg_core::frameworks::rules::HTTP_ROUTE_VERBS
+                .contains(&last_segment(verb.trim()))
+            && let Some(constant) = constant_argument(cur, source)
+        {
+            let route = constant_route(cur, source).unwrap_or_default();
+            return Some(route_constant_ref(cur, constant, context, &route));
+        }
+    }
+    None
+}
+
+fn route_constant_ref(
+    call: Node,
+    constant: &str,
+    context: &str,
+    route: &str,
+) -> cgg_core::ViewRef {
+    cgg_core::ViewRef {
+        kind: crate::ROUTE_CONSTANT_KIND.to_string(),
+        name: constant.to_string(),
+        site_line: (call.start_position().row as u32) + 1,
+        site_byte: call.start_byte() as u32,
+        detail: format!("{}\n{context}\n{route}", call.end_byte()),
+    }
 }
 
 /// Nearest enclosing call expression, stopping at any function body so
@@ -1508,7 +1565,7 @@ pub(crate) fn capture(
     };
     if let Some(target) = through_wrapper(ctx, call, source, context) {
         let whole = curried_outer(call).unwrap_or(call);
-        captured.wrappers.push(wrapper_site(target, whole));
+        captured.view_refs.push(wrapper_site(target, whole));
     }
     // C# `app.MapHub<ChatHub>("/chat")`: the hub is the type argument.
     if cgg_core::frameworks::rules::registrars_take_type_arguments(ctx.language)
@@ -1554,8 +1611,20 @@ pub(crate) fn capture(
     if route.is_empty() {
         route = enclosing_receiver_route(ctx, call, source);
     }
-    if route.is_empty() && http_verb {
+    if route.is_empty()
+        && http_verb
+        && let Some(constant) = constant_argument(call, source)
+    {
         route = constant_route(call, source).unwrap_or_default();
+        // A closure written in place is routed by its plugin, from the
+        // call's strings alone; a constant of another file by neither.
+        if args.named_child_count() > 1
+            && (route.is_empty() || !inline_closures(call).is_empty())
+        {
+            captured
+                .view_refs
+                .push(route_constant_ref(call, constant, context, &route));
+        }
     }
     // `this.schedule(60, "cleanup")`: the string names a member of the
     // enclosing class, not a route.
@@ -1721,7 +1790,7 @@ pub(crate) fn capture(
             .iter()
             .any(|r| bare_value(r) && params.contains(&r.name) && forwarded(&r.name))
     {
-        captured.wrappers.push(cgg_core::ViewRef {
+        captured.view_refs.push(cgg_core::ViewRef {
             kind: crate::REGISTRAR_WRAPPER_KIND.to_string(),
             name: wrapper,
             site_line: (call.start_position().row as u32) + 1,
@@ -1904,9 +1973,10 @@ pub(crate) struct Captured {
     pub(crate) refs: Vec<RefRecord>,
     pub(crate) factories: Vec<HandlerFactory>,
     /// The registrar wrapper the call sits in, if it is one
-    /// ([`crate::REGISTRAR_WRAPPER_KIND`]), and the one it calls
-    /// ([`crate::WRAPPER_SITE_KIND`]).
-    pub(crate) wrappers: Vec<cgg_core::ViewRef>,
+    /// ([`crate::REGISTRAR_WRAPPER_KIND`]), the one it calls
+    /// ([`crate::WRAPPER_SITE_KIND`]), and a route it writes as a constant
+    /// ([`crate::ROUTE_CONSTANT_KIND`]).
+    pub(crate) view_refs: Vec<cgg_core::ViewRef>,
 }
 
 impl Captured {
@@ -1914,7 +1984,7 @@ impl Captured {
     pub(crate) fn into_facts(self, facts: &mut cgg_core::FileFacts) {
         facts.references.extend(self.refs);
         facts.handler_factories.extend(self.factories);
-        facts.view_refs.extend(self.wrappers);
+        facts.view_refs.extend(self.view_refs);
     }
 }
 

@@ -36,6 +36,7 @@ mod outcome;
 mod package_manifest;
 mod query;
 mod replay;
+mod route_constants;
 mod since;
 mod stable_ids;
 mod tokens;
@@ -978,6 +979,18 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             }
             read.extend(redo);
         }
+    }
+
+    {
+        let _s = cgg_core::profile::span("parse::route-constants");
+        let mut all: Vec<&mut FileFacts> = results
+            .iter_mut()
+            .filter_map(|r| match r {
+                FileOutcome::Analyzed(fr) => fr.facts.as_mut(),
+                FileOutcome::Skipped { .. } => None,
+            })
+            .collect();
+        route_constants::settle(&mut all);
     }
 
     // A C-family prototype and its out-of-line body are one function.

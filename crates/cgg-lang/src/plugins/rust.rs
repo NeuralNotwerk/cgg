@@ -3943,6 +3943,14 @@ impl<'a> Walker<'a> {
             .unwrap_or_default()
             .to_string();
         let route = super::registrar::route_of(call, self.source);
+        // `.route(paths::USERS, get(users))`: the path is a constant.
+        let constant = (route.is_empty()
+            && cgg_core::frameworks::rules::HTTP_ROUTE_VERBS
+                .contains(&super::registrar::last_segment(&context)))
+        .then(|| super::registrar::enclosing_route_constant(call, self.source, &context))
+        .flatten();
+        let routed = !route.is_empty() || constant.is_some();
+        self.facts.view_refs.extend(constant);
         let Some(args) = call.child_by_field_name("arguments") else {
             return;
         };
@@ -3954,7 +3962,7 @@ impl<'a> Walker<'a> {
             // (`cgg_resolve::factories`). Kept only under a registrar
             // verb, once extraction is done.
             if arg.kind() == "call_expression"
-                && !route.is_empty()
+                && routed
                 && let Some(callee) = arg.child_by_field_name("function")
                 && matches!(
                     callee.kind(),

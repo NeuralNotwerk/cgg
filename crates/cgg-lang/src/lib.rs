@@ -356,6 +356,21 @@ pub const REGISTRAR_WRAPPER_KIND: &str = "registrar-wrapper";
 /// rule's is judged there, never in the calling file.
 pub const WRAPPER_SITE_KIND: &str = "registrar-wrapper-site";
 
+/// [`cgg_core::ViewRef::kind`] of a registration whose route is written as
+/// a constant (`name`, as written: `routes.Users`). `detail` is the
+/// call's end byte, its callee, and the value when this file declares the
+/// constant, one per line. The pipeline reads the others from the files
+/// declaring them ([`route_constant_in`]).
+pub const ROUTE_CONSTANT_KIND: &str = "route-constant";
+
+/// The URL path the constant `name` holds in `text`, as a member of the
+/// object `owner` when it is one (`ROUTES` of `ROUTES.users`).
+pub fn route_constant_in(text: &str, owner: Option<&str>, name: &str) -> Option<String> {
+    let value = channels::string_constant(text, name)
+        .or_else(|| channels::object_constant(text, owner?, name))?;
+    value.starts_with('/').then_some(value)
+}
+
 /// What a call of a registrar wrapper stands for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WrapperTarget {
