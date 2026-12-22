@@ -367,8 +367,9 @@ impl MemberReach {
                 .iter()
                 .flat_map(|d| &d.base_types)
                 .chain(facts.type_spans.iter().flat_map(|t| &t.bases))
+                .flat_map(|b| b.split(" with "))
                 .filter(|b| elsewhere.read(b, "x").starts_with(ELSEWHERE))
-                .cloned()
+                .map(str::to_string)
                 .collect(),
             import_segments,
             memo: Default::default(),
@@ -598,8 +599,8 @@ impl MemberReach {
                 .chain(
                     t.bases
                         .iter()
-                        .filter(|b| !self.elsewhere.contains(*b))
-                        .flat_map(|b| b.split(" with ")),
+                        .flat_map(|b| b.split(" with "))
+                        .filter(|b| !self.elsewhere.contains(*b)),
                 )
                 .chain(t.self_types.iter().map(String::as_str))
                 .map(|n| bare_type_name(n.split(['[', '(']).next().unwrap_or(n)))

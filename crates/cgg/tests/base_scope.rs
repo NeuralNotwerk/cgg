@@ -18,6 +18,10 @@ struct Case {
     inside: &'static str,
     /// Edges into the tree's `Widget.draw` once `inside` is written.
     reached: usize,
+    /// How many of them are `high`; the rest are `medium` wherever the base
+    /// is declared (a Kotlin or Groovy bare call may mean an extension or a
+    /// closure's delegate, a Scala `super` a stacked trait).
+    high: usize,
 }
 
 const CASES: &[Case] = &[
@@ -43,6 +47,7 @@ const CASES: &[Case] = &[
         outside: "ext.lib",
         inside: "t",
         reached: 5,
+        high: 5,
     },
     Case {
         lang: "kotlin",
@@ -62,6 +67,7 @@ const CASES: &[Case] = &[
         outside: "ext.lib",
         inside: "t",
         reached: 4,
+        high: 2,
     },
     Case {
         lang: "groovy",
@@ -81,6 +87,7 @@ const CASES: &[Case] = &[
         outside: "ext.lib",
         inside: "t",
         reached: 4,
+        high: 2,
     },
     Case {
         lang: "scala",
@@ -103,6 +110,7 @@ const CASES: &[Case] = &[
         outside: "ext.lib",
         inside: "t",
         reached: 4,
+        high: 3,
     },
     Case {
         lang: "csharp",
@@ -125,6 +133,7 @@ const CASES: &[Case] = &[
         outside: "Ext.Lib",
         inside: "T",
         reached: 4,
+        high: 4,
     },
     Case {
         lang: "cpp",
@@ -147,6 +156,7 @@ const CASES: &[Case] = &[
         outside: "ext",
         inside: "t",
         reached: 4,
+        high: 4,
     },
     Case {
         lang: "python",
@@ -168,6 +178,7 @@ const CASES: &[Case] = &[
         outside: "extlib",
         inside: "t.w",
         reached: 3,
+        high: 2,
     },
     Case {
         lang: "typescript",
@@ -187,6 +198,7 @@ const CASES: &[Case] = &[
         outside: "ext-lib",
         inside: "../t/w",
         reached: 3,
+        high: 0,
     },
     Case {
         lang: "javascript",
@@ -206,6 +218,7 @@ const CASES: &[Case] = &[
         outside: "ext-lib",
         inside: "../t/w.js",
         reached: 3,
+        high: 0,
     },
     Case {
         lang: "php",
@@ -229,6 +242,7 @@ const CASES: &[Case] = &[
         outside: "Ext\\Lib",
         inside: "T",
         reached: 3,
+        high: 1,
     },
     Case {
         lang: "ruby",
@@ -248,6 +262,7 @@ const CASES: &[Case] = &[
         outside: "Ext",
         inside: "T",
         reached: 1,
+        high: 1,
     },
     Case {
         lang: "dart",
@@ -267,6 +282,7 @@ const CASES: &[Case] = &[
         outside: "package:ext/lib.dart",
         inside: "../t/w.dart",
         reached: 4,
+        high: 4,
     },
 ];
 
@@ -297,11 +313,8 @@ fn a_base_the_scope_settles_is_still_reached() {
     for c in CASES {
         let got = into_widget(c, c.inside);
         assert_eq!(got.len(), c.reached, "{}: {got:#?}", c.lang);
-        // A Kotlin bare or `super` call to an inherited member is `medium`
-        // wherever the base is: an extension may be meant.
         let high = got.iter().filter(|e| e.ends_with(" high")).count();
-        let want = if c.lang == "kotlin" { 2 } else { c.reached };
-        assert_eq!(high, want, "{}: {got:#?}", c.lang);
+        assert_eq!(high, c.high, "{}: {got:#?}", c.lang);
     }
 }
 
@@ -423,7 +436,7 @@ fn a_renamed_or_handed_on_base_is_followed() {
     ]);
     assert_eq!(
         java,
-        BTreeSet::from(["a.Base.one -> t.Widget.draw high".to_string()])
+        BTreeSet::from(["a.Base.one -> t.Widget.draw medium".to_string()])
     );
 }
 
