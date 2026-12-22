@@ -162,12 +162,8 @@ class Svc : public Base {
 };
 ",
         )],
-        // C++ keeps it as a guess: namespace functions are recorded like
-        // members and argument-dependent lookup reaches what no enclosing
-        // scope names.
-        absent: &[],
+        absent: &[("Svc::run", "Other::helper")],
         present: &[
-            ("Svc::run", "Other::helper", "medium"),
             ("Svc::run", "Svc::own", "high"),
             ("Svc::run", "Base::inh", "high"),
             ("Svc::run", "ns::free", "high"),

@@ -176,7 +176,7 @@ impl Constructions<'_> {
         let mut decls = seen(bare);
         if decls.is_empty() {
             // `using Rect = TRect<float>; Rect r;`
-            let [target] = self.scope.aliases.get(bare)?.as_slice() else {
+            let [target] = self.scope.tables.aliases().get(bare)?.as_slice() else {
                 return None;
             };
             decls = seen(target);

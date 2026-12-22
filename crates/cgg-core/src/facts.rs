@@ -822,10 +822,13 @@ pub struct FileFacts {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub class_fields: Vec<ClassFieldDecl>,
     pub classes: Vec<ClassDecl>,
-    /// C++: what `using namespace N;` and `using N::f;` open to the file,
-    /// as written.
+    /// C++: the file's `using` declarations and directives ([`CppUsing`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cpp_using: Vec<String>,
+    pub cpp_using: Vec<CppUsing>,
+    /// C++: the calls written from the global scope (`::f()`, `::A::f()`),
+    /// by site byte and called name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpp_rooted: Vec<(u32, String)>,
     /// C++: the objects its declarations construct ([`Construction`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constructions: Vec<Construction>,
@@ -1398,6 +1401,21 @@ pub struct ClassDecl {
     pub line: u32,
 }
 
+/// A C++ `using A::f;`, `using namespace A;` or `inline namespace A`, which
+/// opens itself to the namespace around it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CppUsing {
+    /// `A::f`, or the namespace a directive opens.
+    pub path: String,
+    pub directive: bool,
+    /// The namespace or class it is written in; empty at file level.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub within: String,
+    /// From the `using` to the end of its block, when it is in a body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<(u32, u32)>,
+}
+
 /// C++: an object made by its declaration (`T x;`, `T x(args);`,
 /// `T x{args};`) or by a `new`. Kept apart from the calls: most types have no constructor in the
 /// tree, and such a site is nothing to report.
@@ -1723,6 +1741,7 @@ impl FileFacts {
             unified_decls: Vec::new(),
             constructions: Vec::new(),
             cpp_using: Vec::new(),
+            cpp_rooted: Vec::new(),
             type_aliases: Vec::new(),
             untyped_receivers: Vec::new(),
             data_members: Vec::new(),

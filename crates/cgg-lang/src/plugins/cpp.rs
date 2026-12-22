@@ -190,6 +190,15 @@ impl<'a> CppWalker<'a> {
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
                 if !name.is_empty() {
+                    let mut c = node.walk();
+                    if node.children(&mut c).any(|k| k.kind() == "inline") {
+                        self.push_using(cgg_core::CppUsing {
+                            path: name.clone(),
+                            directive: true,
+                            within: self.scope.join("::"),
+                            block: None,
+                        });
+                    }
                     self.scope.push(name);
                     self.walk_children(node);
                     self.scope.pop();
@@ -322,16 +331,32 @@ impl<'a> CppWalker<'a> {
                 return;
             }
             "using_declaration" => {
-                // `using namespace N;`, `using N::f;`: read by unqualified
-                // lookup only.
+                // `using namespace N;`, `using N::f;`: read by name lookup
+                // only.
                 let named = (0..node.named_child_count())
                     .filter_map(|i| node.named_child(i as u32))
                     .find(|n| n.kind().ends_with("identifier"));
                 if let Some(n) = named {
-                    let path = self.text(n).trim_start_matches("::").to_string();
-                    if !self.facts.cpp_using.contains(&path) {
-                        self.facts.cpp_using.push(path);
-                    }
+                    let mut c = node.walk();
+                    let directive =
+                        node.children(&mut c).any(|k| k.kind() == "namespace");
+                    let block = std::iter::successors(node.parent(), Node::parent)
+                        .take_while(|p| {
+                            !matches!(
+                                p.kind(),
+                                "class_specifier"
+                                    | "struct_specifier"
+                                    | "declaration_list"
+                            )
+                        })
+                        .find(|p| p.kind() == "compound_statement")
+                        .map(|b| (node.start_byte() as u32, b.end_byte() as u32));
+                    self.push_using(cgg_core::CppUsing {
+                        path: self.text(n).trim_start_matches("::").to_string(),
+                        directive,
+                        within: self.scope.join("::"),
+                        block,
+                    });
                 }
                 return;
             }
@@ -1420,8 +1445,13 @@ impl<'a> CppWalker<'a> {
                     None => (callee_name(field, self.source), arg),
                 }
             }
+            // `::A::f()` calls `A`'s `f`; that it starts at the global
+            // scope is kept in `cpp_rooted`.
             "qualified_identifier" => match split_qualified(func, self.source) {
-                Some((scope, name)) => (name, scope),
+                Some((scope, name)) => (
+                    name,
+                    scope.trim_start_matches("::").trim_start().to_string(),
+                ),
                 None => (callee_name(func, self.source), String::new()),
             },
             _ => return,
@@ -1433,6 +1463,11 @@ impl<'a> CppWalker<'a> {
         // a variable: a one-segment receiver carries no `::` of its own,
         // and this is what tells `boost::split` from `obj.split`.
         let path_receiver = func.kind() == "qualified_identifier" && !recv.is_empty();
+        if self.source[func.start_byte()..func.end_byte()].starts_with(b"::") {
+            self.facts
+                .cpp_rooted
+                .push((node.start_byte() as u32, name.clone()));
+        }
         // `zone.operator const Name&().text()`: the grammar loses the
         // receiver, and the call is still a member's.
         let before = self.source[..func.start_byte()].trim_ascii_end();
@@ -1461,6 +1496,12 @@ impl<'a> CppWalker<'a> {
                 .map(super::arg_count),
             ..Default::default()
         });
+    }
+
+    fn push_using(&mut self, u: cgg_core::CppUsing) {
+        if !self.facts.cpp_using.contains(&u) {
+            self.facts.cpp_using.push(u);
+        }
     }
 
     /// `&Module::on_idle` inside a table initializer.

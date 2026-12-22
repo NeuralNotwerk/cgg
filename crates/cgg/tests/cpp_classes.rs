@@ -143,7 +143,7 @@ void out(){ run(); }
 "#,
         ),
     ]);
-    assert_eq!(e, ["Leaf::c -> z::Base::run high", "out -> run medium"]);
+    assert_eq!(e, ["Leaf::c -> z::Base::run high", "out -> run high"]);
     // The base's member is one candidate of thirteen, more than the cap,
     // until the scopes are walked: the class, its bases, the class around.
     let many: String = (0..12)
@@ -180,14 +180,14 @@ fn a_bare_call_takes_the_function_of_the_innermost_namespace() {
     let h = "#pragma once\nnamespace a { void run(int); }\nnamespace b { void run(int); }\nnamespace c { void run(int); }\n";
     let defs = "#include \"r.h\"\nnamespace a { void run(int){} }\nnamespace b { void run(int){} }\nnamespace c { void run(int){} }\n";
     let calls = |src: &str| edges(&[("r.h", h), ("r.cpp", defs), ("m.cpp", src)]);
-    // An argument's type may still bring in another namespace's function.
+    // No argument has a type that could bring in another's (`int`).
     assert_eq!(
         calls("#include \"r.h\"\nnamespace b { struct K { void m(){ run(1); } }; }\n"),
-        ["b::K::m -> b::run medium"]
+        ["b::K::m -> b::run high"]
     );
     assert_eq!(
         calls("#include \"r.h\"\nusing namespace c;\nvoid f(){ run(1); }\n"),
-        ["f -> c::run medium"]
+        ["f -> c::run high"]
     );
 }
 
@@ -310,4 +310,191 @@ namespace m { struct T { T(){} }; }
     ] {
         assert!(calls(body).is_empty(), "{body}: {:?}", calls(body));
     }
+}
+
+/// The edges of `uses` with `decls` above it in the same file, and with
+/// `decls` in a header it includes: the two must agree.
+fn both_ways(decls: &str, uses: &str) -> Vec<String> {
+    let same = edges(&[("a.cpp", &format!("{decls}\n{uses}\n"))]);
+    let header = format!("#pragma once\n{decls}\n");
+    let split = format!("#include \"a.hpp\"\n{uses}\n");
+    let cross = edges(&[("a.hpp", header.as_str()), ("a.cpp", split.as_str())]);
+    assert_eq!(same, cross, "same file against header: {decls} {uses}");
+    same
+}
+
+#[test]
+fn a_leading_scope_operator_names_the_global_scope() {
+    let decls = "void f(){} namespace A { void f(){} void g(){} }\n\
+        namespace x { namespace A { void g(){} } struct B { void f(){} void time(){} }; }";
+    // Never the member, a namespace's function or a guess for an external.
+    let e = both_ways(
+        decls,
+        "namespace x { struct K : B { void a(){ ::f(); } void b(){ ::time(0); }\n\
+         void c(){ ::A::g(); } }; void d(){ ::f(); ::A::g(); ::A::h(); } }",
+    );
+    assert_eq!(
+        e,
+        [
+            "x::K::a -> f high",
+            "x::K::c -> A::g high",
+            "x::d -> A::g high",
+            "x::d -> f high",
+        ]
+    );
+    // Declared in a header, defined in another file.
+    let e = edges(&[
+        (
+            "a.h",
+            "void hid();\nnamespace x { struct B { void hid(); }; struct K : B { void go(); }; }\n",
+        ),
+        (
+            "b.cpp",
+            "#include \"a.h\"\nvoid hid(){}\nnamespace x { void B::hid(){} }\n",
+        ),
+        (
+            "a.cpp",
+            "#include \"a.h\"\nnamespace x { void K::go(){ hid(); ::hid(); } }\n",
+        ),
+    ]);
+    assert_eq!(e, ["x::K::go -> hid high", "x::K::go -> x::B::hid high"]);
+    // A file-level `using` puts a name there too.
+    let e = both_ways(
+        "namespace A { void f(){} } namespace B { void g(){} void f(){} }",
+        "using A::f; using namespace B; void t(){ ::f(); ::g(); }",
+    );
+    assert_eq!(e, ["t -> A::f high", "t -> B::g high"]);
+}
+
+#[test]
+fn a_bare_call_finds_the_same_name_in_one_file_as_across_files() {
+    // Through a base's base, and over a global function; `this->` too.
+    let e = both_ways(
+        "void f(){} struct Base { void f(){} }; struct Mid : Base {};",
+        "struct D : Mid { void a(){ f(); } void b(){ this->f(); } void c(){ Base::f(); } };\n\
+         struct D1 : Base { void a(){ f(); } };",
+    );
+    assert_eq!(
+        e,
+        [
+            "D1::a -> Base::f high",
+            "D::a -> Base::f high",
+            "D::b -> Base::f high",
+            "D::c -> Base::f high",
+        ]
+    );
+    // The innermost namespace; a member is no candidate of a free function.
+    let e = both_ways(
+        "void f(){} namespace n1 { void f(){} } struct T { void f(){} };",
+        "namespace n1 { void a(){ f(); } namespace n2 { void b(){ f(); } }\n\
+         struct S { void c(){ f(); } }; }\nvoid g(){ f(); }",
+    );
+    assert_eq!(
+        e,
+        [
+            "g -> f high",
+            "n1::S::c -> n1::f high",
+            "n1::a -> n1::f high",
+            "n1::n2::b -> n1::f high",
+        ]
+    );
+    // A nearer name in the header hides one of the calling file.
+    let e = edges(&[
+        ("a.hpp", "namespace n { void f(){} }\n"),
+        (
+            "a.cpp",
+            "#include \"a.hpp\"\nvoid f(){}\nnamespace n { void g(){ f(); } }\nvoid h(){ f(); }\n",
+        ),
+    ]);
+    assert_eq!(e, ["h -> f high", "n::g -> n::f high"]);
+    // An argument's type can bring in another namespace's function.
+    let e = both_ways(
+        "namespace a { struct X {}; void f(X x){} } namespace b { void f(int i){} void k(int i){} } void k(int i){}",
+        "namespace b { void g(int v){ f(v); k(v); } }",
+    );
+    assert_eq!(e, ["b::g -> b::f medium", "b::g -> b::k high"]);
+}
+
+#[test]
+fn a_using_counts_where_it_is_written() {
+    let decls =
+        "namespace A { void f(){} void g(){} } namespace B { void f(){} void h(){} }";
+    let e = both_ways(
+        decls,
+        "namespace M { using A::f; void c(){ f(); } }\n\
+         namespace K { using namespace B; void c(){ f(); } }\n\
+         void block(){ { using A::f; f(); } using namespace B; h(); }\n\
+         void dir(){ using namespace B; f(); }\n\
+         void top(){ f(); }",
+    );
+    assert_eq!(
+        e,
+        [
+            "K::c -> B::f high",
+            "M::c -> A::f high",
+            "block -> A::f high",
+            "block -> B::h high",
+            "dir -> B::f high",
+        ]
+    );
+    // At file level, and nested or inline namespaces behind a directive.
+    let e = both_ways(
+        "namespace A { namespace in { void f(){} } inline namespace v1 { void g(){} } } namespace B { void f(){} }",
+        "using namespace A::in; using namespace A; void t(){ f(); g(); }",
+    );
+    assert_eq!(e, ["t -> A::in::f high", "t -> A::v1::g high"]);
+    // The scope's own function comes before what a directive opens.
+    let e = both_ways(
+        decls,
+        "namespace M { using namespace B; void f(){} void c(){ f(); } }",
+    );
+    assert_eq!(e, ["M::c -> M::f high"]);
+    // Two directives give two candidates: no certainty.
+    for uses in [
+        "namespace M { using namespace A; using namespace B; void c(){ f(); } }",
+        "using namespace A; using namespace B; void c(){ f(); }",
+    ] {
+        for src in [
+            vec![("a.cpp", format!("{decls}\n{uses}\n"))],
+            vec![
+                ("a.hpp", format!("{decls}\n")),
+                ("a.cpp", format!("#include \"a.hpp\"\n{uses}\n")),
+            ],
+        ] {
+            let files: Vec<(&str, &str)> =
+                src.iter().map(|(n, s)| (*n, s.as_str())).collect();
+            assert!(!edges(&files).iter().any(|e| e.contains("high")), "{src:?}");
+        }
+    }
+    // In a class, `using Base::f;` joins the base's to the class's own.
+    let e = both_ways(
+        "struct Base { void f(int i){} }; struct Z { void f(int i){} };",
+        "struct D : Base { using Base::f; void f(){} void c(){ f(1); } };",
+    );
+    assert!(e.iter().any(|x| x.starts_with("D::c -> Base::f")), "{e:?}");
+    // A header's `using` in the namespace the caller is in.
+    let e = edges(&[
+        (
+            "a.hpp",
+            "namespace A { void f(){} } namespace B { void f(){} } namespace M { using A::f; }\n",
+        ),
+        (
+            "a.cpp",
+            "#include \"a.hpp\"\nnamespace M { void c(){ f(); } }\n",
+        ),
+    ]);
+    assert_eq!(e, ["M::c -> A::f high"]);
+}
+
+#[test]
+fn a_namespace_alias_names_its_target() {
+    let e = both_ways(
+        "namespace A { namespace B { void f(){} } } namespace C { void f(){} }",
+        "namespace X = A::B; void t(){ X::f(); ::X::f(); }\n\
+         void u(){ namespace Y = C; Y::f(); }",
+    );
+    assert_eq!(
+        e,
+        ["t -> A::B::f high", "t -> A::B::f high", "u -> C::f high"]
+    );
 }

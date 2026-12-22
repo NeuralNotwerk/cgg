@@ -15,7 +15,7 @@
 mod class_scope;
 pub mod components;
 mod cpp_construct;
-mod cpp_scope;
+pub mod cpp_scope;
 mod crate_scope;
 pub mod cross_file;
 pub mod deadcode;

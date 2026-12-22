@@ -88,7 +88,7 @@ use cgg_lang::{
     detect::{DetectVerdict, LanguageDetector},
     parser::ParserPool,
 };
-use cgg_resolve::intra_file::{DefIdMap, link_file_with_cap};
+use cgg_resolve::intra_file::{DefIdMap, link_file_in};
 use cgg_walk::{WalkConfig, walk};
 
 /// Every language id cgg can analyze, in registry order.
@@ -1570,11 +1570,18 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     );
     let linked: Vec<LinkRow> = {
         let _s = cgg_core::profile::span("resolve::intra-file-parallel");
+        let cpp_tables = cgg_resolve::cpp_scope::CppTables::build(&all_facts, |f, i| {
+            def_ids.get(&(f.file, i as u32)).copied()
+        });
+        let cpp = cgg_resolve::cpp_scope::CppScope {
+            graph: &graph,
+            tables: &cpp_tables,
+        };
         all_facts
             .par_iter()
             .map(|facts| {
                 let outcome =
-                    link_file_with_cap(facts, &def_ids, opts.fanout_cap as usize);
+                    link_file_in(facts, &def_ids, opts.fanout_cap as usize, Some(cpp));
                 let aliases = FileAliases::from_facts(facts);
                 let mut per_file_aliases = std::collections::HashMap::new();
                 per_file_aliases.insert(facts.file, aliases);

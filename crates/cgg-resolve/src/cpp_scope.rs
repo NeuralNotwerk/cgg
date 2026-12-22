@@ -4,47 +4,121 @@
 //! bases, then the class around it, and only then the enclosing
 //! namespaces; the first scope declaring the name hides the rest, and a
 //! class that declares it also turns argument-dependent lookup off. A
-//! function that is no member never names a member bare.
+//! function that is no member never names a member bare. `::f()` starts
+//! at the global scope.
+//!
+//! Both passes read a name here: `intra_file` over the file's own
+//! candidates, and `cross_file` over those with what the includes bring.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use cgg_core::CallableKind;
 use cgg_core::graph::{CallableNode, Graph};
 use cgg_core::ids::{CallableId, FileId};
+use cgg_core::{CallableKind, CppUsing, FileFacts};
 
 use crate::cross_file::cpp_class_name;
 
-/// The classes of the run, as unqualified lookup walks them.
-pub(crate) struct CppScope<'a> {
-    pub graph: &'a Graph,
+/// The C++ classes of the run, read once and shared by the same-file and
+/// the cross-file pass.
+#[derive(Debug, Default)]
+pub struct CppTables {
     /// Callables declared inside a class (`DefRecord::class_member`).
-    pub members: &'a HashSet<CallableId>,
+    members: HashSet<CallableId>,
     /// The classes of the run by [`named_scopes`] path.
-    pub classes: &'a HashSet<String>,
-    /// Their bare names.
-    pub class_names: &'a HashSet<String>,
-    /// `(language, bare class name)` → its bases' bare names.
-    pub bases: &'a HashMap<(String, String), Vec<String>>,
-    /// Type alias → the bare names it stands for.
-    pub aliases: &'a HashMap<String, Vec<String>>,
+    classes: HashSet<String>,
+    /// Their paths by bare name, each once.
+    by_name: HashMap<String, Vec<String>>,
+    /// Bare class name → its bases' bare names.
+    bases: HashMap<String, Vec<String>>,
+    /// Type alias → the bare names it stands for, every file's kept.
+    aliases: HashMap<String, Vec<String>>,
+}
+
+impl CppTables {
+    /// `id_of` names the callable of a file's `i`th definition.
+    pub fn build(
+        facts: &[FileFacts],
+        id_of: impl Fn(&FileFacts, usize) -> Option<CallableId>,
+    ) -> Self {
+        let mut t = Self::default();
+        for f in facts.iter().filter(|f| f.language == "cpp") {
+            for a in &f.type_aliases {
+                let to = a.replacement.split('<').next().unwrap_or(&a.replacement);
+                let to = to.rsplit("::").next().unwrap_or(to).trim();
+                if to.is_empty() || to == a.name {
+                    continue;
+                }
+                let slot = t.aliases.entry(a.name.clone()).or_default();
+                if !slot.iter().any(|x| x == to) {
+                    slot.push(to.to_string());
+                }
+            }
+            for c in &f.classes {
+                t.classes.insert(named_scopes(&c.class_qn));
+                t.add_bases(cpp_class_name(&c.class_qn), &c.base_types);
+            }
+            for (i, d) in f.definitions.iter().enumerate() {
+                let Some(owner) = scope_of(&d.qualified_name) else {
+                    continue;
+                };
+                if d.class_member {
+                    t.members.extend(id_of(f, i));
+                    t.classes.insert(named_scopes(owner));
+                }
+                if !d.base_types.is_empty() {
+                    t.add_bases(cpp_class_name(owner), &d.base_types);
+                }
+            }
+        }
+        for c in &t.classes {
+            let bare = c.rsplit("::").next().unwrap_or(c);
+            t.by_name
+                .entry(bare.to_string())
+                .or_default()
+                .push(c.clone());
+        }
+        t
+    }
+
+    fn add_bases(&mut self, class: &str, bases: &[String]) {
+        let slot = self.bases.entry(class.to_string()).or_default();
+        for b in bases {
+            crate::cross_file::push_bare_base(slot, b);
+        }
+    }
+
+    pub(crate) fn aliases(&self) -> &HashMap<String, Vec<String>> {
+        &self.aliases
+    }
+}
+
+/// Name lookup over a graph.
+#[derive(Clone, Copy, Debug)]
+pub struct CppScope<'a> {
+    pub graph: &'a Graph,
+    pub tables: &'a CppTables,
 }
 
 /// The call lookup starts from.
-pub(crate) struct BareCall<'a> {
+pub(crate) struct NameCall<'a> {
     pub caller: CallableId,
+    pub site: u32,
     /// How many arguments it passes, when known.
     pub arity: Option<u32>,
-    /// What `using namespace N;` and `using N::f;` open to the calling
-    /// file.
-    pub using: &'a [&'a str],
+    /// The `using`s of the calling file, and those outside a block of the
+    /// files it includes.
+    pub using: &'a [&'a CppUsing],
 }
 
-/// What lookup leaves of a candidate set.
-pub(crate) struct Narrowed {
+/// What lookup finds among a set of candidates.
+#[derive(Debug)]
+pub(crate) struct Found {
     pub cids: Vec<CallableId>,
-    /// A function of another namespace was set aside: argument-dependent
-    /// lookup may still find it, so what is left is no certainty.
-    pub adl: bool,
+    /// Argument-dependent lookup may find another, or found this one: no
+    /// certainty.
+    pub doubt: bool,
+    /// The candidates are members of a class around the caller.
+    pub in_class: bool,
 }
 
 impl CppScope<'_> {
@@ -61,10 +135,26 @@ impl CppScope<'_> {
             return None;
         }
         let owner = scope_of(&n.qualified_name)?;
-        (self.members.contains(&c)
-            || self.classes.contains(named_scopes(owner).as_str())
+        (self.tables.members.contains(&c)
+            || self.tables.classes.contains(named_scopes(owner).as_str())
             || (defined_out_of_line(n) && self.is_class_name(cpp_class_name(owner))))
         .then_some(owner)
+    }
+
+    /// The candidates `this->f()` in `caller` finds in its class, the
+    /// bases, or the class around it.
+    pub(crate) fn of_this(
+        &self,
+        caller: CallableId,
+        cids: &[CallableId],
+    ) -> Option<Vec<CallableId>> {
+        let n = self.node(caller)?;
+        self.class_hits(self.scope_path(n), cids)
+    }
+
+    pub(crate) fn members(&self, cids: &[CallableId]) -> Vec<CallableId> {
+        let member = |c: &CallableId| self.member_of(*c).is_some();
+        cids.iter().copied().filter(member).collect()
     }
 
     /// Whether `owner`, the class path a member is written under, is the
@@ -74,22 +164,19 @@ impl CppScope<'_> {
         let (o, p) = (named_scopes(owner), named_scopes(path));
         o == p
             || (same_class(&o, &p)
-                && !(self.classes.contains(&o) && self.classes.contains(&p)))
+                && !(self.tables.classes.contains(&o)
+                    && self.tables.classes.contains(&p)))
     }
 
     /// Whether some class of the run has the bare name `name`: a definition
     /// under a `using namespace` leaves the namespace off its class.
     fn is_class_name(&self, name: &str) -> bool {
-        self.class_names.contains(name)
+        self.tables.by_name.contains_key(name)
     }
 
-    /// The candidates the class scopes around `caller_qn` declare or
-    /// inherit: those of the innermost one that has any.
-    pub(crate) fn class_hits(
-        &self,
-        caller_qn: &str,
-        cids: &[CallableId],
-    ) -> Option<Vec<CallableId>> {
+    /// The candidates the class scopes of `path` declare or inherit: those
+    /// of the innermost one that has any.
+    fn class_hits(&self, path: &str, cids: &[CallableId]) -> Option<Vec<CallableId>> {
         let owners: Vec<(CallableId, &str)> = cids
             .iter()
             .filter_map(|c| Some((*c, self.member_of(*c)?)))
@@ -97,7 +184,7 @@ impl CppScope<'_> {
         if owners.is_empty() {
             return None;
         }
-        let mut scope = scope_of(caller_qn);
+        let mut scope = Some(path);
         while let Some(path) = scope {
             let own: Vec<CallableId> = owners
                 .iter()
@@ -166,7 +253,7 @@ impl CppScope<'_> {
     /// The overrides among `cids`, in classes derived from the hits', of
     /// a virtual overload the hits do not hold: a pure virtual one is a
     /// declaration with no node, and its overrides stand for it.
-    fn unseen_overrides(
+    pub(crate) fn unseen_overrides(
         &self,
         cids: &[CallableId],
         hits: &[CallableId],
@@ -220,7 +307,8 @@ impl CppScope<'_> {
                 if found.is_empty() {
                     next.extend(self.bases_of(t));
                     next.extend(
-                        self.aliases
+                        self.tables
+                            .aliases
                             .get(t)
                             .into_iter()
                             .flatten()
@@ -242,16 +330,16 @@ impl CppScope<'_> {
         out
     }
 
-    /// Whether a scope around `qn` has the bare name `class`.
-    fn is_around(&self, class: &str, qn: &str) -> bool {
-        std::iter::successors(scope_of(qn), |p| scope_of(p))
+    /// Whether a scope of `path` has the bare name `class`.
+    fn is_around(&self, class: &str, path: &str) -> bool {
+        std::iter::successors(Some(path), |p| scope_of(p))
             .any(|p| cpp_class_name(p) == class)
     }
 
-    /// Whether the tree declares every class around `qn` with all of its
+    /// Whether the tree declares every class of `path` with all of its
     /// bases, to the top.
-    fn knows_every_class_around(&self, qn: &str) -> bool {
-        let mut scope = scope_of(qn);
+    fn knows_every_class_around(&self, path: &str) -> bool {
+        let mut scope = Some(path);
         let mut first = true;
         while let Some(path) = scope {
             let class = cpp_class_name(path);
@@ -274,122 +362,137 @@ impl CppScope<'_> {
     }
 
     fn bases_of(&self, class: &str) -> Vec<&str> {
-        self.bases
-            .get(&("cpp".to_string(), class.to_string()))
+        self.tables
+            .bases
+            .get(class)
             .into_iter()
             .flatten()
             .map(String::as_str)
             .collect()
     }
 
-    /// Of `bound`, what the calling file's own reading bound a bare
-    /// `name` of the member `caller` to, the functions a member of a class
-    /// around the caller hides, wherever the tree declares it. Empty when
-    /// the reading is such a member, or a macro or lambda.
-    pub(crate) fn hidden_targets(
-        &self,
-        caller: CallableId,
-        name: &str,
-        bound: &[CallableId],
-        by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
-    ) -> Vec<CallableId> {
-        let Some(from) = self
-            .node(caller)
-            .filter(|_| self.member_of(caller).is_some())
-        else {
-            return Vec::new();
+    /// The path of the scope a caller is written in. A member defined under
+    /// a `using namespace` takes the path of the one class it can be of.
+    fn scope_path<'s>(&'s self, from: &'s CallableNode) -> &'s str {
+        let Some(path) = scope_of(&from.qualified_name) else {
+            return "";
         };
-        let targets: Vec<CallableId> = bound
-            .iter()
-            .copied()
-            .filter(|c| self.node(*c).is_some_and(|n| n.simple_name == name))
-            .collect();
-        let judged = targets.iter().all(|c| {
-            self.node(*c).is_some_and(|n| {
-                matches!(n.kind, CallableKind::Function | CallableKind::Method)
-                    && !n.attributes.iter().any(|a| a == "macro")
-            })
-        });
-        if !judged
-            || self.class_hits(&from.qualified_name, &targets).is_some()
-            || !self.class_scope_declares(&from.qualified_name, name, by_owner_method)
-        {
-            return Vec::new();
+        let named = named_scopes(path);
+        if !defined_out_of_line(from) || self.tables.classes.contains(&named) {
+            return path;
         }
-        targets
+        let mut full = self
+            .tables
+            .by_name
+            .get(cpp_class_name(path))
+            .into_iter()
+            .flatten()
+            .filter(|c| c.strip_suffix(&*named).is_some_and(|h| h.ends_with("::")));
+        match (full.next(), full.next()) {
+            (Some(one), None) => one,
+            _ => path,
+        }
     }
 
-    /// Whether a class around `caller_qn`, or a base of one, declares
-    /// `name` anywhere in the tree.
-    fn class_scope_declares(
-        &self,
-        caller_qn: &str,
-        name: &str,
-        by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
-    ) -> bool {
-        let declared = |t: &str| -> Vec<CallableId> {
-            by_owner_method
-                .get(&("cpp".to_string(), t.to_string(), name.to_string()))
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|c| self.member_of(*c).is_some())
-                .collect()
+    /// The namespace, or for a member the class, `c` is declared in.
+    fn home(&self, c: CallableId) -> String {
+        let Some(n) = self.node(c) else {
+            return String::new();
         };
-        let mut scope = scope_of(caller_qn);
-        while let Some(path) = scope {
-            let class = cpp_class_name(path);
-            if !declared(class).is_empty() || !self.walk_bases(class, declared).is_empty()
-            {
-                return true;
-            }
-            scope = scope_of(path);
+        let mut scope = scope_of(&n.qualified_name);
+        if n.attributes.iter().any(|a| a == cgg_core::FRIEND_ATTR) {
+            scope = scope.and_then(scope_of);
         }
-        false
+        scope.map(named_scopes).unwrap_or_default()
     }
 
-    /// The candidates of a bare call that lookup from its caller reaches,
-    /// or `None` to keep the set as it is: a macro of the name expands
-    /// before any lookup, a construction names its class, and a function
-    /// a macro defines (`TEST_F(F, Case) { … }`) belongs to a class the
-    /// source does not write.
-    pub(crate) fn narrow(
+    /// The candidates of a call of a bare name that C++ name lookup
+    /// reaches from its caller, or `None` to keep the set as it is: a
+    /// macro of the name expands before any lookup, a construction names
+    /// its class, and a function a macro defines (`TEST_F(F, Case) { … }`)
+    /// belongs to a class the source does not write.
+    ///
+    /// The scopes are searched from the inside: the block's `using`s, the
+    /// classes around the caller each with its bases, then the
+    /// namespaces, where a directive's names read as those of the
+    /// innermost namespace around both it and what it opens.
+    pub(crate) fn lookup(
         &self,
-        call: &BareCall<'_>,
+        call: &NameCall<'_>,
         cids: &[CallableId],
-    ) -> Option<Narrowed> {
+    ) -> Option<Found> {
         let from = self.node(call.caller)?;
-        if cids.iter().any(|c| {
-            self.node(*c).is_none_or(|n| {
-                n.attributes.iter().any(|a| a == "macro")
-                    || n.kind == CallableKind::Constructor
-                    || scope_of(&n.qualified_name)
-                        .is_some_and(|o| cpp_class_name(o) == n.simple_name)
+        if cids.is_empty()
+            || cids.iter().any(|c| {
+                self.node(*c).is_none_or(|n| {
+                    n.attributes.iter().any(|a| a == "macro")
+                        || n.kind == CallableKind::Constructor
+                        || misread_name(&n.qualified_name)
+                        || scope_of(&n.qualified_name)
+                            .is_some_and(|o| cpp_class_name(o) == n.simple_name)
+                })
             })
-        }) {
+        {
             return None;
         }
-        if cids.len() < 2 && self.member_of(cids.first().copied()?).is_none() {
-            return None;
-        }
-        if let Some(mut hits) = self.class_hits(&from.qualified_name, cids) {
-            hits.extend(self.unseen_overrides(cids, &hits));
-            return Some(Narrowed {
-                cids: hits,
-                adl: false,
-            });
-        }
-        // Defined under a path the tree declares no class for.
-        let unknown_class =
-            self.member_of(call.caller).is_none() && defined_out_of_line(from);
-        if unknown_class || !from.simple_name.contains(|c: char| c.is_ascii_lowercase()) {
-            return None;
-        }
-        let free: Vec<CallableId> = cids
+        let path = self.scope_path(from);
+        let within = named_scopes(path);
+        let found = |cids: Vec<CallableId>, doubt: bool, in_class: bool| {
+            Some(Found {
+                cids,
+                doubt,
+                in_class,
+            })
+        };
+
+        // `using A::f;` in the block, the innermost first.
+        let mut blocks: Vec<&CppUsing> = call
+            .using
             .iter()
             .copied()
-            .filter(|c| self.member_of(*c).is_none())
+            .filter(|u| {
+                !u.directive
+                    && u.block
+                        .is_some_and(|(a, b)| a <= call.site && call.site < b)
+            })
             .collect();
+        blocks.sort_by_key(|u| u.block.map(|(a, b)| b - a));
+        for u in blocks {
+            let named = self.declared_by(u, &within, cids);
+            if !named.is_empty() {
+                return found(named, false, false);
+            }
+        }
+
+        if let Some(mut hits) = self.class_hits(path, cids) {
+            // `using Base::f;` beside the class's own `f`: one set.
+            let homes: Vec<String> = hits.iter().map(|h| self.home(*h)).collect();
+            for u in call
+                .using
+                .iter()
+                .filter(|u| !u.directive && u.block.is_none())
+            {
+                let class = named_scopes(&u.within);
+                if homes.contains(&class) {
+                    let named = self.declared_by(u, &class, cids);
+                    hits.extend(named);
+                }
+            }
+            let mut seen = BTreeSet::new();
+            hits.retain(|c| seen.insert(*c));
+            self.keep_fitting(&mut hits, call.arity);
+            return found(hits, false, true);
+        }
+        if !from.simple_name.contains(|c: char| c.is_ascii_lowercase()) {
+            return None;
+        }
+
+        let free: Vec<(CallableId, String)> = cids
+            .iter()
+            .filter(|c| self.member_of(**c).is_none())
+            .map(|c| (*c, self.home(*c)))
+            .collect();
+        let caller_is_member = self.member_of(call.caller).is_some();
         if free.is_empty() {
             // Members of other classes alone: with every class around the
             // caller and every base of theirs in the tree, none of them is
@@ -400,65 +503,266 @@ impl CppScope<'_> {
             let namesake = cids
                 .iter()
                 .filter_map(|c| self.member_of(*c))
-                .any(|o| self.is_around(cpp_class_name(o), &from.qualified_name));
+                .any(|o| self.is_around(cpp_class_name(o), path));
             return (!namesake
-                && self.member_of(call.caller).is_some()
-                && self.knows_every_class_around(&from.qualified_name))
-            .then_some(Narrowed {
+                && caller_is_member
+                && self.knows_every_class_around(path))
+            .then(|| Found {
                 cids: Vec::new(),
-                adl: false,
+                doubt: false,
+                in_class: false,
             });
         }
-        let home = |c: &CallableId| -> String {
-            self.node(*c)
-                .and_then(|n| scope_of(&n.qualified_name))
-                .map(named_scopes)
-                .unwrap_or_default()
+
+        // Which directives the call is under, and at which level each
+        // candidate they open is found.
+        let directives: Vec<(&CppUsing, String)> = call
+            .using
+            .iter()
+            .filter(|u| u.directive)
+            .filter_map(|u| match u.block {
+                Some((a, b)) => {
+                    (a <= call.site && call.site < b).then(|| (*u, within.clone()))
+                }
+                None => {
+                    let w = named_scopes(&u.within);
+                    encloses(&w, &within).then_some((*u, w))
+                }
+            })
+            .collect();
+        let opened_at = |home: &str| -> Vec<usize> {
+            directives
+                .iter()
+                .filter(|(u, w)| {
+                    prefixes(w)
+                        .any(|p| self.opens(call.using, &join(p, &u.path), home, 0))
+                })
+                .map(|(_, w)| common_scope(w, home).len())
+                .collect()
         };
-        let opened = |c: &CallableId, home: &str| {
-            call.using.iter().any(|u| {
-                same_class(home, u)
-                    || self.node(*c).is_some_and(|n| {
-                        scope_of(u).is_some_and(|of| same_class(home, of))
-                            && u.ends_with(&format!("::{}", n.simple_name))
-                    })
+        let levels: Vec<Vec<usize>> = free.iter().map(|(_, h)| opened_at(h)).collect();
+        // Defined under a path the tree declares no class for.
+        let unknown_class = !caller_is_member && defined_out_of_line(from);
+        for (depth, scope) in prefixes(&within).enumerate() {
+            let named: Vec<CallableId> = call
+                .using
+                .iter()
+                .filter(|u| {
+                    !u.directive && u.block.is_none() && named_scopes(&u.within) == scope
+                })
+                .flat_map(|u| self.declared_by(u, scope, cids))
+                .collect();
+            let own = |c: &CallableId, h: &str| h == scope || named.contains(c);
+            let mut near: Vec<CallableId> = free
+                .iter()
+                .zip(&levels)
+                .filter(|((c, h), at)| own(c, h) || at.contains(&scope.len()))
+                .map(|((c, _), _)| *c)
+                .collect();
+            if near.is_empty() {
+                if depth == 0 && unknown_class {
+                    return None;
+                }
+                continue;
+            }
+            self.keep_fitting(&mut near, call.arity);
+            // What the scope declares comes before what a directive opens
+            // there; an overload the directive brings may still be it.
+            let (declared, opened): (Vec<CallableId>, Vec<CallableId>) = near
+                .into_iter()
+                .partition(|c| free.iter().any(|(f, h)| f == c && own(c, h)));
+            let both = !declared.is_empty() && !opened.is_empty();
+            let near = if declared.is_empty() {
+                opened
+            } else {
+                declared
+            };
+            let doubt = both
+                || free.iter().any(|(c, h)| {
+                    !near.contains(c) && self.found_by_argument(*c, h, call.arity)
+                });
+            return found(near, doubt, false);
+        }
+        // In namespaces nothing here opens: an argument's type may, or a
+        // `using` cgg does not see. Without arguments, two of them are none.
+        let apart = free.iter().any(|(_, h)| *h != free[0].1);
+        let cids = if apart && call.arity == Some(0) {
+            Vec::new()
+        } else {
+            free.into_iter().map(|(c, _)| c).collect()
+        };
+        found(cids, true, false)
+    }
+
+    /// The candidates of a call written from the global scope: `::f()`
+    /// (`qualifier` empty) is the global `f`, or one a file-level `using`
+    /// brings there; `::A::f()` is `A`'s, never `x::A`'s.
+    pub(crate) fn rooted(
+        &self,
+        qualifier: &str,
+        using: &[&CppUsing],
+        cids: &[CallableId],
+    ) -> Vec<CallableId> {
+        let want = named_scopes(qualifier);
+        let place = |c: CallableId| -> Option<String> {
+            let n = self.node(c)?;
+            let macro_fn = n.attributes.iter().any(|a| a == "macro");
+            if macro_fn || misread_name(&n.qualified_name) {
+                return None;
+            }
+            let home = self.home(c);
+            Some(if n.kind == CallableKind::Constructor {
+                scope_of(&home).unwrap_or("").to_string()
+            } else {
+                home
             })
         };
-        let mut scope = named_scopes(scope_of(&from.qualified_name).unwrap_or(""));
-        loop {
-            // A nominated namespace's names read as those of the innermost
-            // namespace around it and the directive.
-            let here = |c: &CallableId| {
-                let h = home(c);
-                h == scope
-                    || ((scope.is_empty() || h.starts_with(&format!("{scope}::")))
-                        && opened(c, &h))
-            };
-            let (near, far): (Vec<CallableId>, Vec<CallableId>) =
-                free.iter().copied().partition(here);
-            if !near.is_empty() {
-                let adl = far.iter().any(|c| {
-                    self.node(*c).is_some_and(|n| {
-                        call.arity.is_none_or(|a| {
-                            a > 0
-                                && crate::type_hints::accepts_arity(&n.signature_hint, a)
-                                    != Some(false)
-                        })
-                    })
-                });
-                return Some(Narrowed { cids: near, adl });
-            }
-            match scope_of(&scope) {
-                Some(outer) => scope = outer.to_string(),
-                None if scope.is_empty() => break,
-                None => scope.clear(),
-            }
+        let places: Vec<(CallableId, Option<String>)> =
+            cids.iter().map(|c| (*c, place(*c))).collect();
+        let pick = |keep: &dyn Fn(CallableId, &str) -> bool| -> Vec<CallableId> {
+            places
+                .iter()
+                .filter(|(c, p)| p.as_ref().is_none_or(|p| keep(*c, p)))
+                .map(|(c, _)| *c)
+                .collect()
+        };
+        let exact = pick(&|_, p| p == want);
+        if !exact.is_empty() {
+            return exact;
         }
-        Some(Narrowed {
-            cids: free,
-            adl: false,
+        if !want.is_empty() {
+            let deeper = format!("::{want}");
+            return pick(&|_, p| !p.ends_with(&deeper));
+        }
+        let top =
+            |u: &&&CppUsing| u.block.is_none() && named_scopes(&u.within).is_empty();
+        let named: Vec<CallableId> = using
+            .iter()
+            .filter(top)
+            .filter(|u| !u.directive)
+            .flat_map(|u| self.declared_by(u, "", cids))
+            .collect();
+        if !named.is_empty() {
+            return named;
+        }
+        pick(&|c, p| {
+            self.member_of(c).is_none()
+                && using
+                    .iter()
+                    .filter(top)
+                    .any(|u| u.directive && self.opens(using, &u.path, p, 0))
         })
     }
+
+    /// Whether `c` is declared in the scope `path`, and in no other's.
+    pub(crate) fn is_at(&self, c: CallableId, path: &str) -> bool {
+        self.home(c) == named_scopes(path)
+    }
+
+    /// The candidates `using A::f;`, written in `within`, names.
+    fn declared_by(
+        &self,
+        u: &CppUsing,
+        within: &str,
+        cids: &[CallableId],
+    ) -> Vec<CallableId> {
+        let path = named_scopes(&u.path);
+        let Some(of) = scope_of(&path) else {
+            return Vec::new();
+        };
+        let name = &path[of.len() + 2..];
+        cids.iter()
+            .copied()
+            .filter(|c| self.node(*c).is_some_and(|n| n.simple_name == name))
+            .filter(|c| {
+                let home = self.home(*c);
+                prefixes(within).any(|p| join(p, of) == home)
+            })
+            .collect()
+    }
+
+    /// Whether opening the namespace `target` opens `home`: itself, or one
+    /// a directive in it opens (an inline namespace).
+    fn opens(&self, using: &[&CppUsing], target: &str, home: &str, depth: u8) -> bool {
+        let target = named_scopes(target);
+        target == home
+            || depth < 4
+                && using.iter().any(|u| {
+                    u.directive
+                        && u.block.is_none()
+                        && named_scopes(&u.within) == target
+                        && prefixes(&target).any(|p| {
+                            self.opens(using, &join(p, &u.path), home, depth + 1)
+                        })
+                })
+    }
+
+    /// Functions of several scopes found together overload each other: of
+    /// such a set, those the argument count fits, if any.
+    fn keep_fitting(&self, cids: &mut Vec<CallableId>, arity: Option<u32>) {
+        let apart = cids.iter().any(|c| self.home(*c) != self.home(cids[0]));
+        if apart && cids.iter().any(|c| self.takes(*c, arity)) {
+            cids.retain(|c| self.takes(*c, arity));
+        }
+    }
+
+    fn takes(&self, c: CallableId, arity: Option<u32>) -> bool {
+        self.node(c).is_none_or(|n| {
+            arity.is_none_or(|a| {
+                crate::type_hints::accepts_arity(&n.signature_hint, a) != Some(false)
+            })
+        })
+    }
+
+    /// Whether argument-dependent lookup can find `c`, a function of the
+    /// namespace `home`: a parameter's type is a class of that namespace.
+    fn found_by_argument(&self, c: CallableId, home: &str, arity: Option<u32>) -> bool {
+        arity != Some(0)
+            && self.takes(c, arity)
+            && self
+                .node(c)
+                .and_then(|n| crate::type_hints::declared_param_types(&n.signature_hint))
+                .into_iter()
+                .flatten()
+                .any(|t| {
+                    t.split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .any(|w| {
+                            self.is_class_name(w)
+                                && self.tables.classes.contains(&join(home, w))
+                        })
+                })
+    }
+}
+
+/// `scope::name`, `name` alone at the root.
+fn join(scope: &str, name: &str) -> String {
+    if scope.is_empty() {
+        name.to_string()
+    } else {
+        format!("{scope}::{name}")
+    }
+}
+
+/// A plain scope path and those around it, out to the global one.
+fn prefixes(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(path), |p| {
+        (!p.is_empty()).then(|| scope_of(p).unwrap_or(""))
+    })
+}
+
+fn encloses(outer: &str, inner: &str) -> bool {
+    prefixes(inner).any(|p| p == outer)
+}
+
+fn common_scope<'a>(a: &'a str, b: &str) -> &'a str {
+    prefixes(a).find(|p| encloses(p, b)).unwrap_or("")
+}
+
+/// A declaration the grammar mis-split keeps its return type in its name
+/// (`std::string to_string`): its scope is not the path in front.
+fn misread_name(qn: &str) -> bool {
+    let last = scope_of(qn).map_or(qn, |o| &qn[o.len() + 2..]);
+    last.contains(char::is_whitespace) && !last.starts_with("operator")
 }
 
 /// Whether a definition names the scope it belongs to (`void K::f() {…}`).

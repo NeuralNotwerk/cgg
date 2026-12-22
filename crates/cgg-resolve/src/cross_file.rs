@@ -484,7 +484,7 @@ fn call_operator_names(lang: &str) -> &'static [&'static str] {
 /// Store the bare type name: the owner index is keyed that way, and a
 /// base is written as `generic.ObjectListView` or `Handler<T>` as often
 /// as plainly.
-fn push_bare_base(slot: &mut Vec<String>, b: &str) {
+pub(crate) fn push_bare_base(slot: &mut Vec<String>, b: &str) {
     let bare = b.split(['<', '[']).next().unwrap_or(b).trim();
     let bare = bare.rsplit(['.', ':', '\\']).next().unwrap_or(bare);
     if !bare.is_empty() && !slot.iter().any(|x| x == bare) {
@@ -2390,33 +2390,12 @@ pub fn resolve(
         .copied()
         .collect();
 
-    // C++: what each type alias (`using Base = Real;`, `typedef`) names,
-    // by its last segment, every file's reading kept.
-    let mut cpp_aliases: HashMap<String, Vec<String>> = HashMap::new();
-    for f in facts.iter().filter(|f| f.language == "cpp") {
-        for a in &f.type_aliases {
-            let t = a.replacement.split('<').next().unwrap_or(&a.replacement);
-            let t = t.rsplit("::").next().unwrap_or(t).trim();
-            if t.is_empty() || t == a.name {
-                continue;
-            }
-            let slot = cpp_aliases.entry(a.name.clone()).or_default();
-            if !slot.iter().any(|x| x == t) {
-                slot.push(t.to_string());
-            }
-        }
-    }
-
-    let cpp_classes: std::collections::HashSet<String> = facts
-        .iter()
-        .filter(|f| f.language == "cpp")
-        .flat_map(|f| f.classes.iter().map(|c| c.class_qn.as_str()))
-        .chain(class_members.iter().filter_map(|c| {
-            let n = graph.callables.get(c).filter(|n| n.language == "cpp")?;
-            crate::cpp_scope::scope_of(&n.qualified_name)
-        }))
-        .map(crate::cpp_scope::named_scopes)
-        .collect();
+    let cpp_tables = crate::cpp_scope::CppTables::build(facts, |f, i| {
+        let d = &f.definitions[i];
+        callables_by_span
+            .get(&(f.file, d.start_byte, d.end_byte))
+            .copied()
+    });
     let mut cpp_class_index = crate::cpp_construct::ClassIndex::new();
     for f in facts.iter().filter(|f| f.language == "cpp") {
         for c in &f.classes {
@@ -2428,22 +2407,14 @@ pub fn resolve(
                 .push((path, f.file));
         }
     }
-    let cpp_class_names: std::collections::HashSet<String> = cpp_classes
-        .iter()
-        .map(|c| c.rsplit("::").next().unwrap_or(c).to_string())
-        .collect();
-    let using_by_file: HashMap<FileId, &[String]> = facts
+    let using_by_file: HashMap<FileId, &[cgg_core::CppUsing]> = facts
         .iter()
         .filter(|f| !f.cpp_using.is_empty())
         .map(|f| (f.file, f.cpp_using.as_slice()))
         .collect();
     let cpp_scope = crate::cpp_scope::CppScope {
         graph,
-        members: &class_members,
-        classes: &cpp_classes,
-        class_names: &cpp_class_names,
-        bases: &bases_by_owner,
-        aliases: &cpp_aliases,
+        tables: &cpp_tables,
     };
 
     // C family: each declaration `unify_declarations` merged into bodies
@@ -3747,23 +3718,25 @@ pub fn resolve(
                 }
             }
 
-            // C++: the namespaces opened here or in the include closure.
-            let mut cpp_using: Vec<&str> = Vec::new();
+            // C++: the `using`s written here or in the include closure.
+            let mut cpp_using: Vec<&cgg_core::CppUsing> = Vec::new();
             if lang == "cpp" && !using_by_file.is_empty() {
                 let mut files: Vec<FileId> = file_mods.includes.keys().copied().collect();
                 files.push(facts.file);
                 files.sort_unstable();
                 files.dedup();
                 for f in files {
-                    cpp_using.extend(
-                        using_by_file
-                            .get(&f)
-                            .into_iter()
-                            .flat_map(|u| u.iter())
-                            .map(String::as_str),
-                    );
+                    let written =
+                        using_by_file.get(&f).into_iter().flat_map(|u| u.iter());
+                    cpp_using
+                        .extend(written.filter(|u| f == facts.file || u.block.is_none()));
                 }
             }
+            let cpp_rooted: std::collections::HashSet<(u32, &str)> = facts
+                .cpp_rooted
+                .iter()
+                .map(|(b, n)| (*b, n.as_str()))
+                .collect();
 
             let _sp_refs = cgg_core::profile::span("xfile::ref-loop");
             for (r, macro_body) in facts
@@ -3813,27 +3786,63 @@ pub fn resolve(
                 // tree-sitter gives the same `site_byte` — are not
                 // conflated: binding `classifier` must not suppress
                 // `classify` at the identical byte.
+                let rooted = cpp_rooted.contains(&(r.site_byte, r.name.as_str()));
+                // C++: what the intra-file pass bound, when a name the
+                // includes bring is found before it, and that name.
                 let mut hidden: Vec<CallableId> = Vec::new();
+                let mut hiding: Vec<CallableId> = Vec::new();
                 if let Some(src) = enclosing
                     && intra_bound_sites.contains(&(src, r.site_byte, r.name.clone()))
                 {
-                    // C++: a function of the file may be hidden by a member
-                    // the caller's class inherits from another file, which
-                    // the intra-file pass cannot see.
                     if lang == "cpp"
                         && !macro_body
+                        && !rooted
                         && is_bare_call(r)
-                        && let Some(bound) = cpp_intra.get(&(src, r.site_byte))
                         && direct_imports.contains_key(&r.name)
+                        && let Some(bound) = cpp_intra.get(&(src, r.site_byte))
                     {
-                        hidden = cpp_scope.hidden_targets(
-                            src,
-                            &r.name,
-                            bound,
-                            &by_owner_method,
+                        let named = |c: &CallableId| {
+                            graph
+                                .callables
+                                .get(c)
+                                .is_some_and(|n| n.simple_name == r.name)
+                        };
+                        hidden = bound.iter().copied().filter(named).collect();
+                        let mut all = hidden.clone();
+                        let brought = direct_imports.get(&r.name);
+                        all.extend(
+                            by_simple
+                                .get(&(lang.clone(), r.name.clone()))
+                                .into_iter()
+                                .flatten()
+                                .copied()
+                                .filter(|c| {
+                                    !bound.contains(c)
+                                        && graph.callables.get(c).is_some_and(|n| {
+                                            file_mods.includes.contains_key(&n.file)
+                                                || brought.is_some_and(|q| {
+                                                    q.contains(&n.qualified_name)
+                                                })
+                                        })
+                                }),
                         );
+                        if all.len() > hidden.len()
+                            && let Some(found) = cpp_scope.lookup(
+                                &crate::cpp_scope::NameCall {
+                                    caller: src,
+                                    site: r.site_byte,
+                                    arity: r.arity,
+                                    using: &cpp_using,
+                                },
+                                &all,
+                            )
+                            && !found.doubt
+                            && !hidden.iter().any(|c| found.cids.contains(c))
+                        {
+                            hiding = found.cids;
+                        }
                     }
-                    if hidden.is_empty() {
+                    if hiding.is_empty() {
                         continue;
                     }
                 }
@@ -4219,36 +4228,67 @@ pub fn resolve(
                 // C++: the scopes around the caller decide which of the
                 // names the include closure brings is meant.
                 let mut adl_open = false;
-                let resolved = match (resolved, enclosing) {
-                    (Some(cids), Some(src))
-                        if lang == "cpp" && !by_name && is_bare_call(r) =>
+                let resolved =
+                    if !hiding.is_empty() {
+                        out.retracted.extend(enclosing.iter().flat_map(|src| {
+                            hidden.iter().map(|d| (*src, *d, r.site_byte))
+                        }));
+                        Some(hiding)
+                    } else if lang != "cpp" {
+                        resolved
+                    } else if rooted {
+                        let found = resolved.map(|cids| {
+                            cpp_scope.rooted(&r.receiver_hint, &cpp_using, &cids)
+                        });
+                        if let Some([one]) = found.as_deref()
+                            && cpp_scope.is_at(*one, &r.receiver_hint)
+                        {
+                            module_certain = import_binding_certain(
+                                graph,
+                                *one,
+                                facts.file,
+                                &qn_collisions,
+                                &by_simple,
+                                &file_mods,
+                            );
+                        }
+                        found.filter(|cids| !cids.is_empty())
+                    } else if let (Some(cids), Some(src)) = (&resolved, enclosing)
+                        && r.receiver_hint == "this"
+                        && let Some(members) = cpp_scope.of_this(src, cids)
                     {
-                        if !hidden.is_empty() {
-                            let members =
-                                caller_qn.and_then(|qn| cpp_scope.class_hits(qn, &cids));
-                            let Some(members) = members else {
-                                continue;
-                            };
-                            out.retracted
-                                .extend(hidden.iter().map(|d| (src, *d, r.site_byte)));
-                            Some(members)
-                        } else if let Some(n) = cpp_scope.narrow(
-                            &crate::cpp_scope::BareCall {
+                        module_certain = members.len() == 1
+                            && import_binding_certain(
+                                graph,
+                                members[0],
+                                facts.file,
+                                &qn_collisions,
+                                &by_simple,
+                                &file_mods,
+                            );
+                        Some(members)
+                    } else if let (Some(cids), Some(src)) = (&resolved, enclosing)
+                        && !by_name
+                        && is_bare_call(r)
+                        && let Some(mut found) = cpp_scope.lookup(
+                            &crate::cpp_scope::NameCall {
                                 caller: src,
+                                site: r.site_byte,
                                 arity: r.arity,
                                 using: &cpp_using,
                             },
-                            &cids,
-                        ) {
-                            adl_open = n.adl;
-                            (!n.cids.is_empty()).then_some(n.cids)
-                        } else {
-                            Some(cids)
+                            cids,
+                        )
+                    {
+                        if found.in_class {
+                            let overrides = cpp_scope.unseen_overrides(cids, &found.cids);
+                            found.cids.extend(overrides);
                         }
-                    }
-                    _ if !hidden.is_empty() => continue,
-                    (resolved, _) => resolved,
-                };
+                        adl_open = found.doubt;
+                        (!found.cids.is_empty()).then_some(found.cids)
+                    } else {
+                        resolved
+                    };
                 // QL: a type, a module or a predicate is only in scope
                 // through the caller's imports. Every language's library
                 // declares an `Expr` with a `getType`; the one the caller
@@ -4820,7 +4860,7 @@ pub fn resolve(
                                         caller_qn,
                                         &n.qualified_name,
                                         &bases_by_owner,
-                                        &cpp_aliases,
+                                        cpp_tables.aliases(),
                                     )
                             })
                     });
