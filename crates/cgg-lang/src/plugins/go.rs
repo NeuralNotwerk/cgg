@@ -22,8 +22,8 @@
 //!   (`_ "path"`). Alias becomes the import's `alias`; the path is
 //!   the quoted string content.
 //!
-//! Embedded-struct method promotion is resolved below `high` (the
-//! promoted method is a guess at which embedding supplies it), and
+//! Struct fields and embedded types are recorded for
+//! `cgg_resolve::go_fields`, which types receivers through them, and
 //! interface method calls reach their implementations only through
 //! `dispatch::fanout` (`--dynamic-dispatch`).
 
@@ -1091,8 +1091,8 @@ impl<'a> Walker<'a> {
 
     /// A `var`'s declared type as a receiver type: `pkg.T` / `*pkg.T` /
     /// `pkg.T[X]` through a package this file imports, or a type of this
-    /// package (`*store`, `Client`), never a predeclared one. A slice, map, channel, function or interface
-    /// literal type names no receiver type.
+    /// package (`*store`, `Client`), never a predeclared one. A slice, map,
+    /// channel, function or interface literal type names no receiver type.
     fn declared_var_type(&self, t: Node) -> Option<String> {
         match t.kind() {
             "pointer_type" | "parenthesized_type" => {
