@@ -240,3 +240,71 @@ class C {
         ]
     );
 }
+
+/// Names of the dead-code findings at any confidence, sorted.
+fn dead(dir: &Path) -> Vec<String> {
+    let r = Command::cargo_bin("cgg")
+        .unwrap()
+        .arg(dir)
+        .args(["--dead-code", "--dead-code-confidence", "low", "--no-graph"])
+        .args(["--dead-code-format", "json", "-q", "--jobs", "1"])
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let doc: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    let mut out: Vec<String> = doc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["qualified_name"].as_str().unwrap().to_string())
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn the_engine_calls_magic_methods_and_new_calls_a_constructor() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "a.php",
+        r"<?php
+class Magic {
+  function __toString() { return ''; }
+  function __GET($n) {}
+  static function __callStatic($n, $a) {}
+  function __other() {}
+}
+function __get() {}
+class Built { function __construct() {} }
+class Unbuilt { function __construct() {} }
+class Named { function __construct(Dep $d, ?Port $p) {} }
+class Dep { function __construct() {} }
+interface Port {}
+class Impl implements Port { function __construct() {} }
+class Quoted { function __construct() {} }
+class ParentCtor { function __construct() {} }
+class Child extends ParentCtor {}
+class NeedsUnseen { function __construct(Unseen $u) {} }
+class Unseen { function __construct() {} }
+function main($app) {
+  new Built();
+  $app->make(Named::class);
+  $app->make(Child::class);
+  $c = 'App\Quoted';
+  return new $c();
+}
+main(null);
+",
+    );
+    assert_eq!(
+        dead(tmp.path()),
+        [
+            "Magic::__other",
+            "NeedsUnseen::__construct",
+            "Unbuilt::__construct",
+            "Unseen::__construct",
+            "__get",
+        ]
+    );
+}

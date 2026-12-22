@@ -200,10 +200,34 @@ const LIFECYCLE: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Dunder / conventional names invoked by the language runtime.
+/// Dunder / conventional names invoked by the language runtime. PHP's magic
+/// names have no trailing `__`: [`PHP_MAGIC_METHODS`].
 /// (Not JS/TS: no JavaScript runtime calls a `__name__` method, so one
 /// there is rooted only by a coincidence of spelling.)
-const DUNDER_LANGS: &[&str] = &["python", "ruby", "php", "lua"];
+const DUNDER_LANGS: &[&str] = &["python", "ruby", "lua"];
+/// PHP's magic methods other than `__construct`: the engine calls each on
+/// an object that exists (a string conversion, an undefined property, a
+/// `clone`, `serialize`, destruction), at no call site. Lowercase, as PHP
+/// method names ignore case. `__construct` runs only for `new`, so it has
+/// a rule of its own ([`php_container_constructors`]).
+const PHP_MAGIC_METHODS: &[&str] = &[
+    "__tostring",
+    "__get",
+    "__set",
+    "__isset",
+    "__unset",
+    "__call",
+    "__callstatic",
+    "__invoke",
+    "__sleep",
+    "__wakeup",
+    "__serialize",
+    "__unserialize",
+    "__clone",
+    "__destruct",
+    "__set_state",
+    "__debuginfo",
+];
 /// Of [`CONVENTIONAL_METHODS`], the ones a JS/TS runtime or framework calls
 /// (`toString` by string conversion, `initialize` by Backbone's and
 /// Prototype's constructors); `equals`, `hashCode`, `Dispose` and `to_s`
@@ -1353,6 +1377,10 @@ pub(crate) fn discover_with(
                 CONVENTIONAL_METHODS.contains(&node.simple_name.as_str())
             }
             || (DUNDER_LANGS.contains(&lang) && is_dunder(&node.simple_name))
+            || (lang == "php"
+                && node.kind != CallableKind::Function
+                && PHP_MAGIC_METHODS
+                    .contains(&node.simple_name.to_ascii_lowercase().as_str()))
         {
             set.push(
                 graph,
@@ -1430,6 +1458,18 @@ pub(crate) fn discover_with(
         );
     }
 
+    // Last: it reads which classes the rules above keep alive.
+    for (id, detail) in php_container_constructors(graph, facts, &set.records) {
+        set.push(
+            graph,
+            id,
+            RootKind::LifecycleCallback,
+            "php:container-constructor",
+            detail,
+            &mut seen,
+        );
+    }
+
     // Discovery order (IndexMap position), not hash order — this is a
     // user-facing report and graph order is the readable one.
     set.records
@@ -1441,6 +1481,143 @@ pub(crate) fn discover_with(
         v.sort();
     }
     set
+}
+
+/// The PHP constructors no `new` in the tree need reach: a class is built
+/// by name, or by the container or framework that calls it. Such a class
+/// is one
+///
+/// * the source names (`Foo::class`; a string holding its name, beside
+///   `new $class`), which `make(Foo::class)`, a route table or `new $class`
+///   constructs;
+/// * another member of which is a root (a controller action, a command's
+///   `handle`): whatever calls that built the object first. A magic method
+///   says nothing here, because every one is a root;
+/// * the constructor or root method of a class already found takes as a
+///   parameter: a container builds it, or the implementations of an
+///   interface, to pass it.
+///
+/// A class with no constructor of its own runs its base's. A constructor
+/// `new Foo` reaches has an edge and needs no root, and one of a class
+/// nothing names stays a finding.
+fn php_container_constructors(
+    graph: &Graph,
+    facts: &[FileFacts],
+    roots: &[RootRecord],
+) -> Vec<(CallableId, String)> {
+    let last = |t: &str| t.rsplit(['\\', ':']).next().unwrap_or(t).to_string();
+    let mut ctors: HashMap<String, Vec<CallableId>> = HashMap::new();
+    let mut members: HashMap<String, Vec<CallableId>> = HashMap::new();
+    for (id, n) in &graph.callables {
+        if n.language != "php" || n.synthetic {
+            continue;
+        }
+        let Some(owner) = crate::names::owner_from_qn(&n.qualified_name) else {
+            continue;
+        };
+        if n.simple_name.eq_ignore_ascii_case("__construct") {
+            ctors.entry(last(owner)).or_default().push(*id);
+        }
+        members.entry(last(owner)).or_default().push(*id);
+    }
+    if ctors.is_empty() {
+        return Vec::new();
+    }
+    let mut bases: HashMap<String, Vec<String>> = HashMap::new();
+    let mut implementers: HashMap<String, Vec<String>> = HashMap::new();
+    // In file order, so that which rule names a class first is stable.
+    let mut queue: std::collections::VecDeque<(String, String)> =
+        std::collections::VecDeque::new();
+    for f in facts.iter().filter(|f| f.language == "php") {
+        for c in &f.classes {
+            let class = last(&c.class_qn);
+            for b in &c.base_types {
+                let b = last(b);
+                implementers
+                    .entry(b.clone())
+                    .or_default()
+                    .push(class.clone());
+                bases.entry(class.clone()).or_default().push(b);
+            }
+        }
+        for m in f.name_mentions.iter().filter(|m| m.via == "class-name") {
+            if let Some((class, _)) = m.name.rsplit_once("::") {
+                let class = last(class);
+                let why = format!(
+                    "`{class}` is named as a class ({}:{}), and constructed by name",
+                    f.path.display(),
+                    m.site_line
+                );
+                queue.push_back((class, why));
+            }
+        }
+    }
+    let mut root_members: HashSet<CallableId> = HashSet::new();
+    for r in roots.iter().filter(|r| r.rule != "builtin:lifecycle") {
+        let Some(n) = graph.callables.get(&r.id).filter(|n| n.language == "php") else {
+            continue;
+        };
+        if let Some(owner) = crate::names::owner_from_qn(&n.qualified_name) {
+            root_members.insert(r.id);
+            let class = last(owner);
+            let why = format!(
+                "whatever calls `{}` ({}) constructs `{class}`",
+                n.qualified_name, r.rule
+            );
+            queue.push_back((class, why));
+        }
+    }
+    let mut done: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    while let Some((class, why)) = queue.pop_front() {
+        if !done.insert(class.clone()) {
+            continue;
+        }
+        let own = ctors.get(&class).map(Vec::as_slice).unwrap_or(&[]);
+        out.extend(own.iter().map(|c| (*c, why.clone())));
+        if own.is_empty() {
+            for b in bases.get(&class).into_iter().flatten() {
+                queue.push_back((b.clone(), why.clone()));
+            }
+        }
+        let injected = members
+            .get(&class)
+            .into_iter()
+            .flatten()
+            .filter(|m| root_members.contains(*m) || own.contains(*m));
+        for m in injected {
+            let Some(n) = graph.callables.get(m) else {
+                continue;
+            };
+            for t in php_parameter_types(&n.signature_hint) {
+                let t = last(t);
+                let why = format!(
+                    "`{}` takes a `{t}`, which its container constructs",
+                    n.qualified_name
+                );
+                for i in implementers.get(&t).into_iter().flatten() {
+                    queue.push_back((i.clone(), why.clone()));
+                }
+                queue.push_back((t, why));
+            }
+        }
+    }
+    out
+}
+
+/// The class names a PHP signature declares its parameters with.
+fn php_parameter_types(signature: &str) -> impl Iterator<Item = &str> {
+    let params = signature.split_once('(').map_or("", |(_, p)| p);
+    params
+        .split(',')
+        .filter_map(|p| p.split_once('$'))
+        .flat_map(|(t, _)| {
+            t.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '\\')))
+        })
+        .filter(|t| {
+            t.trim_start_matches('\\')
+                .starts_with(|c: char| c.is_uppercase())
+        })
 }
 
 /// Roots the members of well-known outside contracts (see the rule in

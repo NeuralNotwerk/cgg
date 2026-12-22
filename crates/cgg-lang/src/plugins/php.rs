@@ -49,6 +49,8 @@ impl LanguagePlugin for PhpPlugin {
             bases: Vec::new(),
             class_attrs: Vec::new(),
             namespace: String::new(),
+            constructs_by_name: std::str::from_utf8(source)
+                .is_ok_and(|s| s.contains("new $") || s.contains("new ($")),
         };
         w.walk(tree.root_node());
         crate::constructed_locals::record("php", tree.root_node(), source, &mut facts);
@@ -72,6 +74,9 @@ struct PhpWalker<'a> {
     class_attrs: Vec<Vec<(String, String)>>,
     /// The namespace the walk is in (`namespace App\Http;`).
     namespace: String,
+    /// The file constructs a class named by a value (`new $class`), so a
+    /// string holding a class name may be that value.
+    constructs_by_name: bool,
 }
 
 impl<'a> PhpWalker<'a> {
@@ -339,9 +344,46 @@ impl<'a> PhpWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            // `Foo::class`: a container or `new $class` may construct it.
+            "class_constant_access_expression" => {
+                let class = self
+                    .text(node)
+                    .strip_suffix("::class")
+                    .map(|c| c.trim().to_string());
+                if let Some(class) = class
+                    && !matches!(
+                        class.to_ascii_lowercase().as_str(),
+                        "self" | "static" | "parent"
+                    )
+                {
+                    self.mention_class(&class, node);
+                }
+            }
+            "string" | "encapsed_string" if self.constructs_by_name => {
+                let t = self.text(node).trim_matches(['\'', '"']).to_string();
+                self.mention_class(&t.replace("\\\\", "\\"), node);
+            }
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    /// Records that the source names `class` where it may be constructed by
+    /// name, for the dead-code report (never an edge).
+    fn mention_class(&mut self, class: &str, node: Node) {
+        let last = class.rsplit('\\').next().unwrap_or(class);
+        if !self.ctx.deadcode_signals
+            || !last.starts_with(|c: char| c.is_uppercase())
+            || !last.chars().all(|c| c.is_alphanumeric() || c == '_')
+        {
+            return;
+        }
+        self.facts.name_mentions.push(cgg_core::NameMention {
+            name: format!("{last}::__construct"),
+            via: "class-name".to_string(),
+            site_line: node.start_position().row as u32 + 1,
+            site_byte: node.start_byte() as u32,
+        });
     }
 
     fn walk_children(&mut self, node: Node) {
