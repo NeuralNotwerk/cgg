@@ -1,4 +1,4 @@
-//! Case-insensitive names (Fortran).
+//! Case-insensitive names (Fortran, CMake commands).
 //!
 //! `call FOO()` names `subroutine foo`. The resolver compares names by
 //! equality in many places, so instead of folding each comparison the names
@@ -18,7 +18,7 @@ use cgg_core::{FileFacts, STRING_REF_HINT, VALUE_REF_HINT};
 use crate::factories::TopLevelBinding;
 
 /// Languages whose callable names ignore case.
-pub(crate) const CASE_INSENSITIVE_LANGS: &[&str] = &["fortran"];
+pub(crate) const CASE_INSENSITIVE_LANGS: &[&str] = &["fortran", "cmake"];
 
 /// Of those, the ones whose module names ignore case too. A CMake
 /// `include(x)` names a file.

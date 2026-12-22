@@ -162,3 +162,33 @@ fn fortran_module_name_ends_with_the_module() {
     assert_eq!(r.names, ["Shapes::Foo", "main_prog", "outside"]);
     assert_eq!(r.edges, ["main_prog -> Shapes::Foo high @m"]);
 }
+
+// --- CMake -------------------------------------------------------------
+
+/// Command names ignore case: calls of a function or macro bind whatever
+/// case either is written in, top-level calls root it, and a same-named
+/// function of a file nothing includes is not it.
+#[test]
+fn cmake_command_names_ignore_case() {
+    let r = run(&[
+        (
+            "CMakeLists.txt",
+            "include(Helpers.cmake)\nTop_Only()\n\
+             function(caller)\n  my_HELPER()\n  Add_Library(x)\n  Unknown_Thing()\n  dup()\nendfunction()\nCALLER()\n",
+        ),
+        (
+            "Helpers.cmake",
+            "function(My_Helper)\nendfunction()\nmacro(TOP_ONLY)\nendmacro()\n\
+             function(Dup)\nendfunction()\nfunction(dead_one)\nendfunction()\n",
+        ),
+        ("other/x.cmake", "function(DUP)\nendfunction()\n"),
+    ]);
+    assert_eq!(
+        r.edges,
+        [
+            "caller -> Dup high @Helpers",
+            "caller -> My_Helper high @Helpers",
+        ]
+    );
+    assert_eq!(r.dead, ["DUP", "dead_one"]);
+}

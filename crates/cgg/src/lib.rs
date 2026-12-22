@@ -1344,7 +1344,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
 
     // --- Phase 3: type propagation + intra-file link -----------------------
     let _phase_resolve_intra_file = cgg_core::profile::span("resolve::intra-file");
-    // Fortran names ignore case: linking compares them
+    // Fortran and CMake names ignore case: linking compares them
     // folded, and they are put back as written once every call is linked.
     let case_fold = cgg_resolve::case_fold::fold(&mut graph, &mut all_facts);
     // Receiver-carrying value references (Java `this::m`, C# method
