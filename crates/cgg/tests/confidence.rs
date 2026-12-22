@@ -443,7 +443,9 @@ fn a_lone_nested_function_is_medium_outside_its_parent() {
         let edges = graph(&[(file, body)]);
         let other = outer.replace("outer", "other");
         assert_eq!(conf(&edges, outer, helper), high(), "{file}: {edges:#?}");
-        assert_eq!(conf(&edges, &other, helper), medium(), "{file}: {edges:#?}");
+        // OCaml's scopes are read: `helper` is not one `other` sees.
+        let outside = if *file == "a.ml" { vec![] } else { medium() };
+        assert_eq!(conf(&edges, &other, helper), outside, "{file}: {edges:#?}");
     }
 }
 

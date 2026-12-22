@@ -36,6 +36,7 @@ pub mod jvm_calls;
 mod libscope;
 mod modules;
 pub mod names;
+pub mod ocaml_modules;
 pub mod property_edges;
 pub mod py_objects;
 pub mod r_packages;

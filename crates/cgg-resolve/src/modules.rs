@@ -249,7 +249,7 @@ pub(crate) struct ModuleIndex<'a> {
 /// Languages whose settled calls ([`FileFacts::ns_calls`]) name their
 /// definitions by file and start byte alone: one function's definitions
 /// may be spread over files that spell its qualified name differently.
-pub(crate) const SETTLED_BY_PLACE: &[&str] = &["julia", "r"];
+pub(crate) const SETTLED_BY_PLACE: &[&str] = &["julia", "ocaml", "r"];
 
 fn indexed(lang: &str) -> bool {
     matches!(lang, "javascript" | "typescript" | "python" | "go" | "lua")

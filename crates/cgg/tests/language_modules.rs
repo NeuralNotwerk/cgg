@@ -294,3 +294,148 @@ fn julia_includes_and_packages() {
     // `Pkg` is not a name inside `Router`.
     expect(&g, "Router.back", &[]);
 }
+
+#[test]
+fn ocaml_submodules_keep_their_functions_apart() {
+    let g = graph(&[(
+        "a.ml",
+        "let f x = x
+module Inner = struct
+  let f x = x + 1
+  let g x = f x
+  module Deep = struct let h x = g x end
+end
+module I = Inner
+module F (X : S) = struct let k x = X.f x end
+module Applied = F (Inner)
+let bare x = f x
+let qualified x = Inner.f x
+let alias x = I.g x
+let deep x = Inner.Deep.h x
+let functor_ x = Applied.k x
+let opened x = let open Inner in g x
+let paren x = Inner.(f x)
+let after x = let y = Inner.(f x) in f y
+let param f = f 1
+let modparam (module Inner : S) = Inner.f 1
+let local x = let f y = y in f x
+let localmod x = let module Inner = struct let f z = z end in Inner.f x
+let absent x = Other.f x
+include Inner
+let included x = f x
+let f x = f x
+let last x = f x
+let (f, _) = pair
+let destructured x = f x
+",
+    )]);
+    expect(&g, "Inner::g", &["a.ml:3 Inner::f high"]);
+    expect(&g, "Inner::Deep::h", &["a.ml:4 Inner::g high"]);
+    expect(&g, "F::k", &[]);
+    expect(&g, "bare", &["a.ml:1 f high"]);
+    expect(&g, "qualified", &["a.ml:3 Inner::f high"]);
+    expect(&g, "alias", &["a.ml:4 Inner::g high"]);
+    expect(&g, "deep", &["a.ml:5 Inner::Deep::h high"]);
+    expect(&g, "functor_", &["a.ml:8 F::k high"]);
+    expect(&g, "opened", &["a.ml:4 Inner::g high"]);
+    expect(&g, "paren", &["a.ml:3 Inner::f high"]);
+    expect(&g, "after", &["a.ml:1 f high", "a.ml:3 Inner::f high"]);
+    expect(&g, "param", &[]);
+    expect(&g, "modparam", &[]);
+    expect(&g, "local", &["a.ml:20 f high"]);
+    expect(&g, "localmod", &["a.ml:21 Inner::f high"]);
+    expect(&g, "absent", &[]);
+    expect(&g, "included", &["a.ml:3 Inner::f high"]);
+    expect(&g, "f", &["a.ml:3 Inner::f high"]);
+    expect(&g, "last", &["a.ml:25 f high"]);
+    expect(&g, "destructured", &[]);
+}
+
+#[test]
+fn ocaml_modules_are_the_files_dune_builds_together() {
+    let g = graph(&[
+        ("lib/dune", "(library (name mylib) (public_name my.lib))"),
+        ("lib/util.ml", "let add x = x\nlet name x = x\n"),
+        ("lib/other.ml", "let add x = Util.add x\n"),
+        ("facade/dune", "(library (name facade) (libraries mylib))"),
+        (
+            "facade/facade.ml",
+            "module U = Mylib.Util\ninclude Mylib.Other\n",
+        ),
+        ("facade/hidden.ml", "let secret x = x\n"),
+        ("flat/dune", "(library (name flat) (wrapped false))"),
+        ("flat/plain.ml", "let go x = x\n"),
+        (
+            "exe/dune",
+            "(executable (name main) (libraries facade flat my.lib))",
+        ),
+        (
+            "exe/main.ml",
+            "let a x = Mylib.Util.add x\n\
+             let b x = Facade.U.add x\n\
+             let c x = Facade.add x\n\
+             let d x = Plain.go x\n\
+             let e x = Util.add x\n\
+             let i x = Facade.Hidden.secret x\n\
+             let j x = List.add x\n\
+             let k x = compare x x\n",
+        ),
+        (
+            "exe/opens.ml",
+            "open Core\nlet m x = Mylib.Util.add x\nlet n x = add x\n\
+             open Mylib.Util\nlet o x = add x\nopen Lwt.Infix\nlet p x = name x\n\
+             open Core\nlet q x = add x\n",
+        ),
+        ("exe/list.ml", "let other x = x\nlet compare x = x\n"),
+        ("solo/dune", "(executable (name solo))"),
+        ("solo/solo.ml", "let r x = Mylib.Util.add x\n"),
+    ]);
+    expect(&g, "a", &["util.ml:1 add high"]);
+    expect(&g, "b", &["util.ml:1 add high"]);
+    expect(&g, "c", &["other.ml:1 add high"]);
+    expect(&g, "d", &["plain.ml:1 go high"]);
+    // `Util` is a module of the wrapped library, and `Hidden` is not one
+    // the library's own module shows.
+    expect(&g, "e", &[]);
+    expect(&g, "i", &[]);
+    expect(&g, "j", &[]);
+    expect(&g, "k", &[]);
+    // `Core` is not in the tree: it may hold a `Mylib` of its own.
+    expect(&g, "m", &["util.ml:1 add medium"]);
+    expect(&g, "n", &[]);
+    expect(&g, "o", &["util.ml:1 add medium"]);
+    expect(&g, "p", &["util.ml:2 name medium"]);
+    expect(&g, "q", &["util.ml:1 add medium"]);
+    // Not among the libraries of its stanza.
+    expect(&g, "r", &[]);
+}
+
+#[test]
+fn ocaml_files_without_dune_see_their_directory() {
+    let g = graph(&[
+        ("src/a.ml", "let go x = B.run x\nlet far x = C.run x\n"),
+        ("src/b.ml", "let run x = x\n"),
+        ("lib/c.ml", "let run x = x\n"),
+        ("lib/list.ml", "let map x = x\n"),
+        ("src/d.ml", "let std x = List.map x\n"),
+        ("src/quiet.ml", "let log x = x\nlet say x = log x\n"),
+        ("src/quiet.mli", "val say : int -> int\n"),
+        (
+            "src/f.ml",
+            "let log x = x\nopen Quiet\nlet loud x = log x\nlet said x = say x\n",
+        ),
+        ("src/types.mli", "type t = int\n"),
+        (
+            "src/e.ml",
+            "let own x = x\nopen Types\nlet typed x = own x\n",
+        ),
+    ]);
+    expect(&g, "go", &["b.ml:1 run high"]);
+    expect(&g, "far", &["c.ml:1 run medium"]);
+    expect(&g, "std", &[]);
+    // `log` is not in `quiet.mli`.
+    expect(&g, "loud", &["f.ml:1 log high"]);
+    expect(&g, "said", &["quiet.ml:2 say high"]);
+    // An interface of types brings no function.
+    expect(&g, "typed", &["e.ml:1 own high"]);
+}

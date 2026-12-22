@@ -777,6 +777,79 @@ pub struct JuliaModule {
     pub end_byte: u32,
 }
 
+/// One thing an OCaml file binds, and where its name is in scope
+/// ([`FileFacts::ocaml_bindings`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OcamlBinding {
+    /// Empty for an `open` or `include`, which bring the names they hold.
+    pub name: String,
+    pub what: OcamlBound,
+    pub from: u32,
+    pub to: u32,
+    /// The start byte of the `struct … end` around it; `None` at the
+    /// file's own level.
+    pub structure: Option<u32>,
+    /// Bound in an expression (`let … in`), so no member of the structure.
+    pub local: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OcamlBound {
+    /// The start byte of the callable a `let` defines; `None` for a value
+    /// that is none (`external`, `let (a, b) = …`).
+    Value(Option<u32>),
+    Module(OcamlModuleExpr),
+    Open(OcamlModuleExpr),
+    Include(OcamlModuleExpr),
+}
+
+/// What a module is written as. A functor, and its application, is its
+/// body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OcamlModuleExpr {
+    /// `A.B`.
+    Path(String),
+    /// The `struct … end` that starts there.
+    Structure(u32),
+    /// A functor's parameter, a first-class module.
+    Opaque,
+}
+
+/// What an `.mli` shows of the `.ml` beside it
+/// ([`FileFacts::ocaml_interface`]): the names it declares, in a nested
+/// signature too.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OcamlInterface {
+    /// Values and modules, and whether each is declared at the file's own
+    /// level.
+    pub names: Vec<(String, bool)>,
+    /// It includes a signature it does not write out, at its own level.
+    pub open: bool,
+    /// The same of a nested one, or a module typed by a signature's name.
+    pub nested_open: bool,
+}
+
+/// An OCaml file as a compilation unit, read by the driver from the `dune`
+/// file that builds it ([`FileFacts::ocaml_unit`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OcamlUnit {
+    /// The directory whose files see each other as modules.
+    pub group: String,
+    /// The libraries the directory's stanzas name; `None` when no `dune`
+    /// file builds it.
+    pub libraries: Option<Vec<String>>,
+    /// The library the file is a module of.
+    pub library: Option<OcamlLibrary>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OcamlLibrary {
+    /// Its `name`, which is also its module's, then its `public_name`.
+    pub names: Vec<String>,
+    /// Whether its modules are reached through the library's own.
+    pub wrapped: bool,
+}
+
 /// The R package a file belongs to, from the `DESCRIPTION` above it
 /// ([`FileFacts::r_package`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1090,7 +1163,8 @@ pub struct FileFacts {
     /// Go call on a field's value, `s.db.Get()`), once the references
     /// no longer change places; a call absent here is no namespace's.
     /// R: the package function a call names (`r_packages`). Julia: the
-    /// function `M.f()` names (`julia_modules`).
+    /// function `M.f()` names (`julia_modules`). OCaml: what a bare or
+    /// qualified name leads to (`ocaml_modules`).
     /// In-memory only.
     #[serde(skip)]
     pub ns_calls: HashMap<usize, NsCall>,
@@ -1103,6 +1177,16 @@ pub struct FileFacts {
     /// when it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub julia_scopes: Option<Box<JuliaScopes>>,
+    /// OCaml: the values, modules, `open`s and `include`s of the file, in
+    /// source order (`cgg_resolve::ocaml_modules`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ocaml_bindings: Vec<OcamlBinding>,
+    /// OCaml: what an `.mli` file declares.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocaml_interface: Option<OcamlInterface>,
+    /// OCaml: how `dune` builds the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocaml_unit: Option<OcamlUnit>,
     /// R: the package the file belongs to, read by the driver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r_package: Option<RPackage>,
@@ -2079,6 +2163,9 @@ impl FileFacts {
             ns_calls: HashMap::new(),
             module_level_defs: Vec::new(),
             julia_scopes: None,
+            ocaml_bindings: Vec::new(),
+            ocaml_interface: None,
+            ocaml_unit: None,
             r_package: None,
             dep_receivers: HashMap::new(),
             field_values: Vec::new(),

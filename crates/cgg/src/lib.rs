@@ -1129,6 +1129,19 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         cgg_lang::plugins::r::expand_source_dirs(&mut r_facts);
         cgg_lang::plugins::r::settle_packages(&mut r_facts, &tree_files);
     }
+    // The `dune` file above an OCaml file says which modules it sees.
+    {
+        let mut ocaml_facts: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && fr.lang == "ocaml"
+                && let Some(facts) = fr.facts.as_mut()
+            {
+                ocaml_facts.push(facts);
+            }
+        }
+        cgg_lang::plugins::ocaml::settle_units(&mut ocaml_facts, &tree_files);
+    }
 
     // Cloudflare Workers RPC: a binding names the class its worker's
     // wrangler config binds it to (`cgg_lang::bridges::workers`).
@@ -1429,6 +1442,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     }
     cgg_resolve::r_packages::settle(&mut all_facts);
     cgg_resolve::julia_modules::settle(&mut all_facts);
+    cgg_resolve::ocaml_modules::settle(&mut all_facts);
     {
         // Per-file and independent: each call only mutates its own facts.
         let _s = cgg_core::profile::span("resolve::type-propagate");
