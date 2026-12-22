@@ -308,3 +308,34 @@ main(null);
         ]
     );
 }
+
+#[test]
+fn a_namesake_in_another_namespace_is_not_a_copy() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    for (dir, ns) in [("a", "A"), ("app/near", "B")] {
+        write(
+            tmp.path(),
+            &format!("{dir}/Util.php"),
+            &format!(
+                "<?php\nnamespace {ns};\nclass Util {{ static function go() {{}} }}\n"
+            ),
+        );
+    }
+    write(
+        tmp.path(),
+        "d/Util.php",
+        "<?php\nnamespace D;\nclass Util { static function other() {} }\n",
+    );
+    write(
+        tmp.path(),
+        "app/x.php",
+        "<?php\nnamespace App;\nuse D\\Util;\nfunction x() { Util::go(); }\n",
+    );
+    write(
+        tmp.path(),
+        "app/y.php",
+        "<?php\nnamespace App;\nuse A\\Util;\nfunction y() { Util::go(); }\n",
+    );
+    // `D\Util` has no `go`; the nearer `B\Util` is another class.
+    assert_eq!(edges(tmp.path()), ["y -> Util::go@Util.php:3 high"]);
+}

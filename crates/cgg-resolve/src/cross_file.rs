@@ -647,6 +647,8 @@ fn nearest_class_copies(
 struct CopyScope<'a> {
     caller_file: FileId,
     file_pkgs: &'a HashMap<FileId, String>,
+    /// PHP: the namespace of each callable (`""`: the global one).
+    php_pkgs: &'a HashMap<CallableId, &'a str>,
     direct_imports: &'a HashMap<String, Vec<String>>,
     unqualified_prefixes: &'a [String],
     fanout_cap: usize,
@@ -658,9 +660,9 @@ impl CopyScope<'_> {
     fn sees_package(&self, pkg: &str) -> bool {
         let under = |path: &str| {
             path == pkg
-                || path
-                    .strip_prefix(pkg)
-                    .is_some_and(|rest| rest.starts_with('.') || rest.starts_with("::"))
+                || path.strip_prefix(pkg).is_some_and(|rest| {
+                    rest.starts_with(['.', '\\']) || rest.starts_with("::")
+                })
         };
         self.file_pkgs
             .get(&self.caller_file)
@@ -723,7 +725,10 @@ fn rust_cfg_twins(
 /// later). Carriers in files of different packages are distinct
 /// declarations, not copies: only those whose package the caller sees
 /// (its own, or one it imports) remain, and when that settles nothing the
-/// lookup's own answer stands. Copies — one package, or none declared —
+/// lookup's own answer stands — except in PHP, where the caller's `use`
+/// and namespace name one class exactly (`libscope::PhpIndex`, asked
+/// first): a class of the name in another namespace is none of the
+/// caller's, so the call stays unbound. Copies — one package, or none declared —
 /// narrow to the group nearest the caller (`nearest_class_copies`); a
 /// tie, or a nearest group over the fan-out cap, is ambiguous (`None`).
 fn qn_copies_near(
@@ -759,7 +764,11 @@ fn qn_copies_near(
     if all.len() < 2 {
         return Some(vec![cid]);
     }
+    let php = n.language == "php";
     let pkg_of = |c: &CallableId| {
+        if php {
+            return scope.php_pkgs.get(c).copied().unwrap_or("");
+        }
         graph
             .callables
             .get(c)
@@ -778,7 +787,7 @@ fn qn_copies_near(
             })
             .collect();
         if seen.is_empty() || seen.len() == all.len() {
-            return Some(vec![cid]);
+            return (!php).then(|| vec![cid]);
         }
         all = seen;
         if all.len() < 2 {
@@ -1771,6 +1780,21 @@ pub fn resolve(
                         .map(|i| &i.path)
                 })
                 .map(|p| (f.file, p.clone()))
+        })
+        .collect();
+    // PHP records each `namespace` as an import, and one file may declare
+    // several: kept per definition.
+    let php_files: HashMap<FileId, &FileFacts> = facts
+        .iter()
+        .filter(|f| f.language == "php")
+        .map(|f| (f.file, f))
+        .collect();
+    let php_pkgs: HashMap<CallableId, &str> = graph
+        .callables
+        .iter()
+        .filter_map(|(id, n)| {
+            let f = php_files.get(&n.file)?;
+            Some((*id, crate::libscope::php_namespace_at(f, n.start_byte)))
         })
         .collect();
     let export_lists = ExportLists::build(facts);
@@ -4155,6 +4179,7 @@ pub fn resolve(
                             &qn_collisions,
                             &multi_file_qns,
                             &file_pkgs,
+                            &php_pkgs,
                             &overloads,
                             &unique_owners,
                             &mut refused_module,
@@ -4482,6 +4507,7 @@ pub fn resolve(
                                     &qn_collisions,
                                     &multi_file_qns,
                                     &file_pkgs,
+                                    &php_pkgs,
                                     &overloads,
                                     &unique_owners,
                                     &mut m2,
@@ -10580,6 +10606,7 @@ fn try_resolve_ref(
     multi_file_qns: &std::collections::HashSet<(String, String)>,
     // The package or namespace each file declares first (`FileFacts::packages`).
     file_pkgs: &HashMap<FileId, String>,
+    php_pkgs: &HashMap<CallableId, &str>,
     // `(file, qualified name)` → the overload set it declares.
     overloads: &HashMap<(FileId, &str), Vec<CallableId>>,
     // Owner names one declaration site owns (see `unique_owner_names`).
@@ -10614,6 +10641,7 @@ fn try_resolve_ref(
     let copy_scope = CopyScope {
         caller_file,
         file_pkgs,
+        php_pkgs,
         direct_imports,
         unqualified_prefixes,
         fanout_cap,
