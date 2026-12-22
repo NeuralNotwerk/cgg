@@ -10669,6 +10669,25 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // A Mojolicious plugin: `$app->plugin('Name')` loads the package and
+    // calls its `register`.
+    RuleSpec {
+        id: "mojolicious-plugin",
+        language: "perl",
+        kind: TrustKind::Lifecycle,
+        detect: &["Mojolicious::Plugin"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["Mojolicious::Plugin"],
+        methods: &["register"],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "dancer2",
         language: "perl",
@@ -10695,11 +10714,12 @@ pub const SPECS: &[RuleSpec] = &[
         detect_calls: NONE,
         attributes: NONE,
         registrars: NONE,
-        base_types: NONE,
-        methods: NONE,
+        // The per-controller actions Catalyst runs around every request.
+        base_types: &["Catalyst::Controller"],
+        methods: &["begin", "auto", "end"],
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Catalyst. Actions are ordinary named subs in `lib/MyApp/Controller/*.pm` distinguished only by Perl subroutine attributes -- `:Local`, `:Global`, `:Path('/x')`, `:Chained('/')`, `:PathPart`, `:Args(0)`, `:Private`, `:Regex`, `:ActionClass` -- and cgg's Perl plugin does not extract subroutine attributes at all (it hardcodes an empty attribute list), so those subs sit in the graph as ordinary callables with nothing marking them reachable from the web. Detection is also thin: only the app class that writes `use Catalyst` or `use Catalyst::Runtime` is seen, because a controller's `use base 'Catalyst::Controller'` records the import as `base` and `use parent -norequire, 'Catalyst::Controller'` records no import at all. Read every `sub` in lib/*/Controller/ together with its attribute list by hand.",
+        gap: "cgg enters only the `begin`, `auto` and `end` actions of a Catalyst controller. The others are ordinary named subs in `lib/MyApp/Controller/*.pm` distinguished only by Perl subroutine attributes -- `:Local`, `:Global`, `:Path('/x')`, `:Chained('/')`, `:PathPart`, `:Args(0)`, `:Private`, `:Regex`, `:ActionClass` -- and cgg's Perl plugin does not extract subroutine attributes at all (it hardcodes an empty attribute list), so those subs sit in the graph as ordinary callables with nothing marking them reachable from the web. Read every `sub` in lib/*/Controller/ together with its attribute list by hand.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -10712,11 +10732,11 @@ pub const SPECS: &[RuleSpec] = &[
         detect_calls: NONE,
         attributes: NONE,
         registrars: NONE,
-        base_types: NONE,
-        methods: NONE,
+        base_types: &["Plack::Middleware", "Plack::Component"],
+        methods: &["call", "prepare_app"],
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for PSGI/Plack. The application is the anonymous `sub { my $env = shift; ... }` that an `app.psgi` file evaluates to as its last expression -- it has no name, so cgg mints no callable and the whole request path is rootless. `Plack::Builder` wraps it in `builder { ... }` with `enable 'Middleware::Name'` and `mount '/path' => $app` blocks, none of which is a named callable either. Read `app.psgi` end to end, and every `mount '/path' => ...` line, to see which app serves which prefix.",
+        gap: "cgg enters the `call` of a Plack::Middleware or Plack::Component subclass and nothing else of PSGI/Plack. The application is the anonymous `sub { my $env = shift; ... }` that an `app.psgi` file evaluates to as its last expression -- it has no name, so cgg mints no callable and the whole request path is rootless. `Plack::Builder` wraps it in `builder { ... }` with `enable 'Middleware::Name'` and `mount '/path' => $app` blocks, none of which is a named callable either. Read `app.psgi` end to end, and every `mount '/path' => ...` line, to see which app serves which prefix.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -32601,7 +32621,10 @@ pub fn methods_case_sensitive(id: &str, language: &str) -> bool {
             | ("arduino", "c" | "cpp")
             // Shell functions are called by their exact names.
             | ("shunit2" | "makepkg" | "mkinitcpio", "bash")
-            | ("moose-lifecycle", "perl")
+            | (
+                "moose-lifecycle" | "mojolicious-plugin" | "plack" | "catalyst",
+                "perl"
+            )
     ) || (language == "python"
         && matches!(
             id,

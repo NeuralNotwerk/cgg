@@ -258,7 +258,7 @@ APPS=(
     "app-golangflow-buffalo|https://github.com/bscott/golangflow.git|~go-encoding,~buffalo"
     "app-passbolt-cakephp|https://github.com/passbolt/passbolt_api.git|phpunit,~cakephp"
     "app-kapua-camel|https://github.com/eclipse-kapua/kapua.git|jakarta-rs,java-closeable,java-concurrent,jpa-lifecycle,junit,gwt,gwt-rpc,~spring,~camel,cucumber,jaxb"
-    "app-metacpan-catalyst|https://github.com/metacpan/metacpan-web.git|~node-event-emitter,~catalyst"
+    "app-metacpan-catalyst|https://github.com/metacpan/metacpan-web.git|~node-event-emitter,catalyst,plack"
     "app-ghcli-cobra|https://github.com/cli/cli.git|go-encoding,net-http,~gorilla-mux,cobra"
     "app-codeedit-combine|https://github.com/CodeEditApp/CodeEdit.git|appkit,cocoa-delegate,uikit-appdelegate,uikit-lifecycle,~combine"
     "app-annif-connexion|https://github.com/NatLibFi/Annif.git|click,flask,torch,~py-context-manager,~py-threading,~py-unittest,~connexion"
@@ -488,7 +488,7 @@ APPS=(
     # 0.14.0 scripting hosts (B6): real applications of each new row.
     "app-chocolateypackages-au|https://github.com/chocolatey-community/chocolatey-packages.git|chocolatey-au"
     "app-julialang-franklin|https://github.com/JuliaLang/www.julialang.org.git|franklin,playwright,~js-test-globals,~julia-base-dispatch,~julia-module-init,~react,~react-hooks"
-    "app-openqa-minion|https://github.com/os-autoinst/openQA.git|click,minion,moose-lifecycle,mojolicious,py-argparse,~bash-dispatch,~test-more"
+    "app-openqa-minion|https://github.com/os-autoinst/openQA.git|click,minion,moose-lifecycle,mojolicious,mojolicious-plugin,py-argparse,~bash-dispatch,~test-more"
     "app-pluto-httpjl|https://github.com/fonsp/Pluto.jl.git|http-jl,jest,julia-base-dispatch,julia-module-init,~julia-test"
     "app-scriptsirssi-irssi|https://github.com/irssi/scripts.irssi.org.git|irssi"
     "app-wastewater-targets|https://github.com/CDCgov/wastewater-informed-covid-forecasting.git|~py-argparse,~r-package-hooks,~r-s3-dispatch,~targets,~testthat"
