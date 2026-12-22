@@ -28,6 +28,7 @@ pub mod factories;
 pub mod graphql_ops;
 pub mod grpc;
 pub mod haml;
+mod header_sniff;
 pub mod html_sinks;
 pub mod http;
 pub mod inversify;

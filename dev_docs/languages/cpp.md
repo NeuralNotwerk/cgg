@@ -44,9 +44,11 @@ Fixtures cited below live under `<scratch>/parity/cpp/` (f1 … f14). Each was r
 
 - **Extensions:** `.cc .cpp .cxx .C .hpp .hh .hxx`, plus the embedded-SQL hosts `.sqC`/`.sqx`, whose `EXEC SQL` statements are blanked before parsing (cpp.rs:34-36, 49-60). The detect.rs test table maps `j.cpp` and `k.cc` to cpp (detect.rs:688-689). In fixture f11, `x.cc` was detected as `extension:.cc`.
 - **`.h` disambiguation** (`header_verdict`, detect.rs:382). `.h` belongs to the C plugin (c.rs:25-27), but a `.h` is re-assigned to cpp in two cases:
-  - **Content sniff** (`has_cpp_content`, detect.rs:426), over the first 8 KiB with comments and strings stripped. The triggers are:
+  - **Content sniff** (`has_cpp_content`, detect.rs), over the first 256 KiB with comments and strings stripped. In a header a C compiler also reads code from, what only a C++ or GPU compiler reads (`#ifdef __cplusplus`, `__CUDACC__`) does not count. The triggers are:
     - a raw string `R"(`;
     - a C++ standard-library include (`<vector>`, or any `<…++…>`; the list is `CPP_STDLIB_HEADERS`);
+    - a struct or class with a member function, constructor, destructor, static member, access specifier or base; a reference or defaulted parameter; an `operator` function; `class X;` (`header_sniff::declares_cpp`);
+    - `#ifndef __cplusplus` / `#error`;
     - `namespace`;
     - `template <`;
     - `enum class`;
