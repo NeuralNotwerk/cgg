@@ -5044,17 +5044,33 @@ pub fn resolve(
                 // Solidity: importing a file brings its contracts, libraries
                 // and free functions into scope, not a library's functions —
                 // those are called as `L.f(x)` or through `using L for T`.
-                // A bare call reaches one only from inside that library.
+                // A bare call reaches one only from inside that library, and
+                // a contract's function or modifier only from a contract
+                // that inherits it (or, by dispatch, one it inherits).
                 let resolved = if lang == "solidity" && r.receiver_hint.is_empty() {
                     let own = caller_qn.and_then(owner_from_qn);
+                    let above = |o: &str| {
+                        with_ancestors("solidity", vec![o.to_string()], &bases_by_owner)
+                    };
+                    let related = |n: &cgg_core::graph::CallableNode| {
+                        n.kind != CallableKind::Method
+                            || match (own, owner_from_qn(&n.qualified_name)) {
+                                (Some(own), Some(theirs)) => {
+                                    above(own).contains(theirs)
+                                        || above(theirs).contains(own)
+                                }
+                                _ => false,
+                            }
+                    };
                     resolved
                         .map(|cids| {
                             cids.into_iter()
                                 .filter(|c| {
                                     graph.callables.get(c).is_none_or(|n| {
-                                        !n.attributes.iter().any(|a| {
-                                            a == cgg_lang::plugins::solidity::LIBRARY_MEMBER
-                                        }) || owner_from_qn(&n.qualified_name) == own
+                                        owner_from_qn(&n.qualified_name) == own
+                                            || !n.attributes.iter().any(|a| {
+                                                a == cgg_lang::plugins::solidity::LIBRARY_MEMBER
+                                            }) && related(n)
                                     })
                                 })
                                 .collect::<Vec<_>>()

@@ -226,3 +226,63 @@ fn starlark_function_values_are_references() {
     let r = run_with(&files, &["--reference-edges"]);
     assert_eq!(r.edges, ["make -> helper medium @a"]);
 }
+
+// --- Solidity ----------------------------------------------------------
+
+/// A modifier in a function's header is called by it, found up the
+/// contract's bases; `fallback` and `receive` are functions and entries.
+/// Importing a file does not bring its contracts' modifiers into scope, an
+/// unrelated contract's same-named modifier is never the callee, and a
+/// library's is reached through the library.
+#[test]
+fn solidity_modifiers_fallback_and_receive() {
+    let r = run(&[
+        (
+            "Ext.sol",
+            "contract Ext { modifier onlyOwner() { _check(); _; } function _check() internal {} }\n",
+        ),
+        (
+            "Main.sol",
+            "import \"./Ext.sol\";\n\
+             library L { modifier m() { _; } }\n\
+             contract Main is Ext {\n\
+               modifier lock { _; }\n\
+               constructor(uint y) onlyOwner {}\n\
+               function f() internal onlyOwner lock L.m() missing {}\n\
+               fallback() external { f(); }\n\
+               receive() external payable lock {}\n\
+             }\n\
+             contract Outside is Unknown { function k() internal onlyOwner { _check(); } }\n",
+        ),
+        (
+            "Other.sol",
+            "contract Other { modifier onlyOwner() { _; } }\n",
+        ),
+    ]);
+    let calls: Vec<&String> = r
+        .edges
+        .iter()
+        .filter(|e| !e.contains("<framework-entry>"))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "Ext.onlyOwner -> Ext._check high @Ext",
+            "Main.constructor -> Ext.onlyOwner high @Ext",
+            "Main.f -> Ext.onlyOwner high @Ext",
+            "Main.f -> L.m high @Main",
+            "Main.f -> Main.lock high @Main",
+            "Main.fallback -> Main.f high @Main",
+            "Main.receive -> Main.lock high @Main",
+        ]
+    );
+    for entry in ["fallback", "receive"] {
+        assert!(
+            r.edges
+                .iter()
+                .any(|e| e.ends_with(&format!("-> Main.{entry} low @Main"))),
+            "{:?}",
+            r.edges
+        );
+    }
+}
