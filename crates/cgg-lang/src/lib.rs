@@ -648,8 +648,8 @@ impl<'a> ExtractCtx<'a> {
     /// Whether `context` names a verb that the language's rules write only
     /// receiver-qualified (`app.entity`, never a bare `entity`) through a
     /// receiver none of them writes: `schema.Entity(…)` is not Durable
-    /// Functions' `df.app.entity(…)`. A user verb or a bare form of the
-    /// verb in any rule admits it as before.
+    /// Functions' `df.app.entity(…)`. A user verb, a bare form of the
+    /// verb in any rule, or a test harness's verb in a test file admits it.
     pub fn verb_needs_its_receiver(&self, context: &str) -> bool {
         let Some((paths, bare)) = builtin_registrar_paths_for(self.language) else {
             return false;
@@ -659,7 +659,12 @@ impl<'a> ExtractCtx<'a> {
             .next()
             .unwrap_or(context)
             .to_ascii_lowercase();
-        if bare.contains(&verb) || self.extra_verbs.contains(&verb) {
+        // In a test file a harness's hook is a harness's, whatever else the
+        // language's rules qualify (`router.beforeEach`).
+        let harness = self.test_file
+            && builtin_harness_verbs_for(self.language)
+                .is_some_and(|s| s.contains(&verb));
+        if bare.contains(&verb) || self.extra_verbs.contains(&verb) || harness {
             return false;
         }
         let tail = |p: &String| {
