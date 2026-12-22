@@ -21,7 +21,7 @@ use cgg_core::externals::{
     ExternalsSpec, Handoff, ImportSite, LanguageCoverage, Library, SymbolUse,
     UnattributedGroup,
 };
-use cgg_core::graph::{Confidence, Graph};
+use cgg_core::graph::{Confidence, Graph, Uncertainty};
 use cgg_core::ids::{CallableId, FileId};
 use cgg_core::stdlib::{
     self, FORK_LIBRARY, JS_SPAWN_MODULES, LIBRARY_LOAD_APIS, OS_BINDING_MODULES,
@@ -2754,6 +2754,85 @@ struct LibAcc {
     outside_tests: bool,
 }
 
+/// The calls the graph binds in the tree on evidence, by (file, line,
+/// callee simple name): what may outweigh a SQL label. An edge drawn from
+/// the called name alone (`name-only`, `candidates`) is weaker than the SQL
+/// API the label was read from (`session.createNativeQuery(q)` guessed to be
+/// an unrelated class's method), so it counts only when the receiver names
+/// the class too: `Spec.run(q)`, or `dataService.query(q)` to
+/// `DataService.query`.
+fn sql_calls_in_tree(
+    graph: &Graph,
+    facts: &HashMap<FileId, &FileFacts>,
+) -> HashSet<(FileId, u32, String)> {
+    // Only the files that have a SQL label to weigh.
+    let labelled: HashSet<FileId> = facts
+        .iter()
+        .filter(|(_, f)| {
+            f.view_refs
+                .iter()
+                .any(|v| v.kind == cgg_lang::sql_text::TEXT_KIND)
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    let mut out = HashSet::new();
+    if labelled.is_empty() {
+        return out;
+    }
+    let owner = |qn: &str| {
+        let tail = process::name_tail(qn);
+        let head = qn.strip_suffix(tail).unwrap_or("");
+        process::name_tail(head.trim_end_matches(['.', ':', '#'])).to_string()
+    };
+    let owners: HashSet<String> = graph
+        .callables
+        .values()
+        .filter(|c| !c.synthetic)
+        .map(|c| owner(&c.qualified_name))
+        .collect();
+    let mut receivers: HashMap<(FileId, u32, &str), Vec<&str>> = HashMap::new();
+    for id in &labelled {
+        for r in &facts[id].references {
+            receivers
+                .entry((*id, r.site_line, r.name.as_str()))
+                .or_default()
+                .push(process::name_tail(&r.receiver_hint));
+        }
+    }
+    for e in &graph.edges {
+        let (Some(src), Some(dst)) =
+            (graph.callables.get(&e.src), graph.callables.get(&e.dst))
+        else {
+            continue;
+        };
+        if dst.synthetic || !labelled.contains(&src.file) {
+            continue;
+        }
+        let name = process::name_tail(&dst.qualified_name);
+        let guess = matches!(
+            e.uncertain,
+            Some(Uncertainty::NameOnly | Uncertainty::Candidates)
+        );
+        let named = || {
+            let class = owner(&dst.qualified_name);
+            receivers
+                .get(&(src.file, e.site_line, name))
+                .is_some_and(|rs| {
+                    rs.iter().any(|r| {
+                        !r.is_empty()
+                            && (r.eq_ignore_ascii_case(&class)
+                                || r.starts_with(char::is_uppercase)
+                                    && owners.contains(*r))
+                    })
+                })
+        };
+        if !guess || named() {
+            out.insert((src.file, e.site_line, name.to_string()));
+        }
+    }
+    out
+}
+
 /// Build the inventory.
 pub fn inventory(
     graph: &Graph,
@@ -2800,6 +2879,8 @@ pub fn inventory(
             })
         })
         .collect();
+
+    let sql_in_tree = sql_calls_in_tree(graph, &by_file);
 
     let mut libs: BTreeMap<(ExternalKind, String, String), LibAcc> = BTreeMap::new();
     let mut unattributed: BTreeMap<(String, String), UnattributedGroup> = BTreeMap::new();
@@ -3200,7 +3281,7 @@ pub fn inventory(
         // in the tree: a `sql` site of their own.
         for (k, (byte, line, t)) in sql_sites.iter().enumerate() {
             if sql_claimed[k]
-                || in_tree_calls.contains(&(rec.file, *line, t.callee.clone()))
+                || sql_in_tree.contains(&(rec.file, *line, t.callee.clone()))
             {
                 continue;
             }
