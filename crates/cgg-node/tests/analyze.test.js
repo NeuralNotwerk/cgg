@@ -400,9 +400,31 @@ test("ignoreAttributes takes a string or an array, as --ignore-attributes does",
     stripMs(cli([MULTI, "-t", "json", "--dead-code", "--dead-code-confidence", "low",
       "--ignore-attributes", "^test", "--ignore-attributes", "^cfg"])),
   );
-  // napi checks the type while converting the arguments, before the
-  // promise exists, so this throws rather than rejects.
   assert.throws(() => cgg.analyzeSync(MULTI, { ignoreAttributes: [1] }), /ignoreAttributes/);
+});
+
+// REGRESSION: napi converts the arguments before the promise exists, so
+// these threw at the call and an `await`-less `.catch()` never saw them.
+test("a wrongly typed argument rejects the promise and throws nothing", async () => {
+  for (const [args, message] of [
+    [[MULTI, { ignoreAttributes: [1] }], /ignoreAttributes/],
+    [[MULTI, { filter: [1] }], /filter/],
+    [[MULTI, { filter: "main" }], /filter/],
+    [[MULTI, { hops: "two" }], /hops/],
+    [[MULTI, { deadCode: 1 }], /deadCode/],
+    [[MULTI, 7], /./],
+    [[5], /./],
+    [[], /./],
+    [[MULTI, { get filter() { throw new TypeError("from the getter"); } }], /from the getter/],
+  ]) {
+    let promise;
+    assert.doesNotThrow(() => { promise = cgg.analyze(...args); }, String(message));
+    await assert.rejects(promise, message);
+  }
+  // Left out, `null` and `undefined` still mean the defaults.
+  for (const options of [[], [null], [undefined]]) {
+    assert.ok((await cgg.analyze(MULTI, ...options)).callables.length > 0);
+  }
 });
 
 test("integer options refuse negative, fractional and out-of-range numbers", () => {
