@@ -508,8 +508,26 @@ impl KotlinScopes {
             return Takes::Supertype;
         }
         let want = self.names.named(ext.file, around, recv);
-        if want == Named::Unknown || *ty == Named::Unknown {
+        if *ty == Named::Unknown {
             return Takes::Maybe;
+        }
+        if want == Named::Unknown {
+            // A type outside the tree, unless it is a type parameter of the
+            // class around the extension.
+            let param =
+                std::iter::successors(Some(around), |c| self.names.class_above(c)).any(
+                    |c| {
+                        self.names
+                            .type_params
+                            .get(c)
+                            .is_some_and(|p| p.iter().any(|p| p == recv))
+                    },
+                );
+            return if !param && !recv.ends_with("Serializable") && self.all_in_tree(ty) {
+                Takes::Never
+            } else {
+                Takes::Maybe
+            };
         }
         if want == *ty {
             return if generic {
@@ -530,6 +548,34 @@ impl KotlinScopes {
                 _ => Takes::Never,
             },
         }
+    }
+
+    /// Whether `ty` is a final builtin, or a class all of whose bases the
+    /// tree or Kotlin itself declares: no value declared so is of a type
+    /// outside both.
+    fn all_in_tree(&self, ty: &Named) -> bool {
+        let class = match ty {
+            Named::Std(t) => return cgg_core::stdlib::kotlin_value_type(t),
+            Named::Class(c) => c,
+            Named::Unknown => return false,
+        };
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut frontier = vec![class.clone()];
+        while let Some(c) = frontier.pop() {
+            if !seen.insert(c.clone()) {
+                continue;
+            }
+            for (file, bases) in self.names.classes.get(&c).into_iter().flatten() {
+                for b in bases {
+                    match self.names.named(*file, &c, b) {
+                        Named::Class(p) => frontier.push(p),
+                        Named::Std(_) => {}
+                        Named::Unknown => return false,
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// Whether a value of type `ty` is a `want`; `None` when a base outside

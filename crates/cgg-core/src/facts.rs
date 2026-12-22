@@ -862,9 +862,10 @@ pub struct FileFacts {
     #[serde(skip)]
     pub receiver_bindings: Vec<crate::externals::ReceiverBinding>,
     /// Receivers type propagation rewrote, as (site_byte, call name,
-    /// receiver as written), in rewrite order. Read only by the externals
+    /// receiver as written), in rewrite order. Read by the externals
     /// pass, which needs the receiver as the source wrote it (`self._c`,
-    /// `app.router`) and whether the one it sees is a propagated type.
+    /// `app.router`) and whether the one it sees is a propagated type, and
+    /// by Kotlin's extension lookup for the latter.
     #[serde(skip)]
     pub written_receivers: Vec<(u32, String, String)>,
     /// Statements that control flow cannot reach.
@@ -1154,6 +1155,10 @@ pub struct FileFacts {
     /// with no `let` of its own falls back to, never takes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rust_pattern_locals: Vec<(String, u32)>,
+    /// Rust: the calls (`site_byte`) through a variable declared with a
+    /// builtin type (`n: i32`), and that type. In-memory only.
+    #[serde(skip)]
+    pub rust_builtin_receivers: Vec<(u32, String)>,
     /// Rust: the byte spans of the file's `trait` bodies, so a member is
     /// known to be declared by a trait whatever variant it was recorded
     /// as (an `async fn` default method is `AsyncFunction`).
@@ -1932,6 +1937,7 @@ impl FileFacts {
             module_path: None,
             inline_modules: Vec::new(),
             rust_pattern_locals: Vec::new(),
+            rust_builtin_receivers: Vec::new(),
             rust_trait_spans: Vec::new(),
             c_macro_directives: Vec::new(),
             c_macro_body_refs: Vec::new(),

@@ -779,14 +779,15 @@ fn an_extension_takes_only_a_receiver_of_its_type() {
                fun <T> T.onT() {}\nfun <T : Number> T.onBound() {}\n\
                fun String?.onNull() {}\nfun W.onW() {}\nfun Base.onBase() {}\n\
                fun Other.onOther() {}\nfun List<Int>.contains(n: String) {}\n\
+               fun Outside.onOut() {}\nfun Outside.onInt() {}\n\
                open class Base\nclass W : Base()\nclass Other\n";
     let uses = "fun s1(s: String) { s.onInt(); s.onNumber(); s.onChars(); s.onIter(); s.onW() }\n\
-                fun s2(s: String) { s.onAny(); s.onAnyN(); s.onT(); s.onBound(); s.onNull() }\n\
+                fun s2(s: String) { s.onAny(); s.onAnyN(); s.onT(); s.onBound(); s.onNull(); s.onOut() }\n\
                 fun n1(n: Int) { n.onInt(); n.onNumber(); n.onChars(); n.onAny(); n.onBound() }\n\
                 fun n2(n: Int?) { n?.onInt() }\n\
                 fun l1(l: List<Int>) { l.onIter(); l.onInt(); l.contains(\"\") }\n\
                 fun m1(m: MutableList<Int>) { m.onIter() }\n\
-                fun w1(w: W) { w.onW(); w.onBase(); w.onOther(); w.onInt(); w.onT() }\n\
+                fun w1(w: W) { w.onW(); w.onBase(); w.onOther(); w.onInt(); w.onT(); w.onOut() }\n\
                 fun w2(b: Base) { b.onW(); b.onOther() }\n\
                 fun x1(x: Any) { if (x is Int) x.onInt() }\n\
                 fun u1(u: Outside) { u.onAny() }\n";
@@ -807,6 +808,8 @@ fn an_extension_takes_only_a_receiver_of_its_type() {
             ("s2", "onT", "medium"),
             ("s2", "onBound", ""),
             ("s2", "onNull", "high"),
+            ("s2", "onOut", ""),
+            ("w1", "onOut", ""),
             ("n1", "onInt", "high"),
             ("n1", "onNumber", "medium"),
             ("n1", "onChars", ""),
@@ -814,7 +817,8 @@ fn an_extension_takes_only_a_receiver_of_its_type() {
             ("n1", "onBound", "medium"),
             ("n2", "onInt", "high"),
             ("l1", "onIter", "medium"),
-            ("l1", "onInt", ""),
+            // A list may be an `Outside` too.
+            ("l1", "onInt", "medium"),
             ("l1", "contains", "medium"),
             ("m1", "onIter", "medium"),
             ("w1", "onW", "high"),
@@ -856,4 +860,19 @@ fn the_nearest_scope_with_an_extension_for_the_type_wins() {
     only(&es, "d.f", "ext", &["b.ext high"]);
     only(&es, "d.g", "ext", &[]);
     only(&es, "d.g", "far", &[]);
+}
+
+#[test]
+fn an_import_names_a_member_of_an_object_that_did_not_parse() {
+    // The object's body is misread, so its functions are the package's.
+    let es = edges(&graph(
+        &[
+            ("a.kt", "package p\nfun menu() {}\n"),
+            ("b.kt", "package q\nimport p.Obj.menu\nfun f() { menu() }\n"),
+            ("c.kt", "package r\nimport p.other\nfun g() { menu() }\n"),
+        ],
+        &[],
+    ));
+    only(&es, "q.f", "menu", &["p.menu medium"]);
+    only(&es, "r.g", "menu", &[]);
 }

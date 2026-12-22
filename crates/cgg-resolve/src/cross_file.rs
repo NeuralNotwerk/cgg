@@ -1960,6 +1960,13 @@ pub fn resolve(
     // `mod admin_jobs;` + `admin_jobs::CascadeRunner { .. }.spawn()` with
     // no `use` — which is how rustc resolves a relative path.
     let mut rust_path_heads = RustPathVocab::default();
+    for f in facts {
+        for (at, ty) in &f.rust_builtin_receivers {
+            rust_path_heads
+                .builtin_receivers
+                .insert((f.file, *at), ty.clone());
+        }
+    }
     for (lang_key, qn) in by_qn.keys() {
         if lang_key != "rust" {
             continue;
@@ -4617,7 +4624,11 @@ pub fn resolve(
                                 .map(|v| v.as_slice())
                                 .unwrap_or(std::slice::from_ref(c))
                             {
-                                if !all.contains(x) {
+                                if !all.contains(x)
+                                    && (x == c
+                                        || kotlin_extensions
+                                            .takes_alike(graph, enclosing, r, *c, *x))
+                                {
                                     all.push(*x);
                                 }
                             }
@@ -7441,9 +7452,18 @@ impl KotlinExtensions {
         if !crate::kotlin_scope::seen_from_other_files(graph, c) {
             return false;
         }
+        // `import p.Obj.f`, with an `Obj` that did not parse as a whole: its
+        // members are read as the package's.
+        let without_owner = |q: &str| {
+            let mut p = q.rsplitn(3, '.');
+            let (f, _, rest) = (p.next()?, p.next()?, p.next()?);
+            Some(format!("{rest}.{f}"))
+        };
         if direct_imports.get(&c.simple_name).is_some_and(|qns| {
-            qns.iter()
-                .any(|q| kotlin_import_path(q) == c.qualified_name)
+            qns.iter().any(|q| {
+                kotlin_import_path(q) == c.qualified_name
+                    || without_owner(q).is_some_and(|q| q == c.qualified_name)
+            })
         }) {
             return true;
         }
@@ -7488,6 +7508,31 @@ impl KotlinExtensions {
             && (r.typed_receiver
                 || r.receiver_hint == "\"\""
                 || self.typed_sites.contains(&(caller_file, r.site_byte)))
+    }
+
+    /// Whether the receiver of `r` tells the overload `x` from `c`, the one
+    /// its type picked: extensions on two types share a name, no more.
+    fn takes_alike(
+        &self,
+        graph: &Graph,
+        caller: Option<CallableId>,
+        r: &cgg_core::RefRecord,
+        c: CallableId,
+        x: CallableId,
+    ) -> bool {
+        if r.receiver_hint.is_empty() || !self.ids.contains(&c) || !self.ids.contains(&x)
+        {
+            return true;
+        }
+        let get = |id: &CallableId| graph.callables.get(id);
+        let (Some(caller), Some(c), Some(x)) =
+            (caller.as_ref().and_then(get), get(&c), get(&x))
+        else {
+            return true;
+        };
+        let ty = self.receiver_type(caller, r);
+        ty == Named::Unknown
+            || self.scopes.extension_takes(c, &ty) == self.scopes.extension_takes(x, &ty)
     }
 
     /// How near the calling file's scopes put the extension `c`: declared
@@ -7996,6 +8041,90 @@ pub(crate) fn rust_takes_self(sig: &str) -> Option<bool> {
     )
 }
 
+/// The candidates a bare Rust name can mean by the `use`s in effect: a
+/// name of another module needs one. A glob naming a candidate's module
+/// picks it; with no glob at all, only the caller's own and enclosing
+/// modules are left. A glob of anything else may re-export any of them.
+fn rust_bare_in_scope(
+    graph: &Graph,
+    cids: Vec<CallableId>,
+    name: &str,
+    caller: Option<&cgg_core::graph::CallableNode>,
+    direct_imports: &HashMap<String, Vec<String>>,
+) -> Vec<CallableId> {
+    let Some(caller) = caller else { return cids };
+    if direct_imports.contains_key(name)
+        || !crate::rust_modules::scoped_by_module(&caller.attributes)
+    {
+        return cids;
+    }
+    let globs: Vec<&str> = direct_imports
+        .get("*")
+        .into_iter()
+        .flatten()
+        .filter_map(|g| g.strip_suffix("::*").or(g.strip_suffix('*')))
+        .collect();
+    let module = |c: &CallableId| {
+        let n = graph.callables.get(c)?;
+        (crate::rust_modules::scoped_by_module(&n.attributes)
+            && !n.qualified_name.contains('<'))
+        .then(|| n.qualified_name.rsplit_once("::").map_or("", |(m, _)| m))
+    };
+    let opened = |m: &str| {
+        globs.iter().any(|g| {
+            let mut path = *g;
+            while let Some(rest) = ["crate::", "self::", "super::"]
+                .iter()
+                .find_map(|h| path.strip_prefix(h))
+            {
+                path = rest;
+            }
+            !matches!(path, "" | "crate" | "self" | "super")
+                && m.strip_suffix(path)
+                    .is_some_and(|r| r.is_empty() || r.ends_with("::"))
+        })
+    };
+    let named: Vec<CallableId> = cids
+        .iter()
+        .copied()
+        .filter(|c| module(c).is_some_and(opened))
+        .collect();
+    if !named.is_empty() {
+        return named;
+    }
+    if !globs.is_empty() {
+        return cids;
+    }
+    let around = |m: &str| {
+        caller
+            .qualified_name
+            .strip_prefix(m)
+            .is_some_and(|r| m.is_empty() || r.starts_with("::"))
+    };
+    cids.into_iter()
+        .filter(|c| module(c).is_none_or(around))
+        .collect()
+}
+
+/// Whether a value of the builtin type `ty` may have the method `c`: not
+/// an impl for another type, nor an inherent method (no crate but `core`
+/// writes one on a builtin). A type parameter's impl may be its own.
+fn rust_builtin_has(c: &cgg_core::graph::CallableNode, ty: &str) -> bool {
+    let Some(target) = c
+        .qualified_name
+        .rsplit_once(" as ")
+        .and_then(|(l, _)| l.rsplit_once('<'))
+        .map(|(_, t)| t.trim_start_matches('&').trim())
+    else {
+        // A trait's own items are written without one.
+        return c.kind != CallableKind::Method || c.visibility.is_empty();
+    };
+    target == ty
+        || ty == "String" && target == "str"
+        || target.len() == 1
+        || target.contains(['>', '['])
+}
+
 fn rust_candidate_reachable(
     graph: &Graph,
     cid: CallableId,
@@ -8451,18 +8580,6 @@ fn import_vouches(
     }
 }
 
-/// Whether an import the file writes for `name` names `qn`: read with
-/// `.`, `::`, `/` and `\\` as one separator, without relative heads
-/// (`.`, `..`, `crate`, `self`, `super`), path aliases (`@app`, `~`) or
-/// Kotlin `Companion` segments, one of the import path (or the path with
-/// `name` appended) and `qn` (or `qn` without its last segment, a class
-/// import naming its constructor) ends with the other on whole segments
-/// (`from pkg.utils import trans` and `src.pkg.utils.trans`; a qualified
-/// name rooted below the package, `_env_filters.include_object`). A
-/// definition found by name alone whose qualified name the import does not
-/// name (`from pkg import config`, `config` a module, and some other
-/// file's `config`; `from flask import redirect` and a test's `redirect`)
-/// is a guess.
 /// Whether every import of a name is a Rust path headed by a crate
 /// outside the tree: `std`/`core`/`alloc`, or a dependency the caller's
 /// manifest declares, and never `crate`/`self`/`super`, a crate root or a
@@ -8506,6 +8623,18 @@ fn rust_imports_only_outside(
     })
 }
 
+/// Whether an import the file writes for `name` names `qn`: read with
+/// `.`, `::`, `/` and `\\` as one separator, without relative heads
+/// (`.`, `..`, `crate`, `self`, `super`), path aliases (`@app`, `~`) or
+/// Kotlin `Companion` segments, one of the import path (or the path with
+/// `name` appended) and `qn` (or `qn` without its last segment, a class
+/// import naming its constructor) ends with the other on whole segments
+/// (`from pkg.utils import trans` and `src.pkg.utils.trans`; a qualified
+/// name rooted below the package, `_env_filters.include_object`). A
+/// definition found by name alone whose qualified name the import does not
+/// name (`from pkg import config`, `config` a module, and some other
+/// file's `config`; `from flask import redirect` and a test's `redirect`)
+/// is a guess.
 fn import_names_callee(paths: Option<&Vec<String>>, name: &str, qn: &str) -> bool {
     fn segs(s: &str) -> Vec<&str> {
         s.split(['.', ':', '/', '\\'])
@@ -12364,6 +12493,12 @@ fn try_resolve_ref(
                         )
                 })
                 .collect();
+            let reach = if lang == "rust" && !r.from_macro_arg {
+                let caller = caller_id.and_then(|c| graph.callables.get(&c));
+                rust_bare_in_scope(graph, reach, &r.name, caller, direct_imports)
+            } else {
+                reach
+            };
             if !reach.is_empty() {
                 // Copies of one qualified name in several matched files are
                 // narrowed by evidence, never all bound; with none, the call
@@ -12408,6 +12543,18 @@ fn try_resolve_ref(
                 && cids.len() <= 3
             {
                 let cids: Vec<CallableId> = if lang == "rust" {
+                    let caller = caller_id.and_then(|c| graph.callables.get(&c));
+                    let cids = if r.from_macro_arg {
+                        cids.clone()
+                    } else {
+                        rust_bare_in_scope(
+                            graph,
+                            cids.clone(),
+                            &r.name,
+                            caller,
+                            direct_imports,
+                        )
+                    };
                     cids.iter()
                         .copied()
                         .filter(|c| {
@@ -13677,8 +13824,19 @@ fn try_resolve_ref(
                 // Drop a Rust candidate this fan-out cannot actually
                 // reach: a private item outside the caller's module tree,
                 // or a `mod tests` helper the caller does not share.
+                let builtin = rust_path_heads
+                    .builtin_receivers
+                    .get(&(caller_file, r.site_byte));
                 let cids: Vec<CallableId> = if lang == "rust" {
                     cids.into_iter()
+                        .filter(|c| {
+                            builtin.is_none_or(|ty| {
+                                graph
+                                    .callables
+                                    .get(c)
+                                    .is_none_or(|n| rust_builtin_has(n, ty))
+                            })
+                        })
                         .filter(|c| {
                             rust_candidate_reachable(
                                 graph,
@@ -13984,6 +14142,8 @@ struct RustPathVocab {
     /// The last segment of every module path: a `use` head naming one
     /// may be a module in scope rather than a crate.
     module_names: std::collections::HashSet<String>,
+    /// [`FileFacts::rust_builtin_receivers`] of every file.
+    builtin_receivers: HashMap<(FileId, u32), String>,
 }
 
 /// The `::`-segments of a Rust qualified name up to (not including) the

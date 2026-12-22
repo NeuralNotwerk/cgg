@@ -203,3 +203,72 @@ pub fn annotated() {
     let go = es.iter().filter(|e| e.contains("-> go@")).count();
     assert_eq!(go, 6, "{es:#?}");
 }
+
+#[test]
+fn a_bare_name_of_another_module_needs_a_use() {
+    let mut files = vec![
+        (
+            "Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.rs", "mod a; mod b; mod d; mod e; mod h;\n"),
+        ("src/a.rs", "pub fn top() {}\n"),
+        (
+            "src/b.rs",
+            "pub fn dup() {}\npub fn top() {}\npub fn far() {}\n",
+        ),
+        // The glob brings `b`'s; `a::top` is not in scope.
+        ("src/d.rs", "use crate::b::*;\nfn d() { top(); }\n"),
+        // An import of one name opens nothing else of its module.
+        (
+            "src/e.rs",
+            "use crate::b::dup;\nfn e1() { dup(); }\nfn e2() { top(); far(); }\n",
+        ),
+        (
+            "src/h.rs",
+            "use crate::b::*;\nuse crate::a::top;\nfn h() { top(); }\n",
+        ),
+    ];
+    for _ in 0..2 {
+        assert_eq!(
+            edges(&files),
+            [
+                "d@2 -> top@2 medium",
+                "e1@2 -> dup@1 high",
+                "h@3 -> top@1 high"
+            ]
+        );
+        files.reverse();
+    }
+}
+
+#[test]
+fn a_builtin_receiver_has_no_other_types_method() {
+    let es = edges(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "src/x.rs",
+            "pub struct Word;\npub trait E { fn e1(&self); }\n\
+             impl E for i32 { fn e1(&self) {} }\n\
+             impl Word { pub fn go(&self) {} }\n\
+             pub trait G { fn g1(&self) {} }\nimpl<T> G for T {}\n",
+        ),
+        (
+            "src/lib.rs",
+            "mod x;\nuse x::*;\npub fn s(s: String, r: &str) { s.e1(); r.e1(); }\n\
+             pub fn n(n: i32) { n.e1(); }\npub fn g(n: u8) { n.go(); }\n\
+             pub fn u() { let v = make(); v.go(); }\npub fn t(n: u8) { n.g1(); }\n",
+        ),
+    ]);
+    assert_eq!(
+        es,
+        [
+            "n@4 -> e1@3 medium",
+            "t@7 -> g1@5 medium",
+            "u@6 -> go@4 medium"
+        ]
+    );
+}

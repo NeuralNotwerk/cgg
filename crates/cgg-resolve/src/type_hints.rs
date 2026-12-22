@@ -2858,22 +2858,17 @@ fn propagate_file_types(
     // receivers above are; a variable none of them types leaves the
     // argument's type unknown.
     let mut arg_rewrites: Vec<(usize, Option<String>)> = Vec::new();
+    let mut builtin_receivers: Vec<(u32, String)> = Vec::new();
     if rust {
-        for (i, rref) in facts.references.iter().enumerate() {
-            let Some(var) = rref
-                .arg_type
-                .as_deref()
-                .and_then(|a| a.strip_prefix(cgg_core::ARG_VAR_PREFIX))
-            else {
-                continue;
-            };
-            let enclosing = enclosing_def(facts, &spans, rref.site_byte);
-            let ty: Option<&str> = if var.starts_with("self.") {
+        // The type a variable is declared with, as a site sees it.
+        let declared = |var: &str, site: u32| -> Option<&str> {
+            let enclosing = enclosing_def(facts, &spans, site);
+            if var.starts_with("self.") {
                 enclosing.and_then(|e| self_field_map.get(&(e.start_byte, var)).copied())
             } else if let Some(ty) = scoped.get(var).and_then(|spans| {
                 spans
                     .iter()
-                    .filter(|(s, e, _)| *s <= rref.site_byte && rref.site_byte < *e)
+                    .filter(|(s, e, _)| *s <= site && site < *e)
                     .min_by_key(|(s, e, _)| (e - s, std::cmp::Reverse(*s)))
                     .map(|(_, _, ty)| *ty)
             }) {
@@ -2882,30 +2877,52 @@ fn propagate_file_types(
                 let bindings = rust_bindings.as_ref();
                 let param = enclosing.and_then(|enc| {
                     rust_param_decl_type(&enc.signature_hint, var).filter(|_| {
-                        !bindings.is_some_and(|b| {
-                            b.shadowed_since(var, enc.start_byte, rref.site_byte)
-                        })
+                        !bindings
+                            .is_some_and(|b| b.shadowed_since(var, enc.start_byte, site))
                     })
                 });
                 param.or_else(|| {
                     rust_lets
                         .visible_at(
                             var,
-                            rref.site_byte,
+                            site,
                             enclosing.map(|d| (d.start_byte, d.end_byte)),
                         )
                         .and_then(|(at, ty)| {
                             (!ty.is_empty()
-                                && !bindings.is_some_and(|b| {
-                                    b.shadowed_since(var, at, rref.site_byte)
-                                }))
+                                && !bindings
+                                    .is_some_and(|b| b.shadowed_since(var, at, site)))
                             .then_some(ty)
                         })
                 })
-            };
-            arg_rewrites.push((i, ty.map(compact_rust_type)));
+            }
+        };
+        for (i, rref) in facts.references.iter().enumerate() {
+            if let Some(var) = rref
+                .arg_type
+                .as_deref()
+                .and_then(|a| a.strip_prefix(cgg_core::ARG_VAR_PREFIX))
+            {
+                let ty = declared(var, rref.site_byte);
+                arg_rewrites.push((i, ty.map(compact_rust_type)));
+            }
+            let rh = rref.receiver_hint.as_str();
+            if !rh.is_empty()
+                && !rref.path_receiver
+                && !rref.typed_receiver
+                && rh.chars().all(|c| c.is_alphanumeric() || c == '_')
+                && let Some(ty) = declared(rh, rref.site_byte).map(compact_rust_type)
+            {
+                let ty = ty.trim_start_matches('&');
+                if ty.starts_with(char::is_lowercase) && is_primitive(ty)
+                    || matches!(ty, "String" | "i128" | "u128")
+                {
+                    builtin_receivers.push((rref.site_byte, ty.to_string()));
+                }
+            }
         }
     }
+    facts.rust_builtin_receivers.extend(builtin_receivers);
     for (i, ty) in arg_rewrites {
         facts.references[i].arg_type = ty;
     }
