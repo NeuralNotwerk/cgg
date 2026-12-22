@@ -1,7 +1,8 @@
-//! Demand-driven Python taint analysis over a cgg call graph.
+//! Demand-driven Python, JavaScript and TypeScript taint analysis over a cgg
+//! call graph.
 //!
-//! Reparses the graph's Python files once, slices the call graph to
-//! components that hold both a source and a sink, and computes
+//! Reparses the graph's files once, slices the call graph to the functions a
+//! source's data can reach on its way to a sink ([`engine`]), and computes
 //! compositional per-function summaries shared by every rule of the run.
 
 mod engine;
@@ -1399,7 +1400,7 @@ pub(crate) fn analyze(
             "cgg.taint.v1 supports Python, JavaScript and TypeScript syntax"
         },
         "control-flow reachability is not path-sensitive",
-        "access paths are bounded to four segments after the root; a deeper path widens to a prefix of itself (to its first field when a bounded path is extended)",
+        "access paths are read to three segments after the root (`a.b.c.d.e` as `a.b.c.d.*`), and one built up across calls is bounded to four, then widens to its first field",
         "unknown external calls conservatively propagate argument taint to their return",
         if report_language == "python" {
             "dynamic Python method fan-out is capped at 64 candidate methods per call site"
@@ -1893,9 +1894,9 @@ fn edge_role(via: &Via) -> EdgeRole {
     }
 }
 
-/// Each caller's edges, for both the reachability relation (`active_units`,
-/// bottom-up order) and evaluation. Every edge is kept: dropping a hand-off
-/// would also drop its callee's analysis component.
+/// Each caller's edges, for both the slice (`Engine::slice`) and evaluation.
+/// Every edge is kept: dropping a hand-off would also drop its callee from the
+/// slice.
 /// The callable each definition span stands for, keyed by `key`. Several
 /// graph callables can settle on one definition (a bodiless declaration and
 /// the function enclosing it, or a declaration wrapper and the function it
@@ -2153,6 +2154,12 @@ fn owns_edge<'t>(
     owns_shared_site(call, chain, graph.callables.get(&edge.dst), source)
 }
 
+/// Segments after the root an access path is read with: `cfg.a.b.c` whole,
+/// anything deeper as `cfg.a.b.c.*`. One below the engine's
+/// `MAX_PATH_SEGMENTS`, which leaves the `.*` its own segment, so a
+/// `global:` selector can only name the first three.
+const MAX_WRITTEN_SEGMENTS: usize = 3;
+
 fn access_key(
     language: AnalysisLanguage,
     node: Node<'_>,
@@ -2173,7 +2180,7 @@ fn access_key(
                     .child_by_field_name("attribute")
                     .or_else(|| node.child_by_field_name("property"))
                     .and_then(|attribute| attribute.utf8_text(source).ok())?;
-                if segments.len() < 3 {
+                if segments.len() < MAX_WRITTEN_SEGMENTS {
                     segments.push(format!(".{attribute}"));
                 } else if segments.last().is_none_or(|segment| segment != ".*") {
                     segments.push(".*".to_string());
@@ -2204,7 +2211,7 @@ fn access_key(
                         }
                     })
                     .unwrap_or_else(|| "*".to_string());
-                if segments.len() < 3 {
+                if segments.len() < MAX_WRITTEN_SEGMENTS {
                     segments.push(format!("[{index}]"));
                 } else if segments.last().is_none_or(|segment| segment != ".*") {
                     segments.push(".*".to_string());
