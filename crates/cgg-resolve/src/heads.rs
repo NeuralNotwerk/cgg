@@ -729,6 +729,17 @@ impl FileHeads {
                         h.jvm_roots.insert(root.to_string());
                     }
                 }
+                // A property of another file carries its type's path here
+                // (`kotlin_scope::settle_kotlin_names`).
+                if lang == "kotlin" {
+                    h.jvm_roots.extend(
+                        facts
+                            .module_types
+                            .iter()
+                            .filter_map(|m| m.type_name.split_once('.'))
+                            .map(|(root, _)| root.to_string()),
+                    );
+                }
                 for imp in imports {
                     let path = imp.path.trim();
                     if let Some(root) = path.split('.').next() {

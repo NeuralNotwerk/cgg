@@ -730,35 +730,11 @@ pub fn settle_python_member_refs(
 /// (`using A = B; using B = C<int>;`) resolve up to eight levels; a cycle
 /// or a builtin target (`using Index = int;`) yields no entry.
 pub fn type_alias_index(all_facts: &[FileFacts]) -> HashMap<String, String> {
-    alias_index_of(all_facts, "cpp")
-}
-
-/// Kotlin's `typealias A = B<…>` → `B`, as [`type_alias_index`] reads
-/// C++'s: a local or return value declared `A` is a `B`. Kept apart from
-/// the C++ table, which C and C++ receivers read.
-pub fn kotlin_type_alias_index(all_facts: &[FileFacts]) -> HashMap<String, String> {
-    alias_index_of(all_facts, "kotlin")
-}
-
-fn alias_index_of(all_facts: &[FileFacts], language: &str) -> HashMap<String, String> {
     let mut raw: HashMap<String, String> = HashMap::new();
-    for facts in all_facts {
-        if facts.language != language {
-            continue;
-        }
+
+    for facts in all_facts.iter().filter(|f| f.language == "cpp") {
         for a in &facts.type_aliases {
-            let target = if language == "kotlin" {
-                // `a.b.Foo<T>?`: the dotted path's last segment.
-                let t = a.replacement.split('<').next().unwrap_or("");
-                t.trim_end_matches('?')
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or("")
-                    .to_string()
-            } else {
-                a.replacement.clone()
-            };
-            if let Some(stem) = alias_stem(&target) {
+            if let Some(stem) = alias_stem(&a.replacement) {
                 raw.entry(a.name.clone()).or_insert(stem);
             }
         }
@@ -903,6 +879,9 @@ fn capitalize_type(ty: String) -> Option<String> {
 /// The named type a definition's signature declares it returns, if any
 /// (a primitive or unit is none).
 fn declared_return<'a>(lang: &str, def: &'a DefRecord) -> Option<&'a str> {
+    if let Some(ty) = &def.resolved_return {
+        return Some(ty);
+    }
     extract_return_type(lang, &def.signature_hint)
         .filter(|ret| ret.starts_with(char::is_uppercase) && !is_primitive(ret))
 }
@@ -2679,6 +2658,24 @@ fn propagate_file_types(
                         })
                         .inspect(|_| scoped_reading = true)
                 })
+                .or_else(|| {
+                    // A top-level property of another file
+                    // (`kotlin_scope::settle_kotlin_names`).
+                    let m = kotlin.then(|| {
+                        module_binding_type(
+                            facts,
+                            local_index_of(),
+                            rref.site_byte,
+                            rh,
+                            enclosing,
+                        )
+                    })??;
+                    scoped_reading = true;
+                    if m.mutable {
+                        weak.insert(i);
+                    }
+                    Some(m.type_name.as_str())
+                })
                 .or_else(scoped_or_file_level)
         } else if matches!(facts.language.as_str(), "java" | "python" | "groovy") {
             scoped_or_file_level()
@@ -2900,7 +2897,8 @@ fn propagate_file_types(
         // `import a.b.Foo as Bar`: a parameter typed `Bar` is an `a.b.Foo`.
         let ty = crate::renames::renamed_type(&renames, &ty).unwrap_or(ty);
         // A local typed `Rect` is a `TRect` when `Rect` is an alias (C++
-        // `using`, Kotlin `typealias`; the caller passes each its own).
+        // `using`, Kotlin `typealias`; the caller passes each its own, a
+        // Kotlin file the aliases it sees).
         let ty = if matches!(facts.language.as_str(), "cpp" | "kotlin") {
             aliases.get(&ty).cloned().unwrap_or(ty)
         } else {
@@ -5965,6 +5963,21 @@ pub fn go_result_functions(all_facts: &[FileFacts]) -> std::collections::HashSet
         .filter(|d| crate::modules::go_result_type(&d.signature_hint).is_some())
         .map(|d| d.simple_name.clone())
         .collect()
+}
+
+/// The type name a Kotlin function's signature writes after its parameter
+/// list, `?` dropped; `None` for its own type parameter or anything but a
+/// plain, possibly dotted, name.
+pub(crate) fn kotlin_written_return(sig: &str) -> Option<&str> {
+    let (_, end) = param_list_span(sig)?;
+    let rest = sig[end + 1..].trim_start().strip_prefix(':')?;
+    let ret = return_type_text(rest).trim().trim_end_matches('?').trim();
+    let ret = ret.split('<').next()?.trim();
+    let plain = !ret.is_empty()
+        && ret
+            .split('.')
+            .all(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'));
+    (plain && !kotlin_type_params(sig).contains(&ret)).then_some(ret)
 }
 
 /// Kotlin (WS35): for each of `facts.definitions`, whether it is a

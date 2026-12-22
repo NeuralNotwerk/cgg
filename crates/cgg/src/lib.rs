@@ -1424,6 +1424,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         cgg_resolve::value_refs::prune_paren_less(&mut all_facts);
     }
     let link_started = Instant::now();
+    // `import a.b.Foo as Bar` (Kotlin, Groovy): `Bar` is read as `a.b.Foo`.
+    cgg_resolve::renames::settle_renamed_classes(&mut all_facts);
+    let kotlin_aliases = {
+        let _s = cgg_core::profile::span("resolve::kotlin-names");
+        cgg_resolve::kotlin_scope::settle_kotlin_names(&mut all_facts)
+    };
     let return_types_owned: HashMap<(String, String), String> = {
         let _s = cgg_core::profile::span("resolve::type-hints");
         cgg_resolve::type_hints::build_return_type_map(&all_facts)
@@ -1439,8 +1445,6 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .collect();
     // Each class's in-tree bases, for the per-method field languages:
     // what a field's type inherits, and the fields a class inherits.
-    // `import a.b.Foo as Bar` (Kotlin, Groovy): `Bar` is read as `a.b.Foo`.
-    cgg_resolve::renames::settle_renamed_classes(&mut all_facts);
     let class_bases = cgg_resolve::type_hints::class_base_index(&all_facts);
     // Indexed once for the whole run, not once per receiver. The
     // lowercasing Strategy 4 needs depends only on this map, and doing
@@ -1465,7 +1469,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let macro_types =
         cgg_resolve::type_hints::resolve_macro_types(&macro_replacements, &field_types);
     let type_aliases = cgg_resolve::type_hints::type_alias_index(&all_facts);
-    let kotlin_aliases = cgg_resolve::type_hints::kotlin_type_alias_index(&all_facts);
+    let no_aliases = HashMap::new();
     // Untyped closures passed to a workspace function take their
     // parameter types from its declared callback type.
     cgg_resolve::type_hints::settle_closure_args(&mut all_facts);
@@ -1498,7 +1502,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 &field_types,
                 &macro_types,
                 if facts.language == "kotlin" {
-                    &kotlin_aliases
+                    kotlin_aliases.get(&facts.file).unwrap_or(&no_aliases)
                 } else {
                     &type_aliases
                 },

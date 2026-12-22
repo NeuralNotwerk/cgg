@@ -214,3 +214,113 @@ fn a_same_package_call_names_the_expect_declaration() {
     assert_eq!(files.len(), 2, "{doc:#}");
     assert_eq!(files[0], files[1]);
 }
+
+/// A top-level property types the calls on it in the files that see it:
+/// its package's and those importing it. What a file binds, inherits or
+/// cannot see is not that property.
+#[test]
+fn a_top_level_value_types_its_uses_in_other_files() {
+    let doc = graph(
+        &[
+            (
+                "p/Store.kt",
+                r##"package p
+import ext.lib.Client
+class Db { fun save() {} }
+class Zz { fun save() {} }
+fun open(): Db = Db()
+val store = Db()
+val opened = open()
+val outside = Client()
+private val hidden = Db()
+interface HasStore { val store: Zz }
+"##,
+            ),
+            (
+                "p/Use.kt",
+                r##"package p
+fun direct() { store.save() }
+fun call() { opened.save() }
+fun external() { outside.save() }
+fun local() { val store = Zz(); store.save() }
+fun param(store: Zz) { store.save() }
+fun private_() { hidden.save() }
+"##,
+            ),
+            (
+                "p/Inherit.kt",
+                "package p\nabstract class I : HasStore { fun go() { store.save() } }\n",
+            ),
+            (
+                "q/Use.kt",
+                "package q\nimport p.store\nfun imported() { store.save() }\n",
+            ),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    only(&es, "p.direct", "save", &["p.Db.save high"]);
+    only(&es, "p.call", "save", &["p.Db.save high"]);
+    only(&es, "p.external", "save", &[]);
+    only(&es, "p.local", "save", &["p.Zz.save high"]);
+    only(&es, "p.param", "save", &["p.Zz.save high"]);
+    only(&es, "q.imported", "save", &["p.Db.save high"]);
+    assert!(
+        !es.contains("p.private_ -> p.Db.save high")
+            && !es.contains("p.I.go -> p.Db.save high"),
+        "{es:#?}"
+    );
+}
+
+/// A `typealias` is read where it is visible: as a declared return type,
+/// a parameter's type, and never as another package's class of the name.
+#[test]
+fn a_typealias_means_its_own_packages_class() {
+    let doc = graph(
+        &[
+            (
+                "a/A.kt",
+                r##"package a
+class Foo { fun m() {} }
+typealias State = Foo
+typealias R = Foo
+fun make(): R = Foo()
+fun param(x: State) { x.m() }
+fun result() { val x = make(); x.m() }
+"##,
+            ),
+            (
+                "b/B.kt",
+                r##"package b
+class State { fun m() {} }
+fun param(x: State) { x.m() }
+"##,
+            ),
+            (
+                "c/C.kt",
+                "package c\nimport a.State\nfun param(x: State) { x.m() }\n",
+            ),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    only(&es, "a.param", "m", &["a.Foo.m high"]);
+    only(&es, "a.result", "m", &["a.Foo.m high"]);
+    only(&es, "b.param", "m", &["b.State.m high"]);
+    only(&es, "c.param", "m", &["a.Foo.m high"]);
+}
+
+/// `actual typealias` is one platform's reading of an `expect class`; a
+/// call names the class.
+#[test]
+fn an_actual_typealias_does_not_hide_the_expect_class() {
+    let doc = graph(
+        &[
+            ("c/P.kt", "package p\nexpect class Crc() { fun up() }\n"),
+            ("j/P.kt", "package p\nactual typealias Crc = ext.zip.Crc\n"),
+            ("c/U.kt", "package p\nfun a() { val c = Crc(); c.up() }\n"),
+        ],
+        &[],
+    );
+    only(&edges(&doc), "p.a", "up", &["p.Crc.up high"]);
+}

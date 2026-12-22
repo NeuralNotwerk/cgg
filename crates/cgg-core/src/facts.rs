@@ -325,6 +325,12 @@ pub struct DefRecord {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub signature_hint: String,
 
+    /// The declared return type as the declaring file means it (a Kotlin
+    /// alias followed, a class by its path), set before type propagation
+    /// where the resolver can tell; the signature is read otherwise.
+    #[serde(skip)]
+    pub resolved_return: Option<String>,
+
     /// Language-native visibility (`"pub"`, `"public"`, `""`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub visibility: String,

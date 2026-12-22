@@ -343,7 +343,9 @@ impl<'a> KtWalker<'a, '_> {
             }
             "property_declaration" => {
                 // val svc: Service = ... / var helper: Helper = ...
+                let recorded = self.facts.local_types.len();
                 self.record_local_type(node);
+                self.record_top_level_type(node, recorded);
                 self.walk_children(node);
                 return;
             }
@@ -515,6 +517,31 @@ impl<'a> KtWalker<'a, '_> {
                     .to_string()
             }
             None => super::extract_signature(self.text(node)),
+        }
+    }
+
+    /// The type just recorded for a property other files name bare: a
+    /// top-level one that is neither `private` nor an extension.
+    fn record_top_level_type(&mut self, node: Node, recorded: usize) {
+        let extension = node
+            .children(&mut node.walk())
+            .take_while(|c| c.kind() != "variable_declaration")
+            .any(|c| c.kind() == ".");
+        if node.parent().is_none_or(|p| p.kind() != "source_file")
+            || extension
+            || kotlin_vis(node) == cgg_core::Vis::Private
+        {
+            return;
+        }
+        for t in &self.facts.local_types[recorded..] {
+            self.facts.module_types.push(cgg_core::ModuleType {
+                var_name: t.var_name.clone(),
+                type_name: t.type_name.clone(),
+                decl_byte: t.scope_byte,
+                start_byte: 0,
+                end_byte: u32::MAX,
+                mutable: false,
+            });
         }
     }
 
