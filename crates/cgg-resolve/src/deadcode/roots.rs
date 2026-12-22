@@ -1209,6 +1209,22 @@ pub(crate) fn discover_with(
             continue;
         }
 
+        // rstest's `#[fixture]` builds a test's argument; in Rust no
+        // other framework's marker is spelled so.
+        if lang == "rust"
+            && let Some(a) = has_path_attr(&node.attributes, &["fixture"], None)
+        {
+            set.push(
+                graph,
+                *id,
+                RootKind::TestEntry,
+                "builtin:test-attr",
+                a,
+                &mut seen,
+            );
+            continue;
+        }
+
         // Framework callbacks.
         if let Some(a) = has_path_attr(&node.attributes, FRAMEWORK_ATTRS, None) {
             set.push(

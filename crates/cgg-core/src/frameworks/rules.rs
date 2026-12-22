@@ -7368,6 +7368,87 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // `#[launch] fn rocket() -> _`: the macro writes the `main` that
+    // calls it.
+    RuleSpec {
+        id: "rocket-launch",
+        language: "rust",
+        kind: TrustKind::Lifecycle,
+        detect: &["rocket"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["launch"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Rocket's fairings, called around the server's life and each
+    // request, and the guards it builds a handler's arguments with.
+    RuleSpec {
+        id: "rocket-fairing",
+        language: "rust",
+        kind: TrustKind::Lifecycle,
+        detect: &["rocket"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["Fairing"],
+        methods: &[
+            "info",
+            "on_ignite",
+            "on_liftoff",
+            "on_request",
+            "on_response",
+            "on_shutdown",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "rocket-guards",
+        language: "rust",
+        kind: TrustKind::Lifecycle,
+        detect: &["rocket"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "FromRequest",
+            "FromData",
+            "FromParam",
+            "FromSegments",
+            "FromForm",
+            "FromFormField",
+        ],
+        methods: &[
+            "from_request",
+            "from_data",
+            "from_param",
+            "from_segments",
+            "from_value",
+            "init",
+            "push_value",
+            "push_data",
+            "push_error",
+            "finalize",
+            "default",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "actix-actor",
         language: "rust",
@@ -7827,7 +7908,15 @@ pub const SPECS: &[RuleSpec] = &[
             "napi",
             "pyfunction",
             "pymethods",
+            "pymodule",
+            "pymodule_init",
             "uniffi::export",
+            "neon::export",
+            "neon::main",
+            // The compiler loads a proc-macro crate and calls these.
+            "proc_macro",
+            "proc_macro_derive",
+            "proc_macro_attribute",
         ],
         registrars: NONE,
         base_types: NONE,
@@ -7835,6 +7924,61 @@ pub const SPECS: &[RuleSpec] = &[
         string_targets: false,
         // The symbol name is the identity the host calls it by, so it is
         // worth a node — this is the boundary a reader wants to filter.
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // rustler: `#[rustler::nif]` functions are the Elixir module's.
+    RuleSpec {
+        id: "rustler",
+        language: "rust",
+        kind: TrustKind::Ffi,
+        detect: &["rustler"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["nif"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // mlua: `#[mlua::lua_module]` is the `luaopen_*` symbol `require` calls.
+    RuleSpec {
+        id: "mlua",
+        language: "rust",
+        kind: TrustKind::Ffi,
+        detect: &["mlua"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["lua_module"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // The `ctor` crate: run by the loader before and after `main`.
+    RuleSpec {
+        id: "ctor",
+        language: "rust",
+        kind: TrustKind::Lifecycle,
+        // `use other::ctor` is another crate's macro.
+        detect: &["ctor::ctor", "ctor::dtor", "dtor::dtor"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["ctor", "dtor"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
         node: true,
         gap: "",
         observer_types: NONE,
@@ -9912,7 +10056,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for tonic; a service impl block carries #[tonic::async_trait] and implements a trait that tonic-build generated from a .proto file at compile time, so cgg never sees the trait and every method in that impl looks unreferenced. Find `Server::builder().add_service(FooServer::new(MyFoo))` in main, then treat every method of each impl it names as a gRPC entry point. A bare tonic import does NOT imply a server — tonic is also the transport for OTLP exporters and for generated clients, neither of which contributes entries.",
+        gap: "cgg enters the methods of an `#[async_trait]` impl block as gRPC handlers when the file uses tonic and the method takes a `Request<…>` and returns a `Response<…>`; none was found. A bare tonic import does NOT imply a server — tonic is also the transport for OTLP exporters and for generated clients, neither of which contributes entries. If the tree serves gRPC, find `Server::builder().add_service(FooServer::new(MyFoo))` and treat every method of the service trait each such type implements as an entry point.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -20256,14 +20400,29 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: &[
-            "entry",
-            "interrupt",
-            "exception",
-            "pre_init",
-            "task",
-            "main",
-        ],
+        attributes: &["entry", "task", "main"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Interrupt and exception vectors. A chip crate re-exports the
+    // attribute (`use stm32f4xx_hal::pac::interrupt`), so no import names
+    // the runtime and the marker is the evidence — unless the tree defines
+    // an attribute macro of that name
+    // ([`attributes_refuse_own_macros`]).
+    RuleSpec {
+        id: "embedded-interrupt",
+        language: "rust",
+        kind: TrustKind::Lifecycle,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["interrupt", "exception", "pre_init"],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
@@ -23358,7 +23517,14 @@ pub const SPECS: &[RuleSpec] = &[
         detect: NONE,
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: &["test", "*_test", "rstest", "test_case", "quickcheck"],
+        attributes: &[
+            "test",
+            "*_test",
+            "rstest",
+            "test_case",
+            "quickcheck",
+            "proptest",
+        ],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
@@ -23368,7 +23534,7 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
-    // WS18. `#[bench]` (libtest, nightly).
+    // WS18. `#[bench]` (libtest, nightly), and iai-callgrind's benchmarks.
     RuleSpec {
         id: "cargo-bench",
         language: "rust",
@@ -23376,7 +23542,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect: NONE,
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: &["bench"],
+        attributes: &["bench", "library_benchmark", "binary_benchmark"],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
@@ -33698,9 +33864,32 @@ pub fn silent_when_empty(id: &str, language: &str) -> bool {
 
 /// Rules whose attributes count only in a file carrying the rule's own
 /// evidence, even in a language whose attributes are not import-scoped:
-/// HIP's `__global__` is also CUDA's.
+/// HIP's `__global__` is also CUDA's, and `#[launch]` or `#[nif]` any
+/// crate's macro.
 pub fn attributes_need_file_evidence(id: &str, language: &str) -> bool {
-    matches!((id, language), ("hip", "cpp")) || evidence_from_includes(id, language)
+    matches!(
+        (id, language),
+        ("hip", "cpp") | ("rocket-launch" | "rustler" | "mlua" | "ctor", "rust")
+    ) || evidence_from_includes(id, language)
+}
+
+/// Marker-only Rust rules whose attribute is not the framework's where
+/// the tree itself defines an attribute macro of that name
+/// (`#[proc_macro_attribute] pub fn interrupt`), unless written through a
+/// path.
+pub fn attributes_refuse_own_macros(id: &str, language: &str) -> bool {
+    matches!((id, language), ("embedded-interrupt", "rust"))
+}
+
+/// The attributes a generated gRPC service trait's impl block carries, for
+/// rules whose handlers are that block's methods: tonic-build writes the
+/// trait at compile time, so the tree shows only the impl
+/// (`#[tonic::async_trait] impl Greeter for MyGreeter`).
+pub fn service_impl_attributes_for(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("tonic", "rust") => &["async_trait"],
+        _ => NONE,
+    }
 }
 
 /// C and C++ rules whose macros and hooks are common names (`TEST_CASE`,

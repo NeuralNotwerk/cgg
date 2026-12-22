@@ -299,6 +299,7 @@ pub fn detect_with_templates(
             {
                 let _s = cgg_core::profile::span("frameworks::match-containers");
                 match_container_attributes(graph, facts, rule, &evidence, &mut entries);
+                match_service_impls(graph, facts, bases, rule, &evidence, &mut entries);
             }
             {
                 let _s =
@@ -630,6 +631,21 @@ impl Detection {
                                 import_hits.extend(ids.iter().copied());
                             }
                         }
+                    }
+                }
+            }
+            // Rust names a crate without a `use` through a path: an
+            // attribute's (`#[tauri::command]`), a call's
+            // (`rocket::build()`) or a macro's.
+            if f.language == "rust" {
+                for key in rust_paths(f, attrs_by_file.get(&f.file))
+                    .into_iter()
+                    .flat_map(prefix_keys)
+                {
+                    if let Some(ids) =
+                        prefix_index.get(&(f.language.as_str(), Cow::Borrowed(key)))
+                    {
+                        import_hits.extend(ids.iter().copied());
                     }
                 }
             }
@@ -1775,6 +1791,35 @@ fn prefix_keys(path: &str) -> impl Iterator<Item = &str> {
     )
 }
 
+/// The paths a Rust file writes in attributes and calls, less those
+/// through a module it declares itself (`mod rocket;`).
+fn rust_paths<'a>(
+    f: &'a FileFacts,
+    attributes: Option<&Vec<&'a str>>,
+) -> BTreeSet<&'a str> {
+    let mut paths: BTreeSet<&str> = attributes
+        .into_iter()
+        .flatten()
+        .map(|a| attribute_key(a))
+        .filter(|k| k.contains("::"))
+        .collect();
+    for r in &f.references {
+        if r.path_receiver {
+            paths.insert(r.receiver_hint.as_str());
+        } else if r.macro_call && r.name.contains("::") {
+            paths.insert(r.name.as_str());
+        }
+    }
+    let own: HashSet<&str> = f
+        .imports
+        .iter()
+        .filter(|i| i.path.strip_prefix("self::") == Some(i.alias.as_str()))
+        .map(|i| i.alias.as_str())
+        .collect();
+    paths.retain(|p| !own.contains(p.split("::").next().unwrap_or(p)));
+    paths
+}
+
 /// Whether a C or C++ file includes one of the headers `detect` names,
 /// directly or under a directory of its own (`external/catch.hpp`,
 /// `../unity/unity.h`): `detect` matches the include from some path
@@ -2218,6 +2263,24 @@ fn match_attributes(
     // to one per file: the rule whose evidence the file carries.
     let own_file_only = rules::attributes_need_file_evidence(&rule.id, &rule.language);
     let yields_to = rules::attributes_yield_to(&rule.id, &rule.language);
+    // The attribute macros the tree itself defines, for a rule they
+    // override.
+    let own_macros: HashSet<&str> =
+        if rules::attributes_refuse_own_macros(&rule.id, &rule.language) {
+            graph
+                .callables
+                .values()
+                .filter(|c| c.language == rule.language)
+                .filter(|c| {
+                    c.attributes
+                        .iter()
+                        .any(|a| attribute_key(a) == "proc_macro_attribute")
+                })
+                .map(|c| c.simple_name.as_str())
+                .collect()
+        } else {
+            HashSet::new()
+        };
     let folded_marker = rules::path_attribute_folds_into_verb(&rule.id, &rule.language);
     let route_keyword = rules::attribute_route_keyword(&rule.id, &rule.language);
     for (id, node) in &graph.callables {
@@ -2270,6 +2333,9 @@ fn match_attributes(
         for attr in &node.attributes {
             let key = attribute_key(attr);
             let verb = attribute_verb(attr);
+            if own_macros.contains(key) {
+                continue;
+            }
             if !need_test_class.is_empty()
                 && (need_test_class.contains(&key) || need_test_class.contains(&verb))
                 && !in_test_class(node, key)
@@ -2727,6 +2793,107 @@ fn match_container_attributes(
             } else {
                 format!("member of {attr} block")
             },
+            file: node.file,
+            site_line: node.start_line,
+            node: rule.node,
+        });
+    }
+}
+
+/// **Shape A, on a generated trait's impl** — `#[tonic::async_trait] impl
+/// Greeter for S { … }`: the methods of the block that take a `Request<…>`
+/// and return a `Response<…>` serve that gRPC service
+/// ([`rules::service_impl_attributes_for`]). Only in a file using the
+/// framework, and never for a trait the tree declares itself, except in the
+/// `<service>_server` module of checked-in generated code: `#[async_trait]`
+/// sits on every async trait's impl.
+fn match_service_impls(
+    graph: &Graph,
+    facts: &[FileFacts],
+    idx: &BaseTypeIndex,
+    rule: &FrameworkRule,
+    evidence: &Detection,
+    out: &mut Vec<FrameworkEntry>,
+) {
+    let wanted = rules::service_impl_attributes_for(&rule.id, &rule.language);
+    if wanted.is_empty() {
+        return;
+    }
+    // Trait name -> whether a generated server module declares it.
+    let mut declared: HashMap<&str, bool> = HashMap::new();
+    for f in facts.iter().filter(|f| f.language == rule.language) {
+        for d in &f.definitions {
+            if !f
+                .rust_trait_spans
+                .iter()
+                .any(|(s, e)| *s <= d.start_byte && d.end_byte <= *e)
+            {
+                continue;
+            }
+            let Some((owner, _)) = crate::names::split_last_segment(&d.qualified_name)
+            else {
+                continue;
+            };
+            let (module, name) = owner.rsplit_once("::").unwrap_or(("", owner));
+            *declared.entry(name).or_default() |= module.ends_with("_server");
+        }
+    }
+    let mut spans: HashMap<FileId, Vec<(u32, u32, &str)>> = HashMap::new();
+    for f in facts.iter().filter(|f| {
+        f.language == rule.language
+            && evidence.file_carries(&rule.id, &rule.language, f.file)
+    }) {
+        for c in &f.attributed_containers {
+            if let Some(a) = c
+                .attributes
+                .iter()
+                .find(|a| wanted.contains(&attribute_verb(a)))
+            {
+                spans.entry(f.file).or_default().push((
+                    c.start_byte,
+                    c.end_byte,
+                    a.trim(),
+                ));
+            }
+        }
+    }
+    for (id, node) in &graph.callables {
+        if node.synthetic || node.language != rule.language {
+            continue;
+        }
+        let Some((_, _, attr)) = spans.get(&node.file).and_then(|v| {
+            v.iter()
+                .find(|(s, e, _)| *s <= node.start_byte && node.end_byte <= *e)
+        }) else {
+            continue;
+        };
+        let Some(service) = idx
+            .bases
+            .get(&(node.file, node.start_byte))
+            .and_then(|b| b.first())
+        else {
+            continue;
+        };
+        if declared.get(last_segment(service)) == Some(&false) {
+            continue;
+        }
+        let serves = node
+            .signature_hint
+            .split_once("->")
+            .is_some_and(|(params, ret)| {
+                params.contains("Request<") && ret.contains("Response<")
+            });
+        if !serves {
+            continue;
+        }
+        out.push(FrameworkEntry {
+            framework: rule.id.clone(),
+            kind: rule.kind,
+            shape: EntryShape::Attribute,
+            route: String::new(),
+            target: *id,
+            target_name: node.qualified_name.clone(),
+            evidence: format!("implements the `{service}` service in an {attr} block"),
             file: node.file,
             site_line: node.start_line,
             node: rule.node,
