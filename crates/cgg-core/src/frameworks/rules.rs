@@ -32338,12 +32338,13 @@ pub const IMPORT_SCOPED_ATTRIBUTES: &[&str] =
 ///   shares.
 /// - PHP: a class of the file's namespace needs no `use`, but the base
 ///   chain reaches the file declaring it, which carries its own.
+/// - C#: the `using`s its project declares for every file (`global
+///   using`, `<Using Include>`), which the project pass adds to the file's
+///   own, and the ones its SDK implies.
 ///
-/// Not C# (implicit and `global using`s, and a project's `<Using
-/// Include>`, state a file's namespaces outside it), nor Scala (a file
-/// reaches a framework through an in-tree value, `import profile.api._`
-/// of a self-type, a package object or an enclosing package), nor C (a rule's
-/// verbs are its library's own prefixed functions, `g_signal_connect`,
+/// Not Scala (a file reaches a framework through an in-tree value, `import
+/// profile.api._` of a self-type, a package object or an enclosing package),
+/// nor C (a rule's verbs are its library's own prefixed functions, `g_signal_connect`,
 /// `xTaskCreate`, which nothing else defines, while its header often
 /// reaches a file through an SDK header outside the tree), nor the
 /// languages whose include or load is transitive (C++, Lua, Clojure).
@@ -32365,6 +32366,7 @@ pub const FILE_SCOPED_EVIDENCE: &[&str] = &[
     "perl",
     "erlang",
     "haskell",
+    "csharp",
 ];
 
 /// Languages in which every member of a test-harness base class (a

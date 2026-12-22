@@ -15,7 +15,8 @@
 //! The project files are read with a tag scan, not evaluated by MSBuild:
 //! an item under a `Condition` counts, a path or value holding a
 //! `$(Property)` other than the two directory properties is ignored, and
-//! so are `<Using>` items a NuGet package brings.
+//! so are `<Using>` items a NuGet package brings, [`PACKAGE_USINGS`]
+//! aside.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -204,6 +205,30 @@ const WINFORMS_USINGS: &[&str] = &["System.Drawing", "System.Windows.Forms"];
 /// What `<UseWPF>` takes away.
 const WPF_REMOVED: &[&str] = &["System.IO", "System.Net.Http"];
 
+/// What `<UseMaui>` adds.
+const MAUI_USINGS: &[&str] = &[
+    "Microsoft.Extensions.DependencyInjection",
+    "Microsoft.Maui",
+    "Microsoft.Maui.Accessibility",
+    "Microsoft.Maui.ApplicationModel",
+    "Microsoft.Maui.Controls",
+    "Microsoft.Maui.Controls.Hosting",
+    "Microsoft.Maui.Controls.Xaml",
+    "Microsoft.Maui.Devices",
+    "Microsoft.Maui.Dispatching",
+    "Microsoft.Maui.Graphics",
+    "Microsoft.Maui.Hosting",
+    "Microsoft.Maui.Storage",
+];
+
+/// What a referenced package's own build files add, by the prefix of the
+/// package id. No code of a project shows these, and a class whose base
+/// comes through one names no namespace at all.
+const PACKAGE_USINGS: &[(&str, &[&str])] = &[(
+    "Microsoft.Orleans.",
+    &["Orleans", "Orleans.Hosting", "Orleans.Runtime"],
+)];
+
 /// What one project's build files say.
 #[derive(Default)]
 struct Evaluation {
@@ -211,6 +236,8 @@ struct Evaluation {
     implicit: bool,
     winforms: bool,
     wpf: bool,
+    maui: bool,
+    packages: BTreeSet<String>,
     usings: BTreeSet<Using>,
     removed: BTreeSet<String>,
     /// C# files compiled from elsewhere (`<Compile Include="..\G.cs"/>`).
@@ -235,6 +262,14 @@ impl Evaluation {
         }
         if self.winforms {
             out.extend(WINFORMS_USINGS);
+        }
+        if self.maui {
+            out.extend(MAUI_USINGS);
+        }
+        for (package, namespaces) in PACKAGE_USINGS {
+            if self.packages.iter().any(|p| p.starts_with(package)) {
+                out.extend(*namespaces);
+            }
         }
         if self.wpf {
             out.retain(|n| !WPF_REMOVED.contains(n));
@@ -317,6 +352,10 @@ impl BuildFiles<'_> {
                 }
                 "UseWindowsForms" => ev.winforms |= on(tag.text),
                 "UseWPF" => ev.wpf |= on(tag.text),
+                "UseMaui" => ev.maui |= on(tag.text),
+                "PackageReference" => {
+                    ev.packages.extend(tag.items("Include").map(str::to_string));
+                }
                 "Using" => {
                     for n in tag.items("Remove") {
                         ev.usings.retain(|u| u.path != n);
