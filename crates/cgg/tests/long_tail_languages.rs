@@ -1,0 +1,164 @@
+//! End-to-end resolution of the smaller languages: what each call binds,
+//! at which confidence, and what must stay unbound.
+
+use std::fs;
+use std::process::Command;
+
+use assert_cmd::prelude::*;
+use tempfile::TempDir;
+
+struct Run {
+    names: Vec<String>,
+    /// `caller -> callee confidence @file-stem-of-callee`, sorted.
+    edges: Vec<String>,
+    /// Names of the unresolved sites, as written, sorted.
+    unresolved: Vec<String>,
+    /// Qualified names reported dead at any confidence, sorted.
+    dead: Vec<String>,
+}
+
+fn run(files: &[(&str, &str)]) -> Run {
+    run_with(files, &[])
+}
+
+fn run_with(files: &[(&str, &str)], extra: &[&str]) -> Run {
+    let tmp = TempDir::new().unwrap();
+    for (rel, body) in files {
+        let p = tmp.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    let json = |args: &[&str]| -> serde_json::Value {
+        let out = Command::cargo_bin("cgg")
+            .unwrap()
+            .args(args)
+            .args(extra)
+            .arg(tmp.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let g = json(&["-t", "json"]);
+    let s = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+    let callables = g["callables"].as_object().unwrap();
+    let mut names: Vec<String> = callables
+        .values()
+        .map(|c| s(&c["qualified_name"]))
+        .collect();
+    let mut edges: Vec<String> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let dst = &callables[e["dst"].as_str().unwrap()];
+            let path = s(&g["files"][dst["file"].as_str().unwrap()]["path"]);
+            format!(
+                "{} -> {} {} @{}",
+                s(&callables[e["src"].as_str().unwrap()]["qualified_name"]),
+                s(&dst["qualified_name"]),
+                s(&e["confidence"]),
+                path.rsplit(['/', '.']).nth(1).unwrap()
+            )
+        })
+        .collect();
+    let mut unresolved: Vec<String> = g["unresolved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| s(&u["name"]))
+        .collect();
+    let d = json(&[
+        "--dead-code",
+        "--no-graph",
+        "--dead-code-format",
+        "json",
+        "--dead-code-confidence",
+        "low",
+    ]);
+    let mut dead: Vec<String> = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| s(&f["qualified_name"]))
+        .collect();
+    for v in [&mut names, &mut edges, &mut unresolved, &mut dead] {
+        v.sort();
+    }
+    Run {
+        names,
+        edges,
+        unresolved,
+        dead,
+    }
+}
+
+// --- Fortran -----------------------------------------------------------
+
+/// Names ignore case, across files and in `only` lists and renames; the
+/// graph shows each definition as its file spells it. A local array hides
+/// the module function, the module a scope `use`s decides between two
+/// procedures spelled differently, and a library's routine binds nothing.
+#[test]
+fn fortran_names_ignore_case() {
+    let r = run(&[
+        (
+            "a.f90",
+            "module A_Mod\ncontains\nsubroutine Work()\nend subroutine\nreal function Area(x)\nreal :: x\narea = x\nend function\nend module\n",
+        ),
+        (
+            "b.f90",
+            "module b_mod\ncontains\nsubroutine WORK()\nend subroutine\nend module\n",
+        ),
+        (
+            "c.f90",
+            "subroutine uses_a()\nuse A_MOD\ncall work()\nprint *, AREA(1.0)\ncall MPI_Foo()\nend subroutine\n\
+             subroutine uses_b()\nuse B_Mod, only: Work\nreal :: Area(3)\nCALL WORK()\nprint *, AREA(1)\nend subroutine\n\
+             subroutine renamed()\nuse a_mod, W2 => WORK\ncall w2()\nend subroutine\n",
+        ),
+    ]);
+    assert_eq!(
+        r.edges,
+        [
+            "renamed -> A_Mod::Work high @a",
+            "uses_a -> A_Mod::Area high @a",
+            "uses_a -> A_Mod::Work high @a",
+            "uses_b -> b_mod::WORK high @b",
+        ]
+    );
+    // Unbound sites keep the spelling of the call.
+    assert_eq!(r.unresolved, ["AREA"]);
+}
+
+/// Two procedures spelled alike but for case, neither in scope through a
+/// `use` naming its module: never one of them at `high`.
+#[test]
+fn fortran_case_variants_are_two_candidates() {
+    let r = run(&[
+        ("a.f90", "subroutine Solve()\nend subroutine\n"),
+        ("b.f90", "subroutine SOLVE()\nend subroutine\n"),
+        (
+            "c.f90",
+            "subroutine go()\nuse other\ncall solve()\nend subroutine\n",
+        ),
+    ]);
+    assert!(
+        !r.edges.iter().any(|e| e.contains(" high ")),
+        "{:?}",
+        r.edges
+    );
+}
+
+/// A program unit after `end module` is not a member of the module, and
+/// still reaches what it `use`s.
+#[test]
+fn fortran_module_name_ends_with_the_module() {
+    let r = run(&[(
+        "m.f90",
+        "module Shapes\ncontains\nsubroutine Foo()\nend subroutine\nend module\n\
+         program main_prog\nuse shapes\ncall FOO()\nend program\n\
+         subroutine outside()\nend subroutine\n",
+    )]);
+    assert_eq!(r.names, ["Shapes::Foo", "main_prog", "outside"]);
+    assert_eq!(r.edges, ["main_prog -> Shapes::Foo high @m"]);
+}

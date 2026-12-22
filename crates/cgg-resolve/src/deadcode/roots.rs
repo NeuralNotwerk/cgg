@@ -830,7 +830,10 @@ pub(crate) fn discover_with(
         linked
             .iter()
             .map(|l| ((l.to_string(), u.name.clone()), u))
-            .chain(std::iter::once(((lang, u.name.clone()), u)))
+            .chain(std::iter::once({
+                let name = crate::case_fold::key(&lang, &u.name).into_owned();
+                ((lang, name), u)
+            }))
             .collect::<Vec<_>>()
     }) {
         match by_site.entry(key) {
@@ -849,7 +852,8 @@ pub(crate) fn discover_with(
             if node.synthetic {
                 continue;
             }
-            let key = (node.language.clone(), node.simple_name.clone());
+            let name = crate::case_fold::key(&node.language, &node.simple_name);
+            let key = (node.language.clone(), name.into_owned());
             if let Some(u) = by_site.get(&key)
                 && (!vendored.contains(&u.file)
                     || u.file == node.file
