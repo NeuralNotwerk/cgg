@@ -122,3 +122,104 @@ fn a_second_class_of_the_name_keeps_a_typed_receiver_uncertain() {
         ["f -> a::Ref::ok medium"]
     );
 }
+
+#[test]
+fn a_bare_call_binds_as_unqualified_lookup_does() {
+    let base = "#pragma once\nnamespace z { struct Base { void run(int us=0); }; }\n";
+    let body = "#include \"base.h\"\nvoid z::Base::run(int us){}\n";
+    // A member the class inherits from another file hides an unrelated
+    // member and a free function of the caller's own file.
+    let e = edges(&[
+        ("base.h", base),
+        ("base.cpp", body),
+        (
+            "a.cpp",
+            r#"
+#include "base.h"
+struct Zz { void run(){} };
+static void run(){}
+struct Leaf : z::Base { void c(){ run(); } };
+void out(){ run(); }
+"#,
+        ),
+    ]);
+    assert_eq!(e, ["Leaf::c -> z::Base::run high", "out -> run medium"]);
+    // The base's member is one candidate of thirteen, more than the cap,
+    // until the scopes are walked: the class, its bases, the class around.
+    let many: String = (0..12)
+        .map(|i| format!("struct B{i} {{ void run(){{}} }};\n"))
+        .collect();
+    let many = format!("#pragma once\n{many}");
+    let e = edges(&[
+        ("base.h", base),
+        ("base.cpp", body),
+        ("many.h", many.as_str()),
+        (
+            "a.cpp",
+            r#"
+#include "base.h"
+#include "many.h"
+struct Mid : z::Base {};
+struct Leaf : Mid { void c(); struct In { void d(); }; };
+void Leaf::c(){ run(); }
+void Leaf::In::d(){ run(); }
+"#,
+        ),
+    ]);
+    assert_eq!(
+        e,
+        [
+            "Leaf::In::d -> z::Base::run high",
+            "Leaf::c -> z::Base::run high",
+        ]
+    );
+}
+
+#[test]
+fn a_bare_call_takes_the_function_of_the_innermost_namespace() {
+    let h = "#pragma once\nnamespace a { void run(int); }\nnamespace b { void run(int); }\nnamespace c { void run(int); }\n";
+    let defs = "#include \"r.h\"\nnamespace a { void run(int){} }\nnamespace b { void run(int){} }\nnamespace c { void run(int){} }\n";
+    let calls = |src: &str| edges(&[("r.h", h), ("r.cpp", defs), ("m.cpp", src)]);
+    // An argument's type may still bring in another namespace's function.
+    assert_eq!(
+        calls("#include \"r.h\"\nnamespace b { struct K { void m(){ run(1); } }; }\n"),
+        ["b::K::m -> b::run medium"]
+    );
+    assert_eq!(
+        calls("#include \"r.h\"\nusing namespace c;\nvoid f(){ run(1); }\n"),
+        ["f -> c::run medium"]
+    );
+}
+
+#[test]
+fn an_overload_defined_outside_its_class_is_the_class_s_member() {
+    let e = edges(&[
+        (
+            "s.h",
+            "struct S { void put(int a); void put(int a,int b); void go(); };\n",
+        ),
+        (
+            "s.cpp",
+            "#include \"s.h\"\nvoid S::put(int a){}\nvoid S::put(int a,int b){}\nvoid S::go(){ put(1); }\n",
+        ),
+    ]);
+    assert_eq!(e, ["S::go -> S::put high"]);
+}
+
+#[test]
+fn a_member_of_an_unrelated_class_is_not_a_bare_call_s_target() {
+    let h = "#pragma once\nstruct Hal { int millis(){ return 0; } };\n";
+    let calls = |src: &str| edges(&[("hal.h", h), ("a.cpp", src)]);
+    // Every base is in the tree: nothing brings `Hal::millis` into scope.
+    assert!(
+        calls(
+            "#include \"hal.h\"\nstruct B {};\nstruct M : B { void go(){ millis(); } };\n"
+        )
+        .is_empty()
+    );
+    // A base the tree lacks could.
+    assert_eq!(
+        calls("#include \"hal.h\"\nstruct M : Lib { void go(){ millis(); } };\n"),
+        ["M::go -> Hal::millis medium"]
+    );
+}

@@ -822,6 +822,10 @@ pub struct FileFacts {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub class_fields: Vec<ClassFieldDecl>,
     pub classes: Vec<ClassDecl>,
+    /// C++: what `using namespace N;` and `using N::f;` open to the file,
+    /// as written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpp_using: Vec<String>,
     /// C-family declarations this file made that were merged into a body
     /// in another file ([`UnifiedDecl`]). The prototype is gone from
     /// `definitions`, but a file that `#include`s this one still sees the
@@ -1697,6 +1701,7 @@ impl FileFacts {
             class_fields: Vec::new(),
             classes: Vec::new(),
             unified_decls: Vec::new(),
+            cpp_using: Vec::new(),
             type_aliases: Vec::new(),
             untyped_receivers: Vec::new(),
             data_members: Vec::new(),

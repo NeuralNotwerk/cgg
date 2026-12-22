@@ -320,6 +320,20 @@ impl<'a> CppWalker<'a> {
                 }
                 return;
             }
+            "using_declaration" => {
+                // `using namespace N;`, `using N::f;`: read by unqualified
+                // lookup only.
+                let named = (0..node.named_child_count())
+                    .filter_map(|i| node.named_child(i as u32))
+                    .find(|n| n.kind().ends_with("identifier"));
+                if let Some(n) = named {
+                    let path = self.text(n).trim_start_matches("::").to_string();
+                    if !self.facts.cpp_using.contains(&path) {
+                        self.facts.cpp_using.push(path);
+                    }
+                }
+                return;
+            }
             "alias_declaration" => {
                 // `using Rect = TRect<float>;`
                 if let (Some(n), Some(t)) = (
@@ -1272,6 +1286,12 @@ impl<'a> CppWalker<'a> {
         // a variable: a one-segment receiver carries no `::` of its own,
         // and this is what tells `boost::split` from `obj.split`.
         let path_receiver = func.kind() == "qualified_identifier" && !recv.is_empty();
+        // `zone.operator const Name&().text()`: the grammar loses the
+        // receiver, and the call is still a member's.
+        let before = self.source[..func.start_byte()].trim_ascii_end();
+        let dot_call = recv.is_empty()
+            && ((before.ends_with(b".") && !before.ends_with(b"..."))
+                || before.ends_with(b"->"));
         if func.kind() == "identifier" && !self.call_frames.is_empty() {
             let byte = node.start_byte() as u32;
             let nesting = super::c_macro::arg_nesting(&self.call_frames, byte);
@@ -1285,6 +1305,7 @@ impl<'a> CppWalker<'a> {
             site_line: (node.start_position().row as u32) + 1,
             site_byte: node.start_byte() as u32,
             path_receiver,
+            dot_call,
             arrow,
             typed_receiver,
             arity: node

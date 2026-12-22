@@ -440,6 +440,11 @@ pub struct CrossFileOutput {
     /// ancestors declare it ([`self_call_doubts`]). The driver lowers
     /// them to `medium` (`guessed-type`).
     pub demoted: Vec<(CallableId, CallableId, u32)>,
+    /// Edges an earlier pass drew from a C++ member's bare call to a
+    /// function of its file that a member its class inherits hides
+    /// (`crate::cpp_scope`). The driver removes them; `edges` holds the
+    /// member.
+    pub retracted: Vec<(CallableId, CallableId, u32)>,
 }
 
 /// What a language calls the method a constructor call lands on.
@@ -1660,6 +1665,22 @@ pub fn resolve(
                 .map(|c| (e.src, e.site_byte, c.simple_name.clone()))
         })
         .collect();
+    // C++: what the bare calls of members bound in their own file, by
+    // caller and site.
+    let mut cpp_intra: HashMap<(CallableId, u32), Vec<CallableId>> = HashMap::new();
+    for e in &graph.edges {
+        if matches!(e.via, Via::Direct)
+            && graph
+                .callables
+                .get(&e.src)
+                .is_some_and(|n| n.language == "cpp")
+        {
+            cpp_intra
+                .entry((e.src, e.site_byte))
+                .or_default()
+                .push(e.dst);
+        }
+    }
     let mut out = CrossFileOutput::default();
     let _sp_idx = cgg_core::profile::span("xfile::index-build");
     let resolver_id = ResolverId::new("cross-file:imports");
@@ -2385,6 +2406,34 @@ pub fn resolve(
             }
         }
     }
+
+    let cpp_classes: std::collections::HashSet<String> = facts
+        .iter()
+        .filter(|f| f.language == "cpp")
+        .flat_map(|f| f.classes.iter().map(|c| c.class_qn.as_str()))
+        .chain(class_members.iter().filter_map(|c| {
+            let n = graph.callables.get(c).filter(|n| n.language == "cpp")?;
+            crate::cpp_scope::scope_of(&n.qualified_name)
+        }))
+        .map(crate::cpp_scope::named_scopes)
+        .collect();
+    let cpp_class_names: std::collections::HashSet<String> = cpp_classes
+        .iter()
+        .map(|c| c.rsplit("::").next().unwrap_or(c).to_string())
+        .collect();
+    let using_by_file: HashMap<FileId, &[String]> = facts
+        .iter()
+        .filter(|f| !f.cpp_using.is_empty())
+        .map(|f| (f.file, f.cpp_using.as_slice()))
+        .collect();
+    let cpp_scope = crate::cpp_scope::CppScope {
+        graph,
+        members: &class_members,
+        classes: &cpp_classes,
+        class_names: &cpp_class_names,
+        bases: &bases_by_owner,
+        aliases: &cpp_aliases,
+    };
 
     // C family: each declaration `unify_declarations` merged into bodies
     // elsewhere, by declaring file, with those bodies as callables (a
@@ -3617,6 +3666,24 @@ pub fn resolve(
             }
 
             drop(_sp_imports);
+            // C++: the namespaces opened here or in the include closure.
+            let mut cpp_using: Vec<&str> = Vec::new();
+            if lang == "cpp" && !using_by_file.is_empty() {
+                let mut files: Vec<FileId> = file_mods.includes.keys().copied().collect();
+                files.push(facts.file);
+                files.sort_unstable();
+                files.dedup();
+                for f in files {
+                    cpp_using.extend(
+                        using_by_file
+                            .get(&f)
+                            .into_iter()
+                            .flat_map(|u| u.iter())
+                            .map(String::as_str),
+                    );
+                }
+            }
+
             let _sp_refs = cgg_core::profile::span("xfile::ref-loop");
             for (r, macro_body) in facts
                 .references
@@ -3659,10 +3726,29 @@ pub fn resolve(
                 // tree-sitter gives the same `site_byte` — are not
                 // conflated: binding `classifier` must not suppress
                 // `classify` at the identical byte.
+                let mut hidden: Vec<CallableId> = Vec::new();
                 if let Some(src) = enclosing
                     && intra_bound_sites.contains(&(src, r.site_byte, r.name.clone()))
                 {
-                    continue;
+                    // C++: a function of the file may be hidden by a member
+                    // the caller's class inherits from another file, which
+                    // the intra-file pass cannot see.
+                    if lang == "cpp"
+                        && !macro_body
+                        && is_bare_call(r)
+                        && let Some(bound) = cpp_intra.get(&(src, r.site_byte))
+                        && direct_imports.contains_key(&r.name)
+                    {
+                        hidden = cpp_scope.hidden_targets(
+                            src,
+                            &r.name,
+                            bound,
+                            &by_owner_method,
+                        );
+                    }
+                    if hidden.is_empty() {
+                        continue;
+                    }
                 }
 
                 // Value references (`register(handler)`) resolve by name,
@@ -4043,6 +4129,39 @@ pub fn resolve(
                         Some(cids)
                     }
                 });
+                // C++: the scopes around the caller decide which of the
+                // names the include closure brings is meant.
+                let mut adl_open = false;
+                let resolved = match (resolved, enclosing) {
+                    (Some(cids), Some(src))
+                        if lang == "cpp" && !by_name && is_bare_call(r) =>
+                    {
+                        if !hidden.is_empty() {
+                            let members =
+                                caller_qn.and_then(|qn| cpp_scope.class_hits(qn, &cids));
+                            let Some(members) = members else {
+                                continue;
+                            };
+                            out.retracted
+                                .extend(hidden.iter().map(|d| (src, *d, r.site_byte)));
+                            Some(members)
+                        } else if let Some(n) = cpp_scope.narrow(
+                            &crate::cpp_scope::BareCall {
+                                caller: src,
+                                arity: r.arity,
+                                using: &cpp_using,
+                            },
+                            &cids,
+                        ) {
+                            adl_open = n.adl;
+                            (!n.cids.is_empty()).then_some(n.cids)
+                        } else {
+                            Some(cids)
+                        }
+                    }
+                    _ if !hidden.is_empty() => continue,
+                    (resolved, _) => resolved,
+                };
                 // QL: a type, a module or a predicate is only in scope
                 // through the caller's imports. Every language's library
                 // declares an `Expr` with a `getType`; the one the caller
@@ -4667,7 +4786,7 @@ pub fn resolve(
                     {
                         Confidence::Medium
                     }
-                    _ if member_out_of_scope => Confidence::Medium,
+                    _ if member_out_of_scope || adl_open => Confidence::Medium,
                     // Looked up by its exact name in the one module the
                     // call is written through, or bound by structure alone
                     // (`CertainCtx`) — through a receiver whose type is
@@ -4803,6 +4922,7 @@ pub fn resolve(
                         Some(Uncertainty::NameOnly)
                     }
                     _ if member_out_of_scope => Some(Uncertainty::OutOfScope),
+                    _ if adl_open => Some(Uncertainty::Candidates),
                     // A declaration's body and the macro of its name in the
                     // other branch of the chain holding it.
                     Some(cids)
@@ -5106,6 +5226,7 @@ pub fn resolve(
                     out.unresolved.append(&mut o.unresolved);
                     out.fanout_sets.append(&mut o.fanout_sets);
                     out.top_level.append(&mut o.top_level);
+                    out.retracted.append(&mut o.retracted);
                 }
                 out
             }
@@ -5116,6 +5237,14 @@ pub fn resolve(
         out.unresolved.append(&mut o.unresolved);
         out.fanout_sets.append(&mut o.fanout_sets);
         out.top_level.append(&mut o.top_level);
+        out.retracted.append(&mut o.retracted);
+    }
+    // A hidden function goes only where the member that hides it came in.
+    if !out.retracted.is_empty() {
+        let replaced: std::collections::HashSet<(CallableId, u32)> =
+            out.edges.iter().map(|e| (e.src, e.site_byte)).collect();
+        out.retracted
+            .retain(|(src, _, site)| replaced.contains(&(*src, *site)));
     }
 
     // The facade/delegatee narrowing (`RECEIVER_METHOD_LANGS`), over the merged
@@ -5224,10 +5353,16 @@ pub fn resolve(
                 || crate::intra_file::self_receiver_reaches_bases(lang, "this")
                 || BARE_MEMBER_DISPATCH_LANGS.contains(&lang)
         });
+        let retracted: std::collections::HashSet<(CallableId, CallableId, u32)> =
+            out.retracted.iter().copied().collect();
         let doubts = self_call_doubts(
             graph,
             facts,
-            graph.edges.iter().chain(out.edges.iter()),
+            graph
+                .edges
+                .iter()
+                .filter(|e| !retracted.contains(&(e.src, e.dst, e.site_byte)))
+                .chain(out.edges.iter()),
             &by_owner_method,
             &bases_by_owner,
             &derived_by_any_base,
@@ -8679,6 +8814,11 @@ fn unique_owner_names_with(
         .filter(|(_, v)| v.is_some())
         .map(|((l, o), _)| (l.to_string(), o.to_string()))
         .collect()
+}
+
+/// A call written with a name and nothing before it.
+fn is_bare_call(r: &cgg_core::RefRecord) -> bool {
+    r.receiver_hint.is_empty() && !r.dot_call && !r.value_ref && !r.path_receiver
 }
 
 /// The name of a C++ class as its members' owner reads

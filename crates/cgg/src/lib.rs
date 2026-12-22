@@ -1665,6 +1665,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             &components,
         )
     };
+    if !cf_out.retracted.is_empty() {
+        let gone: HashSet<_> = cf_out.retracted.iter().copied().collect();
+        graph
+            .edges
+            .retain(|e| !gone.contains(&(e.src, e.dst, e.site_byte)));
+    }
     graph.edges.extend(cf_out.edges);
     if !cf_out.demoted.is_empty() {
         let demoted: std::collections::HashSet<_> =
