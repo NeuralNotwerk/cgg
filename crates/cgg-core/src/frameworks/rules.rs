@@ -67,6 +67,17 @@ pub struct RuleSpec {
 
 const NONE: &[&str] = &[];
 
+/// Mocha's configuration files.
+const MOCHA_CONFIGS: &[&str] = &[
+    ".mocharc.js",
+    ".mocharc.cjs",
+    ".mocharc.mjs",
+    ".mocharc.json",
+    ".mocharc.jsonc",
+    ".mocharc.yml",
+    ".mocharc.yaml",
+];
+
 /// The Swing/AWT contracts whose members the toolkit calls: listener
 /// interfaces and their adapters, models, renderers and editors, and the
 /// components whose painting and sizing hooks it drives (`swing` rows).
@@ -8979,7 +8990,7 @@ pub const SPECS: &[RuleSpec] = &[
         kind: TrustKind::Network,
         detect: &["jsr:@std/http", "@std/http", "https://deno.land"],
         detect_paths: NONE,
-        detect_calls: NONE,
+        detect_calls: &["Deno.serve"],
         attributes: NONE,
         registrars: &["serve"],
         base_types: NONE,
@@ -8996,7 +9007,7 @@ pub const SPECS: &[RuleSpec] = &[
         kind: TrustKind::Network,
         detect: &["jsr:@std/http", "@std/http", "https://deno.land"],
         detect_paths: NONE,
-        detect_calls: NONE,
+        detect_calls: &["Deno.serve"],
         attributes: NONE,
         registrars: &["serve"],
         base_types: NONE,
@@ -21300,6 +21311,7 @@ pub const SPECS: &[RuleSpec] = &[
             "jest.setup.cjs",
             "jest.setup.mts",
             "jest.setup.cts",
+            "jest.config.json",
         ],
         detect_calls: NONE,
         attributes: NONE,
@@ -21340,7 +21352,7 @@ pub const SPECS: &[RuleSpec] = &[
         language: "javascript",
         kind: TrustKind::Test,
         detect: &["mocha"],
-        detect_paths: &[".mocharc.js", ".mocharc.cjs", ".mocharc.mjs"],
+        detect_paths: MOCHA_CONFIGS,
         detect_calls: NONE,
         attributes: NONE,
         registrars: &[
@@ -21730,6 +21742,7 @@ pub const SPECS: &[RuleSpec] = &[
             "jest.setup.cjs",
             "jest.setup.mts",
             "jest.setup.cts",
+            "jest.config.json",
         ],
         detect_calls: NONE,
         attributes: NONE,
@@ -21770,7 +21783,7 @@ pub const SPECS: &[RuleSpec] = &[
         language: "typescript",
         kind: TrustKind::Test,
         detect: &["mocha"],
-        detect_paths: &[".mocharc.js", ".mocharc.cjs", ".mocharc.mjs"],
+        detect_paths: MOCHA_CONFIGS,
         detect_calls: NONE,
         attributes: NONE,
         registrars: &[
@@ -33801,6 +33814,22 @@ pub fn detect_calls_for(id: &str, language: &str) -> &'static [&'static str] {
         .map(|s| s.detect_calls)
         .unwrap_or(NONE)
 }
+
+/// Rules whose `detect_calls` are everyday words, evidence only when
+/// called with no receiver: `describe("x", …)` is a suite,
+/// `z.string().describe("x")` a schema's method. (The other tables name
+/// a library's own functions, which count through any receiver:
+/// `vim.api.nvim_create_autocmd`, `item.get_global_id()`.)
+pub fn detect_calls_bare_only(id: &str, language: &str) -> bool {
+    matches!(
+        (id, language),
+        ("js-test-globals", "javascript" | "typescript") | ("hubitat", "groovy")
+    )
+}
+
+/// Languages whose module and namespace names ignore case, so an import
+/// matches a `detect` prefix whatever case either is written in.
+pub const IMPORTS_IGNORE_CASE: &[&str] = &["php", "powershell", "fortran", "vhdl"];
 
 /// Why a built-in rule cannot enumerate entries, if it cannot.
 pub fn gap_for(id: &str, language: &str) -> &'static str {

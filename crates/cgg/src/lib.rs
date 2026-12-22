@@ -2267,6 +2267,19 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     } else {
         let templates = deploy_templates(&outcome.candidates);
         let sls_manifests = serverless_plugin_manifests(&outcome.candidates);
+        // Walked files with no facts: where a framework's configuration
+        // file may sit (`.mocharc.json`).
+        let parsed: HashSet<&Path> = all_facts.iter().map(|f| f.path.as_path()).collect();
+        let unparsed: Vec<String> = outcome
+            .candidates
+            .iter()
+            .filter(|c| !parsed.contains(c.path.as_path()))
+            .map(|c| {
+                stable_ids::root_relative(&c.path, &id_roots)
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
         cgg_resolve::frameworks::detect_with_templates(
             &graph,
             &all_facts,
@@ -2277,6 +2290,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             &spring_cfg,
             &sls_manifests,
             &factory_targets,
+            &unparsed,
         )
     };
     // `--no-test-entries`: a harness case keeps its test-root mark but

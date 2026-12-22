@@ -360,7 +360,8 @@ pub(crate) fn mint_evidence_ok(
 }
 
 /// The `detect` specifiers of the evidence-gated rules in `gated` that
-/// `source` quotes (`'fastify`, `"@hapi/hapi`, a template literal).
+/// `source` quotes (`'fastify`, `"@hapi/hapi`, a template literal,
+/// Deno's `"npm:fastify@5"`).
 fn quoted_specifiers(
     gated: &[(String, Vec<&'static cgg_core::frameworks::rules::RuleSpec>)],
     source: &[u8],
@@ -371,7 +372,7 @@ fn quoted_specifiers(
         for r in users {
             for d in r.detect {
                 if !out.contains(d)
-                    && ['\'', '"', '`']
+                    && ["'", "\"", "`", "npm:", "jsr:"]
                         .iter()
                         .any(|q| text.contains(&format!("{q}{d}")))
                 {
