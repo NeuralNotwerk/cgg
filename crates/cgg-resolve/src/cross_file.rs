@@ -2142,6 +2142,18 @@ pub fn resolve(
             }
         }
     }
+    // Scala records every type with its bases as a type span.
+    for f in facts.iter().filter(|f| f.language == "scala") {
+        for t in f.type_spans.iter().filter(|t| !t.name.is_empty()) {
+            let owner = t.name.rsplit('.').next().unwrap_or(&t.name);
+            let slot = bases_by_owner
+                .entry((f.language.clone(), owner.to_string()))
+                .or_default();
+            for b in &t.bases {
+                push_bare_base(slot, b);
+            }
+        }
+    }
     // The bases a method's own record names when they are not its
     // class's: a Java anonymous class body. `super.m()` there names them.
     let super_chains = SuperChains::build(facts);
@@ -8831,7 +8843,7 @@ fn unique_owner_names(graph: &Graph) -> std::collections::HashSet<(String, Strin
 /// The languages whose member-less classes [`unique_owner_names_with`]
 /// reads from class declarations: from `ClassDecl` records, or from
 /// `class-bases` view refs (`cgg_lang::plugins::CLASS_BASES_KIND`, simple
-/// names, a Swift full path).
+/// names, a Swift full path). Scala's come from its type spans.
 const MEMBERLESS_CLASS_DECL_LANGS: &[&str] = &["java", "csharp", "kotlin", "python"];
 const MEMBERLESS_CLASS_VIEW_LANGS: &[&str] =
     &["javascript", "typescript", "dart", "swift"];
@@ -8908,6 +8920,12 @@ fn unique_owner_names_with(
                 .iter()
                 .filter(|v| v.kind == cgg_lang::plugins::CLASS_BASES_KIND)
                 .map(|v| v.name.as_str())
+                .collect()
+        } else if lang == "scala" {
+            f.type_spans
+                .iter()
+                .filter(|t| !t.name.is_empty())
+                .map(|t| t.name.as_str())
                 .collect()
         } else {
             continue;

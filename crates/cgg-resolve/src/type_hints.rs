@@ -1245,6 +1245,13 @@ pub fn class_base_index(all_facts: &[FileFacts]) -> ClassBases {
                 out.add(lang, class, b);
             }
         }
+        // Scala: every type, those with no member of their own included.
+        for t in facts.type_spans.iter().filter(|_| lang == "scala") {
+            let class = t.name.rsplit('.').next().unwrap_or(&t.name);
+            for b in t.bases.iter().filter(|_| !class.is_empty()) {
+                out.add(lang, class, b);
+            }
+        }
         for v in &facts.view_refs {
             if v.kind != cgg_lang::plugins::CLASS_BASES_KIND {
                 continue;

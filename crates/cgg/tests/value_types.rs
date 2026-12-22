@@ -249,6 +249,32 @@ fn scala_import_clauses_bind_each_name() {
 }
 
 #[test]
+fn scala_visible_types_are_told_from_same_named_ones() {
+    let c = Calls::of(&[
+        (
+            "a.scala",
+            "package o.api\nobject Sv { def night(): Boolean = true }\n",
+        ),
+        ("c.scala", "object Shared { object Sv { def other = 1 } }\n"),
+        (
+            "same.scala",
+            "package o.api\nobject S { def cfg(): Unit = Sv.night() }\n",
+        ),
+        (
+            "wild.scala",
+            "package z\nimport o.api._\nobject W { def cfg(): Unit = Sv.night() }\n",
+        ),
+        (
+            "full.scala",
+            "package z\nobject X { def cfg(): Unit = o.api.Sv.night() }\n",
+        ),
+    ]);
+    c.check("S.cfg", &["Sv.night high"]);
+    c.check("W.cfg", &["Sv.night high"]);
+    c.check("X.cfg", &["Sv.night high"]);
+}
+
+#[test]
 fn a_scala_companion_apply_is_what_a_bare_construction_calls() {
     let c = Calls::of(&[
         (
@@ -277,4 +303,17 @@ fn a_scala_companion_apply_is_what_a_bare_construction_calls() {
     c.check("O.generated", &["Cc.Cc high"]);
     c.check("O.overloaded", &["Pt.Pt high", "Pt.apply high"]);
     c.check("R.d", &["Only.apply high", "Sq.apply high"]);
+}
+
+#[test]
+fn a_scala_class_with_no_members_reaches_its_base() {
+    let c = Calls::of(&[
+        (
+            "a.scala",
+            "class Base { def run(): Unit = {} }\nclass Mid extends Base\n\
+             object O { def c(): Unit = { val m = new Mid; m.run() } }\n",
+        ),
+        ("b.scala", "class Other { def run(): Unit = {} }\n"),
+    ]);
+    c.check("O.c", &["Base.run high"]);
 }

@@ -251,6 +251,8 @@ pub(crate) struct LibIndex<'a> {
     scala_by_name: HashMap<&'a str, Vec<usize>>,
     /// Scala: file → its types, in source order.
     scala_file_types: HashMap<FileId, Vec<usize>>,
+    /// File → the type names it writes ([`FileFacts::written_types`]).
+    scala_written: HashMap<FileId, HashSet<&'a str>>,
     /// Scala: file → import table.
     scala_imports: HashMap<FileId, ScalaImports>,
     /// Scala: type → the callables declared directly in it, by name.
@@ -823,6 +825,8 @@ impl<'a> LibIndex<'a> {
                     self.scala_by_name.entry(simple).or_default().push(i);
                 }
             }
+            self.scala_written
+                .insert(f.file, f.written_types.iter().map(String::as_str).collect());
             let mut im = ScalaImports::default();
             for imp in f.imports.iter().filter(|i| i.kind == "import") {
                 match imp.scope {
@@ -1157,10 +1161,12 @@ impl<'a> LibIndex<'a> {
                 .iter()
                 .any(|(_, i)| i.alias == head || i.path.contains(head))
         {
-            return None;
+            return self.scala_package_member(file, r, rh);
         }
         let im = table.at(r.site_byte);
-        let target = im.exact.get(head)?;
+        let Some(target) = im.exact.get(head) else {
+            return self.scala_package_member(file, r, rh);
+        };
         let here: &[usize] = self.scala_file_types.get(&file).map_or(&[], Vec::as_slice);
         if here
             .iter()
@@ -1240,6 +1246,72 @@ impl<'a> LibIndex<'a> {
             // the caller narrows by arity.
             certain: !guessed && owners == 1,
             cids,
+        })
+    }
+
+    /// A member called through `name`, a type the calling file declares at
+    /// its top or names by its full path, else one of a package it
+    /// wildcard-imports, else one of its own package: visible without an import of its own, so a type of the
+    /// name in any other package is not meant. `None` where the file does
+    /// not write the name itself (a type read off another file's
+    /// declaration may be any package's), where it nests a type of the name
+    /// or two wildcard imports bring one, or where the type has no such
+    /// member.
+    fn scala_package_member(
+        &self,
+        file: FileId,
+        r: &RefRecord,
+        name: &str,
+    ) -> Option<Scoped> {
+        // `a.b.Foo` written in full names its type itself.
+        let in_full = name.contains('.');
+        if !in_full && !self.scala_written.get(&file)?.contains(name) {
+            return None;
+        }
+        let here = self.scala_file_types.get(&file)?;
+        let package = self.scala_types[*here.first()?].package;
+        let named =
+            |i: &&usize| self.scala_types[**i].path.rsplit('.').next() == Some(name);
+        let own: Vec<&str> = here
+            .iter()
+            .filter(named)
+            .map(|&i| self.scala_types[i].path)
+            .collect();
+        let im = self.scala_imports.get(&file)?.at(r.site_byte);
+        let typed = |p: &str| self.scala_by_fqn.get(&format!("{p}.{name}"));
+        let mut imported: Vec<&str> = im
+            .wild
+            .iter()
+            .map(String::as_str)
+            .filter(|w| typed(w).is_some())
+            .collect();
+        imported.sort_unstable();
+        imported.dedup();
+        let types = match imported.as_slice() {
+            _ if in_full => self.scala_by_fqn.get(name)?,
+            // Its own, declared at the top of the file, is meant anywhere.
+            _ if own.iter().any(|p| *p != name) => return None,
+            [] => typed(package)?,
+            _ if !own.is_empty() => typed(package)?,
+            [one] => typed(one)?,
+            _ => return None,
+        };
+        let want_object = !r.typed_receiver;
+        let kinds = [want_object, !want_object];
+        kinds.into_iter().find_map(|object| {
+            let found: Vec<(Vec<CallableId>, bool)> = types
+                .iter()
+                .filter(|&&t| (self.scala_types[t].kind == "object") == object)
+                .filter_map(|&t| self.scala_member(t, &r.name))
+                .collect();
+            // Copies of one type: which is meant is judged by distance.
+            match found.as_slice() {
+                [(cids, false)] => Some(Scoped::Bound {
+                    cids: cids.clone(),
+                    certain: true,
+                }),
+                _ => None,
+            }
         })
     }
 
