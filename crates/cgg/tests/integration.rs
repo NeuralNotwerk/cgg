@@ -72,6 +72,7 @@ pub mod frameworks_native;
 pub mod frameworks_perl_r_julia_ps;
 pub mod frameworks_ruby_php;
 pub mod frameworks_scripting;
+pub mod go_types;
 pub mod haml;
 pub mod handler_factories;
 pub mod hierarchy_lookup;

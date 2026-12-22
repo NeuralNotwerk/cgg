@@ -46,6 +46,7 @@ pub struct ReturnTypeIndex<'a> {
     /// ([`go_result_functions`]): a local `x := f()` is read as `f()`
     /// only when `f` is one of them (WS27).
     go_result_fns: std::collections::HashSet<String>,
+    go_types: crate::go_fields::GoTypes,
     /// Kotlin (WS35): how many definitions of each name are not top-level
     /// functions (members, extensions, local functions); see
     /// [`kotlin_scoped_counts`].
@@ -307,6 +308,7 @@ impl<'a> ReturnTypeIndex<'a> {
             by_lower_ret,
             by_name: return_types.clone(),
             go_result_fns: Default::default(),
+            go_types: Default::default(),
             kotlin_scoped: Default::default(),
             ts_classes: Default::default(),
             member_owners: Default::default(),
@@ -333,6 +335,12 @@ impl<'a> ReturnTypeIndex<'a> {
     /// With the names of the Go functions that declare a result type.
     pub fn with_go_results(mut self, names: std::collections::HashSet<String>) -> Self {
         self.go_result_fns = names;
+        self
+    }
+
+    /// With the Go packages' types ([`crate::go_fields::GoTypes`]).
+    pub fn with_go_types(mut self, types: crate::go_fields::GoTypes) -> Self {
+        self.go_types = types;
         self
     }
 
@@ -389,7 +397,8 @@ pub fn field_index(all_facts: &[FileFacts]) -> HashMap<String, HashMap<String, S
         // `settle_rust_variant_bindings`; the per-method field languages
         // and JS/TS their classes' typed fields, read only by
         // `inherit_member_fields`.
-        if facts.language == "rust"
+        // Go's name a type in their own file's terms (`go_fields`).
+        if matches!(facts.language.as_str(), "rust" | "go")
             || member_field_prefix(&facts.language).is_some()
             || matches!(facts.language.as_str(), "javascript" | "typescript")
         {
@@ -477,9 +486,11 @@ pub fn rewrite_member_alias_calls(facts: &mut FileFacts) {
     {
         return;
     }
+    // Go: `var f Handler = obj.load` is called as `obj.load` all the same.
     let typed: std::collections::HashSet<String> = facts
         .local_types
         .iter()
+        .filter(|_| facts.language != "go")
         .map(|l| l.var_name.clone())
         .collect();
     let locals = crate::scope::FileLocals::build(facts);
@@ -1491,8 +1502,10 @@ pub fn propagate_types_with_fields(
     aliases: &HashMap<String, String>,
 ) {
     let copied = read_through_copies(facts);
+    let go = crate::go_fields::open(facts, &return_types.go_types);
     propagate_file_types(facts, return_types, fields, macros, aliases);
     settle_copies(facts, copied, return_types);
+    crate::go_fields::settle(facts, &return_types.go_types, go);
 }
 
 /// A receiver [`read_through_copies`] replaced: the reference's index, the
@@ -1551,6 +1564,10 @@ fn read_through_copies(facts: &mut FileFacts) -> Vec<CopiedReceiver> {
                 && !src.starts_with('$')
                 || src.starts_with("$this->")
             {
+                // A field of any Go variable: `go_fields`.
+                if facts.language == "go" {
+                    return None;
+                }
                 return same_fn.then(|| src.to_string());
             }
             if let Some(next) = copy_at(src, copy.value_byte) {
@@ -5880,7 +5897,7 @@ fn member_chain_type(
     }
 }
 
-fn is_plain_ident(s: &str) -> bool {
+pub(crate) fn is_plain_ident(s: &str) -> bool {
     let mut chars = s.chars();
     match chars.next() {
         Some(c) if c == '_' || c.is_ascii_alphabetic() => {}
@@ -6936,7 +6953,7 @@ fn lookup_local_type_where<'a>(
 /// its own scope, it lost them (`files.CreateVersion` in a Go handler
 /// stopped resolving). Its own parameters are read first where they
 /// matter ([`innermost_minted`]).
-fn enclosing_def<'f>(
+pub(crate) fn enclosing_def<'f>(
     facts: &'f FileFacts,
     spans: &SpanIndex,
     byte: u32,

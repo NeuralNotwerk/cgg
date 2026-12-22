@@ -5,7 +5,8 @@
 //!
 //! Only a value taken as it is counts: a member of the calling object or a
 //! bare name, through what keeps its type (parentheses, Kotlin `!!` and `?:
-//! return`, Swift `!`, C# and TypeScript `!`, a Rust `&` or `.clone()`). A
+//! return`, Swift `!`, C# and TypeScript `!`, a Rust `&` or `.clone()`, a
+//! Go `&` or `*`). In Go the member may be any variable's (`x := s.db`). A
 //! local with a written type is that type's and is not recorded.
 //! Scala and Dart are not read yet.
 
@@ -385,6 +386,14 @@ fn source_of(lang: &str, this: &str, value: Node, src: &[u8]) -> Option<String> 
                     v.child_by_field_name("attribute"),
                 );
             }
+            // `x := s.db`, `x := s.store.db`, `x := &s.db`, `x := *p`: a
+            // Go value may be read through any variable's fields.
+            ("go", "unary_expression")
+                if matches!(v.child(0).map(|o| o.kind()), Some("&" | "*")) =>
+            {
+                v.child_by_field_name("operand")?
+            }
+            ("go", "selector_expression") => return go_field_path(v, src),
             ("rust", "reference_expression") => v.child_by_field_name("value")?,
             ("rust", "field_expression") => {
                 return member(
@@ -413,6 +422,21 @@ fn source_of(lang: &str, this: &str, value: Node, src: &[u8]) -> Option<String> 
         };
     }
     None
+}
+
+/// `s.store.db`, when every segment is a plain name.
+fn go_field_path(v: Node, src: &[u8]) -> Option<String> {
+    let mut at = v;
+    while at.kind() == "selector_expression" {
+        at = at.child_by_field_name("operand")?;
+    }
+    (at.kind() == "identifier").then(|| {
+        v.utf8_text(src)
+            .unwrap_or("")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    })
 }
 
 /// Kotlin: `n` is inside the lambda of a scope function that gives it

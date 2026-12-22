@@ -225,6 +225,7 @@ impl<'a> Walker<'a> {
                 // Extract interface method specs
                 self.extract_interface_methods(node);
                 self.record_embedded_types(node);
+                self.record_struct_fields(node);
                 self.walk_children(node);
                 return;
             }
@@ -787,6 +788,88 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// The fields of the package-level struct types, in
+    /// `FileFacts::field_types`: `d, e *store.DB` → `(Server, d,
+    /// store.DB)`. A field whose type names no one type with methods (a
+    /// map, a slice, a function, `int`, a type parameter) is recorded
+    /// with an empty type: the field exists, and hides a promoted one. An
+    /// embedded field is named after its type. `type A = pkg.B` goes to
+    /// `FileFacts::type_aliases`.
+    fn record_struct_fields(&mut self, node: Node) {
+        if node.parent().is_none_or(|p| p.kind() != "source_file") {
+            return;
+        }
+        let mut cursor = node.walk();
+        for spec in node.named_children(&mut cursor) {
+            let (Some(name), Some(ty)) = (
+                spec.child_by_field_name("name"),
+                spec.child_by_field_name("type"),
+            ) else {
+                continue;
+            };
+            let owner = self.text(name).to_string();
+            if spec.kind() == "type_alias" {
+                if let Some(t) = self.embedded_type_name(ty) {
+                    self.facts.type_aliases.push(cgg_core::MacroAlias {
+                        name: owner,
+                        replacement: t,
+                    });
+                }
+                continue;
+            }
+            if ty.kind() != "struct_type" {
+                continue;
+            }
+            let mut type_params: Vec<String> = Vec::new();
+            if let Some(tp) = spec.child_by_field_name("type_parameters") {
+                let mut c = tp.walk();
+                for d in tp.named_children(&mut c) {
+                    let mut dc = d.walk();
+                    for n in d.children_by_field_name("name", &mut dc) {
+                        type_params.push(self.text(n).to_string());
+                    }
+                }
+            }
+            let Some(list) = ty.named_child(0) else {
+                continue;
+            };
+            let mut lc = list.walk();
+            for field in list.named_children(&mut lc) {
+                if field.kind() != "field_declaration" {
+                    continue;
+                }
+                let type_name = field
+                    .child_by_field_name("type")
+                    .and_then(|t| self.embedded_type_name(t))
+                    .filter(|t| {
+                        !cgg_core::stdlib::GO_PREDECLARED_TYPES.contains(&t.as_str())
+                            && !type_params.contains(t)
+                    })
+                    .unwrap_or_default();
+                let mut nc = field.walk();
+                let mut names: Vec<String> = field
+                    .children_by_field_name("name", &mut nc)
+                    .map(|n| self.text(n).to_string())
+                    .collect();
+                if names.is_empty()
+                    && let Some(last) = type_name.rsplit('.').next()
+                {
+                    names.push(last.to_string());
+                }
+                for f in names {
+                    if f.is_empty() || f == "_" {
+                        continue;
+                    }
+                    self.facts.field_types.push(cgg_core::FieldType {
+                        owner: owner.clone(),
+                        field: f,
+                        type_name: type_name.clone(),
+                    });
+                }
+            }
+        }
+    }
+
     /// An embedded field's type as written, pointer and type arguments
     /// dropped: `*Base` → `Base`, `*web.Controller` → `web.Controller`.
     fn embedded_type_name(&self, t: Node) -> Option<String> {
@@ -926,7 +1009,7 @@ impl<'a> Walker<'a> {
                 .unwrap_or_default();
             let declared = spec
                 .child_by_field_name("type")
-                .and_then(|t| self.declared_var_type(t, package_level));
+                .and_then(|t| self.declared_var_type(t));
             for (k, name) in names.iter().enumerate() {
                 let var_name = self.text(*name).to_string();
                 if var_name.is_empty() || var_name == "_" {
@@ -943,22 +1026,21 @@ impl<'a> Walker<'a> {
                 } else {
                     None
                 };
-                // A declared type holds only for a value built here (a
-                // call's result, a composite literal, `nil`): `var f T =
-                // pkg.Func` holds a function, whose bare call is the
-                // function's (`member_aliases`), not a method of `T`.
-                let built = value.is_none_or(|v| {
-                    matches!(v.kind(), "call_expression" | "composite_literal" | "nil")
-                        || (v.kind() == "unary_expression"
-                            && v.child_by_field_name("operand")
-                                .is_some_and(|o| o.kind() == "composite_literal"))
+                let made = value.and_then(|v| {
+                    self.package_made_type(v)
+                        .or_else(|| self.same_package_call(v))
                 });
-                let ty = declared.clone().filter(|_| built).or_else(|| {
-                    value.and_then(|v| {
-                        self.package_made_type(v)
-                            .or_else(|| self.same_package_call(v))
-                    })
-                });
+                // `var x Shape = &square{}` in a function: what is built
+                // here says more than the interface it is held as.
+                let ty = match (&declared, made) {
+                    (Some(d), Some(m))
+                        if !package_level && !d.contains('.') && !m.ends_with(')') =>
+                    {
+                        Some(m)
+                    }
+                    (Some(d), _) => Some(d.clone()),
+                    (None, made) => made,
+                };
                 let Some(ty) = ty else {
                     continue;
                 };
@@ -976,7 +1058,7 @@ impl<'a> Walker<'a> {
                         mutable: false,
                     });
                 } else if !ty.contains('.') && !ty.ends_with(')') {
-                    // `var x = T{}` of this package's type: as `:=`.
+                    // `var x = T{}`, `var x *T = f()`: as `:=`.
                     if let Some(block) = node.parent() {
                         self.facts.scoped_types.push(cgg_core::ScopedType {
                             name: var_name,
@@ -1008,26 +1090,25 @@ impl<'a> Walker<'a> {
     }
 
     /// A `var`'s declared type as a receiver type: `pkg.T` / `*pkg.T` /
-    /// `pkg.T[X]` through a package this file imports; at package level
-    /// also a type of this package (`*store`, `Client`), never a
-    /// predeclared one. A slice, map, channel, function or interface
+    /// `pkg.T[X]` through a package this file imports, or a type of this
+    /// package (`*store`, `Client`), never a predeclared one. A slice, map, channel, function or interface
     /// literal type names no receiver type.
-    fn declared_var_type(&self, t: Node, package_level: bool) -> Option<String> {
+    fn declared_var_type(&self, t: Node) -> Option<String> {
         match t.kind() {
             "pointer_type" | "parenthesized_type" => {
                 let mut c = t.walk();
                 let inner = t.named_children(&mut c).next()?;
-                self.declared_var_type(inner, package_level)
+                self.declared_var_type(inner)
             }
             "generic_type" => t
                 .child_by_field_name("type")
-                .and_then(|n| self.declared_var_type(n, package_level)),
+                .and_then(|n| self.declared_var_type(n)),
             "qualified_type" => {
                 let text = self.text(t).trim();
                 let pkg = text.split('.').next().unwrap_or("");
                 self.imports_bind(pkg).then(|| text.to_string())
             }
-            "type_identifier" if package_level => {
+            "type_identifier" => {
                 let text = self.text(t).trim();
                 (!text.is_empty()
                     && text != "_"
