@@ -1113,6 +1113,7 @@ const DECLARATION_KEYWORDS: &[&[u8]] = &[
 /// every offset holds. A `}` in a string or comment only changes text the
 /// grammar reads as a string or comment; `} else`, `} catch` and an
 /// accessor's `} private set` name no declaration and are left alone.
+/// [`one_line_separators`] adds the places no `}` shows.
 fn separate_same_line_declarations(source: &[u8]) -> Option<Vec<u8>> {
     let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     let mut out: Option<Vec<u8>> = None;
@@ -1152,8 +1153,153 @@ fn separate_same_line_declarations(source: &[u8]) -> Option<Vec<u8>> {
             out.get_or_insert_with(|| source.to_vec())[i] = b';';
         }
     }
+    for at in one_line_separators(source) {
+        out.get_or_insert_with(|| source.to_vec())[at] = b';';
+    }
     out
 }
+
+/// Where a one-line body needs a separator the grammar does not infer,
+/// as the offsets of the blanks to write it over:
+///
+/// * after an expression body or initializer, before the next declaration
+///   (`fun f() = 1 fun g() = 2`). Only a hard keyword starts one there: a
+///   modifier after an expression is an infix call to Kotlin too;
+/// * after the last member of a type's body opened on the line, before its
+///   `}` (`class A { companion object B { fun f() {} } }`).
+///
+/// Read a line at a time, strings and comments passed over.
+fn one_line_separators(source: &[u8]) -> Vec<usize> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum At {
+        Start,
+        Declared,
+        Value,
+    }
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80;
+    let blank = |b: u8| matches!(b, b' ' | b'\t');
+    let mut out = Vec::new();
+    let mut base = 0;
+    for line in source.split(|&b| b == b'\n') {
+        let start = base;
+        base += line.len() + 1;
+        // Each needs an `=` or a `}`, and a keyword besides.
+        if !line.iter().any(|b| matches!(b, b'=' | b'}')) {
+            continue;
+        }
+        // What the current bracket holds so far; whether a type's header
+        // is open in it; and the brackets around it, with whether each
+        // `{` opened a type's body.
+        let mut at = At::Start;
+        let mut header = false;
+        let mut stack: Vec<(At, bool)> = Vec::new();
+        // The last word read, for a keyword an expression continues with.
+        let mut word: &[u8] = b"";
+        let mut prev = 0u8;
+        let mut i = 0;
+        while i < line.len() {
+            let b = line[i];
+            match b {
+                b'/' if line.get(i + 1) == Some(&b'/') => break,
+                b'/' if line.get(i + 1) == Some(&b'*') => {
+                    let Some(end) = line[i + 2..].windows(2).position(|w| w == b"*/")
+                    else {
+                        break;
+                    };
+                    i += end + 4;
+                    continue;
+                }
+                b'"' | b'\'' | b'`' => {
+                    i += 1;
+                    while i < line.len() && line[i] != b {
+                        i += if line[i] == b'\\' { 2 } else { 1 };
+                    }
+                    i += 1;
+                    prev = b;
+                    word = b"";
+                    continue;
+                }
+                _ => {}
+            }
+            if is_ident(b) {
+                let from = i;
+                while i < line.len() && is_ident(line[i]) {
+                    i += 1;
+                }
+                let w = &line[from..i];
+                let names_next = line.get(i).is_some_and(|&b| blank(b))
+                    && line[i..]
+                        .iter()
+                        .find(|&&b| !blank(b))
+                        .is_some_and(|&b| is_ident(b) || matches!(b, b'<' | b'`'));
+                let declares = names_next
+                    && matches!(w, b"fun" | b"val" | b"var" | b"class" | b"interface");
+                if declares {
+                    let ends_a_value = matches!(prev, b')' | b']' | b'"' | b'\'' | b'}')
+                        || is_ident(prev) && !CONTINUING_WORDS.contains(&word);
+                    if at == At::Value
+                        && ends_a_value
+                        && from > 0
+                        && blank(line[from - 1])
+                    {
+                        let gap = line[..from]
+                            .iter()
+                            .rposition(|&b| !blank(b))
+                            .map_or(0, |p| p + 1);
+                        out.push(start + gap);
+                    }
+                    at = At::Declared;
+                }
+                header |= matches!(w, b"class" | b"interface" | b"object");
+                word = w;
+                prev = b'a';
+                continue;
+            }
+            match b {
+                b'(' | b'[' | b'{' => {
+                    stack.push((at, b == b'{' && header));
+                    at = At::Start;
+                    header &= b != b'{';
+                }
+                b')' | b']' | b'}' => {
+                    let member = at != At::Start || prev == b'}';
+                    let opened = stack.pop();
+                    if b == b'}'
+                        && member
+                        && opened.is_some_and(|(_, body)| body)
+                        && i > 0
+                        && blank(line[i - 1])
+                    {
+                        let gap = line[..i].iter().rposition(|&b| !blank(b));
+                        out.push(start + gap.map_or(0, |p| p + 1));
+                    }
+                    at = opened.map_or(At::Start, |(a, _)| a);
+                }
+                b',' | b';' => at = At::Start,
+                b'=' if at == At::Declared
+                    && !matches!(prev, b'=' | b'!' | b'<' | b'>')
+                    && line.get(i + 1) != Some(&b'=') =>
+                {
+                    at = At::Value;
+                }
+                _ => {}
+            }
+            if !blank(b) {
+                prev = b;
+                word = b"";
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Words an expression goes on after, so a declaration keyword behind one
+/// is part of it (`else fun named() {}`).
+const CONTINUING_WORDS: &[&[u8]] = &[
+    b"else", b"return", b"throw", b"in", b"is", b"as", b"by", b"do", b"try", b"finally",
+    b"suspend",
+];
 
 #[cfg(test)]
 mod tests {

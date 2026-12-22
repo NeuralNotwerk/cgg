@@ -324,3 +324,25 @@ fn an_actual_typealias_does_not_hide_the_expect_class() {
     );
     only(&edges(&doc), "p.a", "up", &["p.Crc.up high"]);
 }
+
+/// Kotlin asks for no separator between members on one line, whatever the
+/// first one ends in, and none before the brace closing a nested type.
+#[test]
+fn members_on_one_line_are_all_read() {
+    let doc = graph(
+        &[(
+            "a.kt",
+            r##"class C { fun f() = 1 fun g() = "a }" fun <T> k() {} }
+class D(val a: Int = 1, val b: Int = 2) { fun z() = if (a == 1) a else b fun w() {} }
+class A { companion object Named { fun x() {} } }
+class B { object In { fun y() = 1 } fun after() {} }
+fun use(c: C, d: D, b: B) { c.g(); c.k(); d.w(); A.x(); B.In.y(); b.after() }
+"##,
+        )],
+        &[],
+    );
+    let es = edges(&doc);
+    for m in ["C.g", "C.k", "D.w", "A.x", "B.In.y", "B.after"] {
+        assert!(es.contains(&format!("use -> {m} high")), "{m}: {es:#?}");
+    }
+}
