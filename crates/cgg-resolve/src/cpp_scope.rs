@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use cgg_core::CallableKind;
 use cgg_core::graph::{CallableNode, Graph};
-use cgg_core::ids::CallableId;
+use cgg_core::ids::{CallableId, FileId};
 
 use crate::cross_file::cpp_class_name;
 
@@ -120,6 +120,47 @@ impl CppScope<'_> {
             scope = scope_of(path);
         }
         None
+    }
+
+    /// Of the declarations of one class name, those lookup from
+    /// `caller_qn` reaches first: nested in a class around the caller or
+    /// a base of one, or in the innermost enclosing namespace. All of
+    /// them when no scope holds one (a `using namespace` brought it).
+    pub(crate) fn nearest<'d>(
+        &self,
+        caller_qn: &str,
+        decls: Vec<&'d (String, FileId)>,
+    ) -> Vec<&'d (String, FileId)> {
+        let mut scope = named_scopes(scope_of(caller_qn).unwrap_or(""));
+        loop {
+            let here: Vec<_> = decls
+                .iter()
+                .copied()
+                .filter(|(p, _)| scope_of(p).unwrap_or("") == scope)
+                .collect();
+            if !here.is_empty() {
+                return here;
+            }
+            let class = cpp_class_name(&scope).to_string();
+            let mut inherited: Vec<&(String, FileId)> = Vec::new();
+            if self.is_class_name(&class) {
+                self.walk_bases(&class, |t| {
+                    let found = decls.iter().copied().filter(|(p, _)| {
+                        scope_of(p).is_some_and(|o| cpp_class_name(o) == t)
+                    });
+                    inherited.extend(found);
+                    Vec::new()
+                });
+            }
+            if !inherited.is_empty() {
+                return inherited;
+            }
+            match scope_of(&scope) {
+                Some(outer) => scope = outer.to_string(),
+                None if scope.is_empty() => return decls,
+                None => scope.clear(),
+            }
+        }
     }
 
     /// The overrides among `cids`, in classes derived from the hits', of
@@ -461,7 +502,7 @@ fn segments(path: &str) -> Vec<&str> {
 /// Whether two class paths may name one class: equal, or one written with
 /// fewer enclosing scopes (`using namespace a; void K::f() {…}` for
 /// `a::K`).
-fn same_class(a: &str, b: &str) -> bool {
+pub(crate) fn same_class(a: &str, b: &str) -> bool {
     let (a, b) = (named_scopes(a), named_scopes(b));
     let ends = |long: &str, short: &str| {
         long.strip_suffix(short)

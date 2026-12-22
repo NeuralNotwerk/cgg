@@ -354,7 +354,7 @@ fn opened(head: &[&str]) -> Opened {
         match *t {
             "(" => {
                 // `struct S f(int x) {` is a function returning one.
-                if depth == 0 && !is_annotation(&head[i - 1]) {
+                if depth == 0 && !is_annotation(head[i - 1]) {
                     return Opened::Other;
                 }
                 depth += 1;
@@ -389,7 +389,7 @@ fn is_cpp_member(stmt: &[&str], record: &str, body: bool) -> bool {
             return true;
         }
         "~" => return true,
-        "struct" | "union" | "enum" | "class" if stmt.iter().any(|t| *t == "}") => {
+        "struct" | "union" | "enum" | "class" if stmt.contains(&"}") => {
             return false;
         }
         _ => {}
@@ -462,13 +462,13 @@ fn declarator<'a>(stmt: &[&'a str]) -> Option<Declarator<'a>> {
     let mut open = None;
     for (i, t) in stmt.iter().enumerate() {
         match *t {
-            "(" if depth == 0 && i > 0 && is_name(&stmt[i - 1]) => {
+            "(" if depth == 0 && i > 0 && is_name(stmt[i - 1]) => {
                 // `__attribute__((x)) int f(…)`: go on to the name.
-                let lead = is_annotation(&stmt[i - 1])
+                let lead = is_annotation(stmt[i - 1])
                     && stmt[i..]
                         .iter()
                         .position(|t| *t == ")")
-                        .is_some_and(|e| stmt[i + e + 1..].iter().any(|t| *t == "("));
+                        .is_some_and(|e| stmt[i + e + 1..].contains(&"("));
                 if !lead {
                     open = Some(i);
                     break;
@@ -559,7 +559,7 @@ fn read_params(params: &[&str]) -> (bool, bool) {
         let default = one.iter().position(|t| *t == "=");
         let decl = &one[..default.unwrap_or(one.len())];
         let is_typed = decl.iter().any(|t| builtin(t))
-            || decl.windows(2).any(|w| is_name(&w[0]) && is_name(&w[1]))
+            || decl.windows(2).any(|w| is_name(w[0]) && is_name(w[1]))
             || decl
                 .iter()
                 .position(|t| *t == "*" || *t == "&")
@@ -573,7 +573,7 @@ fn read_params(params: &[&str]) -> (bool, bool) {
         // `const T &x`, `T &x`, `T &`: the reference ends the type.
         let by_ref = decl.iter().rposition(|t| *t == "&").is_some_and(|p| {
             p > 0
-                && (is_name(&decl[p - 1]) || matches!(decl[p - 1], ">" | "&" | "*"))
+                && (is_name(decl[p - 1]) || matches!(decl[p - 1], ">" | "&" | "*"))
                 && matches!(&decl[p + 1..], [] | [_])
                 && decl[p + 1..].iter().all(|t| is_name(t))
         });

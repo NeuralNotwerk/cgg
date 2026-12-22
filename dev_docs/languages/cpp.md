@@ -164,6 +164,7 @@ Its `base_types` are the enclosing class's bases (cpp.rs:340-355). `visibility` 
 - **Explicit base-qualified member call.** `this->Base::Close()` has the name `Close` and the receiver `Base` (cpp.rs:791-797). Fixture f5: `this->Mid::draw()` gives `Leaf::draw -> Mid::draw`, high.
 - **Chained calls** `p->self()->area()` and `p->get().spin()`: the inner call resolves. The outer call is either fanned out by name at medium (fixture f2, L34; fixture f4, L24) or left unresolved (fixture f2, L35: `Shape::build().area()` is unresolved, `candidates-in-other-files`). Method return types are not used to type a chained receiver (see §05).
 - **`new T(args)`** becomes a reference to `T` with arity (`record_new`, cpp.rs:724-742). It binds the constructor, arity-narrowed. Fixture f2, L41: `new Shape(2)` reaches `Shape::Shape(int)`, high.
+- **Construction by declaration.** `lib::Engine e;`, `Panel p(1);`, `Panel p{1};` and `static Panel p;` reach the constructor that takes the arguments, `high` when one does (`cpp_construct.rs`); several overloads of one arity are each `medium`. Not read: `T y();` (a function), pointers, references, `extern`, class members, arrays, `T x = …;` and a constructor the compiler generates. Test: `a_declaration_of_a_class_object_calls_its_constructor`.
 - **Construction by call.** `Widget(1)` binds the constructors by arity (fixture f1, L12: both one-argument constructors at medium). Fixture f2, L36: `Shape()` binds the zero-argument constructor, high.
 - **Indexed member-pointer call** `(m->*table[i])(…)` is recorded as the name `->*` with the table as receiver (cpp.rs:746-754, 1033-1070). `&Type::method` inside a table initializer is recorded as a `MemberPtrTake` (cpp.rs:835-861). These are consumed only by `cpp_virtual_dispatch` (§06). Tests: `member_pointer_table_and_indexed_call_are_recorded` (cpp.rs:2602) and `cpp_member_pointer_table_reaches_overrides` (cgg/tests/resolve.rs:1419).
 - **Registrar arguments.** The callee text of every call is passed to `registrar::capture` (cpp.rs:289-294), which is gated on the call's last segment being a registrar verb of some rule (registrar.rs:424-440). Identifier arguments then become value references. For C++ the verbs come from `aws-lambda` (`run_handler`), `cpp-callbacks`, `glib-signals`, `zephyr`, `redis-module`, `sqlite-ext`, `esp-idf` and `freertos` (§10). An argument written `&f`, cast, or wrapped in an ALL-CAPS cast macro (`G_CALLBACK(f)`) is captured. With `--reference-edges` these show as `?ref` edges (fixture f8, `src/app.cpp`: six `-->|?ref|` arrows).
@@ -178,7 +179,6 @@ Its `base_types` are the enclosing class's bases (cpp.rs:340-355). `visibility` 
 - **Operator expressions are not call sites.** `v + r` and `a == b` produce no reference, so `operator+` is never called (fixture f2, L47).
 - **Call operator on an object.** `v(5)`, where `v` has `operator()`, is recorded as a bare call to `v` and goes to `external` (fixture f2, L48). C++ has no `call_operator_names` step.
 - **Calling through a function-pointer variable** (`f()`, `fn()`, `lam()`) is `shadowed-by-local` when the name is a parameter or local (§07); otherwise it goes to `external`.
-- **Construction by declaration makes no edge.** `lib::Engine e;`, `Panel p;` and `std::unique_ptr<Shape> up(new Shape())` create no constructor edge (fixture f3). Only the inner `new` binds (fixture f2, L45).
 - **Data-member initializers** (`n_(0)`) are not calls and leave no record. (Base and delegating initializers are calls since WS21; see Supported.)
 - **`std::make_unique<T>()`/`make_shared<T>()`** go to the stdlib bucket only, with no constructor edge (fixtures f2 and f4).
 - **CUDA launches** `k<<<a,b>>>(…)` parse as comparisons and produce no edge. This is why `__global__` is a root (cpp.rs:2706-2718; rules.rs:1381-1384).
@@ -377,7 +377,6 @@ Rules with `language: "cpp"` (rules.rs; 27 since 0.14.0). Matching is per exact 
 - Algorithm comparators (`std::sort`).
 - `std::function`/`std::bind` stored targets.
 - `__attribute__((constructor/destructor))`. Fixture f9: `init_ctor` is reported dead.
-- Static-object constructors.
 - `sigaction`.
 - Interrupt vectors other than the CMSIS handler names (`cmsis-vectors`).
 - Unreal (`UFUNCTION` is recorded as an attribute but no rule reads it), Boost.Asio handlers, Crow/Drogon/Pistache/cpprestsdk routes, Google Benchmark, ROS topic callbacks (`create_subscription`; ROS 2 lifecycle callbacks are covered by `ros2-rclcpp`). Arduino `setup`/`loop` (`arduino`) and gRPC C++ services (`grpc-cpp`) have rules since 0.14.0.

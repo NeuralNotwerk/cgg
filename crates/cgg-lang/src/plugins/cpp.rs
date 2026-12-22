@@ -270,6 +270,7 @@ impl<'a> CppWalker<'a> {
                     self.record_field(node);
                 } else {
                     self.record_local(node);
+                    self.record_constructions(node);
                 }
                 self.try_record_prototype(node);
                 self.walk_children(node);
@@ -1196,6 +1197,16 @@ impl<'a> CppWalker<'a> {
         let Some(ty) = node.child_by_field_name("type") else {
             return;
         };
+        let args = node.child_by_field_name("arguments");
+        // The class and constructor `T x(args);` would name, a lowercase
+        // class's too; the reference below stands for the site when the
+        // tree declares neither.
+        let pointers = node
+            .child_by_field_name("declarator")
+            .is_some_and(|d| self.text(d).contains('*'));
+        if let Some(type_name) = self.constructed_type(ty).filter(|_| !pointers) {
+            self.push_construction(node, type_name, args);
+        }
         let Some(name) = nominal_type(self.text(ty)) else {
             return;
         };
@@ -1204,12 +1215,148 @@ impl<'a> CppWalker<'a> {
             receiver_hint: String::new(),
             site_line: (node.start_position().row as u32) + 1,
             site_byte: node.start_byte() as u32,
-            arity: node
-                .child_by_field_name("arguments")
-                .filter(|a| a.kind() == "argument_list")
-                .map(super::arg_count),
+            arity: match args {
+                // `new T;` passes no argument.
+                None => Some(0),
+                Some(a) => (a.kind() == "argument_list").then(|| super::arg_count(a)),
+            },
             ..Default::default()
         });
+    }
+
+    /// `T x;`, `T x(args);`, `T x{args};`: each declarator that is an
+    /// object of the class named. A pointer, a reference, an `extern`
+    /// declaration, `T y();` (a function) and `T x = …` (whose right side
+    /// makes the value) construct nothing here.
+    fn record_constructions(&mut self, node: Node) {
+        let Some(type_name) = node
+            .child_by_field_name("type")
+            .and_then(|t| self.constructed_type(t))
+        else {
+            return;
+        };
+        // `if (T x = make())` holds its value on the declaration itself.
+        let mut c = node.walk();
+        if node.child_by_field_name("value").is_some()
+            || node.children(&mut c).any(|n| {
+                n.kind() == "storage_class_specifier" && self.text(n).trim() == "extern"
+            })
+        {
+            return;
+        }
+        for d in declarator_fields(node) {
+            let args = match d.kind() {
+                "identifier" => None,
+                "init_declarator"
+                    if d.child_by_field_name("declarator")
+                        .is_some_and(|i| i.kind() == "identifier") =>
+                {
+                    match d.child_by_field_name("value") {
+                        Some(v)
+                            if v.kind() == "argument_list"
+                                || (v.kind() == "initializer_list"
+                                    && v.prev_sibling()
+                                        .is_none_or(|p| p.kind() != "=")) =>
+                        {
+                            Some(v)
+                        }
+                        _ => continue,
+                    }
+                }
+                // `T x(a, b);` with plain names reads as a function
+                // declaration.
+                "function_declarator"
+                    if in_function_body(node)
+                        && d.child_by_field_name("declarator")
+                            .is_some_and(|i| i.kind() == "identifier") =>
+                {
+                    match d.child_by_field_name("parameters") {
+                        Some(p) if self.names_values(p) => Some(p),
+                        _ => continue,
+                    }
+                }
+                _ => continue,
+            };
+            self.push_construction(d, type_name.clone(), args);
+        }
+    }
+
+    fn push_construction(&mut self, at: Node, type_name: String, args: Option<Node>) {
+        self.facts.constructions.push(cgg_core::Construction {
+            type_name,
+            site_line: (at.start_position().row as u32) + 1,
+            site_byte: at.start_byte() as u32,
+            arity: args.map_or(0, super::arg_count),
+            braced: args.is_some_and(|a| a.kind() == "initializer_list"),
+        });
+    }
+
+    /// The class a declaration's type names, as written without template
+    /// arguments. `None` for a scalar, `auto`, a type defined on the spot
+    /// and a parameter of an enclosing template.
+    fn constructed_type(&self, ty: Node) -> Option<String> {
+        let named = match ty.kind() {
+            "type_identifier" | "qualified_identifier" | "template_type" => ty,
+            "class_specifier" | "struct_specifier"
+                if ty.child_by_field_name("body").is_none() =>
+            {
+                ty.child_by_field_name("name")?
+            }
+            _ => return None,
+        };
+        let raw = self.text(named);
+        let mut name = String::new();
+        let mut depth = 0u32;
+        for ch in raw.chars() {
+            match ch {
+                '<' => depth += 1,
+                '>' => depth = depth.saturating_sub(1),
+                _ if depth == 0 && !ch.is_whitespace() => name.push(ch),
+                _ => {}
+            }
+        }
+        let name = name.trim_start_matches("::").to_string();
+        let plain = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | ':'));
+        (plain && !self.is_template_parameter(named, &name)).then_some(name)
+    }
+
+    /// Whether `name` is a type parameter of a template around `node`.
+    fn is_template_parameter(&self, node: Node, name: &str) -> bool {
+        std::iter::successors(node.parent(), |n| n.parent())
+            .filter(|n| n.kind() == "template_declaration")
+            .filter_map(|t| t.child_by_field_name("parameters"))
+            .any(|ps| {
+                let mut c = ps.walk();
+                ps.named_children(&mut c).any(|p| {
+                    p.kind().contains("type_parameter")
+                        && self
+                            .text(p)
+                            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                            .any(|w| w == name)
+                })
+            })
+    }
+
+    /// Whether what reads as a parameter list holds the arguments of a
+    /// construction: names alone, one of them spelled as a variable is.
+    fn names_values(&self, params: Node) -> bool {
+        let mut c = params.walk();
+        let ps: Vec<Node> = params.named_children(&mut c).collect();
+        let bare = |p: &Node| {
+            p.kind() == "parameter_declaration"
+                && p.child_by_field_name("declarator").is_none()
+                && p.named_child_count() == 1
+                && p.child_by_field_name("type")
+                    .is_some_and(|t| t.kind() == "type_identifier")
+        };
+        ps.iter().all(bare)
+            && ps.iter().any(|p| {
+                let t = self.text(*p).trim();
+                t.starts_with(|c: char| c.is_lowercase()) && !t.ends_with("_t")
+            })
     }
 
     fn record_call(&mut self, node: Node) {

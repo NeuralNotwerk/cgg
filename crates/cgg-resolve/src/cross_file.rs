@@ -2417,6 +2417,17 @@ pub fn resolve(
         }))
         .map(crate::cpp_scope::named_scopes)
         .collect();
+    let mut cpp_class_index = crate::cpp_construct::ClassIndex::new();
+    for f in facts.iter().filter(|f| f.language == "cpp") {
+        for c in &f.classes {
+            let path = crate::cpp_scope::named_scopes(&c.class_qn);
+            let bare = path.rsplit("::").next().unwrap_or(&path).to_string();
+            cpp_class_index
+                .entry(bare)
+                .or_default()
+                .push((path, f.file));
+        }
+    }
     let cpp_class_names: std::collections::HashSet<String> = cpp_classes
         .iter()
         .map(|c| c.rsplit("::").next().unwrap_or(c).to_string())
@@ -3666,6 +3677,76 @@ pub fn resolve(
             }
 
             drop(_sp_imports);
+            // C++: the constructors its declarations and `new`s run. A
+            // `new` settled here is not read again as a reference.
+            let mut constructed: std::collections::HashSet<(u32, &str)> =
+                std::collections::HashSet::new();
+            if !facts.constructions.is_empty() {
+                let made = crate::cpp_construct::Constructions {
+                    graph,
+                    scope: &cpp_scope,
+                    classes: &cpp_class_index,
+                    by_owner_method: &by_owner_method,
+                    signatures: &signatures,
+                    nearness: &|f| {
+                        if f == facts.file {
+                            Some(u8::MAX)
+                        } else {
+                            file_mods.includes.get(&f).copied()
+                        }
+                    },
+                    doubtful: &|f| file_mods.uncertain_includes.contains(&f),
+                };
+                for c in &facts.constructions {
+                    let bare = c.type_name.rsplit("::").next().unwrap_or(&c.type_name);
+                    let src =
+                        enclosing_callable_id(&callables_by_span, facts, c.site_byte);
+                    if src.is_some_and(|s| {
+                        intra_bound_sites.contains(&(s, c.site_byte, bare.to_string()))
+                    }) {
+                        continue;
+                    }
+                    let caller_qn = src
+                        .and_then(|s| graph.callables.get(&s))
+                        .map(|n| n.qualified_name.as_str());
+                    let Some((targets, confidence)) = made.resolve(c, caller_qn) else {
+                        continue;
+                    };
+                    if targets.len() > fanout_cap {
+                        continue;
+                    }
+                    constructed.insert((c.site_byte, bare));
+                    let Some(src) = src else {
+                        out.top_level.push(crate::factories::TopLevelBinding {
+                            file: facts.file,
+                            site_byte: c.site_byte,
+                            site_line: c.site_line,
+                            name: bare.to_string(),
+                            targets,
+                            confidence,
+                            bound: true,
+                            exclusive: true,
+                        });
+                        continue;
+                    };
+                    let uncertain = (confidence != Confidence::High)
+                        .then_some(cgg_core::graph::Uncertainty::Candidates);
+                    for dst in targets.into_iter().filter(|d| *d != src) {
+                        out.edges.push(CallEdge {
+                            src,
+                            dst,
+                            site_line: c.site_line,
+                            site_byte: c.site_byte,
+                            confidence,
+                            via: Via::Direct,
+                            resolver: ResolverId::new("cross-file:construction"),
+                            weight: 1,
+                            uncertain,
+                        });
+                    }
+                }
+            }
+
             // C++: the namespaces opened here or in the include closure.
             let mut cpp_using: Vec<&str> = Vec::new();
             if lang == "cpp" && !using_by_file.is_empty() {
@@ -3714,6 +3795,12 @@ pub fn resolve(
                 // `nkb_research::crawl::foo`).
                 let enclosing =
                     enclosing_callable_id(&callables_by_span, facts, r.site_byte);
+
+                if is_bare_call(r)
+                    && constructed.contains(&(r.site_byte, r.name.as_str()))
+                {
+                    continue;
+                }
 
                 // The intra-file pass already settled this NAME at this
                 // call site — do not let cross-file re-open it under a
@@ -5218,8 +5305,12 @@ pub fn resolve(
         .par_iter()
         .map(|facts| match scoped_import_views(facts) {
             None => resolve_file(facts, false),
-            Some(views) => {
+            Some(mut views) => {
                 let mut out = CrossFileOutput::default();
+                // A declaration's construction reads no import: once.
+                for v in views.iter_mut().skip(1) {
+                    v.constructions.clear();
+                }
                 for view in &views {
                     let mut o = resolve_file(view, true);
                     out.edges.append(&mut o.edges);

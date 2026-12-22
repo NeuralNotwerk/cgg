@@ -826,6 +826,9 @@ pub struct FileFacts {
     /// as written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cpp_using: Vec<String>,
+    /// C++: the objects its declarations construct ([`Construction`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constructions: Vec<Construction>,
     /// C-family declarations this file made that were merged into a body
     /// in another file ([`UnifiedDecl`]). The prototype is gone from
     /// `definitions`, but a file that `#include`s this one still sees the
@@ -1395,6 +1398,23 @@ pub struct ClassDecl {
     pub line: u32,
 }
 
+/// C++: an object made by its declaration (`T x;`, `T x(args);`,
+/// `T x{args};`) or by a `new`. Kept apart from the calls: most types have no constructor in the
+/// tree, and such a site is nothing to report.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Construction {
+    /// The type as written, without qualifiers and template arguments
+    /// (`ns::Box`).
+    pub type_name: String,
+    pub site_line: u32,
+    pub site_byte: u32,
+    /// How many arguments the declaration passes.
+    pub arity: u32,
+    /// Written with braces: an `initializer_list` constructor takes any
+    /// number of arguments.
+    pub braced: bool,
+}
+
 /// A top-level import / use / include descriptor — not yet interpreted.
 ///
 /// Task 4 emits the raw path; Task 6's resolvers parse it according to
@@ -1701,6 +1721,7 @@ impl FileFacts {
             class_fields: Vec::new(),
             classes: Vec::new(),
             unified_decls: Vec::new(),
+            constructions: Vec::new(),
             cpp_using: Vec::new(),
             type_aliases: Vec::new(),
             untyped_receivers: Vec::new(),

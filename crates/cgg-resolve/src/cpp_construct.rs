@@ -1,0 +1,210 @@
+//! C++ constructor calls made by a declaration (`T x;`, `T x(1);`,
+//! `T x{1};`): which class `T` is, then which of its constructors.
+//!
+//! A class the tree declares no constructor for leaves nothing behind.
+
+use std::collections::HashMap;
+
+use cgg_core::graph::{Confidence, Graph};
+use cgg_core::ids::{CallableId, FileId};
+use cgg_core::{CallableKind, Construction};
+
+use crate::cpp_scope::{CppScope, scope_of};
+
+/// Every class of the run by bare name: its scope path, without template
+/// arguments and unnamed namespaces, and the file declaring it, once per
+/// declaration.
+pub(crate) type ClassIndex = HashMap<String, Vec<(String, FileId)>>;
+
+/// What the declaring file can see.
+pub(crate) struct Constructions<'a> {
+    pub graph: &'a Graph,
+    pub scope: &'a CppScope<'a>,
+    pub classes: &'a ClassIndex,
+    pub by_owner_method: &'a HashMap<(String, String, String), Vec<CallableId>>,
+    /// The parameter lists as declared, default arguments included.
+    pub signatures: &'a HashMap<CallableId, &'a str>,
+    /// How near a file is by `#include`, the calling file nearest; `None`
+    /// for one it does not reach.
+    pub nearness: &'a dyn Fn(FileId) -> Option<u8>,
+    /// Whether the include that reaches a file could mean another.
+    pub doubtful: &'a dyn Fn(FileId) -> bool,
+}
+
+impl Constructions<'_> {
+    /// The constructors `c`, written in `caller_qn`, may run.
+    pub(crate) fn resolve(
+        &self,
+        c: &Construction,
+        caller_qn: Option<&str>,
+    ) -> Option<(Vec<CallableId>, Confidence)> {
+        let decls = self.class_of(&c.type_name, caller_qn)?;
+        let path = &decls.first()?.0;
+        let name = path.rsplit("::").next().unwrap_or(path);
+        let bare = name.to_string();
+        let files: Vec<FileId> = decls.iter().map(|d| d.1).collect();
+        // Another copy of the class keeps its constructors to itself.
+        let copies: Vec<FileId> = self
+            .classes
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter(|(p, f)| p == path && !files.contains(f))
+            .map(|(_, f)| *f)
+            .collect();
+        let ctors: Vec<(CallableId, &str)> = self
+            .by_owner_method
+            .get(&("cpp".to_string(), bare.clone(), bare))?
+            .iter()
+            .filter_map(|id| {
+                let n = self.graph.callables.get(id)?;
+                let owner = scope_of(&n.qualified_name)?;
+                let sig = self
+                    .signatures
+                    .get(id)
+                    .copied()
+                    .unwrap_or(n.signature_hint.as_str());
+                let deleted = sig
+                    .trim_end_matches(';')
+                    .trim_end()
+                    .strip_suffix("delete")
+                    .is_some_and(|s| s.trim_end().ends_with('='));
+                (n.kind == CallableKind::Constructor
+                    && !deleted
+                    && !copies.contains(&n.file)
+                    && decls.iter().any(|(p, _)| self.scope.is_class(owner, p)))
+                .then_some((*id, sig))
+            })
+            .collect();
+        let fits = |sig: &str| crate::type_hints::accepts_arity(sig, c.arity);
+        let taken: Vec<CallableId> = ctors
+            .iter()
+            .filter(|(_, sig)| {
+                fits(sig) != Some(false) || (c.braced && sig.contains("initializer_list"))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let taken = self.one_per_declaration(taken, &ctors, &files);
+        if taken.is_empty() {
+            return None;
+        }
+        let certain = taken.len() == 1
+            && decls.iter().all(|d| d.1 == decls[0].1)
+            && (self.classes.get(name).is_some_and(|c| c.len() == 1)
+                || !(self.doubtful)(decls[0].1))
+            && ctors
+                .iter()
+                .any(|(id, sig)| *id == taken[0] && fits(sig) == Some(true));
+        let taken = taken
+            .into_iter()
+            .map(|c| self.body_of(c, &ctors).unwrap_or(c))
+            .collect();
+        Some((
+            taken,
+            if certain {
+                Confidence::High
+            } else {
+                Confidence::Medium
+            },
+        ))
+    }
+
+    /// A constructor whose body did not merge with its declaration
+    /// (`Status` there, `absl::Status` here) is in the graph twice. The
+    /// class being visible, so is each declaration: the body stands down.
+    fn one_per_declaration(
+        &self,
+        taken: Vec<CallableId>,
+        ctors: &[(CallableId, &str)],
+        files: &[FileId],
+    ) -> Vec<CallableId> {
+        let declared: Vec<_> = taken
+            .iter()
+            .filter(|c| self.is_prototype(**c))
+            .filter(|c| self.file_of(**c).is_some_and(|f| files.contains(&f)))
+            .filter_map(|c| max_arity(*c, ctors))
+            .collect();
+        taken
+            .iter()
+            .copied()
+            .filter(|c| {
+                self.file_of(*c).is_some_and(|f| files.contains(&f))
+                    || !max_arity(*c, ctors).is_some_and(|m| declared.contains(&m))
+            })
+            .collect()
+    }
+
+    /// The body of the constructor `c` declares, when one alone takes as
+    /// many parameters.
+    fn body_of(&self, c: CallableId, ctors: &[(CallableId, &str)]) -> Option<CallableId> {
+        let max = max_arity(c, ctors).filter(|_| self.is_prototype(c))?;
+        let mut alike = ctors
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| *id != c && max_arity(*id, ctors) == Some(max));
+        let body = alike.next().filter(|b| !self.is_prototype(*b))?;
+        alike.next().is_none().then_some(body)
+    }
+
+    fn is_prototype(&self, c: CallableId) -> bool {
+        self.graph
+            .callables
+            .get(&c)
+            .is_some_and(|n| n.signature_hint.trim_end().ends_with(';'))
+    }
+
+    fn file_of(&self, c: CallableId) -> Option<FileId> {
+        self.graph.callables.get(&c).map(|n| n.file)
+    }
+
+    /// The declarations of the class `written` names from `caller_qn`,
+    /// among those the calling file sees.
+    fn class_of(
+        &self,
+        written: &str,
+        caller_qn: Option<&str>,
+    ) -> Option<Vec<&(String, FileId)>> {
+        let bare = written.rsplit("::").next().unwrap_or(written);
+        let seen = |name: &str| -> Vec<&(String, FileId)> {
+            self.classes
+                .get(name)
+                .into_iter()
+                .flatten()
+                .filter(|(_, f)| (self.nearness)(*f).is_some())
+                .collect()
+        };
+        let mut decls = seen(bare);
+        if decls.is_empty() {
+            // `using Rect = TRect<float>; Rect r;`
+            let [target] = self.scope.aliases.get(bare)?.as_slice() else {
+                return None;
+            };
+            decls = seen(target);
+        } else if written.contains("::") {
+            decls.retain(|(p, _)| {
+                p.strip_suffix(written)
+                    .is_some_and(|head| head.is_empty() || head.ends_with("::"))
+            });
+        } else {
+            decls = self.scope.nearest(caller_qn.unwrap_or(""), decls);
+        }
+        // An include several files answer to is the weaker reading.
+        if decls.len() > 1 && decls.iter().any(|d| !(self.doubtful)(d.1)) {
+            decls.retain(|d| !(self.doubtful)(d.1));
+        }
+        // One class in two headers (a copied driver tree): a translation
+        // unit holds one of them, the one included nearest.
+        if decls.len() > 1 && decls.iter().all(|d| d.0 == decls[0].0) {
+            let nearest = decls.iter().filter_map(|d| (self.nearness)(d.1)).max();
+            decls.retain(|d| (self.nearness)(d.1) == nearest);
+        }
+        (!decls.is_empty()).then_some(decls)
+    }
+}
+
+/// The most arguments the constructor `c` takes (`Some(None)` when any
+/// number).
+fn max_arity(c: CallableId, ctors: &[(CallableId, &str)]) -> Option<Option<u32>> {
+    let (_, sig) = ctors.iter().find(|(id, _)| *id == c)?;
+    crate::type_hints::arity_range(sig).map(|(_, max)| max)
+}

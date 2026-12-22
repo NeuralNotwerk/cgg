@@ -223,3 +223,76 @@ fn a_member_of_an_unrelated_class_is_not_a_bare_call_s_target() {
         ["M::go -> Hal::millis medium"]
     );
 }
+
+#[test]
+fn a_declaration_of_a_class_object_calls_its_constructor() {
+    let h = r#"
+#pragma once
+#include <initializer_list>
+namespace n {
+struct T { T(){} T(int a, int b){} T(const T&) = delete; };
+struct lower { lower(int){} };
+struct None { int a; };
+struct List { List(std::initializer_list<int>){} };
+template<class X> struct Box { Box(X){} };
+}
+using Rect = n::Box<float>;
+namespace m { struct T { T(){} }; }
+"#;
+    let calls = |body: &str| {
+        let src = format!("#include \"t.h\"\n{body}\n");
+        edges(&[("t.h", h), ("a.cpp", src.as_str())])
+    };
+    for (body, want) in [
+        ("namespace n { void f(){ T x; } }", "n::f -> n::T::T high"),
+        (
+            "namespace n { void f(){ T x(1, 2); } }",
+            "n::f -> n::T::T high",
+        ),
+        (
+            "namespace n { void f(int a,int b){ T x(a, b); } }",
+            "n::f -> n::T::T high",
+        ),
+        (
+            "namespace n { void f(){ T x{1, 2}; } }",
+            "n::f -> n::T::T high",
+        ),
+        (
+            "namespace n { void f(){ static T x; } }",
+            "n::f -> n::T::T high",
+        ),
+        (
+            "namespace n { void f(){ lower x(3); } }",
+            "n::f -> n::lower::lower high",
+        ),
+        (
+            "namespace n { void f(){ List x{1, 2}; } }",
+            "n::f -> n::List::List medium",
+        ),
+        (
+            "namespace n { void f(){ Box<int> x(1); } }",
+            "n::f -> n::Box::Box high",
+        ),
+        ("void f(){ m::T x; }", "f -> m::T::T high"),
+        ("void f(){ Rect x(1.0f); }", "f -> n::Box::Box high"),
+        // `new` picks its class and overload the same way.
+        ("namespace n { void f(){ new T; } }", "n::f -> n::T::T high"),
+        (
+            "namespace n { void f(){ new lower(1); } }",
+            "n::f -> n::lower::lower high",
+        ),
+    ] {
+        assert_eq!(calls(body), [want], "{body}");
+    }
+    for body in [
+        "namespace n { void f(){ T y(); } }",
+        "namespace n { void f(T* p){ T* q; T& r = *p; extern T e; T* a[3]; } }",
+        "namespace n { void f(){ None z; None y{1}; } }",
+        "namespace n { template<class T> void f(){ T x; } }",
+        "namespace n { void f(){ T g(int); T h(size_t); } }",
+        "namespace n { struct Holder { T t; }; }",
+        "void f(){ int x; unsigned y(3); auto z = 1; }",
+    ] {
+        assert!(calls(body).is_empty(), "{body}: {:?}", calls(body));
+    }
+}
