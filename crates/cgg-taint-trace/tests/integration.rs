@@ -12,6 +12,7 @@ pub mod determinism;
 pub mod engine;
 pub mod passes;
 pub mod selectors;
+pub mod slice;
 pub mod sql_sinks;
 
 /// Every `tests/*.rs` file must be a module above: with `autotests = false`

@@ -112,7 +112,13 @@ any other `?` is regex text, and everything after the `=` is the
 argument's regex.
 
 `global:REGEX` selects reads (sources) or writes (sinks) of matching
-access paths, written as the source spells them up to three segments:
+access paths, written as the source spells them, up to three segments
+after the root. A deeper path ends in `.*` in place of the rest: both
+`cfg.a.b.c.d` and `cfg.a.b.c.d.e` are matched as `cfg.a.b.c.*`, so a
+selector that names a fourth segment (`global:^cfg\.a\.b\.c\.d$`)
+matches nothing, in every language. A path also matches where a selector
+fits one of its prefixes. Index strings are spelled with double quotes,
+an index that is no literal as `[*]`:
 Python `os.environ["QUERY_STRING"]`, JavaScript and TypeScript
 `process.env.QUERY_STRING` (a member read) and `process.env["X"]` (an
 index read), so `global:^process\.env(\.|\[")(QUERY_STRING|HTTP_[A-Z_]*)"?\]?$`
@@ -232,12 +238,19 @@ cap fired outside any callable.
 The report is deterministic: the same graph, sources and selectors give a
 byte-identical report on every run, whatever worker count built the graph
 (`tests/determinism.rs`). Where several graph callables settle on one
-function body (a bodiless interface method declared inside a function, a
-Python function holding a nested function of its own name), the callable
-whose own span fits the body best, then the first in graph order, stands
-for it; before 0.19.4 a hash map's iteration order chose, so
-`stats.sliced_callables`, `stats.iterations` and, through the slice,
-findings could vary between runs.
+function body (a declaration wrapper and the function it holds, a Python
+function holding a nested function of its own name), the callable whose own
+span fits the body best, then the first in graph order, stands for it. A
+JavaScript or TypeScript method declared without a body has none, and is
+never analyzed as the function around it.
+
+`stats.sliced_callables` counts the functions analyzed, not a component of
+the call graph: those holding a source, what they call, and then only the
+callers a source's data really reaches (returned, written into an argument
+or the receiver, carried by a closure or a callable, or handed to a callback
+the caller supplied), as long as a sink can still be met from there. A
+caller that receives nothing is not analyzed. No limit is applied here, so
+nothing is dropped for size.
 
 Each trace step carries `operation`, in words, and `kind`, read off the
 engine's own operation (`cgg_taint_trace::STEP_KINDS`):
@@ -418,12 +431,20 @@ body. The callbacks cgg mints for registrars and test blocks
 (`handler_at_<line>`) count. A parsed definition without a matching graph
 callable (for example, an anonymous callback stored in a variable) makes the report
 `complete: false` with `missing_graph_callable`, once per affected file.
-No callback body or invocation is invented. Module-level statements are
+No callable or invocation is invented for it: a source and a sink inside
+such a callback are found as code of the function that writes it, and its
+parameters stay unbound. Module-level statements are
 analyzed separately: a finding in the module body is attributed to
 `$toplevel`, not to one of its declared functions.
 
-Control flow is not path-sensitive, access paths are bounded to three
-segments (a deeper path widens to its first field), unknown external calls
+A finding names one origin per source selector. Where two reads matched by
+one selector meet at a sink, the first the analysis reached there is shown,
+and which that is can change between versions; a selector that names the
+other read alone reports it.
+
+Control flow is not path-sensitive, access paths are read to
+three segments after the root (one built up across calls is bounded to four,
+then widens to its first field), unknown external calls
 pass argument taint to their result, dynamic method fan-out is capped at 64
 candidates, and closures, decorators and higher-order calls are inlined at
 most three levels deep. Every run's report repeats these in `limitations`. A
