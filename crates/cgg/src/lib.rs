@@ -1428,6 +1428,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         cgg_resolve::ts_namespaces::settle(&mut all_facts);
     }
     cgg_resolve::r_packages::settle(&mut all_facts);
+    cgg_resolve::julia_modules::settle(&mut all_facts);
     {
         // Per-file and independent: each call only mutates its own facts.
         let _s = cgg_core::profile::span("resolve::type-propagate");

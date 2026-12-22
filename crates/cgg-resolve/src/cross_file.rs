@@ -4656,6 +4656,7 @@ pub fn resolve(
                 // through `using` (see `intra_file::julia_module_sees`).
                 let resolved = if lang == "julia"
                     && r.receiver_hint.is_empty()
+                    && !facts.ns_calls.contains_key(&ri)
                     && let Some(caller) = caller_qn
                 {
                     resolved.and_then(|cids| {
@@ -6276,15 +6277,15 @@ fn scoped_import_views(facts: &FileFacts) -> Option<Vec<FileFacts>> {
     if scoped.is_empty() {
         return None;
     }
-    let mut groups: std::collections::BTreeMap<Vec<usize>, Vec<cgg_core::RefRecord>> =
+    let mut groups: std::collections::BTreeMap<Vec<usize>, Vec<usize>> =
         std::collections::BTreeMap::new();
-    for r in &facts.references {
+    for (ri, r) in facts.references.iter().enumerate() {
         let key: Vec<usize> = scoped
             .iter()
             .copied()
             .filter(|&n| facts.imports[n].visible_at(r.site_byte))
             .collect();
-        groups.entry(key).or_default().push(r.clone());
+        groups.entry(key).or_default().push(ri);
     }
     // Every call site sees every import (a file whose `using`s stand in its
     // one namespace): the file as it is.
@@ -6297,16 +6298,19 @@ fn scoped_import_views(facts: &FileFacts) -> Option<Vec<FileFacts>> {
     Some(import_views(facts, groups, visible))
 }
 
-/// One view of `facts` per group of call sites, holding the imports
+/// One view of `facts` per group of call sites (by index), holding the imports
 /// `visible` admits for the group's key.
 fn import_views<K>(
     facts: &FileFacts,
-    groups: std::collections::BTreeMap<K, Vec<cgg_core::RefRecord>>,
+    groups: std::collections::BTreeMap<K, Vec<usize>>,
     visible: impl Fn(&K, usize) -> bool,
 ) -> Vec<FileFacts> {
     let mut base = facts.clone();
     base.references = Vec::new();
     base.imports = Vec::new();
+    base.ns_calls = HashMap::new();
+    base.ns_hidden = HashMap::new();
+    base.dep_receivers = HashMap::new();
     groups
         .into_iter()
         .map(|(key, references)| {
@@ -6318,7 +6322,27 @@ fn import_views<K>(
                 .filter(|(n, _)| visible(&key, *n))
                 .map(|(_, i)| i.clone())
                 .collect();
-            view.references = references;
+            // What was settled of a call goes by its place in the list.
+            fn moved<T: Clone>(
+                of: &HashMap<usize, T>,
+                places: &[usize],
+            ) -> HashMap<usize, T> {
+                if of.is_empty() {
+                    return HashMap::new();
+                }
+                places
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(new, old)| Some((new, of.get(old)?.clone())))
+                    .collect()
+            }
+            view.ns_calls = moved(&facts.ns_calls, &references);
+            view.ns_hidden = moved(&facts.ns_hidden, &references);
+            view.dep_receivers = moved(&facts.dep_receivers, &references);
+            view.references = references
+                .iter()
+                .map(|&ri| facts.references[ri].clone())
+                .collect();
             view
         })
         .collect()
@@ -6332,16 +6356,16 @@ fn rust_module_views(
     modules: &crate::rust_modules::RustModules<'_>,
 ) -> Option<Vec<FileFacts>> {
     let mut sets = HashMap::new();
-    let mut groups: std::collections::BTreeMap<Vec<usize>, Vec<cgg_core::RefRecord>> =
+    let mut groups: std::collections::BTreeMap<Vec<usize>, Vec<usize>> =
         std::collections::BTreeMap::new();
-    for r in &facts.references {
+    for (ri, r) in facts.references.iter().enumerate() {
         let key: &Vec<usize> = sets
             .entry(modules.place(r.site_byte))
             .or_insert_with(|| modules.imports_at(r.site_byte));
         match groups.get_mut(key) {
-            Some(g) => g.push(r.clone()),
+            Some(g) => g.push(ri),
             None => {
-                groups.insert(key.clone(), vec![r.clone()]);
+                groups.insert(key.clone(), vec![ri]);
             }
         }
     }
@@ -6848,7 +6872,7 @@ fn has_dot_segment(path: &str) -> bool {
 
 /// Resolve `.` and `..` components without touching the filesystem. A
 /// `..` that would climb above the path's first component is kept.
-fn normalize_lexically(p: &std::path::Path) -> std::path::PathBuf {
+pub(crate) fn normalize_lexically(p: &std::path::Path) -> std::path::PathBuf {
     use std::path::Component;
     let mut out = std::path::PathBuf::new();
     for c in p.components() {

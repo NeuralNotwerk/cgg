@@ -31,6 +31,7 @@ pub mod go_iface;
 pub mod handoffs;
 pub mod heads;
 pub mod intra_file;
+pub mod julia_modules;
 pub mod jvm_calls;
 mod libscope;
 mod modules;

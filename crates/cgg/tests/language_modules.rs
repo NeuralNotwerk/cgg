@@ -163,3 +163,134 @@ fn r_tests_see_their_helpers_then_the_package() {
     expect(&g, "back", &[]);
     expect(&g, "mk", &[]);
 }
+
+#[test]
+fn julia_module_qualified_calls() {
+    let g = graph(&[(
+        "a.jl",
+        "module Foo
+f() = 1
+g() = Foo.f()
+module Inner
+f() = 2
+up() = Foo.f()
+end
+nested() = Inner.f()
+end
+module Bar
+f() = 3
+end
+c() = Foo.f()
+d() = Foo.Inner.f()
+e() = Bar.f()
+n() = Foo.nothere()
+o() = Baz.f()
+p(Foo) = Foo.f()
+f() = 4
+m() = Main.Foo.f()
+i() = Inner.f()
+",
+    )]);
+    expect(&g, "c", &["a.jl:2 Foo.f high"]);
+    expect(&g, "d", &["a.jl:5 Foo.Inner.f high"]);
+    expect(&g, "e", &["a.jl:11 Bar.f high"]);
+    expect(&g, "Foo.g", &["a.jl:2 Foo.f high"]);
+    expect(&g, "Foo.nested", &["a.jl:5 Foo.Inner.f high"]);
+    // A submodule does not see the name of the module around it.
+    expect(&g, "Foo.Inner.up", &[]);
+    expect(&g, "n", &[]);
+    expect(&g, "o", &[]);
+    expect(&g, "p", &[]);
+    expect(&g, "m", &["a.jl:2 Foo.f high"]);
+    expect(&g, "i", &[]);
+}
+
+#[test]
+fn julia_import_forms_name_the_module() {
+    let g = graph(&[(
+        "a.jl",
+        "module P
+export Shown
+module Shown
+f() = 1
+end
+module Hidden
+f() = 2
+end
+h() = 3
+end
+module A
+using ..P
+a() = Shown.f()
+b() = Hidden.f()
+c() = P.Hidden.f()
+end
+module B
+using ..P: Hidden
+import ..P as Q
+import ..P.Shown
+import ..P: Hidden as H
+a() = Hidden.f()
+b() = Q.h()
+c() = Shown.f()
+d() = H.f()
+e() = P.h()
+end
+module C
+import P
+using HTTP
+a() = P.h()
+b() = HTTP.h()
+end
+",
+    )]);
+    expect(&g, "A.a", &["a.jl:4 P.Shown.f high"]);
+    expect(&g, "A.b", &[]);
+    expect(&g, "A.c", &["a.jl:7 P.Hidden.f high"]);
+    expect(&g, "B.a", &["a.jl:7 P.Hidden.f high"]);
+    expect(&g, "B.b", &["a.jl:9 P.h high"]);
+    expect(&g, "B.c", &["a.jl:4 P.Shown.f high"]);
+    expect(&g, "B.d", &["a.jl:7 P.Hidden.f high"]);
+    // `using ..P: Hidden` does not bind `P`; `import P` asks for a package.
+    expect(&g, "B.e", &[]);
+    expect(&g, "C.a", &[]);
+    expect(&g, "C.b", &[]);
+}
+
+#[test]
+fn julia_includes_and_packages() {
+    let g = graph(&[
+        (
+            "Pkg/src/Pkg.jl",
+            "module Pkg\ninclude(\"router.jl\")\ninclude(\"util/more.jl\")\nusing .Router\nstart() = Router.go(1)\nend\n",
+        ),
+        (
+            "Pkg/src/router.jl",
+            "module Router\ngo(x) = helper(x)\nhelper(x) = x\nback() = Pkg.more()\nend\n",
+        ),
+        (
+            "Pkg/src/util/more.jl",
+            "more() = Router.helper(2)\nstruct T end\nT(x::Int) = T()\nadded(x) = 1\n",
+        ),
+        (
+            "Pkg/test/runtests.jl",
+            "using Pkg\nt() = Pkg.more()\nu() = Pkg.Router.go(1)\nv() = Pkg.T(1)\nPkg.added(x::Int) = 2\nw() = Pkg.added(1)\n",
+        ),
+        ("other/x.jl", "go(x) = 9\nz() = Router.go(1)\n"),
+    ]);
+    expect(&g, "Pkg.start", &["router.jl:2 Router.go high"]);
+    expect(&g, "more", &["router.jl:3 Router.helper high"]);
+    expect(&g, "t", &["more.jl:1 more high"]);
+    expect(&g, "u", &["router.jl:2 Router.go high"]);
+    // The default constructor may be the one called.
+    expect(&g, "v", &["more.jl:3 T medium"]);
+    // Two methods of one function.
+    expect(
+        &g,
+        "w",
+        &["more.jl:4 added medium", "runtests.jl:5 Pkg.added medium"],
+    );
+    expect(&g, "z", &[]);
+    // `Pkg` is not a name inside `Router`.
+    expect(&g, "Router.back", &[]);
+}

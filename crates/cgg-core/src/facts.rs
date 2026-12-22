@@ -756,6 +756,27 @@ pub struct FieldValue {
     pub targets: Vec<(FileId, u32)>,
 }
 
+/// The modules a Julia file declares and the files it includes
+/// ([`FileFacts::julia_scopes`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JuliaScopes {
+    /// In source order, so an enclosing module comes first.
+    pub modules: Vec<JuliaModule>,
+    /// The path each `include("x.jl")` names, and where it is written: the
+    /// file's code runs in the module around the `include`.
+    pub includes: Vec<(String, u32)>,
+    /// The names each `export` lists, and where it is written.
+    pub exports: Vec<(String, u32)>,
+}
+
+/// `module M … end` in a Julia file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JuliaModule {
+    pub name: String,
+    pub start_byte: u32,
+    pub end_byte: u32,
+}
+
 /// The R package a file belongs to, from the `DESCRIPTION` above it
 /// ([`FileFacts::r_package`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1068,7 +1089,8 @@ pub struct FileFacts {
     /// before linking (`cgg_resolve::ts_namespaces`, and `go_fields` for a
     /// Go call on a field's value, `s.db.Get()`), once the references
     /// no longer change places; a call absent here is no namespace's.
-    /// R: the package function a call names (`r_packages`).
+    /// R: the package function a call names (`r_packages`). Julia: the
+    /// function `M.f()` names (`julia_modules`).
     /// In-memory only.
     #[serde(skip)]
     pub ns_calls: HashMap<usize, NsCall>,
@@ -1077,6 +1099,10 @@ pub struct FileFacts {
     /// them apart (R).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub module_level_defs: Vec<u32>,
+    /// Julia: the modules, `include`s and `export`s of the file. `None`
+    /// when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub julia_scopes: Option<Box<JuliaScopes>>,
     /// R: the package the file belongs to, read by the driver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r_package: Option<RPackage>,
@@ -2052,6 +2078,7 @@ impl FileFacts {
             ts_scopes: Vec::new(),
             ns_calls: HashMap::new(),
             module_level_defs: Vec::new(),
+            julia_scopes: None,
             r_package: None,
             dep_receivers: HashMap::new(),
             field_values: Vec::new(),
