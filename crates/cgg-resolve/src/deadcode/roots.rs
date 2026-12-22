@@ -138,6 +138,8 @@ const LIFECYCLE: &[(&str, &[&str])] = &[
             // plugin), run on first use or with every constructor.
             "<clinit>",
             "<instance-init>",
+            // Top-level statements: the program's entry point.
+            cgg_core::TOP_LEVEL_STATEMENTS_NAME,
         ],
     ),
     (

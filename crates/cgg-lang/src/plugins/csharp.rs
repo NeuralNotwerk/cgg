@@ -129,6 +129,7 @@ impl LanguagePlugin for CSharpPlugin {
             bases: Vec::new(),
             extensions: &extensions,
         };
+        w.record_top_level_statements(tree.root_node());
         w.walk(tree.root_node());
         // Nothing of the file's structure survived the parse: the namespace
         // is read off its line.
@@ -237,6 +238,53 @@ impl<'a> Walker<'a> {
             site_line: (node.start_position().row as u32) + 1,
             site_byte: node.start_byte() as u32,
             detail: String::new(),
+        });
+    }
+
+    /// The statements a program writes outside every type (`Program.cs`):
+    /// the body of a method of `Program`, spanning them and the local
+    /// functions among them, so that what they call has a caller.
+    ///
+    /// They stand ahead of every type and namespace. A statement after
+    /// one, or after something the parser gave up on, is the debris of a
+    /// declaration it lost, and names no program.
+    fn record_top_level_statements(&mut self, root: Node) {
+        let mut span: Option<(Node, Node)> = None;
+        let mut runs = false;
+        let mut stack: Vec<Node> = vec![root];
+        while let Some(n) = stack.pop() {
+            match n.kind() {
+                "compilation_unit" | "preproc_if" | "preproc_elif" | "preproc_else" => {
+                    let children: Vec<Node> = n.named_children(&mut n.walk()).collect();
+                    stack.extend(children.into_iter().rev());
+                }
+                "global_statement" => {
+                    runs |= n
+                        .named_child(0)
+                        .is_some_and(|s| s.kind() != "local_function_statement");
+                    span = Some((span.map_or(n, |(first, _)| first), n));
+                }
+                "ERROR"
+                | "namespace_declaration"
+                | "file_scoped_namespace_declaration" => break,
+                k if k.ends_with("_declaration") => break,
+                _ => {}
+            }
+        }
+        let Some((first, last)) = span.filter(|_| runs) else {
+            return;
+        };
+        self.facts.definitions.push(DefRecord {
+            simple_name: cgg_core::TOP_LEVEL_STATEMENTS_NAME.into(),
+            qualified_name: format!("Program.{}", cgg_core::TOP_LEVEL_STATEMENTS_NAME),
+            variant: DefVariant::StaticMethod,
+            start_line: line_range(first).0,
+            end_line: line_range(last).1,
+            start_byte: first.start_byte() as u32,
+            end_byte: last.end_byte() as u32,
+            signature_hint: "top-level statements".into(),
+            vis: cgg_core::Vis::Private,
+            ..Default::default()
         });
     }
 

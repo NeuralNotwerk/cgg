@@ -6610,12 +6610,14 @@ fn file_level_types_of<'a>(
         .definitions
         .iter()
         // A Kotlin class is a constructor spanning its body; an
-        // initializer spans the field it initializes.
+        // initializer spans the field it initializes; a C# program's
+        // statements declare what its local functions read.
         .filter(|d| {
             !(facts.language == "kotlin"
                 && d.variant == cgg_core::DefVariant::Constructor)
                 && d.simple_name != cgg_core::STATIC_INITIALIZER_NAME
                 && d.simple_name != cgg_core::INSTANCE_INITIALIZER_NAME
+                && d.simple_name != cgg_core::TOP_LEVEL_STATEMENTS_NAME
         })
         .map(|d| (d.start_byte, d.end_byte))
         .collect();
@@ -7026,10 +7028,11 @@ fn lookup_local_type_where<'a>(
             }
             continue;
         }
-        let inside_other = facts
-            .definitions
-            .iter()
-            .any(|d| d.start_byte <= lt.scope_byte && lt.scope_byte < d.end_byte);
+        let inside_other = facts.definitions.iter().any(|d| {
+            d.start_byte <= lt.scope_byte
+                && lt.scope_byte < d.end_byte
+                && d.simple_name != cgg_core::TOP_LEVEL_STATEMENTS_NAME
+        });
         if !inside_other && best_file.is_none_or(|(b, _)| lt.scope_byte >= b) {
             best_file = Some((lt.scope_byte, lt.type_name.as_str()));
         }

@@ -92,6 +92,11 @@ pub const STATIC_INITIALIZER_NAME: &str = "<clinit>";
 /// body, Kotlin `init { … }`) is extracted under.
 pub const INSTANCE_INITIALIZER_NAME: &str = "<instance-init>";
 
+/// The name C#'s top-level statements are extracted under, a method of
+/// `Program`. The compiler writes `<Main>$`; the `$` is left out because a
+/// `--filter` pattern reads it as an anchor.
+pub const TOP_LEVEL_STATEMENTS_NAME: &str = "<Main>";
+
 /// The method a JSP page's body becomes (`cgg_lang::jsp`); the page's
 /// class is `Jsp_<stem>`, a tag file's `Tag_<stem>` with `doTag()`.
 pub const JSP_SERVICE_METHOD: &str = "_jspService";

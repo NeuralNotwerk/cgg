@@ -239,3 +239,38 @@ fn a_qualified_type_of_the_same_namespace_is_certain() {
         ],
     );
 }
+
+/// A program's statements are the body of `Program.<Main>`, a lambda's
+/// and a loop's included; a local function's calls stay its own.
+#[test]
+fn top_level_statements_have_a_caller() {
+    let lib = (
+        "Lib.cs",
+        "namespace Lib { public class H { public H() {} public static void Run() {} public void Go() {} } }",
+    );
+    check(
+        &[
+            lib,
+            (
+                "Program.cs",
+                "using Lib;\n#if DEBUG\nH.Run();\n#endif\nvar h = new H();\n\
+                 foreach (var a in args) { h.Go(); }\napp.MapGet(\"/x\", () => H.Run());\n\
+                 Local();\nvoid Local() { h.Go(); }\nclass Inner { void Z() { H.Run(); } }\n",
+            ),
+        ],
+        &[
+            "Program.<Main> -> Lib.cs:Lib.H.Run high",
+            "Program.<Main> -> Lib.cs:Lib.H.H high",
+            "Program.<Main> -> Lib.cs:Lib.H.Go high",
+            "Program.<Main> -> Program.cs:Local high",
+            "Local -> Lib.cs:Lib.H.Go high",
+            "Inner.Z -> Lib.cs:Lib.H.Run high",
+        ],
+    );
+    // Local functions alone, and statements below a type (what is left
+    // of a class the parser lost), are no program.
+    for text in ["void F() { Lib.H.Run(); }\n", "class A { }\nLib.H.Run();\n"] {
+        let es = edges(&[lib, ("a.cs", text)]);
+        assert!(!es.iter().any(|e| e.starts_with("Program.")), "{es:?}");
+    }
+}
