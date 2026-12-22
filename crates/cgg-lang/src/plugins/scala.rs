@@ -5,6 +5,10 @@ use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::F
 use std::path::Path;
 use tree_sitter::{Node, Tree};
 
+/// [`cgg_core::ViewRef::kind`] of a method an `extension (x: T)` clause
+/// declares: callable on a value of a type from outside the tree.
+pub const EXTENSION_METHOD_KIND: &str = "scala-extension";
+
 #[derive(Debug)]
 pub struct ScalaPlugin;
 
@@ -228,6 +232,18 @@ impl<'a> ScalaWalker<'a> {
                     .child_by_field_name("name")
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
+                if std::iter::successors(node.parent(), |p| p.parent())
+                    .take(2)
+                    .any(|p| p.kind() == "extension_definition")
+                {
+                    self.facts.view_refs.push(cgg_core::ViewRef {
+                        kind: EXTENSION_METHOD_KIND.into(),
+                        name: name.clone(),
+                        site_line: node.start_position().row as u32 + 1,
+                        site_byte: node.start_byte() as u32,
+                        detail: String::new(),
+                    });
+                }
                 // `def this(…) = …`: an auxiliary constructor, named after
                 // its class as the primary one is.
                 match self.scope.last() {
@@ -534,6 +550,11 @@ impl<'a> ScalaWalker<'a> {
                 return;
             };
             function = inner;
+        }
+        // `f(1)(2)`: one curried call, recorded at the application naming
+        // it (the walk reaches it below); the outer one names nothing.
+        if function.kind() == "call_expression" {
+            return;
         }
         // `b.m()`, `this.m()`, `a.b.m()`: the member is the field, the
         // receiver everything before it — never the whole dotted text as

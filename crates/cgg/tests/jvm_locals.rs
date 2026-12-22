@@ -388,7 +388,7 @@ namespace P { class A { public class B { public void M(){} } public class G<T> {
         &[],
     ));
     for t in ["A", "I", "Ct", "Us", "O"] {
-        only(&es, &format!("C.{t}"), "M", &["P.A.B.M medium"]);
+        only(&es, &format!("C.{t}"), "M", &["P.A.B.M high"]);
     }
     let es = edges(&graph(
         &[(

@@ -1,5 +1,7 @@
 # elixir
 
+> Changed after 0.21.0, against the notes below: `use M` calls `M.__using__/1` and `use M, :atom` also `M.atom/0`, when the tree declares them; `M.f()` inside `M.N` no longer binds `M.N`'s own `f`.
+>
 > Re-checked against 0.17.0 (2026-12-08): `alias`/`import`/`require`/`use` written in a `defmodule`, `def`/`defp`/…, `test` or `fn` body apply only there (0.16.1), so another module of the same file no longer inherits an `import`; `-t json` edges below `high` carry an `uncertain` cause (0.17.0). `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): `.eex`/`.heex`/`.leex` templates are read as Elixir (0.15.0), `use`/`@behaviour` record only the module and give bases (no more `behaviour` call site), five new rules (Oban, Ecto migrations/types, Broadway, GenStage) and `child_spec` roots exist, and Phoenix channel, LiveView and HTTP clients reach their handlers through `dispatch` edges (0.15.1); same-file modules sharing a function name are `ambiguous-in-file` again, not bound at medium. Revised 2026-11-25 against cgg 0.13.3: imported bare calls with one candidate bind at high, and the `OVERLOAD_ARITY_LANGS` list is current; the other gaps were re-run and still hold. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.

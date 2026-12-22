@@ -213,7 +213,7 @@ pub(crate) struct ModuleIndex<'a> {
     go_imports: HashMap<FileId, Vec<(String, String, bool)>>,
     /// The file each indexed callable is declared in.
     file_of: HashMap<CallableId, FileId>,
-    /// TypeScript callables' start bytes, for [`Self::definitions_at`],
+    /// TypeScript and Go callables' start bytes, for [`Self::definitions_at`],
     /// and whether each is a function.
     start_of: HashMap<CallableId, (u32, bool)>,
     /// The TypeScript namespaces of the files that write any.
@@ -287,7 +287,7 @@ impl<'a> ModuleIndex<'a> {
             {
                 ix.js_owners.insert((c.file, owner));
             }
-            if c.language == "typescript" {
+            if matches!(c.language.as_str(), "typescript" | "go") {
                 ix.start_of.insert(
                     c.id,
                     (c.start_byte, c.kind == cgg_core::CallableKind::Function),
@@ -2905,7 +2905,7 @@ fn param_names(sig: &str) -> Vec<&str> {
 
 /// The names a Go import binds: its alias, or (unaliased) the path's last
 /// element and the package name it implies. `_` and `.` bind none.
-fn go_import_names(path: &str, alias: &str) -> Vec<String> {
+pub(crate) fn go_import_names(path: &str, alias: &str) -> Vec<String> {
     if !alias.is_empty() {
         return if alias == "_" || alias == "." {
             Vec::new()

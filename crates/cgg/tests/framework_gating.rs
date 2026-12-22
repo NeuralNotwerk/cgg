@@ -1,6 +1,6 @@
 //! Per-file framework gating in the languages that had none: a rule's
 //! bare registrars and base types count only in a file carrying its
-//! evidence (Ruby, PHP, Dart, Elixir, Perl, Erlang, Haskell), and where two
+//! evidence (Ruby, PHP, Dart, Elixir, Perl, Erlang, Haskell, C#), and where two
 //! rules of one kind claim one site the rule whose evidence the file
 //! carries wins (every language, C# included). Each test pins both sides:
 //! the real entry stays, the borrowed one goes.
@@ -433,4 +433,147 @@ fn php_serializer_normalizers_are_symfonys_not_api_platforms() {
         !enters(&v, "api-platform", "MoneyNormalizer::normalize"),
         "{v:#?}"
     );
+}
+
+/// C#: a base type counts through the file's `using`s, its project's
+/// `global using`s and what the SDK or a package of the project opens.
+#[test]
+fn a_csharp_base_type_needs_its_files_evidence() {
+    let dir = TempDir::new().unwrap();
+    let d = dir.path();
+    let hub = |ns: &str, c: &str, m: &str| {
+        format!(
+            "namespace {ns};\npublic class {c} : Hub {{ public void {m}(int n) {{ }} }}\n"
+        )
+    };
+    let using = "using Microsoft.AspNetCore.SignalR;\n";
+    write(
+        d,
+        "a/Chat.cs",
+        &format!("{using}{}", hub("App", "Chat", "Send")),
+    );
+    write(d, "b/b.csproj", "<Project/>");
+    write(d, "b/G.cs", &format!("global {using}"));
+    write(d, "b/Room.cs", &hub("Desk", "Room", "Join"));
+    write(d, "c/c.csproj", "<Project/>");
+    write(
+        d,
+        "c/Wheel.cs",
+        &format!("using Wheels.Parts;\n{}", hub("Car", "Front", "Spin")),
+    );
+    let got = entries(d);
+    let want: BTreeSet<String> = ["Chat.Send", "Room.Join"]
+        .iter()
+        .map(|m| format!("<framework-entry>::network::signalr::{m} -> {m}"))
+        .collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn a_packages_own_usings_are_csharp_evidence() {
+    let grain = "namespace G;\npublic interface IHello : IGrainWithIntegerKey { Task Hi(); }\n\
+                 public class Hello : Grain, IHello { public Task Hi() => Task.CompletedTask; }\n";
+    let project = |implicit: &str| {
+        format!(
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>\
+             <ImplicitUsings>{implicit}</ImplicitUsings></PropertyGroup><ItemGroup>\
+             <PackageReference Include=\"Microsoft.Orleans.Server\" /></ItemGroup></Project>"
+        )
+    };
+    for (implicit, entered) in [("enable", true), ("disable", false)] {
+        let dir = TempDir::new().unwrap();
+        let d = dir.path();
+        write(d, "host/P.cs", "using Orleans;\nclass P { }\n");
+        write(d, "host/host.csproj", "<Project/>");
+        write(d, "g/g.csproj", &project(implicit));
+        write(d, "g/Hello.cs", grain);
+        let got = entries(d);
+        assert_eq!(
+            got.iter().any(|e| e.ends_with(" -> Hello.Hi")),
+            entered,
+            "{implicit}: {got:?}"
+        );
+    }
+}
+
+/// ABP: a service's accessors are no endpoints, and what a class
+/// overrides of an ABP base is called by ABP; its own helpers are not.
+#[test]
+fn abp_accessors_and_overridden_hooks_are_live_without_an_entry() {
+    let dir = TempDir::new().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        "S.cs",
+        "using Volo.Abp.Application.Services;\nnamespace App;\n\
+         public abstract class Middle : CrudAppService<Book> {\n\
+         \x20   protected virtual Task Inner() { return null; }\n}\n\
+         public class BookAppService : Middle {\n\
+         \x20   protected IRepo Repo { get; }\n\
+         \x20   public string Name { get; set; }\n\
+         \x20   public Task Go() { return null; }\n\
+         \x20   protected override Task Filter(int n) { return Mine(); }\n\
+         \x20   protected override Task Inner() { return null; }\n\
+         \x20   protected Task Mine() { return null; }\n\
+         \x20   protected Task Unused() { return null; }\n}\n",
+    );
+    write(
+        d,
+        "Db.cs",
+        "using Volo.Abp.EntityFrameworkCore;\nnamespace App;\n\
+         public class Db : AbpDbContext<Db> {\n\
+         \x20   protected override void OnModelCreating(ModelBuilder b) { }\n\
+         \x20   protected void Other() { }\n}\n",
+    );
+    let entered: Vec<String> = entries(d).into_iter().collect();
+    assert_eq!(
+        entered,
+        [
+            "<framework-entry>::network::abp-appservice::BookAppService.Go -> BookAppService.Go"
+        ]
+    );
+    let roots = rule_roots(d);
+    for live in [
+        "BookAppService.get",
+        "BookAppService.set",
+        "BookAppService.Filter",
+    ] {
+        assert!(roots.contains(live), "{live}: {roots:?}");
+    }
+    assert!(roots.contains("Db.OnModelCreating"), "{roots:?}");
+    for not in [
+        "BookAppService.Inner",
+        "BookAppService.Mine",
+        "BookAppService.Unused",
+        "Db.Other",
+    ] {
+        assert!(!roots.contains(not), "{not}: {roots:?}");
+    }
+}
+
+/// A shared source file under no project has the `using`s of the projects
+/// that compile it.
+#[test]
+fn a_linked_file_has_its_projects_usings() {
+    let dir = TempDir::new().unwrap();
+    let d = dir.path();
+    write(
+        d,
+        "app/app.csproj",
+        "<Project Sdk=\"Microsoft.NET.Sdk.Web\"><PropertyGroup>\
+         <ImplicitUsings>enable</ImplicitUsings></PropertyGroup><ItemGroup>\
+         <Compile Include=\"..\\shared\\Work.cs\" Link=\"Work.cs\" /></ItemGroup></Project>",
+    );
+    write(d, "app/P.cs", "class P { }\n");
+    let worker = |c: &str| {
+        format!(
+            "namespace S;\npublic class {c} : BackgroundService {{\n\
+             \x20 public override Task StartAsync(CancellationToken t) {{ return null; }}\n}}\n"
+        )
+    };
+    write(d, "shared/Work.cs", &worker("Work"));
+    write(d, "shared/Loose.cs", &worker("Loose"));
+    let roots = rule_roots(d);
+    assert!(roots.contains("Work.StartAsync"), "{roots:?}");
+    assert!(!roots.contains("Loose.StartAsync"), "{roots:?}");
 }

@@ -28,6 +28,7 @@ pub mod groovy;
 mod groovy_next;
 pub mod haskell;
 pub mod hcl;
+pub mod include_path;
 pub mod java;
 mod java_lombok;
 pub use java_lombok::{
@@ -214,7 +215,7 @@ pub(crate) fn record_class_annotations(
 /// (`name`: the class's simple name, or in Swift its full path
 /// `Outer.Inner`, which an `extension` part shares; `detail`: its bases as
 /// written, one per line), for the languages whose plugins record no
-/// `ClassDecl` (JS/TS, Dart, Swift, Objective-C). A class declaring no
+/// `ClassDecl` (JS/TS, Dart, Swift, Objective-C, Groovy). A class declaring no
 /// method carries its bases nowhere else, and only with every class of a
 /// chain recorded can `super.m()` that finds no `m` up the chain be read
 /// as a call into a base outside the tree (`cgg_resolve::cross_file`, the
@@ -388,6 +389,18 @@ pub(crate) fn record_member_fields(
             type_name: t.clone(),
         });
     }
+    record_method_fields(facts, first_def, owner, sep, prefix, fields);
+}
+
+/// The per-method half of [`record_member_fields`].
+pub(crate) fn record_method_fields(
+    facts: &mut cgg_core::FileFacts,
+    first_def: usize,
+    owner: &str,
+    sep: &str,
+    prefix: &str,
+    fields: &[(String, String)],
+) {
     let methods: Vec<u32> = facts.definitions[first_def.min(facts.definitions.len())..]
         .iter()
         .filter(|d| {

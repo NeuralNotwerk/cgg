@@ -295,6 +295,98 @@ pub fn import_names(
     out
 }
 
+/// [`ExternalUse::form`] of a name a destructured `require` binds.
+pub const FORM_DESTRUCTURED_REQUIRE: &str = "destructured-require";
+
+/// JS/TS `const { a: b, c } = require('m')`: the import record names `b`
+/// and `c` only, so what `m` exports each under is kept here: `symbol`
+/// `a`, `alias` `b`, `site_byte` the import record's. No import of its own.
+fn destructured_requires(language: &str, tree: &Tree, src: &[u8]) -> Vec<ExternalUse> {
+    let mut out = Vec::new();
+    if !matches!(language, "javascript" | "typescript") || !memmem(src, b"require(") {
+        return out;
+    }
+    let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).unwrap_or("");
+    let mut cursor = tree.walk();
+    'walk: loop {
+        let n = cursor.node();
+        if n.kind() == "variable_declarator"
+            && let Some(pattern) = n
+                .child_by_field_name("name")
+                .filter(|p| p.kind() == "object_pattern")
+            && let Some(call) = n
+                .child_by_field_name("value")
+                .filter(|v| v.kind() == "call_expression")
+            && call.child_by_field_name("function").map(text) == Some("require")
+            && let Some(args) = call.child_by_field_name("arguments")
+            && let Some(module) = args.named_child(0).filter(|a| a.kind() == "string")
+            && let Some(decl) = n.parent()
+        {
+            let module = text(module).trim_matches(['\'', '"']).to_string();
+            let mut c = pattern.walk();
+            for prop in pattern.named_children(&mut c) {
+                let (key, mut value) = match prop.kind() {
+                    "shorthand_property_identifier_pattern" => (prop, prop),
+                    // `{ a = fallback }`
+                    "object_assignment_pattern" => {
+                        let Some(left) = prop.child_by_field_name("left") else {
+                            continue;
+                        };
+                        (left, left)
+                    }
+                    "pair_pattern" => match (
+                        prop.child_by_field_name("key"),
+                        prop.child_by_field_name("value"),
+                    ) {
+                        (Some(k), Some(v)) => (k, v),
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                // `{ a: b = fallback }`
+                if value.kind() == "assignment_pattern"
+                    && let Some(left) = value.child_by_field_name("left")
+                {
+                    value = left;
+                }
+                let key_text = match key.kind() {
+                    "property_identifier" | "shorthand_property_identifier_pattern" => {
+                        text(key)
+                    }
+                    "string" => text(key).trim_matches(['\'', '"']),
+                    _ => continue,
+                };
+                if key_text.is_empty()
+                    || !matches!(
+                        value.kind(),
+                        "identifier" | "shorthand_property_identifier_pattern"
+                    )
+                {
+                    continue;
+                }
+                out.push(ExternalUse {
+                    kind: ExternalUseKind::Import,
+                    module: module.clone(),
+                    symbol: key_text.to_string(),
+                    alias: text(value).to_string(),
+                    form: FORM_DESTRUCTURED_REQUIRE.to_string(),
+                    site_line: decl.start_position().row as u32 + 1,
+                    site_byte: decl.start_byte() as u32,
+                });
+            }
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                break 'walk;
+            }
+        }
+    }
+    out
+}
+
 /// Extract process-spawn and library-load uses.
 ///
 /// A call handed a callable as a plain argument (`hub.register(on_tick)`)
@@ -605,6 +697,7 @@ pub fn extract(
     out.extend(handles);
     out.extend(spawn::scan_process_lines(language, src));
     out.extend(spawn::js_spawn_bindings(language, src));
+    out.extend(destructured_requires(language, tree, src));
     out.sort_by_key(|u| (u.site_byte, u.kind as u8));
     out
 }

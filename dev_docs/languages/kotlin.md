@@ -367,7 +367,8 @@ Missing compared with Java:
 - **Built-in `TEST_ATTRS`** includes `Test` (roots.rs:211-225), so `@Test` is also a `builtin:test-attr` root without the junit import.
 - **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: Python/PHP/Ruby only (rules.rs `TEST_CLASS_MEMBERS_ARE_ROOTS`). Kotlin test-class helpers stay reportable (fixture f5: `w.CtlTest.helperT`).
 - **Test-file gating**: by path only (`src/test/`, `*Test.kt`, `*Tests.kt`; testfile.rs:61, 103). The plugin does not tag `TestRole` (`test_defs` not declared). The dead-code capabilities show `test_tagging: none` (fixture f4/f5).
-- **Not supported**: Kotest (`StringSpec`, `FunSpec { test("…") { } }`), Spek and MockK DSLs (lambda bodies, no rule); Android instrumentation (`androidTest/` not a recognised test path).
+- **Kotest and Spek 2** specs are entered through their constructor, which holds the tests (`kotest` rule); a spec written as an `object` is not.
+- **Not supported**: MockK DSLs (lambda bodies, no rule); Android instrumentation (`androidTest/` not a recognised test path).
 
 ## 12. Dead-code analysis
 
@@ -471,7 +472,7 @@ Found while cataloguing (fixtures):
 - Nested local functions and object-expression members are QN'd at the enclosing scope, which allows QN collisions (f2).
 - In a packaged file, top-level functions are `InherentMethod` (kind `method`), not `FreeFunction` (f1; cross_file.rs:3929-3932).
 - `.kts` script top-level statements are `no-enclosing-callable` (f8).
-- No Kotest/Spek rules; no `*IT.kt`/`androidTest` test-path recognition (testfile.rs:103).
+- No `*IT.kt`/`androidTest` test-path recognition (testfile.rs:103).
 - No reflection or `dynuse` screens (dynuse.rs:26-55).
 - Grammar: a one-line nested class body marks the file `parse_status: error` (bisect fixture). A newline before `(` can merge two statements into one call (f1 L59/60). In 0.13.3 fixture `lang-docs/kotlin/f2`, a one-line `class Op { companion object Factory { fun create() {} } }` lost the class: its member became `u.create` and no `u.Op` node was made; written over several lines it is `u.Op.create`. Still so at 0.17.0 for a top-level class: `class A { fun f(x: Int) {} fun f(s: String) {} fun g() { f(1) } }` on one line is `parse_status: error` and yields `A`, `A.f` (one overload) and a top-level `g` (fixture `docs-fx/c/kotlin/oneline`). Since 0.17.1 `parse_source` writes `;` for the blank between a `}` and a declaration on the same line (which the grammar rejects though Kotlin needs no separator), so that file yields `A`, both `A.f` overloads and `A.g`, and `A.g -> A.f` binds the set at medium (`overloads`); `parse_status` is still `error` (re-run of `docs-fx/c/kotlin/oneline`; test `kotlin_members_on_one_line_without_separators_are_extracted`). The one-line `companion object` class still loses `u.Op` (fixture `target/scratch/fx0171docs/kt3`), and `fun f() = 1 fun g()` (an expression body, no `}`) on one line is not separated.
 - `--property-edges` misses a Kotlin `get()` written on its own line (§02).
@@ -492,7 +493,7 @@ Ignored tests: none for Kotlin; the workspace's seven `#[ignore]` tests (0.17.0)
 | 08. Macros, preprocessor & codegen | n/a | no macros; data-class members synthesised; kapt/KSP codegen not modelled |
 | 09. FFI & cross-language links | partial | descriptor, JS export, React Native, Flutter channel and client-server links; `external fun` (JNI) not classified; no Java interop |
 | 10. Frameworks & entry points | partial | 84 rules (Spring family, Android incl. lifecycles by supertype, Lambda, Azure, GCP, Micronaut, JAX-RS, Compose and Dagger roots); Ktor routes enumerate (trailing lambdas); coroutines, Compose `setContent`, Ktor client gap-only |
-| 11. Test harness entries | partial | JUnit (incl. JUnit 3 base), kotlin.test, TestNG, JMH, Caliper and Cucumber; no Kotest/Spek; no TestRole tagging |
+| 11. Test harness entries | partial | JUnit (incl. JUnit 3 base), kotlin.test, TestNG, JMH, Caliper and Cucumber; Kotest and Spek 2 specs by constructor; no TestRole tagging |
 | 12. Dead-code analysis | partial | visibility, attributes and value refs full; findings capped medium (no dispatch model); `override` gives external-contract evidence |
 | 13. Builtins & stdlib tables | partial | 304-name stdlib list; run/apply/with tables; no implicit packages or wrapper tables |
 | 14. Confidence & certainty | partial | high via imports, typed receivers, return types, single candidates and arity-narrowed overloads; `super` never high |

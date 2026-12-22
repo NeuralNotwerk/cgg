@@ -59,6 +59,7 @@ impl LanguagePlugin for RubyPlugin {
         };
         w.walk(tree.root_node());
         w.apply_named_vis();
+        crate::constructed_locals::record("ruby", tree.root_node(), source, &mut facts);
         if ctx.deadcode_signals {
             facts.dyn_uses = super::dynuse::extract(tree, source, "ruby");
         }

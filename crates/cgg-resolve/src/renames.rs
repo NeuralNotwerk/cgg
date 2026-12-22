@@ -100,6 +100,13 @@ pub(crate) fn rename_types(f: &mut FileFacts, renames: HashMap<String, String>) 
     }
     let locals = crate::scope::FileLocals::build(f);
     for r in &mut f.references {
+        // `new Bar(…)` calls the constructor `Foo`.
+        if r.typed_receiver
+            && r.name == r.receiver_hint
+            && let Some(path) = renames.get(&r.name)
+        {
+            r.name = path.rsplit('.').next().unwrap_or(path).to_string();
+        }
         // A local or parameter of the name is a value, not the class.
         if !r.receiver_hint.is_empty()
             && !locals.shadows_receiver_head(r)

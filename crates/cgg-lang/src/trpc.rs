@@ -281,7 +281,16 @@ pub(crate) fn mint_closure(facts: &mut FileFacts, node: Node, src: &[u8]) {
         return;
     }
     let line = node.start_position().row as u32 + 1;
-    let simple = format!("handler_at_{line}");
+    let mut simple = format!("handler_at_{line}");
+    // Another closure of the line has the name, or gave it up for its
+    // column (`crate::closure_names`).
+    if facts
+        .definitions
+        .iter()
+        .any(|d| d.start_line == line && d.simple_name.starts_with(&simple))
+    {
+        simple = format!("{simple}_{}", node.start_position().column + 1);
+    }
     let parent = facts
         .definitions
         .iter()

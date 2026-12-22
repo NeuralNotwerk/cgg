@@ -273,6 +273,33 @@ impl<'a> Receivers<'a> {
         }
     }
 
+    /// The type a site's receiver is declared with when no import binds
+    /// it: a type of the program, or one a wildcard import supplies.
+    pub(super) fn site_tree_type(
+        &self,
+        ctx: &FileCtx,
+        c: &AuditUnresolvedCall,
+        r: Option<&RefRecord>,
+        hint: &str,
+    ) -> Option<String> {
+        let chain = parse_chain(self.lang, self.as_written(c, r).unwrap_or(hint))?;
+        // The field itself, never a member of it.
+        if chain.new || chain.links.len() != 1 {
+            return None;
+        }
+        let mut f = Follow {
+            rv: self,
+            ctx,
+            visited: HashSet::new(),
+            cross: None,
+        };
+        let window = Span::Near((c.site_line, c.site_byte));
+        match f.chain_value(&chain, c.site_byte, window, 0)? {
+            Value::Tree(t) => Some(t),
+            Value::Lib(_) => None,
+        }
+    }
+
     /// The library value a module-level name of this file holds, for a
     /// file importing it (`hub = fancyfw.Hub()`, read from `from core
     /// import hub`): the file's one binding of the name, outside every
@@ -439,6 +466,10 @@ impl<'a> Receivers<'a> {
         for l in names {
             for w in l.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
             {
+                // PHP writes the sigil on the name, never on its type.
+                if self.lang == "php" && !w.starts_with('$') {
+                    continue;
+                }
                 let w = w.trim_start_matches('$');
                 if !w.is_empty() {
                     out.insert(w.to_string());
@@ -565,7 +596,13 @@ impl Follow<'_, '_> {
                 }
                 (Value::Tree(_), _) => return None,
                 (Value::Lib(mut o), Link::Member(m)) => {
-                    if !called && RECEIVER_PAYLOAD_MEMBERS.contains(&m.as_str()) {
+                    // A member of a module (`x = np.linalg`) is the
+                    // module's; one of a value has a type of its own.
+                    if !called
+                        && (RECEIVER_PAYLOAD_MEMBERS.contains(&m.as_str())
+                            || o.evidence != ExternalEvidence::ChainHead)
+                        && member_leaves_library(self.rv.lang, &o.library, m)
+                    {
                         return None;
                     }
                     o.path.push(m.clone());
@@ -775,7 +812,19 @@ impl Follow<'_, '_> {
     /// written.
     fn exported_head(&self, head: &str, module_binding: bool) -> String {
         if module_binding {
-            return head.to_string();
+            // `using T = A.B.Type;`, `import a.b.C as D`, `use A\B as C;`:
+            // the type the alias stands for.
+            let aliased = matches!(
+                self.rv.lang,
+                "csharp" | "kotlin" | "scala" | "groovy" | "php"
+            )
+            .then(|| self.ctx.binds.get(head))
+            .flatten()
+            .and_then(|b| b.module.rsplit(['.', '\\', ':']).next())
+            .filter(|l| {
+                head.starts_with(char::is_uppercase) && l.starts_with(char::is_uppercase)
+            });
+            return aliased.unwrap_or(head).to_string();
         }
         match self.ctx.members.get(head) {
             Some(orig) if !matches!(orig.as_str(), "default" | "*" | "") => orig.clone(),
@@ -796,6 +845,29 @@ impl Follow<'_, '_> {
         // (conservatively), but never the binding whose own initializer is
         // being read (`let interval = interval(d)`: the import), nor one in
         // a definition that does not enclose `at`.
+        // What a destructured `require` declares (`const { X } =
+        // require("m")`) is the import: the first binding of the name at
+        // or after the statement.
+        let first_from = |from: u32| {
+            let records = rv.by_target.get(name).into_iter().flatten().map(|b| b.byte);
+            let locals = rv.locals_of(name).iter().map(|l| l.decl_byte);
+            records.chain(locals).filter(|&d| d >= from).min()
+        };
+        let imports: Vec<(u32, u32)> = rv
+            .facts
+            .external_uses
+            .iter()
+            .filter(|u| {
+                u.form == cgg_lang::externals::FORM_DESTRUCTURED_REQUIRE
+                    && u.alias == name
+            })
+            .filter_map(|u| Some((u.site_byte, first_from(u.site_byte)?)))
+            .collect();
+        let imported_at = |byte: u32| {
+            imports
+                .iter()
+                .any(|&(from, first)| byte == first || (from..first).contains(&byte))
+        };
         let levels = rv.levels(at);
         let records: Vec<&ReceiverBinding> = rv
             .by_target
@@ -805,6 +877,7 @@ impl Follow<'_, '_> {
             .iter()
             .copied()
             .filter(|b| !(b.byte <= at && at < b.end_byte))
+            .filter(|b| !(b.value.is_empty() && imported_at(b.byte)))
             .filter(|b| rv.innermost_def(b.byte).is_none_or(|d| levels.contains(&d)))
             .collect();
         if !records.is_empty() {
@@ -812,7 +885,7 @@ impl Follow<'_, '_> {
         }
         rv.locals_of(name)
             .iter()
-            .any(|l| l.start_byte <= at && at < l.end_byte)
+            .any(|l| l.start_byte <= at && at < l.end_byte && !imported_at(l.decl_byte))
     }
 
     /// The value a plain name holds at `at`: the innermost scope that
@@ -1476,6 +1549,7 @@ fn module_alias(lang: &str, module: &str, head: &str) -> bool {
 /// fluent API's own verbs as often (`request(app).get(u).expect(200)`).
 pub(super) fn chain_leaves_library(
     lang: &str,
+    library: &str,
     qual: &str,
     name: &str,
     module_binding: bool,
@@ -1489,9 +1563,15 @@ pub(super) fn chain_leaves_library(
     let mut members = 0usize;
     let mut calls = 0usize;
     let mut last: Option<&str> = None;
-    for link in &chain.links {
+    for (i, link) in chain.links.iter().enumerate() {
         match link {
             Link::Member(m) => {
+                if calls > 0
+                    && chain.links.get(i + 1) != Some(&Link::Call)
+                    && member_leaves_library(lang, library, m)
+                {
+                    return true;
+                }
                 members += 1;
                 last = Some(m.as_str());
             }
@@ -1523,6 +1603,26 @@ pub(super) fn chain_leaves_library(
         }
     }
     false
+}
+
+/// Whether reading member `m` (never called) of a value `library` made
+/// leaves that library: the member's type is its own (`Path(p).stem` is a
+/// `str`), and nothing says it is the library's unless a table does
+/// (`RECEIVER_TYPE_PRESERVING_OPERATORS`' same-type members,
+/// `RECEIVER_LIBRARY_MEMBERS`). In Ruby and Scala such a member is a
+/// method call without its parentheses, judged like any other call.
+fn member_leaves_library(lang: &str, library: &str, m: &str) -> bool {
+    // Rust's `.await` reads no member.
+    if lang == "rust" && m == "await" {
+        return false;
+    }
+    if matches!(lang, "ruby" | "scala") {
+        return RECEIVER_PAYLOAD_MEMBERS.contains(&m);
+    }
+    !(cgg_core::stdlib::is_receiver_library_member(lang, library, m)
+        || RECEIVER_TYPE_PRESERVING_OPERATORS.iter().any(|r| {
+            r.lang == lang && r.library == library && r.same_type_members.contains(&m)
+        }))
 }
 
 pub(super) fn is_library_load(lang: &str, segments: &[&str]) -> bool {

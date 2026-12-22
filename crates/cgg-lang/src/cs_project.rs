@@ -8,14 +8,17 @@
 //! asks a file what it imports sees them.
 //!
 //! A file's project is the nearest directory at or above it holding a
-//! `*.csproj`; the files under none form one project together. Only files
+//! `*.csproj`; the files under none form one project together, except one
+//! some project compiles by a link (`<Compile Include="..\Shared\X.cs"/>`),
+//! which has the `using`s of every project that does. Only files
 //! the walk admitted are read ([`TreeFiles::admit`]), so a project file
 //! outside the scanned tree contributes nothing.
 //!
 //! The project files are read with a tag scan, not evaluated by MSBuild:
 //! an item under a `Condition` counts, a path or value holding a
 //! `$(Property)` other than the two directory properties is ignored, and
-//! so are `<Using>` items a NuGet package brings.
+//! so are `<Using>` items a NuGet package brings, [`PACKAGE_USINGS`]
+//! aside.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -204,6 +207,30 @@ const WINFORMS_USINGS: &[&str] = &["System.Drawing", "System.Windows.Forms"];
 /// What `<UseWPF>` takes away.
 const WPF_REMOVED: &[&str] = &["System.IO", "System.Net.Http"];
 
+/// What `<UseMaui>` adds.
+const MAUI_USINGS: &[&str] = &[
+    "Microsoft.Extensions.DependencyInjection",
+    "Microsoft.Maui",
+    "Microsoft.Maui.Accessibility",
+    "Microsoft.Maui.ApplicationModel",
+    "Microsoft.Maui.Controls",
+    "Microsoft.Maui.Controls.Hosting",
+    "Microsoft.Maui.Controls.Xaml",
+    "Microsoft.Maui.Devices",
+    "Microsoft.Maui.Dispatching",
+    "Microsoft.Maui.Graphics",
+    "Microsoft.Maui.Hosting",
+    "Microsoft.Maui.Storage",
+];
+
+/// What a referenced package's own build files add, by the prefix of the
+/// package id. No code of a project shows these, and a class whose base
+/// comes through one names no namespace at all.
+const PACKAGE_USINGS: &[(&str, &[&str])] = &[(
+    "Microsoft.Orleans.",
+    &["Orleans", "Orleans.Hosting", "Orleans.Runtime"],
+)];
+
 /// What one project's build files say.
 #[derive(Default)]
 struct Evaluation {
@@ -211,6 +238,8 @@ struct Evaluation {
     implicit: bool,
     winforms: bool,
     wpf: bool,
+    maui: bool,
+    packages: BTreeSet<String>,
     usings: BTreeSet<Using>,
     removed: BTreeSet<String>,
     /// C# files compiled from elsewhere (`<Compile Include="..\G.cs"/>`).
@@ -235,6 +264,14 @@ impl Evaluation {
         }
         if self.winforms {
             out.extend(WINFORMS_USINGS);
+        }
+        if self.maui {
+            out.extend(MAUI_USINGS);
+        }
+        for (package, namespaces) in PACKAGE_USINGS {
+            if self.packages.iter().any(|p| p.starts_with(package)) {
+                out.extend(*namespaces);
+            }
         }
         if self.wpf {
             out.retain(|n| !WPF_REMOVED.contains(n));
@@ -317,6 +354,10 @@ impl BuildFiles<'_> {
                 }
                 "UseWindowsForms" => ev.winforms |= on(tag.text),
                 "UseWPF" => ev.wpf |= on(tag.text),
+                "UseMaui" => ev.maui |= on(tag.text),
+                "PackageReference" => {
+                    ev.packages.extend(tag.items("Include").map(str::to_string));
+                }
                 "Using" => {
                     for n in tag.items("Remove") {
                         ev.usings.retain(|u| u.path != n);
@@ -465,7 +506,10 @@ struct Project {
 #[derive(Debug, Default)]
 pub struct ProjectUsings {
     by_dir: HashMap<PathBuf, Project>,
-    /// The files under no project directory.
+    /// The files under no project directory that projects compile by a
+    /// link, with what those projects have in force.
+    linked: HashMap<PathBuf, Project>,
+    /// The other files under no project directory.
     loose: Project,
 }
 
@@ -486,6 +530,7 @@ impl ProjectUsings {
         project_files.sort();
         let mut evaluated: HashMap<PathBuf, (BTreeSet<Using>, BTreeSet<String>)> =
             HashMap::new();
+        let mut links: Vec<(PathBuf, PathBuf)> = Vec::new();
         let by_path: HashMap<PathBuf, &Vec<Using>> = globals
             .iter()
             .map(|(p, u)| (lexical_normalize(p), u))
@@ -503,6 +548,7 @@ impl ProjectUsings {
             {
                 build.evaluate(&part, &dir, &mut ev, 0);
             }
+            links.extend(ev.linked.iter().map(|f| (f.clone(), dir.clone())));
             // Two project files of one directory share its sources.
             let (declared, sdk) = evaluated.entry(dir).or_default();
             sdk.extend(ev.sdk_usings());
@@ -522,16 +568,27 @@ impl ProjectUsings {
                 .map_or(&mut loose, |(declared, _)| declared)
                 .extend(usings.iter().cloned());
         }
+        let mut linked: HashMap<PathBuf, (BTreeSet<Using>, BTreeSet<String>)> =
+            HashMap::new();
+        for (file, dir) in links {
+            if file.ancestors().skip(1).any(|d| evaluated.contains_key(d)) {
+                continue;
+            }
+            if let Some((declared, sdk)) = evaluated.get(&dir) {
+                let all = linked.entry(file).or_default();
+                all.0.extend(declared.iter().cloned());
+                all.1.extend(sdk.iter().cloned());
+            }
+        }
+        let project = |(declared, sdk): (BTreeSet<Using>, BTreeSet<String>)| Project {
+            declared: declared.into_iter().collect(),
+            sdk: sdk.into_iter().collect(),
+        };
         Self {
+            linked: linked.into_iter().map(|(f, p)| (f, project(p))).collect(),
             by_dir: evaluated
                 .into_iter()
-                .map(|(dir, (declared, sdk))| {
-                    let project = Project {
-                        declared: declared.into_iter().collect(),
-                        sdk: sdk.into_iter().collect(),
-                    };
-                    (dir, project)
-                })
+                .map(|(dir, p)| (dir, project(p)))
                 .collect(),
             loose: Project {
                 declared: loose.into_iter().collect(),
@@ -547,10 +604,11 @@ impl ProjectUsings {
         let project = if self.by_dir.is_empty() {
             &self.loose
         } else {
-            lexical_normalize(path)
-                .ancestors()
+            let path = lexical_normalize(path);
+            path.ancestors()
                 .skip(1)
                 .find_map(|d| self.by_dir.get(d))
+                .or_else(|| self.linked.get(&path))
                 .unwrap_or(&self.loose)
         };
         let written = facts.imports.len();

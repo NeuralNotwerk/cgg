@@ -679,3 +679,93 @@ fn a_lone_test_harness_is_a_group_counting_its_cases() {
     assert!(g.contains("⟨test harness, 2 cases — INFERRED⟩"), "{g}");
     assert!(!g.contains("framework entry callback"), "{g}");
 }
+
+fn json(args: &[&str]) -> (serde_json::Value, String) {
+    let out = cgg().args(args).args(["-t", "json"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    (
+        serde_json::from_slice(&out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+/// A narrowed document's metrics are its own, and the whole run's are kept
+/// under `before_query`, through a roll-up and any number of replays.
+#[test]
+fn queried_json_metrics_describe_the_document() {
+    let tmp = fixture();
+    let dir = tmp.path().to_str().unwrap();
+    let own = |doc: &serde_json::Value| {
+        let m = &doc["metrics"];
+        assert_eq!(
+            m["edges"].as_u64(),
+            Some(doc["edges"].as_array().unwrap().len() as u64),
+            "{m}"
+        );
+        assert_eq!(
+            m["callables"].as_u64(),
+            Some(doc["callables"].as_object().unwrap().len() as u64),
+            "{m}"
+        );
+    };
+    let (full, _) = json(&[dir]);
+    own(&full);
+    assert!(full["metrics"].get("before_query").is_none());
+
+    let (narrow, _) = json(&[dir, "--filter", "helper$", "-n", "1"]);
+    own(&narrow);
+    assert!(narrow["metrics"]["edges"].as_u64() < full["metrics"]["edges"].as_u64());
+    for k in ["edges", "callables"] {
+        assert_eq!(narrow["metrics"]["before_query"][k], full["metrics"][k]);
+    }
+
+    let (rolled, _) =
+        json(&[dir, "--filter", "helper$", "-n", "1", "--rollup-by", "file"]);
+    own(&rolled);
+    assert_eq!(
+        rolled["metrics"]["before_query"]["edges"],
+        full["metrics"]["edges"]
+    );
+    assert_eq!(
+        rolled["metrics"]["before_rollup"]["edges"],
+        narrow["metrics"]["edges"]
+    );
+
+    // Narrowing a saved document, then the narrowed one again.
+    let saved = saved(tmp.path());
+    let (replayed, warn) = json(&[
+        "--from-graph",
+        saved.to_str().unwrap(),
+        "--filter",
+        "helper$",
+        "-n",
+        "1",
+    ]);
+    assert!(!warn.contains("already filtered"), "{warn}");
+    own(&replayed);
+    assert_eq!(
+        replayed["metrics"]["before_query"]["edges"],
+        full["metrics"]["edges"]
+    );
+    let once = tmp.path().join("once.json");
+    std::fs::write(&once, replayed.to_string()).unwrap();
+    let (twice, warn) = json(&[
+        "--from-graph",
+        once.to_str().unwrap(),
+        "--filter",
+        "entry$",
+        "-n",
+        "0",
+    ]);
+    assert!(warn.contains("already filtered"), "{warn}");
+    own(&twice);
+    assert_eq!(
+        twice["metrics"]["before_query"]["edges"], full["metrics"]["edges"],
+        "the whole run's, not the first query's"
+    );
+    assert!(
+        twice["metrics"]["before_query"]
+            .get("before_query")
+            .is_none()
+    );
+}

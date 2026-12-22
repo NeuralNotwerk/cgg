@@ -115,7 +115,7 @@ Not supported:
 
 - **Package-level `var F = f` aliases** are not followed: in fixture `lang-docs/go/f3`, `var New = mk` at top level is a value reference with no enclosing callable (`no-enclosing-callable`), and `New()` binds nothing.
 - **Callee shapes other than identifier, selector or index** are dropped: `func(){}()`, `getF()()`, `(f)()`, `fns[i]()` with a non-type index (go.rs:836 `_ => return None`; go.rs:900-914).
-- **Calls through struct fields of func type** (`s.cb()`) are read as method calls named `cb` (from the selector shape). They never bind to the function stored in the field.
+- **Calls through struct fields of func type** (`s.cb()`) bind nothing when the field is known: the call is recorded `shadowed-by-local` (`go_fields`).
 
 ## 04. Imports & module resolution
 
@@ -190,7 +190,7 @@ Not supported or partial:
 - **Package-qualified `var`**: `var x jobs.Runner` is not typed, because the uppercase-first check fails on `jobs.`. 0.13.3 fixture `lang-docs/go/f2`: `var x lib.Runner; x.Zork()` fans out to three `Zork` methods at medium.
 - **Grouped `var ( a Foo )`** is not typed, and **`var p, q Foo`** types only the first name (fixture f15; 0.13.3 fixture `lang-docs/go/f2`: `p.Zork()` high, `q.Zork()` fans out).
 - **File-wide last-write-wins still gives a wrong edge, now at medium**. In fixture f9, `one(){ var x A; x.Zork() }` bound to `B.Zork` at high. In 0.13.3 fixture `lang-docs/go/f1`, `one(){ var x Server; x.Zap() }` binds only `a.Other.Zap` at medium, because `two` declares `var x Other` later in the file.
-- **Struct fields** are not typed: `s.r.Run()` and `h.srv.Handle()` are unresolved (fixture f1, f3; still so in 0.13.3 fixture `lang-docs/go/f1`, `candidates-in-other-files`). The plugin records no `class_fields`.
+- **Struct fields** (`cgg_resolve::go_fields`): `s.r.Run()`, `x := s.r; x.Run()` and `pkg.Var.f.Run()` are typed through the declared field types, embedded structs and in-tree aliases, across packages, and bind at high; a dependency's type gives `external-module`. Not typed: fields of an anonymous struct, elements (`s.items[i].M()`, `range s.items`), and a local holding a method's result (`x := s.r.Copy()`).
 - **Type switches / `x, ok := y.(T)`** bindings are not typed (they are locals, §07). Only the inline `y.(T).M()` shape is read. 0.13.3 fixture `lang-docs/go/f2`: `switch t := v.(type) { case A: t.Zork() }` and `if t, ok := v.(B); ok { t.Zork() }` both fan out at medium.
 - **Range variables and channel receives**: untyped. 0.13.3 fixture `lang-docs/go/f2`: `for _, x := range xs { x.Zork() }` with `xs []A` fans out at medium.
 - **`declared_type` tables**: no Go entries in `MAYBE_TYPE_WRAPPERS`, `UNION_TYPE_CONSTRUCTORS`, `NULL_TYPE_MEMBERS`, `TOP_TYPES` or `CALLBACK_TYPE_CONSTRUCTORS` (stdlib.rs:104-160). `any`/`interface{}` are not treated as top types.
@@ -200,7 +200,7 @@ Not supported or partial:
 ## 06. Inheritance, dispatch & overloading
 
 - **Base records** (WS23): embedded struct fields and embedded interfaces are recorded as `ClassDecl` bases (go.rs:711-767). The plugin header comment (go.rs:19-21) still says embedding is not modeled; it is stale.
-- **Promoted methods via embedding**: `d := &l2.Derived{}; d.Hello()` (`Hello` on embedded `Base`) now reaches `Base.Hello` through the base chain. 0.13.3 fixture `lang-docs/go/f1`: `promo -> lib.Base.Hello` at medium (a base-chain lookup is never `high`).
+- **Promoted methods via embedding** bind to the shallowest declaration at high (`go_fields::GoTypes::member`), medium when an embedded type outside the tree sits nearer and may declare the name.
 - **Interface → implementation** (WS31, `cgg_resolve::go_iface`): Go is still **not** in `INHERITANCE_LANGS`; instead `go_iface` reads Go method sets (an interface's declared methods plus those of embedded interfaces; a named type's value- and pointer-receiver methods plus those promoted through embedded fields), keyed by package directory, with qualified embeds found through the file's imports and standard-library interfaces in `cgg_core::stdlib::GO_STDLIB_INTERFACES` (stdlib.rs:808).
   - Under `--dynamic-dispatch` (and `--dead-code`), `go_interface_fanout` (go_iface.rs:381) adds a `low` `dyn` edge, resolver `dispatch:go-interface`, from each interface method declaration to the same-named method of every satisfying type (by name and, where both signatures show it, parameter count). 0.13.3 fixture `lang-docs/go/f1`: `lib.Shape.Area -> lib.Sq.Area` and `-> lib.Circ.Area`; fixture `lang-docs/go/f2`: `RW.Store -> T.Store` and the embedded `Reader.Fetch -> T.Fetch`.
   - An interface that only repeats a standard-library one fans out to nothing (in fixture `lang-docs/go/f2`, a local `Reader { Read() }` got no `dyn` edges until renamed).
@@ -256,13 +256,13 @@ Rules with `language: "go"` in `crates/cgg-core/src/frameworks/rules.rs` (51; li
 | rule id | line | kind | node | detect (import prefix) | trigger |
 |---|---|---|---|---|---|
 | gin | 5255 | network | yes | github.com/gin-gonic/gin | registrars GET POST PUT DELETE PATCH HEAD OPTIONS Any Handle Use |
-| echo | 5275 | network | yes | github.com/labstack/echo | registrars GET…OPTIONS Any Add Use |
+| echo | 5275 | network | yes | github.com/labstack/echo | registrars GET…OPTIONS Any Add Use; fields `Echo.HTTPErrorHandler`, `IPExtractor`, `OnAddRouteHandler` |
 | fiber | 5295 | network | yes | github.com/gofiber/fiber | registrars Get…Options All Add Use |
 | macaron | 5320 | network | yes | gopkg.in/macaron.v1, gitea.com/macaron/macaron, github.com/go-macaron/macaron | registrars Get…Options Any Route Combo Group NotFound Use (chained routes inherit the receiver's route; `builder_verbs`, `routeless_in_framework_files`) |
 | chi | 5344 | network | yes | github.com/go-chi/chi | registrars Get…Options Handle HandleFunc Method Use |
 | net-http | 5373 | network | yes | net/http | registrars HandleFunc Handle; methods ServeHTTP |
 | temporal | 5396 | queue | yes | go.temporal.io/sdk | registrars RegisterWorkflow RegisterActivity ExecuteWorkflow ExecuteActivity |
-| cobra | 7453 | cli | — | github.com/spf13/cobra | **gap only** (Run/RunE are struct fields) |
+| cobra | 7453 | cli | yes | github.com/spf13/cobra | fields `Command.Run`, `RunE`, `PreRun*`, `PostRun*`, `Persistent*`, `Args`, `ValidArgsFunction` naming a function; function literals stay the builder's |
 | urfave-cli | 7470 | cli | — | github.com/urfave/cli | **gap only** (Action field) |
 | grpc-go | 7487 | network | — | google.golang.org/grpc | **gap only** (implicit service interfaces) |
 | beego | 7504 | network | — | github.com/beego/beego, github.com/astaxie/beego | **gap only** (reflection-dispatched controllers) |
@@ -324,6 +324,7 @@ None of these rules sets `attributes`, `base_types` or `string_targets` (all `fa
 - **Helper tables** (rules.rs after line 27600): **no Go entries** in `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for` or `self_module_markers_for`. No Go rule has `detect_paths` or `detect_calls`.
 - **Go-specific switches**: Go is in `FILE_SCOPED_EVIDENCE` (a bare registrar counts only in a file carrying the framework's evidence); `registrars_need_file_evidence` covers the Go MCP rows; Macaron uses `builder_verbs` and `routeless_in_framework_files`; a handler factory (`bindIgnErr(Form{})`, `makeHandler(db)`) is an entry only when it is in the tree and returns a closure (`cgg_resolve::factories`).
 - **Registrar verbs for Go** are the union of the Go rules' `registrars` (`registrar_verbs_for`, rules.rs). They also gate value-ref capture (§03).
+- **Embedded types, interfaces, fields** (`frameworks::go_types`): a rule's `base_types` match the types a receiver embeds, `interfaces` a method set (no built-in row uses either yet), `fields` a function written into a struct field (cobra, echo).
 - **Implicit interfaces**: method rules cover `ServeHTTP` (net-http), `ProcessTask` (asynq), the encoding family, terraform-plugin-framework (`Metadata`/`Schema`/`Create`/`Read`/…), controller-runtime `Reconcile`, prometheus `Describe`/`Collect`, gorm hooks, ent `Fields`/`Edges`, bubbletea `Init`/`Update`/`View`, sarama `ConsumeClaim`, testify-suite hooks and eino `InvokableRun`/`StreamableRun`. `String`, `Error`, `Read`, `Write`, `Close`, `Len`/`Less`/`Swap`, `Scan`, `Value` … are not rooted (stated in the `go-runtime` gap), but carry `implements-external-contract` (fixture 0.15.1: `main.T.String` medium).
 
 ## 11. Test harness entries
@@ -358,7 +359,7 @@ Roots:
 - `init` and `TestMain` (roots.rs:24);
 - framework entry nodes and root marks (§10);
 - test names (§11);
-- `toplevel:invocation`: a function named in a package-level literal (`var rootCmd = &cobra.Command{Run: runRoot}`) is rooted (0.15.1 fixture: `runRoot`), so Cobra `Run` functions are live although the `cobra` rule is still a gap;
+- `toplevel:invocation`: a function named in a package-level literal (`var rootCmd = &cobra.Command{Run: runRoot}`) is rooted (0.15.1 fixture: `runRoot`), so Cobra `Run` functions are live whatever the `cobra` rule enters;
 - `descriptor:operation`: descriptor-linked rpc implementations stay live (§09).
 
 Exported (uppercase) functions are **not** roots. They carry the risk `public-visibility:public`; unexported ones get the evidence `private-visibility` (fixture f5: `svc.Exported`, `svc.Wire` and `svc.T.String` reported with `public-visibility`).
@@ -448,10 +449,9 @@ Framework entry edges are `low`; descriptor edges are `low`. The mermaid `?` mar
 
 From code comments and rule gaps:
 
-- The plugin header says "embedded-struct method promotion, interface method dispatch, and generics are not modeled" (go.rs:19-21). The comment is stale: generics are partly handled (§03), embedding is recorded as bases and interface dispatch is modeled by `go_iface` (§06).
 - `go-runtime` gap (rules.rs:7702): no nodes for anonymous func literals outside registrars, func values in fields/maps/slices, and implicit interfaces.
 - Gap-only frameworks:
-  - CLI: `cobra`, `urfave-cli`;
+  - CLI: `urfave-cli`;
   - RPC and code-generated: `grpc-go`, `grpc-gateway`, `kratos`, `go-kit`, `goa`;
   - web: `beego`, `iris`, `buffalo`, `revel`;
   - other: `machinery`, `go-signal`.
@@ -464,7 +464,7 @@ From the CHANGELOG:
 
 Found while cataloguing (fixtures; status as of 0.13.3):
 
-1. Same-package composite literals / `new(T)` in `:=`, package-qualified and grouped `var`s, multi-name `var`s past the first, type-switch and range bindings, and struct fields are untyped (f2, f15; `lang-docs/go/f1`, `f2`). Receivers and same-package parameters are typed since WS23.
+1. Same-package composite literals / `new(T)` in `:=`, package-qualified and grouped `var`s, multi-name `var`s past the first, type-switch and range bindings are untyped (struct fields are typed) (f2, f15; `lang-docs/go/f1`, `f2`). Receivers and same-package parameters are typed since WS23.
 2. A file-wide last-write-wins `var` typing produces a **wrong** edge, now at medium (f9; `lang-docs/go/f1`).
 3. Fixed (WS27): parameters and range variables shadow package functions through the locals table.
 4. The stdlib name screen (986 names incl. `Run`, `Do`, `Handle`, `New`) silently blocks fan-out for untyped receivers. Workspace methods with those names are unresolved (f2, f3; `lang-docs/go/f1`).
@@ -489,12 +489,12 @@ Found while cataloguing (fixtures; status as of 0.13.3):
 | 02 Callables extracted | partial | funcs, methods (generic owners), `abstract` interface specs, `:=` literals, inline handlers; no package-level/`var` literals, bogus multi-assign node, no nested QNs |
 | 03 Call-site forms | full | bare/selector/peeled shapes/generic instantiation/method expressions/same-package chains; value refs in every value position; member-read aliases; package-var aliases not followed |
 | 04 Imports & module resolution | full | go.mod + GOPATH, aliases, dot/blank, `_test` exclusion, external + not-in-imported-module refusals; dot-import of external leaks |
-| 05 Type inference & receiver typing | partial | receivers, all params and call results typed; fields, composite `:=`, qualified/grouped `var`, type switches, range vars untyped; file-wide `var` gives wrong medium edges |
+| 05 Type inference & receiver typing | partial | receivers, all params and call results typed, struct fields and promoted members too; type switches, range vars and elements untyped; file-wide `var` gives wrong medium edges |
 | 06 Inheritance, dispatch & overloading | partial | embedded fields/interfaces as bases; `go_iface` method-set dispatch under `--dynamic-dispatch`/`--dead-code`; not in INHERITANCE_LANGS |
 | 07 Scoping & shadowing | full | locals table (params, receivers, `:=`, `var`, range, switch/select bindings) plus import-name shadowing; closures bind their own declaration |
 | 08 Macros, preprocessor & codegen | n/a | Go has no macros; directives ignored |
 | 09 FFI & cross-language links | minimal | proto rpc → service-named owner or embedded base; gRPC stub, Wails, HTTP/queue/Temporal client links (dispatch, low); no cgo / `//export` |
-| 10 Frameworks & entry points | partial | 51 rules: 37 enumerate (web routers, queues, cron, lambda/gcp, testing/testify, encoding, terraform, controller-runtime, gorm/ent, bubbletea, MCP, eino, gqlgen, …), 14 gap-only (cobra, urfave-cli, grpc-go, …) |
+| 10 Frameworks & entry points | partial | 51 rules: 38 enumerate (web routers, queues, cron, lambda/gcp, testing/testify, encoding, terraform, controller-runtime, gorm/ent, bubbletea, MCP, eino, gqlgen, …), 13 gap-only (urfave-cli, grpc-go, …) |
 | 11 Test harness entries | full | go-testing harness node for Test/Benchmark/Fuzz/Example/TestMain; testify-suite hooks; name roots follow `go test` but are not file-gated; gap text stale |
 | 12 Dead-code analysis | partial | class degraded, max medium; exported not rooted; reflection screen, value refs, interface implementers and unreachable regions work; `panic` not a terminator |
 | 13 Builtins & stdlib tables | partial | 986-name go.txt; broad screen blocks fan-out of common method names; no cast/wrapper tables |

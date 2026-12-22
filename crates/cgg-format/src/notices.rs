@@ -58,7 +58,7 @@ pub fn notices(graph: &Graph, json: bool) -> Vec<Vec<String>> {
             // not carried; their count is.
             out.last_mut().expect("just pushed").push(
                 "`metrics` counts this rolled-up graph's nodes and edges; \
-                 `metrics.before_rollup` those of the analysis it folds. The \
+                 `metrics.before_rollup` those of the graph it folds. The \
                  unresolved call records are not listed; `metrics.unresolved_calls` \
                  counts them."
                     .into(),

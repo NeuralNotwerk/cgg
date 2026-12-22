@@ -651,11 +651,13 @@ fn apply_counted(
     // rolled-up JSON document would contradict its own edges (it reported
     // the 3,503 high edges of the analysis beside 40 group edges). The
     // run's other counters (files, unresolved, external and stdlib calls,
-    // timings) describe the analysis and are kept; the analysis's own
-    // graph counts stay under `before_rollup`.
+    // timings) describe the analysis and are kept; the graph counts of
+    // what it folds stay under `before_rollup`, and a queried graph's whole
+    // run beside them under `before_query`.
     let mut metrics = graph.metrics.clone();
     metrics.before_rollup = None;
     let mut rolled = metrics.clone();
+    metrics.before_query = None;
     crate::edge_metrics(&mut rolled, &out);
     rolled.before_rollup = Some(Box::new(metrics));
     out.metrics = rolled;

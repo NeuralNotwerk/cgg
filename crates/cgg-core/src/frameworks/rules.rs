@@ -67,6 +67,17 @@ pub struct RuleSpec {
 
 const NONE: &[&str] = &[];
 
+/// Mocha's configuration files.
+const MOCHA_CONFIGS: &[&str] = &[
+    ".mocharc.js",
+    ".mocharc.cjs",
+    ".mocharc.mjs",
+    ".mocharc.json",
+    ".mocharc.jsonc",
+    ".mocharc.yml",
+    ".mocharc.yaml",
+];
+
 /// The Swing/AWT contracts whose members the toolkit calls: listener
 /// interfaces and their adapters, models, renderers and editors, and the
 /// components whose painting and sizing hooks it drives (`swing` rows).
@@ -7142,7 +7153,6 @@ pub const SPECS: &[RuleSpec] = &[
             "MapPatch",
             "MapMethods",
             "MapGroup",
-            "MapHub",
         ],
         base_types: NONE,
         methods: NONE,
@@ -8979,7 +8989,7 @@ pub const SPECS: &[RuleSpec] = &[
         kind: TrustKind::Network,
         detect: &["jsr:@std/http", "@std/http", "https://deno.land"],
         detect_paths: NONE,
-        detect_calls: NONE,
+        detect_calls: &["Deno.serve"],
         attributes: NONE,
         registrars: &["serve"],
         base_types: NONE,
@@ -8996,7 +9006,7 @@ pub const SPECS: &[RuleSpec] = &[
         kind: TrustKind::Network,
         detect: &["jsr:@std/http", "@std/http", "https://deno.land"],
         detect_paths: NONE,
-        detect_calls: NONE,
+        detect_calls: &["Deno.serve"],
         attributes: NONE,
         registrars: &["serve"],
         base_types: NONE,
@@ -9460,7 +9470,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Cobra. A command's body is the Run/RunE function-typed *field* of a cobra.Command struct literal, or an assignment to that field (`cmd.RunE = WrapCommandFuncForCobra(cmdStart)`) — never an argument to a registrar call, so cgg's registrar matcher, which only captures arguments of calls, cannot reach it and command bodies read as dead code. Inspect every `cobra.Command{...}` / `&cobra.Command{...}` literal for its Run, RunE, PreRun, PreRunE, PersistentPreRun, PersistentPreRunE, PostRun and PostRunE fields, grep for `.RunE =` / `.Run =` assignments, and follow rootCmd.AddCommand(...) to reconstruct the command tree.",
+        gap: "cgg enters the functions named in a cobra.Command's Run, RunE, PreRun, PreRunE, PostRun, PostRunE, Persistent*, Args and ValidArgsFunction fields, in the literal or by assignment (`cmd.RunE = run`). A function literal written there is read as part of the function that builds the command, and a wrapped one (`RunE: wrap(run)`) is not entered: inspect every `cobra.Command{...}` literal for those, and follow rootCmd.AddCommand(...) to reconstruct the command tree.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -9656,7 +9666,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &["MapGrpcService"],
         base_types: &["$.$Base"],
         methods: NONE,
         string_targets: false,
@@ -9814,12 +9824,14 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &[
+            "get", "post", "put", "delete", "patch", "head", "options", "all",
+        ],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for tide; routes are registered as `app.at(\"/path\").get(handler)` — also .post/.put/.delete/.patch/.all — nested with `app.at(\"/x\").nest(sub_app)` and wrapped with `app.with(middleware)`. Find the `tide::new()` / `tide::with_state(...)` server value in main, grep for every `.at(` applied to it, and read the handler passed to the verb call that immediately follows; each is an HTTP entry point.",
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -14426,7 +14438,7 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         string_targets: false,
         node: true,
-        gap: "cgg enters `test…` methods and `setUp`/`tearDown` (`WithError` too, instance and class) in a test file or one importing XCTest. Not entered: `-invokeTest` overrides; a block passed to `measureBlock:` or `waitForExpectationsWithTimeout:handler:` belongs to the method holding it.",
+        gap: "cgg enters `test…` methods and `setUp`/`tearDown` (`WithError` too, instance and class) in a test file or one importing XCTest, except in a class whose ancestry the tree shows whole without `XCTestCase`. Not entered: `-invokeTest` overrides; a block passed to `measureBlock:` or `waitForExpectationsWithTimeout:handler:` belongs to the method holding it.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -15072,19 +15084,27 @@ pub const SPECS: &[RuleSpec] = &[
         id: "spock",
         language: "groovy",
         kind: TrustKind::Test,
-        detect: &["spock.lang", "spock.util", "spock.mock"],
+        detect: &["spock.lang", "spock.util", "spock.mock", "geb.spock"],
         detect_paths: NONE,
         detect_calls: NONE,
         // A feature method is declared with a string name
         // (`def "stops when the build fails"() { … }`); the Groovy plugin
-        // marks such a method `string-named` (WS30).
-        attributes: &["string-named"],
+        // marks such a method `string-named` (WS30). One declared with an
+        // identifier holds a labelled block (`SPOCK_BLOCK_LABELS`), marked
+        // `block-labelled`.
+        attributes: &["string-named", "block-labelled"],
         registrars: NONE,
-        base_types: &["Specification", "spock.lang.Specification"],
+        base_types: &[
+            "Specification",
+            "spock.lang.Specification",
+            // Geb's bases for browser specs, themselves `Specification`s.
+            "GebSpec",
+            "GebReportingSpec",
+        ],
         methods: &["setup", "cleanup", "setupSpec", "cleanupSpec"],
         string_targets: false,
         node: true,
-        gap: "A Spock feature method (`def \"…\"()`) is a test case, as are the fixture methods `setup`, `cleanup`, `setupSpec` and `cleanupSpec` of a `Specification`. Not covered: a feature method whose name interpolates (`def \"#a + #b\"()` with `$`) or escapes a quote, and the `where:` block's data-provider expressions, which Spock's AST transform evaluates rather than any call site.",
+        gap: "A Spock feature method (`def \"…\"()`, or any method holding a labelled block such as `expect:`) is a test case, as are the fixture methods `setup`, `cleanup`, `setupSpec` and `cleanupSpec` of a `Specification`. Not covered: a feature method whose name interpolates (`def \"#a + #b\"()` with `$`) or escapes a quote, and the `where:` block's data-provider expressions, which Spock's AST transform evaluates rather than any call site.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -15132,7 +15152,26 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Jenkins pipelines. A declarative `Jenkinsfile` is `pipeline { agent any; stages { stage('build') { steps { sh 'make' } } } }` -- a tree of anonymous closures with no enclosing method -- and a scripted pipeline is bare top-level statements; either way the body belongs to no callable, so nothing it invokes is reachable. A shared-library step is `vars/<name>.groovy` defining `def call(...)`, invoked as `<name>(...)` purely by filename convention from a Jenkinsfile, and `call` is far too common a name to match on safely. Detection is doubly blunted: a bare `Jenkinsfile` has no extension and no shebang, so cgg skips it outright as an unknown extension, and Jenkinsfiles that ARE analyzed almost never carry an import line, so this rule fires mainly on Jenkins plugin sources or on scripts that explicitly `import hudson.model.*`. Enumerate `Jenkinsfile*`, `vars/*.groovy` and `src/**/*.groovy` in the shared library by hand.",
+        gap: "cgg has no entry rules for Jenkins pipelines. A declarative `Jenkinsfile` is `pipeline { agent any; stages { stage('build') { steps { sh 'make' } } } }` -- a tree of anonymous closures with no enclosing method -- and a scripted pipeline is bare top-level statements; either way the body belongs to no callable, so nothing it invokes is reachable. A shared library's own steps (`def call(...)` in `vars/<name>.groovy`) are entered by the `jenkins-shared-library` rule. Detection is doubly blunted: a bare `Jenkinsfile` has no extension and no shebang, so cgg skips it outright as an unknown extension, and Jenkinsfiles that ARE analyzed almost never carry an import line, so this rule fires mainly on Jenkins plugin sources or on scripts that explicitly `import hudson.model.*`. Enumerate `Jenkinsfile*` by hand.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // A shared library's step: a pipeline's `build(x)` runs `call` of
+        // the library's `vars/build.groovy` (`method_paths_for`).
+        id: "jenkins-shared-library",
+        language: "groovy",
+        kind: TrustKind::Cli,
+        detect: NONE,
+        detect_paths: &["vars/*.groovy"],
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: &["call"],
+        string_targets: false,
+        node: true,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -16297,6 +16336,25 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // The shell runs a function handed to `trap`, `complete -F`, `bind -x`
+    // or zsh's `compdef`; the Bash plugin records each under the builtin.
+    RuleSpec {
+        id: "bash-builtins",
+        language: "bash",
+        kind: TrustKind::Lifecycle,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["trap", "complete", "bind", "compdef"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "bash-dispatch",
         language: "bash",
@@ -16318,7 +16376,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "Shell functions are entered by four means that are never a call expression naming them: (1) a `case \"$1\" in --issue) issue \"$@\" ;;` argv dispatch — acme.sh dispatches ~60 subcommands this way from line 7906; (2) a dynamically built name, `eval \"$_method\"` or `\"dns_${provider}_add\"` — this is how all 107 identically-named `_get_root` dnsapi functions are reached, and every one of them reads as unreferenced; (3) `trap 'rm -f $_tempfile' EXIT` handlers; (4) `main \"$@\"` as the process entry. Bash also has no package imports at all — `source`/`.` targets in real scripts are shell variables (`. \"$DOMAIN_CONF\"`), so this rule's literal-path detect will not fire on most repos, acme.sh included. Grep for `case ` dispatch blocks, `trap `, and `eval `.",
+        gap: "Shell functions are entered by three means that are never a call expression naming them: (1) a `case \"$1\" in --issue) issue \"$@\" ;;` argv dispatch — acme.sh dispatches ~60 subcommands this way from line 7906; (2) a dynamically built name, `eval \"$_method\"` or `\"dns_${provider}_add\"` — this is how all 107 identically-named `_get_root` dnsapi functions are reached, and every one of them reads as unreferenced; (3) `main \"$@\"` as the process entry. Bash also has no package imports at all — `source`/`.` targets in real scripts are shell variables (`. \"$DOMAIN_CONF\"`), so this rule's literal-path detect will not fire on most repos, acme.sh included. A function handed to `trap`, `complete -F` or `bind -x` is rooted by the companion `bash-builtins` rule. Grep for `case ` dispatch blocks and `eval `.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -18675,7 +18733,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: false,
-        gap: "ServiceLoader binds implementations by NAME in a file cgg never reads. META-INF/services/<fully.qualified.Interface> is a plain text file listing implementation class names (as is the `provides X with Y;` clause in module-info.java), and the runtime instantiates each named class through its public no-arg CONSTRUCTOR and then calls the interface methods on it. No Java source anywhere references those classes, so the provider class, its no-arg constructor, and every interface method it implements all read as unreferenced. A module-info.java `provides X with Y;` clause is read (each provider is constructed there); META-INF/services files are not: open each and treat the classes named there — constructor included — as roots.",
+        gap: "ServiceLoader binds implementations by name: `META-INF/services/<fully.qualified.Interface>` lists provider classes, as does the `provides X with Y;` clause of module-info.java, and the runtime constructs each through its public no-argument constructor. cgg reads both: the no-argument constructor of an in-tree class a service file names is a root (no entry node), and one `provides … with` names is called by the module. Not read: a provider named in a file the build generates (Google's `@AutoService`), and a `public static provider()` method of a module's provider. Which provider a `ServiceLoader.load(X.class)` loop reaches is not an edge.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -19071,6 +19129,94 @@ pub const SPECS: &[RuleSpec] = &[
         handler_on_enclosing_owner: false,
     },
     // JSR-330 method injection: the injector calls an `@Inject` method.
+    RuleSpec {
+        // CDI events: the container calls a method for each event of the
+        // type its `@Observes` / `@ObservesAsync` parameter declares
+        // (`parameter_annotations_for`).
+        id: "cdi-observers",
+        language: "java",
+        kind: TrustKind::Lifecycle,
+        detect: &["jakarta.enterprise.event", "javax.enterprise.event"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // CDI producers and disposers: the container calls a `@Produces`
+        // method for the bean it returns, and a method with a `@Disposes`
+        // parameter when that bean's scope ends. `detect` names the
+        // annotations themselves: a JAX-RS resource importing
+        // `…inject.Instance` writes another `@Produces`.
+        id: "cdi-producers",
+        language: "java",
+        kind: TrustKind::Lifecycle,
+        detect: &[
+            "jakarta.enterprise.inject.Produces",
+            "jakarta.enterprise.inject.Disposes",
+            "javax.enterprise.inject.Produces",
+            "javax.enterprise.inject.Disposes",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["Produces"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Kotlin: the same JVM annotations and contracts as the Java row.
+        id: "cdi-observers",
+        language: "kotlin",
+        kind: TrustKind::Lifecycle,
+        detect: &["jakarta.enterprise.event", "javax.enterprise.event"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Kotlin: the same JVM annotations and contracts as the Java row.
+        id: "cdi-producers",
+        language: "kotlin",
+        kind: TrustKind::Lifecycle,
+        detect: &[
+            "jakarta.enterprise.inject.Produces",
+            "jakarta.enterprise.inject.Disposes",
+            "javax.enterprise.inject.Produces",
+            "javax.enterprise.inject.Disposes",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["Produces"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "jsr330-inject",
         language: "java",
@@ -19683,6 +19829,59 @@ pub const SPECS: &[RuleSpec] = &[
         handler_on_enclosing_owner: false,
     },
     RuleSpec {
+        // Kotest runs a spec by constructing its class: the tests are calls
+        // in the constructor's lambda or an `init` block. Spek 2 likewise.
+        // The specs' constructors enter (`host_constructs`).
+        id: "kotest",
+        language: "kotlin",
+        kind: TrustKind::Test,
+        detect: &[
+            "io.kotest.core.spec",
+            "io.kotest.core.config",
+            "io.kotlintest.specs",
+            "org.spekframework.spek2",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "FunSpec",
+            "StringSpec",
+            "ShouldSpec",
+            "DescribeSpec",
+            "BehaviorSpec",
+            "FreeSpec",
+            "WordSpec",
+            "FeatureSpec",
+            "ExpectSpec",
+            "AnnotationSpec",
+            "AbstractProjectConfig",
+            "Spek",
+        ],
+        methods: &[
+            "beforeSpec",
+            "afterSpec",
+            "beforeTest",
+            "afterTest",
+            "beforeEach",
+            "afterEach",
+            "beforeAny",
+            "afterAny",
+            "beforeContainer",
+            "afterContainer",
+            "beforeInvocation",
+            "afterInvocation",
+            "beforeProject",
+            "afterProject",
+        ],
+        string_targets: false,
+        node: true,
+        gap: "A Kotest or Spek 2 spec class is entered through its constructor, which holds its tests. Not covered: a spec written as an `object` (cgg mints no callable for an object, so its tests' calls have no caller), and the individual test names.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
         id: "kotlinx-coroutines",
         language: "kotlin",
         kind: TrustKind::Lifecycle,
@@ -20188,7 +20387,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: false,
-        gap: "C++ registers callbacks by passing a function pointer, lambda or member pointer as an argument. A function named by identifier in a call to signal, atexit, at_quick_exit, on_exit, pthread_create, pthread_once, pthread_key_create, qsort, bsearch or std::call_once is rooted by the companion `cpp-callbacks` rule. Not covered: sigaction handlers; std::thread t(fn) (a declaration, not a call) and std::async(fn); std::sort and other algorithm comparators; std::function / std::bind targets stored in members; Qt connect(...) slots, signals and Q_INVOKABLE methods; __attribute__((constructor)) / __attribute__((destructor)) functions; constructors and destructors of file-scope static objects; and interrupt vector tables. Grep for std::thread, connect( and __attribute__((constructor and treat the functions they name as roots.",
+        gap: "C++ registers callbacks by passing a function pointer, lambda or member pointer as an argument. A function named by identifier in a call to signal, atexit, at_quick_exit, on_exit, pthread_create, pthread_once, pthread_key_create, qsort, bsearch or std::call_once is rooted by the companion `cpp-callbacks` rule. Not covered: sigaction handlers; std::thread t(fn) (a declaration, not a call) and std::async(fn); std::sort and other algorithm comparators; std::function / std::bind targets stored in members; Qt connect(...) slots, signals and Q_INVOKABLE methods; __attribute__((constructor)) / __attribute__((destructor)) functions; destructors of file-scope static objects; and interrupt vector tables. Grep for std::thread, connect( and __attribute__((constructor and treat the functions they name as roots.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -21300,6 +21499,7 @@ pub const SPECS: &[RuleSpec] = &[
             "jest.setup.cjs",
             "jest.setup.mts",
             "jest.setup.cts",
+            "jest.config.json",
         ],
         detect_calls: NONE,
         attributes: NONE,
@@ -21340,7 +21540,7 @@ pub const SPECS: &[RuleSpec] = &[
         language: "javascript",
         kind: TrustKind::Test,
         detect: &["mocha"],
-        detect_paths: &[".mocharc.js", ".mocharc.cjs", ".mocharc.mjs"],
+        detect_paths: MOCHA_CONFIGS,
         detect_calls: NONE,
         attributes: NONE,
         registrars: &[
@@ -21730,6 +21930,7 @@ pub const SPECS: &[RuleSpec] = &[
             "jest.setup.cjs",
             "jest.setup.mts",
             "jest.setup.cts",
+            "jest.config.json",
         ],
         detect_calls: NONE,
         attributes: NONE,
@@ -21770,7 +21971,7 @@ pub const SPECS: &[RuleSpec] = &[
         language: "typescript",
         kind: TrustKind::Test,
         detect: &["mocha"],
-        detect_paths: &[".mocharc.js", ".mocharc.cjs", ".mocharc.mjs"],
+        detect_paths: MOCHA_CONFIGS,
         detect_calls: NONE,
         attributes: NONE,
         registrars: &[
@@ -23763,6 +23964,31 @@ pub const SPECS: &[RuleSpec] = &[
         registrars: &["connect"],
         base_types: NONE,
         methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // A Sphinx extension: `def setup(app)` is called by name when the
+    // module is loaded, and what it hands `app.connect("event", f)` runs
+    // when the build emits the event. A project's own `conf.py` is one too.
+    RuleSpec {
+        id: "sphinx-extension",
+        language: "python",
+        kind: TrustKind::Lifecycle,
+        detect: &["sphinx"],
+        detect_paths: &[
+            "docs/conf.py",
+            "doc/conf.py",
+            "docs/source/conf.py",
+            "doc/source/conf.py",
+        ],
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["app.connect", "app.add_role"],
+        base_types: NONE,
+        methods: &["setup"],
         string_targets: false,
         node: true,
         gap: "",
@@ -27086,7 +27312,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: &["Tool", "McpTool", "McpResource", "McpPrompt", "McpComplete"],
-        registrars: NONE,
+        registrars: &["FunctionToolCallback.builder"],
         base_types: &["ToolCallback", "FunctionCallback"],
         methods: &["call"],
         string_targets: false,
@@ -27104,7 +27330,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: &["Tool", "McpTool", "McpResource", "McpPrompt", "McpComplete"],
-        registrars: NONE,
+        registrars: &["FunctionToolCallback.builder"],
         base_types: &["ToolCallback", "FunctionCallback"],
         methods: &["call"],
         string_targets: false,
@@ -28244,7 +28470,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &["MapHub"],
         base_types: &["Hub", "DynamicHub", "HubWithPresence"],
         methods: NONE,
         string_targets: false,
@@ -28964,6 +29190,21 @@ pub const SPECS: &[RuleSpec] = &[
             "BackgroundWorkerBase",
             "IDataSeedContributor",
             "AbpModule",
+            // Bases whose hooks are `override`s: `OnModelCreating`,
+            // `Define`, `AfterTenantCreated`. An override is entered by
+            // the matcher, not by `methods`.
+            "AbpDbContext",
+            "AbpInterceptor",
+            "BlobProviderBase",
+            "BundleContributor",
+            "DistributedEventBusBase",
+            "EfCoreDatabaseMigrationEventHandlerBase",
+            "EfCoreRepository",
+            "EfCoreRuntimeDatabaseMigratorBase",
+            "FeatureDefinitionProvider",
+            "PermissionDefinitionProvider",
+            "SettingDefinitionProvider",
+            "TemplateDefinitionProvider",
         ],
         methods: &[
             "HandleEventAsync",
@@ -31853,6 +32094,14 @@ pub fn builtin() -> Vec<FrameworkRule> {
             registrars: s.registrars.iter().map(|x| x.to_string()).collect(),
             base_types: s.base_types.iter().map(|x| x.to_string()).collect(),
             methods: s.methods.iter().map(|x| x.to_string()).collect(),
+            interfaces: interfaces_for(s.id, s.language)
+                .iter()
+                .map(|x| x.to_string())
+                .collect(),
+            fields: fields_for(s.id, s.language)
+                .iter()
+                .map(|x| x.to_string())
+                .collect(),
             string_targets: s.string_targets,
             node: s.node,
             observer_types: s.observer_types.iter().map(|x| x.to_string()).collect(),
@@ -31862,6 +32111,58 @@ pub fn builtin() -> Vec<FrameworkRule> {
         })
         .collect()
 }
+
+/// The interfaces a built-in rule's framework calls
+/// ([`FrameworkRule::interfaces`]).
+pub fn interfaces_for(id: &str, language: &str) -> &'static [&'static str] {
+    INTERFACES
+        .iter()
+        .find(|(i, l, _)| *i == id && *l == language)
+        .map_or(NONE, |(_, _, x)| *x)
+}
+
+/// `(id, language, interfaces)`.
+const INTERFACES: &[(&str, &str, &[&str])] = &[];
+
+/// The struct fields whose function a built-in rule's framework calls
+/// ([`FrameworkRule::fields`]).
+pub fn fields_for(id: &str, language: &str) -> &'static [&'static str] {
+    HANDLER_FIELDS
+        .iter()
+        .find(|(i, l, _)| *i == id && *l == language)
+        .map_or(NONE, |(_, _, x)| *x)
+}
+
+/// `(id, language, fields)`.
+const HANDLER_FIELDS: &[(&str, &str, &[&str])] = &[
+    (
+        "cobra",
+        "go",
+        &[
+            "Command.Run",
+            "Command.RunE",
+            "Command.PreRun",
+            "Command.PreRunE",
+            "Command.PostRun",
+            "Command.PostRunE",
+            "Command.PersistentPreRun",
+            "Command.PersistentPreRunE",
+            "Command.PersistentPostRun",
+            "Command.PersistentPostRunE",
+            "Command.Args",
+            "Command.ValidArgsFunction",
+        ],
+    ),
+    (
+        "echo",
+        "go",
+        &[
+            "Echo.HTTPErrorHandler",
+            "Echo.IPExtractor",
+            "Echo.OnAddRouteHandler",
+        ],
+    ),
+];
 
 /// Identifiers that mark a *file* as the thing the framework enters,
 /// rather than marking a callable inside it.
@@ -32338,12 +32639,13 @@ pub const IMPORT_SCOPED_ATTRIBUTES: &[&str] =
 ///   shares.
 /// - PHP: a class of the file's namespace needs no `use`, but the base
 ///   chain reaches the file declaring it, which carries its own.
+/// - C#: the `using`s its project declares for every file (`global
+///   using`, `<Using Include>`), which the project pass adds to the file's
+///   own, and the ones its SDK implies.
 ///
-/// Not C# (implicit and `global using`s, and a project's `<Using
-/// Include>`, state a file's namespaces outside it), nor Scala (a file
-/// reaches a framework through an in-tree value, `import profile.api._`
-/// of a self-type, a package object or an enclosing package), nor C (a rule's
-/// verbs are its library's own prefixed functions, `g_signal_connect`,
+/// Not Scala (a file reaches a framework through an in-tree value, `import
+/// profile.api._` of a self-type, a package object or an enclosing package),
+/// nor C (a rule's verbs are its library's own prefixed functions, `g_signal_connect`,
 /// `xTaskCreate`, which nothing else defines, while its header often
 /// reaches a file through an SDK header outside the tree), nor the
 /// languages whose include or load is transitive (C++, Lua, Clojure).
@@ -32365,6 +32667,7 @@ pub const FILE_SCOPED_EVIDENCE: &[&str] = &[
     "perl",
     "erlang",
     "haskell",
+    "csharp",
 ];
 
 /// Languages in which every member of a test-harness base class (a
@@ -32684,6 +32987,8 @@ pub const FILE_ROUTERS: &[FileRouter] = &[
 pub fn path_route_dir(id: &str, language: &str) -> Option<&'static str> {
     match (id, language) {
         ("dart-frog", "dart") => Some("routes"),
+        // The step's name is its file's.
+        ("jenkins-shared-library", "groovy") => Some("vars"),
         _ => None,
     }
 }
@@ -32718,6 +33023,128 @@ pub fn parameter_types_for(id: &str, language: &str) -> &'static [ParameterTypeE
         _ => &[],
     }
 }
+
+/// Parameter annotations that make the method declaring the parameter the
+/// framework's to call, compared by last name segment: CDI marks an
+/// observer (`void on(@Observes Order o)`) and a disposer on the parameter,
+/// never on the method. Counted only in a file importing the annotation's
+/// package.
+pub fn parameter_annotations_for(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("cdi-observers", "java" | "kotlin") => &["Observes", "ObservesAsync"],
+        ("cdi-producers", "java" | "kotlin") => &["Disposes"],
+        _ => NONE,
+    }
+}
+
+/// Rules whose `base_types` are classes the host constructs by itself (from
+/// a manifest, a scan, a class name), so a matching class's constructor is
+/// live: Android builds an `Activity` or a `Worker`, a JAX-RS runtime an
+/// `ExceptionMapper`, the Spring context an `ApplicationListener`, Kotest a
+/// spec. Not rows whose bases the program constructs (an adapter, a
+/// `Runnable`, a click listener). In Kotlin every class carries its
+/// constructor as a node; in Java only one written out does.
+pub fn host_constructs(id: &str, language: &str) -> bool {
+    matches!(
+        (id, language),
+        (
+            "android-activity"
+                | "android-fragment"
+                | "android-service"
+                | "android-broadcastreceiver"
+                | "android-contentprovider"
+                | "android-worker"
+                | "android-jobservice"
+                | "android-application"
+                | "firebase-messaging"
+                | "jakarta-rs"
+                | "jakarta-websocket"
+                | "servlet"
+                | "spring-context"
+                | "quartz"
+                | "aws-lambda"
+                | "gcp-functions",
+            "java" | "kotlin"
+        ) | ("kotest", "kotlin")
+    )
+}
+
+/// Test harnesses whose base types count only where the file naming one
+/// imports the harness: every Kotest spec's chain ends in a class declared
+/// with that import, and `FunSpec` is any project's own class elsewhere.
+pub fn test_bases_need_evidence(id: &str, language: &str) -> bool {
+    matches!((id, language), ("kotest", "kotlin"))
+}
+
+/// The bases of [`host_constructs`] rows that name none in `base_types`
+/// because their methods enter by name alone.
+pub fn host_constructed_bases(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("android-broadcastreceiver", "kotlin") => &[
+            "BroadcastReceiver",
+            "AppWidgetProvider",
+            "GlanceAppWidgetReceiver",
+            "DeviceAdminReceiver",
+        ],
+        ("android-worker", "kotlin") => &[
+            "Worker",
+            "CoroutineWorker",
+            "ListenableWorker",
+            "RxWorker",
+            "RemoteCoroutineWorker",
+            "RemoteListenableWorker",
+        ],
+        ("android-jobservice", "kotlin") => &["JobService"],
+        _ => NONE,
+    }
+}
+
+/// Of [`attributes_need_test_class`], those that count only in a class
+/// deriving one of the rule's `base_types`, never in a test file alone: a
+/// JUnit test may label its statements `when:` too.
+pub fn attributes_need_rule_base(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("spock", "groovy") => &["block-labelled"],
+        _ => NONE,
+    }
+}
+
+/// Labels that open a block of a Spock feature method. A method of a
+/// `Specification` holding one at its top level is a feature, whatever its
+/// name; the Groovy plugin marks it `block-labelled`.
+pub const SPOCK_BLOCK_LABELS: &[&str] = &[
+    "given", "setup", "when", "then", "expect", "where", "cleanup",
+];
+
+/// The rule Java's `ServiceLoader` providers enter under: each class a
+/// `META-INF/services/<interface>` file names is constructed by the loader.
+pub const SERVICE_LOADER_RULE: &str = "java-serviceloader";
+
+/// A configuration file whose list at `key` names functions a framework
+/// calls (`com.example.ApplicationKt.module`), read from HOCON (`.conf`) or
+/// YAML.
+#[derive(Debug)]
+pub struct ConfigEntries {
+    /// The rule and language of the functions entered.
+    pub rule: &'static str,
+    pub language: &'static str,
+    /// What the file's name starts with.
+    pub file_prefix: &'static str,
+    /// The path of the list of names.
+    pub key: &'static [&'static str],
+    /// A type the function's signature names (its receiver), telling it from
+    /// an overload the framework does not call (`fun main(args)`).
+    pub takes: &'static str,
+}
+
+/// Ktor's `EngineMain` calls the modules `application.conf` lists.
+pub const CONFIG_ENTRIES: &[ConfigEntries] = &[ConfigEntries {
+    rule: "ktor",
+    language: "kotlin",
+    file_prefix: "application",
+    key: &["ktor", "application", "modules"],
+    takes: "Application",
+}];
 
 /// A member of an attributed container that the container's rule does
 /// not enter: zbus `#[zbus(signal)]` methods are emitters user code calls,
@@ -32802,6 +33229,10 @@ pub fn methods_are_free_functions(id: &str, language: &str) -> bool {
             | ("glsl-shader", "glsl")
             // `setUpModule`, never a class's method of that name.
             | ("py-unittest-module", "python")
+            // An extension module's `setup(app)`.
+            | ("sphinx-extension", "python")
+            // A step script's own `call`.
+            | ("jenkins-shared-library", "groovy")
     )
 }
 
@@ -32941,6 +33372,52 @@ pub fn foreign_receivers(id: &str, language: &str) -> ForeignReceivers {
     }
 }
 
+/// The methods a framework calls on an object handed to one of the rule's
+/// registrars (`r.Handle("/x", &Files{})`, `c.AddJob(spec, job)`), for a
+/// rule whose `methods` cannot name them: those would also be entered on
+/// a base type, or make the rule's detection read every type's members.
+pub fn constructed_methods(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        // An `http.Handler`.
+        ("gorilla-mux" | "chi" | "httprouter", "go") => &["ServeHTTP"],
+        ("robfig-cron", "go") => &["Run"],
+        // `lambda.StartHandler(h)`: a `lambda.Handler`.
+        ("aws-lambda-go", "go") => &["Invoke"],
+        // `socket.on("x", new ChatListener())`: `Emitter.Listener` of the
+        // client, `DataListener` of the server.
+        ("socket-io", "java") => &["call", "onData"],
+        // `FunctionToolCallback.builder("x", new Weather())`: a
+        // `Function`/`BiFunction`, `Consumer` or `Supplier`.
+        ("spring-ai", "java") => &["apply", "accept", "get"],
+        ("spring-ai", "kotlin") => &["apply", "accept", "get", "invoke"],
+        _ => NONE,
+    }
+}
+
+/// Registrar verbs whose object or type argument has every public method
+/// called: Temporal's `w.RegisterActivity(&Activities{})`, a SignalR hub
+/// (`app.MapHub<ChatHub>("/chat")`), a gRPC service
+/// (`app.MapGrpcService<Greeter>()`).
+pub fn registrars_enter_public_members(
+    id: &str,
+    language: &str,
+) -> &'static [&'static str] {
+    match (id, language) {
+        ("temporal", "go") => &["RegisterActivity"],
+        ("signalr", "csharp") => &["MapHub"],
+        ("grpc-dotnet", "csharp") => &["MapGrpcService"],
+        _ => NONE,
+    }
+}
+
+/// Registrar verbs that name what they register as a type argument.
+pub fn registrars_take_type_arguments(language: &str) -> &'static [&'static str] {
+    match language {
+        "csharp" => &["MapHub", "MapGrpcService"],
+        _ => NONE,
+    }
+}
+
 /// Registrar verbs that hand over a class under a URL prefix written
 /// first: Django REST framework's `router.register(prefix, ViewSet)`,
 /// whose router serves the class's action methods. Such a call counts only
@@ -32994,7 +33471,7 @@ pub fn attributes_yield_to(id: &str, language: &str) -> &'static [&'static str] 
 /// framework's own rule covers the app, and most apps declare none of
 /// these (a Flask app with no `@app.cli.command` has no CLI to miss).
 pub fn silent_when_empty(id: &str, language: &str) -> bool {
-    matches!((id, language), ("flask-cli", "python"))
+    matches!((id, language), ("flask-cli" | "sphinx-extension", "python"))
 }
 
 /// Rules whose attributes count only in a file carrying the rule's own
@@ -33186,8 +33663,18 @@ pub fn methods_only_through_registrars(id: &str, language: &str) -> bool {
 pub fn methods_need_file_evidence(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
-        ("vue-lifecycle", "javascript" | "typescript")
+        ("vue-lifecycle", "javascript" | "typescript") | ("sphinx-extension", "python")
     )
+}
+
+/// Registrar verbs whose first argument is the handler, never a string:
+/// Django's `signal.connect(receiver)`. `app.connect("builder-inited", f)`
+/// is another library's `connect`.
+pub fn registrars_refuse_routes(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("django-hooks", "python") => &["connect"],
+        _ => NONE,
+    }
 }
 
 /// Rules whose registrars are package functions of the framework
@@ -33591,7 +34078,9 @@ pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
         (
             "mcp-go" | "mcp-go-hooks" | "mcp-go-sdk" | "mcp-go-sdk-middleware",
             "go"
-        ) | ("starlette", "python")
+        ) | ("starlette" | "sphinx-extension", "python")
+            // `app.at("/x").get(h)`: a map's and a cache's verbs too.
+            | ("tide", "rust")
             // `parallel_for` is TBB's, Kokkos' and PPL's verb too.
             | ("sycl", "cpp")
             // `x.Get("/x", h)` is every Go router's (and cache's) verb: a
@@ -33643,6 +34132,7 @@ pub fn method_paths_for(id: &str, language: &str) -> &'static [&'static str] {
         ("makepkg", "bash") => &["PKGBUILD", "*.install"],
         ("chocolatey-au", "powershell") => &["update.ps1", "*_update.ps1"],
         ("franklin", "julia") => &["utils.jl"],
+        ("jenkins-shared-library", "groovy") => &["vars/*.groovy"],
         // The defaults live in NIO's own `ChannelHandler.swift`.
         ("swift-nio-defaults", "swift") => {
             &["Sources/NIOCore/*.swift", "Sources/NIO/*.swift"]
@@ -33720,6 +34210,38 @@ pub fn methods_take_no_arguments(id: &str, language: &str) -> &'static [&'static
     }
 }
 
+/// The `methods` of a rule that take only a selector with an argument: a
+/// delegate message names its sender (`tableView:numberOfRowsInSection:`),
+/// so `- (UITableView *)tableView` is a getter, never one of them.
+pub fn methods_take_an_argument(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("cocoa-delegate", "objc") => &[
+            "URLSession",
+            "tableView",
+            "collectionView",
+            "pickerView",
+            "searchBar",
+            "webView",
+            "splitViewController",
+            "navigationController",
+            "tabBarController",
+            "gestureRecognizer",
+            "imagePickerController",
+            "locationManager",
+            "centralManager",
+        ],
+        _ => NONE,
+    }
+}
+
+/// Name-matched rows whose host only runs subclasses of its own type, in a
+/// language whose class may be declared where cgg cannot read its bases:
+/// a class is refused only when its whole ancestry is in the tree. XCTest
+/// runs `XCTestCase` subclasses, never an `NSObject` helper's `testX`.
+pub fn methods_need_library_base(id: &str, language: &str) -> bool {
+    matches!((id, language), ("xctest", "objc"))
+}
+
 /// Base-type rows whose host calls the named members whatever their
 /// access, by name through reflection: Unity sends `Update`, `Awake`,
 /// `OnEnable`, … to a `MonoBehaviour`'s private methods, which is how
@@ -33781,11 +34303,11 @@ pub fn registrar_qualifiers(id: &str, language: &str) -> Option<&'static [&'stat
 
 /// Attributes of a test rule that make a test case only in a test file
 /// or on a member of a class deriving one of the rule's `base_types`:
-/// Spock's string-named feature methods (`def "…"()`), a Groovy spelling
-/// any class may use.
+/// Spock's string-named feature methods (`def "…"()`) and methods holding
+/// a labelled block, Groovy spellings any class may use.
 pub fn attributes_need_test_class(id: &str, language: &str) -> &'static [&'static str] {
     match (id, language) {
-        ("spock", "groovy") => &["string-named"],
+        ("spock", "groovy") => &["string-named", "block-labelled"],
         _ => NONE,
     }
 }
@@ -33801,6 +34323,36 @@ pub fn detect_calls_for(id: &str, language: &str) -> &'static [&'static str] {
         .map(|s| s.detect_calls)
         .unwrap_or(NONE)
 }
+
+/// Rules whose `detect_calls` are everyday words, evidence only when
+/// called with no receiver: `describe("x", …)` is a suite,
+/// `z.string().describe("x")` a schema's method. (The other tables name
+/// a library's own functions, which count through any receiver:
+/// `vim.api.nvim_create_autocmd`, `item.get_global_id()`.)
+pub fn detect_calls_bare_only(id: &str, language: &str) -> bool {
+    matches!(
+        (id, language),
+        ("js-test-globals", "javascript" | "typescript") | ("hubitat", "groovy")
+    )
+}
+
+/// A hook a file defines that proves its rule with no import, as
+/// (function, its one parameter, call it makes through that parameter):
+/// a Sphinx extension is a module whose `setup(app)` calls
+/// `app.connect(…)`, and need not import Sphinx.
+pub fn detect_hook(
+    id: &str,
+    language: &str,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    match (id, language) {
+        ("sphinx-extension", "python") => Some(("setup", "app", "app.connect")),
+        _ => None,
+    }
+}
+
+/// Languages whose module and namespace names ignore case, so an import
+/// matches a `detect` prefix whatever case either is written in.
+pub const IMPORTS_IGNORE_CASE: &[&str] = &["php", "powershell", "fortran", "vhdl"];
 
 /// Why a built-in rule cannot enumerate entries, if it cannot.
 pub fn gap_for(id: &str, language: &str) -> &'static str {
@@ -33931,6 +34483,10 @@ mod tests {
                     | "abaqus-user-subroutine"
                     | "ansys-user-material"
                     | "lsdyna-user-material"
+                    // `trap`, `complete -F` and `bind -x` are the shell's own
+                    // builtins: the call that hands the function over is
+                    // the evidence.
+                    | "bash-builtins"
                     // Lean attributes are core syntax, needing no import.
                     | "lean-ffi"
                     | "lean-attributes"
@@ -33976,6 +34532,7 @@ mod tests {
                 || !self_module_markers_for(s.id, s.language).is_empty()
                 || !member_sources_for(s.id, s.language).is_empty()
                 || !signature_methods_for(s.id, s.language).is_empty()
+                || !parameter_annotations_for(s.id, s.language).is_empty()
                 || !container_attributes_for(s.id, s.language).is_empty()
                 || !markup_kinds_for(s.id, s.language).is_empty()
                 || FILE_ROUTERS

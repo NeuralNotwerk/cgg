@@ -1,5 +1,7 @@
 # groovy
 
+> Changed after 0.21.0, against the notes below: `import a.B as C` and `import a.b.*` bind like a plain import, a call through a type imported from outside the tree is external, a call on an in-tree Java or Kotlin class binds its method (`cgg_resolve::jvm_calls`), a property read caps the Java accessor's dead finding at `medium`, and the plugin records packages and classes.
+>
 > Re-checked against 0.17.0 (2026-12-08): inheritance fan-out (`--dynamic-dispatch`, `--dead-code`) now resolves a base by package (read off the qualified name, since Groovy records no packages) and imports, and drops a pair whose parameter counts cannot meet (0.16.1); `-t json` edges below `high` carry an `uncertain` cause (0.17.0); imports stay file-level. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): properties get synthetic `getX`/`isX`/`setX` and common `groovy.transform` members are minted (0.15.0), `static {}`/instance `{}` blocks are `<clinit>`/`<instance-init>` callables, typed fields type their receivers (0.15.1), protobuf rpcs link to Groovy implementations, and `grails-quartz` and `hubitat` bring the rule count to 11.

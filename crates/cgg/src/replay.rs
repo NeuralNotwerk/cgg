@@ -17,8 +17,8 @@
 //! A saved graph is the *post-query* graph of the run that wrote it. If
 //! that run was filtered, the document is a subset and no amount of
 //! re-querying recovers what was pruned. That is detectable —
-//! `metrics.callables` counts the whole analysis while `callables` holds
-//! what survived — so it is detected and said out loud rather than left
+//! `metrics.before_query.callables` counts the whole analysis while
+//! `callables` holds what survived — so it is detected and said out loud rather than left
 //! for the caller to notice by getting fewer results than they expected.
 //!
 //! Options that need facts the document does not carry are refused, not
@@ -166,7 +166,14 @@ pub fn replay(opts: &RunOptions) -> Result<RunOutcome> {
     let mut events: Vec<AuditEvent> = Vec::new();
 
     let graph = load(path, &mut transcript, &mut events)?;
-    let metrics = graph.metrics.clone();
+    // The run's own: a saved graph's counts are the document's, the run's
+    // beside them when a query had narrowed it.
+    let metrics = graph
+        .metrics
+        .before_query
+        .as_deref()
+        .unwrap_or(&graph.metrics)
+        .clone();
 
     let (graph, query_stats, path_stats) = if opts.path_query() {
         let graph = query::apply_exclusions(
@@ -214,13 +221,14 @@ pub fn replay(opts: &RunOptions) -> Result<RunOutcome> {
             opts.max_paths, query_stats.paths_emitted,
         )));
     }
-    let graph = query::apply_exclusions(
+    let mut graph = query::apply_exclusions(
         &graph,
         &opts.exclude_partial,
         &opts.exclude_glob,
         &opts.exclude_regex,
     )
     .map_err(|e| anyhow::anyhow!(e))?;
+    crate::query_metrics(&mut graph);
 
     // Rollup levels below `file` key on a path *relative to the analysis
     // root*, and a replay was not given one — the invocation has no
@@ -361,7 +369,14 @@ fn load(
     // A saved graph whose own metrics outnumber its contents was already
     // narrowed. Re-querying it can only narrow it further, and a caller
     // who does not know that reads a partial answer as a complete one.
-    let analyzed = graph.metrics.callables;
+    // The run's count is under `before_query`; documents older than 0.22
+    // kept it in place of their own.
+    let analyzed = graph
+        .metrics
+        .before_query
+        .as_deref()
+        .unwrap_or(&graph.metrics)
+        .callables;
     let present = graph.callables.len() as u64;
     let source_filtered = analyzed > present;
     if source_filtered {

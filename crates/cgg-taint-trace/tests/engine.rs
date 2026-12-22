@@ -2748,7 +2748,9 @@ fn javascript_unrepresented_callback_is_not_a_complete_negative() {
         "js",
         "unknownRegistrar(function () { sink(source()); });",
     );
-    assert!(report.findings.is_empty(), "{report:#?}");
+    // The callback runs as part of the code handing it over, whatever else
+    // the file holds; the missing callable is still disclosed.
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
     assert!(
         report.stats.converged && !report.stats.complete,
         "{report:#?}"

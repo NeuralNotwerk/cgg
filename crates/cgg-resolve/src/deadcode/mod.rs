@@ -188,6 +188,20 @@ fn vis_token(node: &CallableNode) -> String {
     .to_string()
 }
 
+/// The property a Java accessor carries in Groovy and Kotlin: `size` of
+/// `getSize()`, `isSize()` and `setSize(n)`.
+fn bean_property(nd: &CallableNode) -> Option<String> {
+    let (rest, params) = [("get", 0), ("is", 0), ("set", 1)]
+        .iter()
+        .find_map(|(p, n)| Some((nd.simple_name.strip_prefix(p)?, *n)))?;
+    let mut chars = rest.chars();
+    let first = chars.next().filter(|c| c.is_uppercase())?;
+    if crate::type_hints::accepts_arity(&nd.signature_hint, params) == Some(false) {
+        return None;
+    }
+    Some(first.to_lowercase().chain(chars).collect())
+}
+
 /// The plugin's finer definition variant, keyed the way a node is
 /// located. Empty when the graph was read back without facts.
 fn def_variants(
@@ -801,8 +815,16 @@ pub fn analyze(
     // reflection screen (WS28b).
     let mut dyn_types: std::collections::HashSet<(&str, &str)> =
         std::collections::HashSet::new();
+    // Properties a Groovy or Kotlin file touches (`d.size`): a Java
+    // accessor of that name may run.
+    let mut bean_names: std::collections::HashSet<&str> =
+        std::collections::HashSet::new();
     for f in facts {
         for d in &f.dyn_uses {
+            if d.via == cgg_core::DYN_BEAN_PROPERTY {
+                bean_names.insert(d.name.as_str());
+                continue;
+            }
             if d.via == cgg_core::DYN_MEMBERS_OF {
                 dyn_types.insert((f.language.as_str(), d.name.as_str()));
                 continue;
@@ -1108,6 +1130,14 @@ pub fn analyze(
         {
             ev.push(Evidence::NameCollidesWithScreenedSite {
                 screen: "reflection".into(),
+                sites: 1,
+            });
+        }
+        if nd.language == "java"
+            && bean_property(nd).is_some_and(|p| bean_names.contains(p.as_str()))
+        {
+            ev.push(Evidence::NameCollidesWithScreenedSite {
+                screen: "bean-property".into(),
                 sites: 1,
             });
         }

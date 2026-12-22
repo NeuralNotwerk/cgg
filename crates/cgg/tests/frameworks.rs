@@ -3653,8 +3653,9 @@ fn an_unrecognised_annotation_of_a_detected_framework_caps_a_finding() {
          \x20 [Local] private static string Mine() => \"\";\n}\n\
          public class LocalAttribute : Attribute {}\n}\n",
     );
-    // Two outside namespaces could each hold `[Route]`, and `System`
-    // (interop's `DllImport`) is the platform's: neither caps.
+    // Two outside namespaces could each hold `[Route]`, one of them the
+    // framework's, so it caps; `System` (interop's `DllImport`) is the
+    // platform's and does not.
     write(
         d,
         "Mixed.cs",
@@ -3662,6 +3663,13 @@ fn an_unrecognised_annotation_of_a_detected_framework_caps_a_finding() {
          using Other.Lib;\nnamespace App {\npublic class Mixed {\n\
          \x20 [Route] private static string Routed() => \"\";\n\
          \x20 [DllImport(\"x\")] private static extern int Native();\n}\n}\n",
+    );
+    // No outside namespace is a detected framework's.
+    write(
+        d,
+        "Foreign.cs",
+        "using Other.Lib;\nusing Another.Lib;\nnamespace App {\npublic class F {\n\
+         \x20 [Mark] private static string Foreign() => \"\";\n}\n}\n",
     );
     // The one outside namespace is the framework's, but `DllImport` is
     // the platform's own interop attribute.
@@ -3679,7 +3687,7 @@ fn an_unrecognised_annotation_of_a_detected_framework_caps_a_finding() {
             .find(|(q, _, _)| q.ends_with(qn))
             .unwrap_or_else(|| panic!("no finding {qn}: {found:?}"))
     };
-    for qn in ["onEvent", "kHook", "sHook", "hidden", "Prompt"] {
+    for qn in ["onEvent", "kHook", "sHook", "hidden", "Prompt", "Routed"] {
         let (_, conf, ev) = get(qn);
         assert_ne!(conf, "high", "{qn}: {found:?}");
         assert!(
@@ -3688,7 +3696,7 @@ fn an_unrecognised_annotation_of_a_detected_framework_caps_a_finding() {
         );
     }
     for qn in [
-        "plain", "old", "marked", "wild", "Old", "Mine", "Routed", "Native",
+        "plain", "old", "marked", "wild", "Old", "Mine", "Native", "Foreign",
     ] {
         let (_, _, ev) = get(qn);
         assert!(
