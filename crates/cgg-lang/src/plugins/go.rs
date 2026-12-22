@@ -867,31 +867,6 @@ impl<'a> Walker<'a> {
                 return;
             }
             let type_name = type_name.trim_start_matches('*').to_string();
-            // `var x *jobs.Runner` in a function: a package's type, as `x :=
-            // &jobs.Runner{}` records it.
-            if let Some((pkg, name)) = type_name.split_once('.')
-                && let Some(block) = node.parent().filter(|p| p.kind() != "source_file")
-                && name.starts_with(char::is_uppercase)
-                && type_name
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
-                && !pkg.is_empty()
-            {
-                let mut nc = child.walk();
-                let names: Vec<String> = child
-                    .children_by_field_name("name", &mut nc)
-                    .map(|n| self.text(n).to_string())
-                    .collect();
-                for name in names {
-                    self.push_scoped_local(
-                        name,
-                        type_name.clone(),
-                        node.end_byte() as u32,
-                        block.end_byte() as u32,
-                    );
-                }
-                continue;
-            }
             if !type_name.starts_with(char::is_uppercase) {
                 return;
             }
@@ -968,11 +943,11 @@ impl<'a> Walker<'a> {
                     None
                 };
                 // A declared type holds only for a value built here (a
-                // call's result, a composite literal): `var f T =
+                // call's result, a composite literal, `nil`): `var f T =
                 // pkg.Func` holds a function, whose bare call is the
                 // function's (`member_aliases`), not a method of `T`.
                 let built = value.is_none_or(|v| {
-                    matches!(v.kind(), "call_expression" | "composite_literal")
+                    matches!(v.kind(), "call_expression" | "composite_literal" | "nil")
                         || (v.kind() == "unary_expression"
                             && v.child_by_field_name("operand")
                                 .is_some_and(|o| o.kind() == "composite_literal"))

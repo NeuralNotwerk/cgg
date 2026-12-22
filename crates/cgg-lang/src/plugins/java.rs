@@ -959,9 +959,14 @@ impl<'a> JavaWalker<'a> {
 
     fn record_local_type(&mut self, node: Node) {
         // local_variable_declaration -> type + variable_declarator…
-        let declared = node
-            .child_by_field_name("type")
-            .and_then(|t| self.declared_class(t));
+        // A local of a primitive or array type is recorded with no class,
+        // so that no other `x` of the file types it.
+        let written = node.child_by_field_name("type");
+        let declared = written.and_then(|t| self.declared_class(t)).or_else(|| {
+            (node.kind() == "local_variable_declaration"
+                && written.is_some_and(|t| self.text(t) != "var"))
+            .then(String::new)
+        });
         let mut c = node.walk();
         let vars: Vec<Node> = node
             .children(&mut c)

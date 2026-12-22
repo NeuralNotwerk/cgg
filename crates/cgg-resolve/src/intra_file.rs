@@ -1516,6 +1516,38 @@ pub fn link_file_with_cap(
                 .retain(|(_, d)| arity_admits(&d.signature_hint, &d.simple_name, a));
         }
 
+        // Rust: `use a::f as g; g()` calls `a::f`, and `use a::E as H`
+        // makes `H` that type: a `g` or `H` some other inline module of the
+        // file declares is not in scope by its bare name.
+        if facts.language == "rust"
+            && !candidates.is_empty()
+            && let Some(caller) = enclosing
+        {
+            let rh = rref.receiver_hint.as_str();
+            let written = if rh.is_empty() { &rref.name } else { rh };
+            let renamed = !written.contains("::")
+                && facts.imports.iter().any(|i| {
+                    i.alias == written
+                        && i.visible_at(rref.site_byte)
+                        && i.path.rsplit("::").next() != Some(written)
+                });
+            if renamed {
+                let caller_qn = facts.definitions[caller].qualified_name.as_str();
+                let in_scope = |qn: &str| {
+                    // The module declaring the function, or the type.
+                    let mut module = qn.rsplit_once("::").map_or("", |(m, _)| m);
+                    if !rh.is_empty() {
+                        module = module.rsplit_once("::").map_or("", |(m, _)| m);
+                    }
+                    module.is_empty()
+                        || caller_qn
+                            .strip_prefix(module)
+                            .is_some_and(|r| r.starts_with("::"))
+                };
+                candidates.retain(|(_, d)| in_scope(&d.qualified_name));
+            }
+        }
+
         // Elixir: a bare call reaches the calling module's own functions
         // and those of a module the file `import`s or `use`s — never
         // another module's function written further up the same file.

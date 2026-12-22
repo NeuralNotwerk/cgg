@@ -525,21 +525,20 @@ impl<'a> KtWalker<'a, '_> {
                 }
                 _ => None,
             })
-            .and_then(|ut| {
-                // `Outer.Inner` (a nested type) is an `Inner`; a package
-                // path (`okio.Buffer`) keeps its old reading, the head.
-                let ids: Vec<Node> = ut
-                    .children(&mut ut.walk())
+            // The path as written: `Outer.Inner`, `okio.Buffer`.
+            .map(|ut| {
+                ut.children(&mut ut.walk())
                     .filter(|c| c.kind() == "type_identifier")
-                    .collect();
-                let nested = ids
-                    .iter()
-                    .all(|n| self.text(*n).starts_with(char::is_uppercase));
-                if nested { ids.last() } else { ids.first() }.copied()
+                    .map(|n| self.text(n))
+                    .collect::<Vec<_>>()
+                    .join(".")
             })
-            .map(|n| self.text(n).to_string())
             .unwrap_or_default();
-        if !type_name.is_empty() && type_name.starts_with(char::is_uppercase) {
+        if type_name
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.starts_with(char::is_uppercase))
+        {
             self.facts.local_types.push(cgg_core::LocalType {
                 var_name,
                 type_name,
@@ -558,10 +557,11 @@ impl<'a> KtWalker<'a, '_> {
             let callee = call.child(0);
             if let Some(callee) = callee {
                 let callee_text = self.text(callee);
-                // Direct constructor: Foo(...)
-                if callee_text.starts_with(char::is_uppercase)
-                    && !callee_text.contains('.')
-                {
+                // Direct constructor: Foo(...), Outer.Inner(...)
+                if callee_text.split('.').all(|seg| {
+                    seg.starts_with(char::is_uppercase)
+                        && seg.chars().all(|c| c.is_alphanumeric() || c == '_')
+                }) {
                     self.facts.local_types.push(cgg_core::LocalType {
                         var_name,
                         type_name: callee_text.to_string(),

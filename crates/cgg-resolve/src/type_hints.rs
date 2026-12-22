@@ -994,14 +994,17 @@ pub fn propagate_types_with_returns(
 }
 
 /// `(language, owner)` for every definition with an owner, in the
-/// languages [`member_field_prefix`] covers: the owner's last segment,
+/// languages [`member_field_prefix`] covers, Kotlin and Python (whose
+/// untyped locals ask too): the owner's last segment,
 /// the name a field's declared type is written with.
 pub fn member_owner_index(
     all_facts: &[FileFacts],
 ) -> std::collections::HashSet<(String, String, String)> {
     let mut out = std::collections::HashSet::new();
     for facts in all_facts {
-        if member_field_prefix(&facts.language).is_none() {
+        if member_field_prefix(&facts.language).is_none()
+            && !matches!(facts.language.as_str(), "kotlin" | "python")
+        {
             continue;
         }
         for d in &facts.definitions {
@@ -2398,10 +2401,12 @@ fn propagate_file_types(
         // that type too.
         let mut scoped_reading = cpp || zig;
         // Java, Python, Groovy, C#, Kotlin: what the name is bound to at the site.
-        // Another function's local of the name says nothing about it
+        // Another function's local of the name is no declaration of it
         // (issue #44): a local or parameter bound here is typed by its own
-        // declaration or not at all, and an unbound name by a declaration
-        // outside every function.
+        // declaration, and an unbound name by one outside every function.
+        // A local whose declaration names no type (`val r = a.b()`, a
+        // lambda's `r ->`) keeps, as a guess, the one type every other `r`
+        // of the file is declared with, when that type has the member.
         let bound_here = std::cell::Cell::new(false);
         let scoped_or_file_level = || {
             if facts.locals.is_empty() {
@@ -2416,9 +2421,12 @@ fn propagate_file_types(
             ) {
                 BoundLocal::Typed(ty) => {
                     bound_here.set(true);
-                    Some(ty)
+                    (!ty.is_empty()).then_some(ty)
                 }
-                BoundLocal::Untyped => None,
+                BoundLocal::Untyped => agreed_local_type(facts, local_index_of(), rh)
+                    .filter(|ty| {
+                        return_types.field_type_known(&facts.language, ty, &rref.name)
+                    }),
                 BoundLocal::Free => file_level_types
                     .get_or_init(|| file_level_types_of(facts, local_index_of()))
                     .get(rh)
@@ -2513,6 +2521,7 @@ fn propagate_file_types(
             // (QL: `result` as the result type of the file's last
             // predicate).
             lookup_local_type(facts, &spans, rref.site_byte, rh)
+                .filter(|ty| !ty.is_empty())
                 .filter(|_| {
                     facts.local_types.iter().any(|lt| {
                         lt.var_name == rh
@@ -6310,7 +6319,8 @@ impl<'a> LocalIndex<'a> {
 
 /// What a bare name is bound to at a site (see [`bound_local`]).
 enum BoundLocal<'a> {
-    /// A local whose declaration names its type.
+    /// A local whose declaration names its type; empty when what it names
+    /// is no class (`int x`, `Foo[] x`).
     Typed(&'a str),
     /// A local or parameter whose type cgg does not know.
     Untyped,
@@ -6331,25 +6341,32 @@ fn bound_local<'a>(
     let Some(b) = locals.binding_decl_at(name, site) else {
         return BoundLocal::Free;
     };
-    // The binding's own declaration: it starts after the binding of the
-    // name declared before this one, and not after this one's scope.
-    let before = ix
-        .binds(name)
-        .iter()
-        .map(|x| x.decl_byte)
-        .filter(|d| *d < b.decl)
-        .max();
+    // The binding's own declaration starts where the binding's does, or
+    // inside it (`if (o instanceof T x)`), and before its scope.
     ix.types(name)
         .iter()
-        .filter(|lt| lt.scope_byte <= b.start && before.is_none_or(|p| p < lt.scope_byte))
+        .filter(|lt| b.decl <= lt.scope_byte && lt.scope_byte <= b.start)
         .max_by_key(|lt| lt.scope_byte)
-        .filter(|lt| {
-            !lt.type_name.is_empty()
-                && call_result_callee(&facts.language, &lt.type_name).is_none()
-        })
+        .filter(|lt| call_result_callee(&facts.language, &lt.type_name).is_none())
         .map_or(BoundLocal::Untyped, |lt| {
             BoundLocal::Typed(lt.type_name.as_str())
         })
+}
+
+/// The type every declaration of `name` in the file that names a class
+/// gives it, when they agree.
+fn agreed_local_type<'a>(
+    facts: &FileFacts,
+    ix: &LocalIndex<'a>,
+    name: &str,
+) -> Option<&'a str> {
+    let mut types = ix
+        .types(name)
+        .iter()
+        .map(|lt| lt.type_name.as_str())
+        .filter(|ty| !ty.is_empty() && call_result_callee(&facts.language, ty).is_none());
+    let first = types.next()?;
+    types.all(|t| t == first).then_some(first)
 }
 
 /// The types declared outside every function (fields, module-level names),
@@ -6390,7 +6407,8 @@ fn file_level_types_of<'a>(
         .local_types
         .iter()
         .filter(|lt| {
-            call_result_callee(&facts.language, &lt.type_name).is_none()
+            !lt.type_name.is_empty()
+                && call_result_callee(&facts.language, &lt.type_name).is_none()
                 && !ix
                     .binds(&lt.var_name)
                     .iter()
