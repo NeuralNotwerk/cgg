@@ -559,14 +559,7 @@ pub(crate) fn discover(
     user_matches: &[(String, CallableId)],
     framework_matches: &[(String, CallableId)],
 ) -> RootSet {
-    discover_with(
-        graph,
-        facts,
-        user_matches,
-        framework_matches,
-        &[],
-        &HashSet::new(),
-    )
+    discover_with(graph, facts, user_matches, framework_matches, &[])
 }
 
 /// [`discover`], with the top-level calls a resolver bound (see
@@ -577,7 +570,6 @@ pub(crate) fn discover_with(
     user_matches: &[(String, CallableId)],
     framework_matches: &[(String, CallableId)],
     top_level: &[crate::factories::TopLevelBinding],
-    copied: &HashSet<cgg_core::FileId>,
 ) -> RootSet {
     let mut set = RootSet::default();
     let mut seen: HashSet<CallableId> = HashSet::new();
@@ -761,7 +753,6 @@ pub(crate) fn discover_with(
                 })
         })
         .map(|f| f.file)
-        .chain(copied.iter().copied())
         .collect();
     let own_file = |u: &AuditUnresolvedCall| {
         u.src.is_none()
@@ -1587,8 +1578,7 @@ const JS_VENDOR_DIRS: &[&str] = &[
 ];
 
 /// A JS/TS file that is a library copied into the tree: under a
-/// [`JS_VENDOR_DIRS`] directory; one elsewhere is told by its own license
-/// (`ComponentRoots::copied_js_libraries`). (A minified copy of a project file, a
+/// [`JS_VENDOR_DIRS`] directory. (A minified copy of a project file, a
 /// `*.min.js` beside its source, calls what its source calls.)
 fn is_vendored_js(path: &std::path::Path) -> bool {
     path.components().any(|c| {

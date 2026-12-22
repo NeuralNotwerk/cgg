@@ -103,10 +103,6 @@ pub struct DeadCodeOptions {
     /// top-level roots, and the by-name top-level rule leaves their sites
     /// alone.
     pub top_level_calls: Vec<crate::factories::TopLevelBinding>,
-    /// JS/TS files of libraries copied into the tree
-    /// (`ComponentRoots::copied_js_libraries`): their top-level code
-    /// credits no project callable by name.
-    pub copied_libraries: std::collections::HashSet<cgg_core::FileId>,
 }
 
 /// Edges that count as "something uses this".
@@ -789,7 +785,6 @@ pub fn analyze(
         &opts.user_roots,
         &opts.framework_roots,
         &opts.top_level_calls,
-        &opts.copied_libraries,
     );
     let framework_annotations =
         annotations::FrameworkAnnotations::build(facts, &opts.framework_markers);
@@ -1470,7 +1465,6 @@ pub fn why_live(
         &opts.user_roots,
         &opts.framework_roots,
         &opts.top_level_calls,
-        &opts.copied_libraries,
     );
 
     let mut all_roots = root_set.production.clone();

@@ -2,7 +2,7 @@
 //! by a registration: container-built constructors, the members of a
 //! component or route object, file-convention exports, Angular template
 //! paths, Electron's main process, route objects' methods and prefixes,
-//! module-CDN specifiers; and libraries copied into the tree.
+//! and module-CDN specifiers.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -511,26 +511,4 @@ fn module_cdn_specifiers_name_their_package() {
     assert!(has(&e, "network::express::get(\"/x\")", "viaCdn"), "{e:?}");
     assert!(has(&e, "network::deno-http::viaStd", "viaStd"), "{e:?}");
     assert!(!e.iter().any(|(_, t)| t == "notAHandler"), "{e:?}");
-}
-
-/// A licensed directory that imports nothing of the project is a copy of
-/// a library: its top-level calls name its own functions.
-#[test]
-fn a_copied_library_credits_no_project_callable_by_name() {
-    let tmp = TempDir::new().unwrap();
-    let w = |rel: &str, body: &str| write(tmp.path(), rel, body);
-    w("LICENSE", "MIT\n");
-    w(
-        "src/app.js",
-        "export function own() {}\nexport function paid() {}\n",
-    );
-    w("public/js/grid/LICENSE.txt", "MIT\n");
-    w("public/js/grid/grid.js", "own();\nfunction own() {}\n");
-    // The project's own licensed directory imports the project.
-    w("ee/LICENSE", "Commercial\n");
-    w(
-        "ee/e.js",
-        "import '../src/app.js';\npaid();\nfunction paid() {}\n",
-    );
-    assert_eq!(dead(tmp.path()), BTreeSet::from(["own".to_string()]));
 }

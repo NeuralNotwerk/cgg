@@ -9,8 +9,7 @@
 //! (`cross_file`'s step 1d). The tree's own root license changes nothing:
 //! every file is inside it.
 
-use cgg_core::{FileFacts, FileId};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// The directories of a run that hold a license file.
@@ -49,59 +48,11 @@ impl ComponentRoots {
         }
     }
 
-    /// The JS/TS files of libraries copied into the tree: a component of
-    /// its own (a license file in its directory) beside other JS/TS files,
-    /// none of whose files imports anything but the component's own by a
-    /// relative path. A licensed directory of the project's own (an
-    /// `ee/`, a workspace package) imports the project or its packages.
-    pub fn copied_js_libraries(&self, facts: &[FileFacts]) -> HashSet<FileId> {
-        let js: Vec<&FileFacts> = facts
-            .iter()
-            .filter(|f| matches!(f.language.as_str(), "javascript" | "typescript"))
-            .collect();
-        let mut inside: HashMap<&Path, Vec<&FileFacts>> = HashMap::new();
-        for f in &js {
-            if let Some(root) = self.root_of(&f.path) {
-                inside.entry(root).or_default().push(f);
-            }
-        }
-        inside
-            .into_iter()
-            // The tree's own license holds every file.
-            .filter(|(root, _)| js.iter().any(|f| !f.path.starts_with(root)))
-            .filter(|(root, files)| {
-                files.iter().all(|f| {
-                    f.imports
-                        .iter()
-                        .filter(|i| i.kind != "local-export")
-                        .all(|i| stays_inside(root, &f.path, &i.path))
-                })
-            })
-            .flat_map(|(_, files)| files)
-            .map(|f| f.file)
-            .collect()
-    }
-
     /// Whether `inner` lies inside the innermost component holding
     /// `outer` (false when `outer` is in none).
     pub(crate) fn within(&self, outer: &Path, inner: &Path) -> bool {
         self.root_of(outer).is_some_and(|r| inner.starts_with(r))
     }
-}
-
-/// Whether an import of `spec` in `file` names a file under `root`.
-fn stays_inside(root: &Path, file: &Path, spec: &str) -> bool {
-    if !(spec.starts_with("./") || spec.starts_with("../")) {
-        return false;
-    }
-    let depth = file
-        .parent()
-        .and_then(|d| d.strip_prefix(root).ok())
-        .map_or(0, |d| d.components().count());
-    // Counting is enough: a path that leaves the root and names it again
-    // on the way back is written by nobody.
-    let ups = spec.split('/').take_while(|p| matches!(*p, "." | ".."));
-    ups.filter(|p| *p == "..").count() <= depth
 }
 
 /// A license file by name: `LICENSE`, `LICENCE`, `COPYING`, `COPYRIGHT`,
