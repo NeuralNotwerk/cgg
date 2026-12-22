@@ -79,6 +79,22 @@ impl DeadCodeConfigFile {
         let config: Self =
             toml::from_str(text).context("parsing dead-code configuration")?;
         for rule in &config.frameworks {
+            for f in &rule.fields {
+                if rule.language != "go" {
+                    anyhow::bail!(
+                        "framework `{}`: `fields` applies to language \"go\" only",
+                        rule.id
+                    );
+                }
+                if !f.split_once('.').is_some_and(|(t, n)| {
+                    !t.is_empty() && !n.is_empty() && !n.contains('.')
+                }) {
+                    anyhow::bail!(
+                        "framework `{}`: field `{f}` is not `Type.Field`",
+                        rule.id
+                    );
+                }
+            }
             for i in &rule.interfaces {
                 if rule.language != "go" {
                     anyhow::bail!(
@@ -311,7 +327,17 @@ mod tests {
     }
 
     #[test]
-    fn an_interface_that_cannot_be_read_is_an_error() {
+    fn a_go_type_matcher_that_cannot_be_read_is_an_error() {
+        let field = |language: &str, field: &str| {
+            DeadCodeConfigFile::parse(&format!(
+                "[[framework]]\nid = \"x\"\nlanguage = \"{language}\"\n\
+                 detect = [\"x\"]\nfields = [\"{field}\"]\n"
+            ))
+        };
+        assert!(field("go", "Command.RunE").is_ok());
+        for (language, f) in [("go", "RunE"), ("go", "a.B.C"), ("python", "A.b")] {
+            assert!(field(language, f).is_err(), "{language} {f}");
+        }
         let rule = |language: &str, interface: &str| {
             DeadCodeConfigFile::parse(&format!(
                 "[[framework]]\nid = \"x\"\nlanguage = \"{language}\"\n\

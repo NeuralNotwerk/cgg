@@ -2358,6 +2358,7 @@ attributes = ["endpoint"]     # shape A
 # base_types = ["BaseHandler"]      # shape D
 # methods    = ["handle"]           # which methods of those types
 # interfaces = ["Update/0 Draw/1"]  # Go: an interface's methods/parameter counts
+# fields     = ["Command.RunE"]     # Go: struct fields holding a handler function
 # node       = true                 # false = mark a root, mint no node
 ```
 

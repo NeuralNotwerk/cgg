@@ -24,6 +24,12 @@ use crate::modules::{go_import_names, go_result_type};
 use crate::spans::SpanIndex;
 use crate::type_hints::{enclosing_def, is_plain_ident};
 
+/// Where a definition starts.
+type At = (FileId, u32);
+/// A name, the function it is read in, and its binding's declaration and
+/// scope start.
+type ProbeKey = (String, Option<u32>, Option<(u32, u32)>);
+
 /// Levels of embedding searched for a promoted member.
 const EMBED_DEPTH: usize = 6;
 /// Copies and aliases followed one after another.
@@ -49,9 +55,9 @@ struct Package {
     name: String,
     types: HashMap<String, Decl>,
     /// Type → method → where it is declared (several under build tags).
-    methods: HashMap<String, HashMap<String, Vec<(FileId, u32)>>>,
+    methods: HashMap<String, HashMap<String, Vec<At>>>,
     /// Function → its declarations.
-    functions: HashMap<String, Vec<(FileId, u32)>>,
+    functions: HashMap<String, Vec<At>>,
     /// Function → its first result's type.
     results: HashMap<String, Written>,
     /// Package-level variable → its type; `None` when several disagree.
@@ -93,7 +99,7 @@ enum Member {
     Method {
         package: usize,
         owner: String,
-        defs: Vec<(FileId, u32)>,
+        defs: Vec<At>,
         certain: bool,
     },
     /// A field of this type.
@@ -362,9 +368,7 @@ impl GoTypes {
     /// Every type each embedding type embeds, itself or through one it
     /// embeds, nearest first; and, by position, which of these lists a
     /// method's receiver type has.
-    pub(crate) fn embedded_by_method(
-        &self,
-    ) -> (Vec<Vec<Embedded>>, HashMap<(FileId, u32), usize>) {
+    pub(crate) fn embedded_by_method(&self) -> (Vec<Vec<Embedded>>, HashMap<At, usize>) {
         let mut paths: HashMap<usize, &str> = HashMap::new();
         for (path, ps) in &self.by_path {
             for p in ps {
@@ -551,7 +555,7 @@ struct Handed {
 }
 
 enum Handler {
-    Function(Vec<(FileId, u32)>),
+    Function(Vec<At>),
     /// A method of the value's type.
     Method(Chain),
 }
@@ -628,7 +632,7 @@ struct Opener<'a> {
     spans: SpanIndex,
     /// One probe for each name, function and binding: what it is typed as
     /// does not change between its uses.
-    probes: HashMap<(String, Option<u32>, Option<(u32, u32)>), usize>,
+    probes: HashMap<ProbeKey, usize>,
     added: Vec<RefRecord>,
 }
 

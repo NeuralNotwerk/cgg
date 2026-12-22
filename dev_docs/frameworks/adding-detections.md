@@ -233,7 +233,10 @@ calls goes in `rules::INTERFACES` (`interfaces` in TOML) as
 `"Update/0 Draw/1 Layout/2"`: a type whose method set covers it, promoted
 methods included, enters those methods where its package carries the
 rule's evidence. Prefer it to `methods`, which enters every method of one
-name.
+name. A function handed over in a struct field (`cobra.Command{RunE: run}`,
+`e.HTTPErrorHandler = f`) is named in `rules::HANDLER_FIELDS` (`fields` in
+TOML) as `Command.RunE`; function literals and wrapped functions written
+there are not entered.
 
 A user rule is marked `FrameworkRule::user_authored` when `detect` is
 handed it, and gets every registrar guard that holds whatever library it
