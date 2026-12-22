@@ -169,6 +169,36 @@ mod tests {
 }
 
 #[test]
+fn a_rust_relative_path_is_read_from_the_calling_module() {
+    let g = graph(
+        &[
+            ("Cargo.toml", MANIFEST),
+            ("src/lib.rs", "mod foo;\nfn step() {}\n"),
+            ("src/foo/mod.rs", "fn step() {}\nmod bar;\n"),
+            (
+                "src/foo/bar.rs",
+                "fn step() {}
+fn a() { super::step(); }
+fn b() { super::super::step(); }
+fn c() { crate::step(); }
+struct S;
+impl S { fn m() { super::step(); self::step(); } }
+",
+            ),
+        ],
+        &[],
+    );
+    expect(&g, "x::foo::bar::a", &["x::foo::step@1 high"]);
+    expect(&g, "x::foo::bar::b", &["x::step@2 high"]);
+    expect(&g, "x::foo::bar::c", &["x::step@2 high"]);
+    expect(
+        &g,
+        "x::foo::bar::S::m",
+        &["x::foo::step@1 high", "x::foo::bar::step@1 high"],
+    );
+}
+
+#[test]
 fn rust_cfg_twins_are_bound_together() {
     let g = graph(
         &[
@@ -226,6 +256,47 @@ fn a_reexported_attribute_macro_is_no_call_target() {
         &[],
     );
     expect(&g, "w::c", &[]);
+}
+
+#[test]
+fn a_rust_import_beats_a_same_named_type_the_crate_reexports() {
+    let g = graph(
+        &[
+            (
+                "a/Cargo.toml",
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\n",
+            ),
+            ("a/src/lib.rs", "pub mod client;\n"),
+            (
+                "a/src/client/mod.rs",
+                "mod cfg;\npub use self::cfg::{Cc, Dd};\n",
+            ),
+            (
+                "a/src/client/cfg.rs",
+                "pub struct Cc;\nimpl Cc { pub(super) fn new(x: u8) -> Self { Cc } }\n\
+                 pub struct Dd;\nimpl Dd { pub fn new() -> Self { Dd } }\n",
+            ),
+            (
+                "a/tests/c.rs",
+                "use b::sch::Cc;\nfn t() { Cc::new(); }\n\
+                 fn u() { use b::sch::Cc; Cc::new(); }\n\
+                 fn v() { use tokio::x::Cc as Out; use tokio::x::Dd; Out::new(); Dd::new(); }\n",
+            ),
+            (
+                "b/Cargo.toml",
+                "[package]\nname = \"b\"\nversion = \"0.1.0\"\n",
+            ),
+            ("b/src/lib.rs", "pub mod sch;\n"),
+            (
+                "b/src/sch/mod.rs",
+                "pub struct Cc;\nimpl Cc { pub fn new() -> Self { Cc } }\n",
+            ),
+        ],
+        &[],
+    );
+    expect(&g, "a::tests::c::t", &["b::sch::Cc::new@2 high"]);
+    expect(&g, "a::tests::c::u", &["b::sch::Cc::new@2 high"]);
+    expect(&g, "a::tests::c::v", &[]);
 }
 
 #[test]

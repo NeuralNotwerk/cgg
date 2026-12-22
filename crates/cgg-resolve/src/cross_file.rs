@@ -673,18 +673,6 @@ impl CopyScope<'_> {
     }
 }
 
-/// The copies of `cid`'s qualified name a path lookup means. `by_qn`
-/// keeps one callable per qualified name, the one indexed last, so an
-/// exact path (`Util.go()`) written against a class copied into several
-/// directories bound whichever copy came last.
-///
-/// A name one file carries is `cid` itself (an overload set is expanded
-/// later). Carriers in files of different packages are distinct
-/// declarations, not copies: only those whose package the caller sees
-/// (its own, or one it imports) remain, and when that settles nothing the
-/// lookup's own answer stands. Copies — one package, or none declared —
-/// narrow to the group nearest the caller (`nearest_class_copies`); a
-/// tie, or a nearest group over the fan-out cap, is ambiguous (`None`).
 /// A Rust callable and its `#[cfg]` twins: every callable of the same
 /// file and qualified name (`by_qn` keeps one of them). Bound together,
 /// as an overload set, never one picked by indexing order.
@@ -726,6 +714,18 @@ fn rust_cfg_twins(
     twins
 }
 
+/// The copies of `cid`'s qualified name a path lookup means. `by_qn`
+/// keeps one callable per qualified name, the one indexed last, so an
+/// exact path (`Util.go()`) written against a class copied into several
+/// directories bound whichever copy came last.
+///
+/// A name one file carries is `cid` itself (an overload set is expanded
+/// later). Carriers in files of different packages are distinct
+/// declarations, not copies: only those whose package the caller sees
+/// (its own, or one it imports) remain, and when that settles nothing the
+/// lookup's own answer stands. Copies — one package, or none declared —
+/// narrow to the group nearest the caller (`nearest_class_copies`); a
+/// tie, or a nearest group over the fan-out cap, is ambiguous (`None`).
 fn qn_copies_near(
     graph: &Graph,
     cid: CallableId,
@@ -1483,27 +1483,13 @@ pub const DEFAULT_FANOUT_CAP: usize = 5;
 /// resolve `self::`/`super::` in that file's own `use`/`pub use`
 /// imports back to a workspace-qualified path.
 ///
-/// The Rust plugin (`rust.rs`) does not put the module path on
-/// `FileFacts` directly — only the crate root, as a synthetic
-/// `"crate-root"` import. This recovers it from the file's own
-/// definitions: every definition's `qualified_name` is
-/// `crate_root::mod_a::mod_b::(Type::)leaf`, so the longest common
-/// prefix across all of them, with each one's own leaf dropped, is the
-/// module (and, for a file whose definitions all live in one `impl`
-/// block, the type) that `self`/`super` are relative to. A file with no
-/// definitions of its own (a re-export-only `lib.rs`) falls back to the
-/// crate root, same as `self::x` meaning `crate::x` there.
-///
-/// **Known limitation, stated so it is not mistaken for a bug later.**
-/// The single-`impl` case yields `module::Type` where the module alone
-/// was wanted, so a `self::`-relative `use` in such a file rewrites to
-/// a path that matches nothing. It fails *closed* — the import simply
-/// does not resolve and no edge is invented — which is why it is not
-/// fixed here: a fix (drop a trailing UpperCamelCase segment — reliable
-/// in Rust because `non_camel_case_types` keeps types that shape and
-/// `non_snake_case` keeps modules lowercase) changes the
-/// resolved edge set, and that belongs in a change measured on its
-/// own rather than folded into this one.
+/// The Rust plugin states it (`FileFacts::module_path`). Facts without it
+/// recover it from the file's own definitions: every definition's
+/// `qualified_name` is `crate_root::mod_a::mod_b::(Type::)leaf`, so the
+/// longest common prefix across all of them, with each one's own leaf
+/// dropped, is the module (or, for a file of one `impl` block, the type: a
+/// `self::` import then matches nothing). A file with no definitions of its
+/// own falls back to the crate root.
 fn rust_own_module(facts: &FileFacts, crate_root: &str) -> String {
     if let Some(m) = facts.module_path.as_deref().filter(|m| !m.is_empty()) {
         return m.to_string();
@@ -4003,77 +3989,110 @@ pub fn resolve(
                 let mut by_name = false;
                 let mut instance_guess = false;
                 let super_recv = is_super_receiver(&lang, &r.receiver_hint);
-                let resolved = try_resolve_ref(
-                    graph,
-                    facts.file,
-                    &lang,
-                    r,
-                    &heads,
-                    &vocab,
-                    &mut external,
-                    &direct_imports,
-                    &module_aliases,
-                    &unqualified_prefixes,
-                    file_has_scoped,
-                    &scoped_simple,
-                    &module_files,
-                    &by_qn,
-                    &by_simple,
-                    &by_owner_method,
-                    &by_full_owner_method,
-                    &std_owner_trait_impls,
-                    &reexports,
-                    &bases_by_owner,
-                    &base_paths_by_owner,
-                    &ql_scope,
-                    &derived_by_base,
-                    &zig_packages,
-                    &known_owners,
-                    &stub_ids,
-                    &signatures,
-                    &var_types,
-                    caller_qn,
-                    enclosing,
-                    fanout_cap,
-                    &rust_path_heads,
-                    &workspace_owner_names,
-                    &class_record_langs,
-                    &own_bases,
-                    &super_chains,
-                    &kotlin_extensions,
-                    &modix,
-                    &file_mods,
-                    &libix,
-                    &phpix,
-                    &scala_wild,
-                    &qn_collisions,
-                    &multi_file_qns,
-                    &file_pkgs,
-                    &overloads,
-                    &unique_owners,
-                    &mut refused_module,
-                    &mut module_certain,
-                    &mut capped,
-                    &mut no_ctor,
-                    &mut fanout_rec,
-                    components,
-                    &mut by_name,
-                    &mut instance_guess,
-                )
-                .and_then(|cids| {
-                    if super_recv {
-                        without_own_class(
-                            graph,
-                            &lang,
-                            &r.name,
-                            caller_qn,
-                            &by_owner_method,
-                            cids,
-                        )
-                    } else {
-                        Some(cids)
+                // Rust: `super::f()`, `super::super::x::f()`, `self::f()` and
+                // `crate::x::f()` name one path, read from the module the
+                // call is written in: a method's own path would count its
+                // type as a module.
+                let anchored = match (&rust_crate_root, &rust_module_for_use) {
+                    (Some(root), Some(own))
+                        if r.path_receiver
+                            && matches!(
+                                r.receiver_hint.split("::").next(),
+                                Some("super" | "self" | "crate")
+                            ) =>
+                    {
+                        let path = rust_inline
+                            .as_ref()
+                            .and_then(|m| m.receiver_path(&r.receiver_hint, r.site_byte))
+                            .unwrap_or_else(|| {
+                                rewrite_rust_use_path(&r.receiver_hint, root, own)
+                            });
+                        let qn = format!("{path}::{}", r.name);
+                        lookup_with_reexports(&lang, &qn, &by_qn, &reexports)
+                            .map(|c| rust_cfg_twins(graph, c, &by_full_owner_method))
                     }
-                });
+                    _ => None,
+                };
+                if let Some([one]) = anchored.as_deref() {
+                    module_certain = graph.callables.get(one).is_some_and(|n| {
+                        !qn_collisions
+                            .contains(&(n.language.clone(), n.qualified_name.clone()))
+                    });
+                }
+                let resolved = anchored
+                    .or_else(|| {
+                        try_resolve_ref(
+                            graph,
+                            facts.file,
+                            &lang,
+                            r,
+                            &heads,
+                            &vocab,
+                            &mut external,
+                            &direct_imports,
+                            &module_aliases,
+                            &unqualified_prefixes,
+                            file_has_scoped,
+                            &scoped_simple,
+                            &module_files,
+                            &by_qn,
+                            &by_simple,
+                            &by_owner_method,
+                            &by_full_owner_method,
+                            &std_owner_trait_impls,
+                            &reexports,
+                            &bases_by_owner,
+                            &base_paths_by_owner,
+                            &ql_scope,
+                            &derived_by_base,
+                            &zig_packages,
+                            &known_owners,
+                            &stub_ids,
+                            &signatures,
+                            &var_types,
+                            caller_qn,
+                            enclosing,
+                            fanout_cap,
+                            &rust_path_heads,
+                            &workspace_owner_names,
+                            &class_record_langs,
+                            &own_bases,
+                            &super_chains,
+                            &kotlin_extensions,
+                            &modix,
+                            &file_mods,
+                            &libix,
+                            &phpix,
+                            &scala_wild,
+                            &qn_collisions,
+                            &multi_file_qns,
+                            &file_pkgs,
+                            &overloads,
+                            &unique_owners,
+                            &mut refused_module,
+                            &mut module_certain,
+                            &mut capped,
+                            &mut no_ctor,
+                            &mut fanout_rec,
+                            components,
+                            &mut by_name,
+                            &mut instance_guess,
+                        )
+                    })
+                    .and_then(|cids| {
+                        if super_recv {
+                            without_own_class(
+                                graph,
+                                &lang,
+                                &r.name,
+                                caller_qn,
+                                &by_owner_method,
+                                cids,
+                            )
+                        } else {
+                            Some(cids)
+                        }
+                    });
                 // QL: a type, a module or a predicate is only in scope
                 // through the caller's imports. Every language's library
                 // declares an `Expr` with a `getType`; the one the caller
@@ -12038,7 +12057,30 @@ fn try_resolve_ref(
             // until we hit a match. Shortest prefix first (just the
             // crate) is the most common hit. Limit to `::` joiner —
             // dot-joined languages don't have this resolution rule.
+            //
+            // A head the file's own `use` names is that item: the import
+            // step below binds it, never a same-named one of this crate.
+            // One of a crate outside the tree is no item of this crate.
+            let head_imported = lang == "rust"
+                && rh.split("::").next().is_some_and(|first| {
+                    direct_imports.get(first).is_some_and(|qns| {
+                        let rest = rh.strip_prefix(first).unwrap_or("");
+                        qns.iter().any(|base| {
+                            let path = format!("{base}{rest}::{}", r.name);
+                            lookup_with_reexports(lang, &path, by_qn, reexports).is_some()
+                        })
+                    }) || rust_external_import(
+                        first,
+                        rust_path_heads,
+                        workspace_owner_names,
+                        direct_imports,
+                        module_aliases,
+                        caller_qn,
+                    )
+                    .is_some()
+                });
             if lang == "rust"
+                && !head_imported
                 && let Some(qn) = caller_qn
             {
                 let segs: Vec<&str> = qn.split("::").collect();
@@ -12072,9 +12114,18 @@ fn try_resolve_ref(
             {
                 // The one path the file imports the head by, looked up
                 // exactly: what the import names, not a match by name.
-                let one_import = qns.len() == 1;
+                // Rust: a file and a block of it may both `use` one item.
+                let rest = rh.strip_prefix(first).unwrap_or("");
+                let one_import = qns.len() == 1
+                    || lang == "rust" && {
+                        let mut hits = qns.iter().map(|base| {
+                            let path = format!("{base}{rest}::{}", r.name);
+                            lookup_with_reexports(lang, &path, by_qn, reexports)
+                        });
+                        let one = hits.next().flatten();
+                        one.is_some() && hits.all(|h| h == one)
+                    };
                 for base in qns {
-                    let rest = rh.strip_prefix(first).unwrap_or("");
                     let rewritten_colon =
                         format!("{base}{}::{}", rest.replace('.', "::"), r.name);
                     let rewritten_dot = format!("{base}{rest}.{}", r.name);
