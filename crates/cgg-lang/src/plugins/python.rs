@@ -413,6 +413,7 @@ impl<'a> Walker<'a> {
                 self.walk_children(node);
                 self.drop_rebound_container_fields();
                 self.emit_instance_field_types();
+                self.emit_parameter_field_types(node);
                 self.emit_callable_field_aliases();
                 self.class_callable_fields.pop();
                 self.class_field_types.pop();
@@ -1721,6 +1722,47 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// `self.repo = repo` with a parameter `repo: Repo`: the field's type,
+    /// for a field nothing else types and every assignment of the class
+    /// agrees on (`None` aside), as a [`cgg_core::FIELD_VALUE_SUFFIX`]
+    /// local type of each method.
+    fn emit_parameter_field_types(&mut self, class: Node) {
+        let class_qn = self.scope.join(".");
+        let typed = self.class_field_types.last();
+        let annotated = self.class_field_annotated.last();
+        let fields: Vec<(String, String)> = parameter_field_types(class, self.source)
+            .into_iter()
+            .filter(|(f, _)| {
+                !typed.is_some_and(|t| t.contains_key(f))
+                    && !annotated.is_some_and(|a| a.contains(f))
+            })
+            .collect();
+        if fields.is_empty() || class_qn.is_empty() {
+            return;
+        }
+        let starts: Vec<u32> = self
+            .facts
+            .definitions
+            .iter()
+            .filter(|d| {
+                d.qualified_name
+                    .rsplit_once('.')
+                    .is_some_and(|(owner, _)| owner == class_qn)
+            })
+            .map(|d| d.start_byte)
+            .collect();
+        for scope_byte in starts {
+            for (field, ty) in &fields {
+                self.facts.local_types.push(LocalType {
+                    var_name: format!("self.{field}{}", cgg_core::FIELD_VALUE_SUFFIX),
+                    type_name: ty.clone(),
+                    scope_byte,
+                    type_module: String::new(),
+                });
+            }
+        }
+    }
+
     fn named_lambda(&mut self, node: Node) -> Option<DefRecord> {
         // expression_statement -> assignment (left, right=lambda)
         let assignment = node.named_child(0)?;
@@ -2084,6 +2126,100 @@ fn apply_curried_decorators(
 
 fn starts_uppercase(s: &str) -> bool {
     cgg_core::looks_like_type_name(s)
+}
+
+/// The fields `class`'s methods assign from an annotated parameter and
+/// from nothing else but `None`, with the annotation (`ak.Producer`).
+fn parameter_field_types(class: Node, source: &[u8]) -> BTreeMap<String, String> {
+    let text = |n: Node| n.utf8_text(source).unwrap_or("");
+    // Field → its type; `None` once an assignment says something else.
+    let mut fields: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut stack: Vec<(Node, Option<Node>)> = class
+        .child_by_field_name("body")
+        .map(|b| (b, None))
+        .into_iter()
+        .collect();
+    while let Some((n, func)) = stack.pop() {
+        let mut c = n.walk();
+        for k in n.named_children(&mut c) {
+            match k.kind() {
+                "class_definition" | "lambda" => continue,
+                "function_definition" => {
+                    stack.push((k, Some(k)));
+                    continue;
+                }
+                _ => stack.push((k, func)),
+            }
+            if !matches!(k.kind(), "assignment" | "augmented_assignment") {
+                continue;
+            }
+            let Some(left) = k.child_by_field_name("left") else {
+                continue;
+            };
+            let mut lc = left.walk();
+            let targets: Vec<Node> = if left.kind() == "attribute" {
+                vec![left]
+            } else {
+                left.named_children(&mut lc).collect()
+            };
+            let right = k.child_by_field_name("right");
+            for t in targets {
+                let (Some(obj), Some(attr)) = (
+                    t.child_by_field_name("object"),
+                    t.child_by_field_name("attribute"),
+                ) else {
+                    continue;
+                };
+                if text(obj) != "self" {
+                    continue;
+                }
+                if right.is_some_and(|r| r.kind() == "none") {
+                    continue;
+                }
+                let ty = right
+                    .filter(|r| {
+                        r.kind() == "identifier"
+                            && k.kind() == "assignment"
+                            && left.kind() == "attribute"
+                    })
+                    .zip(func)
+                    .filter(|(r, f)| python_binding_count(*f, text(*r), source) == 1)
+                    .and_then(|(r, f)| parameter_annotation(f, text(r), source));
+                fields
+                    .entry(text(attr).to_string())
+                    .and_modify(|have| {
+                        if *have != ty {
+                            *have = None;
+                        }
+                    })
+                    .or_insert(ty);
+            }
+        }
+    }
+    fields
+        .into_iter()
+        .filter_map(|(f, t)| t.map(|t| (f, t)))
+        .collect()
+}
+
+/// The class `func` annotates its parameter `name` with, qualifier kept.
+fn parameter_annotation(func: Node, name: &str, source: &[u8]) -> Option<String> {
+    let params = func.child_by_field_name("parameters")?;
+    let mut c = params.walk();
+    let param = params.named_children(&mut c).find(|p| {
+        let id = p.child_by_field_name("name").or_else(|| p.named_child(0));
+        matches!(p.kind(), "typed_parameter" | "typed_default_parameter")
+            && id.is_some_and(|i| {
+                i.kind() == "identifier" && i.utf8_text(source) == Ok(name)
+            })
+    })?;
+    let raw = param.child_by_field_name("type")?.utf8_text(source).ok()?;
+    let ty = cgg_core::declared_type("python", raw)?.trim();
+    let plain = ty
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'));
+    (plain && starts_uppercase(ty.rsplit('.').next().unwrap_or(ty)))
+        .then(|| ty.to_string())
 }
 
 /// How many times `func` (its parameters and body, nested functions

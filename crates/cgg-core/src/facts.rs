@@ -2015,6 +2015,13 @@ pub const DEREF_SUFFIX: &str = "#deref";
 /// `self.cache.take()` is never read as a call on `Cache`.
 pub const OPTION_PAYLOAD_SUFFIX: &str = "#some";
 
+/// Suffix of a [`LocalType::var_name`] typing a Python or JS/TS field by
+/// what its class assigns it (`self.repo = repo` with a parameter
+/// `repo: Repo`, `this.repo = new Repo()`) or by a type written through a
+/// namespace import (`ak.Producer`). Read only where that type comes from
+/// outside the tree; for any other the field stays untyped.
+pub const FIELD_VALUE_SUFFIX: &str = "#value";
+
 /// [`LocalType::type_name`] of an assignment to a JS/TS `let`/`var`
 /// local declared from a construction: the local may hold another value
 /// from there on, so the construction no longer types it anywhere in its

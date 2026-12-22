@@ -1377,7 +1377,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .with_member_owners(cgg_resolve::type_hints::member_owner_index(&all_facts))
         .with_member_bases(class_bases.clone())
         .with_groovy_scripts(cgg_resolve::type_hints::groovy_script_functions(&all_facts))
-        .with_rust_methods(cgg_resolve::type_hints::rust_method_index(&all_facts));
+        .with_rust_methods(cgg_resolve::type_hints::rust_method_index(&all_facts))
+        .with_outside_types(cgg_resolve::heads::outside_types(&graph, &all_facts));
     // A field a class inherits from an in-tree base types its calls like
     // one the class declares (`this.svc.find()` in a subclass).
     cgg_resolve::type_hints::inherit_member_fields(&mut all_facts, &class_bases);

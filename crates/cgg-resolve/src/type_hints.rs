@@ -14,6 +14,7 @@
 //! `Foo::method` / `Foo.method`.
 
 use crate::spans::SpanIndex;
+use cgg_core::FIELD_VALUE_SUFFIX;
 use cgg_core::{
     DEREF_SUFFIX, DefRecord, FileFacts, last_scope_segment, template_pointee,
 };
@@ -66,6 +67,9 @@ pub struct ReturnTypeIndex<'a> {
     /// Rust methods by owner and name, with what each returns
     /// ([`rust_method_index`]).
     rust_methods: RustMethodIndex,
+    /// The field types each file takes from outside the tree
+    /// ([`crate::heads::outside_types`]).
+    outside: crate::heads::OutsideTypes,
 }
 
 /// JS/TS classes and interfaces by simple name: the members each declares
@@ -187,6 +191,29 @@ impl<'a> ReturnTypeIndex<'a> {
     pub fn with_rust_methods(mut self, idx: RustMethodIndex) -> Self {
         self.rust_methods = idx;
         self
+    }
+
+    /// With the run's outside field types ([`crate::heads::outside_types`]).
+    pub fn with_outside_types(mut self, idx: crate::heads::OutsideTypes) -> Self {
+        self.outside = idx;
+        self
+    }
+
+    /// Whether `member`, called on a field declared `ty` in `file`, is an
+    /// outside type's: `ty` comes from outside the tree and no in-tree
+    /// class names it as a base (the field could hold that class).
+    fn field_type_outside(
+        &self,
+        file: cgg_core::ids::FileId,
+        language: &str,
+        ty: &str,
+        member: &str,
+    ) -> bool {
+        self.outside.leaves(file, language, ty, member)
+            && !self.base_names.contains(&(
+                language.to_string(),
+                ty.rsplit('.').next().unwrap_or(ty).to_string(),
+            ))
     }
 
     /// With the run's member owners ([`member_owner_index`]).
@@ -314,6 +341,7 @@ impl<'a> ReturnTypeIndex<'a> {
             base_names: Default::default(),
             groovy_scripts: Default::default(),
             rust_methods: Default::default(),
+            outside: Default::default(),
         }
     }
 
@@ -1146,7 +1174,7 @@ fn def_owner_bare(d: &cgg_core::DefRecord) -> Option<&str> {
 /// fields [`inherit_member_fields`] reads: the per-method field languages
 /// ([`member_field_prefix`]), and Python and JS/TS, whose plugins record
 /// `self.`/`this.` fields per method of the class themselves.
-fn inherited_field_prefix(language: &str) -> Option<&'static str> {
+pub(crate) fn inherited_field_prefix(language: &str) -> Option<&'static str> {
     member_field_prefix(language).or(match language {
         "python" => Some("self."),
         "javascript" | "typescript" => Some("this."),
@@ -2270,7 +2298,28 @@ fn propagate_file_types(
                 && let Some(&ty) = self_field_map.get(&(enc.start_byte, rh))
                 && (!js || return_types.ts_classes.field_call_typable(ty, &rref.name))
                 && (member_prefix.is_none()
-                    || return_types.field_type_known(&facts.language, ty, &rref.name))
+                    || return_types.field_type_known(&facts.language, ty, &rref.name)
+                    || return_types.field_type_outside(
+                        facts.file,
+                        &facts.language,
+                        ty,
+                        &rref.name,
+                    ))
+            {
+                rewrites.push((i, ty.to_string()));
+                continue;
+            }
+            // Python, JS/TS, Groovy: a type the values the class gives the
+            // field name, read only when it comes from outside the tree.
+            if let Some(enc) = enclosing_def(facts, &spans, rref.site_byte)
+                && let Some(&ty) = self_field_map
+                    .get(&(enc.start_byte, format!("{rh}{FIELD_VALUE_SUFFIX}").as_str()))
+                && return_types.field_type_outside(
+                    facts.file,
+                    &facts.language,
+                    ty,
+                    &rref.name,
+                )
             {
                 rewrites.push((i, ty.to_string()));
                 continue;
@@ -2440,15 +2489,27 @@ fn propagate_file_types(
                     .filter(|t| t.starts_with(char::is_uppercase))
                     .map(String::as_str)
             } else {
-                member_prefix
-                    .and_then(|p| {
-                        self_field_map
-                            .get(&(enc.start_byte, format!("{p}{rh}").as_str()))
-                            .copied()
-                    })
-                    .filter(|ty| {
-                        return_types.field_type_known(&facts.language, ty, &rref.name)
-                    })
+                member_prefix.and_then(|p| {
+                    let read = |key: String| {
+                        self_field_map.get(&(enc.start_byte, key.as_str())).copied()
+                    };
+                    let outside = |ty: &&str| {
+                        return_types.field_type_outside(
+                            facts.file,
+                            &facts.language,
+                            ty,
+                            &rref.name,
+                        )
+                    };
+                    read(format!("{p}{rh}"))
+                        .filter(|ty| {
+                            return_types.field_type_known(&facts.language, ty, &rref.name)
+                                || outside(ty)
+                        })
+                        .or_else(|| {
+                            read(format!("{p}{rh}{FIELD_VALUE_SUFFIX}")).filter(outside)
+                        })
+                })
             };
             let typed_local = || {
                 facts.local_types.iter().any(|lt| {

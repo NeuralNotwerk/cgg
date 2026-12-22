@@ -25,7 +25,7 @@ pub mod ffi;
 pub mod frameworks;
 pub mod go_iface;
 pub mod handoffs;
-mod heads;
+pub mod heads;
 pub mod intra_file;
 mod libscope;
 mod modules;

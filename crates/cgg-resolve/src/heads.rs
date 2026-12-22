@@ -121,6 +121,14 @@ pub(crate) struct WorkspaceVocab {
     /// of the tree is (`vim/lsp.lua` is `vim.lsp`): the parts of a host's
     /// table the tree supplies.
     lua_host_supplied: HashSet<String>,
+    /// Dart, Swift: every type the tree declares or extends, by language.
+    declared_types: HashMap<String, HashSet<String>>,
+    /// Dart: every analyzed file's path in the tree. Swift: every
+    /// directory name of one (a module is a directory).
+    dart_files: Vec<String>,
+    swift_dirs: HashSet<String>,
+    /// C#: every type the tree declares.
+    cs_types: HashSet<String>,
 }
 
 impl WorkspaceVocab {
@@ -228,6 +236,39 @@ impl WorkspaceVocab {
                         v.jvm_segments.extend(p.split('.').map(str::to_string));
                     }
                 }
+                // The plugin records no `package`: the lowercase segments a
+                // type's qualified name starts with.
+                "groovy" => {
+                    for d in &f.definitions {
+                        let pkg = jvm_package_of(&d.qualified_name);
+                        if pkg.is_empty() || v.jvm_packages.contains(pkg) {
+                            continue;
+                        }
+                        v.jvm_segments.extend(pkg.split('.').map(str::to_string));
+                        v.jvm_packages.insert(pkg.to_string());
+                        insert_prefixes(pkg, &mut v.jvm_prefixes);
+                    }
+                }
+                "dart" | "swift" => {
+                    let types = v.declared_types.entry(f.language.clone()).or_default();
+                    for r in &f.view_refs {
+                        if r.kind == cgg_lang::plugins::CLASS_BASES_KIND {
+                            types.extend(r.name.split(['.', ':']).map(str::to_string));
+                        }
+                    }
+                    for d in &f.definitions {
+                        types.extend(
+                            d.qualified_name.split(['.', ':']).map(str::to_string),
+                        );
+                    }
+                    types.extend(f.type_aliases.iter().map(|a| a.name.clone()));
+                    let path = tree(f);
+                    if f.language == "dart" {
+                        v.dart_files.push(path.to_string_lossy().replace('\\', "/"));
+                    } else if let Some(dir) = path.parent() {
+                        v.swift_dirs.extend(normal_components(dir));
+                    }
+                }
                 "java" | "kotlin" => {
                     for p in &f.packages {
                         v.jvm_segments.extend(p.split('.').map(str::to_string));
@@ -239,6 +280,13 @@ impl WorkspaceVocab {
                     }
                 }
                 "csharp" => {
+                    for c in &f.classes {
+                        v.cs_types.insert(bare_type(&c.class_qn).to_string());
+                    }
+                    for d in &f.definitions {
+                        v.cs_types
+                            .extend(d.qualified_name.split('.').map(str::to_string));
+                    }
                     v.cs_declared.extend(f.packages.iter().cloned());
                     for ns in &f.packages {
                         insert_prefixes(ns, &mut v.cs_prefixes);
@@ -479,6 +527,21 @@ impl WorkspaceVocab {
         false
     }
 
+    /// Dart: whether a `package:` URI can name a file of the tree
+    /// (`package:app/src/a.dart` for `lib/src/a.dart`).
+    fn dart_workspace(&self, uri: &str) -> bool {
+        let Some((_, file)) = uri
+            .strip_prefix("package:")
+            .and_then(|rest| rest.split_once('/'))
+        else {
+            return !uri.starts_with("dart:");
+        };
+        self.dart_files.iter().any(|p| {
+            p.strip_suffix(file)
+                .is_some_and(|dir| dir.is_empty() || dir.ends_with('/'))
+        })
+    }
+
     /// A C# namespace or type path (`A.B` / `A.B.Type`) is the tree's when
     /// some prefix of it is a declared namespace, or it is the ancestor of
     /// one.
@@ -494,6 +557,113 @@ impl WorkspaceVocab {
             cut = head;
         }
         false
+    }
+}
+
+/// A qualified type name's last segment.
+fn bare_type(qn: &str) -> &str {
+    qn.rsplit(['.', ':', '\\']).next().unwrap_or(qn)
+}
+
+/// The field types of each file that come from outside the tree, and the
+/// in-tree extension methods a value of one can still take.
+#[derive(Debug, Default)]
+pub struct OutsideTypes {
+    /// File → the types its fields are declared with, as recorded
+    /// (`Tmpl`, `ak.Producer`).
+    by_file: HashMap<FileId, HashSet<String>>,
+    /// `(language, method)` declared by a Dart `extension` or in a Scala
+    /// implicit class or `extension` clause: reached through any receiver.
+    extensions: HashSet<(String, String)>,
+}
+
+impl OutsideTypes {
+    /// Whether a call of `method` on a field declared `ty` in `file` can
+    /// only enter code outside the tree.
+    pub fn leaves(&self, file: FileId, language: &str, ty: &str, method: &str) -> bool {
+        self.by_file.get(&file).is_some_and(|t| t.contains(ty))
+            && !self
+                .extensions
+                .contains(&(language.to_string(), method.to_string()))
+    }
+}
+
+/// The [`OutsideTypes`] of a run.
+pub fn outside_types(graph: &Graph, facts: &[FileFacts]) -> OutsideTypes {
+    use rayon::prelude::*;
+    let vocab = WorkspaceVocab::build(graph, facts);
+    let by_file = facts
+        .par_iter()
+        .filter_map(|f| {
+            let prefix = crate::type_hints::inherited_field_prefix(&f.language)
+                .filter(|p| !p.is_empty())?;
+            let candidates: std::collections::BTreeSet<String> = f
+                .local_types
+                .iter()
+                .filter(|lt| lt.var_name.starts_with(prefix))
+                // Python and JS/TS read every other recorded field type
+                // whatever it names.
+                .filter(|lt| {
+                    !matches!(f.language.as_str(), "python" | "javascript" | "typescript")
+                        || lt.var_name.ends_with(cgg_core::FIELD_VALUE_SUFFIX)
+                })
+                .filter(|lt| !lt.type_name.is_empty())
+                .map(|lt| lt.type_name.clone())
+                .collect();
+            if candidates.is_empty() {
+                return None;
+            }
+            let heads = FileHeads::build(f, &vocab);
+            let outside: HashSet<String> = candidates
+                .into_iter()
+                .filter(|ty| heads.outside_type(&f.language, ty, &vocab))
+                .collect();
+            (!outside.is_empty()).then_some((f.file, outside))
+        })
+        .collect();
+    let mut extensions = HashSet::new();
+    for f in facts {
+        match f.language.as_str() {
+            "dart" => extensions.extend(
+                f.definitions
+                    .iter()
+                    .filter(|d| d.qualified_name == d.simple_name)
+                    .map(|d| (f.language.clone(), d.simple_name.clone())),
+            ),
+            "scala" => {
+                let implicit: HashSet<&str> = f
+                    .definitions
+                    .iter()
+                    .filter(|d| {
+                        d.signature_hint.contains("implicit ")
+                            && d.signature_hint.contains("class ")
+                    })
+                    .map(|d| d.simple_name.as_str())
+                    .collect();
+                extensions.extend(
+                    f.definitions
+                        .iter()
+                        .filter(|d| {
+                            crate::names::owner_from_qn(&d.qualified_name)
+                                .is_some_and(|o| implicit.contains(bare_type(o)))
+                        })
+                        .map(|d| (f.language.clone(), d.simple_name.clone())),
+                );
+                extensions.extend(
+                    f.view_refs
+                        .iter()
+                        .filter(|v| {
+                            v.kind == cgg_lang::plugins::scala::EXTENSION_METHOD_KIND
+                        })
+                        .map(|v| (f.language.clone(), v.name.clone())),
+                );
+            }
+            _ => {}
+        }
+    }
+    OutsideTypes {
+        by_file,
+        extensions,
     }
 }
 
@@ -565,6 +735,10 @@ pub(crate) struct FileHeads {
     /// JS/TS: the test-harness globals the file reaches unbound
     /// ([`cgg_core::FileFacts::harness_globals`]).
     harness_globals: HashSet<String>,
+    /// Dart, Swift: the one module the file imports, when it is outside
+    /// the tree. These imports name no type, so a type the tree does not
+    /// declare is known to be that module's only when there is no other.
+    sole_module: Option<String>,
     /// Python parameters annotated with a type the file imports from a
     /// dependency (`request: Request`, `s: requests.Session`), as (the
     /// function's span, the parameter, the dependency).
@@ -809,6 +983,48 @@ impl FileHeads {
                     }
                 }
             }
+            // `import a.b.C` / `import a.b.C as D`; a wildcard's last
+            // segment is a package.
+            "groovy" => {
+                for imp in imports.iter().filter(|i| i.kind == "import") {
+                    let path = imp.path.trim();
+                    let last = path.rsplit('.').next().unwrap_or(path);
+                    if last.starts_with(char::is_uppercase) {
+                        let pkg = jvm_package_of(path);
+                        bind(&imp.alias, pkg, !vocab.jvm_workspace(pkg), false);
+                    }
+                }
+            }
+            "dart" => {
+                let mut open: Vec<&str> = Vec::new();
+                for imp in imports {
+                    let uri = imp.path.trim();
+                    match imp.kind.as_str() {
+                        "show" => {
+                            for name in imp.alias.split(',') {
+                                bind(name, uri, !vocab.dart_workspace(uri), false);
+                            }
+                        }
+                        "import" => open.push(uri),
+                        _ => {}
+                    }
+                }
+                h.sole_module = match open.as_slice() {
+                    [one] if !vocab.dart_workspace(one) => Some(one.to_string()),
+                    _ => None,
+                };
+            }
+            "swift" => {
+                let mut open = imports.iter().filter(|i| i.kind == "import");
+                h.sole_module = match (open.next(), open.next()) {
+                    (Some(one), None) => {
+                        let module = one.path.trim().split('.').next().unwrap_or("");
+                        (!module.is_empty() && !vocab.swift_dirs.contains(module))
+                            .then(|| module.to_string())
+                    }
+                    _ => None,
+                };
+            }
             "scala" => {
                 for imp in imports {
                     let path = imp.path.trim();
@@ -980,6 +1196,9 @@ impl FileHeads {
                 | "csharp"
                 | "cpp"
                 | "ql"
+                | "groovy"
+                | "dart"
+                | "swift"
         ) {
             return None;
         }
@@ -1094,7 +1313,47 @@ impl FileHeads {
             "java" | "kotlin" => self.jvm_package_head(lang, rh, head, vocab),
             "scala" => self.scala_package_head(rh, head, vocab),
             "csharp" => self.cs_namespace_head(rh, head, vocab),
+            "dart" | "swift" if rh == head => self.sole_module_type(lang, head, vocab),
             _ => None,
+        }
+    }
+
+    /// Dart, Swift: the outside module `ty` is from: the only one the file
+    /// imports, for a capitalized name the tree declares nowhere.
+    fn sole_module_type(
+        &self,
+        lang: &str,
+        ty: &str,
+        vocab: &WorkspaceVocab,
+    ) -> Option<String> {
+        (ty.starts_with(char::is_uppercase)
+            && !vocab
+                .declared_types
+                .get(lang)
+                .is_some_and(|t| t.contains(ty)))
+        .then(|| self.sole_module.clone())
+        .flatten()
+    }
+
+    /// Whether a field declared `ty` in this file holds a value of a type
+    /// from outside the tree: its name is bound by an import of an outside
+    /// module, or (C#, whose `using` names no type) the tree declares no
+    /// type of the name.
+    fn outside_type(&self, lang: &str, ty: &str, vocab: &WorkspaceVocab) -> bool {
+        match self.bound.get(leading_ident(ty)) {
+            Some(b) => {
+                b.external
+                    && !(lang == "python"
+                        && cgg_core::stdlib::is_py_open_type_module(&b.module))
+            }
+            None => match lang {
+                "csharp" => {
+                    !self.cs_using_roots.is_empty()
+                        && !vocab.cs_types.contains(leading_ident(ty))
+                }
+                "dart" | "swift" => self.sole_module_type(lang, ty, vocab).is_some(),
+                _ => false,
+            },
         }
     }
 

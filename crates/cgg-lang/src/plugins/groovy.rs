@@ -195,7 +195,9 @@ impl<'a> GroovyWalker<'a> {
     /// typed field, as a `this.<field>` local type of each of the type's
     /// own methods (see `super::record_member_fields`). A bare `realm` in
     /// a method reaches the field where no local or parameter of the name
-    /// is in scope. An untyped (`def`) field is not typed here.
+    /// is in scope. An untyped field (`def svc = new Svc()`) takes the
+    /// class it is constructed with only where that comes from outside the
+    /// tree (`cgg_core::FIELD_VALUE_SUFFIX`).
     fn record_member_fields(&mut self, node: Node, first_def: usize) {
         let Some(body) = node.child_by_field_name("body") else {
             return;
@@ -205,6 +207,7 @@ impl<'a> GroovyWalker<'a> {
                 .unwrap_or("");
         let params = super::header_type_params(header);
         let mut fields: Vec<(String, String)> = Vec::new();
+        let mut built: Vec<(String, String)> = Vec::new();
         let mut c = body.walk();
         for decl in body
             .named_children(&mut c)
@@ -213,23 +216,34 @@ impl<'a> GroovyWalker<'a> {
             if crate::locals::groovy_declaration_has_error(decl) {
                 continue;
             }
-            let Some(ty) = decl
-                .child_by_field_name("type")
-                .and_then(|t| super::field_type("groovy", self.text(t), &params))
-            else {
-                continue;
-            };
+            let declared = decl.child_by_field_name("type").map(|t| self.text(t));
+            let ty = declared.and_then(|t| super::field_type("groovy", t, &params));
             let mut dc = decl.walk();
             for v in decl
                 .named_children(&mut dc)
                 .filter(|n| n.kind() == "variable_declarator")
             {
-                if let Some(n) = v.child_by_field_name("name") {
+                let Some(n) = v.child_by_field_name("name") else {
+                    continue;
+                };
+                if let Some(ty) = &ty {
                     fields.push((self.text(n).to_string(), ty.clone()));
+                } else if declared.is_none_or(|t| t == "def")
+                    && let Some(ty) = v
+                        .child_by_field_name("value")
+                        .filter(|x| x.kind() == "object_creation_expression")
+                        .and_then(|x| x.child_by_field_name("type"))
+                        .and_then(|t| super::field_type("groovy", self.text(t), &params))
+                {
+                    built.push((
+                        format!("{}{}", self.text(n), cgg_core::FIELD_VALUE_SUFFIX),
+                        ty,
+                    ));
                 }
             }
         }
         let owner = self.scope.join(".");
+        super::record_method_fields(self.facts, first_def, &owner, ".", "this.", &built);
         super::record_member_fields(self.facts, first_def, &owner, ".", "this.", &fields);
     }
 

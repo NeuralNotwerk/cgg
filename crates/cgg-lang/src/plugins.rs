@@ -388,6 +388,18 @@ pub(crate) fn record_member_fields(
             type_name: t.clone(),
         });
     }
+    record_method_fields(facts, first_def, owner, sep, prefix, fields);
+}
+
+/// The per-method half of [`record_member_fields`].
+pub(crate) fn record_method_fields(
+    facts: &mut cgg_core::FileFacts,
+    first_def: usize,
+    owner: &str,
+    sep: &str,
+    prefix: &str,
+    fields: &[(String, String)],
+) {
     let methods: Vec<u32> = facts.definitions[first_def.min(facts.definitions.len())..]
         .iter()
         .filter(|d| {
