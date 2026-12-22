@@ -51,6 +51,7 @@ impl LanguagePlugin for PhpPlugin {
             namespace: String::new(),
         };
         w.walk(tree.root_node());
+        crate::constructed_locals::record("php", tree.root_node(), source, &mut facts);
         if ctx.deadcode_signals {
             facts.dyn_uses = super::dynuse::extract(tree, source, "php");
         }

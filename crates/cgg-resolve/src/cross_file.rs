@@ -2044,6 +2044,20 @@ pub fn resolve(
         .map(|(l, o, _)| (l.clone(), o.clone()))
         .collect();
 
+    // Every class and module the tree's Ruby declares, by its bare name.
+    let ruby_classes: std::collections::HashSet<&str> = known_owners
+        .iter()
+        .filter(|(l, _)| l == "ruby")
+        .map(|(_, o)| o.as_str())
+        .chain(
+            facts
+                .iter()
+                .filter(|f| f.language == "ruby")
+                .flat_map(|f| f.classes.iter())
+                .map(|c| c.class_qn.rsplit("::").next().unwrap_or(&c.class_qn)),
+        )
+        .collect();
+
     // Owner type -> its declared bases, for walking the inheritance
     // chain when a method is inherited rather than declared. Seeded from
     // class records where the plugin writes them (Python), because a
@@ -2065,8 +2079,20 @@ pub fn resolve(
         // Ruby's class records serve framework base matching; its
         // methods already carry their class's bases here, and reading
         // the records too moved bare calls between same-named members
-        // of a class and its base (rubygems `render_forbidden`).
+        // of a class and its base (rubygems `render_forbidden`). Only a
+        // class with no method of its own (`class Mid < Base; end`), whose
+        // bases nothing else carries, is read from its record.
         if f.language == "ruby" {
+            for c in &f.classes {
+                let owner = c.class_qn.rsplit("::").next().unwrap_or(&c.class_qn);
+                let key = (f.language.clone(), owner.to_string());
+                if !known_owners.contains(&key) {
+                    let slot = bases_by_owner.entry(key).or_default();
+                    for b in &c.base_types {
+                        push_bare_base(slot, b);
+                    }
+                }
+            }
             continue;
         }
         for c in &f.classes {
@@ -4379,7 +4405,18 @@ pub fn resolve(
                         // package's, or outside the tree).
                         || (lang == "go"
                             && refused_module.is_none()
-                            && external.is_none()) =>
+                            && external.is_none())
+                        // Ruby: a class of the tree may answer a method no
+                        // `def` in it shows (`method_missing`, a mixin at
+                        // run time). An object of a class the tree does not
+                        // declare, or whose base it does not (`User <
+                        // ActiveRecord::Base`), has that library's.
+                        || (lang == "ruby"
+                            && ruby_chain_in_tree(
+                                &r.receiver_hint,
+                                &ruby_classes,
+                                &bases_by_owner,
+                            )) =>
                     {
                         facts
                             .untyped_receivers
@@ -8020,6 +8057,19 @@ const IMPORT_NAMED_BY_NAME_LANGS: &[&str] = &[
     "go",
     "php",
 ];
+
+/// Whether a Ruby class and everything it inherits or mixes in is
+/// declared in the tree.
+fn ruby_chain_in_tree(
+    class: &str,
+    ruby_classes: &std::collections::HashSet<&str>,
+    bases_by_owner: &HashMap<(String, String), Vec<String>>,
+) -> bool {
+    let class = crate::names::split_last_segment(class).map_or(class, |(_, c)| c);
+    with_ancestors("ruby", vec![class.to_string()], bases_by_owner)
+        .iter()
+        .all(|c| ruby_classes.contains(c.as_str()))
+}
 
 /// Whether an import the file writes for `name` vouches for `callee`,
 /// a definition found by name alone: it names the callee's qualified

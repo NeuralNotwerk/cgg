@@ -128,3 +128,68 @@ function g() {}
         ]
     );
 }
+
+#[test]
+fn a_constructed_local_reaches_its_class_and_what_it_inherits() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "lib/a.php",
+        r"<?php
+namespace Lib;
+class Base { function run() {} }
+trait Logs { function log() {} }
+class Mid extends Base { use Logs; }
+class Other { function run() {} function log() {} }
+",
+    );
+    write(
+        tmp.path(),
+        "app/b.php",
+        r"<?php
+namespace App;
+use Lib\{Mid, Other};
+function c() { $m = new Mid(); $m->run(); $m->log(); }
+function d() { $m = new Other(); $m->run(); $m = new \Vendor\X(); $m->log(); }
+class Remote extends \Vendor\Y { use \Lib\Logs; function go() { $this->log(); } }
+",
+    );
+    assert_eq!(
+        edges(tmp.path()),
+        [
+            "Remote::go -> Logs::log@a.php:4 medium",
+            "c -> Base::run@a.php:3 medium",
+            "c -> Logs::log@a.php:4 medium",
+            "d -> Other::run@a.php:6 high",
+        ]
+    );
+}
+
+#[test]
+fn a_ruby_constructed_local_reaches_what_its_class_inherits() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "a.rb",
+        "class Base\n  def run\n  end\nend\nclass Mid < Base; end\n\
+         class Zz\n  def run\n  end\n  def poke\n  end\n  def turn\n  end\nend\n",
+    );
+    write(
+        tmp.path(),
+        "b.rb",
+        "def c\n  m = Mid.new\n  m.run\nend\n\
+         def d\n  z = Zz.new\n  z.poke\nend\n\
+         # An object of a class the tree does not declare.\n\
+         def e\n  s = Vendor::Thing.new\n  s.poke\nend\n\
+         # `turn` may come from a mixin: read by name, as before.\n\
+         def f\n  m = Mid.new\n  m.turn\nend\n",
+    );
+    assert_eq!(
+        edges(tmp.path()),
+        [
+            "c -> Base::run@a.rb:2 medium",
+            "d -> Zz::poke@a.rb:9 high",
+            "f -> Zz::turn@a.rb:11 medium",
+        ]
+    );
+}

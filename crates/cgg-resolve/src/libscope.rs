@@ -2748,7 +2748,10 @@ impl PhpIndex {
         if !found.is_empty() {
             return ClassLookup::Found(found, files.len() == 1);
         }
-        // Inherited: the first base that provides it.
+        // Inherited: the first base that provides it. A base the tree does
+        // not declare settles the call only when no other one (a trait
+        // the class uses) provides the method.
+        let mut external = false;
         for f in files {
             let Some((at, bases)) = self.bases.get(&(*f, fqn.to_string())) else {
                 continue;
@@ -2757,10 +2760,13 @@ impl PhpIndex {
                 let base = self.class_fqn(*f, *at, b);
                 match self.class_method(&base, method, depth + 1) {
                     ClassLookup::Found(ids, _) => return ClassLookup::Found(ids, false),
-                    ClassLookup::External => return ClassLookup::External,
+                    ClassLookup::External => external = true,
                     ClassLookup::Unknown => {}
                 }
             }
+        }
+        if external {
+            return ClassLookup::External;
         }
         ClassLookup::Unknown
     }
