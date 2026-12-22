@@ -1,4 +1,5 @@
-//! Entries of Go types: methods of a type embedding a framework's type.
+//! Entries of Go types: methods of a type embedding a framework's type, or
+//! covering an interface the framework calls.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -173,4 +174,60 @@ func (g *greeter) check() error        { return nil }
         handlers(&[("pb/g.go", pb), ("server/s.go", server)], rules),
         ["server.greeter.Hello"]
     );
+}
+
+#[test]
+fn a_type_covering_a_listed_interface_enters_its_methods() {
+    let rules = r##"
+[[framework]]
+id = "acmegame"
+language = "go"
+kind = "lifecycle"
+detect = ["github.com/acme/game"]
+interfaces = ["Update/0 Draw/1 Layout/2"]
+"##;
+    let src = r##"package play
+
+import "github.com/acme/game"
+
+type screen struct{}
+
+func (s *screen) Layout(w, h int) (int, int) { return w, h }
+
+type Game struct{ screen }
+
+func (g *Game) Update() error           { return nil }
+func (g *Game) Draw(img *game.Image)    {}
+func (g *Game) Score() int              { return 0 }
+
+type sprite struct{}
+
+func (s *sprite) Update() error        { return nil }
+func (s *sprite) Draw(img *game.Image) {}
+
+type grid struct{}
+
+func (g *grid) Update() error          { return nil }
+func (g *grid) Draw(x, y int)          {}
+func (g *grid) Layout(w, h int)        {}
+
+func main() { game.Run(&Game{}) }
+"##;
+    // The same methods in a package that never sees the framework.
+    let far = r##"package chart
+
+type Chart struct{}
+
+func (c *Chart) Update() error     { return nil }
+func (c *Chart) Draw(x int)        {}
+func (c *Chart) Layout(w, h int)   {}
+"##;
+    let files = [("play/play.go", src), ("chart/chart.go", far)];
+    let es = entries(&files, rules);
+    assert_eq!(
+        handlers(&files, rules),
+        ["play.Game.Draw", "play.Game.Update", "play.screen.Layout"],
+        "{es:#?}"
+    );
+    assert!(es.iter().all(|e| !e.ends_with("high")), "{es:#?}");
 }

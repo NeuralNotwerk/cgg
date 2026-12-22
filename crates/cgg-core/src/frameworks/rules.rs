@@ -31853,6 +31853,10 @@ pub fn builtin() -> Vec<FrameworkRule> {
             registrars: s.registrars.iter().map(|x| x.to_string()).collect(),
             base_types: s.base_types.iter().map(|x| x.to_string()).collect(),
             methods: s.methods.iter().map(|x| x.to_string()).collect(),
+            interfaces: interfaces_for(s.id, s.language)
+                .iter()
+                .map(|x| x.to_string())
+                .collect(),
             string_targets: s.string_targets,
             node: s.node,
             observer_types: s.observer_types.iter().map(|x| x.to_string()).collect(),
@@ -31862,6 +31866,18 @@ pub fn builtin() -> Vec<FrameworkRule> {
         })
         .collect()
 }
+
+/// The interfaces a built-in rule's framework calls
+/// ([`FrameworkRule::interfaces`]).
+pub fn interfaces_for(id: &str, language: &str) -> &'static [&'static str] {
+    INTERFACES
+        .iter()
+        .find(|(i, l, _)| *i == id && *l == language)
+        .map_or(NONE, |(_, _, x)| *x)
+}
+
+/// `(id, language, interfaces)`.
+const INTERFACES: &[(&str, &str, &[&str])] = &[];
 
 /// Identifiers that mark a *file* as the thing the framework enters,
 /// rather than marking a callable inside it.

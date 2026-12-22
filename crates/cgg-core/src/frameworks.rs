@@ -296,6 +296,13 @@ pub struct FrameworkRule {
     /// every method of a matching type.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub methods: Vec<String>,
+    /// Interfaces whose methods the runtime calls, for Go, where a type
+    /// satisfies one without naming it: each a list of `method/parameter
+    /// count` (`"Update/0 Draw/1 Layout/2"`; the count may be left out).
+    /// A type whose method set covers one, promoted methods included,
+    /// enters those methods, in a package that imports the framework.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interfaces: Vec<String>,
 
     /// Whether a string argument may *name* the handler — shape E.
     ///
@@ -380,6 +387,7 @@ impl FrameworkRule {
             // rules" no matter how many entries it actually minted:
             // a rule reporting a gap it does not have.
             || !self.methods.is_empty()
+            || !self.interfaces.is_empty()
             // Matchers that live outside the struct still count. Without
             // this a rule that enumerates fine would file itself under
             // "seen, no rules" — claiming a gap that does not exist.
@@ -397,6 +405,19 @@ impl FrameworkRule {
                 .iter()
                 .any(|(id, langs)| *id == self.id && langs.contains(&self.language.as_str()))
     }
+}
+
+/// The methods of one [`FrameworkRule::interfaces`] item, each with its
+/// parameter count where written. `None` for an item that names none or
+/// that cannot be read.
+pub fn interface_methods(spec: &str) -> Option<Vec<(&str, Option<usize>)>> {
+    let read = |m| match str::split_once(m, '/') {
+        None => Some((m, None)),
+        Some(("", _)) => None,
+        Some((name, n)) => Some((name, Some(n.parse().ok()?))),
+    };
+    let out: Vec<_> = spec.split_whitespace().map(read).collect::<Option<_>>()?;
+    (!out.is_empty()).then_some(out)
 }
 
 /// One synthesized entry point.

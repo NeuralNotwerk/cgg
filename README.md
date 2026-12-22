@@ -2357,6 +2357,7 @@ attributes = ["endpoint"]     # shape A
 # registrar_args = ["message"]      # only registrations whose first string is one of these
 # base_types = ["BaseHandler"]      # shape D
 # methods    = ["handle"]           # which methods of those types
+# interfaces = ["Update/0 Draw/1"]  # Go: an interface's methods/parameter counts
 # node       = true                 # false = mark a root, mint no node
 ```
 
@@ -2373,6 +2374,13 @@ narrows it further by the call's first string argument: exact names
 as in `methods`; with it set, a call whose arguments hold no string
 (`on(EVENT, h)`) never matches, and an event it names is taken even from
 the Node core list.
+
+In Go, `base_types` are matched against the types a method's receiver
+embeds, at any depth (`type Users struct { web.Controller }`): a plain
+name must come from a package `detect` names, a pattern
+(`Unimplemented*Server`) may be generated code of the tree. `interfaces`
+enters the listed methods of every type that has them all, in a package
+that imports the framework.
 
 The config is discovered by searching upward from each **analyzed path**
 before the working directory, so `cgg /path/to/project` picks up that

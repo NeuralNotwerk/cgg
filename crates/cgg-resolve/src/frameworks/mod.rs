@@ -178,6 +178,10 @@ pub fn detect_with_templates(
         .iter()
         .any(|r| r.language == "go" && !r.base_types.is_empty())
         .then(|| go_types::GoEmbeds::build(facts));
+    let go_sets = active
+        .iter()
+        .any(|r| r.language == "go" && !r.interfaces.is_empty())
+        .then(|| crate::go_iface::GoMethodSets::build(graph, facts));
     let mut entries: Vec<FrameworkEntry> = active
         .par_iter()
         .flat_map_iter(|rule| {
@@ -216,6 +220,15 @@ pub fn detect_with_templates(
                 );
                 if let Some(embeds) = &go_embeds {
                     go_types::match_embeds(graph, embeds, rule, &evidence, &mut entries);
+                }
+                if let Some(sets) = &go_sets {
+                    go_types::match_interfaces(
+                        graph,
+                        sets,
+                        rule,
+                        &evidence,
+                        &mut entries,
+                    );
                 }
             }
             {

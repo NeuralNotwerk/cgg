@@ -4,11 +4,15 @@
 //! (`type UserController struct { web.Controller }`), a gRPC service the
 //! generated `UnimplementedGreeterServer`. A rule's `base_types` are
 //! matched against what a method's receiver type embeds, at any depth and
-//! through the tree's own types.
+//! through the tree's own types. An interface is satisfied without a word:
+//! a rule's `interfaces` list the methods one asks for, and a type whose
+//! method set covers them all is entered through them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use cgg_core::frameworks::{EntryShape, FrameworkEntry, FrameworkRule, TrustKind};
+use cgg_core::frameworks::{
+    EntryShape, FrameworkEntry, FrameworkRule, TrustKind, interface_methods,
+};
 use cgg_core::graph::{CallableNode, Graph};
 use cgg_core::{FileFacts, ids::FileId};
 
@@ -17,6 +21,7 @@ use super::{
     import_matches, matched_only_with_arguments, tool_owner_route,
 };
 use crate::go_fields::{Embedded, GoTypes};
+use crate::go_iface::{GoMethodSets, dir_of};
 
 /// What each Go method's receiver type embeds.
 pub(super) struct GoEmbeds {
@@ -107,5 +112,55 @@ pub(super) fn match_embeds(
         }
         let written = hit.path.rsplit('/').next().unwrap_or(&hit.path);
         out.push(entry(rule, node, format!("embeds `{written}`")));
+    }
+}
+
+/// The methods of each of the rule's `interfaces` in every type whose
+/// method set covers it, promoted ones included, declared in a package
+/// where some file carries the rule's evidence: having the methods is no
+/// proof the framework is handed the type.
+pub(super) fn match_interfaces(
+    graph: &Graph,
+    sets: &GoMethodSets,
+    rule: &FrameworkRule,
+    evidence: &Detection,
+    out: &mut Vec<FrameworkEntry>,
+) {
+    if rule.language != "go" || rule.interfaces.is_empty() {
+        return;
+    }
+    let dirs: HashSet<String> = graph
+        .files
+        .values()
+        .filter(|f| evidence.file_carries(&rule.id, &rule.language, f.id))
+        .map(|f| dir_of(std::path::Path::new(&*f.path_in_tree())))
+        .collect();
+    let mut entered = HashSet::new();
+    for spec in &rule.interfaces {
+        let Some(methods) = interface_methods(spec) else {
+            continue;
+        };
+        for (dir, ids) in sets.covering(&methods) {
+            if !dirs.contains(dir) {
+                continue;
+            }
+            for id in ids {
+                let Some(node) = graph.callables.get(&id) else {
+                    continue;
+                };
+                if !callable_from_outside(node)
+                    || !file_in_rule_paths(graph, rule, node.file)
+                    || !entered.insert(id)
+                {
+                    continue;
+                }
+                let names: Vec<&str> = methods.iter().map(|(n, _)| *n).collect();
+                out.push(entry(
+                    rule,
+                    node,
+                    format!("its type has `{}`", names.join("`, `")),
+                ));
+            }
+        }
     }
 }

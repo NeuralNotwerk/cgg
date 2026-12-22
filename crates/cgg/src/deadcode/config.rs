@@ -76,7 +76,26 @@ pub struct DeadCodeConfigFile {
 
 impl DeadCodeConfigFile {
     pub fn parse(text: &str) -> Result<Self> {
-        toml::from_str(text).context("parsing dead-code configuration")
+        let config: Self =
+            toml::from_str(text).context("parsing dead-code configuration")?;
+        for rule in &config.frameworks {
+            for i in &rule.interfaces {
+                if rule.language != "go" {
+                    anyhow::bail!(
+                        "framework `{}`: `interfaces` applies to language \"go\" only",
+                        rule.id
+                    );
+                }
+                if cgg_core::frameworks::interface_methods(i).is_none() {
+                    anyhow::bail!(
+                        "framework `{}`: interface `{i}` is not a list of \
+                         `Method/parameter-count`",
+                        rule.id
+                    );
+                }
+            }
+        }
+        Ok(config)
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -289,6 +308,25 @@ mod tests {
 
         let err = DeadCodeConfigFile::parse("[[allow]]\nnaem = \"x\"").unwrap_err();
         assert!(!format!("{err:#}").is_empty());
+    }
+
+    #[test]
+    fn an_interface_that_cannot_be_read_is_an_error() {
+        let rule = |language: &str, interface: &str| {
+            DeadCodeConfigFile::parse(&format!(
+                "[[framework]]\nid = \"x\"\nlanguage = \"{language}\"\n\
+                 detect = [\"x\"]\ninterfaces = [\"{interface}\"]\n"
+            ))
+        };
+        assert!(rule("go", "Update/0 Draw/1 Close").is_ok());
+        for (language, interface) in [
+            ("go", "Draw/one"),
+            ("go", ""),
+            ("go", "/1"),
+            ("java", "run/0"),
+        ] {
+            assert!(rule(language, interface).is_err(), "{language} {interface}");
+        }
     }
 
     #[test]
