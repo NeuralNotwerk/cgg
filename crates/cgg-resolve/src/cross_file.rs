@@ -2615,6 +2615,7 @@ pub fn resolve(
     // onto a workspace callable (FINDINGS A1; see `heads`).
     let vocab = crate::heads::WorkspaceVocab::build(graph, facts);
     let cs_file_scoped = CsFileScopedTypes::build(facts);
+    let cs_types = crate::cs_types::CsTypes::build(facts);
     // Import → file, for calls written through a workspace module
     // (FINDINGS A4/A5; see `modules`).
     let modix = crate::modules::ModuleIndex::build(graph, facts, &vocab);
@@ -4133,6 +4134,7 @@ pub fn resolve(
                             &file_mods,
                             &libix,
                             &phpix,
+                            &cs_types,
                             &scala_wild,
                             &qn_collisions,
                             &multi_file_qns,
@@ -4480,6 +4482,7 @@ pub fn resolve(
                                     &file_mods,
                                     &libix,
                                     &phpix,
+                                    &cs_types,
                                     &scala_wild,
                                     &qn_collisions,
                                     &multi_file_qns,
@@ -5713,6 +5716,11 @@ fn scoped_import_views(facts: &FileFacts) -> Option<Vec<FileFacts>> {
             .filter(|&n| facts.imports[n].visible_at(r.site_byte))
             .collect();
         groups.entry(key).or_default().push(r.clone());
+    }
+    // Every call site sees every import (a file whose `using`s stand in its
+    // one namespace): the file as it is.
+    if groups.len() == 1 && groups.contains_key(&scoped) {
+        return None;
     }
     let visible = |key: &Vec<usize>, n: usize| {
         facts.imports[n].scope.is_none() || key.binary_search(&n).is_ok()
@@ -10498,6 +10506,8 @@ fn try_resolve_ref(
     libix: &crate::libscope::LibIndex<'_>,
     // PHP namespaces and `use` tables (WS14).
     phpix: &crate::libscope::PhpIndex,
+    // C#: which type a written name means where it is written.
+    cs_types: &crate::cs_types::CsTypes<'_>,
     // Scala: wildcard-imported objects and their bases (WS14).
     scala_wild: &std::collections::BTreeSet<String>,
     // Qualified names more than one callable carries; see `resolve`.
@@ -12026,13 +12036,123 @@ fn try_resolve_ref(
             }
         }
     } else {
+        // Step 1z: C#, a receiver that names a type — the one the name
+        // means where it is written, not every type of the bare name.
+        let cs_named = (lang == "csharp"
+            && !r.retyped_receiver
+            && !r.receiver_hint.contains('.')
+            && (r.typed_receiver
+                || r.receiver_hint.trim().starts_with(char::is_uppercase)
+                || r.receiver_hint.contains(['.', ':']))
+            && !heads.locals.shadows_receiver_head(r))
+        .then(|| cs_types.named(caller_file, r.site_byte, caller_qn, &r.receiver_hint));
+        if let Some(crate::cs_types::Named::One { path, others }) = &cs_named {
+            // Its own member, else the nearest inherited one.
+            let members = |ty: &str| -> Vec<CallableId> {
+                let bare = ty.rsplit('.').next().unwrap_or(ty);
+                by_owner_method
+                    .get(&(lang.to_string(), bare.to_string(), r.name.clone()))
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|c| {
+                        graph.callables.get(c).is_some_and(|n| {
+                            cs_types.owner_path(n.file, &n.qualified_name).as_deref()
+                                == Some(ty)
+                        })
+                    })
+                    .collect()
+            };
+            // Copies of one type (a sample's per project) are several
+            // files' declarations of one path: the calling file's own, or
+            // the nearest; none when two are equally near.
+            let in_caller_file = |cids: &[CallableId]| {
+                cids.iter().all(|c| {
+                    graph
+                        .callables
+                        .get(c)
+                        .is_some_and(|n| n.file == caller_file)
+                })
+            };
+            let nearest = |ty: &str, cids: Vec<CallableId>| -> Vec<CallableId> {
+                if cs_types.one_site(ty) {
+                    return cids;
+                }
+                let own: Vec<CallableId> = cids
+                    .iter()
+                    .copied()
+                    .filter(|c| in_caller_file(&[*c]))
+                    .collect();
+                if !own.is_empty() {
+                    return own;
+                }
+                nearest_class_copies(graph, &cids, caller_file).unwrap_or_default()
+            };
+            // One type, declared in one place, whose member one file
+            // carries.
+            let certain = |ty: &str, cids: &[CallableId]| {
+                others.is_empty()
+                    && !cert.weak_receiver
+                    && !cert.minified_caller()
+                    && (cs_types.one_site(ty) || in_caller_file(cids))
+                    && (cids.len() == 1
+                        || cert.arity_picks_overload
+                            && one_method(graph, cids, usize::MAX))
+            };
+            let all = members(path);
+            if !all.is_empty() {
+                let own = nearest(path, all);
+                *module_certain = !own.is_empty() && certain(path, &own);
+                return (!own.is_empty()).then_some(own);
+            }
+            let mut declaring = cs_types
+                .ancestors(path)
+                .into_iter()
+                .map(|a| (a, members(a)))
+                .filter(|(_, m)| !m.is_empty());
+            if let Some((base, cids)) = declaring.next() {
+                let cids = nearest(base, cids);
+                *module_certain = declaring.next().is_none()
+                    && !cs_types.bases_open(path)
+                    && cs_types.one_site(path)
+                    && !cids.is_empty()
+                    && certain(base, &cids);
+                return (!cids.is_empty()).then_some(cids);
+            }
+            // Nothing there by that name: the next scope's type may be the
+            // one written (`T` beside `T<U>`), a guess.
+            if let Some(cids) = others
+                .iter()
+                .map(|o| nearest(o, members(o)))
+                .find(|m| !m.is_empty())
+            {
+                return Some(cids);
+            }
+        }
+        // What the name means is settled, or it is no type in scope: the
+        // lookups by spelling below (a qualified name leaves out a
+        // file-scoped namespace) say nothing more.
+        let cs_settled = match &cs_named {
+            Some(crate::cs_types::Named::Unknown) => {
+                !r.receiver_hint.contains(['.', ':'])
+            }
+            Some(_) => true,
+            None => {
+                lang == "csharp"
+                    && r.retyped_receiver
+                    && multi_file_qns.contains(&(
+                        lang.to_string(),
+                        format!("{}.{}", r.receiver_hint.trim(), r.name),
+                    ))
+            }
+        };
         // Step 2: attribute call `mod.fn()` where `mod` is aliased.
         // receiver_hint is the full receiver expression (e.g., "mod"
         // or "mod.sub"). Take its first segment to match module alias.
         let first = r.receiver_hint.split(['.', ':']).next().unwrap_or("");
         if let Some(module) = module_aliases
             .get(first)
-            .filter(|_| !heads.locals.shadows_receiver_head(r))
+            .filter(|_| !cs_settled && !heads.locals.shadows_receiver_head(r))
         {
             // Rebuild the full target path. For `mod.fn()` with alias
             // `mod=helpers` -> `helpers.fn`. For `mod.sub.fn()` ->
@@ -12109,7 +12229,7 @@ fn try_resolve_ref(
                     && cert.anchored(rh, &[cid])
             }
         };
-        if !rh.is_empty() && !bare_qns {
+        if !rh.is_empty() && !bare_qns && !cs_settled {
             // Direct paths in both joiners.
             let direct_dot = format!("{rh}.{}", r.name);
             if let Some(cid) = lookup_with_reexports(lang, &direct_dot, by_qn, reexports)
@@ -12530,6 +12650,18 @@ fn try_resolve_ref(
                 // under `using System.IO` is `System.IO.Path`'s.
                 let cs_scoped = lang == "csharp" && !rh.contains('.');
                 let mut cs_hidden = false;
+                // The types step 1z leaves open: none when the name means
+                // one type, whose members and bases were read there.
+                let cs_one = match &cs_named {
+                    Some(crate::cs_types::Named::One { path, .. }) => Some(path.as_str()),
+                    _ => None,
+                };
+                let cs_admits = |n: &cgg_core::graph::CallableNode| match &cs_named {
+                    Some(crate::cs_types::Named::Several(paths)) => cs_types
+                        .owner_path(n.file, &n.qualified_name)
+                        .is_some_and(|p| paths.contains(&p)),
+                    _ => heads.cs_candidate_visible(vocab, n.file, &n.qualified_name),
+                };
                 // The type a lookup starts from is one declaration site's.
                 let owner_known = |o: &str| {
                     let last = o.rsplit([':', '.']).next().unwrap_or(o);
@@ -12539,9 +12671,14 @@ fn try_resolve_ref(
                 // class the receiver names. Tried after every direct owner
                 // match below, so a subclass override always wins.
                 for owner in &owners {
-                    if by_owner_method
-                        .get(&(lang.to_string(), (*owner).to_string(), r.name.clone()))
-                        .is_none_or(|c| c.is_empty())
+                    if cs_one.is_none_or(|t| cs_types.bases_open(t))
+                        && by_owner_method
+                            .get(&(
+                                lang.to_string(),
+                                (*owner).to_string(),
+                                r.name.clone(),
+                            ))
+                            .is_none_or(|c| c.is_empty())
                         && let Some(cids) = if lang == "ql" && rh.contains("::") {
                             // The receiver names one copy of a short-named
                             // type; walk that copy's bases, not the union.
@@ -12630,7 +12767,7 @@ fn try_resolve_ref(
                 // nested `Builder` would wrongly claim.
                 let own_file_class = lang == "python";
                 let mut own_class_miss = false;
-                for owner in &owners {
+                for owner in owners.iter().filter(|_| cs_one.is_none()) {
                     if let Some(cids) = by_owner_method.get(&(
                         lang.to_string(),
                         (*owner).to_string(),
@@ -12703,15 +12840,7 @@ fn try_resolve_ref(
                             let seen: Vec<CallableId> = cids
                                 .iter()
                                 .copied()
-                                .filter(|c| {
-                                    graph.callables.get(c).is_none_or(|n| {
-                                        heads.cs_candidate_visible(
-                                            vocab,
-                                            n.file,
-                                            &n.qualified_name,
-                                        )
-                                    })
-                                })
+                                .filter(|c| graph.callables.get(c).is_none_or(&cs_admits))
                                 .collect();
                             if seen.is_empty() {
                                 cs_hidden = true;
@@ -12720,9 +12849,12 @@ fn try_resolve_ref(
                             let found = narrow_specializations(
                                 graph, &seen, rh, fanout_cap, capped,
                             );
-                            *module_certain = found
-                                .as_deref()
-                                .is_some_and(|f| cert.owner(f) && cert.anchored(rh, f));
+                            // A name no scope of the site declares may be a
+                            // type outside the tree.
+                            *module_certain = cs_named.is_none()
+                                && found.as_deref().is_some_and(|f| {
+                                    cert.owner(f) && cert.anchored(rh, f)
+                                });
                             return found;
                         }
                         if lang == "rust" {
@@ -13032,6 +13164,18 @@ fn try_resolve_ref(
                             .is_some_and(|(t, generic)| generic || family.contains(&t))
                     })
                     .collect();
+                // An extension method is called through a `using` of its
+                // class's namespace.
+                let opened: Vec<CallableId> = ext
+                    .iter()
+                    .copied()
+                    .filter(|c| {
+                        graph.callables.get(c).is_some_and(|n| {
+                            heads.cs_candidate_visible(vocab, n.file, &n.qualified_name)
+                        })
+                    })
+                    .collect();
+                let ext = if opened.is_empty() { ext } else { opened };
                 if !ext.is_empty()
                     && (ext.len() <= fanout_cap || one_method(graph, &ext, fanout_cap))
                 {

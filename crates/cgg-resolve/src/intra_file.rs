@@ -1392,6 +1392,35 @@ pub fn link_file_with_cap(
             .map(|(i, d)| (i as u32, d))
             .collect();
 
+        // C#: a receiver that names a type of this file means it only when
+        // no scope between the site and the type can hold another of the
+        // name; otherwise cross-file, which sees every file, decides.
+        if facts.language == "csharp"
+            && !facts.inline_modules.is_empty()
+            && !candidates.is_empty()
+            && !matches!(rref.receiver_hint.as_str(), "" | "this" | "super")
+        {
+            let around = enclosing.map_or("", |i| {
+                crate::names::split_last_segment(&facts.definitions[i].qualified_name)
+                    .map_or("", |(o, _)| o)
+            });
+            let ns = crate::cs_types::namespace_at(facts, rref.site_byte);
+            candidates.retain(|(_, d)| {
+                let Some((owner, _)) =
+                    crate::names::split_last_segment(&d.qualified_name)
+                else {
+                    return true;
+                };
+                let scope = owner.rsplit_once('.').map_or("", |(o, _)| o);
+                scope == ns
+                    || scope.len() > ns.len()
+                        && (around == scope
+                            || around
+                                .strip_prefix(scope)
+                                .is_some_and(|r| r.starts_with('.')))
+            });
+        }
+
         // A bare call through a parameter or local calls the value it
         // holds: a definition declared outside the binding's scope is
         // not the callee (`cb()` with a parameter `cb` and a function

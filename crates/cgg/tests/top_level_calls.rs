@@ -117,7 +117,8 @@ fn csharp_top_level_statements_credit_cross_file_callees() {
     write(
         dir.path(),
         "Program.cs",
-        "var builder = WebApplication.CreateBuilder(args);\n\
+        "using Shop.Api;\n\
+         var builder = WebApplication.CreateBuilder(args);\n\
          var app = builder.Build();\n\
          app.MapCatalogApi();\n\
          Helpers.Setup();\n\

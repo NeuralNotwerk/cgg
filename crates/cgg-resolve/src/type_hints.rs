@@ -17,7 +17,7 @@ use crate::spans::SpanIndex;
 use cgg_core::{
     DEREF_SUFFIX, DefRecord, FileFacts, last_scope_segment, template_pointee,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Per language: lowercased return type → `(function, return type)`.
 type ByLowerRet<'a> = HashMap<&'a str, HashMap<String, Vec<(&'a str, &'a str)>>>;
@@ -1217,8 +1217,12 @@ pub fn inherit_member_fields(all_facts: &mut [FileFacts], bases: &ClassBases) {
     // two declarations disagree.
     type Fields = Option<(String, HashMap<String, Option<String>>)>;
     let mut fields: HashMap<(String, String), Fields> = HashMap::new();
+    inherit_csharp_fields(all_facts);
     for facts in all_facts.iter() {
         let lang = facts.language.as_str();
+        if lang == "csharp" {
+            continue;
+        }
         let Some(prefix) = inherited_field_prefix(lang) else {
             continue;
         };
@@ -1350,6 +1354,9 @@ pub fn inherit_member_fields(all_facts: &mut [FileFacts], bases: &ClassBases) {
     }
     for facts in all_facts.iter_mut() {
         let lang = facts.language.clone();
+        if lang == "csharp" {
+            continue;
+        }
         let Some(prefix) = inherited_field_prefix(&lang) else {
             continue;
         };
@@ -1450,6 +1457,79 @@ pub fn inherit_member_fields(all_facts: &mut [FileFacts], bases: &ClassBases) {
             }
         }
         facts.local_types.extend(add);
+    }
+}
+
+/// [`inherit_member_fields`] for C#, where a class is known by its whole
+/// path ([`crate::cs_types::CsTypes`]) and not by its bare name: the
+/// fields its other `partial` parts and its ancestors declare.
+fn inherit_csharp_fields(all_facts: &mut [FileFacts]) {
+    let types = crate::cs_types::CsTypes::build(all_facts);
+    // Class path -> field -> type; `None` once two parts disagree.
+    let mut fields: HashMap<String, BTreeMap<&str, Option<&str>>> = HashMap::new();
+    for f in all_facts.iter().filter(|f| f.language == "csharp") {
+        for ft in &f.field_types {
+            fields
+                .entry(crate::cs_types::type_path(f, &ft.owner))
+                .or_default()
+                .entry(&ft.field)
+                .and_modify(|t| {
+                    if *t != Some(ft.type_name.as_str()) {
+                        *t = None;
+                    }
+                })
+                .or_insert(Some(&ft.type_name));
+        }
+    }
+    if fields.is_empty() {
+        return;
+    }
+    // The fields each class reaches, nearest declaration first.
+    let mut reached: HashMap<String, BTreeMap<&str, Option<&str>>> = HashMap::new();
+    let mut adds: Vec<(usize, Vec<cgg_core::LocalType>)> = Vec::new();
+    for (i, f) in all_facts.iter().enumerate() {
+        if f.language != "csharp" {
+            continue;
+        }
+        let existing: std::collections::HashSet<(u32, &str)> = f
+            .local_types
+            .iter()
+            .map(|lt| (lt.scope_byte, lt.var_name.as_str()))
+            .collect();
+        let mut add: Vec<cgg_core::LocalType> = Vec::new();
+        for d in &f.definitions {
+            let Some((owner, _)) = crate::names::split_last_segment(&d.qualified_name)
+            else {
+                continue;
+            };
+            let path = crate::cs_types::type_path(f, owner);
+            let all = reached.entry(path).or_insert_with_key(|path| {
+                let mut out: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+                for ty in std::iter::once(path.as_str()).chain(types.ancestors(path)) {
+                    for (name, t) in fields.get(ty).into_iter().flatten() {
+                        out.entry(name).or_insert(*t);
+                    }
+                }
+                out
+            });
+            for (name, ty) in all.iter() {
+                let var_name = format!("this.{name}");
+                if let Some(ty) = ty
+                    && !existing.contains(&(d.start_byte, var_name.as_str()))
+                {
+                    add.push(cgg_core::LocalType {
+                        var_name,
+                        type_name: ty.to_string(),
+                        scope_byte: d.start_byte,
+                        type_module: String::new(),
+                    });
+                }
+            }
+        }
+        adds.push((i, add));
+    }
+    for (i, add) in adds {
+        all_facts[i].local_types.extend(add);
     }
 }
 
@@ -2093,6 +2173,16 @@ fn propagate_file_types(
     let file_level_types: std::cell::OnceCell<HashMap<&str, &str>> =
         std::cell::OnceCell::new();
     let has_minted = facts.definitions.iter().any(DefRecord::is_minted_closure);
+    // C#: the receivers whose type another file wrote
+    // (`RefRecord::retyped_receiver`).
+    let cs = facts.language == "csharp";
+    let mut foreign: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let own_field = |field: &str, ty: &str| {
+        facts
+            .field_types
+            .iter()
+            .any(|f| f.field == field && f.type_name == ty)
+    };
     for (i, rref) in facts.references.iter().enumerate() {
         let rh = rref.receiver_hint.as_str();
         // A cast or construction receiver is already its type.
@@ -2158,6 +2248,9 @@ fn propagate_file_types(
         }
         if call_results && let Some(callee) = call_result_callee(&facts.language, rh) {
             if let Some(ty) = call_return(callee) {
+                if cs && !own_returns_of().0.contains_key(callee) {
+                    foreign.insert(i);
+                }
                 rewrites.push((i, ty.to_string()));
             }
             continue;
@@ -2175,6 +2268,9 @@ fn propagate_file_types(
         {
             if facts.language == "groovy" {
                 weak.insert(i);
+            }
+            if cs && !own_returns_of().0.contains_key(callee) {
+                foreign.insert(i);
             }
             rewrites.push((i, ty.to_string()));
             continue;
@@ -2272,6 +2368,9 @@ fn propagate_file_types(
                 && (member_prefix.is_none()
                     || return_types.field_type_known(&facts.language, ty, &rref.name))
             {
+                if cs && !own_field(rh.trim_start_matches("this."), ty) {
+                    foreign.insert(i);
+                }
                 rewrites.push((i, ty.to_string()));
                 continue;
             }
@@ -2313,6 +2412,9 @@ fn propagate_file_types(
                 .binding_decl_at(rh, rref.site_byte)
                 .is_some_and(|b| b.start >= enc.start_byte || b.decl >= enc.start_byte)
         {
+            if !own_field(rh, ty) {
+                foreign.insert(i);
+            }
             rewrites.push((i, ty.to_string()));
             continue;
         }
@@ -2466,6 +2568,9 @@ fn propagate_file_types(
                 .is_some_and(|b| b.start >= enc.start_byte || b.decl >= enc.start_byte);
             if let Some(ty) = ty {
                 if !bound && (facts.language == "java" || !typed_local()) {
+                    if cs && !own_field(rh, ty) {
+                        foreign.insert(i);
+                    }
                     rewrites.push((i, ty.to_string()));
                     continue;
                 }
@@ -2927,6 +3032,9 @@ fn propagate_file_types(
             facts.references[i].typed_receiver = true;
         }
         facts.references[i].weak_receiver_type = weak.contains(&i);
+        if cs {
+            facts.references[i].retyped_receiver = foreign.contains(&i);
+        }
         // Go: the new receiver is a type read from a declaration
         // (`pubsub.PublishSubscriber` for a parameter `pubsub`,
         // `common.Generator` beside a parameter `common`). A parameter is

@@ -1,0 +1,204 @@
+//! C#: a written type name means the type its own scopes give it — the
+//! `using`s of the `namespace` body around it, before those of the file.
+
+use std::collections::BTreeSet;
+use std::fs;
+
+use cgg::{RunOptions, analyze};
+
+/// `caller -> file:callee confidence` of every call edge.
+fn edges(files: &[(&str, &str)]) -> BTreeSet<String> {
+    let td = tempfile::TempDir::new().unwrap();
+    for (name, body) in files {
+        let p = td.path().join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, body).unwrap();
+    }
+    let g = analyze(&RunOptions::new(vec![td.path().to_path_buf()]))
+        .expect("analyze")
+        .graph;
+    g.edges
+        .iter()
+        .filter_map(|e| {
+            let s = g.callables.get(&e.src)?;
+            let d = g.callables.get(&e.dst)?;
+            Some(format!(
+                "{} -> {}:{} {}",
+                s.qualified_name,
+                g.files.get(&d.file)?.path_below_root(),
+                d.qualified_name,
+                format!("{:?}", e.confidence).to_lowercase()
+            ))
+        })
+        .collect()
+}
+
+fn check(files: &[(&str, &str)], want: &[&str]) {
+    let want: BTreeSet<String> = want.iter().map(ToString::to_string).collect();
+    assert_eq!(edges(files), want);
+}
+
+const A: (&str, &str) = (
+    "a/a.cs",
+    "namespace A { public class U { public static void F() {} public void G() {} } }",
+);
+const B: (&str, &str) = (
+    "b/b.cs",
+    "namespace B { public class U { public static void F() {} public void G() {} } }",
+);
+
+#[test]
+fn a_using_in_a_namespace_body_stops_at_its_end() {
+    check(
+        &[
+            A,
+            (
+                "m.cs",
+                "namespace M { using A; class K { void C() { U.F(); } } }\n\
+                 class Z { void C() { U.F(); } void D(U u) { u.G(); } }",
+            ),
+        ],
+        &["M.K.C -> a/a.cs:A.U.F high"],
+    );
+    check(
+        &[
+            A,
+            (
+                "m.cs",
+                "namespace M { using static A.U; class K { void C() { F(); } } }\n\
+                 class Z { void C() { F(); } }",
+            ),
+        ],
+        &["M.K.C -> a/a.cs:A.U.F high"],
+    );
+}
+
+#[test]
+fn each_namespace_body_reads_its_own_usings() {
+    let m = "namespace M { using A; class K { void C() { U.F(); } } }\n\
+             namespace N { using B; class K { void C(U u) { u.G(); } } }";
+    let want = ["M.K.C -> a/a.cs:A.U.F high", "N.K.C -> b/b.cs:B.U.G high"];
+    check(&[A, B, ("m.cs", m)], &want);
+    // The two classes in the calling file.
+    let one = format!("{}\n{}\n{m}", A.1, B.1);
+    check(
+        &[("m.cs", &one)],
+        &["M.K.C -> m.cs:A.U.F high", "N.K.C -> m.cs:B.U.G high"],
+    );
+}
+
+#[test]
+fn the_bodys_using_wins_over_a_type_further_out() {
+    // A type of the same file in another namespace is not in scope.
+    let m = format!(
+        "{}\nnamespace M {{ using B; class K {{ void C() {{ U.F(); }} }} }}",
+        A.1
+    );
+    check(&[B, ("m.cs", &m)], &["M.K.C -> b/b.cs:B.U.F high"]);
+    // The global one is hidden; `medium`, because it might be meant where
+    // the tree's `B` is another program's.
+    let m = "public class U { public static void F() {} }\n\
+             namespace M { using B; class K { void C() { U.F(); } } }";
+    check(&[B, ("m.cs", m)], &["M.K.C -> b/b.cs:B.U.F medium"]);
+    let m = "namespace M { using X = A.U; class K { void C() { X.F(); } } }\n\
+             class X { public static void F() {} }\n\
+             namespace N { class K { void C() { X.F(); } } }";
+    check(
+        &[A, ("m.cs", m)],
+        &["M.K.C -> a/a.cs:A.U.F high", "N.K.C -> m.cs:X.F high"],
+    );
+}
+
+#[test]
+fn a_using_picks_the_type_of_a_file_scoped_namespace() {
+    let body = "public class U { public static void F() {} public void G() {} }";
+    check(
+        &[
+            ("a.cs", &format!("namespace A;\n{body}")),
+            ("b.cs", &format!("namespace B;\n{body}")),
+            (
+                "m.cs",
+                "using A;\nnamespace M;\nclass K { void C() { U.F(); } void D(U u) { u.G(); } }",
+            ),
+        ],
+        &["K.C -> a.cs:U.F high", "K.D -> a.cs:U.G high"],
+    );
+}
+
+#[test]
+fn an_inherited_member_type_hides_a_usings() {
+    check(
+        &[
+            A,
+            (
+                "c.cs",
+                "namespace Q { public class Base { public class U { public static void F() {} } } }",
+            ),
+            (
+                "m.cs",
+                "using A; using Q;\nnamespace M { class K : Base { void C() { U.F(); } } }",
+            ),
+        ],
+        &["M.K.C -> c.cs:Q.Base.U.F high"],
+    );
+}
+
+#[test]
+fn a_type_outside_the_tree_is_not_the_trees_namesake() {
+    // `U` here comes from a package: no scope of the site declares it.
+    check(
+        &[
+            A,
+            (
+                "m.cs",
+                "using Vendor;\nnamespace M { class K { void C(U u) { u.G(); U.F(); } } }",
+            ),
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn copies_of_a_type_bind_the_one_beside_the_caller() {
+    let copy = "namespace S { public class U { public static void F() {} } }";
+    let m = "namespace S { class K { void C() { U.F(); } } }";
+    check(
+        &[("x/u.cs", copy), ("y/u.cs", copy), ("x/m.cs", m)],
+        &["S.K.C -> x/u.cs:S.U.F medium"],
+    );
+    // A class of the global namespace beside the caller, and one of the
+    // caller's namespace in another program.
+    let own = "public class U { public static void F() {} }";
+    check(
+        &[("x/u.cs", own), ("y/u.cs", copy), ("x/m.cs", m)],
+        &["S.K.C -> x/u.cs:U.F medium"],
+    );
+}
+
+#[test]
+fn an_inherited_property_is_typed_by_the_base_that_declares_it() {
+    check(
+        &[
+            (
+                "i.cs",
+                "namespace S;\npublic interface ITrack { void Go(); }\n\
+                 public class Track : ITrack { public void Go() {} public static void No() {} }",
+            ),
+            (
+                "agg.cs",
+                "using S;\nnamespace M;\n\
+                 public abstract class Agg { protected ITrack Track { get; private set; } }",
+            ),
+            (
+                "m.cs",
+                "namespace M;\npublic class K : Agg { void C() { Track.Go(); } }",
+            ),
+            // Another `Agg`, of another namespace.
+            (
+                "other.cs",
+                "namespace O;\npublic abstract class Agg { protected string Track { get; set; } }",
+            ),
+        ],
+        &["K.C -> i.cs:ITrack.Go high"],
+    );
+}

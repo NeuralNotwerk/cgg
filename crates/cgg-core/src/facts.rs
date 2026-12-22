@@ -660,6 +660,9 @@ pub struct RefRecord {
     /// for a parameter `pubsub pubsub.PublishSubscriber`. The new head is
     /// the type's package, never a local of the same name (a parameter is
     /// not in scope in the signature its type is written in) (WS27).
+    /// C#: the type was written in another file (a method's declared
+    /// return type, an inherited field's type), so this file's namespaces
+    /// and `using`s do not say which type of that name it is.
     /// In-memory only.
     #[serde(skip)]
     pub retyped_receiver: bool,
@@ -1115,7 +1118,9 @@ pub struct FileFacts {
     /// Rust: the inline modules (`mod m { … }`) of the file, in source
     /// order, so an enclosing one comes before those inside it. Each is
     /// a scope of its own: it sees neither the `use`s nor the items of
-    /// the module around it.
+    /// the module around it. C#: the `namespace N { … }` blocks, by full
+    /// name (a nested one also sees what is around it); a file-scoped
+    /// `namespace N;` is only in [`FileFacts::packages`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inline_modules: Vec<InlineModule>,
     /// Rust: the [`LocalType`]s (`var_name`, `scope_byte`) that a pattern
