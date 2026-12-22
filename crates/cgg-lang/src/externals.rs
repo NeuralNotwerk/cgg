@@ -295,13 +295,13 @@ pub fn import_names(
     out
 }
 
-/// [`ExternalUse::form`] of a destructured `require` that renames a member.
-pub const FORM_REQUIRE_RENAME: &str = "require-rename";
+/// [`ExternalUse::form`] of a name a destructured `require` binds.
+pub const FORM_DESTRUCTURED_REQUIRE: &str = "destructured-require";
 
-/// JS/TS `const { a: b } = require('m')`: the import record names `b`
-/// only, so the name `m` exports it under is kept here: `symbol` `a`,
-/// `alias` `b`, `site_byte` the import record's. No import of its own.
-fn require_renames(language: &str, tree: &Tree, src: &[u8]) -> Vec<ExternalUse> {
+/// JS/TS `const { a: b, c } = require('m')`: the import record names `b`
+/// and `c` only, so what `m` exports each under is kept here: `symbol`
+/// `a`, `alias` `b`, `site_byte` the import record's. No import of its own.
+fn destructured_requires(language: &str, tree: &Tree, src: &[u8]) -> Vec<ExternalUse> {
     let mut out = Vec::new();
     if !matches!(language, "javascript" | "typescript") || !memmem(src, b"require(") {
         return out;
@@ -324,15 +324,24 @@ fn require_renames(language: &str, tree: &Tree, src: &[u8]) -> Vec<ExternalUse> 
         {
             let module = text(module).trim_matches(['\'', '"']).to_string();
             let mut c = pattern.walk();
-            for pair in pattern
-                .named_children(&mut c)
-                .filter(|p| p.kind() == "pair_pattern")
-            {
-                let (Some(key), Some(mut value)) = (
-                    pair.child_by_field_name("key"),
-                    pair.child_by_field_name("value"),
-                ) else {
-                    continue;
+            for prop in pattern.named_children(&mut c) {
+                let (key, mut value) = match prop.kind() {
+                    "shorthand_property_identifier_pattern" => (prop, prop),
+                    // `{ a = fallback }`
+                    "object_assignment_pattern" => {
+                        let Some(left) = prop.child_by_field_name("left") else {
+                            continue;
+                        };
+                        (left, left)
+                    }
+                    "pair_pattern" => match (
+                        prop.child_by_field_name("key"),
+                        prop.child_by_field_name("value"),
+                    ) {
+                        (Some(k), Some(v)) => (k, v),
+                        _ => continue,
+                    },
+                    _ => continue,
                 };
                 // `{ a: b = fallback }`
                 if value.kind() == "assignment_pattern"
@@ -341,11 +350,18 @@ fn require_renames(language: &str, tree: &Tree, src: &[u8]) -> Vec<ExternalUse> 
                     value = left;
                 }
                 let key_text = match key.kind() {
-                    "property_identifier" => text(key),
+                    "property_identifier" | "shorthand_property_identifier_pattern" => {
+                        text(key)
+                    }
                     "string" => text(key).trim_matches(['\'', '"']),
                     _ => continue,
                 };
-                if value.kind() != "identifier" || key_text.is_empty() {
+                if key_text.is_empty()
+                    || !matches!(
+                        value.kind(),
+                        "identifier" | "shorthand_property_identifier_pattern"
+                    )
+                {
                     continue;
                 }
                 out.push(ExternalUse {
@@ -353,7 +369,7 @@ fn require_renames(language: &str, tree: &Tree, src: &[u8]) -> Vec<ExternalUse> 
                     module: module.clone(),
                     symbol: key_text.to_string(),
                     alias: text(value).to_string(),
-                    form: FORM_REQUIRE_RENAME.to_string(),
+                    form: FORM_DESTRUCTURED_REQUIRE.to_string(),
                     site_line: decl.start_position().row as u32 + 1,
                     site_byte: decl.start_byte() as u32,
                 });
@@ -681,7 +697,7 @@ pub fn extract(
     out.extend(handles);
     out.extend(spawn::scan_process_lines(language, src));
     out.extend(spawn::js_spawn_bindings(language, src));
-    out.extend(require_renames(language, tree, src));
+    out.extend(destructured_requires(language, tree, src));
     out.sort_by_key(|u| (u.site_byte, u.kind as u8));
     out
 }

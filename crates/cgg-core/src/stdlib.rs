@@ -1193,6 +1193,7 @@ pub const RECEIVER_LIBRARY_MEMBERS: &[(&str, &str, &[&str])] = &[
     ("python", "unittest", &["*"]),
     ("python", "pytest_mock", &["*"]),
     ("python", "importlib", &["loader"]),
+    ("python", "aiohttp", &["router"]),
     ("python", "asyncio", &["stdin", "stdout", "stderr"]),
     ("python", "requests", &["headers", "cookies"]),
     ("python", "httpx", &["headers", "cookies", "url", "request"]),

@@ -856,17 +856,20 @@ impl Follow<'_, '_> {
             return !records.iter().all(|b| is_import_call(&b.value));
         }
         // The local a destructured `require` declares (`const { X } =
-        // require("m")`) is the import: its scope holds the import record,
-        // where a local shadowing an import opens inside it.
+        // require("m")`) is the import: the first one declared at or after
+        // the statement.
         let imported_at = |l: &LocalBinding| {
-            matches!(rv.lang, "javascript" | "typescript")
-                && !l.param
-                && rv.facts.imports.iter().any(|i| {
-                    i.kind == "from-import"
-                        && l.start_byte <= i.site_byte
-                        && i.site_byte < l.end_byte
-                        && i.alias.split([',', ' ']).any(|a| a == name)
-                })
+            rv.facts.external_uses.iter().any(|u| {
+                u.form == cgg_lang::externals::FORM_DESTRUCTURED_REQUIRE
+                    && u.alias == name
+                    && rv
+                        .locals_of(name)
+                        .iter()
+                        .map(|o| o.decl_byte)
+                        .filter(|&d| d >= u.site_byte)
+                        .min()
+                        == Some(l.decl_byte)
+            })
         };
         rv.locals_of(name)
             .iter()

@@ -720,9 +720,9 @@ struct FileCtx<'a> {
     /// External modules imported whole (`from m import *`, `using N`,
     /// `open M`, `use M`): the candidates for a bare unattributed call.
     wildcards: BTreeSet<String>,
-    /// Imports scoped to a module or block hide a wildcard import of
-    /// another library here ([`Pass::narrow`]): the one wildcard this view
-    /// sees is no evidence that it supplies a name nothing binds.
+    /// A wildcard import of another library, hidden by its module's scope,
+    /// still reaches this view ([`Pass::narrow`]): the one wildcard the
+    /// view sees is no evidence that it supplies a name nothing binds.
     narrowed: bool,
     imports: Vec<ClassifiedImport>,
     /// Third-party C-family headers: (library, header).
@@ -1168,7 +1168,7 @@ impl Pass {
                     .iter()
                     .filter(|u| {
                         u.kind == ExternalUseKind::Import
-                            && u.form != cgg_lang::externals::FORM_REQUIRE_RENAME
+                            && u.form != cgg_lang::externals::FORM_DESTRUCTURED_REQUIRE
                     })
                     .map(|u| {
                         (
@@ -1543,7 +1543,7 @@ impl Pass {
         for u in facts
             .external_uses
             .iter()
-            .filter(|u| u.form == cgg_lang::externals::FORM_REQUIRE_RENAME)
+            .filter(|u| u.form == cgg_lang::externals::FORM_DESTRUCTURED_REQUIRE)
         {
             if visible_at(u.site_byte)
                 && ctx
@@ -1551,7 +1551,9 @@ impl Pass {
                     .get(&u.alias)
                     .is_some_and(|b| !b.module_binding && b.module == u.module)
             {
-                ctx.renames.insert(u.alias.clone(), u.symbol.clone());
+                if u.symbol != u.alias {
+                    ctx.renames.insert(u.alias.clone(), u.symbol.clone());
+                }
                 ctx.members.insert(u.alias.clone(), u.symbol.clone());
             }
         }
@@ -1654,11 +1656,12 @@ impl Pass {
         ctx
     }
 
-    /// Mark `view`, one of a file's scoped-import views, narrowed when the
-    /// `whole` file imports a wildcard of a library the view does not see.
-    /// Fewer visible imports are no better evidence for a guess: what the
-    /// hidden one supplies still reaches the site by ways the view does not
-    /// show (`use super::*` re-opens the parent module's globs).
+    /// Mark `view`, one of a file's scoped-import views, narrowed when an
+    /// import that re-opens in-tree code (Rust's `use super::*`) is visible
+    /// in it and the `whole` file globs a library the view does not see.
+    /// Such a glob brings what its module globs along, so fewer visible
+    /// imports are no better evidence for a guess there. A sibling scope's
+    /// import that nothing re-opens is out of reach, and hides nothing.
     fn narrow(&self, view: &mut FileCtx, whole: &FileCtx) {
         let libraries = |c: &FileCtx| -> BTreeSet<String> {
             c.wildcards
@@ -1666,7 +1669,12 @@ impl Pass {
                 .map(|m| library_of(c.lang, m, self.classify(c.lang, "import", m)))
                 .collect()
         };
-        view.narrowed = view.wildcards.len() < whole.wildcards.len()
+        view.narrowed = view.lang == "rust"
+            && view
+                .imports
+                .iter()
+                .any(|i| i.class == Class::Internal && i.module.ends_with("::*"))
+            && view.wildcards.len() < whole.wildcards.len()
             && !libraries(whole).is_subset(&libraries(view));
     }
 
