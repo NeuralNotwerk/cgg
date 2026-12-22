@@ -31,6 +31,7 @@ mod libscope;
 mod modules;
 pub mod names;
 pub mod property_edges;
+mod rust_modules;
 mod scope;
 pub use scope::local_receiver_heads;
 mod spans;
