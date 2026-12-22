@@ -284,3 +284,63 @@ fn a_discovered_config_symlinked_out_of_the_tree_is_refused() {
     fs::write(t.path().join("out/secret"), "roots = []\n").unwrap();
     assert!(run(&root, &[]).status.success());
 }
+
+/// Whether the class `a.Impl` of a tree is rooted by a service file.
+fn provider_is_live(root: &Path) -> bool {
+    let out = run(
+        root,
+        &[
+            "--dead-code",
+            "--no-graph",
+            "--dead-code-format",
+            "json",
+            "--dead-code-confidence",
+            "low",
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    !doc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["qualified_name"] == "a.Impl")
+}
+
+const PROVIDER: &str = "package a\nclass Impl : com.ext.Plugin\n";
+const SERVICE: &str = "META-INF/services/com.ext.Plugin";
+
+/// A `META-INF/services` file is read as the walk admits it: not when
+/// ignored, not past the size cap, and never as anything but class names.
+#[test]
+fn service_files_are_read_through_the_walk() {
+    let t = tree(&[(SERVICE, "a.Impl\n"), ("Impl.kt", PROVIDER)]);
+    assert!(provider_is_live(t.path()));
+    let t = tree(&[
+        (".ignore", "META-INF/\n"),
+        (SERVICE, "a.Impl\n"),
+        ("Impl.kt", PROVIDER),
+    ]);
+    assert!(!provider_is_live(t.path()));
+    let big = format!("a.Impl\n{}", "# x\n".repeat(80_000));
+    let t = tree(&[(SERVICE, &big), ("Impl.kt", PROVIDER)]);
+    assert!(!provider_is_live(t.path()));
+    let t = tree(&[
+        (SERVICE, "/etc/passwd\n../../secret\n$(id)\na.Impl\0\n"),
+        ("Impl.kt", PROVIDER),
+    ]);
+    assert!(!provider_is_live(t.path()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_service_file_symlinked_out_of_the_tree_is_not_read() {
+    let t = tree(&[
+        ("out/list", "a.Impl\n"),
+        ("root/META-INF/services/other.Service", "a.Gone\n"),
+        ("root/Impl.kt", PROVIDER),
+    ]);
+    let root = t.path().join("root");
+    std::os::unix::fs::symlink(t.path().join("out/list"), root.join(SERVICE)).unwrap();
+    assert!(!provider_is_live(&root));
+}

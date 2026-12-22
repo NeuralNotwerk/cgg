@@ -402,6 +402,7 @@ impl FrameworkRule {
             || !rules::self_module_markers_for(&self.id, &self.language).is_empty()
             || !rules::member_sources_for(&self.id, &self.language).is_empty()
             || !rules::signature_methods_for(&self.id, &self.language).is_empty()
+            || !rules::parameter_annotations_for(&self.id, &self.language).is_empty()
             || !rules::container_attributes_for(&self.id, &self.language).is_empty()
             || !rules::markup_kinds_for(&self.id, &self.language).is_empty()
             || rules::FILE_ROUTERS

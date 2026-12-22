@@ -15084,19 +15084,27 @@ pub const SPECS: &[RuleSpec] = &[
         id: "spock",
         language: "groovy",
         kind: TrustKind::Test,
-        detect: &["spock.lang", "spock.util", "spock.mock"],
+        detect: &["spock.lang", "spock.util", "spock.mock", "geb.spock"],
         detect_paths: NONE,
         detect_calls: NONE,
         // A feature method is declared with a string name
         // (`def "stops when the build fails"() { … }`); the Groovy plugin
-        // marks such a method `string-named` (WS30).
-        attributes: &["string-named"],
+        // marks such a method `string-named` (WS30). One declared with an
+        // identifier holds a labelled block (`SPOCK_BLOCK_LABELS`), marked
+        // `block-labelled`.
+        attributes: &["string-named", "block-labelled"],
         registrars: NONE,
-        base_types: &["Specification", "spock.lang.Specification"],
+        base_types: &[
+            "Specification",
+            "spock.lang.Specification",
+            // Geb's bases for browser specs, themselves `Specification`s.
+            "GebSpec",
+            "GebReportingSpec",
+        ],
         methods: &["setup", "cleanup", "setupSpec", "cleanupSpec"],
         string_targets: false,
         node: true,
-        gap: "A Spock feature method (`def \"…\"()`) is a test case, as are the fixture methods `setup`, `cleanup`, `setupSpec` and `cleanupSpec` of a `Specification`. Not covered: a feature method whose name interpolates (`def \"#a + #b\"()` with `$`) or escapes a quote, and the `where:` block's data-provider expressions, which Spock's AST transform evaluates rather than any call site.",
+        gap: "A Spock feature method (`def \"…\"()`, or any method holding a labelled block such as `expect:`) is a test case, as are the fixture methods `setup`, `cleanup`, `setupSpec` and `cleanupSpec` of a `Specification`. Not covered: a feature method whose name interpolates (`def \"#a + #b\"()` with `$`) or escapes a quote, and the `where:` block's data-provider expressions, which Spock's AST transform evaluates rather than any call site.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -15144,7 +15152,26 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Jenkins pipelines. A declarative `Jenkinsfile` is `pipeline { agent any; stages { stage('build') { steps { sh 'make' } } } }` -- a tree of anonymous closures with no enclosing method -- and a scripted pipeline is bare top-level statements; either way the body belongs to no callable, so nothing it invokes is reachable. A shared-library step is `vars/<name>.groovy` defining `def call(...)`, invoked as `<name>(...)` purely by filename convention from a Jenkinsfile, and `call` is far too common a name to match on safely. Detection is doubly blunted: a bare `Jenkinsfile` has no extension and no shebang, so cgg skips it outright as an unknown extension, and Jenkinsfiles that ARE analyzed almost never carry an import line, so this rule fires mainly on Jenkins plugin sources or on scripts that explicitly `import hudson.model.*`. Enumerate `Jenkinsfile*`, `vars/*.groovy` and `src/**/*.groovy` in the shared library by hand.",
+        gap: "cgg has no entry rules for Jenkins pipelines. A declarative `Jenkinsfile` is `pipeline { agent any; stages { stage('build') { steps { sh 'make' } } } }` -- a tree of anonymous closures with no enclosing method -- and a scripted pipeline is bare top-level statements; either way the body belongs to no callable, so nothing it invokes is reachable. A shared library's own steps (`def call(...)` in `vars/<name>.groovy`) are entered by the `jenkins-shared-library` rule. Detection is doubly blunted: a bare `Jenkinsfile` has no extension and no shebang, so cgg skips it outright as an unknown extension, and Jenkinsfiles that ARE analyzed almost never carry an import line, so this rule fires mainly on Jenkins plugin sources or on scripts that explicitly `import hudson.model.*`. Enumerate `Jenkinsfile*` by hand.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // A shared library's step: a pipeline's `build(x)` runs `call` of
+        // the library's `vars/build.groovy` (`method_paths_for`).
+        id: "jenkins-shared-library",
+        language: "groovy",
+        kind: TrustKind::Cli,
+        detect: NONE,
+        detect_paths: &["vars/*.groovy"],
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: &["call"],
+        string_targets: false,
+        node: true,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -18706,7 +18733,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: false,
-        gap: "ServiceLoader binds implementations by NAME in a file cgg never reads. META-INF/services/<fully.qualified.Interface> is a plain text file listing implementation class names (as is the `provides X with Y;` clause in module-info.java), and the runtime instantiates each named class through its public no-arg CONSTRUCTOR and then calls the interface methods on it. No Java source anywhere references those classes, so the provider class, its no-arg constructor, and every interface method it implements all read as unreferenced. A module-info.java `provides X with Y;` clause is read (each provider is constructed there); META-INF/services files are not: open each and treat the classes named there — constructor included — as roots.",
+        gap: "ServiceLoader binds implementations by name: `META-INF/services/<fully.qualified.Interface>` lists provider classes, as does the `provides X with Y;` clause of module-info.java, and the runtime constructs each through its public no-argument constructor. cgg reads both: the no-argument constructor of an in-tree class a service file names is a root (no entry node), and one `provides … with` names is called by the module. Not read: a provider named in a file the build generates (Google's `@AutoService`), and a `public static provider()` method of a module's provider. Which provider a `ServiceLoader.load(X.class)` loop reaches is not an edge.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -19102,6 +19129,94 @@ pub const SPECS: &[RuleSpec] = &[
         handler_on_enclosing_owner: false,
     },
     // JSR-330 method injection: the injector calls an `@Inject` method.
+    RuleSpec {
+        // CDI events: the container calls a method for each event of the
+        // type its `@Observes` / `@ObservesAsync` parameter declares
+        // (`parameter_annotations_for`).
+        id: "cdi-observers",
+        language: "java",
+        kind: TrustKind::Lifecycle,
+        detect: &["jakarta.enterprise.event", "javax.enterprise.event"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // CDI producers and disposers: the container calls a `@Produces`
+        // method for the bean it returns, and a method with a `@Disposes`
+        // parameter when that bean's scope ends. `detect` names the
+        // annotations themselves: a JAX-RS resource importing
+        // `…inject.Instance` writes another `@Produces`.
+        id: "cdi-producers",
+        language: "java",
+        kind: TrustKind::Lifecycle,
+        detect: &[
+            "jakarta.enterprise.inject.Produces",
+            "jakarta.enterprise.inject.Disposes",
+            "javax.enterprise.inject.Produces",
+            "javax.enterprise.inject.Disposes",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["Produces"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Kotlin: the same JVM annotations and contracts as the Java row.
+        id: "cdi-observers",
+        language: "kotlin",
+        kind: TrustKind::Lifecycle,
+        detect: &["jakarta.enterprise.event", "javax.enterprise.event"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Kotlin: the same JVM annotations and contracts as the Java row.
+        id: "cdi-producers",
+        language: "kotlin",
+        kind: TrustKind::Lifecycle,
+        detect: &[
+            "jakarta.enterprise.inject.Produces",
+            "jakarta.enterprise.inject.Disposes",
+            "javax.enterprise.inject.Produces",
+            "javax.enterprise.inject.Disposes",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["Produces"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "jsr330-inject",
         language: "java",
@@ -19710,6 +19825,59 @@ pub const SPECS: &[RuleSpec] = &[
         string_targets: false,
         node: true,
         gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Kotest runs a spec by constructing its class: the tests are calls
+        // in the constructor's lambda or an `init` block. Spek 2 likewise.
+        // The specs' constructors enter (`host_constructs`).
+        id: "kotest",
+        language: "kotlin",
+        kind: TrustKind::Test,
+        detect: &[
+            "io.kotest.core.spec",
+            "io.kotest.core.config",
+            "io.kotlintest.specs",
+            "org.spekframework.spek2",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "FunSpec",
+            "StringSpec",
+            "ShouldSpec",
+            "DescribeSpec",
+            "BehaviorSpec",
+            "FreeSpec",
+            "WordSpec",
+            "FeatureSpec",
+            "ExpectSpec",
+            "AnnotationSpec",
+            "AbstractProjectConfig",
+            "Spek",
+        ],
+        methods: &[
+            "beforeSpec",
+            "afterSpec",
+            "beforeTest",
+            "afterTest",
+            "beforeEach",
+            "afterEach",
+            "beforeAny",
+            "afterAny",
+            "beforeContainer",
+            "afterContainer",
+            "beforeInvocation",
+            "afterInvocation",
+            "beforeProject",
+            "afterProject",
+        ],
+        string_targets: false,
+        node: true,
+        gap: "A Kotest or Spek 2 spec class is entered through its constructor, which holds its tests. Not covered: a spec written as an `object` (cgg mints no callable for an object, so its tests' calls have no caller), and the individual test names.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -32819,6 +32987,8 @@ pub const FILE_ROUTERS: &[FileRouter] = &[
 pub fn path_route_dir(id: &str, language: &str) -> Option<&'static str> {
     match (id, language) {
         ("dart-frog", "dart") => Some("routes"),
+        // The step's name is its file's.
+        ("jenkins-shared-library", "groovy") => Some("vars"),
         _ => None,
     }
 }
@@ -32853,6 +33023,128 @@ pub fn parameter_types_for(id: &str, language: &str) -> &'static [ParameterTypeE
         _ => &[],
     }
 }
+
+/// Parameter annotations that make the method declaring the parameter the
+/// framework's to call, compared by last name segment: CDI marks an
+/// observer (`void on(@Observes Order o)`) and a disposer on the parameter,
+/// never on the method. Counted only in a file importing the annotation's
+/// package.
+pub fn parameter_annotations_for(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("cdi-observers", "java" | "kotlin") => &["Observes", "ObservesAsync"],
+        ("cdi-producers", "java" | "kotlin") => &["Disposes"],
+        _ => NONE,
+    }
+}
+
+/// Rules whose `base_types` are classes the host constructs by itself (from
+/// a manifest, a scan, a class name), so a matching class's constructor is
+/// live: Android builds an `Activity` or a `Worker`, a JAX-RS runtime an
+/// `ExceptionMapper`, the Spring context an `ApplicationListener`, Kotest a
+/// spec. Not rows whose bases the program constructs (an adapter, a
+/// `Runnable`, a click listener). In Kotlin every class carries its
+/// constructor as a node; in Java only one written out does.
+pub fn host_constructs(id: &str, language: &str) -> bool {
+    matches!(
+        (id, language),
+        (
+            "android-activity"
+                | "android-fragment"
+                | "android-service"
+                | "android-broadcastreceiver"
+                | "android-contentprovider"
+                | "android-worker"
+                | "android-jobservice"
+                | "android-application"
+                | "firebase-messaging"
+                | "jakarta-rs"
+                | "jakarta-websocket"
+                | "servlet"
+                | "spring-context"
+                | "quartz"
+                | "aws-lambda"
+                | "gcp-functions",
+            "java" | "kotlin"
+        ) | ("kotest", "kotlin")
+    )
+}
+
+/// Test harnesses whose base types count only where the file naming one
+/// imports the harness: every Kotest spec's chain ends in a class declared
+/// with that import, and `FunSpec` is any project's own class elsewhere.
+pub fn test_bases_need_evidence(id: &str, language: &str) -> bool {
+    matches!((id, language), ("kotest", "kotlin"))
+}
+
+/// The bases of [`host_constructs`] rows that name none in `base_types`
+/// because their methods enter by name alone.
+pub fn host_constructed_bases(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("android-broadcastreceiver", "kotlin") => &[
+            "BroadcastReceiver",
+            "AppWidgetProvider",
+            "GlanceAppWidgetReceiver",
+            "DeviceAdminReceiver",
+        ],
+        ("android-worker", "kotlin") => &[
+            "Worker",
+            "CoroutineWorker",
+            "ListenableWorker",
+            "RxWorker",
+            "RemoteCoroutineWorker",
+            "RemoteListenableWorker",
+        ],
+        ("android-jobservice", "kotlin") => &["JobService"],
+        _ => NONE,
+    }
+}
+
+/// Of [`attributes_need_test_class`], those that count only in a class
+/// deriving one of the rule's `base_types`, never in a test file alone: a
+/// JUnit test may label its statements `when:` too.
+pub fn attributes_need_rule_base(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("spock", "groovy") => &["block-labelled"],
+        _ => NONE,
+    }
+}
+
+/// Labels that open a block of a Spock feature method. A method of a
+/// `Specification` holding one at its top level is a feature, whatever its
+/// name; the Groovy plugin marks it `block-labelled`.
+pub const SPOCK_BLOCK_LABELS: &[&str] = &[
+    "given", "setup", "when", "then", "expect", "where", "cleanup",
+];
+
+/// The rule Java's `ServiceLoader` providers enter under: each class a
+/// `META-INF/services/<interface>` file names is constructed by the loader.
+pub const SERVICE_LOADER_RULE: &str = "java-serviceloader";
+
+/// A configuration file whose list at `key` names functions a framework
+/// calls (`com.example.ApplicationKt.module`), read from HOCON (`.conf`) or
+/// YAML.
+#[derive(Debug)]
+pub struct ConfigEntries {
+    /// The rule and language of the functions entered.
+    pub rule: &'static str,
+    pub language: &'static str,
+    /// What the file's name starts with.
+    pub file_prefix: &'static str,
+    /// The path of the list of names.
+    pub key: &'static [&'static str],
+    /// A type the function's signature names (its receiver), telling it from
+    /// an overload the framework does not call (`fun main(args)`).
+    pub takes: &'static str,
+}
+
+/// Ktor's `EngineMain` calls the modules `application.conf` lists.
+pub const CONFIG_ENTRIES: &[ConfigEntries] = &[ConfigEntries {
+    rule: "ktor",
+    language: "kotlin",
+    file_prefix: "application",
+    key: &["ktor", "application", "modules"],
+    takes: "Application",
+}];
 
 /// A member of an attributed container that the container's rule does
 /// not enter: zbus `#[zbus(signal)]` methods are emitters user code calls,
@@ -32939,6 +33231,8 @@ pub fn methods_are_free_functions(id: &str, language: &str) -> bool {
             | ("py-unittest-module", "python")
             // An extension module's `setup(app)`.
             | ("sphinx-extension", "python")
+            // A step script's own `call`.
+            | ("jenkins-shared-library", "groovy")
     )
 }
 
@@ -33838,6 +34132,7 @@ pub fn method_paths_for(id: &str, language: &str) -> &'static [&'static str] {
         ("makepkg", "bash") => &["PKGBUILD", "*.install"],
         ("chocolatey-au", "powershell") => &["update.ps1", "*_update.ps1"],
         ("franklin", "julia") => &["utils.jl"],
+        ("jenkins-shared-library", "groovy") => &["vars/*.groovy"],
         // The defaults live in NIO's own `ChannelHandler.swift`.
         ("swift-nio-defaults", "swift") => {
             &["Sources/NIOCore/*.swift", "Sources/NIO/*.swift"]
@@ -34008,11 +34303,11 @@ pub fn registrar_qualifiers(id: &str, language: &str) -> Option<&'static [&'stat
 
 /// Attributes of a test rule that make a test case only in a test file
 /// or on a member of a class deriving one of the rule's `base_types`:
-/// Spock's string-named feature methods (`def "…"()`), a Groovy spelling
-/// any class may use.
+/// Spock's string-named feature methods (`def "…"()`) and methods holding
+/// a labelled block, Groovy spellings any class may use.
 pub fn attributes_need_test_class(id: &str, language: &str) -> &'static [&'static str] {
     match (id, language) {
-        ("spock", "groovy") => &["string-named"],
+        ("spock", "groovy") => &["string-named", "block-labelled"],
         _ => NONE,
     }
 }
@@ -34237,6 +34532,7 @@ mod tests {
                 || !self_module_markers_for(s.id, s.language).is_empty()
                 || !member_sources_for(s.id, s.language).is_empty()
                 || !signature_methods_for(s.id, s.language).is_empty()
+                || !parameter_annotations_for(s.id, s.language).is_empty()
                 || !container_attributes_for(s.id, s.language).is_empty()
                 || !markup_kinds_for(s.id, s.language).is_empty()
                 || FILE_ROUTERS
