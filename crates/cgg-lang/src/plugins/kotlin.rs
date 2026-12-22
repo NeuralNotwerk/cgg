@@ -774,6 +774,27 @@ impl<'a> KtWalker<'a, '_> {
     /// The calls `node` writes as syntax ([`FileFacts::operator_uses`]),
     /// on a receiver with a name or a construction.
     fn record_operator_use(&mut self, node: Node) {
+        // Every node comes through here: most are told by their kind alone.
+        if !matches!(
+            node.kind(),
+            "additive_expression"
+                | "multiplicative_expression"
+                | "comparison_expression"
+                | "range_expression"
+                | "check_expression"
+                | "prefix_expression"
+                | "postfix_expression"
+                | "infix_expression"
+                | "indexing_expression"
+                | "directly_assignable_expression"
+                | "assignment"
+                | "for_statement"
+                | "property_delegate"
+                | "property_declaration"
+                | "call_expression"
+        ) {
+            return;
+        }
         let op = |s: &Self| {
             node.children(&mut node.walk())
                 .find(|c| !c.is_named())
