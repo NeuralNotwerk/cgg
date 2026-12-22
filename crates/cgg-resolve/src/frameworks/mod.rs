@@ -3058,12 +3058,11 @@ fn match_file_routes(
                     shape: EntryShape::ModulePath,
                     // A SvelteKit parameter matcher is no route either.
                     route: if *export == "match"
+                        || NEXT_LIKE_METHOD.contains(export)
                         || route == "/"
                             && *export != "default"
                             && !matches!(stem, "middleware" | "proxy")
                     {
-                        format!("{export} {route}")
-                    } else if NEXT_LIKE_METHOD.contains(export) {
                         format!("{export} {route}")
                     } else {
                         route.clone()
