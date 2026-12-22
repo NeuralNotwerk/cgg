@@ -23782,6 +23782,31 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // A Sphinx extension: `def setup(app)` is called by name when the
+    // module is loaded, and what it hands `app.connect("event", f)` runs
+    // when the build emits the event. A project's own `conf.py` is one too.
+    RuleSpec {
+        id: "sphinx-extension",
+        language: "python",
+        kind: TrustKind::Lifecycle,
+        detect: &["sphinx"],
+        detect_paths: &[
+            "docs/conf.py",
+            "doc/conf.py",
+            "docs/source/conf.py",
+            "doc/source/conf.py",
+        ],
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["app.connect", "app.add_role"],
+        base_types: NONE,
+        methods: &["setup"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     // Django forms and app configs: `full_clean` calls `clean` and
     // `clean_<field>` by name, and the app registry calls `AppConfig.ready`.
     RuleSpec {
@@ -32815,6 +32840,8 @@ pub fn methods_are_free_functions(id: &str, language: &str) -> bool {
             | ("glsl-shader", "glsl")
             // `setUpModule`, never a class's method of that name.
             | ("py-unittest-module", "python")
+            // An extension module's `setup(app)`.
+            | ("sphinx-extension", "python")
     )
 }
 
@@ -33007,7 +33034,7 @@ pub fn attributes_yield_to(id: &str, language: &str) -> &'static [&'static str] 
 /// framework's own rule covers the app, and most apps declare none of
 /// these (a Flask app with no `@app.cli.command` has no CLI to miss).
 pub fn silent_when_empty(id: &str, language: &str) -> bool {
-    matches!((id, language), ("flask-cli", "python"))
+    matches!((id, language), ("flask-cli" | "sphinx-extension", "python"))
 }
 
 /// Rules whose attributes count only in a file carrying the rule's own
@@ -33199,8 +33226,18 @@ pub fn methods_only_through_registrars(id: &str, language: &str) -> bool {
 pub fn methods_need_file_evidence(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
-        ("vue-lifecycle", "javascript" | "typescript")
+        ("vue-lifecycle", "javascript" | "typescript") | ("sphinx-extension", "python")
     )
+}
+
+/// Registrar verbs whose first argument is the handler, never a string:
+/// Django's `signal.connect(receiver)`. `app.connect("builder-inited", f)`
+/// is another library's `connect`.
+pub fn registrars_refuse_routes(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("django-hooks", "python") => &["connect"],
+        _ => NONE,
+    }
 }
 
 /// Rules whose registrars are package functions of the framework
@@ -33604,7 +33641,7 @@ pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
         (
             "mcp-go" | "mcp-go-hooks" | "mcp-go-sdk" | "mcp-go-sdk-middleware",
             "go"
-        ) | ("starlette", "python")
+        ) | ("starlette" | "sphinx-extension", "python")
             // `parallel_for` is TBB's, Kokkos' and PPL's verb too.
             | ("sycl", "cpp")
             // `x.Get("/x", h)` is every Go router's (and cache's) verb: a
@@ -33825,6 +33862,20 @@ pub fn detect_calls_bare_only(id: &str, language: &str) -> bool {
         (id, language),
         ("js-test-globals", "javascript" | "typescript") | ("hubitat", "groovy")
     )
+}
+
+/// A hook a file defines that proves its rule with no import, as
+/// (function, its one parameter, call it makes through that parameter):
+/// a Sphinx extension is a module whose `setup(app)` calls
+/// `app.connect(…)`, and need not import Sphinx.
+pub fn detect_hook(
+    id: &str,
+    language: &str,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    match (id, language) {
+        ("sphinx-extension", "python") => Some(("setup", "app", "app.connect")),
+        _ => None,
+    }
 }
 
 /// Languages whose module and namespace names ignore case, so an import

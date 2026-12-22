@@ -173,3 +173,41 @@ fn deno_serves_without_an_import_and_npm_specifiers_name_their_package() {
         "network::express::get(\"/x\") -> list",
     );
 }
+
+#[test]
+fn a_sphinx_event_is_not_a_django_signal() {
+    let tmp = tree(&[
+        (
+            "app/hooks.py",
+            "from django.db.models.signals import post_save\n\
+             def saved(**k): pass\npost_save.connect(saved)\n",
+        ),
+        (
+            "docs/ext.py",
+            "def on_init(app): pass\n\
+             def setup(app: Sphinx) -> None:\n    app.connect('builder-inited', on_init)\n",
+        ),
+        (
+            "docs/conf.py",
+            "def fix(app): pass\ndef setup(app):\n    app.connect('source-read', fix)\n",
+        ),
+        // Another toolkit's object, in a file with no Sphinx evidence.
+        (
+            "ui.py",
+            "def shown(w): pass\nclass W:\n    def setup(self):\n        \
+             self.app.connect('activate', shown)\n",
+        ),
+    ]);
+    let got = entries(tmp.path());
+    has(&got, "lifecycle::django-hooks::hooks.saved -> hooks.saved");
+    has(
+        &got,
+        "lifecycle::sphinx-extension::connect(\"builder-inited\") -> ext.on_init",
+    );
+    has(&got, "lifecycle::sphinx-extension::ext.setup -> ext.setup");
+    has(
+        &got,
+        "lifecycle::sphinx-extension::connect(\"source-read\") -> conf.fix",
+    );
+    assert_eq!(got.len(), 5, "{got:#?}");
+}

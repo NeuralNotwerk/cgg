@@ -659,6 +659,26 @@ impl Detection {
                         }
                     });
                 }
+                if !hit
+                    && let Some((name, param, call)) =
+                        rules::detect_hook(&rule.id, &rule.language)
+                {
+                    // The registrar capture keeps the callee as written,
+                    // where an annotated parameter retypes the call's own.
+                    hit = f.references.iter().any(|r| r.context == call)
+                        && f.definitions.iter().any(|d| {
+                            d.simple_name == name
+                                && d.signature_hint
+                                    .split_once('(')
+                                    .and_then(|(_, rest)| rest.split_once(')'))
+                                    .is_some_and(|(params, _)| {
+                                        params
+                                            .split(':')
+                                            .next()
+                                            .is_some_and(|p| p.trim() == param)
+                                    })
+                        });
+                }
                 // A class declared with one of the rule's bases written
                 // namespace-qualified (`class Weather < RubyLLM::Tool`) is
                 // evidence on its own: Rails autoloads the gem, so no file
@@ -5924,6 +5944,14 @@ fn match_registrars(
             } else {
                 r
             };
+            if !r.route.is_empty()
+                && eq_any_ci(
+                    rules::registrars_refuse_routes(&rule.id, &rule.language),
+                    verb,
+                )
+            {
+                continue;
+            }
             // An ambiguous verb needs corroboration — see AMBIGUOUS_VERBS.
             let receiverless = r.context.eq_ignore_ascii_case(verb);
             // A rule's `registrar_args` admits only registrations whose
@@ -10667,7 +10695,8 @@ mod tests {
                 site_line: 6,
                 site_byte: 60,
                 context: context.into(),
-                route: "x".into(),
+                // An event has a name; `signal.connect(h)` takes none.
+                route: if lang == "python" { "" } else { "x" }.into(),
                 ..Default::default()
             });
             let id = rule.id.clone();
