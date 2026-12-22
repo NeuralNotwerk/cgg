@@ -286,7 +286,7 @@ APPS=(
     "app-watchlistarr-http4s|https://github.com/nylonee/watchlistarr.git|~http4s"
     "app-kubepi-iris|https://github.com/1Panel-dev/KubePi.git|angular,gorilla-mux,net-http,~angular-host,~angular-router,~go-encoding,~iris,angular-hooks,~angular-template"
     "app-wificonnect-iron|https://github.com/balena-os/wifi-connect.git|rust-std-traits,~react,~iron"
-    "app-saplib-jenkins|https://github.com/SAP/jenkins-library.git|go-encoding,gorilla-mux,junit,net-http,servlet,spring,~java-closeable,~jenkins-pipeline"
+    "app-saplib-jenkins|https://github.com/SAP/jenkins-library.git|go-encoding,gorilla-mux,junit,net-http,servlet,spring,~java-closeable,~jenkins-pipeline,jenkins-shared-library"
     "app-dataverse-jsf|https://github.com/IQSS/dataverse.git|jakarta-rs,java-closeable,java-concurrent,jpa-lifecycle,junit,servlet,~r-package-hooks,~jsf,ejb"
     "app-ksql-kafkastreams|https://github.com/confluentinc/ksql.git|java-closeable,java-concurrent,junit,log4j-plugins,~jakarta-rs,~py-argparse,~kafka-streams"
     "app-yapi-koa|https://github.com/YMFE/yapi.git|koa,react,ava,react-class"
@@ -636,7 +636,7 @@ APPS=(
     "app-instancescheduler-lambda|https://github.com/aws-solutions/instance-scheduler-on-aws.git|aws-lambda,aws-lambda-powertools,jest,py-argparse,py-context-manager,py-threading,pytest,~aws-cdk,~py-unittest,~pydantic"
     "app-hertzbeat-springai|https://github.com/apache/hertzbeat.git|axum,cargo-test,grpc-java,jackson,java-closeable,java-concurrent,jsr250-lifecycle,junit,junit-sources,netty,node-test,playwright,py-unittest,react,rmcp,servlet,spring,spring-ai,spring-ai-hooks,spring-context,spring-di,spring-jobs,vitest"
     "app-ruoyiai-langchain4j|https://github.com/ageerle/ruoyi-ai.git|jackson,java-closeable,jsr250-lifecycle,junit,langchain4j,langchain4j-agentic,langchain4j-hooks,py-unittest,servlet,spring,spring-context,spring-websocket"
-    "app-eddi-quarkus|https://github.com/labsai/EDDI.git|jackson,jakarta-rs,java-closeable,java-concurrent,jsr250-lifecycle,jsr330-inject,junit,junit-sources,langchain4j,langchain4j-hooks,node-test,playwright,py-argparse,py-threading,react,vitest,quarkus-scheduler"
+    "app-eddi-quarkus|https://github.com/labsai/EDDI.git|jackson,jakarta-rs,java-closeable,java-concurrent,jsr250-lifecycle,jsr330-inject,junit,junit-sources,langchain4j,langchain4j-hooks,node-test,playwright,py-argparse,py-threading,react,vitest,quarkus-scheduler,cdi-observers,cdi-producers"
     "app-kestra-langchain4j|https://github.com/kestra-io/kestra.git|grpc-java,jackson,java-closeable,java-concurrent,jmh,jsr250-lifecycle,jsr330-inject,junit,junit-sources,langchain4j,langchain4j-hooks,micronaut,playwright,vue-lifecycle,micronaut-scheduling,micronaut-events"
     "app-askimo-langchain4j|https://github.com/askimo-ai/askimo.git|compose,java-closeable,junit,junit-sources,kotlinx-serialization,langchain4j,langchain4j-agentic,langchain4j-hooks"
     "app-klibsio-springai|https://github.com/JetBrains/klibs-io.git|gradle-task,jsr250-lifecycle,junit,junit-sources,kotlinx-serialization,playwright,servlet,spring,spring-ai,spring-context,spring-jobs,vitest"
@@ -714,6 +714,7 @@ APPS=(
 #
 # Format: id|why no application was found
 APPS_UNVERIFIED=(
+    "kotest|no corpus application writes Kotest or Spek specs (app-mihon-android imports only Kotest's assertions, which the row does not detect); measured on oss-review-toolkit/ort at ff99875 (380 entries); verified by crates/cgg/tests/frameworks_jvm_hosted.rs::kotest_and_spek_specs_are_entered_through_their_constructors"
     "microprofile-messaging|no corpus application imports MicroProfile or SmallRye Reactive Messaging (app-eddi-quarkus, the Quarkus app in APPS, uses none); verified by crates/cgg/tests/frameworks_jvm_callbacks.rs::messaging_and_non_spring_server_annotations_are_entered"
     "flask-cli|every corpus application declaring @app.cli.command imports click in the same file, where click takes the command; verified by crates/cgg/tests/python_framework_rows.rs::web_app_and_blueprint_hooks_enter"
     "codeigniter-cli|no corpus CodeIgniter application declares a spark command (app-codeigniter-starter has none); verified by crates/cgg/tests/frameworks_false_entries_b.rs::codeigniter_enters_public_actions_and_its_own_lifecycle_apart"

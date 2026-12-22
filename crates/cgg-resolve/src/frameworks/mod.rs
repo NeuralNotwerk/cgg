@@ -2149,11 +2149,13 @@ fn match_attributes(
     // Attributes that make a test case only in a test file or a class
     // deriving the rule's base (Spock's `string-named`).
     let need_test_class = rules::attributes_need_test_class(&rule.id, &rule.language);
-    let in_test_class = |node: &cgg_core::graph::CallableNode| {
-        if graph
-            .files
-            .get(&node.file)
-            .is_some_and(|f| f.test_role.is_some())
+    let need_base = rules::attributes_need_rule_base(&rule.id, &rule.language);
+    let in_test_class = |node: &cgg_core::graph::CallableNode, key: &str| {
+        if !need_base.contains(&key)
+            && graph
+                .files
+                .get(&node.file)
+                .is_some_and(|f| f.test_role.is_some())
         {
             return true;
         }
@@ -2238,7 +2240,7 @@ fn match_attributes(
             let verb = attribute_verb(attr);
             if !need_test_class.is_empty()
                 && (need_test_class.contains(&key) || need_test_class.contains(&verb))
-                && !in_test_class(node)
+                && !in_test_class(node, key)
             {
                 continue;
             }

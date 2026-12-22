@@ -18714,7 +18714,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: false,
-        gap: "ServiceLoader binds implementations by name: `META-INF/services/<fully.qualified.Interface>` lists provider classes, as does the `provides X with Y;` clause of module-info.java, and the runtime constructs each through its public no-argument constructor. cgg reads the service files and roots the no-argument constructors of the in-tree classes they name (no entry node). Not read: `provides … with`, a provider named in a file the build generates (Google's `@AutoService`), and a `public static provider()` method of a module's provider. Which provider a `ServiceLoader.load(X.class)` loop reaches is not an edge.",
+        gap: "ServiceLoader binds implementations by name: `META-INF/services/<fully.qualified.Interface>` lists provider classes, as does the `provides X with Y;` clause of module-info.java, and the runtime constructs each through its public no-argument constructor. cgg reads both: the no-argument constructor of an in-tree class a service file names is a root (no entry node), and one `provides … with` names is called by the module. Not read: a provider named in a file the build generates (Google's `@AutoService`), and a `public static provider()` method of a module's provider. Which provider a `ServiceLoader.load(X.class)` loop reaches is not an edge.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -33059,6 +33059,16 @@ pub fn host_constructed_bases(id: &str, language: &str) -> &'static [&'static st
             "RemoteListenableWorker",
         ],
         ("android-jobservice", "kotlin") => &["JobService"],
+        _ => NONE,
+    }
+}
+
+/// Of [`attributes_need_test_class`], those that count only in a class
+/// deriving one of the rule's `base_types`, never in a test file alone: a
+/// JUnit test may label its statements `when:` too.
+pub fn attributes_need_rule_base(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("spock", "groovy") => &["block-labelled"],
         _ => NONE,
     }
 }

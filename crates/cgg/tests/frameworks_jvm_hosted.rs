@@ -228,15 +228,20 @@ fn a_spock_feature_is_known_by_its_blocks_and_through_an_in_tree_base() {
             "N.groovy",
             "package a\nclass N extends Thing { def notOne() { expect: true } }\n",
         ),
+        // A JUnit test in a test file, labelling its statements.
+        (
+            "src/test/groovy/JTest.groovy",
+            "package a\nimport org.junit.Test\nclass JTest extends Thing {\n\
+             \x20 @Test void labelled() { when: go() }\n}\n",
+        ),
     ]);
     let e = |n: &str| format!("<framework-entry>::test::spock -> a.T.{n}");
-    assert_eq!(
-        entries(t.path()),
-        ["setup", "does x", "named", "both"]
-            .map(e)
-            .into_iter()
-            .collect()
-    );
+    let spock: BTreeSet<String> = entries(t.path())
+        .into_iter()
+        .filter(|e| e.contains("::spock"))
+        .collect();
+    let want = ["setup", "does x", "named", "both"].map(e);
+    assert_eq!(spock, want.into_iter().collect());
     let dead = dead(t.path());
     for n in ["a.T.helper", "a.T.loops", "a.N.notOne"] {
         assert!(dead.contains(n), "{n}: {dead:?}");
