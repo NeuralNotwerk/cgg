@@ -19,6 +19,12 @@ use std::path::PathBuf;
 use crate::graph::CallableKind;
 use crate::ids::FileId;
 
+/// The [`RefRecord::context`] of a Kotlin operator or infix use
+/// ([`FileFacts::operator_uses`]), which marks it while it is lent to the
+/// file's references for its receiver to be typed. For a value called like
+/// a function the value's name follows.
+pub const OPERATOR_USE_CONTEXT: &str = "<operator>";
+
 /// Sentinel `RefRecord::receiver_hint` value marking a function
 /// referenced as a *value* (passed by name to a registrar/callback)
 /// rather than called — Issue 4. The leading control char can never
@@ -702,7 +708,8 @@ pub struct RefRecord {
     /// `char`, `u8`. A Rust type implementing one generic trait several
     /// times (`impl From<&str> for T`, `impl From<u8> for T`) is called
     /// through whichever impl the argument's type selects; this picks it.
-    /// `None` when unknown. Only the Rust plugin sets it.
+    /// `None` when unknown. The Rust plugin sets it, and the Kotlin one on
+    /// operator uses.
     ///
     /// Before type propagation it may instead hold
     /// [`ARG_VAR_PREFIX`]`<name>`: the argument is the variable (or
@@ -1048,6 +1055,12 @@ pub struct FileFacts {
     /// by the resolver, which knows what the tree declares.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub renamed_classes: Vec<(String, String)>,
+
+    /// Kotlin: calls written as syntax (`a + b`, `a[i]`, `useCase(x)`, `by
+    /// d`, `a shows b`), under the name of the function they would call.
+    /// Most are the language's own; `kotlin_operators` binds the rest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operator_uses: Vec<RefRecord>,
     /// `--module-scope-calls`: the synthetic `<module>` caller of the
     /// file's top-level references. Kept out of
     /// [`FileFacts::definitions`] on purpose: every reader of that list
@@ -1896,6 +1909,7 @@ impl FileFacts {
             member_aliases: Vec::new(),
             value_copies: Vec::new(),
             renamed_classes: Vec::new(),
+            operator_uses: Vec::new(),
             module_scope: None,
             attributed_containers: Vec::new(),
             markup_bindings: Vec::new(),

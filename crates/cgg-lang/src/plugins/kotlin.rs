@@ -118,6 +118,7 @@ impl<'a> KtWalker<'a, '_> {
     }
 
     fn walk_node(&mut self, node: Node) {
+        self.record_operator_use(node);
         if self.reference_sites {
             self.record_callable_reference(node);
         }
@@ -769,6 +770,213 @@ impl<'a> KtWalker<'a, '_> {
         }
     }
 
+    /// The calls `node` writes as syntax ([`FileFacts::operator_uses`]),
+    /// on a receiver with a name or a construction.
+    fn record_operator_use(&mut self, node: Node) {
+        let op = |s: &Self| {
+            node.children(&mut node.walk())
+                .find(|c| !c.is_named())
+                .map(|c| (c, s.text(c).to_string()))
+        };
+        let (first, last) = (
+            node.named_child(0),
+            node.named_child((node.named_child_count() as u32).saturating_sub(1)),
+        );
+        // (function, receiver, where, argument count)
+        let mut uses: Vec<(&str, Option<Node>, Node, u32)> = Vec::new();
+        match node.kind() {
+            "additive_expression"
+            | "multiplicative_expression"
+            | "comparison_expression"
+            | "range_expression" => {
+                let Some((at, op)) = op(self) else { return };
+                let name = match op.as_str() {
+                    "+" => "plus",
+                    "-" => "minus",
+                    "*" => "times",
+                    "/" => "div",
+                    "%" => "rem",
+                    ".." => "rangeTo",
+                    "..<" => "rangeUntil",
+                    "<" | ">" | "<=" | ">=" => "compareTo",
+                    _ => return,
+                };
+                uses.push((name, first, at, 1));
+            }
+            "check_expression"
+                if node.children(&mut node.walk()).any(|c| c.kind() == "in") =>
+            {
+                let Some((at, _)) = op(self) else { return };
+                uses.push(("contains", last, at, 1));
+            }
+            "prefix_expression" | "postfix_expression" => {
+                let Some((at, op)) = op(self) else { return };
+                let name = match op.as_str() {
+                    "-" => "unaryMinus",
+                    "+" => "unaryPlus",
+                    "!" => "not",
+                    "++" => "inc",
+                    "--" => "dec",
+                    _ => return,
+                };
+                uses.push((name, last, at, 0));
+            }
+            "infix_expression" => {
+                let Some(f) = node
+                    .named_child(1)
+                    .filter(|f| f.kind() == "simple_identifier")
+                else {
+                    return;
+                };
+                let name = self.text(f).to_string();
+                self.push_operator_use(&name, first, f, 1);
+                return;
+            }
+            "indexing_expression" | "directly_assignable_expression" => {
+                let Some(suffix) = last.filter(|s| s.kind() == "indexing_suffix") else {
+                    return;
+                };
+                let n = suffix.named_child_count() as u32;
+                let write = node.kind() == "directly_assignable_expression";
+                let compound = write
+                    && node
+                        .next_sibling()
+                        .is_some_and(|o| !o.is_named() && self.text(o) != "=");
+                if !write || compound {
+                    uses.push(("get", first, suffix, n));
+                }
+                if write {
+                    uses.push(("set", first, suffix, n + 1));
+                }
+            }
+            "assignment" => {
+                let Some((at, op)) = op(self) else { return };
+                let name = match op.as_str() {
+                    "+=" => "plusAssign",
+                    "-=" => "minusAssign",
+                    "*=" => "timesAssign",
+                    "/=" => "divAssign",
+                    "%=" => "remAssign",
+                    _ => return,
+                };
+                let target = first.filter(|t| t.named_child_count() == 1);
+                uses.push((name, target.and_then(|t| t.named_child(0)), at, 1));
+            }
+            "for_statement" => {
+                let mut c = node.walk();
+                let kids: Vec<Node> = node.children(&mut c).collect();
+                let Some(i) = kids.iter().position(|k| k.kind() == "in") else {
+                    return;
+                };
+                uses.push(("iterator", kids.get(i + 1).copied(), kids[i], 0));
+            }
+            "property_delegate" => {
+                uses.push(("getValue", first, node, 2));
+                uses.push(("provideDelegate", first, node, 2));
+                if node.parent().is_some_and(|p| {
+                    p.children(&mut p.walk()).any(|c| {
+                        c.kind() == "binding_pattern_kind" && self.text(c) == "var"
+                    })
+                }) {
+                    uses.push(("setValue", first, node, 3));
+                }
+            }
+            "property_declaration" => {
+                let mut c = node.walk();
+                let kids: Vec<Node> = node.children(&mut c).collect();
+                let (Some(names), Some(eq)) = (
+                    kids.iter()
+                        .find(|k| k.kind() == "multi_variable_declaration"),
+                    kids.iter().position(|k| k.kind() == "="),
+                ) else {
+                    return;
+                };
+                let value = kids.get(eq + 1).copied();
+                for (i, v) in names.named_children(&mut names.walk()).enumerate() {
+                    if self.text(v) != "_" {
+                        self.push_operator_use(
+                            &format!("component{}", i + 1),
+                            value,
+                            v,
+                            0,
+                        );
+                    }
+                }
+                return;
+            }
+            "call_expression" => {
+                let Some(callee) = first.filter(|c| {
+                    c.kind() == "simple_identifier"
+                        || c.kind() == "navigation_expression"
+                            && c.named_child(0)
+                                .is_some_and(|b| b.kind() == "this_expression")
+                }) else {
+                    return;
+                };
+                // `Foo(…)` constructs.
+                if self.text(callee).starts_with(char::is_uppercase) {
+                    return;
+                }
+                let Some(n) = call_arity(node) else { return };
+                uses.push(("invoke", Some(callee), node, n));
+            }
+            _ => return,
+        }
+        for (name, recv, at, arity) in uses {
+            self.push_operator_use(name, recv, at, arity);
+        }
+    }
+
+    fn push_operator_use(
+        &mut self,
+        name: &str,
+        recv: Option<Node>,
+        at: Node,
+        arity: u32,
+    ) {
+        let Some(recv) = recv else { return };
+        let p = crate::receiver::peel("kotlin", recv, self.source);
+        let (hint, typed_receiver) = match p.type_name() {
+            Some(t) => (t, true),
+            None if matches!(
+                p.node.kind(),
+                "simple_identifier"
+                    | "navigation_expression"
+                    | "this_expression"
+                    | "string_literal"
+            ) =>
+            {
+                (self.receiver_text(p.node), false)
+            }
+            None => return,
+        };
+        // The argument follows the operator or stands in the brackets.
+        let arg = match at.kind() {
+            _ if arity != 1 || name == "contains" => None,
+            "indexing_suffix" => at.named_child(0),
+            "call_expression" => None,
+            _ => at.next_named_sibling(),
+        };
+        let value = match name {
+            "invoke" => hint.rsplit('.').next().unwrap_or(&hint),
+            _ => "",
+        };
+        let context = format!("{}{value}", cgg_core::OPERATOR_USE_CONTEXT);
+        self.facts.operator_uses.push(RefRecord {
+            name: name.to_string(),
+            receiver_hint: hint,
+            typed_receiver,
+            site_line: (at.start_position().row as u32) + 1,
+            site_byte: at.start_byte() as u32,
+            arity: Some(arity),
+            arg_type: arg
+                .and_then(|a| literal_type(a, self.source))
+                .map(str::to_string),
+            context,
+            ..Default::default()
+        });
+    }
+
     /// A callable reference names a function without calling it, wherever
     /// it is written: `::f`, `Type::m`, `obj::m` (`callable_reference`)
     /// and `this::m`, `a.b::m` (a navigation through `::`). Recorded the
@@ -896,6 +1104,25 @@ impl<'a> KtWalker<'a, '_> {
             _ => collapse_ws(self.text(n)),
         }
     }
+}
+
+/// The type of a literal.
+fn literal_type(n: Node, source: &[u8]) -> Option<&'static str> {
+    let int = |radix, prefix| {
+        let text = n.utf8_text(source).ok()?.replace('_', "");
+        let fits = i32::from_str_radix(text.get(prefix..)?, radix).is_ok();
+        Some(if fits { "Int" } else { "Long" })
+    };
+    Some(match n.kind() {
+        "string_literal" => "String",
+        "integer_literal" => int(10, 0)?,
+        "hex_literal" => int(16, 2)?,
+        "bin_literal" => int(2, 2)?,
+        "long_literal" => "Long",
+        "character_literal" => "Char",
+        "boolean_literal" => "Boolean",
+        _ => return None,
+    })
 }
 
 /// The class's own annotations plus those written on its constructors:

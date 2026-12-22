@@ -464,6 +464,53 @@ pub fn kotlin_value_type(name: &str) -> bool {
     KOTLIN_VALUE_TYPES.contains(&name)
 }
 
+/// Whether Kotlin's own type `ty` declares the operator or infix member
+/// `name`: a member wins over any extension of the name.
+pub fn kotlin_builtin_operator(ty: &str, name: &str) -> bool {
+    const ARITHMETIC: &[&str] = &[
+        "plus",
+        "minus",
+        "times",
+        "div",
+        "rem",
+        "inc",
+        "dec",
+        "unaryPlus",
+        "unaryMinus",
+        "rangeTo",
+        "rangeUntil",
+        "compareTo",
+    ];
+    const BITS: &[&str] = &["and", "or", "xor"];
+    const SHIFTS: &[&str] = &["shl", "shr", "ushr"];
+    match ty {
+        "Int" | "Long" => [ARITHMETIC, BITS, SHIFTS].iter().any(|l| l.contains(&name)),
+        "UInt" | "ULong" => {
+            ARITHMETIC.contains(&name)
+                || BITS.contains(&name)
+                || matches!(name, "shl" | "shr")
+        }
+        "UByte" | "UShort" => ARITHMETIC.contains(&name) || BITS.contains(&name),
+        "Byte" | "Short" | "Float" | "Double" => ARITHMETIC.contains(&name),
+        "Char" => matches!(
+            name,
+            "plus" | "minus" | "inc" | "dec" | "rangeTo" | "rangeUntil" | "compareTo"
+        ),
+        "Boolean" => BITS.contains(&name) || matches!(name, "not" | "compareTo"),
+        "String" => matches!(name, "plus" | "get" | "compareTo"),
+        "Pair" | "Triple" => name.starts_with("component"),
+        _ if ty.ends_with("Array") => matches!(name, "get" | "set" | "iterator"),
+        _ if ty.ends_with("List") => {
+            matches!(name, "get" | "set" | "iterator" | "contains")
+        }
+        _ if ty.ends_with("Map") => name == "get",
+        _ if ty.ends_with("Set") || ty.ends_with("Collection") => {
+            matches!(name, "iterator" | "contains")
+        }
+        _ => name == "iterator" && matches!(ty, "Iterable" | "Sequence"),
+    }
+}
+
 /// Whether `name` is a type every Kotlin file names without an import.
 pub fn kotlin_default_type(name: &str) -> bool {
     KOTLIN_VALUE_TYPES.contains(&name) || KOTLIN_DEFAULT.contains(&name)

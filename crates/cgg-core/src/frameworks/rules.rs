@@ -19712,7 +19712,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: false,
-        gap: "Kotlin calls some members through syntax rather than a named call, and no rule can match those. Invoked by syntax with no call expression: `operator fun` members (plus, minus, times, invoke, get, set, compareTo, contains, iterator, rangeTo, component1..N used by destructuring) and `getValue`/`setValue`/`provideDelegate` on a `by` delegate. Treat them as roots. (Function references `::name` and lambdas handed to a call are read as references, `init { }` blocks and property accessors belong to their class, and `toString`/`equals`/`hashCode` overrides of an outside contract are roots.)",
+        gap: "Kotlin calls some members through syntax rather than a named call: `operator fun` (`a + b`, `a[i]`, `value(x)`, `x in a`, destructuring, `by` delegates) and `infix fun`. A use draws an edge where its receiver has a name and a known type (`a.b() + c` draws none), so every such function is a root all the same. (Function references `::name` and lambdas handed to a call are read as references, `init { }` blocks and property accessors belong to their class, and `toString`/`equals`/`hashCode` overrides of an outside contract are roots.)",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },

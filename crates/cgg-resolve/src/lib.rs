@@ -27,6 +27,7 @@ pub mod go_iface;
 pub mod handoffs;
 mod heads;
 pub mod intra_file;
+pub mod kotlin_operators;
 pub mod kotlin_scope;
 mod libscope;
 mod modules;

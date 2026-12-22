@@ -503,3 +503,114 @@ class K { fun f() { put("a", 1) } fun g() { build { put("a", 1) } } }
     only(&es, "p.K.g", "put", &[]);
     only(&es, "p.M.own", "put", &["p.M.put high"]);
 }
+
+/// The functions called by syntax, and values of their types.
+const OPS: (&str, &str) = (
+    "p/Ops.kt",
+    r##"package p
+class P {
+    operator fun plus(o: P): P = o
+    operator fun div(o: String): P = this
+    operator fun div(o: P): P = o
+    operator fun get(i: Int): P = this
+    operator fun set(i: Int, v: P) {}
+    operator fun contains(i: Int): Boolean = true
+    operator fun iterator(): Iterator<Int> = TODO()
+    operator fun component1(): Int = 1
+    operator fun invoke() {}
+}
+class Other {
+    operator fun plus(o: Other): Other = o
+    operator fun invoke() {}
+}
+class Lazily {
+    operator fun getValue(a: Any?, b: Any?): Int = 1
+    operator fun setValue(a: Any?, b: Any?, c: Int) {}
+}
+class UseCase { operator fun invoke(x: Int) {} }
+"##,
+);
+
+#[test]
+fn an_operator_calls_the_function_of_its_receivers_type() {
+    let ext = (
+        "q/Ext.kt",
+        "package q\nimport p.P\n\
+         operator fun P.minus(o: P): P = o\n\
+         infix fun P.shows(o: P) {}\n\
+         infix fun Int.and(o: Long): Long = o\n",
+    );
+    let main = (
+        "p/Main.kt",
+        r##"package p
+import q.minus
+import q.shows
+import q.and
+fun plus(a: P, b: P) = a + b
+fun assign(a: P) { var c = a; c += a }
+fun div(a: P) = a / "x"
+fun minus(a: P) = a - a
+fun shows(a: P) { a shows a }
+fun read(a: P) = a[1]
+fun write(a: P) { a[1] = a }
+fun holds(a: P) = 1 in a
+fun loop(a: P) { for (i in a) {} }
+fun parts(a: P) { val (x) = a }
+fun call(a: P) { a() }
+fun numbers(a: Int, b: Int) = a + b and 3
+fun unknown(a: List<P>) = a.map { it + it }
+class ByD { val x by Lazily() }
+class ByV { var y: Int by Lazily() }
+class Host(private val load: UseCase) {
+    fun bare() { load(1) }
+    fun own() { this.load(1) }
+}
+class Both { val load = UseCase(); fun load(i: Int) {}; fun go() { load(1) } }
+class Far { fun load(i: Int) {} }
+"##,
+    );
+    let doc = graph(&[OPS, ext, main], &[]);
+    let es = edges(&doc);
+    only(&es, "p.plus", "plus", &["p.P.plus high"]);
+    only(&es, "p.assign", "plus", &["p.P.plus high"]);
+    only(&es, "p.div", "div", &["p.P.div high"]);
+    only(&es, "p.minus", "minus", &["q.minus high"]);
+    only(&es, "p.shows", "shows", &["q.shows high"]);
+    only(&es, "p.read", "get", &["p.P.get high"]);
+    only(&es, "p.write", "set", &["p.P.set high"]);
+    only(&es, "p.write", "get", &[]);
+    only(&es, "p.holds", "contains", &["p.P.contains high"]);
+    only(&es, "p.loop", "iterator", &["p.P.iterator high"]);
+    only(&es, "p.parts", "component1", &["p.P.component1 high"]);
+    only(&es, "p.call", "invoke", &["p.P.invoke high"]);
+    // A member of the language's own type wins over an extension.
+    only(&es, "p.numbers", "and", &[]);
+    // Nothing is guessed by name.
+    only(&es, "p.unknown", "plus", &[]);
+    only(&es, "p.ByD", "getValue", &["p.Lazily.getValue high"]);
+    only(&es, "p.ByD", "setValue", &[]);
+    only(&es, "p.ByV", "setValue", &["p.Lazily.setValue high"]);
+    only(&es, "p.Host.bare", "invoke", &["p.UseCase.invoke high"]);
+    only(&es, "p.Host.bare", "load", &[]);
+    only(&es, "p.Host.own", "invoke", &["p.UseCase.invoke high"]);
+    // A function of the name wins over the value.
+    only(&es, "p.Both.go", "load", &["p.Both.load high"]);
+    only(&es, "p.Both.go", "invoke", &[]);
+    // An operator is no missed call.
+    assert_eq!(doc["unresolved"].as_array().map(Vec::len), Some(0), "{doc}");
+}
+
+#[test]
+fn an_operator_nothing_binds_is_a_dead_code_root() {
+    let doc = graph(
+        &[(
+            "p/A.kt",
+            "package p\nprivate class P {\n    operator fun plus(o: P): P = o\n    \
+             fun idle() {}\n}\n",
+        )],
+        &["--dead-code", "--no-graph", "--dead-code-format", "json"],
+    );
+    let text = doc.to_string();
+    assert!(text.contains("p.P.idle"), "{text}");
+    assert!(text.contains("called by syntax"), "{text}");
+}

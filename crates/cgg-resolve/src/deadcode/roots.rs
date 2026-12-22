@@ -1289,6 +1289,23 @@ pub(crate) fn discover_with(
             }
         }
 
+        // A Kotlin operator is called by syntax: a use whose receiver has
+        // no known type draws no edge.
+        if lang == "kotlin"
+            && !node.synthetic
+            && crate::kotlin_operators::is_operator(&node.signature_hint)
+        {
+            set.push(
+                graph,
+                *id,
+                RootKind::LifecycleCallback,
+                "kotlin:operator",
+                "an `operator fun`, called by syntax".to_string(),
+                &mut seen,
+            );
+            continue;
+        }
+
         // Runtime-invoked lifecycle and conventional names.
         let lifecycle = LIFECYCLE
             .iter()

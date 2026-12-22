@@ -988,7 +988,7 @@ impl<'a> OverloadFit<'a> {
     };
 
     /// Read only in [`crate::intra_file::inherits_overloads`] languages.
-    fn new(
+    pub(crate) fn new(
         lang: &'a str,
         arity: Option<u32>,
         signatures: &'a HashMap<CallableId, &'a str>,
@@ -1002,7 +1002,7 @@ impl<'a> OverloadFit<'a> {
 
     /// Whether some member of `cids` can take the call (always, when the
     /// count is unknown).
-    fn any_fits(&self, graph: &Graph, cids: &[CallableId]) -> bool {
+    pub(crate) fn any_fits(&self, graph: &Graph, cids: &[CallableId]) -> bool {
         let Some(n) = self.arity else {
             return true;
         };
@@ -5330,6 +5330,16 @@ pub fn resolve(
         out.top_level.append(&mut o.top_level);
     }
 
+    // Kotlin's operators and infix calls, by the receiver's type.
+    crate::kotlin_operators::link(
+        graph,
+        facts,
+        &kotlin_extensions,
+        &by_simple,
+        &signatures,
+        &mut out.edges,
+    );
+
     // The facade/delegatee narrowing (`RECEIVER_METHOD_LANGS`), over the merged
     // output. When one candidate's body calls another candidate, the
     // call written against the receiver goes to the facade — the
@@ -7241,7 +7251,7 @@ fn expand_include(
 /// Kotlin extension functions, indexed for [`kotlin_extension_in_scope`]
 /// and [`KotlinExtensions::receiver_call_target`].
 #[derive(Default)]
-struct KotlinExtensions {
+pub(crate) struct KotlinExtensions {
     /// (declaring file, simple name) → extensions, in graph order.
     by_file: HashMap<(FileId, String), Vec<CallableId>>,
     ids: std::collections::HashSet<CallableId>,
@@ -7256,7 +7266,7 @@ struct KotlinExtensions {
     /// Kotlin file → (its package, its import paths).
     file_scope: HashMap<FileId, (String, std::collections::HashSet<String>)>,
     /// Classes and what they inherit, by path.
-    scopes: crate::kotlin_scope::KotlinScopes,
+    pub(crate) scopes: crate::kotlin_scope::KotlinScopes,
 }
 
 impl KotlinExtensions {
@@ -7387,7 +7397,7 @@ impl KotlinExtensions {
 impl KotlinExtensions {
     /// The type of `r`'s receiver: a class name (`type_hints` wrote it),
     /// a string literal, or `this`.
-    fn receiver_type(
+    pub(crate) fn receiver_type(
         &self,
         caller: &cgg_core::graph::CallableNode,
         r: &cgg_core::RefRecord,
@@ -7415,7 +7425,7 @@ impl KotlinExtensions {
     /// The extensions among `cids` a value of type `ty` takes from
     /// `caller_file`: those on `ty` itself, else those on a supertype. The
     /// flag says one callable, on `ty` itself.
-    fn on_type(
+    pub(crate) fn on_type(
         &self,
         graph: &Graph,
         ty: &Named,

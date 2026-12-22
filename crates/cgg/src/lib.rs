@@ -1417,6 +1417,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // references: drop them before they read as calls. A no-op unless
     // the run records reference sites.
     cgg_resolve::value_refs::prune(&mut all_facts);
+    // Operator and infix uses a function of the tree could answer take
+    // part in type propagation, and no other pass until they are linked.
+    cgg_resolve::kotlin_operators::admit(&mut all_facts);
     // Paren-less member sites (Scala `b.size`) that no parameterless
     // callable is named by are value reads, not calls.
     {
@@ -1523,6 +1526,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             cgg_resolve::type_hints::settle_python_member_refs(facts, &field_types);
         });
     }
+    cgg_resolve::kotlin_operators::withdraw(&mut all_facts);
     // The names a call can be "known" by — defined somewhere in the tree,
     // so not an external call — per language family. A TypeScript
     // `@Input()` from `@angular/core` is not made in-tree by a Java record
