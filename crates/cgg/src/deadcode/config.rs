@@ -28,6 +28,10 @@ use serde::{Deserialize, Serialize};
 /// directory.
 pub const CONFIG_NAME: &str = "cgg-deadcode.toml";
 
+/// A config found by searching, not named by `--roots`, is refused above
+/// this size.
+const MAX_DISCOVERED_BYTES: u64 = 4 * 1024 * 1024;
+
 /// A reviewed and accepted finding.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -79,6 +83,37 @@ impl DeadCodeConfigFile {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading {}", path.display()))?;
         Self::parse(&text).with_context(|| format!("in {}", path.display()))
+    }
+
+    /// [`Self::load`] for a file found by [`Self::discover_for`], which may
+    /// belong to the tree under analysis rather than to the caller: a
+    /// symlink is followed only inside the repository (else the directory)
+    /// holding it, since a parse error quotes the text it failed on, and an
+    /// oversized file is refused. An error, not a skip: a config that is
+    /// there and silently does nothing is worse. `--roots` reads any file.
+    pub fn load_discovered(path: &Path) -> Result<Self> {
+        let dir = path.parent().unwrap_or(Path::new("."));
+        let dir = dir
+            .canonicalize()
+            .with_context(|| format!("reading {}", path.display()))?;
+        let target = path
+            .canonicalize()
+            .with_context(|| format!("reading {}", path.display()))?;
+        let bound = cgg_lang::tree_files::repository_root(&dir).unwrap_or(&dir);
+        if !target.starts_with(bound) {
+            anyhow::bail!(
+                "{} is a symlink leaving {}; pass --roots FILE to use it",
+                path.display(),
+                bound.display()
+            );
+        }
+        if std::fs::metadata(&target).is_ok_and(|m| m.len() > MAX_DISCOVERED_BYTES) {
+            anyhow::bail!(
+                "{} is larger than {MAX_DISCOVERED_BYTES} bytes; pass --roots FILE to use it",
+                path.display()
+            );
+        }
+        Self::load(path)
     }
 
     /// Search upward from `start` for [`CONFIG_NAME`].

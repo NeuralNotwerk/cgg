@@ -61,7 +61,7 @@ impl LanguagePlugin for RustPlugin {
         source: &[u8],
     ) -> FileFacts {
         let mut facts = FileFacts::new(file, path.to_path_buf(), "rust");
-        let (crate_root, module_segments) = rust_module_path(path);
+        let (crate_root, module_segments) = rust_module_path(path, ctx.tree_files());
         // Record the crate root as a synthetic import so downstream
         // consumers (cross-file resolver, re-export chain builder)
         // know which crate this file belongs to, even when the file
@@ -78,7 +78,7 @@ impl LanguagePlugin for RustPlugin {
         // A dependency renamed in Cargo.toml (`common = { package =
         // "nkb-common" }`) is written `common::f()` in source; recorded as
         // `use nkb_common as common` so the resolver sees the real crate.
-        for (alias, package) in cargo_dependency_renames(path) {
+        for (alias, package) in cargo_dependency_renames(path, ctx.tree_files()) {
             facts.imports.push(ImportRecord {
                 scope: None,
                 kind: "use".into(),
@@ -90,7 +90,7 @@ impl LanguagePlugin for RustPlugin {
         }
         // The crate's dependency tables, so the resolver can keep a call
         // inside the crate's dependency closure.
-        facts.manifest_deps = cargo_manifest_deps(path);
+        facts.manifest_deps = cargo_manifest_deps(path, ctx.tree_files());
         facts.module_path = Some(
             std::iter::once(crate_root.as_str())
                 .chain(module_segments.iter().map(String::as_str))
@@ -503,9 +503,12 @@ fn value_positions(
 /// * `tests/name.rs`                    -> `tests::name`.
 /// * `tests/dir/main.rs`                -> `tests::dir`.
 /// * `benches/name.rs`, `examples/name.rs` -> `` (own roots; no segments).
-fn rust_module_path(path: &Path) -> (String, Vec<String>) {
+fn rust_module_path(
+    path: &Path,
+    tree_files: Option<&crate::TreeFiles>,
+) -> (String, Vec<String>) {
     let path = &*super::manifest::absolute(path);
-    let (crate_root, crate_dir) = match crate_dir_for(path) {
+    let (crate_root, crate_dir) = match crate_dir_for(path, tree_files) {
         Some((name, dir)) => (name.replace('-', "_"), dir),
         None => return ("crate".to_string(), Vec::new()),
     };
@@ -595,13 +598,18 @@ fn rust_module_path(path: &Path) -> (String, Vec<String>) {
 /// Walk up to find the enclosing `Cargo.toml` and return (crate name, crate root dir).
 ///
 /// `path` must be absolute ([`super::manifest::absolute`]), so that the
-/// walk reaches the same manifest under every spelling of the root.
-fn crate_dir_for(path: &Path) -> Option<(String, std::path::PathBuf)> {
+/// walk reaches the same manifest under every spelling of the root. Only
+/// a `Cargo.toml` that `tree_files` admits is seen.
+fn crate_dir_for(
+    path: &Path,
+    tree_files: Option<&crate::TreeFiles>,
+) -> Option<(String, std::path::PathBuf)> {
+    let tree_files = tree_files?;
     let mut dir = path.parent();
     while let Some(d) = dir {
         let cargo = d.join("Cargo.toml");
-        if cargo.exists() {
-            if let Ok(text) = std::fs::read_to_string(&cargo)
+        if tree_files.has_manifest(&cargo) {
+            if let Some(text) = tree_files.manifest(&cargo)
                 && let Some(name) = extract_package_name(&text)
             {
                 return Some((name, d.to_path_buf()));
@@ -618,12 +626,18 @@ fn crate_dir_for(path: &Path) -> Option<(String, std::path::PathBuf)> {
 /// `[dependencies.alias]` + `package = …`, and `alias = { workspace = true
 /// }` against a rename in the workspace root's `[workspace.dependencies]`).
 /// Package names are returned as crate roots (`-` -> `_`).
-fn cargo_dependency_renames(path: &Path) -> Vec<(String, String)> {
-    let path = &*super::manifest::absolute(path);
-    let Some((_, crate_dir)) = crate_dir_for(path) else {
+fn cargo_dependency_renames(
+    path: &Path,
+    tree_files: Option<&crate::TreeFiles>,
+) -> Vec<(String, String)> {
+    let Some(tree_files) = tree_files else {
         return Vec::new();
     };
-    let Ok(text) = std::fs::read_to_string(crate_dir.join("Cargo.toml")) else {
+    let path = &*super::manifest::absolute(path);
+    let Some((_, crate_dir)) = crate_dir_for(path, Some(tree_files)) else {
+        return Vec::new();
+    };
+    let Some(text) = tree_files.manifest(&crate_dir.join("Cargo.toml")) else {
         return Vec::new();
     };
     let (mut renames, inherited) = parse_dependency_renames(&text, false);
@@ -641,7 +655,7 @@ fn cargo_dependency_renames(path: &Path) -> Vec<(String, String)> {
         // Nearest ancestor manifest that declares `[workspace]`.
         let mut dir = crate_dir.parent();
         while let Some(d) = dir {
-            if let Ok(root) = std::fs::read_to_string(d.join("Cargo.toml"))
+            if let Some(root) = tree_files.manifest(&d.join("Cargo.toml"))
                 && root.lines().any(|l| l.trim() == "[workspace]")
             {
                 let (ws, _) = parse_dependency_renames(&root, true);
@@ -663,9 +677,13 @@ fn cargo_dependency_renames(path: &Path) -> Vec<(String, String)> {
 /// manifest or the workspace root's), and the kind of target the file is
 /// compiled into. `None` when the file is in no crate whose manifest
 /// names its package.
-fn cargo_manifest_deps(path: &Path) -> Option<cgg_core::ManifestDeps> {
-    let (_, crate_dir) = crate_dir_for(path)?;
-    let text = std::fs::read_to_string(crate_dir.join("Cargo.toml")).ok()?;
+fn cargo_manifest_deps(
+    path: &Path,
+    tree_files: Option<&crate::TreeFiles>,
+) -> Option<cgg_core::ManifestDeps> {
+    let tree_files = tree_files?;
+    let (_, crate_dir) = crate_dir_for(path, Some(tree_files))?;
+    let text = tree_files.manifest(&crate_dir.join("Cargo.toml"))?;
     let mut entries = parse_dependency_tables(&text, false);
     // The workspace root: the crate's own manifest when it declares
     // `[workspace]` (a detached workspace), else the nearest ancestor
@@ -680,7 +698,7 @@ fn cargo_manifest_deps(path: &Path) -> Option<cgg_core::ManifestDeps> {
         let mut dir = crate_dir.parent();
         let mut found = None;
         while let Some(d) = dir {
-            if let Ok(root) = std::fs::read_to_string(d.join("Cargo.toml"))
+            if let Some(root) = tree_files.manifest(&d.join("Cargo.toml"))
                 && is_root(&root)
             {
                 found = Some(root);
@@ -5565,7 +5583,12 @@ path = "../vendor/curve"
         let dir = root.join("server");
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("Cargo.toml"), crate_toml).unwrap();
-        let deps = cargo_manifest_deps(&dir.join("src/lib.rs")).expect("manifest read");
+        let files = crate::TreeFiles::new(
+            [root.join("Cargo.toml"), dir.join("Cargo.toml")],
+            &[root.to_path_buf()],
+        );
+        let deps = cargo_manifest_deps(&dir.join("src/lib.rs"), Some(&files))
+            .expect("manifest read");
         assert_eq!(
             deps.normal,
             [
@@ -5587,7 +5610,11 @@ path = "../vendor/curve"
             ["bigint_core", "curve_impl", "old_dep", "root_patched"]
         );
         assert_eq!(deps.target, cgg_core::ManifestTarget::Lib);
-        let target = |rel: &str| cargo_manifest_deps(&dir.join(rel)).unwrap().target;
+        let target = |rel: &str| {
+            cargo_manifest_deps(&dir.join(rel), Some(&files))
+                .unwrap()
+                .target
+        };
         use cgg_core::ManifestTarget::{Build, Dev, Lib};
         assert_eq!(target("tests/a.rs"), Dev);
         assert_eq!(target("benches/b.rs"), Dev);
@@ -5597,7 +5624,10 @@ path = "../vendor/curve"
         assert_eq!(target("src/bin/x.rs"), Lib);
         // No crate manifest: nothing is known.
         let loose = tempfile::tempdir().unwrap();
-        assert_eq!(cargo_manifest_deps(&loose.path().join("x.rs")), None);
+        assert_eq!(
+            cargo_manifest_deps(&loose.path().join("x.rs"), Some(&files)),
+            None
+        );
     }
 
     #[test]
@@ -5919,7 +5949,11 @@ fn body() { table! { x: local_only } }
         let file = tests_dir.join("rollup.rs");
         std::fs::write(&file, b"").unwrap();
 
-        let (crate_root, mods) = rust_module_path(&file);
+        let files = crate::TreeFiles::new(
+            [tmp.path().join("Cargo.toml")],
+            &[tmp.path().to_path_buf()],
+        );
+        let (crate_root, mods) = rust_module_path(&file, Some(&files));
         assert_eq!(crate_root, "cgg");
         assert_eq!(
             mods,
@@ -5944,7 +5978,11 @@ fn body() { table! { x: local_only } }
         let file = sub_dir.join("main.rs");
         std::fs::write(&file, b"").unwrap();
 
-        let (crate_root, mods) = rust_module_path(&file);
+        let files = crate::TreeFiles::new(
+            [tmp.path().join("Cargo.toml")],
+            &[tmp.path().to_path_buf()],
+        );
+        let (crate_root, mods) = rust_module_path(&file, Some(&files));
         assert_eq!(crate_root, "cgg");
         assert_eq!(mods, vec!["tests".to_string(), "harness".to_string()]);
     }

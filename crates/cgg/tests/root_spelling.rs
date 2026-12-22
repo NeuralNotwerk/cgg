@@ -501,6 +501,8 @@ fn manifests_above_the_root_are_read_under_every_spelling() {
     let td = tempfile::tempdir().unwrap();
     let base = td.path();
     let ws = base.join("ws");
+    // Manifests above a root are read inside its repository only.
+    std::fs::create_dir_all(ws.join(".git")).unwrap();
     write(&ws, "go.mod", "module example.com/ws\n\ngo 1.22\n");
     write(
         &ws,

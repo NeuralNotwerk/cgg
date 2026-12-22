@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 use cgg_core::MarkupBinding;
 
+use crate::TreeFiles;
+
 /// Markup files larger than this are not read (generated or vendored).
 const MAX_MARKUP_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -25,8 +27,8 @@ pub(crate) struct Handler<'a> {
     pub signature: &'a str,
 }
 
-/// The sibling markup of `path` and its kind, if it has one.
-fn sibling(path: &Path) -> Option<(PathBuf, &'static str)> {
+/// The sibling markup of `path` and its kind, if the walk admitted one.
+fn sibling(path: &Path, tree_files: &TreeFiles) -> Option<(PathBuf, &'static str)> {
     let name = path.file_name()?.to_str()?;
     for (suffix, kind) in [
         (".xaml.cs", "xaml"),
@@ -35,28 +37,33 @@ fn sibling(path: &Path) -> Option<(PathBuf, &'static str)> {
     ] {
         if name.ends_with(suffix) {
             let markup = path.with_file_name(&name[..name.len() - 3]);
-            return markup.is_file().then_some((markup, kind));
+            return tree_files.contains(&markup).then_some((markup, kind));
         }
     }
     // Godot names a scene and its script alike: `Main.tscn` + `Main.cs`.
     let stem = name.strip_suffix(".cs")?;
     let scene = path.with_file_name(format!("{stem}.tscn"));
-    scene.is_file().then_some((scene, "tscn"))
+    tree_files.contains(&scene).then_some((scene, "tscn"))
 }
 
 /// Bindings in the sibling markup of `path` whose handler is one of
-/// `handlers`. Empty when there is no sibling or it cannot be read.
-pub(crate) fn bindings(path: &Path, handlers: &[Handler<'_>]) -> Vec<MarkupBinding> {
+/// `handlers`. Empty when there is no sibling, the walk did not admit it
+/// (`tree_files`) or it cannot be read.
+pub(crate) fn bindings(
+    path: &Path,
+    handlers: &[Handler<'_>],
+    tree_files: Option<&TreeFiles>,
+) -> Vec<MarkupBinding> {
     if handlers.is_empty() {
         return Vec::new();
     }
-    let Some((markup, kind)) = sibling(path) else {
+    let Some(tree_files) = tree_files else {
         return Vec::new();
     };
-    if std::fs::metadata(&markup).map_or(true, |m| m.len() > MAX_MARKUP_BYTES) {
+    let Some((markup, kind)) = sibling(path, tree_files) else {
         return Vec::new();
-    }
-    let Ok(text) = std::fs::read_to_string(&markup) else {
+    };
+    let Some(text) = tree_files.read_text(&markup, MAX_MARKUP_BYTES) else {
         return Vec::new();
     };
     read(&text, kind, handlers)

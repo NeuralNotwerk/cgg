@@ -383,7 +383,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         ),
     };
     let config = match &config_path {
-        Some(p) => deadcode::config::DeadCodeConfigFile::load(p)?,
+        // Named by the caller: read as given.
+        Some(p) if opts.roots.is_some() => deadcode::config::DeadCodeConfigFile::load(p)?,
+        Some(p) => deadcode::config::DeadCodeConfigFile::load_discovered(p)?,
         None => deadcode::config::DeadCodeConfigFile::default(),
     };
 
@@ -437,9 +439,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let walk_started = Instant::now();
     let outcome = walk(&cfg).context("walking input paths")?;
     let walk_ms = walk_started.elapsed().as_secs_f64() * 1000.0;
-    // An extractor reading a file besides its own (Angular `templateUrl`)
-    // reads only one the walk admitted, under a root: never outside the
-    // tree it was given.
+    // An extractor reading a file besides its own (Angular `templateUrl`,
+    // a package manifest, markup beside a code-behind) reads only one the
+    // walk admitted, under a root; above it, only the manifests that name
+    // a subdirectory's package (`cgg_lang::tree_files`).
     let tree_files = cgg_lang::TreeFiles::new(
         outcome.candidates.iter().map(|c| c.path.clone()),
         &opts.paths,
@@ -448,7 +451,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
 
     // --- Phase 2: detect + parse + extract --------------------------------
     let registry = PluginRegistry::with_v1_plugins();
-    let detector = LanguageDetector::new(&registry);
+    let detector = LanguageDetector::new(&registry).with_tree_files(&tree_files);
     let pool = ParserPool::new(&registry);
 
     let mut events: Vec<AuditEvent> =
@@ -3699,48 +3702,65 @@ fn salesforce_markup(
     id_roots: &[stable_ids::IdRoot],
 ) -> Vec<cgg_resolve::frameworks::salesforce::MarkupDoc> {
     let _s = cgg_core::profile::span("frameworks::salesforce-markup");
-    candidates
+    let markup: Vec<&cgg_walk::FileCandidate> = candidates
         .par_iter()
         .filter(|c| {
             cgg_lang::salesforce::is_markup(&stable_ids::root_relative(&c.path, id_roots))
         })
+        .collect();
+    if markup.is_empty() {
+        return Vec::new();
+    }
+    // The templates and scripts of each bundle: the walked files beside
+    // its main module, by directory, sorted. The directory itself is never
+    // listed, so an ignored file or a symlink is not read.
+    let mut bundles: HashMap<&Path, Vec<&Path>> = markup
+        .iter()
+        .filter_map(|c| Some((c.path.parent()?, Vec::new())))
+        .collect();
+    for c in candidates {
+        if c.path.extension().is_some_and(|e| e == "html" || e == "js")
+            && let Some(files) = c.path.parent().and_then(|d| bundles.get_mut(d))
+        {
+            files.push(&c.path);
+        }
+    }
+    for files in bundles.values_mut() {
+        files.sort_unstable();
+        files.dedup();
+    }
+    let beside = |path: &Path, ext: &str| -> Vec<&Path> {
+        path.parent()
+            .and_then(|d| bundles.get(d))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|p| p.extension().is_some_and(|e| e == ext))
+            .collect()
+    };
+    markup
+        .par_iter()
         .filter_map(|cand| {
             let bytes = read_file(&cand.path).ok()?;
             if cgg_lang::salesforce::is_lwc_module(&stable_ids::root_relative(
                 &cand.path, id_roots,
             )) {
                 // The bundle's templates sit beside its main module.
-                let mut html: Vec<std::path::PathBuf> = cand
-                    .path
-                    .parent()
-                    .and_then(|d| std::fs::read_dir(d).ok())
+                let templates: Vec<Vec<u8>> = beside(&cand.path, "html")
                     .into_iter()
-                    .flatten()
-                    .filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| p.extension().is_some_and(|e| e == "html"))
+                    .filter_map(|p| read_file(p).ok())
                     .collect();
-                html.sort();
-                let templates: Vec<Vec<u8>> =
-                    html.iter().filter_map(|p| std::fs::read(p).ok()).collect();
                 return Some(cgg_resolve::frameworks::salesforce::MarkupDoc {
                     path: cand.path.to_string_lossy().replace('\\', "/"),
                     markup: cgg_lang::salesforce::read_lwc(&bytes, &templates),
                 });
             }
             let mut markup = cgg_lang::salesforce::read(&cand.path, &bytes)?;
-            if markup.kind == "aura"
-                && let Some(dir) = cand.path.parent()
-                && let Ok(rd) = std::fs::read_dir(dir)
-            {
-                let mut js: Vec<std::path::PathBuf> = rd
-                    .filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| p.extension().is_some_and(|e| e == "js"))
-                    .collect();
-                js.sort();
-                for p in js {
-                    if let Ok(src) = std::fs::read(&p) {
+            if markup.kind == "aura" {
+                for p in beside(&cand.path, "js") {
+                    if let Ok(src) = read_file(p) {
                         for (byte, m) in cgg_lang::salesforce::aura_apex_calls(&src) {
-                            markup.apex_calls.push((p.clone(), byte, m));
+                            markup.apex_calls.push((p.to_path_buf(), byte, m));
                         }
                     }
                 }

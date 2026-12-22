@@ -61,7 +61,7 @@ impl LanguagePlugin for JavaScriptPlugin {
         // The names this file is imported under (`@acme/core`, a tsconfig
         // `paths` alias), so a bare specifier can be told apart from a
         // dependency's.
-        let manifest = super::manifest::js_module_manifest(path);
+        let manifest = super::manifest::js_module_manifest(path, ctx.tree_files());
         facts.packages = manifest.names;
         let own_package = manifest.own;
         let exported_as = manifest.exported_as;

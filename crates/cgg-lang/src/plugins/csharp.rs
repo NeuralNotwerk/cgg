@@ -152,7 +152,7 @@ impl LanguagePlugin for CSharpPlugin {
                 signature: &d.signature_hint,
             })
             .collect();
-        let bindings = super::markup::bindings(path, &handlers);
+        let bindings = super::markup::bindings(path, &handlers, ctx.tree_files());
         facts.markup_bindings = bindings;
         facts
     }
