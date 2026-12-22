@@ -491,9 +491,15 @@ impl<'a> PerlWalker<'a> {
         if let Some(func_node) = node.child(0) {
             let name = self.text(func_node).to_string();
             if !name.is_empty() {
+                // `&log("x")` calls `log`. A qualified `&Foo::bar(1)` keeps
+                // its sigil and so binds nothing.
+                let called = match name.strip_prefix('&') {
+                    Some(n) if !n.contains("::") => n.trim_start().to_string(),
+                    _ => name.clone(),
+                };
                 self.facts.references.push(RefRecord {
                     property_read: false,
-                    name: name.clone(),
+                    name: called,
                     receiver_hint: String::new(),
                     site_line: (node.start_position().row as u32) + 1,
                     site_byte: node.start_byte() as u32,

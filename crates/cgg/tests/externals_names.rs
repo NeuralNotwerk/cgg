@@ -538,6 +538,7 @@ fn a_curried_call_is_one_site() {
             2,
         ),
         ("perl", "p.pl", "use POSIX;\nPOSIX::floor(1);\n", 1),
+        ("perl, a sigil", "p.pl", "\n&other(1);\n", 1),
         (
             "fsharp",
             "P.fs",
@@ -635,4 +636,28 @@ fn an_imported_member_is_not_part_of_its_library() {
             "missing {line} {want} in {got:#?}"
         );
     }
+}
+
+/// `&log("x")` is one call of the file's `log`, in the default graph too.
+#[test]
+fn a_perl_sigil_call_still_binds() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        &[(
+            "p.pl",
+            "sub putlog { return 1; }\nsub go {\n  &putlog(\"a\");\n  &putlog;\n\
+             \x20 my $x = &putlog(1, 2);\n  putlog(1);\n}\n",
+        )],
+    );
+    let doc: serde_json::Value =
+        serde_json::from_str(&run(tmp.path(), &["-t", "json", "-q"])).unwrap();
+    let mut lines: Vec<u64> = doc["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["site_line"].as_u64().unwrap())
+        .collect();
+    lines.sort_unstable();
+    assert_eq!(lines, [3, 4, 5, 6], "{doc:#}");
 }
