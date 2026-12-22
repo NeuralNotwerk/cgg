@@ -100,13 +100,16 @@ pub(crate) fn collect(
             let Some(obj) = decorator_object(*d) else {
                 continue;
             };
+            let members = Members {
+                own: members_of(facts, name),
+                typed: typed_fields(class, source),
+            };
             read_metadata(
                 obj,
                 source,
                 path,
                 tree_files,
-                class,
-                name,
+                &members,
                 verb == "Component",
                 facts,
             );
@@ -313,15 +316,10 @@ fn read_metadata(
     source: &[u8],
     path: &Path,
     tree_files: Option<&TreeFiles>,
-    class: Node,
-    class_name: &str,
+    members: &Members,
     component: bool,
     facts: &mut FileFacts,
 ) {
-    let members = Members {
-        own: members_of(facts, class_name),
-        typed: typed_fields(class, source),
-    };
     if members.own.is_empty() && members.typed.is_empty() {
         return;
     }
@@ -345,11 +343,11 @@ fn read_metadata(
                 let Some(text) = read_sibling(path, &rel, tree_files) else {
                     continue;
                 };
-                read_template(&text, 1, &members, &mut out);
+                read_template(&text, 1, members, &mut out);
             }
             "template" if component => {
                 if let Some((text, line)) = string_value(v, source) {
-                    read_template(&text, line, &members, &mut out);
+                    read_template(&text, line, members, &mut out);
                 }
             }
             "host" if v.kind() == "object" => {
@@ -366,7 +364,7 @@ fn read_metadata(
                     else {
                         continue;
                     };
-                    binding(&attr, &expr, line, &members, &mut out);
+                    binding(&attr, &expr, line, members, &mut out);
                 }
             }
             _ => {}

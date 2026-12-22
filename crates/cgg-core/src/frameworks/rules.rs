@@ -35161,6 +35161,7 @@ mod tests {
                 || !self_module_markers_for(s.id, s.language).is_empty()
                 || !member_sources_for(s.id, s.language).is_empty()
                 || !signature_methods_for(s.id, s.language).is_empty()
+                || OBJECT_MEMBERS.iter().any(|m| m.id == s.id)
                 || !container_attributes_for(s.id, s.language).is_empty()
                 || !markup_kinds_for(s.id, s.language).is_empty()
                 || FILE_ROUTERS
