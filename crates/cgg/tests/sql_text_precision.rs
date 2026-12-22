@@ -233,3 +233,211 @@ fn client_imports_statement_objects_and_node_sqlite3() {
     assert!(seen >= 23, "only {seen} fixtures found");
     assert!(errs.is_empty(), "{}", errs.join("\n"));
 }
+
+/// Which library a call's text goes to when the file admits several, which
+/// calls an error-only import still leaves the driver's, and the two literal
+/// readings (`""`, two heredocs on a line).
+const RECEIVER_FILES: &[(&str, &str)] = &[
+    (
+        "py/two.py",
+        r#"import sqlite3
+import psycopg2
+
+def lib_psycopg2():
+    conn = psycopg2.connect("x")
+    cur = conn.cursor()
+    cur.execute("SELECT 1")
+
+def lib_sqlite3():
+    with sqlite3.connect("x") as c:
+        c.execute("SELECT 1")
+
+class Store:
+    def __init__(self):
+        self.db = psycopg2.connect("x")
+
+    def lib_psycopg2_field(self):
+        self.db.cursor().execute("SELECT 1")
+"#,
+    ),
+    (
+        "java/Two.java",
+        r#"import java.sql.Statement;
+import org.springframework.jdbc.core.JdbcTemplate;
+class Two {
+    void lib_jdbc(Statement st) throws Exception { st.execute("DELETE FROM t"); }
+    void lib_spring_jdbc(JdbcTemplate t) { t.execute("DELETE FROM t"); }
+}
+"#,
+    ),
+    (
+        "py/err.py",
+        r#"from psycopg2.errors import UndefinedTable
+from sqlalchemy.exc import DBAPIError
+
+def lib_psycopg2_cursor(cursor, q):
+    cursor.execute(q)
+
+async def none_session(session, stmt):
+    await session.execute(stmt)
+
+async def none_self(self, stmt):
+    await self.session.execute(stmt)
+"#,
+    ),
+    (
+        "java/Err.java",
+        r#"import java.sql.SQLException;
+class Err {
+    void lib_jdbc_chain(Db ds) throws SQLException {
+        ds.getConnection().createStatement().executeUpdate("DROP TABLE t");
+    }
+}
+"#,
+    ),
+    (
+        "php/R.php",
+        r#"<?php
+use Doctrine\DBAL\Exception;
+class R {
+    function lib_doctrine_dbal() {
+        return $this->getEntityManager()->getConnection()->prepare('SELECT 1');
+    }
+}
+"#,
+    ),
+    (
+        "go/e.go",
+        r#"package q
+
+import "database/sql"
+
+func none_empty(db *sql.DB) {
+	db.QueryRow("")
+}
+"#,
+    ),
+];
+
+#[test]
+fn the_receiver_decides_the_library() {
+    let tmp = TempDir::new().unwrap();
+    for (name, body) in RECEIVER_FILES {
+        let p = tmp.path().join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .arg(tmp.path())
+        .args([
+            "--externals=sql",
+            "--externals-format",
+            "json",
+            "--no-graph",
+        ])
+        .arg("-q")
+        .output()
+        .unwrap();
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut got: Vec<(String, String)> = Vec::new();
+    for l in doc["libraries"].as_array().unwrap() {
+        for c in l["callers"].as_array().unwrap() {
+            let qn = c["qualified_name"].as_str().unwrap();
+            let name = qn.rsplit(['.', ':']).next().unwrap();
+            got.push((name.to_string(), l["name"].as_str().unwrap().to_string()));
+        }
+    }
+    got.sort();
+    let want = [
+        ("lib_doctrine_dbal", "doctrine-dbal"),
+        ("lib_jdbc", "jdbc"),
+        ("lib_jdbc_chain", "jdbc"),
+        ("lib_psycopg2", "psycopg2"),
+        ("lib_psycopg2_cursor", "psycopg2"),
+        ("lib_psycopg2_field", "psycopg2"),
+        ("lib_spring_jdbc", "spring-jdbc"),
+        ("lib_sqlite3", "sqlite3"),
+    ];
+    let want: Vec<(String, String)> = want
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+    assert_eq!(got, want);
+}
+
+fn sql_sites(dir: &Path) -> Vec<(u64, String)> {
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .arg(dir)
+        .args([
+            "--externals=sql",
+            "--externals-format",
+            "json",
+            "--no-graph",
+        ])
+        .arg("-q")
+        .output()
+        .unwrap();
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut out: Vec<(u64, String)> = doc["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|l| l["sites"].as_array().unwrap())
+        .map(|s| {
+            (
+                s["line"].as_u64().unwrap(),
+                s["symbol"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn two_heredocs_on_one_line_keep_their_own_text() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("a.rb"),
+        "require 'pg'\ndef run(conn)\n  conn.exec(<<~A); conn.exec(<<~B)\n    SELECT 1\n  A\n    \
+         DELETE FROM t\n  B\nend\n",
+    )
+    .unwrap();
+    assert_eq!(
+        sql_sites(tmp.path()),
+        [(3, "DELETE".to_string()), (3, "SELECT".to_string())]
+    );
+}
+
+/// An edge drawn from the called name alone does not take a SQL site away;
+/// a receiver naming the in-tree class does.
+#[test]
+fn a_guessed_edge_does_not_hide_a_sql_site() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("Reports.groovy"),
+        "import org.hibernate.SessionFactory\nclass Reports {\n  SessionFactory sessionFactory\n  \
+         def dataService\n  def hidden(String q) {\n    \
+         sessionFactory.currentSession.createNativeQuery(q)\n  }\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("Wrapper.groovy"),
+        "class Wrapper {\n  def createNativeQuery(String q) { return q }\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("Calls.groovy"),
+        "import java.sql.Connection\nclass Calls {\n  def dataService\n  def own() {\n    \
+         dataService.executeQuery(\"SELECT 1\")\n  }\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("DataService.groovy"),
+        "class DataService {\n  def executeQuery(String q) { return q }\n}\n",
+    )
+    .unwrap();
+    assert_eq!(sql_sites(tmp.path()), [(6, "<dynamic>".to_string())]);
+}
