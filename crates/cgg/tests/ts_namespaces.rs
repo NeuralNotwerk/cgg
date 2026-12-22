@@ -278,3 +278,282 @@ function u() { D.amb(); }
     )]);
     assert!(got.is_empty(), "{got:?}");
 }
+
+/// Every way to hide the name `$`; `CALL` is where the call goes.
+const HIDING: &[(&str, &str)] = &[
+    ("untyped parameter", "function u($) { CALL }"),
+    ("any parameter", "function u($: any) { CALL }"),
+    ("over lines", "function u($: any) {\n  CALL\n}"),
+    ("unknown type", "function u($: Unknown) { CALL }"),
+    ("optional", "function u($?: any) { CALL }"),
+    ("destructured", "function u({ $ }: any) { CALL }"),
+    ("renamed", "function u({ a: $ }: any) { CALL }"),
+    ("array pattern", "function u([$]: any) { CALL }"),
+    ("default", "function u($ = mk()) { CALL }"),
+    ("rest", "function u(...$: any[]) { CALL }"),
+    ("arrow", "const u = ($: any) => { CALL };"),
+    ("bare arrow", "const u = $ => { CALL };"),
+    (
+        "callback",
+        "function u(xs: any) { xs.forEach(($: any) => { CALL }); }",
+    ),
+    (
+        "function expression",
+        "const u = function ($: any) { CALL };",
+    ),
+    ("own name", "const u = function $() { CALL };"),
+    ("method", "class K { u($: any) { CALL } }"),
+    ("constructor", "class K { constructor($: any) { CALL } }"),
+    ("object method", "const o = { u($: any) { CALL } };"),
+    ("const", "function u() { const $ = mk(); CALL }"),
+    ("let", "function u() { let $; CALL }"),
+    ("var after", "function u() { CALL var $ = mk(); }"),
+    ("const after", "function u() { { CALL const $ = mk(); } }"),
+    (
+        "destructured const",
+        "function u() { const { $ } = mk(); CALL }",
+    ),
+    ("nested function", "function u() { function $() {} CALL }"),
+    (
+        "block function",
+        "function u() { { function $() {} CALL } }",
+    ),
+    ("nested class", "function u() { class $ {} CALL }"),
+    ("nested enum", "function u() { enum $ { a } CALL }"),
+    ("catch", "function u() { try { mk(); } catch ($) { CALL } }"),
+    (
+        "for of",
+        "function u(xs: any) { for (const $ of xs) { CALL } }",
+    ),
+    (
+        "for in",
+        "function u(xs: any) { for (const $ in xs) { CALL } }",
+    ),
+    ("for", "function u() { for (let $ = mk();;) { CALL } }"),
+    (
+        "in its block",
+        "function u() { if (mk()) { const $ = 1; CALL } }",
+    ),
+    (
+        "outer function",
+        "function o($: any) { function u() { CALL } u(); }",
+    ),
+];
+
+/// What declares the name without hiding it at the call.
+const NOT_HIDING: &[(&str, &str)] = &[
+    ("nothing", "function u() { CALL }"),
+    (
+        "after the block",
+        "function u() { if (mk()) { const $ = 1; } CALL }",
+    ),
+    (
+        "after a class's block",
+        "function u() { { class $ {} } CALL }",
+    ),
+    (
+        "after the loop",
+        "function u(xs: any) { for (const $ of xs) {} CALL }",
+    ),
+    (
+        "after the catch",
+        "function u() { try {} catch ($) {} CALL }",
+    ),
+    (
+        "another function",
+        "function s($: any) {}\nfunction u() { CALL }",
+    ),
+    ("a type", "function u() { type $ = string; CALL }"),
+    ("a type parameter", "function u<$>() { CALL }"),
+    ("a key", "function u() { mk({ $: 1 }); CALL }"),
+];
+
+const NS: &str = "namespace N { export function f() {} \
+    export class C { constructor() {} static m() {} } \
+    export namespace I { export function g() {} } }\n";
+const MK: &str = "function mk(x?: any): any { return null; }\n";
+
+/// For each case, a file `body(call, case)` writes; the tree is run once.
+/// Checks what each file's call binds among the targets of `calls`.
+fn check_hiding(
+    shared: &[(&str, String)],
+    calls: &[(&str, &str)],
+    hidden_name: &str,
+    body: impl Fn(&str) -> String,
+) {
+    let dir = TempDir::new().unwrap();
+    for (rel, text) in shared {
+        fs::write(dir.path().join(rel), text).unwrap();
+    }
+    let mut want: Vec<(String, String, Edges)> = Vec::new();
+    for (ci, (call, target)) in calls.iter().enumerate() {
+        for (hides, cases) in [(true, HIDING), (false, NOT_HIDING)] {
+            for (i, (label, case)) in cases.iter().enumerate() {
+                let file = format!("case_{ci}_{hides}_{i}.ts");
+                let text = case.replace('$', hidden_name).replace("CALL", call);
+                fs::write(dir.path().join(&file), body(&text)).unwrap();
+                let bound = if hides {
+                    Edges::new()
+                } else {
+                    high(&[("", target)])
+                };
+                want.push((file, format!("{call} / {label}"), bound));
+            }
+        }
+    }
+    let out = Command::cargo_bin("cgg")
+        .expect("cgg binary")
+        .args(["-t", "json", "--jobs", "2"])
+        .arg(dir.path())
+        .assert()
+        .success();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&out.get_output().stdout).expect("json graph");
+    let node = |id: &serde_json::Value| doc["callables"][id.as_str().unwrap()].clone();
+    let targets: BTreeSet<&str> = calls.iter().map(|(_, t)| *t).collect();
+    let mut got: std::collections::BTreeMap<String, Edges> = Default::default();
+    for e in doc["edges"].as_array().unwrap() {
+        let (src, dst) = (node(&e["src"]), node(&e["dst"]));
+        let path = &doc["files"][src["file"].as_str().unwrap()]["path"];
+        let file = path.as_str().unwrap().rsplit(['/', '\\']).next().unwrap();
+        let name = dst["qualified_name"].as_str().unwrap();
+        // The namespaces are all written on a file's first line.
+        if targets.contains(name) && dst["start_line"] == 1 {
+            got.entry(file.to_string()).or_default().insert((
+                String::new(),
+                name.to_string(),
+                e["confidence"].as_str().unwrap().to_string(),
+            ));
+        }
+    }
+    let wrong: Vec<_> = want
+        .iter()
+        .filter(|(file, _, bound)| got.get(file).cloned().unwrap_or_default() != *bound)
+        .map(|(file, label, _)| (label, got.get(file)))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+const QUALIFIED: &[(&str, &str)] = &[
+    ("N.f();", "N.f"),
+    ("N.I.g();", "N.I.g"),
+    ("new N.C();", "N.C.constructor"),
+    ("N.C.m();", "N.C.m"),
+];
+
+#[test]
+fn a_value_hides_a_namespace_of_its_file() {
+    check_hiding(&[], QUALIFIED, "N", |t| format!("export {NS}{MK}{t}\n"));
+}
+
+#[test]
+fn a_value_hides_an_imported_namespace() {
+    let ns = [("a.ts", format!("export {NS}"))];
+    check_hiding(&ns, QUALIFIED, "N", |t| {
+        format!("import {{ N }} from './a';\n{MK}{t}\n")
+    });
+    let star: Vec<(String, &str)> = QUALIFIED
+        .iter()
+        .map(|(c, t)| (c.replace("N.", "m.N."), *t))
+        .collect();
+    let star: Vec<(&str, &str)> = star.iter().map(|(c, t)| (c.as_str(), *t)).collect();
+    check_hiding(&ns, &star, "m", |t| {
+        format!("import * as m from './a';\n{MK}{t}\n")
+    });
+}
+
+#[test]
+fn a_value_hides_a_global_and_an_enclosing_namespace() {
+    check_hiding(&[("a.ts", NS.to_string())], QUALIFIED, "N", |t| {
+        format!("{MK}{t}\n")
+    });
+    let inside: Vec<(&str, String)> = QUALIFIED
+        .iter()
+        .map(|(c, t)| (*c, format!("Z.{t}")))
+        .collect();
+    let inside: Vec<(&str, &str)> =
+        inside.iter().map(|(c, t)| (*c, t.as_str())).collect();
+    check_hiding(&[], &inside, "N", |t| {
+        format!("export namespace Z {{ export {NS}{MK}{t}\n}}\n")
+    });
+}
+
+#[test]
+fn a_value_hides_a_bare_member() {
+    let bare = [("f();", "Z.f")];
+    check_hiding(&[], &bare, "f", |t| {
+        format!("export namespace Z {{ export function f() {{}}\n{MK}{t}\n}}\n")
+    });
+    check_hiding(&[], &bare, "f", |t| {
+        format!(
+            "export namespace Z {{ export function f() {{}} }}\n\
+             export namespace Z {{\n{MK}{t}\n}}\n"
+        )
+    });
+    let global = [(
+        "a.ts",
+        "namespace Z { export function f() {} }\n".to_string(),
+    )];
+    check_hiding(&global, &bare, "f", |t| {
+        format!("namespace Z {{\n{MK}{t}\n}}\n")
+    });
+}
+
+/// The value's own type answers the call, though the name is capitalised;
+/// a value hides no type; a decorator on a parameter is outside its scope.
+#[test]
+fn a_hiding_value_is_read_by_its_type() {
+    let got = edges(&[(
+        "t.ts",
+        "export namespace N {
+  export function f() {}
+  export class C { run() {} }
+  export function dec(x: any): any {}
+}
+class Other { f() {} }
+class Third { f() {} }
+export function param(N: Other) { N.f(); }
+export function built() { const N = new Other(); N.f(); }
+export function typed(N: N.C) { N.run(); }
+export function beside(N: any, c: N.C) { c.run(); }
+class D { m(@N.dec(1) N: Other) { N.f(); } }
+",
+    )]);
+    assert_eq!(
+        got,
+        high(&[
+            ("param", "Other.f"),
+            ("built", "Other.f"),
+            ("typed", "N.C.run"),
+            ("beside", "N.C.run"),
+            ("D.m", "N.dec"),
+            ("D.m", "Other.f"),
+        ])
+    );
+}
+
+/// An import of the name is the import, not a script file's namespace, and
+/// a JavaScript caller is held to the same scopes.
+#[test]
+fn an_import_and_a_javascript_local_hide_a_namespace() {
+    let got = edges(&[
+        ("g.ts", "namespace N { export function f() {} }\n"),
+        (
+            "o.ts",
+            "export namespace N { export function other() {} }\n",
+        ),
+        (
+            "i.ts",
+            "import { N } from './o';\nexport function u() { N.other(); N.f(); }\n",
+        ),
+        (
+            "s.js",
+            "import { N } from './o';
+function plain() { N.other(); }
+const arrow = N => { N.other(); };
+function nested() { function N() {} N.other(); }
+",
+        ),
+    ]);
+    assert_eq!(got, high(&[("u", "N.other"), ("plain", "N.other")]));
+}

@@ -4051,21 +4051,14 @@ pub fn resolve(
                 // (`ts_namespaces::settle`): the definitions it names, or
                 // none, whatever the lookup by name above found.
                 let resolved = match facts.ns_calls.get(&ri) {
-                    // `A.f()` where a parameter `A` hides the namespace, or
-                    // `a.f()` through a local: a value, and no namespace's
-                    // function is reached through one by name.
-                    None if lang == "typescript"
-                        && heads.locals.shadows_receiver_head(r) =>
-                    {
-                        resolved.filter(|cids| {
-                            !cids.iter().any(|c| {
-                                graph.callables.get(c).is_some_and(|n| {
-                                    n.kind == CallableKind::Function
-                                        && modix.ts_namespace_function(n)
-                                })
-                            })
+                    // A parameter, a local or a nested declaration hides
+                    // the name: it leads to no namespace's member.
+                    None if facts.ns_hidden.contains_key(&ri) => resolved
+                        .map(|mut cids| {
+                            cids.retain(|c| !modix.ts_namespace_member(*c));
+                            cids
                         })
-                    }
+                        .filter(|cids| !cids.is_empty()),
                     None => resolved,
                     Some(ns) => {
                         let cids = modix.definitions_at(&ns.qn, &ns.defs);

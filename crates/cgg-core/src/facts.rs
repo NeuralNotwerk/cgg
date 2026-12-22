@@ -726,6 +726,28 @@ pub struct NsCall {
     pub defs: Vec<(FileId, u32)>,
 }
 
+/// A value a JavaScript/TypeScript file binds inside a function or a block
+/// and the span it is in scope in ([`FileFacts::ts_hiding`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TsHiding {
+    pub name: String,
+    pub start_byte: u32,
+    pub end_byte: u32,
+    /// The name is a type there as well (a class, an enum).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub names_type: bool,
+}
+
+/// A call whose head or bare name a value hides ([`FileFacts::ns_hidden`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NsHidden {
+    /// The receiver as written.
+    pub receiver: String,
+    /// A namespace of the tree has the hidden name: a capitalised one is
+    /// the value all the same, not a type.
+    pub names_namespace: bool,
+}
+
 /// Ends a TypeScript call marker (`f() as ReturnType`) that the JS/TS
 /// plugin read off a computed annotation (`ReturnType<typeof f>`) rather
 /// than a bare call's value: the resolver reads `f`'s declared return type
@@ -959,6 +981,21 @@ pub struct FileFacts {
     /// In-memory only.
     #[serde(skip)]
     pub ns_calls: HashMap<usize, NsCall>,
+    /// JavaScript/TypeScript: what hides a namespace's name: parameters,
+    /// locals, nested functions, classes and enums, by the language's own
+    /// scopes (a `var` its whole function, a `let` its whole block).
+    /// [`Self::locals`] does not serve: it leaves some of these out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ts_hiding: Vec<TsHiding>,
+    /// The calls whose head or bare name [`Self::ts_hiding`] hides, by
+    /// index in [`Self::references`]: none names a member of a namespace. Only filled when the tree has a
+    /// namespace. In-memory only.
+    #[serde(skip)]
+    pub ns_hidden: HashMap<usize, NsHidden>,
+    /// The start bytes of the functions, constructors and static methods
+    /// the file's namespaces hold. In-memory only.
+    #[serde(skip)]
+    pub ns_members: std::collections::HashSet<u32>,
     /// The table a module file returns, as `(key, local)` for each field
     /// naming a file-level function (Lua `return { check = check_phase }`):
     /// a caller's `m.check()` through a `require` of the file runs
@@ -1781,6 +1818,9 @@ impl FileFacts {
             type_spans: Vec::new(),
             ts_scopes: Vec::new(),
             ns_calls: HashMap::new(),
+            ts_hiding: Vec::new(),
+            ns_hidden: HashMap::new(),
+            ns_members: std::collections::HashSet::new(),
             module_returns: Vec::new(),
             host_global_writes: Vec::new(),
             import_lists: Vec::new(),

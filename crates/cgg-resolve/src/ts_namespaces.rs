@@ -11,10 +11,10 @@
 //! file imports (`import { A } from './a'`) is the module lookup's
 //! (`modules`), which asks [`FileNamespaces`] what an export path may reach.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cgg_core::{
-    DefRecord, DefVariant, FileFacts, NsCall, RefRecord, TsMemberKind, TsScope,
+    DefRecord, DefVariant, FileFacts, NsCall, NsHidden, RefRecord, TsMemberKind, TsScope,
     TsScopeMember,
 };
 
@@ -56,9 +56,6 @@ struct Index<'a> {
     /// Definitions of the files declaring a namespace, by qualified name,
     /// as `(file, definition)`: not those nested in another callable.
     defs: HashMap<(Space<'a>, &'a str), Vec<(usize, usize)>>,
-    /// Functions nested in a callable, by file and name: the spans of the
-    /// callables holding them.
-    nested: HashMap<(usize, &'a str), Vec<(u32, u32)>>,
     /// The names each file declares outside every namespace.
     top: HashMap<(usize, &'a str), Vec<&'a TsMemberKind>>,
     /// Each file's npm package.
@@ -68,8 +65,16 @@ struct Index<'a> {
 /// A file's calls being settled.
 struct FileView<'a> {
     file: usize,
-    /// The spans of its value bindings, by name.
-    locals: HashMap<&'a str, Vec<(u32, u32)>>,
+    hiding: HashMap<&'a str, Vec<Hides>>,
+}
+
+/// One binding that hides a name ([`cgg_core::TsHiding`]).
+struct Hides {
+    start: u32,
+    end: u32,
+    names_type: bool,
+    /// The binding of the name around this one.
+    outer: Option<usize>,
 }
 
 /// The npm package a file belongs to.
@@ -114,6 +119,38 @@ fn is_function(d: &DefRecord) -> bool {
     )
 }
 
+impl FileView<'_> {
+    /// Whether a parameter, a local or a nested declaration hides `name` at
+    /// `site` from the scopes of the file and its namespaces, none of which
+    /// is inside a function. As a type, only one that names a type does.
+    fn hidden(&self, name: &str, site: u32, as_type: bool) -> bool {
+        let Some(v) = self.hiding.get(name) else {
+            return false;
+        };
+        let mut at = v.partition_point(|h| h.start <= site).checked_sub(1);
+        while let Some(i) = at {
+            if site < v[i].end && (v[i].names_type || !as_type) {
+                return true;
+            }
+            at = v[i].outer;
+        }
+        false
+    }
+}
+
+/// The identifier a call's receiver starts with, or its bare name.
+fn head_of(r: &RefRecord) -> &str {
+    let recv = r.receiver_hint.trim();
+    if recv.is_empty() {
+        return &r.name;
+    }
+    let recv = recv.strip_prefix("new ").unwrap_or(recv);
+    let end = recv
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .unwrap_or(recv.len());
+    &recv[..end]
+}
+
 impl<'a> Index<'a> {
     fn build(facts: &'a [FileFacts]) -> Option<Self> {
         let mut ix = Index {
@@ -121,7 +158,6 @@ impl<'a> Index<'a> {
             blocks: HashMap::new(),
             members: HashMap::new(),
             defs: HashMap::new(),
-            nested: HashMap::new(),
             top: HashMap::new(),
             packages: facts.iter().map(package_of).collect(),
         };
@@ -161,14 +197,8 @@ impl<'a> Index<'a> {
                 }
                 let span = (d.start_byte, d.end_byte);
                 match open.iter().rev().find(|&&o| o != span) {
-                    Some(&holder) => {
-                        if is_function(d) {
-                            ix.nested
-                                .entry((fi, d.simple_name.as_str()))
-                                .or_default()
-                                .push(holder);
-                        }
-                    }
+                    // Nested in another callable: reached from inside it.
+                    Some(_) => {}
                     None => {
                         for &space in &spaces {
                             ix.defs
@@ -195,6 +225,28 @@ impl<'a> Index<'a> {
         Some(ix)
     }
 
+    /// The functions, constructors and static methods namespaces hold, as
+    /// `(file, start byte)`.
+    fn members_held(&self) -> Vec<(usize, u32)> {
+        self.defs
+            .iter()
+            .filter(|((space, qn), _)| {
+                qn.match_indices('.')
+                    .any(|(i, _)| self.blocks.contains_key(&(*space, &qn[..i])))
+            })
+            .flat_map(|(_, v)| v)
+            .filter(|&&(fi, i)| {
+                let d = &self.facts[fi].definitions[i];
+                is_function(d)
+                    || matches!(
+                        d.variant,
+                        DefVariant::Constructor | DefVariant::StaticMethod
+                    )
+            })
+            .map(|&(fi, i)| (fi, self.facts[fi].definitions[i].start_byte))
+            .collect()
+    }
+
     fn space(&self, file: usize, s: &TsScope) -> Space<'a> {
         if s.global {
             Space::Global(self.packages[file])
@@ -208,14 +260,27 @@ impl<'a> Index<'a> {
     }
 
     fn view(&self, file: usize) -> FileView<'a> {
-        let mut locals: HashMap<&'a str, Vec<(u32, u32)>> = HashMap::new();
-        for b in &self.facts[file].locals {
-            locals
-                .entry(b.name.as_str())
-                .or_default()
-                .push((b.start_byte, b.end_byte));
+        let mut hiding: HashMap<&'a str, Vec<Hides>> = HashMap::new();
+        for h in &self.facts[file].ts_hiding {
+            hiding.entry(h.name.as_str()).or_default().push(Hides {
+                start: h.start_byte,
+                end: h.end_byte,
+                names_type: h.names_type,
+                outer: None,
+            });
         }
-        FileView { file, locals }
+        for v in hiding.values_mut() {
+            v.sort_by_key(|h| (h.start, std::cmp::Reverse(h.end)));
+            let mut open: Vec<usize> = Vec::new();
+            for i in 0..v.len() {
+                while open.last().is_some_and(|&o| v[o].end <= v[i].start) {
+                    open.pop();
+                }
+                v[i].outer = open.last().copied();
+                open.push(i);
+            }
+        }
+        FileView { file, hiding }
     }
 
     fn blocks_of<'s>(&'s self, space: Space<'a>, path: &'s str) -> &'s [Block] {
@@ -389,27 +454,6 @@ impl<'a> Index<'a> {
             .collect()
     }
 
-    /// Whether a local, a parameter or a nested function hides `name` at
-    /// `site` from the scope whose own block is `block`.
-    fn shadowed(
-        &self,
-        view: &FileView<'_>,
-        name: &str,
-        site: u32,
-        block: Option<&TsScope>,
-    ) -> bool {
-        let holds = |&(s, e): &(u32, u32)| s <= site && site < e;
-        let local = view.locals.get(name).into_iter().flatten();
-        // A `const` of the namespace itself is in scope to the block's end.
-        local
-            .filter(|l| holds(l))
-            .any(|&(s, e)| block.is_none_or(|b| b.start_byte <= s && e < b.end_byte))
-            || self
-                .nested
-                .get(&(view.file, name))
-                .is_some_and(|v| v.iter().any(holds))
-    }
-
     /// The namespace blocks around `site`, outermost first.
     fn blocks_at(&self, file: usize, site: u32) -> Vec<Block> {
         self.facts[file]
@@ -429,13 +473,8 @@ impl<'a> Index<'a> {
             return None;
         }
         let own = self.blocks_at(view.file, r.site_byte);
-        let (_, at) = self.declaring(view.file, &own, segs[0])?;
-        let block = own
-            .iter()
-            .rev()
-            .map(|&b| self.scope(b))
-            .find(|s| s.path == at);
-        if self.shadowed(view, segs[0], r.site_byte, block) {
+        // A value of the name does not hide a type.
+        if view.hidden(segs[0], r.site_byte, true) {
             return None;
         }
         let Path::At(space, path) = self.follow(view.file, &own, &segs, 0) else {
@@ -478,14 +517,6 @@ impl<'a> Index<'a> {
         let (space, at) = self.declaring(file, &own, head)?;
         // A bare name the file or a module declares is not a namespace's.
         if segs.is_empty() && at.is_empty() {
-            return None;
-        }
-        let block = own
-            .iter()
-            .rev()
-            .map(|&b| self.scope(b))
-            .find(|s| s.path == at);
-        if self.shadowed(view, head, site, block) {
             return None;
         }
         if segs.is_empty() {
@@ -584,26 +615,51 @@ fn alias_target<'k>(kinds: &[&'k TsMemberKind]) -> Option<&'k str> {
 }
 
 /// Settles the calls of every TypeScript file through the tree's
-/// namespaces (see the module documentation), as written.
+/// namespaces (see the module documentation), as written, and marks those
+/// a parameter, a local or a nested declaration keeps from them
+/// ([`FileFacts::ns_hidden`]), JavaScript's too.
 pub fn settle(facts: &mut [FileFacts]) {
-    settle_with(facts, |ix, view, r| ix.settle(view, r));
+    let Some((settled, hidden, members)) = Index::build(facts).map(|ix| {
+        let (mut settled, mut hidden) = (Vec::new(), Vec::new());
+        let names: HashSet<&str> = ix.blocks.keys().map(|(_, path)| *path).collect();
+        for (fi, f) in facts.iter().enumerate() {
+            let typescript = f.language == "typescript";
+            if !typescript && f.language != "javascript" {
+                continue;
+            }
+            let view = ix.view(fi);
+            for (ri, r) in f.references.iter().enumerate() {
+                if view.hidden(head_of(r), r.site_byte, false) {
+                    let hides = NsHidden {
+                        receiver: r.receiver_hint.clone(),
+                        names_namespace: names.contains(head_of(r)),
+                    };
+                    hidden.push((fi, ri, hides));
+                } else if typescript && let Some(call) = ix.settle(&view, r) {
+                    settled.push((fi, ri, call));
+                }
+            }
+        }
+        (settled, hidden, ix.members_held())
+    }) else {
+        return;
+    };
+    for (fi, ri, call) in settled {
+        facts[fi].ns_calls.insert(ri, call);
+    }
+    for (fi, ri, hides) in hidden {
+        facts[fi].ns_hidden.insert(ri, hides);
+    }
+    for (fi, start) in members {
+        facts[fi].ns_members.insert(start);
+    }
 }
 
 /// Settles the method calls type propagation gave a class a namespace
 /// holds (`s.run()`, `s: S`): `S` is the class in scope at the call, not
 /// another namespace's of the name. Run after propagation.
 pub fn settle_typed(facts: &mut [FileFacts]) {
-    settle_with(facts, |ix, view, r| ix.settle_typed(view, r));
-}
-
-fn settle_with(
-    facts: &mut [FileFacts],
-    read: impl Fn(&Index<'_>, &FileView<'_>, &RefRecord) -> Option<NsCall>,
-) {
-    let settled: Vec<(usize, usize, NsCall)> = {
-        let Some(ix) = Index::build(facts) else {
-            return;
-        };
+    let Some(settled) = Index::build(facts).map(|ix| {
         let mut settled = Vec::new();
         for (fi, f) in facts.iter().enumerate() {
             if f.language != "typescript" {
@@ -611,14 +667,20 @@ fn settle_with(
             }
             let view = ix.view(fi);
             for (ri, r) in f.references.iter().enumerate() {
+                // A hidden name still spelled as written has no type.
                 if !f.ns_calls.contains_key(&ri)
-                    && let Some(call) = read(&ix, &view, r)
+                    && f.ns_hidden
+                        .get(&ri)
+                        .is_none_or(|h| h.receiver != r.receiver_hint)
+                    && let Some(call) = ix.settle_typed(&view, r)
                 {
                     settled.push((fi, ri, call));
                 }
             }
         }
         settled
+    }) else {
+        return;
     };
     for (fi, ri, call) in settled {
         facts[fi].ns_calls.insert(ri, call);
@@ -689,14 +751,6 @@ impl<'a> FileNamespaces<'a> {
                 .members
                 .get(&path.rsplit_once('.').unwrap_or(("", path)))
                 .is_none_or(|d| !d.class)
-    }
-
-    /// Whether the function `qn` is a namespace's own, not a class's or a
-    /// nested one's.
-    pub(crate) fn holds_function(&self, qn: &str) -> bool {
-        qn.rsplit_once('.').is_some_and(|(path, name)| {
-            self.ambient.contains_key(path) && self.members.contains_key(&(path, name))
-        })
     }
 }
 

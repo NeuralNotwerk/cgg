@@ -72,6 +72,11 @@ impl LanguagePlugin for JavaScriptPlugin {
         scope_assigned_requires(&mut out, &assigned, tree, source);
         push_package_name(&mut out, own_package, exported_as);
         mark_default_exports(&mut out, tree.root_node(), source);
+        // A script calls the namespaces of the TypeScript modules it
+        // imports. A minified file gets no scope evidence, as elsewhere.
+        if crate::longest_line_bytes(source) <= crate::MINIFIED_LINE_BYTES {
+            out.ts_hiding = super::ts_namespaces::hiding(tree.root_node(), source);
+        }
         if ctx.deadcode_signals {
             out.unreachable =
                 super::cfg::unreachable_after_terminator(tree, &super::cfg::JS);

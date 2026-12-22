@@ -1172,11 +1172,15 @@ impl<'a> ModuleIndex<'a> {
         })
     }
 
-    /// Whether `n` is a function a TypeScript namespace declares.
-    pub(crate) fn ts_namespace_function(&self, n: &cgg_core::CallableNode) -> bool {
-        self.ts_namespaces
-            .get(&n.file)
-            .is_some_and(|ns| ns.holds_function(&n.qualified_name))
+    /// Whether `id` is a function, constructor or static method a
+    /// TypeScript namespace holds.
+    pub(crate) fn ts_namespace_member(&self, id: CallableId) -> bool {
+        self.start_of.get(&id).is_some_and(|(at, _)| {
+            self.file_of
+                .get(&id)
+                .and_then(|m| self.facts.get(m))
+                .is_some_and(|f| f.ns_members.contains(at))
+        })
     }
 
     /// Whether `m` declares the TypeScript namespace `path`: its members

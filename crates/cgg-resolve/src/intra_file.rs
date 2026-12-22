@@ -1264,6 +1264,7 @@ pub fn link_file_with_cap(
                 .filter(|(_, d)| d.qualified_name == ns.qn)
                 .collect()
         });
+        let ns_hidden = facts.ns_hidden.contains_key(&ri);
         let by_name = if settled.is_some() {
             &[]
         } else {
@@ -1279,6 +1280,9 @@ pub fn link_file_with_cap(
             // A non-recursive binding is not in scope in its own body
             // (OCaml `let f x = f …` without `rec`, WS14b).
             .filter(|(_, d)| rref.not_def != Some(d.start_byte))
+            // Nor a namespace's member where a parameter or a local hides
+            // the name it is called through.
+            .filter(|(_, d)| !(ns_hidden && facts.ns_members.contains(&d.start_byte)))
             .filter(|(_, d)| !macro_body || !d.attributes.iter().any(|a| a == "macro"))
             // A Clojure `letfn` function is a candidate only inside its
             // form (WS37).

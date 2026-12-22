@@ -2041,8 +2041,11 @@ pub fn propagate_types_with_fields(
         }
 
         // A path receiver (`config::load()`) names a module or crate,
-        // never a variable, even when a local of the same name exists.
-        if rh.starts_with(char::is_uppercase)
+        // never a variable, even when a local of the same name exists. A
+        // capitalised name is one too, unless it is a value that hides a
+        // TypeScript namespace of the name (`function g(N: T) { N.f() }`).
+        if (rh.starts_with(char::is_uppercase)
+            && !facts.ns_hidden.get(&i).is_some_and(|h| h.names_namespace))
             || rh.contains("::")
             || rh.contains('.')
             || rref.path_receiver
