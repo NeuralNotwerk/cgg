@@ -244,8 +244,10 @@ impl MemberReach {
             // of names it brings into scope.
             // Solidity `using L for T` attaches `L`'s functions to values
             // of `T` (`x.f()`); a bare `f()` still names no library member.
+            // A C# namespace the project opens brings types, not members.
             if DECLARATION_RECORD_KINDS.contains(&imp.kind.as_str())
                 || imp.kind == "using-for"
+                || imp.kind == "using" && imp.alias.is_empty() && imp.is_ambient()
             {
                 continue;
             }

@@ -7125,7 +7125,14 @@ pub const SPECS: &[RuleSpec] = &[
         kind: TrustKind::Network,
         detect: &["Microsoft.AspNetCore.Builder", "Microsoft.AspNetCore"],
         detect_paths: NONE,
-        detect_calls: NONE,
+        // A web project's SDK opens the namespace in every file, which a scan
+        // without its project file cannot see: the host it builds is named.
+        detect_calls: &[
+            "WebApplication.CreateBuilder",
+            "WebApplication.CreateSlimBuilder",
+            "WebApplication.CreateEmptyBuilder",
+            "WebApplication.Create",
+        ],
         attributes: NONE,
         registrars: &[
             "MapGet",
@@ -7151,7 +7158,12 @@ pub const SPECS: &[RuleSpec] = &[
         kind: TrustKind::Lifecycle,
         detect: &["Microsoft.Extensions.Hosting"],
         detect_paths: NONE,
-        detect_calls: NONE,
+        // As `aspnet-minimal`'s: the namespace is often an implicit `using`.
+        detect_calls: &[
+            "Host.CreateDefaultBuilder",
+            "Host.CreateApplicationBuilder",
+            "Host.CreateEmptyApplicationBuilder",
+        ],
         attributes: NONE,
         registrars: NONE,
         base_types: &["BackgroundService", "IHostedService"],
@@ -19708,10 +19720,7 @@ pub const SPECS: &[RuleSpec] = &[
         id: "mstest",
         language: "csharp",
         kind: TrustKind::Test,
-        detect: &[
-            "Microsoft.VisualStudio.TestTools.UnitTesting",
-            "global using Microsoft.VisualStudio.TestTools.UnitTesting",
-        ],
+        detect: &["Microsoft.VisualStudio.TestTools.UnitTesting"],
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: &[
@@ -28556,19 +28565,13 @@ pub const SPECS: &[RuleSpec] = &[
         handler_on_enclosing_owner: false,
     },
     // Roslyn analyzers, source generators and code fixes, loaded by the compiler or the
-    // IDE. `Initialize` registers the rest as method groups. A generator project often
-    // imports through `global using global::Microsoft.CodeAnalysis;`, recorded with its
-    // `global using` text, hence the extra prefixes (as `mstest` does). C# only: Roslyn
+    // IDE. `Initialize` registers the rest as method groups. C# only: Roslyn
     // analyzes C# and VB, and F# analyzers use another SDK.
     RuleSpec {
         id: "roslyn",
         language: "csharp",
         kind: TrustKind::Lifecycle,
-        detect: &[
-            "Microsoft.CodeAnalysis",
-            "global using Microsoft.CodeAnalysis",
-            "global using global::Microsoft.CodeAnalysis",
-        ],
+        detect: &["Microsoft.CodeAnalysis"],
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,

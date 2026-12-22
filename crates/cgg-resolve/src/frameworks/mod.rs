@@ -509,6 +509,14 @@ impl Detection {
                     }
                 }
             }
+            // C#: what the project's SDK opens in every file.
+            for ns in &f.implicit_usings {
+                for key in prefix_keys(ns) {
+                    if let Some(ids) = prefix_index.get(&(f.language.as_str(), key)) {
+                        import_hits.extend(ids.iter().copied());
+                    }
+                }
+            }
             // A JVM file sees its own package's types without importing
             // them: a class in `org.springframework.batch.core` names
             // `JobParametersValidator` bare. A C# file sees the types of

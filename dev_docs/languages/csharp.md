@@ -190,14 +190,10 @@ All call sites come from `invocation_expression` (csharp.rs:267-286, `ref_from_i
   - Fixture f1: `Create()` gave `Repo.Create` high.
   - Fixture f3: `using static System.Math; Abs(-1)` went to the stdlib bucket.
   - Fixture f10b: `using static Lib.Helpers; Assist()` gave high, even with a second `Other.Assist` in the tree.
-- **`global using Ns;`** is recognised by `cs_global_using` (heads.rs:1029). It makes `Ns` visible to **every** C# file (heads.rs:163-167, 582). Fixture f5: `GlobalUsings.cs` with `global using Alpha;` gave `Util.Go()` in another file `Alpha.Util.Go` only, not `Beta.Util.Go`.
-- **`global using static Ns.Type;` is NOT honoured** (re-checked on 0.13.3, `<scratch>/lang-docs/csharp/f3`: `Assist()` is `candidates-in-other-files` (2)):
-  - The plugin tests `starts_with("using static ")` on the raw text (csharp.rs:568), so a `global using static` directive becomes a plain `using` with path `global using static Lib.Helpers`.
-  - `cs_global_using` then rejects it because it is static (heads.rs:1029).
-  - Fixture f10: `global using static Lib.Helpers;` + `Assist()` was unresolved `candidates-in-other-files` (2). The same directive as a file-local `using static` bound high (f10b).
+- **`global using`** in every form (plain, `static`, alias, `global::`) and the project files' `<Using>` items count in every C# file of the project: the nearest directory at or above the file holding a `*.csproj`, or all the files under none (`cgg_lang::cs_project`; `crates/cgg/tests/cs_project_usings.rs`). They reach a file as import records with no line (`ImportRecord::is_ambient`).
 - **Namespaces as packages**: every block or file-scoped namespace, nested parts joined with `.`, is pushed to `FileFacts::packages` (csharp.rs:134-163). Test: `declared_namespaces_are_recorded_in_full` (csharp.rs:1401). They feed `WorkspaceVocab::cs_prefixes`/`cs_roots`/`cs_file_namespaces` (heads.rs:155-169).
 - **Namespace-visible type narrowing**:
-  - A bare type name receiver (`Util.Go()`, or a local typed `Util`) reaches only types in namespaces the file can see: its own, enclosing ones, `using`s and every `global using`.
+  - A bare type name receiver (`Util.Go()`, or a local typed `Util`) reaches only types in namespaces the file can see: its own, enclosing ones, `using`s and its project's.
   - Code: `cs_scoped` (cross_file.rs:7589-7595) and `cs_candidate_visible` (heads.rs:912-941).
   - Test: `csharp_type_name_reaches_only_visible_namespaces` (cross_file.rs:14777).
   - Fixture f4: `using Alpha; Util.Go()` gave `Alpha.Util.Go` only (medium, because two `Util` owners exist).
@@ -343,7 +339,7 @@ There are 63 rules with `language: "csharp"` (rules.rs, 0.15.1). The table lists
 | `unity` (3931) | lifecycle | R | `UnityEngine`, `UnityEditor` | bases `MonoBehaviour/ScriptableObject/NetworkBehaviour/StateMachineBehaviour/EditorWindow/Editor/PropertyDrawer`; about 90 message methods (`Awake`, `Start`, `Update`, `OnTriggerEnter`, `OnGUI`, …) |
 | `aws-lambda` (4233) | network | N | `Amazon.Lambda` | attributes `LambdaFunction`, `LambdaStartup`; method `FunctionHandler`; any method whose last parameter (of at most two) is `ILambdaContext` (`parameter_types_for`). SAM/CloudFormation `Assembly::Ns.Class::Method` handlers are `aws-sam`/`aws-cloudformation` entries (0.15.0). Gap: handlers named only in `aws-lambda-tools-defaults.json` |
 | `gcp-functions` (4952) | network | N | `Google.Cloud.Functions` | bases `IHttpFunction/ICloudEventFunction/ITypedFunction`, method `HandleAsync` |
-| `mstest` (7564) | test | N | `Microsoft.VisualStudio.TestTools.UnitTesting` (also the literal `global using …` form) | attributes `TestMethod/DataTestMethod/TestInitialize/TestCleanup/ClassInitialize/ClassCleanup/AssemblyInitialize/AssemblyCleanup/DataRow/DynamicData/TestProperty` |
+| `mstest` (7564) | test | N | `Microsoft.VisualStudio.TestTools.UnitTesting` | attributes `TestMethod/DataTestMethod/TestInitialize/TestCleanup/ClassInitialize/ClassCleanup/AssemblyInitialize/AssemblyCleanup/DataRow/DynamicData/TestProperty` |
 | `csharp-disposable` (7596) | lifecycle | R | `System` | bases `IDisposable`, `IAsyncDisposable`; methods `Dispose`, `DisposeAsync` |
 | `csharp-runtime` (7613) | lifecycle | R | `System` | no matchers. Gap: event `+=`, finalizers, static constructors (rooted as `builtin:lifecycle` since 0.15.0; the gap text still lists them), serialization constructors, `Task.Run` lambdas, `Activator`/`GetMethod`/DI |
 | `unity-editor` (9328) | ui | N | `UnityEditor`, `UnityEngine` | attributes `MenuItem/ContextMenu/ContextMenuItem/DrawGizmo/InitializeOnLoadMethod/RuntimeInitializeOnLoadMethod/DidReloadScripts/PostProcessBuild/PostProcessScene/OnOpenAsset` |
@@ -468,7 +464,7 @@ Issues found while cataloguing:
   - `CSHARP_TYPE_KEYWORDS` (0.15.0, stdlib.rs:1118): a call through a keyword type (`string.IsNullOrEmpty`, `int.Parse`) is attributed to `System` in the `--externals` report only (`cgg-resolve/src/externals.rs`).
   - No C# row in `CAST_INTRINSICS`, `CONSTRUCTING_METHODS`, `UNION_TYPE_CONSTRUCTORS` or `NULL_TYPE_MEMBERS`.
 - **No `rust_types`-like wrapper table** for `Task<T>`, `Lazy<T>`, `IEnumerable<T>` and the like. So `Task<Foo>` reads as `Task` (section 05).
-- **Implicit packages**: no C# equivalent of `SCALA_IMPLICIT_PACKAGES`. Implicit global usings from the SDK (`ImplicitUsings` in `.csproj`: `System`, `System.Linq`, …) are not modelled. `System` itself is listed in csharp.txt (`grep -x System`), so `System.*` heads screen as stdlib (`cs_namespace_head` passed for `System.IO.File` in fixture f1).
+- **Implicit packages**: no C# equivalent of `SCALA_IMPLICIT_PACKAGES`. Implicit global usings from the SDK (`ImplicitUsings` in `.csproj`: `System`, `System.Linq`, …) are framework evidence only (`cgg_lang::cs_project`, `FileFacts::implicit_usings`). `System` itself is listed in csharp.txt (`grep -x System`), so `System.*` heads screen as stdlib (`cs_namespace_head` passed for `System.IO.File` in fixture f1).
 - **`--include-stdlib` / `--include-external`**: these mint `<stdlib>::Path::Combine` and `<external>::JsonConvert::SerializeObject` leaf nodes (fixture f1 mermaid, N38-N44).
   - **Misattribution**: unresolved workspace calls in the external bucket also become `<external>` nodes. Fixture f1: `<external>::each::Run`, `<external>::pat::Run` and `<external>::_repo::Save`, which are workspace methods cgg could not type.
 
@@ -527,7 +523,7 @@ Each item below has evidence above.
 10. **Expression-bodied properties and field initializers are not callables**. Their calls are `no-enclosing-callable` (fixtures f1, f9). Top-level statements likewise (fixture f7).
 11. **Local functions are owned by the type, not the enclosing method** (fixture f1).
 12. **File-scoped namespaces do not prefix qualified names** (fixture f1: `Program.Main`), so they are inconsistent with block-namespace files, and since 0.15.0 with the same file's synthetic record members (`Acme.App.Pt.Pt`).
-13. **`global using static` is ignored** (csharp.rs:428; fixture f10).
+13. **`<Using>` items a NuGet package brings are not seen**, and the build files are scanned, not evaluated (conditions count as met, `$(Property)` paths are skipped).
 14. ~~`aspnet-mvc` enters private controller methods~~: fixed in 0.15.0 (public instance methods only, minus `[NonAction]`/`Dispose`; section 10).
 15. **Implicit interface implementations get no `implements-external-contract` evidence**, and the contract name reported for explicit ones can be the wrong base (fixture f2).
 16. **C# methods named `Test*` are test roots by name**: `is_test_name` (deadcode/roots.rs:1278) now needs a word boundary after `Test`, so `Testing()` is no longer rooted, but a production `TestConnection()` still is (0.13.3, `<scratch>/lang-docs/csharp/f2`: `builtin:test-name`).
@@ -537,7 +533,7 @@ Each item below has evidence above.
 20. **`[LibraryImport]` is not FFI, and P/Invoke never links to an in-tree C body** (`classify_ffi`, ffi.rs:869-903; fixture f6).
 21. **`dynuse` misses `Assembly.Load` and `Expression.Call`** (`InvokeMember`/`GetField` are screened since 0.11.1; `Assembly.Load` appears only in the `--externals` `LIBRARY_LOAD_APIS`).
 22. **Stale gap texts**: `maui`, `wpf-winforms` and `avalonia-xaml` say `.xaml` is not parsed, although `plugins/markup.rs` reads sibling `.xaml`/`.axaml` and a `xaml` rule exists; `csharp-runtime` still lists static constructors, rooted since 0.15.0.
-23. **No .NET project model**: no `.csproj` `RootNamespace`, `ImplicitUsings` or project references.
+23. **No .NET project model**: no `.csproj` `RootNamespace` or project references (its `<Using>` items and `ImplicitUsings` are read: `cgg_lang::cs_project`).
 24. Rule gaps listed by `gap_for`: `blazor` (routes), `azure-functions` (trigger kinds), `wcf`, `xunit` (fixtures/constructors), `nunit` (`ValueSource`, `SetUpFixture`), `aws-lambda` (handlers named only in JSON outside SAM/CloudFormation), `gcp-functions`, `csharp-runtime`, `hangfire`, `maui`, `wpf-winforms`, `godot-signal` (other scenes), `avalonia-xaml`.
 25. The plugin header comment (csharp.rs:19-23) says that generics, extension methods and explicit interface implementations are "best-effort". It also says partial classes merge "only by exact name".
 26. **No `#[ignore]`d C# plugin tests**. The workspace's `#[ignore]` tests are template-rewrite tests, one of them in `razor.rs` (the `.cshtml` rewrite).
@@ -549,7 +545,7 @@ Each item below has evidence above.
 | 01. Detection & parsing | full | `.cs`/`.csx`/`.cshtml` (Razor rewrite), `#if` re-parse repair, sibling markup read; no shebang, `.razor` bodies unparsed |
 | 02. Callables extracted | partial | methods, ctors, dtors, accessors, local functions; positional-record members synthetic (`derive:csharp.record`); no operators/delegates/events; accessors named `get`/`set` |
 | 03. Call-site forms | partial | bare/member/generic/`?.`/`base`/casts/method groups, `new T()` and `: this`/`: base` constructor edges, arity; no operator sites |
-| 04. Imports & module resolution | partial | using/alias/static/global using + namespace visibility + external refusal; `global using static` ignored, no `.csproj` |
+| 04. Imports & module resolution | partial | using/alias/static/global using + namespace visibility + external refusal, per-project `global using`/`<Using>`; no `RootNamespace` |
 | 05. Type inference & receiver typing | partial | locals, `var = new`, params, nullable, typed/settled lambdas, bare-call return types, fields (0.14.0); no properties, patterns, await |
 | 06. Inheritance, dispatch & overloading | partial | base records, `base.`, member_of_calling_class, overrides_below, extensions, inheritance fan-out (namespace-resolved bases, arity pruning since 0.16.1), arity narrowing |
 | 07. Scoping & shadowing | partial | `CSHARP_SPEC` locals table and `shadowed-by-local`; no lexical narrowing of local functions |
@@ -558,7 +554,7 @@ Each item below has evidence above.
 | 10. Frameworks & entry points | full | 63 rules incl. ASP.NET, Unity, Godot, Blazor, EF Core, MediatR, XAML/Razor markup, MCP/Semantic Kernel tools, Reqnroll; public-only MVC actions |
 | 11. Test harness entries | full | xUnit/NUnit/MSTest/BenchmarkDotNet/Reqnroll + member sources; `Test*` name rule overbroad, `.Tests` dirs untagged |
 | 12. Dead-code analysis | partial | vis, override/partial contract caps, reflection cap; static ctors and Razor views rooted; implicit interface impls uncapped |
-| 13. Builtins & stdlib tables | partial | 380-name csharp.txt, Nullable/Action/Func/TOP_TYPES; `CSHARP_TYPE_KEYWORDS` (externals only); no Task/Lazy wrapper table, no implicit usings |
+| 13. Builtins & stdlib tables | partial | 380-name csharp.txt, Nullable/Action/Func/TOP_TYPES; `CSHARP_TYPE_KEYWORDS` (externals only); no Task/Lazy wrapper table |
 | 14. Confidence & certainty | full | high via typed/exact/static-using paths; medium for overloads/extensions/by-name; `?` marker works |
 | 15. Dynamic use & reflection | partial | GetMethod/GetType/CreateInstance/GetProperty/GetField/GetMember/GetEvent/InvokeMember/CreateDelegate literals and `typeof(T)` member enumeration; DI registrations read (0.15.0); no module-load coverage |
 | 16. Known gaps & limitations | n/a | 26 items listed above (2 closed by 0.15.1, 4 partly), all with fixture or code evidence |

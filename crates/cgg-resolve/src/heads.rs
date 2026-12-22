@@ -35,7 +35,7 @@
 //! * **C#** — a namespace is when the tree declares it (or one beneath
 //!   it); a bare type name is looked up only in the namespaces the
 //!   calling file can see (its own and enclosing namespaces, its `using`
-//!   directives and every `global using`).
+//!   directives and its project's: `cgg_lang::cs_project`).
 //! * **C++** — a `ns::` head is when some C/C++ qualified name has a scope
 //!   segment of that name, after the file's namespace aliases.
 //!
@@ -83,8 +83,6 @@ pub(crate) struct WorkspaceVocab {
     cs_prefixes: HashSet<String>,
     /// C#: first segments of declared namespaces.
     cs_roots: HashSet<String>,
-    /// C#: `global using N;` namespaces — visible in every C# file.
-    cs_global_usings: Vec<String>,
     /// C#: namespaces each file declares.
     cs_file_namespaces: HashMap<FileId, Vec<String>>,
     /// C/C++: every scope segment (namespace or class) of a C-family
@@ -138,7 +136,6 @@ impl WorkspaceVocab {
     pub(crate) fn build(graph: &Graph, facts: &[FileFacts]) -> Self {
         let mut v = WorkspaceVocab::default();
         let mut go_modules: HashSet<String> = HashSet::new();
-        let mut cs_global: HashSet<String> = HashSet::new();
         let mut js_alias: HashSet<String> = HashSet::new();
         // Paths inside the tree: a directory the tree merely sits in
         // (`~/django/proj/`) names no workspace module.
@@ -252,11 +249,6 @@ impl WorkspaceVocab {
                     if !f.packages.is_empty() {
                         v.cs_file_namespaces.insert(f.file, f.packages.clone());
                     }
-                    for imp in &f.imports {
-                        if let Some(ns) = cs_global_using(imp) {
-                            cs_global.insert(ns.to_string());
-                        }
-                    }
                 }
                 "ql" => {
                     let mut components: Vec<String> =
@@ -327,9 +319,6 @@ impl WorkspaceVocab {
         v.go_modules.sort();
         v.js_alias_prefixes = js_alias.into_iter().filter(|p| !p.is_empty()).collect();
         v.js_alias_prefixes.sort();
-        let mut g: Vec<String> = cs_global.into_iter().collect();
-        g.sort();
-        v.cs_global_usings = g;
         v
     }
 
@@ -780,22 +769,32 @@ impl FileHeads {
                 for ns in &own {
                     insert_prefixes(ns, &mut h.cs_visible);
                 }
-                h.cs_visible.extend(vocab.cs_global_usings.iter().cloned());
                 for imp in imports {
                     if imp.kind != "using" {
                         continue;
                     }
-                    let path =
-                        cs_global_using(imp).unwrap_or(cs_namespace_path(&imp.path));
-                    if let Some(root) = path.split('.').next() {
+                    let path = imp.path.trim();
+                    // Only what the file writes: a type spelled in full
+                    // (`Serilog.ILogger`) may still take an in-tree
+                    // extension method.
+                    if !imp.is_ambient()
+                        && let Some(root) = path.split('.').next()
+                    {
                         h.cs_using_roots.insert(root.to_string());
                     }
                     if imp.alias.trim().is_empty() {
                         // A `using` inside a namespace is resolved against
                         // every enclosing namespace too: `using Pipeline;`
                         // in `MediatR.Tests` can mean `MediatR.Pipeline`.
+                        // One of the project's stands outside every
+                        // namespace.
                         h.cs_visible.insert(path.to_string());
-                        for ns in &own {
+                        let own = if imp.is_ambient() {
+                            &[]
+                        } else {
+                            own.as_slice()
+                        };
+                        for ns in own {
                             let mut cut = ns.as_str();
                             loop {
                                 h.cs_visible.insert(format!("{cut}.{path}"));
@@ -1222,28 +1221,6 @@ impl FileHeads {
             None => true,
         }
     }
-}
-
-/// `Some(namespace)` for a `global using N;`. The C# plugin keeps the
-/// directive's text after `using`, so a global one arrives as
-/// `global using N` in `path`.
-fn cs_global_using(imp: &cgg_core::ImportRecord) -> Option<&str> {
-    if imp.kind != "using" || !imp.alias.trim().is_empty() {
-        return None;
-    }
-    let rest = imp.path.trim().strip_prefix("global")?.trim_start();
-    let rest = rest.strip_prefix("using")?.trim_start();
-    if rest.starts_with("static ") || rest.is_empty() {
-        return None;
-    }
-    Some(cs_namespace_path(rest))
-}
-
-/// A C# `using` path without the `global::` alias qualifier, which names
-/// the root namespace: `using global::A.B;` is `using A.B;`.
-fn cs_namespace_path(path: &str) -> &str {
-    let path = path.trim();
-    path.strip_prefix("global::").unwrap_or(path)
 }
 
 /// A receiver written as a name path — `requests`, `np.linalg`,
