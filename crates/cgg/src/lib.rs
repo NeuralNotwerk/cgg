@@ -1495,8 +1495,15 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // Per-file and independent, like the propagation above.
     {
         let _s = cgg_core::profile::span("resolve::py-member-refs");
+        let keyed = cgg_resolve::py_objects::KeyedIndex::build(&all_facts);
         all_facts.par_iter_mut().for_each(|facts| {
             cgg_resolve::type_hints::settle_python_member_refs(facts, &field_types);
+            cgg_resolve::py_objects::type_receivers(
+                facts,
+                &field_types,
+                &keyed,
+                opts.fanout_cap as usize,
+            );
         });
     }
     // The names a call can be "known" by — defined somewhere in the tree,

@@ -35,6 +35,7 @@ pub mod http;
 pub mod inversify;
 pub mod jinja;
 pub mod jsp;
+pub mod keyed_objects;
 pub mod locals;
 pub mod lombok;
 pub mod member_aliases;

@@ -144,6 +144,11 @@ impl LanguagePlugin for PythonPlugin {
         out.exports = py_dunder_all(tree, source);
         retain_scoped_value_refs(&mut out);
         type_keyed_handlers(&mut out, tree.root_node(), source);
+        crate::keyed_objects::record(&mut out, tree.root_node(), source, &|v| {
+            (v.kind() == "call")
+                .then(|| constructor_type(v.child_by_field_name("function")?, source))
+                .flatten()
+        });
         out
     }
 }
@@ -270,7 +275,7 @@ fn subscript_key(receiver: &str) -> Option<String> {
 
 /// The text of a plain string literal (`"plan"`, `'plan'`): no
 /// prefix, interpolation or concatenation.
-fn plain_string(n: Node, source: &[u8]) -> Option<String> {
+pub(crate) fn plain_string(n: Node, source: &[u8]) -> Option<String> {
     if n.kind() != "string" {
         return None;
     }

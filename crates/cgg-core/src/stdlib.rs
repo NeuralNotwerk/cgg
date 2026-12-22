@@ -2195,6 +2195,22 @@ pub fn is_py_container_method(ty: &str, name: &str) -> bool {
     lang_table(PY_CONTAINER_METHODS, ty).contains(&name)
 }
 
+/// Names those modules' types go by: a field annotated with one says
+/// nothing about the object it holds.
+pub const PY_OPEN_TYPES: &[&str] = &[
+    "Any",
+    "Callable",
+    "Mock",
+    "MagicMock",
+    "AsyncMock",
+    "Namespace",
+    "Optional",
+    "Self",
+    "SimpleNamespace",
+    "Type",
+    "Union",
+];
+
 /// Whether `module` (a Python import path) is, or is inside, one of
 /// [`PY_OPEN_TYPE_MODULES`].
 pub fn is_py_open_type_module(module: &str) -> bool {
