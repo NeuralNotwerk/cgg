@@ -14,8 +14,11 @@
 
 mod class_scope;
 pub mod components;
+mod cpp_construct;
+pub mod cpp_scope;
 mod crate_scope;
 pub mod cross_file;
+mod cs_types;
 pub mod deadcode;
 pub mod descriptor;
 pub mod dispatch;
@@ -26,8 +29,9 @@ pub mod frameworks;
 pub mod go_fields;
 pub mod go_iface;
 pub mod handoffs;
-mod heads;
+pub mod heads;
 pub mod intra_file;
+pub mod jvm_calls;
 mod libscope;
 mod modules;
 pub mod names;

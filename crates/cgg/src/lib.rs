@@ -90,7 +90,7 @@ use cgg_lang::{
     detect::{DetectVerdict, LanguageDetector},
     parser::ParserPool,
 };
-use cgg_resolve::intra_file::{DefIdMap, link_file_with_cap};
+use cgg_resolve::intra_file::{DefIdMap, link_file_in};
 use cgg_walk::{WalkConfig, walk};
 
 /// Every language id cgg can analyze, in registry order.
@@ -870,6 +870,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             &lang, &out.tree, &bytes, &mut f,
                         );
                     }
+                    // Property names a Groovy or Kotlin file touches:
+                    // each may run a Java `getX()`/`isX()`/`setX()`.
+                    if ctx.deadcode_signals {
+                        let lang = f.language.clone();
+                        cgg_lang::property_reads::bean_names(
+                            &lang, &out.tree, &bytes, &mut f,
+                        );
+                    }
                     // Parameters and locals, from the same tree: a
                     // bare call through one is never another file's
                     // function (see `cgg_lang::locals`).
@@ -1365,6 +1373,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // what a field's type inherits, and the fields a class inherits.
     // `import a.b.Foo as Bar` (Kotlin, Groovy): `Bar` is read as `a.b.Foo`.
     cgg_resolve::renames::settle_renamed_classes(&mut all_facts);
+    cgg_lang::plugins::elixir::settle_uses(&mut all_facts);
     let class_bases = cgg_resolve::type_hints::class_base_index(&all_facts);
     // Indexed once for the whole run, not once per receiver. The
     // lowercasing Strategy 4 needs depends only on this map, and doing
@@ -1378,7 +1387,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .with_member_owners(cgg_resolve::type_hints::member_owner_index(&all_facts))
         .with_member_bases(class_bases.clone())
         .with_groovy_scripts(cgg_resolve::type_hints::groovy_script_functions(&all_facts))
-        .with_rust_methods(cgg_resolve::type_hints::rust_method_index(&all_facts));
+        .with_rust_methods(cgg_resolve::type_hints::rust_method_index(&all_facts))
+        .with_outside_types({
+            let _s = cgg_core::profile::span("resolve::outside-types");
+            cgg_resolve::heads::outside_types(&graph, &all_facts)
+        });
     // A field a class inherits from an in-tree base types its calls like
     // one the class declares (`this.svc.find()` in a subclass).
     cgg_resolve::type_hints::inherit_member_fields(&mut all_facts, &class_bases);
@@ -1534,11 +1547,18 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     );
     let linked: Vec<LinkRow> = {
         let _s = cgg_core::profile::span("resolve::intra-file-parallel");
+        let cpp_tables = cgg_resolve::cpp_scope::CppTables::build(&all_facts, |f, i| {
+            def_ids.get(&(f.file, i as u32)).copied()
+        });
+        let cpp = cgg_resolve::cpp_scope::CppScope {
+            graph: &graph,
+            tables: &cpp_tables,
+        };
         all_facts
             .par_iter()
             .map(|facts| {
                 let outcome =
-                    link_file_with_cap(facts, &def_ids, opts.fanout_cap as usize);
+                    link_file_in(facts, &def_ids, opts.fanout_cap as usize, Some(cpp));
                 let aliases = FileAliases::from_facts(facts);
                 let mut per_file_aliases = std::collections::HashMap::new();
                 per_file_aliases.insert(facts.file, aliases);
@@ -1629,6 +1649,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             &components,
         )
     };
+    if !cf_out.retracted.is_empty() {
+        let gone: HashSet<_> = cf_out.retracted.iter().copied().collect();
+        graph
+            .edges
+            .retain(|e| !gone.contains(&(e.src, e.dst, e.site_byte)));
+    }
     graph.edges.extend(cf_out.edges);
     if !cf_out.demoted.is_empty() {
         let demoted: std::collections::HashSet<_> =
@@ -1820,6 +1846,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .extend(cgg_resolve::frameworks::salesforce::aura_edges(
             &graph, &sf_markup,
         ));
+    // Calls between Java, Kotlin, Groovy and Scala classes.
+    ffi_out
+        .edges
+        .extend(cgg_resolve::jvm_calls::edges(&graph, &all_facts));
     // Spring and `web.xml` configuration: read when the run holds Java,
     // for view and error dispatch and for the classes the XML declares.
     let spring_cfg = if all_facts.iter().any(|f| f.language == "java") {

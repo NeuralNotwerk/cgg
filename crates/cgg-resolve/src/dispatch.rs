@@ -188,6 +188,21 @@ pub(crate) fn objc_class_records(f: &FileFacts) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
+/// `(class, superclass)` of every Objective-C `@interface` whose
+/// superclass `f` writes, headers included; the adopted protocols of
+/// [`objc_class_records`] are left out.
+pub(crate) fn objc_superclasses(f: &FileFacts) -> impl Iterator<Item = (&str, &str)> {
+    f.view_refs
+        .iter()
+        .filter(|v| v.kind == cgg_lang::plugins::objc::OBJC_CLASS_KIND)
+        .flat_map(|v| {
+            v.detail
+                .lines()
+                .filter_map(|l| l.strip_prefix("super "))
+                .map(|b| (v.name.as_str(), b))
+        })
+}
+
 /// `(start byte, protocol)` of every Objective-C protocol requirement `f`
 /// records: the requirement's callable has no owner in its qualified
 /// name, so its protocol is read from the view ref.
@@ -248,6 +263,15 @@ fn objc_selector(sig: &str) -> Option<String> {
         out.push_str(&first);
     }
     Some(out)
+}
+
+/// Whether two Objective-C signatures may declare one selector of one kind
+/// (instance or class method); an unreadable signature may.
+pub(crate) fn same_objc_selector(a: &str, b: &str) -> bool {
+    match (objc_selector(a), objc_selector(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    }
 }
 
 /// Languages whose plugin records every class with exactly its own bases
@@ -562,10 +586,7 @@ fn overrides_are_incompatible(
 ) -> bool {
     if language == "objc" {
         // One selector, of one kind (instance or class method).
-        return match (objc_selector(child), objc_selector(parent)) {
-            (Some(c), Some(p)) => c != p,
-            _ => false,
-        };
+        return !same_objc_selector(child, parent);
     }
     if ARITY_OVERRIDE_LANGS.contains(&language) {
         // A member with no parameter list of its own (a Scala paren-less

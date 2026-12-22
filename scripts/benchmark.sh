@@ -604,7 +604,7 @@ APPS=(
     "app-koreader-busted|https://github.com/koreader/koreader.git|busted,~nix,~py-argparse,~py-context-manager"
     "app-kong-oidc-kong|https://github.com/nokia/kong-oidc.git|busted,kong,~openresty"
     "app-oil-neovim|https://github.com/stevearc/oil.nvim.git|busted,neovim-plugin,~py-argparse"
-    "app-pyenv-bats|https://github.com/pyenv/pyenv.git|bats,~bash-dispatch,~c-runtime,~py-argparse"
+    "app-pyenv-bats|https://github.com/pyenv/pyenv.git|bash-builtins,bats,~bash-dispatch,~c-runtime,~py-argparse"
     "app-snkrx-love2d|https://github.com/a327ex/SNKRX.git|love2d"
     "app-yq-shunit2|https://github.com/mikefarah/yq.git|go-encoding,go-testing,shunit2,cobra,~go-runtime"
     # 0.14.0: applications for the Ruby and PHP rules (2026-11-25).

@@ -1174,6 +1174,17 @@ pub fn link_file_with_cap(
     def_ids: &DefIdMap,
     fanout_cap: usize,
 ) -> LinkOutcome {
+    link_file_in(facts, def_ids, fanout_cap, None)
+}
+
+/// [`link_file_with_cap`] with the run's C++ scopes, by which the names of a
+/// C++ file are looked up.
+pub fn link_file_in(
+    facts: &FileFacts,
+    def_ids: &DefIdMap,
+    fanout_cap: usize,
+    cpp: Option<crate::cpp_scope::CppScope<'_>>,
+) -> LinkOutcome {
     let mut out = LinkOutcome::default();
     let resolver_id = ResolverId::new("intra-file");
 
@@ -1233,6 +1244,13 @@ pub fn link_file_with_cap(
     for v in calls_named.values_mut() {
         v.sort_unstable();
     }
+    let cpp = cpp.filter(|_| facts.language == "cpp");
+    let cpp_using: Vec<&cgg_core::CppUsing> = facts.cpp_using.iter().collect();
+    let cpp_rooted: std::collections::HashSet<(u32, &str)> = facts
+        .cpp_rooted
+        .iter()
+        .map(|(b, n)| (*b, n.as_str()))
+        .collect();
     // A PHP file declaring several namespaces: which function or class a
     // name means there takes the namespace and its `use`s, which
     // `libscope::PhpIndex` reads; a name match in the file does not.
@@ -1416,6 +1434,35 @@ pub fn link_file_with_cap(
             candidates.clear();
         }
 
+        // C#: a receiver that names a type of this file means it only when
+        // no scope between the site and the type can hold another of the
+        // name; otherwise cross-file, which sees every file, decides.
+        if facts.language == "csharp"
+            && !facts.inline_modules.is_empty()
+            && !candidates.is_empty()
+            && !matches!(rref.receiver_hint.as_str(), "" | "this" | "super")
+        {
+            let around = enclosing.map_or("", |i| {
+                crate::names::split_last_segment(&facts.definitions[i].qualified_name)
+                    .map_or("", |(o, _)| o)
+            });
+            let ns = crate::cs_types::namespace_at(facts, rref.site_byte);
+            candidates.retain(|(_, d)| {
+                let Some((owner, _)) =
+                    crate::names::split_last_segment(&d.qualified_name)
+                else {
+                    return true;
+                };
+                let scope = owner.rsplit_once('.').map_or("", |(o, _)| o);
+                scope == ns
+                    || scope.len() > ns.len()
+                        && (around == scope
+                            || around
+                                .strip_prefix(scope)
+                                .is_some_and(|r| r.starts_with('.')))
+            });
+        }
+
         // A bare call through a parameter or local calls the value it
         // holds: a definition declared outside the binding's scope is
         // not the callee (`cb()` with a parameter `cb` and a function
@@ -1574,7 +1621,58 @@ pub fn link_file_with_cap(
         // where a lambda with receiver or a closure delegate can supply
         // the receiver (Kotlin, Groovy) it is kept, but never `high`.
         let mut member_doubt = false;
-        if rref.receiver_hint.is_empty()
+        // C++ names are looked up as `cpp_scope` does for every file. A
+        // named closure is no name of a scope it knows.
+        let mut looked_up = false;
+        if let Some(scope) = cpp
+            && !macro_body
+            && !rref.dot_call
+            && !candidates.is_empty()
+            && !candidates.iter().any(|(_, d)| {
+                matches!(
+                    d.variant,
+                    DefVariant::NamedClosure | DefVariant::NamedLambda
+                )
+            })
+        {
+            let ids: Vec<CallableId> = candidates
+                .iter()
+                .map(|(i, _)| def_ids[&(facts.file, *i)])
+                .collect();
+            let found = if cpp_rooted.contains(&(rref.site_byte, rref.name.as_str())) {
+                Some((scope.rooted(&rref.receiver_hint, &cpp_using, &ids), false))
+            } else if let Some(caller) = src {
+                match rref.receiver_hint.as_str() {
+                    "this" => scope
+                        .of_this(caller, &ids)
+                        .or_else(|| Some(scope.members(&ids)).filter(|m| !m.is_empty()))
+                        .map(|m| (m, false)),
+                    "" => scope
+                        .lookup(
+                            &crate::cpp_scope::NameCall {
+                                caller,
+                                site: rref.site_byte,
+                                arity: rref.arity,
+                                using: &cpp_using,
+                            },
+                            &ids,
+                        )
+                        .map(|f| (f.cids, f.doubt)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some((keep, doubt)) = found {
+                let before = candidates.len();
+                candidates.retain(|(i, _)| keep.contains(&def_ids[&(facts.file, *i)]));
+                methods_out_of_scope += (before - candidates.len()) as u32;
+                member_doubt = doubt;
+                looked_up = true;
+            }
+        }
+        if !looked_up
+            && rref.receiver_hint.is_empty()
             && !rref.dot_call
             && let Some(scope) = member_scope(&facts.language)
             && !candidates.is_empty()
@@ -1757,6 +1855,38 @@ pub fn link_file_with_cap(
                 Some(m) => own.as_deref() == Some(m.as_str()) || imported(&m),
             });
             methods_out_of_scope += (before - candidates.len()) as u32;
+        }
+
+        // Elixir `M.f(…)`: a function of the module `M` names, through the
+        // file's aliases or as a module nested in this one; never one of
+        // the calling module's own because `M` heads its name
+        // (`MyWeb.f()` inside `MyWeb.Page`).
+        if rref.path_receiver
+            && facts.language == "elixir"
+            && rref.receiver_hint.starts_with(char::is_uppercase)
+        {
+            let written = rref.receiver_hint.as_str();
+            let (head, rest) = written
+                .split_once('.')
+                .map_or((written, ""), |(h, _)| (h, &written[h.len()..]));
+            let aliased = facts
+                .imports
+                .iter()
+                .filter(|i| i.kind == "alias" && i.visible_at(rref.site_byte))
+                .find(|i| {
+                    let last = i.path.rsplit('.').next().unwrap_or(&i.path);
+                    let name = if i.alias.is_empty() { last } else { &i.alias };
+                    name == head
+                })
+                .map(|i| format!("{}{rest}", i.path));
+            let nested = format!(".{written}");
+            candidates.retain(|(_, d)| {
+                let Some((m, _)) = d.qualified_name.rsplit_once("::") else {
+                    return true;
+                };
+                let m = m.replace("::", ".");
+                m == written || aliased.as_deref() == Some(&m) || m.ends_with(&nested)
+            });
         }
 
         // Julia: a module's bare names are its own and those its `using`
@@ -1955,18 +2085,9 @@ pub fn link_file_with_cap(
             let want = format!("{rh}.{}", rref.name);
             candidates.retain(|(_, d)| d.qualified_name == want);
         }
-        // C++ unqualified name lookup inside a member function searches the
-        // enclosing class before the enclosing namespace: `get_binary(...)`
-        // in `binary_reader::get_bson_binary` is `binary_reader::get_binary`
-        // even when a same-named function exists elsewhere in the file.
-        // Narrow only when some candidate is such a member; otherwise the
-        // set stands.
-        // Dart the same: a bare call in a method is first the enclosing
-        // class's member (implicit `this`).
-        if rh.is_empty()
-            && matches!(facts.language.as_str(), "cpp" | "dart")
-            && candidates.len() > 1
-        {
+        // A bare call in a Dart method is first the enclosing class's
+        // member (implicit `this`).
+        if rh.is_empty() && facts.language == "dart" && candidates.len() > 1 {
             if let Some(owner) = enclosing
                 .and_then(|i| owner_from_qn(&facts.definitions[i].qualified_name))
             {
@@ -2508,6 +2629,8 @@ pub fn link_file_with_cap(
                     },
                 });
             }
+            // What C++ lookup leaves is one scope's overloads too, one of
+            // them defined outside its class under the longer name.
             // Every candidate carries one qualified name: an overload set
             // (`matrix4::element(int, int)` and its `const` twin, Java's
             // `add(int)` / `add(String)`). The callee is known; only the
@@ -2517,9 +2640,10 @@ pub fn link_file_with_cap(
             [(_, first), rest @ ..]
                 if (src.is_some() || module_src.is_some())
                     && binds_same_name_set(&facts.language)
-                    && rest
-                        .iter()
-                        .all(|(_, d)| d.qualified_name == first.qualified_name) =>
+                    && (looked_up
+                        || rest
+                            .iter()
+                            .all(|(_, d)| d.qualified_name == first.qualified_name)) =>
             {
                 let (targets, mut confidence) = if is_clause_language(&facts.language) {
                     clause_targets(&facts.language, &candidates, rref.arity)
@@ -2528,7 +2652,7 @@ pub fn link_file_with_cap(
                     // provably cannot take the call, so the callee is
                     // known, not guessed.
                     let targets = overloads_for_arity(&facts.language, &candidates, rref);
-                    let confidence = if targets.len() == 1 {
+                    let confidence = if targets.len() == 1 && !member_doubt {
                         Confidence::High
                     } else {
                         Confidence::Medium
@@ -2564,7 +2688,7 @@ pub fn link_file_with_cap(
                     Some(Uncertainty::GuessedType)
                 } else if confidence == Confidence::High {
                     None
-                } else if is_clause_language(&facts.language) {
+                } else if is_clause_language(&facts.language) || member_doubt {
                     // A clause language's set is several arities: distinct
                     // functions, not one function's overloads.
                     Some(Uncertainty::Candidates)
@@ -4234,30 +4358,6 @@ mod tests {
                 (70, 2, Confidence::High)
             ]
         );
-    }
-
-    /// C++: a member of the calling class hides every other same-named
-    /// function, so it binds `high`.
-    #[test]
-    fn a_cpp_member_of_the_calling_class_hides_the_rest() {
-        let defs = vec![
-            mk_def("helper", "A::helper", DefVariant::InherentMethod, (0, 10)),
-            mk_def("helper", "B::helper", DefVariant::InherentMethod, (10, 20)),
-            mk_def("run", "A::run", DefVariant::InherentMethod, (30, 50)),
-            mk_def("go", "C::go", DefVariant::InherentMethod, (60, 80)),
-        ];
-        let refs = vec![mk_ref("helper", 40), mk_ref("helper", 70)];
-        let facts = facts_with_lang("cpp", defs, refs);
-        let out = link_file(&facts, &mk_map(&facts));
-        let got: Vec<(u32, u32, Confidence)> = out
-            .edges
-            .iter()
-            .map(|e| (e.site_byte, e.dst.as_u32(), e.confidence))
-            .collect();
-        // In `C::go` both are other classes' members: ambiguous, left to
-        // cross-file.
-        assert_eq!(got, vec![(40, 0, Confidence::High)]);
-        assert!(out.unresolved.iter().any(|u| u.site_byte == 70));
     }
 
     /// Zig: a container's declaration is in scope by bare name only inside

@@ -180,7 +180,8 @@ pub fn emit(graph: &mut Graph, all_facts: &[FileFacts]) {
     // is keyed by bare name, so an edge is structurally certain only when
     // the receiver's class and the property's owner are each one class.
     let mut class_decls: HashMap<&str, usize> = HashMap::new();
-    for f in all_facts {
+    // C++ has no property a read runs.
+    for f in all_facts.iter().filter(|f| f.language != "cpp") {
         for cls in &f.classes {
             let Some(name) = cls.class_qn.rsplit('.').next() else {
                 continue;

@@ -639,6 +639,9 @@ impl<'a> JsWalker<'a> {
             ok.then(|| t.to_string())
         };
         let mut fields: Vec<(String, String)> = Vec::new();
+        // Types read only where they come from outside the tree
+        // (`cgg_core::FIELD_VALUE_SUFFIX`).
+        let mut values = constructed_fields(body, self.source);
         let mut c = body.walk();
         for m in body.named_children(&mut c) {
             match m.kind() {
@@ -646,6 +649,14 @@ impl<'a> JsWalker<'a> {
                     let Some(name) = m.child_by_field_name("name") else {
                         continue;
                     };
+                    // `producer: ak.Producer`: `type_of` drops the namespace.
+                    values.remove(self.text(name));
+                    if let Some(q) = m.child_by_field_name("type").and_then(|a| {
+                        let raw = self.text(a).trim_start_matches(':').trim();
+                        qualified_type(raw).map(str::to_string)
+                    }) {
+                        values.insert(self.text(name).to_string(), q);
+                    }
                     // `ReturnType<typeof f>` and its kin (`ts_computed_type`).
                     let computed = m.child_by_field_name("type").and_then(|a| {
                         let raw =
@@ -713,7 +724,7 @@ impl<'a> JsWalker<'a> {
                 _ => {}
             }
         }
-        if fields.is_empty() {
+        if fields.is_empty() && values.is_empty() {
             return;
         }
         // The class's own record of its typed fields, read even when it
@@ -741,6 +752,14 @@ impl<'a> JsWalker<'a> {
             for (f, t) in &fields {
                 self.facts.local_types.push(cgg_core::LocalType {
                     var_name: format!("this.{f}"),
+                    type_name: t.clone(),
+                    scope_byte,
+                    type_module: String::new(),
+                });
+            }
+            for (f, t) in &values {
+                self.facts.local_types.push(cgg_core::LocalType {
+                    var_name: format!("this.{f}{}", cgg_core::FIELD_VALUE_SUFFIX),
                     type_name: t.clone(),
                     scope_byte,
                     type_module: String::new(),
@@ -3044,6 +3063,92 @@ impl<'a> JsWalker<'a> {
             });
         }
     }
+}
+
+/// `ak.Producer`, the whole of a type written through one name.
+fn qualified_type(raw: &str) -> Option<&str> {
+    let ident = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+    };
+    let (ns, ty) = raw.split_once('.')?;
+    (ident(ns) && ident(ty)).then_some(raw)
+}
+
+/// The fields the methods of the class `body` assign a `new X()` and
+/// nothing else but `null` or `undefined`, with the class as written.
+fn constructed_fields(
+    body: Node,
+    source: &[u8],
+) -> std::collections::BTreeMap<String, String> {
+    let text = |n: Node| n.utf8_text(source).unwrap_or("");
+    let mut fields: std::collections::BTreeMap<String, Option<String>> =
+        std::collections::BTreeMap::new();
+    let mut stack = vec![body];
+    while let Some(n) = stack.pop() {
+        let mut c = n.walk();
+        for k in n.named_children(&mut c) {
+            // Their `this` is another object.
+            if matches!(
+                k.kind(),
+                "class"
+                    | "class_declaration"
+                    | "abstract_class_declaration"
+                    | "function_declaration"
+                    | "function_expression"
+                    | "object"
+            ) {
+                continue;
+            }
+            stack.push(k);
+            if !matches!(
+                k.kind(),
+                "assignment_expression" | "augmented_assignment_expression"
+            ) {
+                continue;
+            }
+            let (Some(left), Some(right)) = (
+                k.child_by_field_name("left"),
+                k.child_by_field_name("right"),
+            ) else {
+                continue;
+            };
+            let (Some(obj), Some(prop)) = (
+                left.child_by_field_name("object"),
+                left.child_by_field_name("property"),
+            ) else {
+                continue;
+            };
+            if obj.kind() != "this"
+                || matches!(right.kind(), "null" | "undefined")
+                || text(right) == "undefined"
+            {
+                continue;
+            }
+            let ty = right
+                .child_by_field_name("constructor")
+                .filter(|f| {
+                    right.kind() == "new_expression"
+                        && k.kind() == "assignment_expression"
+                        && (f.kind() == "identifier"
+                            || qualified_type(text(*f)).is_some())
+                })
+                .map(|f| text(f).to_string());
+            fields
+                .entry(text(prop).to_string())
+                .and_modify(|have| {
+                    if *have != ty {
+                        *have = None;
+                    }
+                })
+                .or_insert(ty);
+        }
+    }
+    fields
+        .into_iter()
+        .filter_map(|(f, t)| t.map(|t| (f, t)))
+        .collect()
 }
 
 /// Scope each `x = require('m')` assignment (`assigned`, indices into

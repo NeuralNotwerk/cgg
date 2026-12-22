@@ -35,8 +35,17 @@ impl LanguagePlugin for PowerShellPlugin {
             source,
             facts: &mut facts,
             scope: Vec::new(),
+            bases: Vec::new(),
+            assigned: Default::default(),
         };
+        w.collect_assignments(tree.root_node());
         w.walk(tree.root_node());
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("psd1"))
+        {
+            w.record_manifest_exports(tree.root_node());
+        }
         facts
     }
 }
@@ -45,6 +54,27 @@ struct PowerShellWalker<'a> {
     source: &'a [u8],
     facts: &'a mut FileFacts,
     scope: Vec<String>,
+    /// The bases of each class of `scope`, as written.
+    bases: Vec<Vec<String>>,
+    /// Every value the file assigns each variable (lowercased, no `$`), as
+    /// written: what `. $toolsPath\helpers.ps1` reads its directory from.
+    assigned: super::include_path::Assigned,
+}
+
+/// A function name without its scope: `function script:Get-X` defines
+/// `Get-X`, which is how it is called.
+fn unscoped(name: &str) -> &str {
+    match name.split_once(':') {
+        Some((scope, rest))
+            if !rest.is_empty()
+                && ["script", "global", "local", "private"]
+                    .iter()
+                    .any(|s| scope.eq_ignore_ascii_case(s)) =>
+        {
+            rest
+        }
+        _ => name,
+    }
 }
 
 impl<'a> PowerShellWalker<'a> {
@@ -72,9 +102,20 @@ impl<'a> PowerShellWalker<'a> {
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
                 if !name.is_empty() {
+                    // `class A : B, IFoo`: every later name is a base.
+                    let mut c = node.walk();
+                    let bases = node
+                        .children(&mut c)
+                        .take_while(|k| k.kind() != "{")
+                        .filter(|k| k.kind() == "simple_name")
+                        .skip(1)
+                        .map(|k| self.text(k).to_string())
+                        .collect();
+                    self.bases.push(bases);
                     self.scope.push(name);
                     self.walk_children(node);
                     self.scope.pop();
+                    self.bases.pop();
                 } else {
                     self.walk_children(node);
                 }
@@ -127,11 +168,98 @@ impl<'a> PowerShellWalker<'a> {
         None
     }
 
+    fn collect_assignments(&mut self, node: Node) {
+        if node.kind() == "assignment_expression"
+            && let Some(value) = node.child_by_field_name("value")
+            && let Some(left) = node.named_child(0)
+        {
+            let left = self.text(left).trim();
+            if let Some(name) = left.strip_prefix('$')
+                && name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | ':'))
+            {
+                let (name, value) =
+                    (name.to_ascii_lowercase(), self.text(value).to_string());
+                self.assigned.entry(name).or_default().push(value);
+            }
+        }
+        let mut c = node.walk();
+        for k in node.named_children(&mut c) {
+            self.collect_assignments(k);
+        }
+    }
+
+    /// The names and patterns a module manifest (`.psd1`) lists under
+    /// `FunctionsToExport`, as [`PS_MANIFEST_EXPORT_KIND`] exports.
+    fn record_manifest_exports(&mut self, node: Node) {
+        if node.kind() == "hash_entry" {
+            let is_functions = node.named_child(0).is_some_and(|k| {
+                self.text(k)
+                    .trim()
+                    .eq_ignore_ascii_case("FunctionsToExport")
+            });
+            if is_functions && let Some(value) = node.named_child(1) {
+                let mut names = Vec::new();
+                self.string_literals(value, &mut names);
+                self.facts.exports.extend(names.into_iter().map(|name| {
+                    cgg_core::ExportRecord {
+                        name,
+                        kind: PS_MANIFEST_EXPORT_KIND.to_string(),
+                        target: String::new(),
+                    }
+                }));
+            }
+            return;
+        }
+        let mut c = node.walk();
+        for k in node.named_children(&mut c) {
+            self.record_manifest_exports(k);
+        }
+    }
+
+    fn string_literals(&self, node: Node, out: &mut Vec<String>) {
+        if node.kind() == "string_literal" {
+            let t = self.text(node).trim_matches(['\'', '"']).trim();
+            if !t.is_empty() {
+                out.push(t.to_string());
+            }
+            return;
+        }
+        let mut c = node.walk();
+        for k in node.named_children(&mut c) {
+            self.string_literals(k, out);
+        }
+    }
+
+    /// The path a dot-source or `Import-Module` names, as an import.
+    fn record_include(&mut self, node: Node, written: &str, literal_kind: &str) {
+        let (kind, path) = super::include_path::powershell(written, &self.assigned)
+            .map(|(k, p)| (k.unwrap_or(literal_kind), p))
+            .unwrap_or_else(|| {
+                let p = written.trim_matches(['"', '\'']).to_string();
+                (literal_kind, p)
+            });
+        // Dot-sourced in a function, the file's definitions land in
+        // that function's scope, not the script's.
+        let scope = (literal_kind == "dot-source")
+            .then(|| super::import_scope(node, &["function_statement"]))
+            .flatten();
+        self.facts.imports.push(ImportRecord {
+            scope,
+            kind: kind.into(),
+            path,
+            alias: String::new(),
+            site_line: (node.start_position().row as u32) + 1,
+            site_byte: node.start_byte() as u32,
+        });
+    }
+
     fn record_function(&mut self, node: Node) {
         let Some(name_node) = self.child_kind(node, "function_name") else {
             return;
         };
-        let name = self.text(name_node).to_string();
+        let name = unscoped(self.text(name_node)).to_string();
         if name.is_empty() {
             return;
         }
@@ -214,6 +342,7 @@ impl<'a> PowerShellWalker<'a> {
             signature_hint: super::extract_signature(self.text(node)),
             visibility: String::new(),
             attributes: Vec::new(),
+            base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
         });
     }
@@ -221,12 +350,28 @@ impl<'a> PowerShellWalker<'a> {
     fn record_command(&mut self, node: Node) {
         // `command_name` may sit directly under `command` or one level down inside
         // `command_name_expr` (dot-source form: `. .\path.ps1`).
+        // Dot-sourcing: `. .\file.ps1`, `. "$PSScriptRoot\x.ps1"`,
+        // `. (Join-Path $dir 'x.ps1')`. A script block (`. { … }`) or a
+        // command (`. choco pack`) names no file.
+        let dot = self
+            .child_kind(node, "command_invokation_operator")
+            .is_some_and(|op| self.text(op).trim() == ".");
+        if dot && let Some(target) = node.child_by_field_name("command_name") {
+            let written = self.text(target).trim().to_string();
+            let file = written
+                .trim_end_matches(['"', '\'', ')', ' '])
+                .to_ascii_lowercase();
+            if file.ends_with(".ps1") || file.ends_with(".psm1") {
+                self.record_include(node, &written, "dot-source");
+                return;
+            }
+        }
         let name_node = self.child_kind(node, "command_name").or_else(|| {
             self.child_kind(node, "command_name_expr")
                 .and_then(|wrap| self.child_kind(wrap, "command_name"))
         });
         let Some(name_node) = name_node else { return };
-        let name = self.text(name_node).trim().to_string();
+        let name = unscoped(self.text(name_node).trim()).to_string();
         if name.is_empty() {
             return;
         }
@@ -252,6 +397,13 @@ impl<'a> PowerShellWalker<'a> {
                 let lit = body[..end].trim();
                 (!lit.is_empty()).then(|| lit.to_string())
             });
+            let written = self.module_argument(node);
+            let place = written.as_deref().and_then(|w| {
+                super::include_path::powershell(w, &self.assigned)
+                    .filter(|(k, _)| k.is_some())
+            });
+            // The module's name stays an import of its own: framework
+            // detection reads it.
             if let Some(path) = computed.or_else(|| self.first_command_argument(node)) {
                 self.facts.imports.push(ImportRecord {
                     scope: None,
@@ -261,6 +413,9 @@ impl<'a> PowerShellWalker<'a> {
                     site_line: (node.start_position().row as u32) + 1,
                     site_byte: node.start_byte() as u32,
                 });
+            }
+            if place.is_some() {
+                self.record_include(node, &written.unwrap_or_default(), "import-module");
             }
             return;
         }
@@ -281,20 +436,8 @@ impl<'a> PowerShellWalker<'a> {
                 });
             }
         }
-        // Dot-sourcing: `. .\file.ps1` — command_invokation_operator is `.`, name is the path.
-        if let Some(op) = self.child_kind(node, "command_invokation_operator")
-            && self.text(op).trim() == "."
-        {
-            // Dot-sourced in a function, the file's definitions land in
-            // that function's scope, not the script's.
-            self.facts.imports.push(ImportRecord {
-                scope: super::import_scope(node, &["function_statement"]),
-                kind: "dot-source".into(),
-                path: name,
-                alias: String::new(),
-                site_line: (node.start_position().row as u32) + 1,
-                site_byte: node.start_byte() as u32,
-            });
+        if dot && !name.contains(' ') && name.contains(['\\', '/']) {
+            self.record_include(node, &name, "dot-source");
             return;
         }
 
@@ -341,6 +484,29 @@ impl<'a> PowerShellWalker<'a> {
                 site_byte: node.start_byte() as u32,
             });
         }
+    }
+
+    /// The module an `Import-Module` names, as written: its first
+    /// positional argument, or the value of `-Name`.
+    fn module_argument(&self, node: Node) -> Option<String> {
+        let elements = self.child_kind(node, "command_elements")?;
+        let mut c = elements.walk();
+        let mut skip = false;
+        for k in elements.named_children(&mut c) {
+            match k.kind() {
+                "command_argument_sep" => {}
+                "command_parameter" => {
+                    let p = self.text(k).trim_matches(['-', ':']).to_ascii_lowercase();
+                    skip = !matches!(
+                        p.as_str(),
+                        "name" | "force" | "global" | "passthru" | "verbose"
+                    );
+                }
+                _ if skip => skip = false,
+                _ => return Some(self.text(k).trim().to_string()),
+            }
+        }
+        None
     }
 
     fn first_command_argument(&self, node: Node) -> Option<String> {
@@ -445,6 +611,35 @@ impl<'a> PowerShellWalker<'a> {
 /// an empty name marks a module that calls it.
 pub const PS_EXPORT_KIND: &str = "ps-export";
 
+/// A function name or pattern a module manifest's `FunctionsToExport`
+/// lists.
+pub const PS_MANIFEST_EXPORT_KIND: &str = "ps-manifest-export";
+
+/// Whether `name` matches a PowerShell wildcard pattern (`Get-*`, `?`),
+/// ignoring case as PowerShell does.
+pub fn wildcard_matches(pattern: &str, name: &str) -> bool {
+    let p: Vec<char> = pattern.to_ascii_lowercase().chars().collect();
+    let n: Vec<char> = name.to_ascii_lowercase().chars().collect();
+    let (mut pi, mut ni) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while ni < n.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
+            pi += 1;
+            ni += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some((pi, ni));
+            pi += 1;
+        } else if let Some((sp, sn)) = star {
+            pi = sp + 1;
+            ni = sn + 1;
+            star = Some((sp, sn + 1));
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|c| *c == '*')
+}
+
 /// The `-Function` values of an `Export-ModuleMember` (the first
 /// positional argument is `-Function`): names and patterns as written; a
 /// variable or expression, whose names cannot be read, is `*`.
@@ -516,6 +711,47 @@ mod tests {
             .map(|e| e.name.as_str())
             .collect();
         assert_eq!(got, vec!["", "Get-A", "Set-*", "", "Get-B", ""]);
+    }
+
+    #[test]
+    fn a_scope_prefix_is_no_part_of_a_function_name() {
+        let f = extract(
+            "function script:Get-A { }\nfunction global:Get-B { Script:Get-A }\nfunction my:Get-C { }\n",
+        );
+        let defs: Vec<&str> = f
+            .definitions
+            .iter()
+            .map(|d| d.qualified_name.as_str())
+            .collect();
+        assert_eq!(defs, vec!["Get-A", "Get-B", "my:Get-C"]);
+        assert!(f.references.iter().any(|r| r.name == "Get-A"));
+    }
+
+    #[test]
+    fn dot_sources_and_module_paths_are_read() {
+        let f = extract(
+            "$tools = Split-Path -parent $MyInvocation.MyCommand.Definition\n\
+             . $tools\\a.ps1\n. \"$PSScriptRoot\\..\\b.ps1\" -X\n\
+             . (Join-Path $repo 'c.ps1') @args\n. .\\d.ps1\n. choco pack\n\
+             . $config\n. { 1 }\nImport-Module \"$PSScriptRoot\\M.psm1\" -Force\n\
+             Import-Module -Name Pester\n",
+        );
+        let got: Vec<(&str, &str)> = f
+            .imports
+            .iter()
+            .map(|i| (i.kind.as_str(), i.path.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("source-own-dir", "./a.ps1"),
+                ("source-own-dir", "../b.ps1"),
+                ("source-dynamic-dir", "c.ps1"),
+                ("dot-source", "d.ps1"),
+                ("source-own-dir", "./M.psm1"),
+                ("import-module", "Pester"),
+            ]
+        );
     }
 
     #[test]

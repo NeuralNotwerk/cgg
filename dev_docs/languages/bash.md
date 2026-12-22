@@ -88,6 +88,8 @@ Recorded but with an unusable name:
   - `$CMD arg` → name `$CMD`.
 - **Path invocation** `./other.sh` is recorded as name `./other.sh` and classified `external` (f1 L28). It is never linked to the script file.
 
+After 0.21.0 the arguments of a command and the value of a declaration are walked, and `trap`, `complete -F`, `bind -x` and `compdef` record their handler; the first, second and fifth items below no longer apply.
+
 Not recorded (lost edges):
 
 - **Calls inside a command's arguments.** Children of a `command` node are never walked (bash.rs:60-64).
@@ -123,7 +125,7 @@ Not recorded (lost edges):
   - f10: `source ./lib/l.sh` plus `shared` → edge to **`zz/decoy.sh`**, high.
   - f12: `source b.sh`, which resolves exactly to `lib/b.sh`, still binds `x/b.sh` at high. `source ../lib/c.sh` likewise binds `x/c.sh` at high.
   - f8/f9: two sourced copies bind to one (`lib/l2.sh`) at high regardless of `source` order.
-- **Variable paths are not resolved.** Paths such as `source "$HOME/lib/x.sh"`, `source "${DIR}/lib/dup1.sh"` and `source "$(dirname "$0")/a.sh"` keep their `$…` text, so neither the exact nor the suffix match fires (f2, f3, f12). The `bash-dispatch` gap text (rules.rs:6585) notes this is the common real-world form.
+- **Variable paths** (resolved after 0.21.0 by `plugins/include_path.rs`; a file with no resolved `source` also binds a unique name holding `_` or `:` at medium). Before that, paths such as `source "$HOME/lib/x.sh"`, `source "${DIR}/lib/dup1.sh"` and `source "$(dirname "$0")/a.sh"` keep their `$…` text, so neither the exact nor the suffix match fires (f2, f3, f12). The `bash-dispatch` gap text (rules.rs:6585) notes this is the common real-world form.
 - **Gate for global by-name fallback.** Step 1d (cross_file.rs:7103-7166) binds a bare name to every same-named callable in any file, at medium, but only when all of these hold:
   - the calling file has at least one *resolved* import (`has_imports = !direct_imports.is_empty() || …`, cross_file.rs:7106);
   - there are ≤3 candidates;

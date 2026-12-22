@@ -682,6 +682,11 @@ pub const INERT_ANNOTATIONS: &[&str] = &[
 /// `Attribute` suffix; skipped like [`INERT_ANNOTATIONS`].
 pub const CSHARP_PLATFORM_ATTRIBUTES: &[&str] = &[
     "DllImport",
+    "DefaultDllImportSearchPaths",
+    // C#/WinRT's trimming hint for a cast.
+    "DynamicWindowsRuntimeCast",
+    "DynamicDependency",
+    "GeneratedRegex",
     "LibraryImport",
     "UnmanagedCallersOnly",
     "UnmanagedFunctionPointer",
@@ -1492,6 +1497,10 @@ pub const RECEIVER_TYPE_PRESERVING_OPERATORS: &[TypePreservingOperator] = &[
 /// Objective-C functions that make a selector from a string
 /// (`NSSelectorFromString(@"tap:")`): a literal argument names a method.
 pub const OBJC_SELECTOR_FROM_STRING: &[&str] = &["NSSelectorFromString"];
+
+/// Objective-C root classes (and the `NSObject` protocol): a class whose
+/// superclasses end here inherits nothing a library calls by name.
+pub const OBJC_ROOT_CLASSES: &[&str] = &["NSObject", "NSProxy"];
 
 /// Objective-C macros that define a method of the `@implementation` they
 /// sit in (`RCT_EXPORT_METHOD(sel:(T)a b:(U)c) { … }`, React Native's

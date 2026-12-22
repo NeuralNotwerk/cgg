@@ -138,6 +138,8 @@ const LIFECYCLE: &[(&str, &[&str])] = &[
             // plugin), run on first use or with every constructor.
             "<clinit>",
             "<instance-init>",
+            // Top-level statements: the program's entry point.
+            cgg_core::TOP_LEVEL_STATEMENTS_NAME,
         ],
     ),
     (
@@ -1419,9 +1421,13 @@ pub(crate) fn discover_with(
     let mut exported: HashSet<String> = HashSet::new();
     for f in facts {
         for e in &f.exports {
-            exported.insert(e.name.clone());
+            // PowerShell's are read by module below.
+            if !e.kind.starts_with("ps-") {
+                exported.insert(e.name.clone());
+            }
         }
     }
+    powershell_module_exports(graph, facts, &mut set, &mut seen);
     if !exported.is_empty() {
         for (id, node) in &graph.callables {
             if node.synthetic {
@@ -1798,6 +1804,68 @@ fn is_test_name(lang: &str, name: &str) -> bool {
         // `Test-*` is an approved verb for production functions.
         "powershell" => false,
         _ => name.starts_with("test_") || name == "Test" || word_after("Test"),
+    }
+}
+
+/// The functions a PowerShell module exports by name or pattern
+/// (`FunctionsToExport` of its `.psd1` manifest, `Export-ModuleMember`),
+/// among those defined under the module's directory. A bare `*` names none
+/// in particular and roots nothing.
+fn powershell_module_exports(
+    graph: &Graph,
+    facts: &[FileFacts],
+    set: &mut RootSet,
+    seen: &mut HashSet<CallableId>,
+) {
+    use cgg_lang::plugins::powershell::{
+        PS_EXPORT_KIND, PS_MANIFEST_EXPORT_KIND, wildcard_matches,
+    };
+    let modules: Vec<(&std::path::Path, &std::path::Path, Vec<&str>)> = facts
+        .iter()
+        .filter(|f| f.language == "powershell")
+        .filter_map(|f| {
+            let names: Vec<&str> = f
+                .exports
+                .iter()
+                .filter(|e| e.kind == PS_EXPORT_KIND || e.kind == PS_MANIFEST_EXPORT_KIND)
+                .map(|e| e.name.as_str())
+                .filter(|n| n.chars().any(|c| c != '*'))
+                .collect();
+            let dir = f.path.parent()?;
+            (!names.is_empty()).then_some((dir, f.path.as_path(), names))
+        })
+        .collect();
+    if modules.is_empty() {
+        return;
+    }
+    for (id, node) in &graph.callables {
+        if node.language != "powershell"
+            || node.synthetic
+            || node.qualified_name.contains('.')
+        {
+            continue;
+        }
+        let Some(path) = graph.files.get(&node.file).map(|f| f.path.as_path()) else {
+            continue;
+        };
+        let by = modules.iter().find(|(dir, _, names)| {
+            path.starts_with(dir)
+                && names.iter().any(|n| wildcard_matches(n, &node.simple_name))
+        });
+        if let Some((_, module, _)) = by {
+            let module = module
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            set.push(
+                graph,
+                *id,
+                RootKind::ExportedApi,
+                "lang:export",
+                format!("exported by `{module}`"),
+                seen,
+            );
+        }
     }
 }
 

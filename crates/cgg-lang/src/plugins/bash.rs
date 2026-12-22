@@ -77,7 +77,9 @@ impl LanguagePlugin for BashPlugin {
             source,
             facts: &mut facts,
             bats,
+            assigned: Default::default(),
         };
+        w.collect_assignments(tree.root_node());
         w.walk(tree.root_node());
         facts
     }
@@ -105,11 +107,63 @@ fn bats_test_header(line: &[u8]) -> Option<(usize, usize, String)> {
     Some((at, brace, desc))
 }
 
+/// Common builtins, never user functions.
+fn is_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "echo"
+            | "printf"
+            | "cd"
+            | "exit"
+            | "return"
+            | "export"
+            | "local"
+            | "readonly"
+            | "unset"
+            | "set"
+            | "shift"
+            | "test"
+            | "["
+            | "[["
+            | "true"
+            | "false"
+            | ":"
+            | "eval"
+            | "exec"
+            | "trap"
+            | "wait"
+            | "kill"
+            | "read"
+            | "declare"
+            | "typeset"
+            | "let"
+            | "pushd"
+            | "popd"
+            | "dirs"
+    )
+}
+
+/// The words at command position in shell code held in a string
+/// (`cleanup; exit 1` of a `trap`): each could name a function.
+fn command_words(code: &str) -> Vec<String> {
+    code.split([';', '&', '|', '\n', '{', '}', '(', ')'])
+        .filter_map(|cmd| cmd.split_whitespace().next())
+        .filter(|w| {
+            w.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '.' | '+'))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
 struct BashWalker<'a> {
     source: &'a [u8],
     facts: &'a mut FileFacts,
     /// A bats-core test file, where `run cmd …` calls `cmd`.
     bats: bool,
+    /// Every value the file assigns each variable, as written: what
+    /// `source "$DIR/x.sh"` reads `DIR` from.
+    assigned: super::include_path::Assigned,
 }
 
 impl<'a> BashWalker<'a> {
@@ -126,13 +180,6 @@ impl<'a> BashWalker<'a> {
             }
             "command" => {
                 self.record_command(node);
-                // Don't recurse into command arguments
-                return;
-            }
-            "declaration_command" => {
-                // `source ./file.sh` or `. ./file.sh`
-                self.check_source(node);
-                return;
             }
             _ => {}
         }
@@ -148,6 +195,97 @@ impl<'a> BashWalker<'a> {
                     break;
                 }
             }
+        }
+    }
+
+    fn collect_assignments(&mut self, node: Node) {
+        if node.kind() == "variable_assignment"
+            && let Some(name) = node.child_by_field_name("name")
+            && let Some(value) = node.child_by_field_name("value")
+            && name.kind() == "variable_name"
+        {
+            let (name, value) =
+                (self.text(name).to_string(), self.text(value).to_string());
+            self.assigned.entry(name).or_default().push(value);
+        }
+        let mut c = node.walk();
+        for k in node.named_children(&mut c) {
+            self.collect_assignments(k);
+        }
+    }
+
+    /// The function a builtin is handed to run later, as a value reference
+    /// whose context is the builtin: `trap cleanup EXIT` (or every command
+    /// of `trap 'cleanup; x' INT`), `complete -F _comp cmd`,
+    /// `bind -x '"\C-r": widget'`, zsh's `compdef _comp cmd`.
+    fn record_handlers(&mut self, node: Node, builtin: &str) {
+        let mut c = node.walk();
+        let args: Vec<(String, Node)> = node
+            .children_by_field_name("argument", &mut c)
+            .map(|a| {
+                let t = self.text(a);
+                (t.trim_matches(['"', '\'']).to_string(), a)
+            })
+            .collect();
+        let after = |flag: char| {
+            args.iter()
+                .position(|(a, _)| {
+                    a.strip_prefix('-').is_some_and(|f| {
+                        f.ends_with(flag) && f.chars().all(char::is_alphabetic)
+                    })
+                })
+                .and_then(|i| args.get(i + 1))
+        };
+        let (code, at, route) = match builtin {
+            "trap" => {
+                let mut operands = args.iter().skip_while(|(a, _)| a == "--");
+                let Some((code, at)) = operands.next() else {
+                    return;
+                };
+                // `trap - INT` resets, `trap '' INT` ignores, `trap INT`
+                // resets one signal.
+                let signals: Vec<&str> = operands.map(|(a, _)| a.as_str()).collect();
+                if code.starts_with('-') || signals.is_empty() {
+                    return;
+                }
+                (code.clone(), *at, signals.join(" "))
+            }
+            "complete" => {
+                let Some((name, at)) = after('F') else { return };
+                let last = args.last().map(|(a, _)| a.clone()).unwrap_or_default();
+                (name.clone(), *at, last)
+            }
+            "bind" => {
+                let Some((spec, at)) = after('x') else { return };
+                let Some((keys, code)) = spec.rsplit_once(':') else {
+                    return;
+                };
+                (code.to_string(), *at, keys.trim_matches('"').to_string())
+            }
+            _ => {
+                let Some((name, at)) = args.first().filter(|(a, _)| !a.starts_with('-'))
+                else {
+                    return;
+                };
+                let last = args.last().map(|(a, _)| a.clone()).unwrap_or_default();
+                (name.clone(), *at, last)
+            }
+        };
+        let mut seen: Vec<String> = Vec::new();
+        for name in command_words(&code) {
+            if seen.contains(&name) || is_builtin(&name) {
+                continue;
+            }
+            self.facts.references.push(RefRecord {
+                name: name.clone(),
+                receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
+                site_line: (at.start_position().row as u32) + 1,
+                site_byte: at.start_byte() as u32,
+                context: builtin.to_string(),
+                route: route.clone(),
+                ..Default::default()
+            });
+            seen.push(name);
         }
     }
 
@@ -247,29 +385,18 @@ impl<'a> BashWalker<'a> {
         // `source` and `.` are import-like
         if name == "source" || name == "." {
             // Get the first argument as the sourced file
-            let arg = node
+            let written = node
                 .child_by_field_name("argument")
-                .or_else(|| {
-                    let count = node.child_count();
-                    for i in 0..count {
-                        let c = node.child(i as u32).unwrap();
-                        if c.kind() == "word" || c.kind() == "string" {
-                            return Some(c);
-                        }
-                    }
-                    None
-                })
-                .map(|n| {
-                    self.text(n)
-                        .trim_matches('"')
-                        .trim_matches('\'')
-                        .to_string()
-                })
+                .map(|n| self.text(n).to_string())
                 .unwrap_or_default();
+            let (kind, arg) = super::include_path::bash(&written, &self.assigned)
+                .unwrap_or_else(|| {
+                    ("source", written.trim_matches(['"', '\'']).to_string())
+                });
             if !arg.is_empty() {
                 self.facts.imports.push(ImportRecord {
                     scope: None,
-                    kind: "source".into(),
+                    kind: kind.into(),
                     path: arg,
                     alias: String::new(),
                     site_line: (node.start_position().row as u32) + 1,
@@ -279,39 +406,11 @@ impl<'a> BashWalker<'a> {
             return;
         }
 
-        // Skip common builtins that aren't user functions
-        if matches!(
-            name.as_str(),
-            "echo"
-                | "printf"
-                | "cd"
-                | "exit"
-                | "return"
-                | "export"
-                | "local"
-                | "readonly"
-                | "unset"
-                | "set"
-                | "shift"
-                | "test"
-                | "["
-                | "[["
-                | "true"
-                | "false"
-                | ":"
-                | "eval"
-                | "exec"
-                | "trap"
-                | "wait"
-                | "kill"
-                | "read"
-                | "declare"
-                | "typeset"
-                | "let"
-                | "pushd"
-                | "popd"
-                | "dirs"
-        ) {
+        if matches!(name.as_str(), "trap" | "complete" | "bind" | "compdef") {
+            self.record_handlers(node, &name);
+        }
+
+        if is_builtin(&name) {
             return;
         }
 
@@ -343,10 +442,6 @@ impl<'a> BashWalker<'a> {
                 ..Default::default()
             });
         }
-    }
-
-    fn check_source(&mut self, _node: Node) {
-        // declaration_command handles `local`, `declare`, etc. — not imports
     }
 }
 
@@ -487,6 +582,45 @@ mod tests {
                 .any(|i| i.kind == "source" && i.path == "./utils.sh"),
             "imports: {:?}",
             f.imports
+        );
+    }
+
+    #[test]
+    fn substitutions_in_arguments_and_assignments_are_calls() {
+        let f = extract(
+            "f() { echo \"$(a)\"; local x=$(b); export P=\"$(c \"$(d)\")\"; \
+             x \"$(e)\" <<< \"$(g)\"; cat <(h); y=(\"$(i)\"); [ \"$(j)\" ]; }\n",
+        );
+        for n in ["a", "b", "c", "d", "e", "g", "h", "i", "j", "x"] {
+            let got = f.references.iter().filter(|r| r.name == n).count();
+            assert_eq!(got, 1, "{n}: {:?}", f.references);
+        }
+    }
+
+    #[test]
+    fn builtins_name_their_handlers() {
+        let f = extract(
+            "trap on_exit EXIT\ntrap 'clean -x; [ -n \"$x\" ] && killer $p' INT TERM\n\
+             trap - HUP\ntrap '' QUIT\ntrap INT\ntrap -p\n\
+             complete -o default -F _comp foo\ncomplete -W 'a b' bar\n\
+             bind -x '\"\\C-r\": wid'\nbind '\"\\C-a\": beginning'\ncompdef _z foo\n",
+        );
+        let got: Vec<(&str, &str, &str)> = f
+            .references
+            .iter()
+            .filter(|r| r.receiver_hint == cgg_core::VALUE_REF_HINT)
+            .map(|r| (r.context.as_str(), r.name.as_str(), r.route.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("trap", "on_exit", "EXIT"),
+                ("trap", "clean", "INT TERM"),
+                ("trap", "killer", "INT TERM"),
+                ("complete", "_comp", "foo"),
+                ("bind", "wid", "\\C-r"),
+                ("compdef", "_z", "foo"),
+            ]
         );
     }
 

@@ -138,6 +138,84 @@ const ELIXIR_TYPE_ATTRIBUTES: &[&str] = &[
     "opaque",
 ];
 
+/// [`RefRecord::context`] of a call `use M` stands for, until
+/// [`settle_uses`] clears it.
+const USE_CONTEXT: &str = "elixir-use";
+
+/// Keep the calls `use M` stands for only where the tree declares them:
+/// most uses name a library, whose macro is no missing call. The atom form
+/// also needs an `apply` in the body of `M.__using__`, which is what turns
+/// the atom into a call.
+pub fn settle_uses(all_facts: &mut [FileFacts]) {
+    let is_use = |r: &RefRecord| r.context == USE_CONTEXT;
+    let elixir = |f: &&FileFacts| f.language == "elixir";
+    // The full name of the module a use names, through the file's aliases.
+    for f in all_facts.iter_mut().filter(|f| f.language == "elixir") {
+        let aliases: std::collections::HashMap<String, String> = f
+            .imports
+            .iter()
+            .filter(|i| i.kind == "alias")
+            .map(|i| {
+                let last = i.path.rsplit('.').next().unwrap_or(&i.path);
+                let name = if i.alias.is_empty() { last } else { &i.alias };
+                (name.to_string(), i.path.clone())
+            })
+            .collect();
+        for r in f.references.iter_mut().filter(|r| is_use(r)) {
+            let (head, rest) = r.receiver_hint.split_once('.').unzip();
+            let head = head.unwrap_or(&r.receiver_hint);
+            if let Some(path) = aliases.get(head) {
+                r.receiver_hint = match rest {
+                    Some(rest) => format!("{path}.{rest}"),
+                    None => path.clone(),
+                };
+            }
+        }
+    }
+    let wanted: std::collections::HashSet<String> = all_facts
+        .iter()
+        .filter(elixir)
+        .flat_map(|f| f.references.iter().filter(|r| is_use(r)))
+        .map(|r| format!("{}::{}", r.receiver_hint, r.name))
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let mut declared: std::collections::HashSet<String> = Default::default();
+    let mut applies: std::collections::HashSet<String> = Default::default();
+    for f in all_facts.iter().filter(elixir) {
+        for d in &f.definitions {
+            let Some(module) = d
+                .qualified_name
+                .strip_suffix(d.simple_name.as_str())
+                .and_then(|m| m.strip_suffix("::"))
+            else {
+                continue;
+            };
+            if d.simple_name == "__using__"
+                && f.references.iter().any(|r| {
+                    r.name == "apply" && (d.start_byte..d.end_byte).contains(&r.site_byte)
+                })
+            {
+                applies.insert(module.to_string());
+            }
+            if wanted.contains(&d.qualified_name) {
+                declared.insert(d.qualified_name.clone());
+            }
+        }
+    }
+    for f in all_facts.iter_mut().filter(|f| f.language == "elixir") {
+        f.references.retain_mut(|r| {
+            if !is_use(r) {
+                return true;
+            }
+            r.context.clear();
+            declared.contains(&format!("{}::{}", r.receiver_hint, r.name))
+                && (r.name == "__using__" || applies.contains(&r.receiver_hint))
+        });
+    }
+}
+
 struct ElixirWalker<'a> {
     source: &'a [u8],
     /// Per-run extraction switches; see `crate::ExtractCtx`.
@@ -410,6 +488,7 @@ impl<'a> ElixirWalker<'a> {
                     if let Some(module) = self.record_import(node, &func_name)
                         && func_name == "use"
                     {
+                        self.record_use(node, &module);
                         self.push_base(module);
                     }
                     self.walk_children(node);
@@ -551,6 +630,37 @@ impl<'a> ElixirWalker<'a> {
             site_byte: node.start_byte() as u32,
         });
         Some(path)
+    }
+
+    /// `use M` expands `M.__using__/1`, and `use M, :atom` conventionally
+    /// (Phoenix's `use MyAppWeb, :controller`) `M.atom/0` through it.
+    /// Written as calls here; [`settle_uses`] keeps the ones the tree
+    /// declares.
+    fn record_use(&mut self, node: Node, module: &str) {
+        let mut names = vec![("__using__".to_string(), 1)];
+        let args = {
+            let mut c = node.walk();
+            node.named_children(&mut c)
+                .find(|n| n.kind() == "arguments")
+        };
+        if let Some(which) = args.and_then(|a| a.named_child(1))
+            && which.kind() == "atom"
+        {
+            let atom = self.text(which).trim_start_matches(':').to_string();
+            names.push((atom, 0));
+        }
+        for (name, arity) in names {
+            self.facts.references.push(RefRecord {
+                name,
+                receiver_hint: module.to_string(),
+                site_line: (node.start_position().row as u32) + 1,
+                site_byte: node.start_byte() as u32,
+                arity: Some(arity),
+                path_receiver: true,
+                context: USE_CONTEXT.to_string(),
+                ..Default::default()
+            });
+        }
     }
 
     /// A contract of the module being walked (`use X`, `@behaviour X`).

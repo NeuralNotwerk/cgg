@@ -14438,7 +14438,7 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         string_targets: false,
         node: true,
-        gap: "cgg enters `test…` methods and `setUp`/`tearDown` (`WithError` too, instance and class) in a test file or one importing XCTest. Not entered: `-invokeTest` overrides; a block passed to `measureBlock:` or `waitForExpectationsWithTimeout:handler:` belongs to the method holding it.",
+        gap: "cgg enters `test…` methods and `setUp`/`tearDown` (`WithError` too, instance and class) in a test file or one importing XCTest, except in a class whose ancestry the tree shows whole without `XCTestCase`. Not entered: `-invokeTest` overrides; a block passed to `measureBlock:` or `waitForExpectationsWithTimeout:handler:` belongs to the method holding it.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -16309,6 +16309,25 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // The shell runs a function handed to `trap`, `complete -F`, `bind -x`
+    // or zsh's `compdef`; the Bash plugin records each under the builtin.
+    RuleSpec {
+        id: "bash-builtins",
+        language: "bash",
+        kind: TrustKind::Lifecycle,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["trap", "complete", "bind", "compdef"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "bash-dispatch",
         language: "bash",
@@ -16330,7 +16349,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "Shell functions are entered by four means that are never a call expression naming them: (1) a `case \"$1\" in --issue) issue \"$@\" ;;` argv dispatch — acme.sh dispatches ~60 subcommands this way from line 7906; (2) a dynamically built name, `eval \"$_method\"` or `\"dns_${provider}_add\"` — this is how all 107 identically-named `_get_root` dnsapi functions are reached, and every one of them reads as unreferenced; (3) `trap 'rm -f $_tempfile' EXIT` handlers; (4) `main \"$@\"` as the process entry. Bash also has no package imports at all — `source`/`.` targets in real scripts are shell variables (`. \"$DOMAIN_CONF\"`), so this rule's literal-path detect will not fire on most repos, acme.sh included. Grep for `case ` dispatch blocks, `trap `, and `eval `.",
+        gap: "Shell functions are entered by three means that are never a call expression naming them: (1) a `case \"$1\" in --issue) issue \"$@\" ;;` argv dispatch — acme.sh dispatches ~60 subcommands this way from line 7906; (2) a dynamically built name, `eval \"$_method\"` or `\"dns_${provider}_add\"` — this is how all 107 identically-named `_get_root` dnsapi functions are reached, and every one of them reads as unreferenced; (3) `main \"$@\"` as the process entry. Bash also has no package imports at all — `source`/`.` targets in real scripts are shell variables (`. \"$DOMAIN_CONF\"`), so this rule's literal-path detect will not fire on most repos, acme.sh included. A function handed to `trap`, `complete -F` or `bind -x` is rooted by the companion `bash-builtins` rule. Grep for `case ` dispatch blocks and `eval `.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -20200,7 +20219,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: false,
-        gap: "C++ registers callbacks by passing a function pointer, lambda or member pointer as an argument. A function named by identifier in a call to signal, atexit, at_quick_exit, on_exit, pthread_create, pthread_once, pthread_key_create, qsort, bsearch or std::call_once is rooted by the companion `cpp-callbacks` rule. Not covered: sigaction handlers; std::thread t(fn) (a declaration, not a call) and std::async(fn); std::sort and other algorithm comparators; std::function / std::bind targets stored in members; Qt connect(...) slots, signals and Q_INVOKABLE methods; __attribute__((constructor)) / __attribute__((destructor)) functions; constructors and destructors of file-scope static objects; and interrupt vector tables. Grep for std::thread, connect( and __attribute__((constructor and treat the functions they name as roots.",
+        gap: "C++ registers callbacks by passing a function pointer, lambda or member pointer as an argument. A function named by identifier in a call to signal, atexit, at_quick_exit, on_exit, pthread_create, pthread_once, pthread_key_create, qsort, bsearch or std::call_once is rooted by the companion `cpp-callbacks` rule. Not covered: sigaction handlers; std::thread t(fn) (a declaration, not a call) and std::async(fn); std::sort and other algorithm comparators; std::function / std::bind targets stored in members; Qt connect(...) slots, signals and Q_INVOKABLE methods; __attribute__((constructor)) / __attribute__((destructor)) functions; destructors of file-scope static objects; and interrupt vector tables. Grep for std::thread, connect( and __attribute__((constructor and treat the functions they name as roots.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -29003,6 +29022,21 @@ pub const SPECS: &[RuleSpec] = &[
             "BackgroundWorkerBase",
             "IDataSeedContributor",
             "AbpModule",
+            // Bases whose hooks are `override`s: `OnModelCreating`,
+            // `Define`, `AfterTenantCreated`. An override is entered by
+            // the matcher, not by `methods`.
+            "AbpDbContext",
+            "AbpInterceptor",
+            "BlobProviderBase",
+            "BundleContributor",
+            "DistributedEventBusBase",
+            "EfCoreDatabaseMigrationEventHandlerBase",
+            "EfCoreRepository",
+            "EfCoreRuntimeDatabaseMigratorBase",
+            "FeatureDefinitionProvider",
+            "PermissionDefinitionProvider",
+            "SettingDefinitionProvider",
+            "TemplateDefinitionProvider",
         ],
         methods: &[
             "HandleEventAsync",
@@ -32437,12 +32471,13 @@ pub const IMPORT_SCOPED_ATTRIBUTES: &[&str] =
 ///   shares.
 /// - PHP: a class of the file's namespace needs no `use`, but the base
 ///   chain reaches the file declaring it, which carries its own.
+/// - C#: the `using`s its project declares for every file (`global
+///   using`, `<Using Include>`), which the project pass adds to the file's
+///   own, and the ones its SDK implies.
 ///
-/// Not C# (implicit and `global using`s, and a project's `<Using
-/// Include>`, state a file's namespaces outside it), nor Scala (a file
-/// reaches a framework through an in-tree value, `import profile.api._`
-/// of a self-type, a package object or an enclosing package), nor C (a rule's
-/// verbs are its library's own prefixed functions, `g_signal_connect`,
+/// Not Scala (a file reaches a framework through an in-tree value, `import
+/// profile.api._` of a self-type, a package object or an enclosing package),
+/// nor C (a rule's verbs are its library's own prefixed functions, `g_signal_connect`,
 /// `xTaskCreate`, which nothing else defines, while its header often
 /// reaches a file through an SDK header outside the tree), nor the
 /// languages whose include or load is transitive (C++, Lua, Clojure).
@@ -32464,6 +32499,7 @@ pub const FILE_SCOPED_EVIDENCE: &[&str] = &[
     "perl",
     "erlang",
     "haskell",
+    "csharp",
 ];
 
 /// Languages in which every member of a test-harness base class (a
@@ -33879,6 +33915,38 @@ pub fn methods_take_no_arguments(id: &str, language: &str) -> &'static [&'static
     }
 }
 
+/// The `methods` of a rule that take only a selector with an argument: a
+/// delegate message names its sender (`tableView:numberOfRowsInSection:`),
+/// so `- (UITableView *)tableView` is a getter, never one of them.
+pub fn methods_take_an_argument(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("cocoa-delegate", "objc") => &[
+            "URLSession",
+            "tableView",
+            "collectionView",
+            "pickerView",
+            "searchBar",
+            "webView",
+            "splitViewController",
+            "navigationController",
+            "tabBarController",
+            "gestureRecognizer",
+            "imagePickerController",
+            "locationManager",
+            "centralManager",
+        ],
+        _ => NONE,
+    }
+}
+
+/// Name-matched rows whose host only runs subclasses of its own type, in a
+/// language whose class may be declared where cgg cannot read its bases:
+/// a class is refused only when its whole ancestry is in the tree. XCTest
+/// runs `XCTestCase` subclasses, never an `NSObject` helper's `testX`.
+pub fn methods_need_library_base(id: &str, language: &str) -> bool {
+    matches!((id, language), ("xctest", "objc"))
+}
+
 /// Base-type rows whose host calls the named members whatever their
 /// access, by name through reflection: Unity sends `Update`, `Awake`,
 /// `OnEnable`, … to a `MonoBehaviour`'s private methods, which is how
@@ -34120,6 +34188,10 @@ mod tests {
                     | "abaqus-user-subroutine"
                     | "ansys-user-material"
                     | "lsdyna-user-material"
+                    // `trap`, `complete -F` and `bind -x` are the shell's own
+                    // builtins: the call that hands the function over is
+                    // the evidence.
+                    | "bash-builtins"
                     // Lean attributes are core syntax, needing no import.
                     | "lean-ffi"
                     | "lean-attributes"

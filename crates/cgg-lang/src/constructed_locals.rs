@@ -88,6 +88,9 @@ pub fn record(lang: &str, root: Node, src: &[u8], facts: &mut FileFacts) {
                 ));
             }
             visit(lang, node, src, &mut frames);
+            if let Some(built) = built_field(lang, node, src) {
+                facts.php_built_fields.push(built);
+            }
             if cursor.goto_first_child() {
                 continue;
             }
@@ -116,6 +119,22 @@ pub fn record(lang: &str, root: Node, src: &[u8], facts: &mut FileFacts) {
             }
         }
     }
+}
+
+/// PHP: `$this->own = new Tmpl()`, as the property and the class written.
+fn built_field(lang: &str, node: Node, src: &[u8]) -> Option<(String, String)> {
+    if lang != "php" || node.kind() != "assignment_expression" {
+        return None;
+    }
+    let left = node.child_by_field_name("left")?;
+    if left.kind() != "member_access_expression"
+        || text(left.child_by_field_name("object")?, src) != "$this"
+    {
+        return None;
+    }
+    let class = constructed_class(lang, node.child_by_field_name("right")?, src)?;
+    let name = text(left.child_by_field_name("name")?, src);
+    Some((format!("$this->{name}"), class))
 }
 
 /// Whether a node opens a scope of local names: `Some(true)` for a closure,

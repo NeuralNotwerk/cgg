@@ -244,6 +244,11 @@ pub const DYN_MODULE_LOADERS: &[&str] = &["require", "importScripts", "import_mo
 /// the `reflection` screen (WS28b).
 pub const DYN_MEMBERS_OF: &str = "members-of";
 
+/// [`DynUse::via`] of a property a Groovy or Kotlin file reads or writes
+/// (`d.size`): the [`DynUse::name`] is the property, and a Java `getSize()`,
+/// `isSize()` or `setSize(…)` may be what runs.
+pub const DYN_BEAN_PROPERTY: &str = "bean-property";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DynUse {
     /// The identifier-shaped literal.
@@ -668,6 +673,9 @@ pub struct RefRecord {
     /// for a parameter `pubsub pubsub.PublishSubscriber`. The new head is
     /// the type's package, never a local of the same name (a parameter is
     /// not in scope in the signature its type is written in) (WS27).
+    /// C#: the type was written in another file (a method's declared
+    /// return type, an inherited field's type), so this file's namespaces
+    /// and `using`s do not say which type of that name it is.
     /// In-memory only.
     #[serde(skip)]
     pub retyped_receiver: bool,
@@ -897,6 +905,16 @@ pub struct FileFacts {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub class_fields: Vec<ClassFieldDecl>,
     pub classes: Vec<ClassDecl>,
+    /// C++: the file's `using` declarations and directives ([`CppUsing`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpp_using: Vec<CppUsing>,
+    /// C++: the calls written from the global scope (`::f()`, `::A::f()`),
+    /// by site byte and called name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpp_rooted: Vec<(u32, String)>,
+    /// C++: the objects its declarations construct ([`Construction`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constructions: Vec<Construction>,
     /// C-family declarations this file made that were merged into a body
     /// in another file ([`UnifiedDecl`]). The prototype is gone from
     /// `definitions`, but a file that `#include`s this one still sees the
@@ -1058,6 +1076,11 @@ pub struct FileFacts {
     /// trait's method comes before an inherited one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub php_traits: Vec<String>,
+    /// PHP: `$this-><name>` of each property assigned a construction, with
+    /// the class as written (`$this->own = new Tmpl()`). Read only to keep
+    /// a library's object from being called by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub php_built_fields: Vec<(String, String)>,
     /// The objects a file keeps in dicts it builds (see [`KeyedObject`]).
     /// Python only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1167,7 +1190,9 @@ pub struct FileFacts {
     /// Rust: the inline modules (`mod m { … }`) of the file, in source
     /// order, so an enclosing one comes before those inside it. Each is
     /// a scope of its own: it sees neither the `use`s nor the items of
-    /// the module around it.
+    /// the module around it. C#: the `namespace N { … }` blocks, by full
+    /// name (a nested one also sees what is around it); a file-scoped
+    /// `namespace N;` is only in [`FileFacts::packages`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inline_modules: Vec<InlineModule>,
     /// Rust: the [`LocalType`]s (`var_name`, `scope_byte`) that a pattern
@@ -1544,6 +1569,38 @@ pub struct ClassDecl {
     /// Base types as written, in declaration order.
     pub base_types: Vec<String>,
     pub line: u32,
+}
+
+/// A C++ `using A::f;`, `using namespace A;` or `inline namespace A`, which
+/// opens itself to the namespace around it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CppUsing {
+    /// `A::f`, or the namespace a directive opens.
+    pub path: String,
+    pub directive: bool,
+    /// The namespace or class it is written in; empty at file level.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub within: String,
+    /// From the `using` to the end of its block, when it is in a body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<(u32, u32)>,
+}
+
+/// C++: an object made by its declaration (`T x;`, `T x(args);`,
+/// `T x{args};`) or by a `new`. Kept apart from the calls: most types have
+/// no constructor in the tree, and such a site is nothing to report.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Construction {
+    /// The type as written, without qualifiers and template arguments
+    /// (`ns::Box`).
+    pub type_name: String,
+    pub site_line: u32,
+    pub site_byte: u32,
+    /// How many arguments the declaration passes.
+    pub arity: u32,
+    /// Written with braces: an `initializer_list` constructor takes any
+    /// number of arguments.
+    pub braced: bool,
 }
 
 /// The names one TypeScript scope declares: the body of a `namespace` (or
@@ -1937,6 +1994,9 @@ impl FileFacts {
             class_fields: Vec::new(),
             classes: Vec::new(),
             unified_decls: Vec::new(),
+            constructions: Vec::new(),
+            cpp_using: Vec::new(),
+            cpp_rooted: Vec::new(),
             type_aliases: Vec::new(),
             untyped_receivers: Vec::new(),
             data_members: Vec::new(),
@@ -1958,6 +2018,7 @@ impl FileFacts {
             ns_members: std::collections::HashSet::new(),
             module_returns: Vec::new(),
             php_traits: Vec::new(),
+            php_built_fields: Vec::new(),
             keyed_objects: Vec::new(),
             host_global_writes: Vec::new(),
             import_lists: Vec::new(),
@@ -2082,6 +2143,13 @@ pub const DEREF_SUFFIX: &str = "#deref";
 /// `.unwrap()`); the field's own type stays `Option`, so
 /// `self.cache.take()` is never read as a call on `Cache`.
 pub const OPTION_PAYLOAD_SUFFIX: &str = "#some";
+
+/// Suffix of a [`LocalType::var_name`] typing a Python or JS/TS field by
+/// what its class assigns it (`self.repo = repo` with a parameter
+/// `repo: Repo`, `this.repo = new Repo()`) or by a type written through a
+/// namespace import (`ak.Producer`). Read only where that type comes from
+/// outside the tree; for any other the field stays untyped.
+pub const FIELD_VALUE_SUFFIX: &str = "#value";
 
 /// [`LocalType::type_name`] of an assignment to a JS/TS `let`/`var`
 /// local declared from a construction: the local may hold another value

@@ -263,6 +263,8 @@ pub enum Evidence {
     /// calls, reflectively and through no call site, so the in-degree of
     /// zero says nothing. Never a language annotation (`@Override`,
     /// `[Obsolete]`) or a documentation or nullness one (`@Nullable`).
+    /// `framework` lists them (`a or b`, `a or another library`) where a
+    /// bare C# attribute may come from several `using`s of the file.
     UnrecognisedFrameworkAnnotation {
         annotation: String,
         framework: String,
@@ -357,7 +359,10 @@ impl Evidence {
             Evidence::NameCollidesWithScreenedSite { screen, .. }
                 if matches!(
                     screen.as_str(),
-                    "value-position" | "attribute-string" | "reflection"
+                    "value-position"
+                        | "attribute-string"
+                        | "reflection"
+                        | "bean-property"
                 ) =>
             {
                 Some(Confidence::Medium)

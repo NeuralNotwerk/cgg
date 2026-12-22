@@ -32,40 +32,34 @@ use crate::LanguagePlugin;
 #[derive(Debug)]
 pub struct CSharpPlugin;
 
-/// The span a `using` written inside `namespace N { … }` is in scope
-/// in: from the `using` to the end of that namespace, when the file
-/// declares more than one namespace (`namespace A { … } namespace B { …
-/// }`). `None` at the top of the file, or under the file's only
-/// namespace, where it reaches the rest of the file.
+/// The first `namespace N` a line of `source` opens with.
+fn written_namespace(source: &[u8]) -> Option<String> {
+    std::str::from_utf8(source).ok()?.lines().find_map(|l| {
+        let name = l
+            .strip_prefix("namespace ")?
+            .split(['{', ';', '/'])
+            .next()?
+            .trim();
+        (!name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_')))
+        .then(|| name.to_string())
+    })
+}
+
+/// The span a `using` is in scope over when it is written inside a
+/// `namespace N { … }` body: from the directive to the end of that body.
+/// `None` for one of the file, or below a file-scoped `namespace N;`.
 fn cs_using_scope(node: Node) -> Option<(u32, u32)> {
     let mut cur = node.parent();
-    let mut ns = None;
-    let mut root = node;
     while let Some(n) = cur {
-        if ns.is_none() && n.kind() == "namespace_declaration" {
-            ns = Some(n);
+        if n.kind() == "namespace_declaration" {
+            return Some((node.start_byte() as u32, n.end_byte() as u32));
         }
-        root = n;
         cur = n.parent();
     }
-    let ns = ns?;
-    fn count(n: Node, depth: u8) -> usize {
-        if depth > 16 {
-            return 0;
-        }
-        let mut c = n.walk();
-        n.named_children(&mut c)
-            .map(|k| match k.kind() {
-                "namespace_declaration" => {
-                    1 + k
-                        .child_by_field_name("body")
-                        .map_or(0, |b| count(b, depth + 1))
-                }
-                _ => 0,
-            })
-            .sum()
-    }
-    (count(root, 0) > 1).then_some((node.start_byte() as u32, ns.end_byte() as u32))
+    None
 }
 
 impl LanguagePlugin for CSharpPlugin {
@@ -135,7 +129,16 @@ impl LanguagePlugin for CSharpPlugin {
             bases: Vec::new(),
             extensions: &extensions,
         };
+        w.record_top_level_statements(tree.root_node());
         w.walk(tree.root_node());
+        // Nothing of the file's structure survived the parse: the namespace
+        // is read off its line.
+        if facts.packages.is_empty()
+            && facts.classes.is_empty()
+            && tree.root_node().has_error()
+        {
+            facts.packages.extend(written_namespace(source));
+        }
         // A positional record's constructor and `Deconstruct`/…: call
         // targets the source never writes.
         super::generated::csharp(tree.root_node(), source, &mut facts);
@@ -238,6 +241,53 @@ impl<'a> Walker<'a> {
         });
     }
 
+    /// The statements a program writes outside every type (`Program.cs`):
+    /// the body of a method of `Program`, spanning them and the local
+    /// functions among them, so that what they call has a caller.
+    ///
+    /// They stand ahead of every type and namespace. A statement after
+    /// one, or after something the parser gave up on, is the debris of a
+    /// declaration it lost, and names no program.
+    fn record_top_level_statements(&mut self, root: Node) {
+        let mut span: Option<(Node, Node)> = None;
+        let mut runs = false;
+        let mut stack: Vec<Node> = vec![root];
+        while let Some(n) = stack.pop() {
+            match n.kind() {
+                "compilation_unit" | "preproc_if" | "preproc_elif" | "preproc_else" => {
+                    let children: Vec<Node> = n.named_children(&mut n.walk()).collect();
+                    stack.extend(children.into_iter().rev());
+                }
+                "global_statement" => {
+                    runs |= n
+                        .named_child(0)
+                        .is_some_and(|s| s.kind() != "local_function_statement");
+                    span = Some((span.map_or(n, |(first, _)| first), n));
+                }
+                "ERROR"
+                | "namespace_declaration"
+                | "file_scoped_namespace_declaration" => break,
+                k if k.ends_with("_declaration") => break,
+                _ => {}
+            }
+        }
+        let Some((first, last)) = span.filter(|_| runs) else {
+            return;
+        };
+        self.facts.definitions.push(DefRecord {
+            simple_name: cgg_core::TOP_LEVEL_STATEMENTS_NAME.into(),
+            qualified_name: format!("Program.{}", cgg_core::TOP_LEVEL_STATEMENTS_NAME),
+            variant: DefVariant::StaticMethod,
+            start_line: line_range(first).0,
+            end_line: line_range(last).1,
+            start_byte: first.start_byte() as u32,
+            end_byte: last.end_byte() as u32,
+            signature_hint: "top-level statements".into(),
+            vis: cgg_core::Vis::Private,
+            ..Default::default()
+        });
+    }
+
     /// The extension block `member` is declared directly in (a method of
     /// `extension(Widget w) { … }`), if any.
     fn extension_of(&self, member: Node) -> Option<&'a ExtensionBlock> {
@@ -274,6 +324,13 @@ impl<'a> Walker<'a> {
                         .collect();
                     full.push(name.as_str());
                     let full = full.join(".");
+                    if node.kind() == "namespace_declaration" {
+                        self.facts.inline_modules.push(cgg_core::InlineModule {
+                            start_byte: node.start_byte() as u32,
+                            end_byte: node.end_byte() as u32,
+                            path: full.clone(),
+                        });
+                    }
                     if !self.facts.packages.contains(&full) {
                         self.facts.packages.push(full);
                     }
@@ -2095,6 +2152,14 @@ namespace A.B.C {
         // An explicit interface implementation carries no modifier and
         // keeps its old reading here; dispatch to it is FINDINGS B2.
         assert_eq!(vis_of(&f, "Impl.FindAll"), Vis::Private);
+    }
+
+    #[test]
+    fn a_lost_namespace_is_read_off_its_line() {
+        let read = |t: &str| written_namespace(t.as_bytes());
+        assert_eq!(read("using A;\nnamespace N.M\n{\n").as_deref(), Some("N.M"));
+        assert_eq!(read("namespace N;\n").as_deref(), Some("N"));
+        assert_eq!(read("// namespace N;\nclass C {}\n"), None);
     }
 
     #[test]

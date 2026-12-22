@@ -3786,6 +3786,93 @@ struct BaseTypeIndex {
     /// (`CLI::Base < Thor`), and the file so a base matched up the chain
     /// is judged where it is declared (per-file framework evidence).
     by_owner: HashMap<String, Vec<OwnerBases>>,
+    /// C#: (file, start_byte) of each `override` member no type of the
+    /// tree declares ([`outside_overrides`]).
+    outside_overrides: HashSet<(FileId, u32)>,
+    /// Objective-C classes whose every ancestor the tree declares, down to
+    /// a root class ([`objc_closed_classes`]): none derives from a
+    /// library's type.
+    closed: HashSet<String>,
+}
+
+/// The C# `override` members whose declaration no in-tree ancestor of
+/// their class holds: a base outside the tree declares them, and calls
+/// them.
+fn outside_overrides(facts: &[FileFacts], language: &str) -> HashSet<(FileId, u32)> {
+    let marked = |d: &cgg_core::DefRecord| d.attributes.iter().any(|a| a == "override");
+    let own = || facts.iter().filter(|f| f.language == language);
+    if language != "csharp" || !own().any(|f| f.definitions.iter().any(marked)) {
+        return HashSet::new();
+    }
+    let hierarchy = crate::dispatch::ClassHierarchy::build(facts);
+    let declared: HashSet<(&str, &str)> = own()
+        .flat_map(|f| &f.definitions)
+        .filter_map(|d| {
+            let owner = crate::names::owner_from_qn(&d.qualified_name)?;
+            Some((owner, d.simple_name.as_str()))
+        })
+        .collect();
+    own()
+        .flat_map(|f| f.definitions.iter().map(move |d| (f, d)))
+        .filter(|(_, d)| marked(d))
+        .filter(|(_, d)| {
+            crate::names::owner_from_qn(&d.qualified_name).is_some_and(|owner| {
+                !hierarchy
+                    .ancestors(language, owner)
+                    .iter()
+                    .any(|a| declared.contains(&(a.as_str(), d.simple_name.as_str())))
+            })
+        })
+        .map(|(f, d)| (f.file, d.start_byte))
+        .collect()
+}
+
+/// The Objective-C classes whose superclass and adopted protocols are all
+/// declared in the tree, transitively, down to `NSObject`/`NSProxy`. A
+/// class with no superclass written anywhere is not among them: its
+/// `@interface` was not seen.
+fn objc_closed_classes(facts: &[FileFacts]) -> HashSet<String> {
+    use cgg_core::stdlib::OBJC_ROOT_CLASSES;
+    let mut bases: HashMap<String, Vec<String>> = HashMap::new();
+    for f in facts {
+        for (name, list) in crate::dispatch::objc_class_records(f) {
+            bases.entry(name).or_default().extend(list);
+        }
+    }
+    let rooted: HashSet<&str> = facts
+        .iter()
+        .flat_map(crate::dispatch::objc_superclasses)
+        .map(|(class, _)| class)
+        .collect();
+    // A category alone (`@interface UIView (Extra)`) declares no class.
+    let protocols: HashSet<&str> = facts
+        .iter()
+        .flat_map(|f| &f.view_refs)
+        .filter(|v| v.kind == cgg_lang::plugins::objc::OBJC_PROTOCOL_KIND)
+        .map(|v| v.name.as_str())
+        .collect();
+    let closed = |class: &str| {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut stack = vec![class];
+        while let Some(c) = stack.pop() {
+            if OBJC_ROOT_CLASSES.contains(&c) || !seen.insert(c) {
+                continue;
+            }
+            if !rooted.contains(c) && !protocols.contains(c) {
+                return false;
+            }
+            match bases.get(c) {
+                Some(list) => stack.extend(list.iter().map(String::as_str)),
+                None => return false,
+            }
+        }
+        true
+    };
+    rooted
+        .iter()
+        .filter(|c| closed(c))
+        .map(|c| c.to_string())
+        .collect()
 }
 
 impl BaseTypeIndex {
@@ -3927,7 +4014,17 @@ impl BaseTypeIndex {
         if language == "javascript" || language == "typescript" {
             add_js_import_aliases(facts, language, &mut by_owner);
         }
-        Self { bases, by_owner }
+        let closed = if language == "objc" {
+            objc_closed_classes(facts)
+        } else {
+            HashSet::new()
+        };
+        Self {
+            bases,
+            by_owner,
+            outside_overrides: outside_overrides(facts, language),
+            closed,
+        }
     }
 }
 
@@ -3940,7 +4037,7 @@ const SPLIT_DECLARATION_LANGS: &[&str] = &["swift", "csharp", "objc", "ruby"];
 /// Languages whose plugins record a [`cgg_lang::plugins::CLASS_BASES_KIND`]
 /// view ref per class declaration instead of a `ClassDecl`.
 const CLASS_BASES_VIEW_REF_LANGS: &[&str] =
-    &["swift", "dart", "objc", "javascript", "typescript"];
+    &["swift", "dart", "javascript", "typescript"];
 
 /// The class declarations of `language`, from `ClassDecl` records or
 /// [`CLASS_BASES_VIEW_REF_LANGS`] view refs, as (full type path, bases as
@@ -3950,6 +4047,16 @@ fn class_records<'a>(
     language: &'a str,
 ) -> impl Iterator<Item = (&'a FileFacts, String, Vec<String>)> + 'a {
     let view_refs = CLASS_BASES_VIEW_REF_LANGS.contains(&language);
+    // Objective-C: superclasses and adopted protocols, most of them written
+    // in headers the C or C++ plugin extracts.
+    let objc = facts
+        .iter()
+        .filter(move |_| language == "objc")
+        .flat_map(|f| {
+            crate::dispatch::objc_class_records(f)
+                .into_iter()
+                .map(move |(class, bases)| (f, class, bases))
+        });
     facts
         .iter()
         .filter(move |f| f.language == language)
@@ -3976,6 +4083,7 @@ fn class_records<'a>(
                 });
             decls.chain(refs)
         })
+        .chain(objc)
 }
 
 /// [`SPLIT_DECLARATION_LANGS`]: every base each part of a type names,
@@ -4519,11 +4627,30 @@ fn match_base_types(
         let host_constructs = public_members
             && node.kind == CallableKind::Constructor
             && declared_public_instance_member(node);
+        // A C# property is no action, RPC or grain method: such a host
+        // skips its accessors. They run as the class's own code reads the
+        // property, through no recorded call.
+        let host_accessor = public_members
+            && node.language == "csharp"
+            && node.kind == CallableKind::Property;
+        // An override of a member only the framework's side declares is a
+        // hook it calls, whichever ones the rule names. An interface
+        // (`I` and a capital) has no member to override.
+        let interface = {
+            let mut c = own_last_segment(&hit).chars();
+            c.next() == Some('I') && c.next().is_some_and(char::is_uppercase)
+        };
+        let hook = rule.kind != TrustKind::Test
+            && !interface
+            && idx
+                .outside_overrides
+                .contains(&(node.file, node.start_byte));
         let named = if public_members {
             // A constructor is the host's to call, never a dispatched
             // member (an action, an endpoint): only `<init>` in `methods`
             // enters it; a public one is a root mark below.
             let dispatched = node.kind != CallableKind::Constructor
+                && !host_accessor
                 && !skip_names.contains(&node.simple_name.as_str())
                 && !node.attributes.iter().any(|a| {
                     skip_attrs.contains(&crate::deadcode::roots::attribute_verb(a))
@@ -4555,7 +4682,9 @@ fn match_base_types(
         // test code its cases reach through `self`/`$this` across the
         // class hierarchy, which those resolvers bind weakly: a test root
         // mark, not an entry of the harness node.
+        let marked_only = !named && (host_accessor || hook);
         if !named
+            && !marked_only
             && (rule.kind != TrustKind::Test
                 || !rules::TEST_CLASS_MEMBERS_ARE_ROOTS.contains(&rule.language.as_str()))
         {
@@ -4577,6 +4706,10 @@ fn match_base_types(
                 format!("constructs a `{hit}`")
             } else if named {
                 format!("declares `{hit}`")
+            } else if host_accessor {
+                format!("accessor of a `{hit}`")
+            } else if marked_only {
+                format!("overrides a member of a `{hit}`")
             } else {
                 format!("member of a `{hit}` test class")
             },
@@ -4904,7 +5037,20 @@ fn match_methods(
         if !(callable_matches_methods(rule, node) || path_match()) {
             continue;
         }
-        if matched_only_with_arguments(rule, node) {
+        if matched_only_with_arguments(rule, node)
+            || rules::methods_take_an_argument(&rule.id, &rule.language)
+                .contains(&node.simple_name.as_str())
+                && !declares_parameters(node)
+        {
+            continue;
+        }
+        // The host runs the methods of its own base's subclasses: a class
+        // whose ancestry the tree shows whole, with no library type in
+        // it, is not one.
+        if rules::methods_need_library_base(&rule.id, &rule.language)
+            && crate::names::owner_from_qn(&node.qualified_name)
+                .is_some_and(|o| idx.closed.contains(o))
+        {
             continue;
         }
         // A module-worker runtime calls the default-exported object's

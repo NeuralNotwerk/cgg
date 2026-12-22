@@ -28,7 +28,7 @@
 //! For languages where Task 4 only stubbed extraction, this pass is a
 //! no-op.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rayon::prelude::*;
 
@@ -40,6 +40,7 @@ use cgg_core::{
 };
 
 use crate::names::owner_from_qn;
+use cgg_lang::plugins::include_path::{DYNAMIC_DIR_KIND, OWN_DIR_KIND};
 
 /// The cause of a resolution that scored `confidence` with `targets`
 /// callables, when nothing more specific is known: `None` at `high`, one
@@ -440,6 +441,11 @@ pub struct CrossFileOutput {
     /// ancestors declare it ([`self_call_doubts`]). The driver lowers
     /// them to `medium` (`guessed-type`).
     pub demoted: Vec<(CallableId, CallableId, u32)>,
+    /// Edges an earlier pass drew from a C++ member's bare call to a
+    /// function of its file that a member its class inherits hides
+    /// (`crate::cpp_scope`). The driver removes them; `edges` holds the
+    /// member.
+    pub retracted: Vec<(CallableId, CallableId, u32)>,
 }
 
 /// What a language calls the method a constructor call lands on.
@@ -479,7 +485,7 @@ fn call_operator_names(lang: &str) -> &'static [&'static str] {
 /// Store the bare type name: the owner index is keyed that way, and a
 /// base is written as `generic.ObjectListView` or `Handler<T>` as often
 /// as plainly.
-fn push_bare_base(slot: &mut Vec<String>, b: &str) {
+pub(crate) fn push_bare_base(slot: &mut Vec<String>, b: &str) {
     let bare = b.split(['<', '[']).next().unwrap_or(b).trim();
     let bare = bare.rsplit(['.', ':', '\\']).next().unwrap_or(bare);
     if !bare.is_empty() && !slot.iter().any(|x| x == bare) {
@@ -1700,6 +1706,22 @@ pub fn resolve(
                 .map(|c| (e.src, e.site_byte, c.simple_name.clone()))
         })
         .collect();
+    // C++: what the bare calls of members bound in their own file, by
+    // caller and site.
+    let mut cpp_intra: HashMap<(CallableId, u32), Vec<CallableId>> = HashMap::new();
+    for e in &graph.edges {
+        if matches!(e.via, Via::Direct)
+            && graph
+                .callables
+                .get(&e.src)
+                .is_some_and(|n| n.language == "cpp")
+        {
+            cpp_intra
+                .entry((e.src, e.site_byte))
+                .or_default()
+                .push(e.dst);
+        }
+    }
     let mut out = CrossFileOutput::default();
     let _sp_idx = cgg_core::profile::span("xfile::index-build");
     let resolver_id = ResolverId::new("cross-file:imports");
@@ -2133,6 +2155,8 @@ pub fn resolve(
                     Some((_, owner)) => owner,
                     None => continue,
                 }
+            } else if f.language == "cpp" {
+                cpp_class_name(&c.class_qn)
             } else {
                 match c.class_qn.rsplit('.').next() {
                     Some(owner) => owner,
@@ -2475,22 +2499,32 @@ pub fn resolve(
         .copied()
         .collect();
 
-    // C++: what each type alias (`using Base = Real;`, `typedef`) names,
-    // by its last segment, every file's reading kept.
-    let mut cpp_aliases: HashMap<String, Vec<String>> = HashMap::new();
+    let cpp_tables = crate::cpp_scope::CppTables::build(facts, |f, i| {
+        let d = &f.definitions[i];
+        callables_by_span
+            .get(&(f.file, d.start_byte, d.end_byte))
+            .copied()
+    });
+    let mut cpp_class_index = crate::cpp_construct::ClassIndex::new();
     for f in facts.iter().filter(|f| f.language == "cpp") {
-        for a in &f.type_aliases {
-            let t = a.replacement.split('<').next().unwrap_or(&a.replacement);
-            let t = t.rsplit("::").next().unwrap_or(t).trim();
-            if t.is_empty() || t == a.name {
-                continue;
-            }
-            let slot = cpp_aliases.entry(a.name.clone()).or_default();
-            if !slot.iter().any(|x| x == t) {
-                slot.push(t.to_string());
-            }
+        for c in &f.classes {
+            let path = crate::cpp_scope::named_scopes(&c.class_qn);
+            let bare = path.rsplit("::").next().unwrap_or(&path).to_string();
+            cpp_class_index
+                .entry(bare)
+                .or_default()
+                .push((path, f.file));
         }
     }
+    let using_by_file: HashMap<FileId, &[cgg_core::CppUsing]> = facts
+        .iter()
+        .filter(|f| !f.cpp_using.is_empty())
+        .map(|f| (f.file, f.cpp_using.as_slice()))
+        .collect();
+    let cpp_scope = crate::cpp_scope::CppScope {
+        graph,
+        tables: &cpp_tables,
+    };
 
     // C family: each declaration `unify_declarations` merged into bodies
     // elsewhere, by declaring file, with those bodies as callables (a
@@ -2665,6 +2699,7 @@ pub fn resolve(
     // onto a workspace callable (FINDINGS A1; see `heads`).
     let vocab = crate::heads::WorkspaceVocab::build(graph, facts);
     let cs_file_scoped = CsFileScopedTypes::build(facts);
+    let cs_types = crate::cs_types::CsTypes::build(facts);
     // Import → file, for calls written through a workspace module
     // (FINDINGS A4/A5; see `modules`).
     let modix = crate::modules::ModuleIndex::build(graph, facts, &vocab);
@@ -2678,6 +2713,7 @@ pub fn resolve(
     drop(_sp_idx);
     let _sp_loop = cgg_core::profile::span("xfile::parallel-loop");
     let sql_routines = crate::sql_names::SqlRoutines::build(facts, &callables_by_span);
+    let jvm_names = jvm_declared_names(facts);
     let resolve_file = |facts: &FileFacts, file_has_scoped: bool| -> CrossFileOutput {
         if facts.language == "sql" {
             return crate::sql_names::resolve_file(
@@ -2692,12 +2728,25 @@ pub fn resolve(
             let _sp_file = cgg_core::profile::span("xfile::per-file");
             let mut out = CrossFileOutput::default();
             let lang = facts.language.clone();
-            // PHP: `$this-><name>` of every property with a written type.
+            // PHP: `$this-><name>` of every property with a written type, or
+            // built from an outside class.
             let php_typed_fields: std::collections::HashSet<&str> = facts
                 .local_types
                 .iter()
                 .filter(|_| lang == "php")
                 .map(|lt| lt.var_name.as_str())
+                // A property built from a class the tree does not declare
+                // holds a library's object.
+                .chain(
+                    facts
+                        .php_built_fields
+                        .iter()
+                        .filter(|(_, class)| {
+                            let bare = class.rsplit('\\').next().unwrap_or(class);
+                            !known_owners.contains(&(lang.clone(), bare.to_string()))
+                        })
+                        .map(|(field, _)| field.as_str()),
+                )
                 .collect();
             // Zig: an `@import` bound to no name of its own
             // (`const f = @import("x.zig").f;`) still makes the file one
@@ -2827,7 +2876,7 @@ pub fn resolve(
                             }
                             // Java `import static a.b.C.*;`: every static
                             // member of `C` is in scope unqualified.
-                            if lang == "java" && src == "*" {
+                            if matches!(lang.as_str(), "java" | "groovy") && src == "*" {
                                 unqualified_prefixes.push(module.to_string());
                                 continue;
                             }
@@ -3119,6 +3168,26 @@ pub fn resolve(
                                 &mut include_visited,
                             );
                         }
+                    }
+                    OWN_DIR_KIND => {
+                        collect_own_dir_include(
+                            imp.path.trim(),
+                            facts,
+                            &include_by_exact,
+                            &include_by_last,
+                            &mut direct_imports,
+                            &mut include_visited,
+                        );
+                    }
+                    DYNAMIC_DIR_KIND => {
+                        collect_dynamic_include(
+                            imp.path.trim(),
+                            facts,
+                            &include_by_exact,
+                            &include_by_last,
+                            &mut direct_imports,
+                            &mut include_visited,
+                        );
                     }
                     "require" => {
                         // Ruby: `require './helper'`
@@ -3671,6 +3740,8 @@ pub fn resolve(
                 }
             }
 
+            package_import_names(facts, &jvm_names, &mut direct_imports);
+
             // Compute "scoped candidates": for each unqualified_prefix,
             // collect the callables defined in files whose path matches
             // the prefix (e.g. `Text.Pandoc` matches `*/Text/Pandoc.hs`).
@@ -3765,6 +3836,96 @@ pub fn resolve(
             }
 
             drop(_sp_imports);
+            // C++: the constructors its declarations and `new`s run. A
+            // `new` settled here is not read again as a reference.
+            let mut constructed: std::collections::HashSet<(u32, &str)> =
+                std::collections::HashSet::new();
+            if !facts.constructions.is_empty() {
+                let made = crate::cpp_construct::Constructions {
+                    graph,
+                    scope: &cpp_scope,
+                    classes: &cpp_class_index,
+                    by_owner_method: &by_owner_method,
+                    signatures: &signatures,
+                    nearness: &|f| {
+                        if f == facts.file {
+                            Some(u8::MAX)
+                        } else {
+                            file_mods.includes.get(&f).copied()
+                        }
+                    },
+                    doubtful: &|f| file_mods.uncertain_includes.contains(&f),
+                };
+                for c in &facts.constructions {
+                    let bare = c.type_name.rsplit("::").next().unwrap_or(&c.type_name);
+                    let src =
+                        enclosing_callable_id(&callables_by_span, facts, c.site_byte);
+                    if src.is_some_and(|s| {
+                        intra_bound_sites.contains(&(s, c.site_byte, bare.to_string()))
+                    }) {
+                        continue;
+                    }
+                    let caller_qn = src
+                        .and_then(|s| graph.callables.get(&s))
+                        .map(|n| n.qualified_name.as_str());
+                    let Some((targets, confidence)) = made.resolve(c, caller_qn) else {
+                        continue;
+                    };
+                    if targets.len() > fanout_cap {
+                        continue;
+                    }
+                    constructed.insert((c.site_byte, bare));
+                    let Some(src) = src else {
+                        out.top_level.push(crate::factories::TopLevelBinding {
+                            file: facts.file,
+                            site_byte: c.site_byte,
+                            site_line: c.site_line,
+                            name: bare.to_string(),
+                            targets,
+                            confidence,
+                            bound: true,
+                            exclusive: true,
+                        });
+                        continue;
+                    };
+                    let uncertain = (confidence != Confidence::High)
+                        .then_some(cgg_core::graph::Uncertainty::Candidates);
+                    for dst in targets.into_iter().filter(|d| *d != src) {
+                        out.edges.push(CallEdge {
+                            src,
+                            dst,
+                            site_line: c.site_line,
+                            site_byte: c.site_byte,
+                            confidence,
+                            via: Via::Direct,
+                            resolver: ResolverId::new("cross-file:construction"),
+                            weight: 1,
+                            uncertain,
+                        });
+                    }
+                }
+            }
+
+            // C++: the `using`s written here or in the include closure.
+            let mut cpp_using: Vec<&cgg_core::CppUsing> = Vec::new();
+            if lang == "cpp" && !using_by_file.is_empty() {
+                let mut files: Vec<FileId> = file_mods.includes.keys().copied().collect();
+                files.push(facts.file);
+                files.sort_unstable();
+                files.dedup();
+                for f in files {
+                    let written =
+                        using_by_file.get(&f).into_iter().flat_map(|u| u.iter());
+                    cpp_using
+                        .extend(written.filter(|u| f == facts.file || u.block.is_none()));
+                }
+            }
+            let cpp_rooted: std::collections::HashSet<(u32, &str)> = facts
+                .cpp_rooted
+                .iter()
+                .map(|(b, n)| (*b, n.as_str()))
+                .collect();
+
             let _sp_refs = cgg_core::profile::span("xfile::ref-loop");
             for (ri, r, macro_body) in facts
                 .references
@@ -3802,6 +3963,12 @@ pub fn resolve(
                 let enclosing =
                     enclosing_callable_id(&callables_by_span, facts, r.site_byte);
 
+                if is_bare_call(r)
+                    && constructed.contains(&(r.site_byte, r.name.as_str()))
+                {
+                    continue;
+                }
+
                 // The intra-file pass already settled this NAME at this
                 // call site — do not let cross-file re-open it under a
                 // different candidate for the same name (see
@@ -3813,10 +3980,68 @@ pub fn resolve(
                 // tree-sitter gives the same `site_byte` — are not
                 // conflated: binding `classifier` must not suppress
                 // `classify` at the identical byte.
+                let rooted = cpp_rooted.contains(&(r.site_byte, r.name.as_str()));
+                // C++: what the intra-file pass bound, when a name the
+                // includes bring is found before it, and that name.
+                let mut hidden: Vec<CallableId> = Vec::new();
+                let mut hiding: Vec<CallableId> = Vec::new();
                 if let Some(src) = enclosing
                     && intra_bound_sites.contains(&(src, r.site_byte, r.name.clone()))
                 {
-                    continue;
+                    if lang == "cpp"
+                        && !macro_body
+                        && !rooted
+                        && is_bare_call(r)
+                        && direct_imports.contains_key(&r.name)
+                        && let Some(bound) = cpp_intra.get(&(src, r.site_byte))
+                    {
+                        let named = |c: &CallableId| {
+                            graph
+                                .callables
+                                .get(c)
+                                .is_some_and(|n| n.simple_name == r.name)
+                        };
+                        hidden = bound.iter().copied().filter(named).collect();
+                        let mut all = hidden.clone();
+                        let brought = direct_imports.get(&r.name);
+                        all.extend(
+                            by_simple
+                                .get(&(lang.clone(), r.name.clone()))
+                                .into_iter()
+                                .flatten()
+                                .copied()
+                                .filter(|c| {
+                                    !bound.contains(c)
+                                        && graph.callables.get(c).is_some_and(|n| {
+                                            file_mods.includes.contains_key(&n.file)
+                                                || brought.is_some_and(|q| {
+                                                    q.contains(&n.qualified_name)
+                                                })
+                                        })
+                                }),
+                        );
+                        if all.len() > hidden.len()
+                            && let Some(found) = cpp_scope.lookup(
+                                &crate::cpp_scope::NameCall {
+                                    caller: src,
+                                    site: r.site_byte,
+                                    arity: r.arity,
+                                    using: &cpp_using,
+                                },
+                                &all,
+                            )
+                            && !found.doubt
+                            // What was bound may be its definition, read
+                            // in the wrong scope (`#if` around a brace).
+                            && !found.cids.iter().all(|c| cpp_scope.is_bodiless(*c))
+                            && !hidden.iter().any(|c| found.cids.contains(c))
+                        {
+                            hiding = found.cids;
+                        }
+                    }
+                    if hiding.is_empty() {
+                        continue;
+                    }
                 }
 
                 // Value references (`register(handler)`) resolve by name,
@@ -4222,6 +4447,7 @@ pub fn resolve(
                             &file_mods,
                             &libix,
                             &phpix,
+                            &cs_types,
                             &scala_wild,
                             &qn_collisions,
                             &multi_file_qns,
@@ -4284,6 +4510,70 @@ pub fn resolve(
                         }
                     }
                 };
+                // C++: the scopes around the caller decide which of the
+                // names the include closure brings is meant.
+                let mut adl_open = false;
+                let resolved =
+                    if !hiding.is_empty() {
+                        out.retracted.extend(enclosing.iter().flat_map(|src| {
+                            hidden.iter().map(|d| (*src, *d, r.site_byte))
+                        }));
+                        Some(hiding)
+                    } else if lang != "cpp" {
+                        resolved
+                    } else if rooted {
+                        let found = resolved.map(|cids| {
+                            cpp_scope.rooted(&r.receiver_hint, &cpp_using, &cids)
+                        });
+                        if let Some([one]) = found.as_deref()
+                            && cpp_scope.is_at(*one, &r.receiver_hint)
+                        {
+                            module_certain = import_binding_certain(
+                                graph,
+                                *one,
+                                facts.file,
+                                &qn_collisions,
+                                &by_simple,
+                                &file_mods,
+                            );
+                        }
+                        found.filter(|cids| !cids.is_empty())
+                    } else if let (Some(cids), Some(src)) = (&resolved, enclosing)
+                        && r.receiver_hint == "this"
+                        && let Some(members) = cpp_scope.of_this(src, cids)
+                    {
+                        module_certain = members.len() == 1
+                            && import_binding_certain(
+                                graph,
+                                members[0],
+                                facts.file,
+                                &qn_collisions,
+                                &by_simple,
+                                &file_mods,
+                            );
+                        Some(members)
+                    } else if let (Some(cids), Some(src)) = (&resolved, enclosing)
+                        && !by_name
+                        && is_bare_call(r)
+                        && let Some(mut found) = cpp_scope.lookup(
+                            &crate::cpp_scope::NameCall {
+                                caller: src,
+                                site: r.site_byte,
+                                arity: r.arity,
+                                using: &cpp_using,
+                            },
+                            cids,
+                        )
+                    {
+                        if found.in_class {
+                            let overrides = cpp_scope.unseen_overrides(cids, &found.cids);
+                            found.cids.extend(overrides);
+                        }
+                        adl_open = found.doubt;
+                        (!found.cids.is_empty()).then_some(found.cids)
+                    } else {
+                        resolved
+                    };
                 // Go: a receiver whose declared type is a dependency's.
                 let resolved = match facts.dep_receivers.get(&ri) {
                     None => resolved,
@@ -4590,6 +4880,7 @@ pub fn resolve(
                                     &file_mods,
                                     &libix,
                                     &phpix,
+                                    &cs_types,
                                     &scala_wild,
                                     &qn_collisions,
                                     &multi_file_qns,
@@ -4914,7 +5205,7 @@ pub fn resolve(
                                         caller_qn,
                                         &n.qualified_name,
                                         &bases_by_owner,
-                                        &cpp_aliases,
+                                        cpp_tables.aliases(),
                                     )
                             })
                     });
@@ -4967,7 +5258,7 @@ pub fn resolve(
                     {
                         Confidence::Medium
                     }
-                    _ if member_out_of_scope => Confidence::Medium,
+                    _ if member_out_of_scope || adl_open => Confidence::Medium,
                     // Looked up by its exact name in the one module the
                     // call is written through, or bound by structure alone
                     // (`CertainCtx`) — through a receiver whose type is
@@ -5103,6 +5394,7 @@ pub fn resolve(
                         Some(Uncertainty::NameOnly)
                     }
                     _ if member_out_of_scope => Some(Uncertainty::OutOfScope),
+                    _ if adl_open => Some(Uncertainty::Candidates),
                     // A declaration's body and the macro of its name in the
                     // other branch of the chain holding it.
                     Some(cids)
@@ -5398,14 +5690,19 @@ pub fn resolve(
         .par_iter()
         .map(|facts| match scoped_import_views(facts) {
             None => resolve_file(facts, false),
-            Some(views) => {
+            Some(mut views) => {
                 let mut out = CrossFileOutput::default();
+                // A declaration's construction reads no import: once.
+                for v in views.iter_mut().skip(1) {
+                    v.constructions.clear();
+                }
                 for view in &views {
                     let mut o = resolve_file(view, true);
                     out.edges.append(&mut o.edges);
                     out.unresolved.append(&mut o.unresolved);
                     out.fanout_sets.append(&mut o.fanout_sets);
                     out.top_level.append(&mut o.top_level);
+                    out.retracted.append(&mut o.retracted);
                 }
                 out
             }
@@ -5416,6 +5713,14 @@ pub fn resolve(
         out.unresolved.append(&mut o.unresolved);
         out.fanout_sets.append(&mut o.fanout_sets);
         out.top_level.append(&mut o.top_level);
+        out.retracted.append(&mut o.retracted);
+    }
+    // A hidden function goes only where the member that hides it came in.
+    if !out.retracted.is_empty() {
+        let replaced: std::collections::HashSet<(CallableId, u32)> =
+            out.edges.iter().map(|e| (e.src, e.site_byte)).collect();
+        out.retracted
+            .retain(|(src, _, site)| replaced.contains(&(*src, *site)));
     }
 
     // The facade/delegatee narrowing (`RECEIVER_METHOD_LANGS`), over the merged
@@ -5519,15 +5824,23 @@ pub fn resolve(
         // Every language with a `self`/`this` receiver or a bare call
         // reaching members, not only the Java/C# classes
         // `derived_by_base` keeps for bare calls.
+        add_side_recorded_bases(facts, &mut bases_by_owner);
         let derived_by_any_base = derived_index_for(&bases_by_owner, |lang| {
             crate::intra_file::self_receiver_reaches_bases(lang, "self")
                 || crate::intra_file::self_receiver_reaches_bases(lang, "this")
                 || BARE_MEMBER_DISPATCH_LANGS.contains(&lang)
+                || SELF_SITE_ONLY_LANGS.contains(&lang)
         });
+        let retracted: std::collections::HashSet<(CallableId, CallableId, u32)> =
+            out.retracted.iter().copied().collect();
         let doubts = self_call_doubts(
             graph,
             facts,
-            graph.edges.iter().chain(out.edges.iter()),
+            graph
+                .edges
+                .iter()
+                .filter(|e| !retracted.contains(&(e.src, e.dst, e.site_byte)))
+                .chain(out.edges.iter()),
             &by_owner_method,
             &bases_by_owner,
             &derived_by_any_base,
@@ -5623,6 +5936,117 @@ const BARE_MEMBER_DISPATCH_LANGS: &[&str] = &[
     "java", "apex", "csharp", "kotlin", "groovy", "scala", "swift", "dart", "ruby", "cpp",
 ];
 
+/// Languages whose call through the instance (`[self m]`, `$self->m`,
+/// `$this.M()`, F#'s `x.M()` in `member x.C`) dispatches on the run-time
+/// type, read by [`self_call_doubts`] only: a bare call there never
+/// reaches a member, and the inherited lookup is not
+/// [`crate::intra_file::self_receiver_reaches_bases`]'s.
+const SELF_SITE_ONLY_LANGS: &[&str] = &["objc", "perl", "powershell", "fsharp"];
+
+/// Whether `r` calls a member of the calling object in one of the
+/// languages of [`SELF_SITE_ONLY_LANGS`]. F# names its instance per member
+/// (`member x.C`), read from `instances` ([`fsharp_instances`]).
+fn self_site_only(
+    lang: &str,
+    r: &cgg_core::RefRecord,
+    instances: &[(u32, u32, &str)],
+) -> bool {
+    match lang {
+        "objc" => r.receiver_hint == "self",
+        "perl" => r.invocant,
+        "powershell" => r.receiver_hint.eq_ignore_ascii_case("this"),
+        "fsharp" => {
+            !r.receiver_hint.is_empty()
+                && instances.iter().any(|&(s, e, name)| {
+                    s <= r.site_byte && r.site_byte < e && name == r.receiver_hint
+                })
+        }
+        _ => false,
+    }
+}
+
+/// `(start, end, instance name)` of every F# member of `f`: `x` of
+/// `override x.M() = …`. Empty for another language.
+fn fsharp_instances(f: &FileFacts) -> Vec<(u32, u32, &str)> {
+    if f.language != "fsharp" {
+        return Vec::new();
+    }
+    f.definitions
+        .iter()
+        .filter_map(|d| {
+            let member = format!(".{}", d.simple_name);
+            let head = &d.signature_hint[..d.signature_hint.find(&member)?];
+            let name = head
+                .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+                .next()?;
+            (!name.is_empty()).then_some((d.start_byte, d.end_byte, name))
+        })
+        .collect()
+}
+
+/// Perl's bases by full package name, for [`perl_derives`].
+fn perl_packages(facts: &[FileFacts]) -> HashMap<&str, Vec<&str>> {
+    let mut out: HashMap<&str, Vec<&str>> = HashMap::new();
+    for f in facts.iter().filter(|f| f.language == "perl") {
+        for i in f.imports.iter().filter(|i| i.kind == "perl-isa") {
+            out.entry(i.alias.trim()).or_default().push(i.path.trim());
+        }
+    }
+    out
+}
+
+/// Whether the package of `sub` derives from the package of `caller`:
+/// [`overrides_below`] matches packages by their last segment, which
+/// several packages may share (`A::Base`, `B::Base`).
+fn perl_derives(isa: &HashMap<&str, Vec<&str>>, sub: &str, caller: &str) -> bool {
+    let pkg = |qn| crate::names::split_last_segment(qn).map(|(p, _)| p);
+    let (Some(start), Some(want)) = (pkg(sub), pkg(caller)) else {
+        return false;
+    };
+    let mut seen = std::collections::HashSet::from([start]);
+    let mut stack = vec![start];
+    while let Some(p) = stack.pop() {
+        for b in isa.get(p).into_iter().flatten() {
+            if *b == want {
+                return true;
+            }
+            if seen.insert(b) {
+                stack.push(b);
+            }
+        }
+    }
+    false
+}
+
+/// Bases recorded beside the definitions, for [`self_call_doubts`] alone:
+/// Objective-C superclasses (often written in a header another plugin
+/// reads) and Perl's `use parent` / `@ISA`. Added after every edge is
+/// resolved, so no lookup of the resolver reads them.
+fn add_side_recorded_bases(
+    facts: &[FileFacts],
+    bases_by_owner: &mut HashMap<(String, String), Vec<String>>,
+) {
+    for f in facts {
+        for (class, superclass) in crate::dispatch::objc_superclasses(f) {
+            let slot = bases_by_owner
+                .entry(("objc".to_string(), class.to_string()))
+                .or_default();
+            push_bare_base(slot, superclass);
+        }
+        if f.language != "perl" {
+            continue;
+        }
+        for i in f.imports.iter().filter(|i| i.kind == "perl-isa") {
+            let owner = i.alias.rsplit("::").next().unwrap_or(&i.alias);
+            let base = i.path.rsplit("::").next().unwrap_or(&i.path);
+            let slot = bases_by_owner
+                .entry(("perl".to_string(), owner.to_string()))
+                .or_default();
+            push_bare_base(slot, base);
+        }
+    }
+}
+
 /// One `high` edge [`self_call_doubts`] lowers: its key, its site's line,
 /// and the overrides below the caller's class the call can dispatch to.
 struct SelfCallDoubt {
@@ -5634,7 +6058,8 @@ struct SelfCallDoubt {
 /// Whether a member is dispatched on the run-time type, read from its
 /// declaration: never a `private` or `static` one (a subclass's
 /// same-named member hides it), in C# only a `virtual`, `abstract` or
-/// `override` one (or an interface member), in C++ only a `virtual` one
+/// `override` one (or an interface member), in F# only an `abstract`,
+/// `default` or `override` one, in C++ only a `virtual` one
 /// (or one an override below names with `override`).
 fn dispatched_member(
     graph: &Graph,
@@ -5657,6 +6082,9 @@ fn dispatched_member(
                 .any(|w| matches!(w.as_str(), "virtual" | "abstract" | "override"))
                 || dst.attributes.iter().any(|a| a == "abstract")
         }
+        "fsharp" => w
+            .iter()
+            .any(|w| matches!(w.as_str(), "abstract" | "default" | "override")),
         "cpp" => {
             dst.attributes
                 .iter()
@@ -5690,7 +6118,9 @@ fn self_call_doubts<'e>(
     // `true` for a bare site, whose callee must be a member the calling
     // class declares or inherits.
     let mut sites: HashMap<(FileId, u32, &str), bool> = HashMap::new();
+    let perl_isa = perl_packages(facts);
     for f in facts {
+        let instances = fsharp_instances(f);
         let bare_lang = BARE_MEMBER_DISPATCH_LANGS.contains(&f.language.as_str());
         for r in &f.references {
             if crate::intra_file::self_receiver_reaches_bases(
@@ -5698,6 +6128,7 @@ fn self_call_doubts<'e>(
                 &r.receiver_hint,
             ) || matches!(f.language.as_str(), "scala" | "cpp" | "apex")
                 && r.receiver_hint == "this"
+                || self_site_only(&f.language, r, &instances)
             {
                 sites.insert((f.file, r.site_byte, r.name.as_str()), false);
             } else if bare_lang
@@ -5783,6 +6214,24 @@ fn self_call_doubts<'e>(
         )
         .into_iter()
         .filter(|c| *c != e.dst)
+        .filter(|c| {
+            lang != "perl"
+                || graph
+                    .callables
+                    .get(c)
+                    .is_some_and(|n| perl_derives(&perl_isa, &n.qualified_name, cur))
+        })
+        // Objective-C methods are named by their first keyword; only the
+        // same selector overrides.
+        .filter(|c| {
+            lang != "objc"
+                || graph.callables.get(c).is_none_or(|n| {
+                    crate::dispatch::same_objc_selector(
+                        &n.signature_hint,
+                        &dst.signature_hint,
+                    )
+                })
+        })
         .collect();
         if !dispatched_member(graph, dst, &overrides) {
             continue;
@@ -5833,6 +6282,11 @@ fn scoped_import_views(facts: &FileFacts) -> Option<Vec<FileFacts>> {
             .filter(|&n| facts.imports[n].visible_at(r.site_byte))
             .collect();
         groups.entry(key).or_default().push(r.clone());
+    }
+    // Every call site sees every import (a file whose `using`s stand in its
+    // one namespace): the file as it is.
+    if groups.len() == 1 && groups.contains_key(&scoped) {
+        return None;
     }
     let visible = |key: &Vec<usize>, n: usize| {
         facts.imports[n].scope.is_none() || key.binary_search(&n).is_ok()
@@ -5935,12 +6389,16 @@ fn cpp_virtual_dispatch(
                     .entry((f.language.clone(), owner.to_string()))
                     .or_default();
                 for b in &d.base_types {
-                    let bare = b.split(['<', '[']).next().unwrap_or(b).trim();
-                    let bare = bare.rsplit(['.', ':', '\\']).next().unwrap_or(bare);
-                    if !bare.is_empty() && !slot.iter().any(|x| x == bare) {
-                        slot.push(bare.to_string());
-                    }
+                    push_bare_base(slot, b);
                 }
+            }
+        }
+        for c in f.classes.iter().filter(|c| !c.base_types.is_empty()) {
+            let slot = bases_by_owner
+                .entry((f.language.clone(), cpp_class_name(&c.class_qn).to_string()))
+                .or_default();
+            for b in &c.base_types {
+                push_bare_base(slot, b);
             }
         }
         for t in &f.member_ptr_takes {
@@ -6495,6 +6953,104 @@ fn starlark_load_target<'a>(
         }
     }
     StarlarkLoad::Nothing
+}
+
+/// How deep a shell-style include's own includes are followed.
+const SOURCE_DEPTH: u8 = 4;
+
+/// The file an include names relative to its own file
+/// ([`cgg_lang::plugins::include_path::OWN_DIR_KIND`]). When no file is
+/// there the directory is another script's (`$0` in a sourced library),
+/// and the path is a guess like any other variable's.
+fn collect_own_dir_include(
+    path: &str,
+    includer: &FileFacts,
+    include_by_exact: &HashMap<&std::path::Path, &FileFacts>,
+    include_by_last: &IncludeByLast<'_>,
+    direct_imports: &mut HashMap<String, Vec<String>>,
+    closure: &mut IncludeClosure,
+) {
+    let dir = includer.path.parent().unwrap_or(std::path::Path::new(""));
+    let full = normalize_lexically(&dir.join(path));
+    let mut target = include_by_exact.get(full.as_path());
+    // `Import-Module "$PSScriptRoot\M"` is `M.psm1` or the module directory
+    // `M`; a manifest's functions are its module's.
+    if includer.language == "powershell"
+        && target.is_none_or(|f| f.path.extension().is_some_and(|e| e == "psd1"))
+        && let Some(stem) = full.file_stem()
+    {
+        let module = std::path::Path::new(stem).with_extension("psm1");
+        target = include_by_exact
+            .get(full.with_extension("psm1").as_path())
+            .or_else(|| include_by_exact.get(full.join(module).as_path()))
+            .or(target);
+    }
+    if let Some(target) = target {
+        expand_include(
+            target,
+            include_by_exact,
+            include_by_last,
+            direct_imports,
+            SOURCE_DEPTH,
+            closure,
+        );
+        return;
+    }
+    collect_dynamic_include(
+        path.trim_start_matches("./").trim_start_matches("../"),
+        includer,
+        include_by_exact,
+        include_by_last,
+        direct_imports,
+        closure,
+    );
+}
+
+/// The file an include whose directory is a variable names
+/// ([`cgg_lang::plugins::include_path::DYNAMIC_DIR_KIND`]): the literal
+/// rest of the path under the nearest directory above the includer that
+/// holds it, else the files of the tree ending in it, when they are few.
+/// Always a guess: a binding into the file is `medium`.
+fn collect_dynamic_include(
+    path: &str,
+    includer: &FileFacts,
+    include_by_exact: &HashMap<&std::path::Path, &FileFacts>,
+    include_by_last: &IncludeByLast<'_>,
+    direct_imports: &mut HashMap<String, Vec<String>>,
+    closure: &mut IncludeClosure,
+) {
+    let path = std::path::Path::new(path);
+    let near = includer
+        .path
+        .ancestors()
+        .skip(1)
+        .find_map(|d| include_by_exact.get(d.join(path).as_path()));
+    let targets: Vec<&FileFacts> = match near {
+        Some(f) => vec![f],
+        None => path
+            .file_name()
+            .and_then(|last| include_by_last.get(last))
+            .into_iter()
+            .flatten()
+            .filter(|f| f.path.ends_with(path))
+            .copied()
+            .collect(),
+    };
+    if targets.len() > DEFAULT_FANOUT_CAP {
+        return;
+    }
+    let outer = std::mem::replace(&mut closure.guessing, true);
+    for target in targets {
+        expand_include(
+            target,
+            include_by_exact,
+            include_by_last,
+            direct_imports,
+            SOURCE_DEPTH,
+            closure,
+        );
+    }
+    closure.guessing = outer;
 }
 
 /// Collect definitions from an included header file and add them as
@@ -8981,7 +9537,8 @@ fn unique_owner_names(graph: &Graph) -> std::collections::HashSet<(String, Strin
 /// reads from class declarations: from `ClassDecl` records, or from
 /// `class-bases` view refs (`cgg_lang::plugins::CLASS_BASES_KIND`, simple
 /// names, a Swift full path).
-const MEMBERLESS_CLASS_DECL_LANGS: &[&str] = &["java", "csharp", "kotlin", "python"];
+const MEMBERLESS_CLASS_DECL_LANGS: &[&str] =
+    &["java", "csharp", "kotlin", "python", "cpp"];
 const MEMBERLESS_CLASS_VIEW_LANGS: &[&str] =
     &["javascript", "typescript", "dart", "swift"];
 
@@ -8997,7 +9554,7 @@ fn unique_owner_names_with(
 ) -> std::collections::HashSet<(String, String)> {
     // One declaration site: an owner path, and the file or directory
     // where the language needs one (see above).
-    type Site<'g> = (&'g str, Option<&'g std::path::Path>);
+    type Site<'g> = (std::borrow::Cow<'g, str>, Option<&'g std::path::Path>);
     fn site_of<'g>(
         graph: &'g Graph,
         lang: &str,
@@ -9006,11 +9563,16 @@ fn unique_owner_names_with(
     ) -> Site<'g> {
         let file_path = || graph.files.get(&file).map(|f| f.path.as_path());
         match lang {
-            "java" | "kotlin" | "groovy" | "python" | "cpp" | "ruby" | "objc" => {
-                (path, None)
+            // An out-of-line member spells its class's template arguments
+            // (`Box<T>::get`), the class itself does not.
+            "cpp" if path.contains('<') => {
+                (crate::cpp_scope::without_template_args(path).into(), None)
             }
-            "go" | "csharp" => (path, file_path().and_then(|p| p.parent())),
-            _ => (path, file_path()),
+            "java" | "kotlin" | "groovy" | "python" | "cpp" | "ruby" | "objc" => {
+                (path.into(), None)
+            }
+            "go" | "csharp" => (path.into(), file_path().and_then(|p| p.parent())),
+            _ => (path.into(), file_path()),
         }
     }
     fn note<'g>(
@@ -9024,7 +9586,7 @@ fn unique_owner_names_with(
                 v.insert(Some(site));
             }
             std::collections::hash_map::Entry::Occupied(mut o) => {
-                if o.get().is_some_and(|s| s != site) {
+                if o.get().as_ref().is_some_and(|s| *s != site) {
                     o.insert(None);
                 }
             }
@@ -9042,7 +9604,10 @@ fn unique_owner_names_with(
         let path =
             crate::names::split_last_segment(&c.qualified_name).map_or("", |(p, _)| p);
         let site: Site<'_> = if lang == "rust" {
-            (c.qualified_name.split("::").next().unwrap_or(""), None)
+            (
+                c.qualified_name.split("::").next().unwrap_or("").into(),
+                None,
+            )
         } else {
             site_of(graph, lang, path, c.file)
         };
@@ -9062,7 +9627,11 @@ fn unique_owner_names_with(
             continue;
         };
         for path in decls {
-            let owner = path.rsplit(['.', ':']).next().unwrap_or(path);
+            let owner = if lang == "cpp" {
+                cpp_class_name(path)
+            } else {
+                path.rsplit(['.', ':']).next().unwrap_or(path)
+            };
             if owner.is_empty() || owned_in_file.contains(&(f.file, owner)) {
                 continue;
             }
@@ -9073,6 +9642,37 @@ fn unique_owner_names_with(
         .filter(|(_, v)| v.is_some())
         .map(|((l, o), _)| (l.to_string(), o.to_string()))
         .collect()
+}
+
+/// A call written with a name and nothing before it.
+fn is_bare_call(r: &cgg_core::RefRecord) -> bool {
+    r.receiver_hint.is_empty() && !r.dot_call && !r.value_ref && !r.path_receiver
+}
+
+/// The name of a C++ class as its members' owner reads
+/// (`names::owner_from_qn`): the last segment of its path, template
+/// arguments dropped (`a::Box<b::T>` → `Box`).
+pub(crate) fn cpp_class_name(class_qn: &str) -> &str {
+    let mut depth = 0usize;
+    let mut start = 0;
+    let mut end = class_qn.len();
+    for (i, c) in class_qn.char_indices() {
+        match c {
+            '<' => {
+                if depth == 0 {
+                    end = i;
+                }
+                depth += 1;
+            }
+            '>' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 => {
+                start = i + 1;
+                end = class_qn.len();
+            }
+            _ => {}
+        }
+    }
+    class_qn[start..end].trim()
 }
 
 /// What the tree says about owners (types, classes, modules), for judging
@@ -9551,30 +10151,6 @@ impl LeanImports {
     }
 }
 
-/// A PowerShell wildcard (`*`, `?`) against a name, ignoring ASCII case.
-fn ps_wildcard_matches(pattern: &str, name: &str) -> bool {
-    let p: Vec<char> = pattern.to_ascii_lowercase().chars().collect();
-    let n: Vec<char> = name.to_ascii_lowercase().chars().collect();
-    let (mut pi, mut ni) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while ni < n.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
-            pi += 1;
-            ni += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some((pi, ni));
-            pi += 1;
-        } else if let Some((sp, sn)) = star {
-            pi = sp + 1;
-            ni = sn + 1;
-            star = Some((sp, sn + 1));
-        } else {
-            return false;
-        }
-    }
-    p[pi..].iter().all(|c| *c == '*')
-}
-
 /// What a module lets an importing file see, read run-wide: Perl
 /// packages' `@EXPORT`/`@EXPORT_OK`, PowerShell modules'
 /// `Export-ModuleMember` functions.
@@ -9640,7 +10216,9 @@ impl ExportLists {
         if lang == "powershell" {
             let (module, exported) = self.powershell.get(&n.file)?;
             let name = n.simple_name.as_str();
-            let visible = exported.iter().any(|p| ps_wildcard_matches(p, name));
+            let visible = exported
+                .iter()
+                .any(|p| cgg_lang::plugins::powershell::wildcard_matches(p, name));
             return (!visible).then(|| module.clone());
         }
         let sep = if lang == "haskell" { "." } else { "::" };
@@ -10689,6 +11267,8 @@ fn try_resolve_ref(
     libix: &crate::libscope::LibIndex<'_>,
     // PHP namespaces and `use` tables (WS14).
     phpix: &crate::libscope::PhpIndex,
+    // C#: which type a written name means where it is written.
+    cs_types: &crate::cs_types::CsTypes<'_>,
     // Scala: wildcard-imported objects and their bases (WS14).
     scala_wild: &std::collections::BTreeSet<String>,
     // Qualified names more than one callable carries; see `resolve`.
@@ -11764,7 +12344,17 @@ fn try_resolve_ref(
                     }
                     continue;
                 }
-                if let Some(cid) = lookup_with_reexports(lang, qn, by_qn, reexports) {
+                // Java `new Tool()` under `import a.Tool`: the constructor
+                // is `a.Tool.Tool`.
+                let hit =
+                    lookup_with_reexports(lang, qn, by_qn, reexports).or_else(|| {
+                        (lang == "java" && qn.rsplit('.').next() == Some(r.name.as_str()))
+                            .then(|| format!("{qn}.{}", r.name))
+                            .and_then(|ctor| {
+                                lookup_with_reexports(lang, &ctor, by_qn, reexports)
+                            })
+                    });
+                if let Some(cid) = hit {
                     for c in with_overloads(cid) {
                         if !cids.contains(&c) {
                             cids.push(c);
@@ -12148,7 +12738,26 @@ fn try_resolve_ref(
             || !module_aliases.is_empty()
             || !unqualified_prefixes.is_empty()
             || lang == "cmake";
-        if has_imports && !r.paren_less {
+        // Bash, PowerShell: a function of a file nothing here is seen to
+        // source (a plugin its host sources, a module loading every script
+        // of a directory) is called by name. Only the tree's one function
+        // of a name no program would have, and never a test's stand-in from
+        // production code.
+        let sourced_elsewhere = !has_imports
+            && match lang {
+                "bash" => r.name.contains(['_', ':']),
+                "powershell" => {
+                    r.name.contains('-') && !r.name.contains(['.', '\\', '/'])
+                }
+                _ => false,
+            }
+            && by_simple
+                .get(&(lang.to_string(), r.name.clone()))
+                .is_some_and(|c| {
+                    c.len() == 1
+                        && overrides_seen_from(graph, caller_file, c.clone()).len() == 1
+                });
+        if (has_imports || sourced_elsewhere) && !r.paren_less {
             let is_stdlib = cgg_core::stdlib::stdlib_names(lang)
                 .is_some_and(|s| s.contains(r.name.as_str()));
             // Kotlin Multiplatform: one `expect` declaration and its
@@ -12199,6 +12808,12 @@ fn try_resolve_ref(
                             )
                     })
                     .collect();
+                // A shell test file redefines the commands it mocks.
+                let cids = if matches!(lang, "bash" | "powershell") {
+                    overrides_seen_from(graph, caller_file, cids)
+                } else {
+                    cids
+                };
                 let cids = if cgg_core::same_family(lang, "c") {
                     let cids = c_declared_bodies_only(
                         graph,
@@ -12219,13 +12834,122 @@ fn try_resolve_ref(
             }
         }
     } else {
+        // Step 1z: C#, a receiver that names a type — the one the name
+        // means where it is written, not every type of the bare name.
+        let cs_named = (lang == "csharp"
+            && !r.retyped_receiver
+            && (r.typed_receiver
+                || r.receiver_hint.trim().starts_with(char::is_uppercase)
+                || r.receiver_hint.contains(['.', ':']))
+            && !heads.locals.shadows_receiver_head(r))
+        .then(|| cs_types.named(caller_file, r.site_byte, caller_qn, &r.receiver_hint));
+        if let Some(crate::cs_types::Named::One { path, others }) = &cs_named {
+            // Its own member, else the nearest inherited one.
+            let members = |ty: &str| -> Vec<CallableId> {
+                let bare = ty.rsplit('.').next().unwrap_or(ty);
+                by_owner_method
+                    .get(&(lang.to_string(), bare.to_string(), r.name.clone()))
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|c| {
+                        graph.callables.get(c).is_some_and(|n| {
+                            cs_types.owner_path(n.file, &n.qualified_name).as_deref()
+                                == Some(ty)
+                        })
+                    })
+                    .collect()
+            };
+            // Copies of one type (a sample's per project) are several
+            // files' declarations of one path: the calling file's own, or
+            // the nearest; none when two are equally near.
+            let in_caller_file = |cids: &[CallableId]| {
+                cids.iter().all(|c| {
+                    graph
+                        .callables
+                        .get(c)
+                        .is_some_and(|n| n.file == caller_file)
+                })
+            };
+            let nearest = |ty: &str, cids: Vec<CallableId>| -> Vec<CallableId> {
+                if cs_types.one_site(ty) {
+                    return cids;
+                }
+                let own: Vec<CallableId> = cids
+                    .iter()
+                    .copied()
+                    .filter(|c| in_caller_file(&[*c]))
+                    .collect();
+                if !own.is_empty() {
+                    return own;
+                }
+                nearest_class_copies(graph, &cids, caller_file).unwrap_or_default()
+            };
+            // One type, declared in one place, whose member one file
+            // carries.
+            let certain = |ty: &str, cids: &[CallableId]| {
+                others.is_empty()
+                    && !cert.weak_receiver
+                    && !cert.minified_caller()
+                    && (cs_types.one_site(ty) || in_caller_file(cids))
+                    && (cids.len() == 1
+                        || cert.arity_picks_overload
+                            && one_method(graph, cids, usize::MAX))
+            };
+            let all = members(path);
+            if !all.is_empty() {
+                let own = nearest(path, all);
+                *module_certain = !own.is_empty() && certain(path, &own);
+                return (!own.is_empty()).then_some(own);
+            }
+            let mut declaring = cs_types
+                .ancestors(path)
+                .into_iter()
+                .map(|a| (a, members(a)))
+                .filter(|(_, m)| !m.is_empty());
+            if let Some((base, cids)) = declaring.next() {
+                let cids = nearest(base, cids);
+                *module_certain = declaring.next().is_none()
+                    && !cs_types.bases_open(path)
+                    && cs_types.one_site(path)
+                    && !cids.is_empty()
+                    && certain(base, &cids);
+                return (!cids.is_empty()).then_some(cids);
+            }
+            // Nothing there by that name: the next scope's type may be the
+            // one written (`T` beside `T<U>`), a guess.
+            if let Some(cids) = others
+                .iter()
+                .map(|o| nearest(o, members(o)))
+                .find(|m| !m.is_empty())
+            {
+                return Some(cids);
+            }
+        }
+        // What the name means is settled, or it is no type in scope: the
+        // lookups by spelling below (a qualified name leaves out a
+        // file-scoped namespace) say nothing more.
+        let cs_settled = match &cs_named {
+            Some(crate::cs_types::Named::Unknown) => {
+                !r.receiver_hint.contains(['.', ':'])
+            }
+            Some(_) => true,
+            None => {
+                lang == "csharp"
+                    && r.retyped_receiver
+                    && multi_file_qns.contains(&(
+                        lang.to_string(),
+                        format!("{}.{}", r.receiver_hint.trim(), r.name),
+                    ))
+            }
+        };
         // Step 2: attribute call `mod.fn()` where `mod` is aliased.
         // receiver_hint is the full receiver expression (e.g., "mod"
         // or "mod.sub"). Take its first segment to match module alias.
         let first = r.receiver_hint.split(['.', ':']).next().unwrap_or("");
         if let Some(module) = module_aliases
             .get(first)
-            .filter(|_| !heads.locals.shadows_receiver_head(r))
+            .filter(|_| !cs_settled && !heads.locals.shadows_receiver_head(r))
         {
             // Rebuild the full target path. For `mod.fn()` with alias
             // `mod=helpers` -> `helpers.fn`. For `mod.sub.fn()` ->
@@ -12302,7 +13026,7 @@ fn try_resolve_ref(
                     && cert.anchored(rh, &[cid])
             }
         };
-        if !rh.is_empty() && !bare_qns {
+        if !rh.is_empty() && !bare_qns && !cs_settled {
             // Direct paths in both joiners.
             let direct_dot = format!("{rh}.{}", r.name);
             if let Some(cid) = lookup_with_reexports(lang, &direct_dot, by_qn, reexports)
@@ -12723,6 +13447,18 @@ fn try_resolve_ref(
                 // under `using System.IO` is `System.IO.Path`'s.
                 let cs_scoped = lang == "csharp" && !rh.contains('.');
                 let mut cs_hidden = false;
+                // The types step 1z leaves open: none when the name means
+                // one type, whose members and bases were read there.
+                let cs_one = match &cs_named {
+                    Some(crate::cs_types::Named::One { path, .. }) => Some(path.as_str()),
+                    _ => None,
+                };
+                let cs_admits = |n: &cgg_core::graph::CallableNode| match &cs_named {
+                    Some(crate::cs_types::Named::Several(paths)) => cs_types
+                        .owner_path(n.file, &n.qualified_name)
+                        .is_some_and(|p| paths.contains(&p)),
+                    _ => heads.cs_candidate_visible(vocab, n.file, &n.qualified_name),
+                };
                 // The type a lookup starts from is one declaration site's.
                 let owner_known = |o: &str| {
                     let last = o.rsplit([':', '.']).next().unwrap_or(o);
@@ -12732,9 +13468,14 @@ fn try_resolve_ref(
                 // class the receiver names. Tried after every direct owner
                 // match below, so a subclass override always wins.
                 for owner in &owners {
-                    if by_owner_method
-                        .get(&(lang.to_string(), (*owner).to_string(), r.name.clone()))
-                        .is_none_or(|c| c.is_empty())
+                    if cs_one.is_none_or(|t| cs_types.bases_open(t))
+                        && by_owner_method
+                            .get(&(
+                                lang.to_string(),
+                                (*owner).to_string(),
+                                r.name.clone(),
+                            ))
+                            .is_none_or(|c| c.is_empty())
                         && let Some(cids) = if lang == "ql" && rh.contains("::") {
                             // The receiver names one copy of a short-named
                             // type; walk that copy's bases, not the union.
@@ -12797,7 +13538,11 @@ fn try_resolve_ref(
                         } else {
                             owner_known(owner)
                                 && cert.owner(&cids)
-                                && cert.anchored(rh, &cids)
+                                // The member's own class is not the one
+                                // imported: the receiver's is.
+                                && (cert.anchored(rh, &cids)
+                                    || matches!(lang, "java" | "kotlin" | "groovy")
+                                        && cert.base_anchored(rh))
                                 && (lang != "python"
                                     || heads.own_classes.contains(*owner)
                                         && cert.bases_anchored(owner, bases_by_owner))
@@ -12823,7 +13568,7 @@ fn try_resolve_ref(
                 // nested `Builder` would wrongly claim.
                 let own_file_class = lang == "python";
                 let mut own_class_miss = false;
-                for owner in &owners {
+                for owner in owners.iter().filter(|_| cs_one.is_none()) {
                     if let Some(cids) = by_owner_method.get(&(
                         lang.to_string(),
                         (*owner).to_string(),
@@ -12896,15 +13641,7 @@ fn try_resolve_ref(
                             let seen: Vec<CallableId> = cids
                                 .iter()
                                 .copied()
-                                .filter(|c| {
-                                    graph.callables.get(c).is_none_or(|n| {
-                                        heads.cs_candidate_visible(
-                                            vocab,
-                                            n.file,
-                                            &n.qualified_name,
-                                        )
-                                    })
-                                })
+                                .filter(|c| graph.callables.get(c).is_none_or(&cs_admits))
                                 .collect();
                             if seen.is_empty() {
                                 cs_hidden = true;
@@ -12913,9 +13650,12 @@ fn try_resolve_ref(
                             let found = narrow_specializations(
                                 graph, &seen, rh, fanout_cap, capped,
                             );
-                            *module_certain = found
-                                .as_deref()
-                                .is_some_and(|f| cert.owner(f) && cert.anchored(rh, f));
+                            // A name no scope of the site declares may be a
+                            // type outside the tree.
+                            *module_certain = cs_named.is_none()
+                                && found.as_deref().is_some_and(|f| {
+                                    cert.owner(f) && cert.anchored(rh, f)
+                                });
                             return found;
                         }
                         if lang == "rust" {
@@ -13225,6 +13965,18 @@ fn try_resolve_ref(
                             .is_some_and(|(t, generic)| generic || family.contains(&t))
                     })
                     .collect();
+                // An extension method is called through a `using` of its
+                // class's namespace.
+                let opened: Vec<CallableId> = ext
+                    .iter()
+                    .copied()
+                    .filter(|c| {
+                        graph.callables.get(c).is_some_and(|n| {
+                            heads.cs_candidate_visible(vocab, n.file, &n.qualified_name)
+                        })
+                    })
+                    .collect();
+                let ext = if opened.is_empty() { ext } else { opened };
                 if !ext.is_empty()
                     && (ext.len() <= fanout_cap || one_method(graph, &ext, fanout_cap))
                 {
@@ -14480,6 +15232,123 @@ fn included_copies(
         }
     }
     (!per_file.is_empty()).then(|| per_file.into_iter().map(|(_, c, _)| c).collect())
+}
+
+/// Per JVM language, the package-qualified names a package import can
+/// bring in: classes and Kotlin top-level functions. Empty for a language
+/// no file of which imports a whole package.
+fn jvm_declared_names(facts: &[FileFacts]) -> HashMap<&str, HashSet<&str>> {
+    let mut out: HashMap<&str, HashSet<&str>> = facts
+        .iter()
+        .filter(|f| !package_imports(f).is_empty())
+        .map(|f| (f.language.as_str(), HashSet::new()))
+        .collect();
+    if out.is_empty() {
+        return out;
+    }
+    for f in facts {
+        let Some(names) = out.get_mut(f.language.as_str()) else {
+            continue;
+        };
+        names.extend(f.classes.iter().map(|c| c.class_qn.as_str()));
+        for d in &f.definitions {
+            let qn = d.qualified_name.as_str();
+            match qn.rsplit_once('.') {
+                Some((owner, _)) if !f.packages.iter().any(|p| p == owner) => {
+                    names.insert(owner);
+                }
+                _ => {
+                    names.insert(qn);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The packages a Java, Kotlin or Groovy file imports whole (`import
+/// a.b.*`, recorded as path `a.b`). A Kotlin `import a.b.f` of a function
+/// reads the same and names no package, so nothing is found under it.
+fn package_imports(f: &FileFacts) -> Vec<&str> {
+    if !matches!(f.language.as_str(), "java" | "kotlin" | "groovy") {
+        return Vec::new();
+    }
+    f.imports
+        .iter()
+        .filter(|i| i.kind == "import")
+        .filter_map(|i| {
+            let path = i.path.trim().trim_end_matches(".*");
+            let last = path.rsplit('.').next().unwrap_or(path);
+            let alias = i.alias.trim();
+            (!cgg_core::looks_like_type_name(last)
+                && (alias.is_empty() || alias == last || alias == "*"))
+                .then_some(path)
+        })
+        .collect()
+}
+
+/// `import a.b.*`: each name the file writes that the package `a.b`
+/// declares is imported as `import a.b.Name` would import it. An explicit
+/// import and the file's own package come first, and a name two imported
+/// packages declare binds neither.
+fn package_import_names(
+    f: &FileFacts,
+    declared: &HashMap<&str, HashSet<&str>>,
+    direct_imports: &mut HashMap<String, Vec<String>>,
+) {
+    let packages = package_imports(f);
+    let Some(declared) = declared.get(f.language.as_str()) else {
+        return;
+    };
+    if packages.is_empty() || declared.is_empty() {
+        return;
+    }
+    let head = |s: &str| -> usize {
+        s.find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(s.len())
+    };
+    // A name some call writes after a receiver (`m.get(k)`) is that
+    // value's member before it is an imported extension.
+    let members: HashSet<&str> = f
+        .references
+        .iter()
+        .filter(|r| {
+            r.dot_call || !r.receiver_hint.is_empty() && r.name != r.receiver_hint
+        })
+        .map(|r| r.name.as_str())
+        .collect();
+    let mut written: Vec<&str> = f
+        .references
+        .iter()
+        .flat_map(|r| {
+            let h = r.receiver_hint.trim();
+            [r.name.as_str(), &h[..head(h)]]
+        })
+        .filter(|n| cgg_core::looks_like_type_name(n) || !members.contains(n))
+        .chain(f.field_types.iter().map(|t| {
+            let t = t.type_name.trim();
+            &t[..head(t)]
+        }))
+        .filter(|n| !n.is_empty())
+        .collect();
+    written.sort_unstable();
+    written.dedup();
+    for name in written {
+        if direct_imports.contains_key(name)
+            || f.packages
+                .iter()
+                .any(|p| declared.contains(format!("{p}.{name}").as_str()))
+        {
+            continue;
+        }
+        let mut found = packages
+            .iter()
+            .map(|p| format!("{p}.{name}"))
+            .filter(|q| declared.contains(q.as_str()));
+        if let (Some(q), None) = (found.next(), found.next()) {
+            direct_imports.insert(name.to_string(), vec![q]);
+        }
+    }
 }
 
 fn lookup_with_reexports(

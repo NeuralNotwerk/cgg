@@ -13,7 +13,9 @@
 //! (`@Override`, `[Obsolete]`), an inert library annotation
 //! (`cgg_core::stdlib::INERT_ANNOTATIONS`: nullness, thread safety, API
 //! status) and an annotation of a package the tree declares never count.
-//! A wildcard import (`import a.b.*`) names no annotation.
+//! A wildcard import (`import a.b.*`) names no annotation. A bare C#
+//! attribute is never resolved by its file: it counts when any `using` it
+//! could come from is a detected framework's.
 
 use std::collections::{HashMap, HashSet};
 
@@ -112,7 +114,7 @@ impl<'a> FrameworkAnnotations<'a> {
                             "{}{simple}",
                             if nd.language == "csharp" { "" } else { "@" }
                         ),
-                        framework: framework.to_string(),
+                        framework,
                     });
                 }
             }
@@ -128,7 +130,7 @@ impl<'a> FrameworkAnnotations<'a> {
         facts: &FileFacts,
         name: &str,
         at: u32,
-    ) -> Option<&'a str> {
+    ) -> Option<String> {
         if lang == "csharp" {
             return self.csharp_owner(facts, name, at);
         }
@@ -155,20 +157,20 @@ impl<'a> FrameworkAnnotations<'a> {
         if package.is_empty() || self.in_tree(package) {
             return None;
         }
-        self.framework_of(lang, &qualified)
+        self.framework_of(lang, &qualified).map(str::to_string)
     }
 
     /// C#: an attribute named bare comes from one of the file's `using`
-    /// namespaces; it is a detected framework's when some `using` of the
-    /// file names a namespace under that framework's prefix and the tree
-    /// declares no class of that name.
-    fn csharp_owner(&self, facts: &FileFacts, name: &str, at: u32) -> Option<&'a str> {
+    /// namespaces; it may be a detected framework's when some `using` of
+    /// the file names a namespace under that framework's prefix and the
+    /// tree declares no class of that name.
+    fn csharp_owner(&self, facts: &FileFacts, name: &str, at: u32) -> Option<String> {
         if name.contains('.') {
             let (ns, _) = name.rsplit_once('.')?;
             if self.in_tree(ns) {
                 return None;
             }
-            return self.framework_of("csharp", name);
+            return self.framework_of("csharp", name).map(str::to_string);
         }
         let with_suffix = format!("{name}Attribute");
         if self.tree_classes.contains(name)
@@ -176,14 +178,15 @@ impl<'a> FrameworkAnnotations<'a> {
         {
             return None;
         }
-        // Every outside namespace the file opens could hold the
-        // attribute: it is the framework's only when each of them (the
-        // platform's own aside, which INERT and language markers cover)
-        // is under that one framework's prefix.
-        // The project's own `using`s are asked only when the file writes
-        // no such one.
+        // Any outside namespace the file opens could hold the attribute
+        // (the platform's own aside, which INERT and language markers
+        // cover): with several, each framework is named, because which of
+        // them reads it does not matter to a finding that no call
+        // reaches. The project's own `using`s are asked only when the
+        // file writes none of a framework.
         for ambient in [false, true] {
-            let mut owner = None;
+            let mut owners: Vec<&str> = Vec::new();
+            let mut unknown = false;
             for ns in facts
                 .imports
                 .iter()
@@ -192,14 +195,18 @@ impl<'a> FrameworkAnnotations<'a> {
                 .map(|i| i.path.trim())
                 .filter(|ns| !self.in_tree(ns) && !is_platform_namespace("csharp", ns))
             {
-                let f = self.framework_of("csharp", &format!("{ns}.{name}"))?;
-                if owner.is_some_and(|o| o != f) {
-                    return None;
+                match self.framework_of("csharp", &format!("{ns}.{name}")) {
+                    Some(f) if !owners.contains(&f) => owners.push(f),
+                    Some(_) => {}
+                    None => unknown = true,
                 }
-                owner = Some(f);
             }
-            if owner.is_some() {
-                return owner;
+            if !owners.is_empty() {
+                owners.sort_unstable();
+                if unknown {
+                    owners.push("another library");
+                }
+                return Some(owners.join(" or "));
             }
         }
         None

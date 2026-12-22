@@ -661,3 +661,312 @@ fn a_perl_sigil_call_still_binds() {
     lines.sort_unstable();
     assert_eq!(lines, [3, 4, 5, 6], "{doc:#}");
 }
+
+/// `line -> callee (confidence)` of every edge into a definition of the
+/// tree, sorted.
+fn edges(files: Files<'_>) -> Vec<String> {
+    let tmp = TempDir::new().unwrap();
+    write(tmp.path(), files);
+    let doc: serde_json::Value =
+        serde_json::from_str(&run(tmp.path(), &["-t", "json", "-q"])).unwrap();
+    let mut out: Vec<String> = doc["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let dst = &doc["callables"][e["dst"].as_str().unwrap()];
+            format!(
+                "{} -> {} ({})",
+                e["site_line"],
+                dst["qualified_name"].as_str().unwrap(),
+                e["confidence"].as_str().unwrap()
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Issue #46: calls through a field, beside an in-tree `Box` whose `send`
+/// is no part of the field's type.
+struct FieldCalls {
+    lang: &'static str,
+    files: Files<'static>,
+    /// Every edge, by line. A line calling an outside type's member has
+    /// none; one that may enter the tree keeps its edge.
+    edges: &'static [&'static str],
+    /// Lines `--externals` lists as `send` sites.
+    listed: &'static [u64],
+}
+
+const FIELD_CALLS: &[FieldCalls] = &[
+    FieldCalls {
+        lang: "java: outside, in-tree implementer, unknown, in-tree",
+        files: &[
+            (
+                "demo/P.java",
+                "package demo;\nimport org.acme.Tmpl;\nimport org.acme.Listener;\n\
+                 public class P {\n  private final Tmpl t = null;\n  private Listener l;\n\
+                 \x20 private Unknown u;\n  private Box b;\n  void go() {\n\
+                 \x20   this.t.send(1);\n    t.send(1);\n    this.l.send(1);\n\
+                 \x20   this.u.send(1);\n    this.b.send(1);\n  }\n}\n",
+            ),
+            (
+                "demo/Box.java",
+                "package demo;\nimport org.acme.Listener;\n\
+                 public class Box implements Listener { public void send(int x) {} }\n",
+            ),
+        ],
+        edges: &[
+            "12 -> demo.Box.send (medium)",
+            "13 -> demo.Box.send (medium)",
+            "14 -> demo.Box.send (high)",
+        ],
+        listed: &[10, 11],
+    },
+    FieldCalls {
+        lang: "kotlin",
+        files: &[
+            (
+                "demo/P.kt",
+                "package demo\nimport org.acme.Tmpl\nimport x.ext\nclass P(private val t: Tmpl) {\n\
+                 \x20 private val own = Tmpl()\n  fun go() {\n    this.t.send(1)\n\
+                 \x20   t.send(1)\n    this.own.send(1)\n    this.t.ext(1)\n  }\n}\n",
+            ),
+            (
+                "demo/Box.kt",
+                "package demo\nimport org.acme.Tmpl\n\
+                 class Box { fun send(x: Int) {} }\n",
+            ),
+            (
+                "x/Ext.kt",
+                "package x\nimport org.acme.Tmpl\nfun Tmpl.ext(x: Int) {}\n",
+            ),
+        ],
+        edges: &["10 -> x.ext (high)"],
+        listed: &[7, 8, 9],
+    },
+    FieldCalls {
+        lang: "groovy",
+        files: &[
+            (
+                "demo/P.groovy",
+                "package demo\nimport org.acme.Tmpl\nimport org.acme.Listener\nclass P {\n\
+                 \x20 private Tmpl t\n  private Listener l\n  private own = new Tmpl()\n\
+                 \x20 void go() {\n    this.t.send(1)\n    t.send(1)\n\
+                 \x20   this.own.send(1)\n    this.l.send(1)\n  }\n}\n",
+            ),
+            (
+                "demo/Box.groovy",
+                "package demo\nimport org.acme.Listener\n\
+                 class Box implements Listener { void send(int x) {} }\n",
+            ),
+        ],
+        edges: &["12 -> demo.Box.send (medium)"],
+        listed: &[9, 10, 11],
+    },
+    FieldCalls {
+        lang: "scala, with an implicit class and an extension clause",
+        files: &[
+            (
+                "demo/P.scala",
+                "package demo\nimport org.acme.Tmpl\nimport org.acme.Listener\n\
+                 class P(t: Tmpl, l: Listener) {\n  def go(): Unit = {\n\
+                 \x20   this.t.send(1)\n    t.send(1)\n    this.l.send(1)\n\
+                 \x20   this.t.rich()\n    this.t.ext()\n  }\n}\n",
+            ),
+            (
+                "demo/Box.scala",
+                "package demo\nimport org.acme.Tmpl\nimport org.acme.Listener\n\
+                 class Box extends Listener { def send(x: Int): Unit = {} }\n\
+                 object Ops {\n  implicit class RichT(t: Tmpl) { def rich(): Unit = {} }\n\
+                 \x20 extension (t: Tmpl) def ext(): Unit = {}\n}\n",
+            ),
+        ],
+        edges: &[
+            "10 -> Ops::ext (medium)",
+            "8 -> Box::send (medium)",
+            "9 -> Ops::RichT::rich (medium)",
+        ],
+        listed: &[6, 7],
+    },
+    FieldCalls {
+        lang: "csharp, with an extension method",
+        files: &[
+            (
+                "P.cs",
+                "using Acme.Kafka;\nnamespace Demo;\npublic class P {\n\
+                 \x20 private readonly Tmpl _t;\n  private readonly IListener _l;\n\
+                 \x20 public void Go() {\n    this._t.Send(1);\n    _t.Send(1);\n\
+                 \x20   this._l.Send(1);\n    this._t.Ext(1);\n  }\n}\n",
+            ),
+            (
+                "Box.cs",
+                "using Acme.Kafka;\nnamespace Demo;\n\
+                 public class Box : IListener { public void Send(int x) {} }\n\
+                 public static class X { public static void Ext(this Tmpl t, int x) {} }\n",
+            ),
+        ],
+        edges: &["10 -> X.Ext (medium)", "9 -> Box.Send (medium)"],
+        listed: &[7, 8],
+    },
+    FieldCalls {
+        lang: "swift, one import",
+        files: &[
+            (
+                "P.swift",
+                "import AcmeKafka\nclass P {\n  let t: Tmpl\n  func go() {\n\
+                 \x20   self.t.send(1)\n    t.send(1)\n    self.t.ext()\n  }\n}\n",
+            ),
+            (
+                "Box.swift",
+                "class Box { func send(_ x: Int) {} }\nextension Tmpl { func ext() {} }\n",
+            ),
+        ],
+        // The extension declares `Tmpl` a type the tree adds to.
+        edges: &[
+            "5 -> Box.send (medium)",
+            "6 -> Box.send (medium)",
+            "7 -> Tmpl.ext (high)",
+        ],
+        listed: &[],
+    },
+    FieldCalls {
+        lang: "swift, one import, no extension",
+        files: &[
+            (
+                "P.swift",
+                "import AcmeKafka\nclass P {\n  let t: Tmpl\n  func go() {\n\
+                 \x20   self.t.send(1)\n    t.send(1)\n  }\n}\n",
+            ),
+            ("Box.swift", "class Box { func send(_ x: Int) {} }\n"),
+        ],
+        edges: &[],
+        listed: &[5, 6],
+    },
+    FieldCalls {
+        lang: "swift, two imports: whose type it is is unknown",
+        files: &[
+            (
+                "P.swift",
+                "import AcmeKafka\nimport Other\nclass P {\n  let t: Tmpl\n\
+                 \x20 func go() {\n    self.t.send(1)\n  }\n}\n",
+            ),
+            ("Box.swift", "class Box { func send(_ x: Int) {} }\n"),
+        ],
+        edges: &["6 -> Box.send (medium)"],
+        listed: &[],
+    },
+    FieldCalls {
+        lang: "dart, with an extension method",
+        files: &[
+            (
+                "p.dart",
+                "import 'package:acme/k.dart' show Tmpl, Listener;\nclass P {\n\
+                 \x20 final Tmpl t;\n  final Listener l;\n  P(this.t, this.l);\n\
+                 \x20 void go() {\n    this.t.send(1);\n    t.send(1);\n\
+                 \x20   this.l.send(1);\n    this.t.ext(1);\n  }\n}\n",
+            ),
+            (
+                "box.dart",
+                "import 'package:acme/k.dart' show Tmpl, Listener;\n\
+                 class Box implements Listener { void send(x) {} }\n\
+                 extension E on Tmpl { void ext(x) {} }\n",
+            ),
+        ],
+        edges: &["10 -> ext (medium)", "9 -> Box::send (medium)"],
+        listed: &[7, 8],
+    },
+    FieldCalls {
+        lang: "typescript",
+        files: &[
+            (
+                "p.ts",
+                "import { Tmpl } from 'acme';\nimport * as ak from 'acme';\n\
+                 import * as own from './box';\nexport class P {\n\
+                 \x20 private ns: ak.Producer;\n  private b: own.Box;\n\
+                 \x20 constructor(private t: Tmpl) {}\n  go() {\n    this.t.send(1);\n\
+                 \x20   this.ns.send(1);\n    this.b.send(1);\n  }\n}\n",
+            ),
+            ("box.ts", "export class Box { send(x: number) {} }\n"),
+        ],
+        edges: &["11 -> Box.send (medium)"],
+        listed: &[9, 10],
+    },
+    FieldCalls {
+        lang: "javascript: constructed, reassigned",
+        files: &[
+            (
+                "p.js",
+                "const { Tmpl } = require('acme');\nclass P {\n  constructor(o) {\n\
+                 \x20   this.a = null;\n    this.a = new Tmpl();\n    this.b = new Tmpl();\n\
+                 \x20   this.b = o;\n  }\n  go() {\n    this.a.send(1);\n\
+                 \x20   this.b.send(1);\n  }\n}\n",
+            ),
+            ("box.js", "class Box { send(x) {} }\n"),
+        ],
+        edges: &["11 -> Box.send (medium)"],
+        listed: &[10],
+    },
+    FieldCalls {
+        lang: "python: from a parameter, rebound, in-tree subclass",
+        files: &[
+            (
+                "p.py",
+                "from acme.kafka import Tmpl, Listener\nimport acme.kafka as ak\n\n\
+                 class P:\n    def __init__(self, t: Tmpl, p: ak.Producer, l: Listener, o):\n\
+                 \x20       self.t = t\n        self.p = p\n        self.l = l\n\
+                 \x20       self.o = t\n        self.o = o\n\n    def go(self):\n\
+                 \x20       self.t.send(1)\n        self.p.send(1)\n\
+                 \x20       self.l.send(1)\n        self.o.send(1)\n",
+            ),
+            (
+                "box.py",
+                "from acme.kafka import Listener\n\nclass Box(Listener):\n\
+                 \x20   def send(self, x):\n        return x\n",
+            ),
+        ],
+        edges: &["15 -> box.Box.send (medium)", "16 -> box.Box.send (medium)"],
+        listed: &[13, 14],
+    },
+    FieldCalls {
+        lang: "php",
+        files: &[
+            (
+                "P.php",
+                "<?php\nnamespace Demo;\nuse Acme\\Tmpl;\nclass P {\n  private Tmpl $t;\n\
+                 \x20 private $own;\n  public function __construct(private Tmpl $prom) {\n\
+                 \x20   $this->own = new Tmpl();\n  }\n  public function go() {\n\
+                 \x20   $this->t->send(1);\n    $this->prom->send(1);\n\
+                 \x20   $this->own->send(1);\n  }\n}\n",
+            ),
+            (
+                "Box.php",
+                "<?php\nnamespace Demo;\nclass Box { public function send($x) {} }\n",
+            ),
+        ],
+        edges: &[],
+        listed: &[11, 12, 13],
+    },
+];
+
+#[test]
+fn a_field_of_an_outside_type_calls_nothing_in_the_tree() {
+    let mut failures = Vec::new();
+    for f in FIELD_CALLS {
+        let got = edges(f.files);
+        if got != f.edges {
+            failures.push(format!("{}: edges {got:#?}, want {:#?}", f.lang, f.edges));
+        }
+        let listed = sites(f.files);
+        for line in f.listed {
+            if !listed
+                .iter()
+                .any(|(_, l, s)| l == line && s.to_lowercase().contains("send"))
+            {
+                failures.push(format!("{}: line {line} not in {listed:#?}", f.lang));
+            }
+        }
+    }
+    assert_all(failures);
+}
