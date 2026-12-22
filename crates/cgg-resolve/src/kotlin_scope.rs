@@ -484,30 +484,70 @@ impl KotlinScopes {
         self.implicit(caller).into_iter().map(|(t, _)| t).collect()
     }
 
-    /// How an extension declared on `recv` in `file` takes a value of type
-    /// `ty`: `Some(true)` on that very type, `Some(false)` on a supertype
-    /// or a type parameter, `None` not at all, as far as the tree shows.
-    pub(crate) fn extension_takes(&self, ext: &CallableNode, ty: &Named) -> Option<bool> {
-        let recv = crate::intra_file::kotlin_extension_receiver_path(
-            &ext.signature_hint,
-            &ext.simple_name,
-        )?;
-        if crate::type_hints::kotlin_type_params(&ext.signature_hint).contains(&recv)
-            || recv == "Any"
-        {
-            return Some(false);
-        }
+    /// How the extension `ext` takes a value of type `ty`.
+    pub(crate) fn extension_takes(&self, ext: &CallableNode, ty: &Named) -> Takes {
+        let sig = ext.signature_hint.as_str();
+        let Some(recv) =
+            crate::intra_file::kotlin_extension_receiver_path(sig, &ext.simple_name)
+        else {
+            return Takes::Maybe;
+        };
         let around = self.names.class_above(&ext.qualified_name).unwrap_or("");
+        // `fun <T : Bound> T.f()` takes what is a `Bound`.
+        let generic = crate::type_hints::kotlin_type_params(sig).contains(&recv);
+        let recv = if generic {
+            match type_param_bound(sig, recv) {
+                Some(bound) => bound,
+                None if sig.contains(" where ") => return Takes::Maybe,
+                None => "Any",
+            }
+        } else {
+            recv
+        };
+        if recv == "Any" {
+            return Takes::Supertype;
+        }
         let want = self.names.named(ext.file, around, recv);
-        if want == Named::Unknown {
-            return None;
+        if want == Named::Unknown || *ty == Named::Unknown {
+            return Takes::Maybe;
         }
         if want == *ty {
-            return Some(true);
+            return if generic {
+                Takes::Supertype
+            } else {
+                Takes::Exactly
+            };
         }
-        let Named::Class(c) = ty else { return None };
+        match self.derives(ty, &want) {
+            Some(true) => Takes::Supertype,
+            None => Takes::Maybe,
+            // `if (x is Sub) x.f()`: a check narrows the declared type.
+            Some(false) => match (self.derives(&want, ty), ty) {
+                (Some(true), _) => Takes::Maybe,
+                (None, Named::Std(t)) if !cgg_core::stdlib::kotlin_value_type(t) => {
+                    Takes::Maybe
+                }
+                _ => Takes::Never,
+            },
+        }
+    }
+
+    /// Whether a value of type `ty` is a `want`; `None` when a base outside
+    /// the tree leaves it open.
+    fn derives(&self, ty: &Named, want: &Named) -> Option<bool> {
+        let class = match (ty, want) {
+            (Named::Std(t), Named::Std(w)) => {
+                return cgg_core::stdlib::kotlin_builtin_is(t, w);
+            }
+            (Named::Class(c), _) => c,
+            (Named::Std(_), _) => return Some(false),
+            (Named::Unknown, _) => return None,
+        };
+        // An `enum class` or an annotation does not write these bases.
+        let mut open = matches!(want, Named::Std(w)
+            if matches!(w.as_str(), "Enum" | "Comparable" | "Annotation"));
         let mut seen: HashSet<String> = HashSet::new();
-        let mut frontier = vec![c.clone()];
+        let mut frontier = vec![class.clone()];
         while let Some(c) = frontier.pop() {
             if !seen.insert(c.clone()) {
                 continue;
@@ -515,17 +555,52 @@ impl KotlinScopes {
             for (file, bases) in self.names.classes.get(&c).into_iter().flatten() {
                 for b in bases {
                     let b = self.names.named(*file, &c, b);
-                    if b == want {
-                        return Some(false);
+                    if b == *want {
+                        return Some(true);
                     }
-                    if let Named::Class(p) = b {
-                        frontier.push(p);
+                    match b {
+                        Named::Class(p) => frontier.push(p),
+                        Named::Std(_) => match self.derives(&b, want) {
+                            Some(true) => return Some(true),
+                            Some(false) => {}
+                            None => open = true,
+                        },
+                        Named::Unknown => open = true,
                     }
                 }
             }
         }
-        None
+        (!open).then_some(false)
     }
+}
+
+/// The bound a signature's `<…>` gives its type parameter `param`.
+fn type_param_bound<'s>(sig: &'s str, param: &str) -> Option<&'s str> {
+    let list = &sig[sig.find('<')? + 1..];
+    let at = list.match_indices(param).map(|(i, _)| i).find(|&i| {
+        let edge = |c: Option<char>| {
+            c.is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '.')
+        };
+        edge(list[..i].chars().next_back())
+            && edge(list[i + param.len()..].chars().next())
+    })?;
+    let rest = list[at + param.len()..].trim_start().strip_prefix(':')?;
+    let bound = rest.trim_start().split(['<', '>', ',', '?', ' ']).next()?;
+    (!bound.is_empty()).then_some(bound)
+}
+
+/// How an extension's receiver takes a value.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) enum Takes {
+    /// Declared on that very type.
+    Exactly,
+    /// Declared on a supertype or a type parameter.
+    Supertype,
+    /// A type outside the tree is involved, or a check may have narrowed
+    /// the value to one it takes.
+    Maybe,
+    /// The value is no such type.
+    Never,
 }
 
 impl KotlinNames {
@@ -777,7 +852,7 @@ impl KotlinNames {
     }
 }
 
-fn is_std_name(name: &str) -> bool {
+pub(crate) fn is_std_name(name: &str) -> bool {
     cgg_core::stdlib::stdlib_names("kotlin").is_some_and(|s| s.contains(name))
 }
 

@@ -5670,8 +5670,8 @@ fn parse_colon_param<'a>(lang: &str, param: &'a str) -> Option<(&'a str, &'a str
     if name.is_empty() || ty.is_empty() {
         return None;
     }
-    // Skip primitive types
-    if is_primitive(ty) {
+    // Skip primitive types; Kotlin declares extensions on them.
+    if is_primitive(ty) && lang != "kotlin" {
         return None;
     }
     Some((name, ty))

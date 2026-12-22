@@ -511,6 +511,106 @@ pub fn kotlin_builtin_operator(ty: &str, name: &str) -> bool {
     }
 }
 
+/// Whether Kotlin's own type `ty` may declare a member `name`, which a
+/// call through it prefers to an extension of the name.
+pub fn kotlin_builtin_member(ty: &str, name: &str) -> bool {
+    const READ: &[&str] = &[
+        "contains",
+        "containsAll",
+        "indexOf",
+        "lastIndexOf",
+        "isEmpty",
+        "iterator",
+        "listIterator",
+        "subList",
+        "containsKey",
+        "containsValue",
+        "forEach",
+        "stream",
+    ];
+    const WRITE: &[&str] = &[
+        "add",
+        "addAll",
+        "remove",
+        "removeAll",
+        "removeAt",
+        "removeIf",
+        "retainAll",
+        "clear",
+        "set",
+        "put",
+        "putAll",
+        "sort",
+        "replaceAll",
+    ];
+    if matches!(name, "equals" | "hashCode" | "toString") {
+        return true;
+    }
+    let container = ["List", "Set", "Map", "Collection", "Iterable"]
+        .iter()
+        .any(|c| ty.ends_with(c));
+    kotlin_builtin_operator(ty, name)
+        || container && READ.contains(&name)
+        || container && ty.starts_with("Mutable") && WRITE.contains(&name)
+        || matches!(ty, "String" | "CharSequence") && name == "subSequence"
+        || name.starts_with("to")
+            && matches!(
+                &name[2..],
+                "Byte" | "Short" | "Int" | "Long" | "Float" | "Double" | "Char"
+            )
+            && kotlin_builtin_is(ty, "Number") == Some(true)
+}
+
+/// The supertypes, however far up, of Kotlin's own type `ty` that are
+/// themselves default imports, `Any` left out. `None`: not a type listed.
+fn kotlin_supertypes(ty: &str) -> Option<&'static [&'static str]> {
+    Some(match ty {
+        "Byte" | "Short" | "Int" | "Long" | "Float" | "Double" => {
+            &["Number", "Comparable"]
+        }
+        "UByte" | "UShort" | "UInt" | "ULong" | "Char" | "Boolean" | "Enum" => {
+            &["Comparable"]
+        }
+        "String" => &["CharSequence", "Comparable"],
+        "List" | "Set" => &["Collection", "Iterable"],
+        "Collection" => &["Iterable"],
+        "MutableIterable" => &["Iterable"],
+        "MutableIterator" => &["Iterator"],
+        "MutableCollection" => &["Collection", "MutableIterable", "Iterable"],
+        "MutableList" => &[
+            "List",
+            "MutableCollection",
+            "Collection",
+            "MutableIterable",
+            "Iterable",
+        ],
+        "MutableSet" => &[
+            "Set",
+            "MutableCollection",
+            "Collection",
+            "MutableIterable",
+            "Iterable",
+        ],
+        "AbstractList" => &["List", "Collection", "Iterable"],
+        "MutableMap" | "AbstractMap" => &["Map"],
+        "Exception" | "Error" => &["Throwable"],
+        "RuntimeException" => &["Exception", "Throwable"],
+        "Thread" => &["Runnable"],
+        "Any" | "CharSequence" | "Number" | "Comparable" | "Iterable" | "Iterator"
+        | "Map" | "Runnable" | "Throwable" => &[],
+        _ if KOTLIN_VALUE_TYPES.contains(&ty) => &[],
+        _ => return None,
+    })
+}
+
+/// Whether a value of Kotlin's own type `ty` is a `sup`, another of them:
+/// `None` when either is not one whose supertypes are listed.
+pub fn kotlin_builtin_is(ty: &str, sup: &str) -> Option<bool> {
+    let above = kotlin_supertypes(ty)?;
+    kotlin_supertypes(sup)?;
+    Some(ty == sup || sup == "Any" || above.contains(&sup))
+}
+
 /// Whether `name` is a type every Kotlin file names without an import.
 pub fn kotlin_default_type(name: &str) -> bool {
     KOTLIN_VALUE_TYPES.contains(&name) || KOTLIN_DEFAULT.contains(&name)

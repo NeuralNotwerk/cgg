@@ -684,3 +684,176 @@ fun remote(a: A) { a.tag() }
     assert_eq!(line(20), [19]);
     assert_eq!(line(24), [19]);
 }
+
+/// `files` as written, with the file names' order reversed, and with the
+/// declarations after the imports reversed: the same edges each time.
+#[track_caller]
+fn in_any_order(files: &[(&str, &str)]) -> BTreeSet<String> {
+    let es = edges(&graph(files, &[]));
+    let renamed: Vec<(String, &str)> = files
+        .iter()
+        .enumerate()
+        .map(|(i, (_, body))| (format!("f{}.kt", files.len() - i), *body))
+        .collect();
+    let renamed: Vec<(&str, &str)> =
+        renamed.iter().map(|(n, b)| (n.as_str(), *b)).collect();
+    assert_eq!(es, edges(&graph(&renamed, &[])), "file names reversed");
+    let turned: Vec<(&str, String)> = files
+        .iter()
+        .map(|(n, body)| {
+            let (head, mut decls): (Vec<&str>, Vec<&str>) = body
+                .lines()
+                .partition(|l| l.starts_with("package ") || l.starts_with("import "));
+            decls.reverse();
+            (*n, [head, decls].concat().join("\n"))
+        })
+        .collect();
+    let turned: Vec<(&str, &str)> =
+        turned.iter().map(|(n, b)| (*n, b.as_str())).collect();
+    assert_eq!(es, edges(&graph(&turned, &[])), "declarations reversed");
+    es
+}
+
+#[test]
+fn an_import_of_one_name_opens_nothing_else_of_its_file() {
+    let es = in_any_order(&[
+        (
+            "a.kt",
+            "package a\nfun top() {}\nclass K\nfun String.ext() {}\n",
+        ),
+        (
+            "b.kt",
+            "package b\nfun top() {}\nfun dup() {}\nfun far() {}\nclass K\nclass Far\n\
+             fun String.ext() {}\n",
+        ),
+        (
+            "c.kt",
+            "package a\nimport b.dup\nfun c1() { top() }\nfun c2() { dup() }\n\
+             fun c3() { K() }\nfun c4() { far() }\nfun c5() { Far() }\n\
+             fun c7(s: String) { s.ext() }\n\
+             class E : Outside() { fun c6() { top() } }\n",
+        ),
+    ]);
+    only(&es, "a.c1", "top", &["a.top high"]);
+    only(&es, "a.c2", "dup", &["b.dup high"]);
+    only(&es, "a.c3", "K", &["a.K high"]);
+    only(&es, "a.c4", "far", &[]);
+    only(&es, "a.c5", "Far", &[]);
+    only(&es, "a.E.c6", "top", &["a.top medium"]);
+    only(&es, "a.c7", "ext", &["a.ext high"]);
+}
+
+#[test]
+fn a_star_import_comes_after_the_package_and_before_nothing_else() {
+    let es = in_any_order(&[
+        ("a.kt", "package a\nfun top() {}\nfun two() {}\n"),
+        (
+            "b.kt",
+            "package b\nfun top() {}\nfun two(n: Int) {}\nclass K\n",
+        ),
+        ("y.kt", "package y\nclass K\n"),
+        (
+            "z.kt",
+            "package z\nimport b.*\nfun d1() { top() }\nfun d2() { K() }\n",
+        ),
+        (
+            "c.kt",
+            "package a\nimport b.*\nfun e1() { top() }\nfun e2() { two(1) }\n",
+        ),
+        (
+            "x.kt",
+            "package x\nimport a.top\nimport b.*\nfun g1() { top() }\n",
+        ),
+    ]);
+    only(&es, "z.d1", "top", &["b.top medium"]);
+    only(&es, "z.d2", "K", &["b.K medium"]);
+    only(&es, "a.e1", "top", &["a.top high"]);
+    only(&es, "a.e2", "two", &["b.two medium"]);
+    only(&es, "x.g1", "top", &["a.top high"]);
+}
+
+#[test]
+fn an_extension_takes_only_a_receiver_of_its_type() {
+    let ext = "fun Int.onInt() {}\nfun Number.onNumber() {}\nfun CharSequence.onChars() {}\n\
+               fun Iterable<Int>.onIter() {}\nfun Any.onAny() {}\nfun Any?.onAnyN() {}\n\
+               fun <T> T.onT() {}\nfun <T : Number> T.onBound() {}\n\
+               fun String?.onNull() {}\nfun W.onW() {}\nfun Base.onBase() {}\n\
+               fun Other.onOther() {}\nfun List<Int>.contains(n: String) {}\n\
+               open class Base\nclass W : Base()\nclass Other\n";
+    let uses = "fun s1(s: String) { s.onInt(); s.onNumber(); s.onChars(); s.onIter(); s.onW() }\n\
+                fun s2(s: String) { s.onAny(); s.onAnyN(); s.onT(); s.onBound(); s.onNull() }\n\
+                fun n1(n: Int) { n.onInt(); n.onNumber(); n.onChars(); n.onAny(); n.onBound() }\n\
+                fun n2(n: Int?) { n?.onInt() }\n\
+                fun l1(l: List<Int>) { l.onIter(); l.onInt(); l.contains(\"\") }\n\
+                fun m1(m: MutableList<Int>) { m.onIter() }\n\
+                fun w1(w: W) { w.onW(); w.onBase(); w.onOther(); w.onInt(); w.onT() }\n\
+                fun w2(b: Base) { b.onW(); b.onOther() }\n\
+                fun x1(x: Any) { if (x is Int) x.onInt() }\n\
+                fun u1(u: Outside) { u.onAny() }\n";
+    let check = |es: &BTreeSet<String>, p: &str| {
+        let on = |caller: &str, member: &str, band: &str| {
+            let want = format!("p.{member} {band}");
+            let want: &[&str] = if band.is_empty() { &[] } else { &[&want] };
+            only(es, &format!("{p}.{caller}"), member, want);
+        };
+        for (caller, member, band) in [
+            ("s1", "onInt", ""),
+            ("s1", "onNumber", ""),
+            ("s1", "onChars", "medium"),
+            ("s1", "onIter", ""),
+            ("s1", "onW", ""),
+            ("s2", "onAny", "medium"),
+            ("s2", "onAnyN", "medium"),
+            ("s2", "onT", "medium"),
+            ("s2", "onBound", ""),
+            ("s2", "onNull", "high"),
+            ("n1", "onInt", "high"),
+            ("n1", "onNumber", "medium"),
+            ("n1", "onChars", ""),
+            ("n1", "onAny", "medium"),
+            ("n1", "onBound", "medium"),
+            ("n2", "onInt", "high"),
+            ("l1", "onIter", "medium"),
+            ("l1", "onInt", ""),
+            ("l1", "contains", "medium"),
+            ("m1", "onIter", "medium"),
+            ("w1", "onW", "high"),
+            ("w1", "onBase", "medium"),
+            ("w1", "onOther", ""),
+            ("w1", "onInt", ""),
+            ("w1", "onT", "medium"),
+            // `if (b is W) b.onW()` is legal, and cgg does not read checks.
+            ("w2", "onW", "medium"),
+            ("w2", "onOther", ""),
+            ("x1", "onInt", "medium"),
+        ] {
+            on(caller, member, band);
+        }
+    };
+    let decl = format!("package p\n{ext}");
+    let same = format!("package p\n{uses}");
+    check(&in_any_order(&[("a.kt", &decl), ("b.kt", &same)]), "p");
+    let one = format!("package p\n{ext}{uses}");
+    check(&in_any_order(&[("a.kt", &one)]), "p");
+}
+
+#[test]
+fn the_nearest_scope_with_an_extension_for_the_type_wins() {
+    let es = in_any_order(&[
+        ("a.kt", "package a\nfun Any.ext() {}\n"),
+        ("b.kt", "package b\nfun String.ext() {}\nfun Int.far() {}\n"),
+        (
+            "c.kt",
+            "package a\nimport b.*\nfun f(s: String) { s.ext() }\n",
+        ),
+        (
+            "d.kt",
+            "package d\nimport b.ext\nfun f(s: String, n: Int) { s.ext() }\n\
+             fun g(n: Int) { n.ext(); n.far() }\n",
+        ),
+    ]);
+    only(&es, "a.f", "ext", &["a.ext medium"]);
+    only(&es, "d.f", "ext", &["b.ext high"]);
+    only(&es, "d.g", "ext", &[]);
+    only(&es, "d.g", "far", &[]);
+}

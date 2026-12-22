@@ -39,7 +39,7 @@ use cgg_core::{
     ids::{CallableId, FileId, ResolverId},
 };
 
-use crate::kotlin_scope::{Named, Reach};
+use crate::kotlin_scope::{Named, Reach, Takes};
 use crate::names::owner_from_qn;
 
 /// The cause of a resolution that scored `confidence` with `targets`
@@ -2228,6 +2228,9 @@ pub fn resolve(
     };
     if facts.iter().any(|f| f.language == "kotlin") {
         for f in facts.iter().filter(|f| f.language == "kotlin") {
+            kotlin_extensions
+                .typed_sites
+                .extend(f.written_receivers.iter().map(|(at, _, _)| (f.file, *at)));
             kotlin_extensions.file_scope.insert(
                 f.file,
                 (
@@ -7301,6 +7304,8 @@ pub(crate) struct KotlinExtensions {
     file_scope: HashMap<FileId, (String, std::collections::HashSet<String>)>,
     /// Classes and what they inherit, by path.
     pub(crate) scopes: crate::kotlin_scope::KotlinScopes,
+    /// The sites whose receiver type propagation rewrote to a value's type.
+    typed_sites: std::collections::HashSet<(FileId, u32)>,
 }
 
 impl KotlinExtensions {
@@ -7347,8 +7352,8 @@ impl KotlinExtensions {
 }
 
 impl KotlinExtensions {
-    /// The package a top-level Kotlin function or extension `cid` is
-    /// declared in; `None` for anything else (a member, a local).
+    /// The package a top-level Kotlin function, extension or class `cid`
+    /// is declared in; `None` for anything else (a member, a local).
     fn top_level_package<'a>(
         &'a self,
         graph: &'a Graph,
@@ -7357,7 +7362,7 @@ impl KotlinExtensions {
         if let Some(p) = self.top_level_pkg.get(&cid) {
             return Some(p.as_str());
         }
-        if !self.top_level_fns.contains(&cid) {
+        if !self.top_level_fns.contains(&cid) && !self.top_level_classes.contains(&cid) {
             return None;
         }
         let c = graph.callables.get(&cid)?;
@@ -7392,8 +7397,28 @@ impl KotlinExtensions {
         own == theirs
     }
 
+    /// Whether `cid` is a top-level class or function of a package
+    /// `caller_file` imports with `*`.
+    fn star_imported_top_level(
+        &self,
+        graph: &Graph,
+        cid: CallableId,
+        caller_file: FileId,
+    ) -> bool {
+        !self.ids.contains(&cid)
+            && self.top_level_package(graph, cid).is_some_and(|pkg| {
+                self.file_scope
+                    .get(&caller_file)
+                    .is_some_and(|(_, imports)| imports.contains(pkg))
+            })
+            && graph
+                .callables
+                .get(&cid)
+                .is_some_and(|c| crate::kotlin_scope::seen_from_other_files(graph, c))
+    }
+
     /// Whether a bare call in `caller_file` can reach `cid`: anything but
-    /// a top-level function or extension can (a member is judged
+    /// a top-level function, extension or class can (a member is judged
     /// elsewhere); one of those only when it is declared in the calling
     /// file or its package, imported by name, or its package imported
     /// whole.
@@ -7456,9 +7481,48 @@ impl KotlinExtensions {
         )
     }
 
+    /// Whether the receiver of `r` is known to be a value of a type: one
+    /// built in place, or a variable whose declaration in scope types it.
+    fn receiver_is_typed(&self, caller_file: FileId, r: &cgg_core::RefRecord) -> bool {
+        !r.weak_receiver_type
+            && (r.typed_receiver
+                || r.receiver_hint == "\"\""
+                || self.typed_sites.contains(&(caller_file, r.site_byte)))
+    }
+
+    /// How near the calling file's scopes put the extension `c`: declared
+    /// around the caller or imported by name, of the package, or brought
+    /// by a star import.
+    fn extension_rank(
+        &self,
+        graph: &Graph,
+        c: &cgg_core::graph::CallableNode,
+        caller_file: FileId,
+        direct_imports: &HashMap<String, Vec<String>>,
+    ) -> u8 {
+        let named = |qns: &Vec<String>| {
+            qns.iter()
+                .any(|q| kotlin_import_path(q) == c.qualified_name)
+        };
+        if !self.top_level_pkg.contains_key(&c.id)
+            || direct_imports.get(&c.simple_name).is_some_and(named)
+        {
+            0
+        } else if c.file == caller_file
+            || self.file_scope.get(&caller_file).is_some_and(|(own, _)| {
+                Some(own.as_str()) == self.top_level_package(graph, c.id)
+            })
+        {
+            1
+        } else {
+            2
+        }
+    }
+
     /// The extensions among `cids` a value of type `ty` takes from
-    /// `caller_file`: those on `ty` itself, else those on a supertype. The
-    /// flag says one callable, on `ty` itself.
+    /// `caller_file`, of the nearest scope that has one: those on `ty`
+    /// itself, else those on a supertype. The flag says one callable, on
+    /// `ty` itself, and no other that near might take the value.
     pub(crate) fn on_type(
         &self,
         graph: &Graph,
@@ -7468,7 +7532,8 @@ impl KotlinExtensions {
         direct_imports: &HashMap<String, Vec<String>>,
         fit: &OverloadFit<'_>,
     ) -> Option<(Vec<CallableId>, bool)> {
-        let (mut exact, mut wider) = (Vec::new(), Vec::new());
+        // By rank: on the type, on a supertype, not known.
+        let mut found: [(Vec<CallableId>, Vec<CallableId>, bool); 3] = Default::default();
         for &c in cids {
             if !self.ids.contains(&c)
                 || !self.receiver_call_target(graph, c, caller_file, direct_imports)
@@ -7476,22 +7541,32 @@ impl KotlinExtensions {
             {
                 continue;
             }
-            match graph
-                .callables
-                .get(&c)
-                .and_then(|n| self.scopes.extension_takes(n, ty))
-            {
-                Some(true) => exact.push(c),
-                Some(false) => wider.push(c),
-                None => {}
+            let Some(n) = graph.callables.get(&c) else {
+                continue;
+            };
+            let rank = self.extension_rank(graph, n, caller_file, direct_imports);
+            let (exact, wider, maybe) = &mut found[rank as usize];
+            match self.scopes.extension_takes(n, ty) {
+                Takes::Exactly => exact.push(c),
+                Takes::Supertype => wider.push(c),
+                Takes::Maybe => *maybe = true,
+                Takes::Never => {}
             }
         }
-        if exact.is_empty() {
-            return (!wider.is_empty()).then_some((wider, false));
+        let mut doubt = false;
+        for (exact, wider, maybe) in found {
+            doubt |= maybe;
+            if exact.is_empty() {
+                if !wider.is_empty() {
+                    return Some((wider, false));
+                }
+                continue;
+            }
+            let exact = crate::dispatch::without_kotlin_actuals(graph, exact);
+            let one = exact.len() == 1 && !doubt;
+            return Some((exact, one));
         }
-        let exact = crate::dispatch::without_kotlin_actuals(graph, exact);
-        let one = exact.len() == 1;
-        Some((exact, one))
+        None
     }
 }
 
@@ -10968,60 +11043,98 @@ fn try_resolve_ref(
         return None;
     }
 
-    // Step 0b: a Kotlin extension function in scope. `expr.ext()` calls an
-    // extension declared in the calling file or brought in by `import
-    // pkg.ext`, whatever the receiver expression is — Kotlin needs no more
-    // to find it, and the receiver's type, which cgg usually does not
-    // know, only decides between it and a member of the same name. A
-    // known receiver type that declares the member keeps it (members win)
-    // through the steps below; otherwise the extension is the reading.
-    // Before receivers other than a plain identifier were recorded, these
-    // calls were read as bare names and reached the extension by name.
+    // Step 0b: a Kotlin extension function in scope. A receiver whose type
+    // is known picks among those declared on it or a supertype, a member of
+    // the type first.
     if lang == "kotlin"
         && !r.receiver_hint.is_empty()
         && !is_super_receiver(lang, &r.receiver_hint)
-        && let Some(cids) = kotlin_extension_in_scope(
+    {
+        let ty = match caller_id.and_then(|c| graph.callables.get(&c)) {
+            Some(caller) => kotlin_extensions.receiver_type(caller, r),
+            None => Named::Unknown,
+        };
+        if ty != Named::Unknown
+            && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
+            && cids.iter().any(|c| kotlin_extensions.ids.contains(c))
+        {
+            let fit = OverloadFit::new(lang, r.arity, signatures);
+            let member = match &ty {
+                Named::Class(c) => kotlin_extensions
+                    .scopes
+                    .member(c, &r.name, &|v| fit.any_fits(graph, v)),
+                Named::Std(t) if cgg_core::stdlib::kotlin_builtin_member(t, &r.name) => {
+                    Reach::Open
+                }
+                _ => Reach::Closed,
+            };
+            if !matches!(member, Reach::Declares { .. })
+                && let Some((found, exact)) = kotlin_extensions.on_type(
+                    graph,
+                    &ty,
+                    cids,
+                    caller_file,
+                    direct_imports,
+                    &fit,
+                )
+            {
+                *module_certain =
+                    exact && member == Reach::Closed && !r.weak_receiver_type;
+                return Some(found);
+            }
+            // A check may have narrowed the value (`if (x is W) x.f()`): the
+            // extensions in scope that would take it then.
+            if member == Reach::Closed
+                && kotlin_extensions.receiver_is_typed(caller_file, r)
+            {
+                let maybe: Vec<CallableId> = cids
+                    .iter()
+                    .copied()
+                    .filter(|&c| {
+                        kotlin_extensions.ids.contains(&c)
+                            && kotlin_extensions.receiver_call_target(
+                                graph,
+                                c,
+                                caller_file,
+                                direct_imports,
+                            )
+                            && fit.any_fits(graph, &[c])
+                            && graph.callables.get(&c).is_some_and(|n| {
+                                kotlin_extensions.scopes.extension_takes(n, &ty)
+                                    == Takes::Maybe
+                            })
+                    })
+                    .collect();
+                if !maybe.is_empty() && maybe.len() <= fanout_cap {
+                    *by_name = true;
+                    return Some(maybe);
+                }
+            }
+        }
+        // `expr.ext()` calls an extension declared in the calling file or
+        // brought in by `import pkg.ext`, whatever the receiver expression
+        // is: its type, where cgg does not know it, only decides between
+        // the extension and a member of the same name. One that cannot take
+        // a value of the known type is not the callee.
+        if let Some(mut cids) = kotlin_extension_in_scope(
             r,
             caller_file,
             kotlin_extensions,
             direct_imports,
             by_qn,
             by_owner_method,
-        )
-    {
-        return Some(cids);
-    }
-    // An extension of the caller's package or a star import, which only
-    // the receiver's type picks. A member of the type wins.
-    if lang == "kotlin"
-        && !r.receiver_hint.is_empty()
-        && !is_super_receiver(lang, &r.receiver_hint)
-        && let Some(caller) = caller_id.and_then(|c| graph.callables.get(&c))
-        && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
-        && cids.iter().any(|c| kotlin_extensions.ids.contains(c))
-    {
-        let ty = kotlin_extensions.receiver_type(caller, r);
-        let fit = OverloadFit::new(lang, r.arity, signatures);
-        let member = match &ty {
-            Named::Class(c) => kotlin_extensions
-                .scopes
-                .member(c, &r.name, &|v| fit.any_fits(graph, v)),
-            Named::Std(_) => Reach::Closed,
-            Named::Unknown => Reach::Open,
-        };
-        if ty != Named::Unknown
-            && !matches!(member, Reach::Declares { .. })
-            && let Some((found, exact)) = kotlin_extensions.on_type(
-                graph,
-                &ty,
-                cids,
-                caller_file,
-                direct_imports,
-                &fit,
-            )
-        {
-            *module_certain = exact && member == Reach::Closed && !r.weak_receiver_type;
-            return Some(found);
+        ) {
+            if ty != Named::Unknown && kotlin_extensions.receiver_is_typed(caller_file, r)
+            {
+                cids.retain(|c| {
+                    graph.callables.get(c).is_none_or(|n| {
+                        kotlin_extensions.scopes.extension_takes(n, &ty) != Takes::Never
+                    })
+                });
+            }
+            if !cids.is_empty() {
+                return Some(cids);
+            }
         }
     }
 
@@ -11068,10 +11181,9 @@ fn try_resolve_ref(
         // an import.
         let member_of_caller = member_of_caller.filter(|cids| {
             lang != "kotlin"
-                || !cids.iter().all(|c| {
-                    kotlin_extensions.top_level_package(graph, *c).is_some()
-                        || kotlin_extensions.top_level_classes.contains(c)
-                })
+                || !cids
+                    .iter()
+                    .all(|c| kotlin_extensions.top_level_package(graph, *c).is_some())
         });
         if member_of_caller.is_some() {
             return member_of_caller;
@@ -12071,6 +12183,80 @@ fn try_resolve_ref(
                 return Some(found);
             }
         }
+        // Step 1a-kotlin: a bare call to a top-level function of the
+        // caller's own package, which Kotlin reaches with no import (the
+        // file may import nothing at all). Same-file definitions were
+        // `intra_file`'s to weigh.
+        if lang == "kotlin"
+            && !r.dot_call
+            && !r.paren_less
+            && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
+        {
+            let same: Vec<CallableId> = cids
+                .iter()
+                .copied()
+                .filter(|c| {
+                    kotlin_extensions.same_package_top_level(graph, *c, caller_file)
+                })
+                .collect();
+            let same = crate::dispatch::without_kotlin_actuals(graph, same);
+            // One a star import brings takes the arguments these cannot.
+            let star: Vec<CallableId> = cids
+                .iter()
+                .copied()
+                .filter(|c| {
+                    kotlin_extensions.star_imported_top_level(graph, *c, caller_file)
+                })
+                .collect();
+            let star = crate::dispatch::without_kotlin_actuals(graph, star);
+            let star_only = !fit.any_fits(graph, &same)
+                && !star.is_empty()
+                && fit.any_fits(graph, &star);
+            if !same.is_empty()
+                && !star_only
+                && (same.len() <= fanout_cap.max(1)
+                    || one_method(graph, &same, fanout_cap))
+            {
+                // Nothing nearer has the name: no implicit receiver's
+                // member (`Reach::Closed`), no import of it, and, inside a
+                // lambda, whose receiver the source may not show, no
+                // member of any class of the tree.
+                *module_certain = implicit == Reach::Closed
+                    && (same.len() == 1 || one_method(graph, &same, fanout_cap))
+                    && fit.any_fits(graph, &same)
+                    && !direct_imports.contains_key(&r.name)
+                    && !(r.loose_self && kotlin_extensions.scopes.some_member(&r.name))
+                    && cert.path(&same);
+                return Some(same);
+            }
+            // No function of the name: an extension on an implicit
+            // receiver (`fun W.g() { ext() }`).
+            if let Some(caller) = caller_id.and_then(|c| graph.callables.get(&c)) {
+                for ty in kotlin_extensions.scopes.implicit_types(caller) {
+                    if let Some((found, exact)) = kotlin_extensions.on_type(
+                        graph,
+                        &ty,
+                        cids,
+                        caller_file,
+                        direct_imports,
+                        &fit,
+                    ) {
+                        *module_certain =
+                            exact && implicit == Reach::Closed && !r.loose_self;
+                        return Some(found);
+                    }
+                }
+            }
+            // Star imports come after the package. Not certain: one of a
+            // package outside the tree may bring an overload.
+            if !star.is_empty()
+                && (star.len() <= fanout_cap.max(1)
+                    || one_method(graph, &star, fanout_cap))
+            {
+                *by_name = true;
+                return Some(star);
+            }
+        }
         // Step 1b: bare-name lookup via unqualified-import prefixes
         // (Haskell `import Data.Map` + `lookup`, OCaml `open Foo` + `bar`,
         // Elixir `import Foo` + `bar`, F# `open System.IO` + `File`, …).
@@ -12167,6 +12353,16 @@ fn try_resolve_ref(
                 .iter()
                 .copied()
                 .filter(|c| bare_call_reaches(graph, lang, &bare_scope, *c, true))
+                // An import of one name opens nothing else of its file.
+                .filter(|c| {
+                    lang != "kotlin"
+                        || kotlin_extensions.top_level_in_scope(
+                            graph,
+                            *c,
+                            caller_file,
+                            direct_imports,
+                        )
+                })
                 .collect();
             if !reach.is_empty() {
                 // Copies of one qualified name in several matched files are
@@ -12181,58 +12377,6 @@ fn try_resolve_ref(
                     module_files,
                     lang == "dart",
                 );
-            }
-        }
-        // Step 1c-kotlin: a bare call to a top-level function of the
-        // caller's own package, which Kotlin reaches with no import (the
-        // file may import nothing at all). Same-file definitions were
-        // `intra_file`'s to weigh.
-        if lang == "kotlin"
-            && !r.dot_call
-            && !r.paren_less
-            && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
-        {
-            let same: Vec<CallableId> = cids
-                .iter()
-                .copied()
-                .filter(|c| {
-                    kotlin_extensions.same_package_top_level(graph, *c, caller_file)
-                })
-                .collect();
-            let same = crate::dispatch::without_kotlin_actuals(graph, same);
-            if !same.is_empty()
-                && (same.len() <= fanout_cap.max(1)
-                    || one_method(graph, &same, fanout_cap))
-            {
-                // Nothing nearer has the name: no implicit receiver's
-                // member (`Reach::Closed`), no import of it, and, inside a
-                // lambda, whose receiver the source may not show, no
-                // member of any class of the tree.
-                *module_certain = implicit == Reach::Closed
-                    && (same.len() == 1 || one_method(graph, &same, fanout_cap))
-                    && fit.any_fits(graph, &same)
-                    && !direct_imports.contains_key(&r.name)
-                    && !(r.loose_self && kotlin_extensions.scopes.some_member(&r.name))
-                    && cert.path(&same);
-                return Some(same);
-            }
-            // No function of the name: an extension on an implicit
-            // receiver (`fun W.g() { ext() }`).
-            if let Some(caller) = caller_id.and_then(|c| graph.callables.get(&c)) {
-                for ty in kotlin_extensions.scopes.implicit_types(caller) {
-                    if let Some((found, exact)) = kotlin_extensions.on_type(
-                        graph,
-                        &ty,
-                        cids,
-                        caller_file,
-                        direct_imports,
-                        &fit,
-                    ) {
-                        *module_certain =
-                            exact && implicit == Reach::Closed && !r.loose_self;
-                        return Some(found);
-                    }
-                }
             }
         }
         // Step 1d: global by-simple fallback. Last resort — only when
