@@ -523,9 +523,31 @@ max(10%, 1 s) runway. Where time grew, the output grew with it: deno-std
 about +0.9 s (4%) from the facade field index. Same-file route constants
 are not looked up in minified files and only for HTTP verbs; without that
 guard two minified bundles made coolify 36% slower. Registrar wrapper
-discovery adds about 39 ms on app-ghost-express. No full-corpus timing has
-been done yet; the release comparison (`scripts/compare-release.py`) will
-supply it.
+discovery adds about 39 ms on app-ghost-express.
+
+Release comparison against v0.20.2 (`scripts/compare-release.py`, all 500
+corpus repos, `--jobs 1`; 0.20.2's timings read from the cache its release
+left, only 0.21.0 timed, on a host also serving a local model):
+605.9 s → 635.9 s (+5.0%), median per-repo delta −1.2%. Five repos were
+past the max(10%, 1 s) runway, and two of them were costs that bought
+nothing, both fixed before the tag (graph identical on 23 repos across
+Go, Python, Rust, Kotlin, Swift, Elixir and JS/TS):
+
+- **app-yapi-koa (+30%)**: the evidence check for Fastify/hapi verbs
+  rescanned the whole source on every `.register(…)`-style call, which in
+  a 5 MB bundle doubled extraction. The file's quoted specifiers are now
+  worked out once per file (one bundle's extract time: 2.15 s → 1.05 s;
+  0.20.2: 0.83 s).
+- **app-openmeter-watermill (+30%)**: a route named by a constant
+  (`r.GET(usersPath, h)`) was looked up by scanning the file on every
+  HTTP-verb-named call, so each `client.X.Get(ctx, id)` in generated Go
+  code scanned for a constant `ctx`. Lookups are now memoised per file
+  (ent/db extract time: 6.9 s → 4.3 s; 0.20.2: 3.9 s).
+
+The other three grew their output: groovy-gradle (+10%, 2,086 more
+edges), app-rn-expensify (+13%, 323 more edges, 313 more entries) and
+ql-codeql (+12%, 42 more entries, 2,344 fewer unresolved calls). The
+corpus total above was timed before the two fixes.
 
 ## [0.20.2] - 2026-12-21
 

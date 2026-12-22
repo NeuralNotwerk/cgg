@@ -41,3 +41,7 @@ cybersharkvin/cgg draft/recall-07-c-tokenizer-tables — draft recall stack, sta
 cybersharkvin/cgg draft/recall-08-c-build-profile — draft recall stack, stacked on #42, no PR yet; review scheduled for 0.19.1
 cybersharkvin/cgg draft/recall-09-c-encoding-conversion — draft recall stack, stacked on #42, no PR yet; review scheduled for 0.19.1
 cybersharkvin/cgg evidence/recall-v018-draft-verification — the recall stack's evidence branch (trace comparisons against 0.18.x), never code to merge
+inde5media/cgg-ANTOLOGY pr3-fixups — a fork's copy of cybersharkvin/cgg pr3-fixups (same commit 1b9c1ef8); every commit is already on main
+inde5media/cgg-ANTOLOGY wip/coverage-2026-12 — a fork's copy of origin/wip/coverage-2026-12 (same commit 16fe7a78); superseded by 48dab967 on main
+inde5media/cgg-ANTOLOGY wip/local-state — a fork's copy of origin/wip/local-state (same commit 7c9299dd); tree already on main
+inde5media/cgg-ANTOLOGY remediation-state — a fork's copy of origin/remediation-state (same commit cdc3a42a); data snapshots, never code

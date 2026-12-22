@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(10513 callables, 35269 edges, 9087 cross-file, 1735ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(10520 callables, 35275 edges, 9091 cross-file, 1524ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1085,49 +1085,54 @@ flowchart LR
   N94["cgg_lang::ExtractCtx<'a>::for_lombok"]
   N95["cgg_lang::ExtractCtx<'a>::with_tree_files"]
   N96["cgg_lang::ExtractCtx<'a>::tree_files"]
-  N97["cgg_lang::ExtractCtx<'a>::for_wrappers"]
-  N98["cgg_lang::ExtractCtx<'a>::wrapper_registrar"]
-  N99["cgg_lang::ExtractCtx<'a>::lombok"]
-  N100["cgg_lang::ExtractCtx<'a>::for_template"]
-  N101["cgg_lang::ExtractCtx<'a>::is_registrar_context"]
-  N102["cgg_lang::ExtractCtx<'a>::bare_registrars_allowed"]
-  N103["cgg_lang::ExtractCtx<'a>::verb_needs_its_receiver"]
-  N104["cgg_lang::ExtractCtx<'a>::tail"]
-  N105["cgg_lang::ExtractCtx<'a>::is_registrar_path"]
-  N106["cgg_lang::ExtractCtx<'a>::plain"]
-  N107["cgg_lang::ExtractCtx<'a>::is_registrar_verb"]
-  N108["cgg_lang::ExtractCtx<'a>::verb_is_bare_only"]
-  N109["cgg_lang::ExtractCtx<'a>::bare_only_verb_admitted"]
-  N110["cgg_lang::ExtractCtx<'a>::path_names"]
-  N111["cgg_lang::ExtractCtx<'a>::is_harness_only_verb"]
-  N112["cgg_lang::ExtractCtx<'a>::is_harness_verb"]
-  N113["cgg_lang::KindTable::new"]
-  N114["cgg_lang::KindTable::has"]
-  N115["cgg_lang::push_named_children"]
-  N116["cgg_lang::longest_line_bytes"]
-  N117["cgg_lang::LanguagePlugin::id"]
-  N118["cgg_lang::LanguagePlugin::extensions"]
-  N119["cgg_lang::LanguagePlugin::shebangs"]
-  N120["cgg_lang::LanguagePlugin::filenames"]
-  N121["cgg_lang::LanguagePlugin::signals"]
-  N122["cgg_lang::LanguagePlugin::max_line_bytes"]
-  N123["cgg_lang::LanguagePlugin::parse_source"]
-  N124["cgg_lang::LanguagePlugin::ts_language"]
-  N125["cgg_lang::LanguagePlugin::ts_language_for"]
-  N126["cgg_lang::LanguagePlugin::extract"]
-  N127["cgg_lang::PluginRegistry::new"]
-  N128["cgg_lang::PluginRegistry::register"]
-  N129["cgg_lang::PluginRegistry::all"]
-  N130["cgg_lang::PluginRegistry::by_id"]
-  N131["cgg_lang::PluginRegistry::with_v1_plugins"]
-  N139["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
+  N97["cgg_lang::ExtractCtx<'a>::for_mint_evidence"]
+  N98["cgg_lang::ExtractCtx<'a>::mint_evidence"]
+  N99["cgg_lang::ExtractCtx<'a>::for_wrappers"]
+  N100["cgg_lang::ExtractCtx<'a>::wrapper_registrar"]
+  N101["cgg_lang::ExtractCtx<'a>::lombok"]
+  N102["cgg_lang::ExtractCtx<'a>::for_template"]
+  N103["cgg_lang::ExtractCtx<'a>::is_registrar_context"]
+  N104["cgg_lang::ExtractCtx<'a>::bare_registrars_allowed"]
+  N105["cgg_lang::ExtractCtx<'a>::verb_needs_its_receiver"]
+  N106["cgg_lang::ExtractCtx<'a>::tail"]
+  N107["cgg_lang::ExtractCtx<'a>::is_registrar_path"]
+  N108["cgg_lang::ExtractCtx<'a>::plain"]
+  N109["cgg_lang::ExtractCtx<'a>::is_registrar_verb"]
+  N110["cgg_lang::ExtractCtx<'a>::verb_is_bare_only"]
+  N111["cgg_lang::ExtractCtx<'a>::bare_only_verb_admitted"]
+  N112["cgg_lang::ExtractCtx<'a>::path_names"]
+  N113["cgg_lang::ExtractCtx<'a>::is_harness_only_verb"]
+  N114["cgg_lang::ExtractCtx<'a>::is_harness_verb"]
+  N115["cgg_lang::enter_file"]
+  N116["cgg_lang::<FileScope as Drop>::drop"]
+  N117["cgg_lang::route_constant"]
+  N118["cgg_lang::KindTable::new"]
+  N119["cgg_lang::KindTable::has"]
+  N120["cgg_lang::push_named_children"]
+  N121["cgg_lang::longest_line_bytes"]
+  N122["cgg_lang::LanguagePlugin::id"]
+  N123["cgg_lang::LanguagePlugin::extensions"]
+  N124["cgg_lang::LanguagePlugin::shebangs"]
+  N125["cgg_lang::LanguagePlugin::filenames"]
+  N126["cgg_lang::LanguagePlugin::signals"]
+  N127["cgg_lang::LanguagePlugin::max_line_bytes"]
+  N128["cgg_lang::LanguagePlugin::parse_source"]
+  N129["cgg_lang::LanguagePlugin::ts_language"]
+  N130["cgg_lang::LanguagePlugin::ts_language_for"]
+  N131["cgg_lang::LanguagePlugin::extract"]
+  N132["cgg_lang::PluginRegistry::new"]
+  N133["cgg_lang::PluginRegistry::register"]
+  N134["cgg_lang::PluginRegistry::all"]
+  N135["cgg_lang::PluginRegistry::by_id"]
+  N136["cgg_lang::PluginRegistry::with_v1_plugins"]
+  N144["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
   N1 --> N10
-  N1 -->|?2x| N117
-  N1 -->|?| N119
   N1 --> N12
-  N1 -->|?| N120
-  N1 -->|2x| N129
+  N1 -->|?2x| N122
+  N1 -->|?| N124
+  N1 -->|?| N125
   N1 -->|2x| N13
+  N1 -->|2x| N134
   N1 -->|2x| N2
   N1 -->|3x| N3
   N1 --> N4
@@ -1136,29 +1141,26 @@ flowchart LR
   N1 --> N8
   N1 --> N9
   N10 -->|4x| N11
-  N101 --> N107
-  N101 --> N84
-  N101 --> N85
+  N103 --> N109
+  N103 --> N84
   N103 --> N85
-  N105 --> N101
   N105 --> N85
-  N106 --> N87
-  N107 -->|2x| N112
-  N107 --> N81
-  N107 --> N82
-  N108 --> N86
-  N109 -->|2x| N110
-  N109 --> N86
-  N111 --> N112
-  N111 --> N82
-  N112 --> N84
-  N125 --> N124
-  N126 --> N117
+  N107 --> N103
+  N107 --> N85
+  N108 --> N87
+  N109 -->|2x| N114
+  N109 --> N81
+  N109 --> N82
+  N110 --> N86
+  N111 -->|2x| N112
+  N111 --> N86
+  N113 --> N114
+  N113 --> N82
+  N114 --> N84
   N13 --> N14
-  N131 --> N127
-  N139 -->|entry| N74
-  N139 -->|entry| N75
-  N139 -->|entry| N76
+  N130 --> N129
+  N131 --> N122
+  N136 --> N132
   N14 --> N16
   N14 --> N17
   N14 --> N18
@@ -1166,22 +1168,25 @@ flowchart LR
   N14 --> N20
   N14 -->|4x| N21
   N14 --> N23
+  N144 -->|entry| N74
+  N144 -->|entry| N75
+  N144 -->|entry| N76
   N16 --> N15
   N18 --> N21
-  N2 -->|?| N117
-  N2 -->|?| N118
-  N2 --> N129
+  N2 -->|?| N122
+  N2 -->|?| N123
+  N2 --> N134
   N21 -->|2x| N22
   N65 --> N66
-  N66 -->|?| N124
-  N66 -->|?| N125
-  N66 --> N130
+  N66 -->|?| N129
+  N66 -->|?| N130
+  N66 --> N135
   N66 --> N65
   N66 --> N68
-  N67 --> N130
+  N67 --> N135
   N7 --> N6
   N7 --> N8
-  N73 --> N131
+  N73 --> N136
   N73 --> N64
   N73 -->|?| N65
   N74 --> N69
@@ -1435,14 +1440,15 @@ Two limits, both stated by the tool rather than left to be discovered:
 
 A node cgg minted rather than read from a definition carries
 `"synthetic": true` and a `synthetic_kind` saying which sort it is.
-`closure` (a `handler_at_<line>` callback handed to a registrar or test
-block), `generated` (a derive, record or Lombok member), `module` and
-`toplevel` are code in the tree, with a real file (only a closure's span
-is its own: a generated member's may be empty, and the module and
-top-level callers' are). `entry` (a `<framework-entry>` node), `exit` (an
-external, stdlib, system or native leaf) and
-`rollup` stand for something outside it and have `start_line` 0. Filter on
-`synthetic_kind`, not `synthetic`, to drop stand-ins and keep the code.
+`closure` (a callback handed to a registrar or test block, named
+`handler_at_<line>`, or by its key path when it is written in an options
+object: `serve.fetch`, `methods.tasks.insert`), `generated` (a derive, record
+or Lombok member), `module` and `toplevel` are code in the tree, with a real
+file (only a closure's span is its own: a generated member's may be empty, and
+the module and top-level callers' are). `entry` (a `<framework-entry>` node),
+`exit` (an external, stdlib, system or native leaf) and `rollup` stand for
+something outside it and have `start_line` 0. Filter on `synthetic_kind`, not
+`synthetic`, to drop stand-ins and keep the code.
 
 An edge below `high` carries `uncertain` when its resolver knows why:
 `guessed-type`, `candidates`, `overloads`, `preprocessor`, `name-only`,
@@ -1946,7 +1952,7 @@ surface.
 | --- | --- | --- |
 | **A** marker on the definition | `@app.route`, `@GetMapping`, `#[get("/")]` | Flask, FastAPI, Spring, Jakarta/Quarkus, Micronaut, NestJS, ASP.NET MVC, Symfony, Rocket, Actix, Celery, Click |
 | **B** callable passed as a value | `app.get("/x", handler)` | Express, Gin, Echo, Fiber, Chi, net/http, Axum, Django `urls.py`, Temporal |
-| **B′** a call builds the handler | `app.get("/x", makeHandler(db))` enters `makeHandler` when the call binds at `high` to one in-tree function and every value that function returns is a function written in it, or another such factory's call. The returned closure gets no node of its own; a construction or a `medium` or ambiguous binding keeps the registrar reading | any registrar rule (Express, Koa, Macaron, …) in JS/TS, Python, Go, Ruby, PHP, Java, C#, Swift, Lua, Elixir, Rust, Perl and Julia, and C++ through user rules. Not Kotlin, Scala or Dart (they record no registrar arguments), nor C or Fortran (no closures) |
+| **B′** a call builds the handler | `app.get("/x", makeHandler(db))` enters `makeHandler` when the call binds at `high` to one in-tree function and every value that function returns is a function written in it, or another such factory's call. The returned closure gets no node of its own; a `medium` or ambiguous binding keeps the registrar reading. An object constructed in place (`mux.Handle("/api", &Api{})`, `app.use("/m", new MessageService())`) enters the methods its rule names | any registrar rule (Express, Koa, Macaron, …) in JS/TS, Python, Go, Ruby, PHP, Java, C#, Swift, Lua, Elixir, Rust, Perl and Julia, and C++ through user rules. Not Kotlin, Scala or Dart (they record no registrar arguments), nor C or Fortran (no closures) |
 | **C** inline closure at the call site | `app.get("/x", (req,res)=>{})` | Express, Sinatra, Grape |
 | **D** base class / interface | `nn.Module.forward`, `IJob.Execute` | PyTorch, Quartz, MassTransit, Sidekiq, Akka, `BackgroundService`, `Runnable` |
 | **E** string names the target | `'photos#index'`, `"App\C@method"`, `handler="app.lambda_handler"` | Rails, Laravel (both the `@` string and the `[C::class,'m']` array), WordPress, AWS CDK |
@@ -1958,7 +1964,8 @@ Ruby and PHP, rmcp, LangChain (Python and JS), LangGraph, LlamaIndex,
 CrewAI, DSPy, Pydantic AI, Strands, the OpenAI Agents and Claude Agent
 SDKs, Vercel AI, Mastra, Spring AI, LangChain4j, Koog, Semantic Kernel,
 Eino, Rig and VS Code language-model tools. A tool's entry is named by
-the tool (its `name` argument, else the function or type name), so
+the tool (its `name` argument, else the function or type name; a Vercel
+AI tool by its key in the `tools` object, `getWeather`), so
 `--filter '<framework-entry>::tool::'` lists every tool a model can call.
 
 Bucket **D** usually marks a root without minting a node: one
@@ -2226,15 +2233,20 @@ therefore exercise nothing:
 | [Netflix Dispatch](https://github.com/Netflix/dispatch) | FastAPI | 293 `network` · 38 `cli` |
 | [Mastodon](https://github.com/mastodon/mastodon) | Rails + Sidekiq | 809 `network` · 109 `queue` |
 | [mall](https://github.com/macrozheng/mall) | Spring Boot | 250 `network` · 1 `schedule` · 1 `queue` |
-| [PhotoPrism](https://github.com/photoprism/photoprism) | Gin + Chi | 173 `network` (Gin) · 172 (Chi) |
+| [PhotoPrism](https://github.com/photoprism/photoprism) | Gin + Chi | 173 `network` (Gin); the Chi count was withdrawn in 0.21.0 (duplicates of the Gin routes) |
 | [crates.io](https://github.com/rust-lang/crates.io) | Axum | 70 `network` |
 | [Ultralytics](https://github.com/ultralytics/ultralytics) | PyTorch | 159 `lifecycle` (root-marked, no nodes) |
 
-Measured before 0.19.0 and not re-measured for it. 0.19.0 changed entry
-matching for several rules: Django's `register` verb takes only DRF
+Measured before 0.19.0; these are not 0.21.0 figures. 0.19.0 changed
+entry matching for several rules: Django's `register` verb takes only DRF
 `router.register`, and a registered call is entered as a factory only
 when it returns a function (NetBox's `get_model_urls` is no longer an
-entry). Which rows moved was not measured.
+entry). 0.21.0 changed it again: rules in seven more languages are gated
+per file, a route-less entry merges into a routed entry of its own
+framework on the same handler, and entries are named by their full route.
+The NetBox and PhotoPrism rows are known to have moved in 0.21.0 (149 of
+PhotoPrism's 150 Chi `network` entries in 0.20.2 were Gin handlers entered
+twice); the table has not been regenerated.
 
 Those numbers are what cgg could see, not what exists. crates.io
 registers most handlers through `.routes(routes!(…))`, a proc-macro cgg
@@ -2290,7 +2302,7 @@ Linked today:
 | Celery | `task.delay()`, `apply_async`, `send_task("name")` | `@app.task`, `@shared_task` |
 | Sidekiq / ActiveJob | `Job.perform_async`, `perform_later` | the job's `perform` |
 | gRPC | a stub's methods (`stub.SayHello`, `client.say_hello`, `SayHelloAsync`) in 14 languages | the `.proto` rpc, which links on to its implementation; with no `.proto`, the servicer itself |
-| HTTP | fetch/axios, requests/httpx, RestTemplate/OkHttp, Go `net/http`, Faraday, Guzzle, `HttpClient`, Dart `http`, URLSession, reqwest, test clients; Feign/Retrofit/Refit interfaces | every `network` entry routed `verb("path")`, joined to its class prefix |
+| HTTP | fetch/axios, requests/httpx, RestTemplate/OkHttp, Go `net/http`, Faraday, Guzzle, `HttpClient`, Dart `http`, URLSession, reqwest, test clients; Feign/Retrofit/Refit interfaces | every `network` entry routed `verb("path")` by the full path the tree states (class prefix, enclosing groups and scopes, and the file's single mount), and the file routes of Next.js, SvelteKit, Astro, Remix and Nitro. An entry under a computed group, or in a file mounted at several prefixes, is named by its own path |
 | tRPC | `x.a.b.useQuery()`, `.query()`, `.mutate()` | each procedure, routed by its full path through the router mounts |
 | GraphQL | operation documents (`gql`, `.graphql`, generated `useXQuery`) | resolver maps, gqlgen, Hot Chocolate, and annotated resolvers (DGS, Spring, NestJS, graphene, strawberry, graphql-ruby, …) |
 | Message queues | Kafka, RabbitMQ/AMQP, JMS, SQS, BullMQ, NATS producers; Temporal and RQ starts | the consumer's handler, per library and language |
@@ -2662,8 +2674,12 @@ know](#adding-a-framework-cgg-does-not-know).
   Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP, Ruby, Solidity and QL,
   Objective-C superclasses, protocols and categories, Go interfaces
   (satisfied structurally) and Clojure protocols and multimethods; does not
-  handle generics or fully dynamic typing, except a Rust type parameter
-  with one non-marker trait bound, which is read as the bound (a struct
+  handle generics or fully dynamic typing, with two exceptions:
+  TypeScript computed types on function locals and `this.` fields
+  (`ReturnType<typeof f>`, `InstanceType<typeof C>`, `Awaited<…>`;
+  `Promise<T>` is `T` only when awaited), read as what they name, and a
+  Rust type parameter with one non-marker trait bound, which is read as
+  the bound (a struct
   field's, since 0.19.0 a function's own `<T: Bound>` or
   `where T: Bound`, and since 0.19.1 an `impl<B: Bound>` block's)
 - No daemon / watch mode, and **no on-disk cache**. Every run re-walks,
