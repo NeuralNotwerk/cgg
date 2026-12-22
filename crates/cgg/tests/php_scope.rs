@@ -339,3 +339,29 @@ fn a_namesake_in_another_namespace_is_not_a_copy() {
     // `D\Util` has no `go`; the nearer `B\Util` is another class.
     assert_eq!(edges(tmp.path()), ["y -> Util::go@Util.php:3 high"]);
 }
+
+#[test]
+fn a_trait_comes_before_the_class_extended() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "a.php",
+        r"<?php
+class Root { function go() {} }
+trait Goes { function go() {} }
+class Mid extends Root { use Goes; }
+class Leaf extends Mid { function go() { parent::go(); } }
+function f() { (new Mid())->go(); $m = new Mid(); $m->go(); }
+",
+    );
+    let e = edges(tmp.path());
+    assert!(e.iter().all(|l| !l.contains("Root::go")), "{e:?}");
+    assert!(
+        e.contains(&"Leaf::go -> Goes::go@a.php:3 medium".to_string()),
+        "{e:?}"
+    );
+    assert!(
+        e.contains(&"f -> Goes::go@a.php:3 medium".to_string()),
+        "{e:?}"
+    );
+}

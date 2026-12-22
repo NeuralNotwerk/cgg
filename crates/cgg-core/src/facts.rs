@@ -948,6 +948,10 @@ pub struct FileFacts {
     /// file returns by name (`return f`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub module_returns: Vec<(String, String)>,
+    /// PHP: the fully qualified name of each trait the file declares. A
+    /// trait's method comes before an inherited one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub php_traits: Vec<String>,
     /// The objects a file keeps in dicts it builds (see [`KeyedObject`]).
     /// Python only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1767,6 +1771,7 @@ impl FileFacts {
             harness_globals: Vec::new(),
             type_spans: Vec::new(),
             module_returns: Vec::new(),
+            php_traits: Vec::new(),
             keyed_objects: Vec::new(),
             host_global_writes: Vec::new(),
             import_lists: Vec::new(),

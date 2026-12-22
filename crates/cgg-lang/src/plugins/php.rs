@@ -178,6 +178,9 @@ impl<'a> PhpWalker<'a> {
                     } else {
                         format!("{}\\{name}", self.namespace)
                     };
+                    if node.kind() == "trait_declaration" {
+                        self.facts.php_traits.push(fqn.clone());
+                    }
                     self.facts.classes.push(cgg_core::ClassDecl {
                         class_qn: fqn,
                         base_types: Vec::new(),

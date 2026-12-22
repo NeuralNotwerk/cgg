@@ -2396,6 +2396,8 @@ impl<'a> LibIndex<'a> {
 /// class and function names are case-insensitive).
 #[derive(Debug, Default)]
 pub(crate) struct PhpIndex {
+    /// Lowercase FQNs of the tree's traits.
+    traits: HashSet<String>,
     /// File → the file names its `require`/`include` statements name.
     requires: HashMap<FileId, Vec<String>>,
     /// File name → files of that name.
@@ -2486,6 +2488,8 @@ impl PhpIndex {
                     _ => {}
                 }
             }
+            ix.traits
+                .extend(f.php_traits.iter().map(|t| t.to_ascii_lowercase()));
             for c in &f.classes {
                 let files = ix
                     .classes
@@ -2748,7 +2752,7 @@ impl PhpIndex {
         if !found.is_empty() {
             return ClassLookup::Found(found, files.len() == 1);
         }
-        // Inherited: the first base that provides it. A base the tree does
+        // Inherited: the first trait or base that provides it. A base the tree does
         // not declare settles the call only when no other one (a trait
         // the class uses) provides the method.
         let mut external = false;
@@ -2756,9 +2760,12 @@ impl PhpIndex {
             let Some((at, bases)) = self.bases.get(&(*f, fqn.to_string())) else {
                 continue;
             };
-            for b in bases {
-                let base = self.class_fqn(*f, *at, b);
-                match self.class_method(&base, method, depth + 1) {
+            // PHP reads the traits a class uses before the class it extends.
+            let mut bases: Vec<String> =
+                bases.iter().map(|b| self.class_fqn(*f, *at, b)).collect();
+            bases.sort_by_key(|b| !self.traits.contains(b));
+            for base in &bases {
+                match self.class_method(base, method, depth + 1) {
                     ClassLookup::Found(ids, _) => return ClassLookup::Found(ids, false),
                     ClassLookup::External => external = true,
                     ClassLookup::Unknown => {}
