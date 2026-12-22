@@ -681,6 +681,11 @@ pub const INERT_ANNOTATIONS: &[&str] = &[
 /// `Attribute` suffix; skipped like [`INERT_ANNOTATIONS`].
 pub const CSHARP_PLATFORM_ATTRIBUTES: &[&str] = &[
     "DllImport",
+    "DefaultDllImportSearchPaths",
+    // C#/WinRT's trimming hint for a cast.
+    "DynamicWindowsRuntimeCast",
+    "DynamicDependency",
+    "GeneratedRegex",
     "LibraryImport",
     "UnmanagedCallersOnly",
     "UnmanagedFunctionPointer",
