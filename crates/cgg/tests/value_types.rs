@@ -5,6 +5,8 @@
 //! * A local, field or file-level variable has the type its value says: a
 //!   construction, a bare call, a member of a type (`Db.shared()`). The
 //!   binding in scope at the call decides, never another function's local.
+//! * A Dart type no import brings from the tree is outside it, whatever
+//!   class of the tree has the same name.
 //! * Scala import clauses bind each name apart, renames included.
 //! * Scala `Foo(…)` is the `apply` its companion declares.
 
@@ -108,6 +110,70 @@ fn dart_variables_have_the_type_of_their_value() {
     c.check("alias", &["Db.save high"]);
     c.check("H.copy", &["Db.save high"]);
     c.check("H.field", &["Zz.save high"]);
+}
+
+#[test]
+fn a_dart_type_from_outside_the_tree_is_no_class_of_the_tree() {
+    let c = Calls::of(&[
+        (
+            "a.dart",
+            "export 'b.dart' hide Hidden;\n\
+             class Client { void get() {} static void go() {} }\n",
+        ),
+        (
+            "b.dart",
+            "class Shown { void show() {} }\n\
+             class Hidden { void hid() {} }\n\
+             class Made { void q() {} }\n\
+             Made mk() => Made();\n",
+        ),
+        (
+            "ok.dart",
+            "import 'a.dart';\n\
+             void ok(Client c, Shown s) { c.get(); s.show(); Client.go(); }\n\
+             void hides(Hidden h) { h.hid(); }\n",
+        ),
+        (
+            "out.dart",
+            "import 'package:http/http.dart';\n\
+             import 'b.dart' show mk;\n\
+             final top = Client();\n\
+             class E { final Client cl; E(this.cl);\n\
+               void field() { cl.get(); this.cl.get(); } }\n\
+             void local() { final c = Client(); c.get(); Client.go(); }\n\
+             void global() { top.get(); }\n\
+             void param(Client c) { c.get(); }\n\
+             void inferred() { final d = mk(); d.q(); }\n",
+        ),
+        (
+            "missing.dart",
+            "import 'package:http/http.dart';\n\
+             import 'gone.g.dart';\n\
+             void maybe(Client c) { c.get(); }\n",
+        ),
+        (
+            "prefixed.dart",
+            "import 'a.dart' as api;\n\
+             api.Client version() => api.Client();\n\
+             void through() { version().get(); }\n",
+        ),
+    ]);
+    c.check(
+        "ok",
+        &["Client.get high", "Client.go high", "Shown.show high"],
+    );
+    c.check("hides", &[]);
+    for outside in ["E.field", "local", "global", "param"] {
+        c.check(outside, &[]);
+    }
+    // A type read off another file's function needs no import here.
+    assert!(
+        c.0.iter()
+            .any(|(s, d)| s == "inferred" && d.starts_with("Made.q"))
+    );
+    // A file cgg did not see may declare it.
+    c.check("maybe", &["Client.get high"]);
+    c.check("through", &["Client.get high", "version high"]);
 }
 
 #[test]

@@ -844,6 +844,11 @@ pub struct FileFacts {
     /// local's would be (see [`ModuleType`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub module_types: Vec<ModuleType>,
+    /// Dart: the top-level types the file declares, of every kind (a class,
+    /// an enum, a typedef), so that a type name can be told from one an
+    /// import brings from outside the tree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared_types: Vec<String>,
     /// Dart, Scala: the types the file itself writes for its values and calls,
     /// taken before types other files declare are read into it. In-memory
     /// only.
@@ -1903,6 +1908,7 @@ impl FileFacts {
             local_types: Vec::new(),
             assoc_call_locals: Vec::new(),
             module_types: Vec::new(),
+            declared_types: Vec::new(),
             written_types: Vec::new(),
             field_types: Vec::new(),
             macro_aliases: Vec::new(),

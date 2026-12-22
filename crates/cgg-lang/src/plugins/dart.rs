@@ -81,10 +81,41 @@ impl<'a> DartWalker<'a> {
         }
     }
 
+    /// The name of the type `node` declares ([`FileFacts::declared_types`]).
+    fn record_declared_type(&mut self, node: Node) {
+        let mut c = node.walk();
+        let name = node.child_by_field_name("name").or_else(|| {
+            // `class A = B with M;` and a `typedef` name it in no field.
+            let named = node.named_children(&mut c).find(|n| {
+                matches!(n.kind(), "mixin_application_class" | "type_identifier")
+            })?;
+            if named.kind() == "type_identifier" {
+                Some(named)
+            } else {
+                named.named_child(0)
+            }
+        });
+        if let Some(name) = name.map(|n| self.text(n).trim().to_string())
+            && !name.is_empty()
+        {
+            self.facts.declared_types.push(name);
+        }
+    }
+
     fn walk(&mut self, node: Node) {
         crate::closure_types::record("dart", node, self.source, self.facts);
         if self.reference_sites {
             self.capture_value_positions(node);
+        }
+        if matches!(
+            node.kind(),
+            "class_declaration"
+                | "mixin_declaration"
+                | "enum_declaration"
+                | "extension_type_declaration"
+                | "type_alias"
+        ) {
+            self.record_declared_type(node);
         }
         match node.kind() {
             // A mixin owns its members as a class does.

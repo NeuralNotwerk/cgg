@@ -201,6 +201,14 @@ pub(crate) struct LibIndex<'a> {
     dart_library_names: HashMap<String, Vec<FileId>>,
     /// File → the top-level callables it declares, by simple name.
     dart_top: HashMap<FileId, HashMap<&'a str, Vec<CallableId>>>,
+    /// File → the top-level types it declares.
+    dart_types: HashMap<FileId, HashSet<&'a str>>,
+    /// Every type name some Dart file of the tree declares.
+    dart_all_types: HashSet<&'a str>,
+    /// File → the type names it writes ([`FileFacts::written_types`]).
+    dart_written: HashMap<FileId, HashSet<&'a str>>,
+    /// Members `extension`s declare: called on a value of any type.
+    dart_extension_members: HashSet<&'a str>,
     /// File → every simple name any callable of it carries.
     dart_any: HashMap<FileId, HashSet<&'a str>>,
     paths: HashMap<FileId, &'a Path>,
@@ -361,6 +369,17 @@ impl<'a> LibIndex<'a> {
         }
         for f in facts.iter().filter(|f| f.language == "dart") {
             ix.paths.insert(f.file, f.path.as_path());
+            let types = f.declared_types.iter().map(String::as_str);
+            ix.dart_all_types.extend(types.clone());
+            ix.dart_types.insert(f.file, types.collect());
+            ix.dart_written
+                .insert(f.file, f.written_types.iter().map(String::as_str).collect());
+            ix.dart_extension_members.extend(
+                f.definitions
+                    .iter()
+                    .filter(|d| d.qualified_name == d.simple_name)
+                    .map(|d| d.simple_name.as_str()),
+            );
             ix.dart_by_path.entry(normalize(&f.path)).or_insert(f.file);
             let mut df = DartFile::default();
             // Directives in source order; `show`/`hide` follow the
@@ -643,6 +662,84 @@ impl<'a> LibIndex<'a> {
         })
     }
 
+    /// Whether library `lib` provides the type `name`, itself or through
+    /// its exports; `None` when a file that may declare it is missing.
+    fn dart_provides_type(
+        &self,
+        lib: FileId,
+        name: &str,
+        seen: &mut HashSet<FileId>,
+    ) -> Option<bool> {
+        if !seen.insert(lib) {
+            return Some(false);
+        }
+        let declares = |f: &FileId| {
+            self.dart_types
+                .get(f)
+                .is_some_and(|types| types.contains(name))
+        };
+        if self.dart_library_files(lib).iter().any(declares) {
+            return Some(true);
+        }
+        let df = self.dart_files.get(&lib)?;
+        let missing_part = df
+            .parts
+            .iter()
+            .any(|p| !matches!(self.dart_target(lib, p), Target::File(_)));
+        let mut known = !missing_part;
+        for e in df.exports.iter().filter(|e| e.allows(name)) {
+            match self.target_of(lib, e) {
+                Target::File(t) => match self.dart_provides_type(t, name, seen) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => known = false,
+                },
+                Target::External(_) => {}
+                Target::Unknown => known = false,
+            }
+        }
+        known.then_some(false)
+    }
+
+    /// Where the type `name`, written in `file` without a prefix, comes from
+    /// when that is outside the tree although some file of the tree declares
+    /// a type of the name: no file of the library and no import provides it.
+    /// `None` when one does, or when a missing file might.
+    fn dart_outside_type(&self, file: FileId, name: &str) -> Option<String> {
+        if !self.dart_all_types.contains(name)
+            || !self.dart_written.get(&file)?.contains(name)
+        {
+            return None;
+        }
+        let lib = self.dart_library_of(file);
+        if self.dart_provides_type(lib, name, &mut HashSet::new())? {
+            return None;
+        }
+        let df = self.dart_files.get(&lib)?;
+        // A part whose library was not found.
+        if df.part_of.is_some() || df.part_of_library.is_some() {
+            return None;
+        }
+        let mut external = None;
+        for d in &df.imports {
+            if !d.prefix.is_empty() || !d.allows(name) {
+                continue;
+            }
+            match self.target_of(lib, d) {
+                Target::File(t) => {
+                    if self.dart_provides_type(t, name, &mut HashSet::new())? {
+                        return None;
+                    }
+                }
+                Target::External(u) => {
+                    external.get_or_insert(u);
+                }
+                Target::Unknown => return None,
+            }
+        }
+        Some(external.unwrap_or_else(|| "dart:core".to_string()))
+    }
+
     /// Library-scope resolution of one Dart call. `None`: not a call this
     /// scope can judge; the resolver's other steps apply.
     pub(crate) fn resolve_dart(
@@ -744,7 +841,12 @@ impl<'a> LibIndex<'a> {
         let prefixed: Vec<&Directive> =
             imports.iter().filter(|d| d.prefix == head).collect();
         if prefixed.is_empty() {
-            return None;
+            // A value of a type from outside the tree has none of the
+            // members a type of the tree with the same name declares.
+            return (!self.dart_extension_members.contains(r.name.as_str()))
+                .then(|| self.dart_outside_type(file, rh))
+                .flatten()
+                .map(Scoped::External);
         }
         let mut found: Vec<Vec<CallableId>> = Vec::new();
         let mut external: Option<String> = None;
