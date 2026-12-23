@@ -32,6 +32,7 @@ pub struct CppTables {
     bases: HashMap<String, Vec<String>>,
     /// Type alias → the bare names it stands for, every file's kept.
     aliases: HashMap<String, Vec<String>>,
+    read: CppBases,
     /// The bare names classes of the run derive from.
     base_names: HashSet<String>,
     /// The other names the run gives a scope or a type: an owner no class
@@ -39,13 +40,169 @@ pub struct CppTables {
     scopes: HashSet<String>,
 }
 
+/// The bases C++ classes write, read in the scope that wrote them.
+#[derive(Clone, Debug, Default)]
+pub struct CppBases {
+    /// Every scope name the tree declares: namespaces, their aliases,
+    /// classes, type aliases.
+    scopes: HashSet<String>,
+    /// Class path → the bare names of its bases that a scope around it, or
+    /// a `using` of the tree, places in the tree.
+    settled: HashMap<String, Vec<String>>,
+}
+
+impl CppBases {
+    pub fn build(facts: &[FileFacts]) -> Self {
+        let mut t = Self::default();
+        let mut classes: HashSet<String> = HashSet::new();
+        // What `using`s and namespace aliases lead to: `a::t`, `a::t::W`.
+        let mut opened: HashSet<&str> = HashSet::new();
+        for f in facts.iter().filter(|f| f.language == "cpp") {
+            for c in &f.classes {
+                classes.insert(named_scopes(&c.class_qn));
+            }
+            for d in &f.definitions {
+                if let Some(owner) = scope_of(&d.qualified_name) {
+                    let owner = named_scopes(owner);
+                    if d.class_member {
+                        classes.insert(owner);
+                    } else {
+                        t.scopes.extend(owner.split("::").map(str::to_string));
+                    }
+                }
+            }
+            for u in &f.cpp_using {
+                t.scopes.extend(u.within.split("::").map(str::to_string));
+                opened.insert(u.path.as_str());
+            }
+            for i in f.imports.iter().filter(|i| i.kind == "namespace-alias") {
+                t.scopes.insert(i.alias.clone());
+                opened.insert(i.path.as_str());
+            }
+            t.scopes
+                .extend(f.type_aliases.iter().map(|a| a.name.clone()));
+        }
+        let mut by_name: HashMap<&str, Vec<&str>> = HashMap::new();
+        for c in &classes {
+            t.scopes.extend(c.split("::").map(str::to_string));
+            by_name
+                .entry(c.rsplit("::").next().unwrap_or(c))
+                .or_default()
+                .push(c);
+        }
+        // Whether `class`, written `rest` behind something opened, is it.
+        let through_using = |class: &str, rest: &str| {
+            let whole = opened.contains(class)
+                || class
+                    .match_indices("::")
+                    .any(|(i, _)| opened.contains(&class[i + 2..]));
+            let Some(outer) = class.strip_suffix(rest).and_then(|o| o.strip_suffix("::"))
+            else {
+                return whole;
+            };
+            whole
+                || std::iter::once(outer)
+                    .chain(outer.match_indices("::").map(|(i, _)| &outer[i + 2..]))
+                    .any(|o| opened.contains(o))
+        };
+        let mut settle = |class: &str, written: &[String]| {
+            let class = named_scopes(class);
+            for w in written {
+                let w = w.trim();
+                let absolute = w.starts_with("::");
+                let base = named_scopes(w.trim_start_matches("::"));
+                let bare = base.rsplit("::").next().unwrap_or(&base);
+                let Some(named) = by_name.get(bare) else {
+                    continue;
+                };
+                let in_scope = classes.contains(&base)
+                    || !absolute
+                        && std::iter::successors(Some(class.as_str()), |p| {
+                            p.rsplit_once("::").map(|(o, _)| o)
+                        })
+                        .any(|p| classes.contains(&format!("{p}::{base}")));
+                let rest = base.split_once("::").map_or(bare, |(_, r)| r);
+                if in_scope
+                    || named
+                        .iter()
+                        .any(|c| through_using(c, &base) || through_using(c, rest))
+                {
+                    let slot = t.settled.entry(class.clone()).or_default();
+                    if !slot.iter().any(|b| b == bare) {
+                        slot.push(bare.to_string());
+                    }
+                }
+            }
+        };
+        for f in facts.iter().filter(|f| f.language == "cpp") {
+            for c in &f.classes {
+                settle(&c.class_qn, &c.base_types);
+            }
+            for d in f.definitions.iter().filter(|d| !d.base_types.is_empty()) {
+                if let Some(owner) = scope_of(&d.qualified_name) {
+                    settle(owner, &d.base_types);
+                }
+            }
+        }
+        // Keyed by bare name, as the chains it is asked about are.
+        let mut bare: HashMap<String, Vec<String>> = HashMap::new();
+        for (class, bases) in t.settled.drain() {
+            let slot = bare.entry(cpp_class_name(&class).to_string()).or_default();
+            for b in bases {
+                if !slot.contains(&b) {
+                    slot.push(b);
+                }
+            }
+        }
+        t.settled = bare;
+        t
+    }
+
+    /// Whether the base `written` is qualified by a namespace the tree
+    /// does not declare (`std::list<T>`, `ext::Widget`). A name in
+    /// capitals may be a macro for one it does.
+    pub(crate) fn leaves_tree(&self, written: &str) -> bool {
+        let path = named_scopes(written.trim().trim_start_matches("::"));
+        path.split_once("::").is_some_and(|(head, _)| {
+            !self.scopes.contains(head) && head.chars().any(|c| c.is_ascii_lowercase())
+        })
+    }
+
+    /// Whether `class` reaches `ancestor` through settled bases (bare
+    /// names, depth 8).
+    pub(crate) fn settles(&self, class: &str, ancestor: &str) -> bool {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut frontier = vec![class];
+        for _ in 0..8 {
+            let mut next = Vec::new();
+            for c in frontier {
+                if !seen.insert(c) {
+                    continue;
+                }
+                for b in self.settled.get(c).into_iter().flatten() {
+                    if b == ancestor {
+                        return true;
+                    }
+                    next.push(b.as_str());
+                }
+            }
+            frontier = next;
+        }
+        false
+    }
+}
+
 impl CppTables {
     /// `id_of` names the callable of a file's `i`th definition.
     pub fn build(
         facts: &[FileFacts],
+        read: &CppBases,
         id_of: impl Fn(&FileFacts, usize) -> Option<CallableId>,
     ) -> Self {
-        let mut t = Self::default();
+        let mut t = Self {
+            read: read.clone(),
+            ..Self::default()
+        };
         for f in facts.iter().filter(|f| f.language == "cpp") {
             for a in &f.type_aliases {
                 let to = a.replacement.split('<').next().unwrap_or(&a.replacement);
@@ -66,7 +223,7 @@ impl CppTables {
                 .extend(f.field_types.iter().map(|x| x.owner.clone()));
             for c in &f.classes {
                 t.classes.insert(named_scopes(&c.class_qn));
-                t.add_bases(cpp_class_name(&c.class_qn), &c.base_types);
+                t.add_bases(cpp_class_name(&c.class_qn), &c.base_types, read);
             }
             for (i, d) in f.definitions.iter().enumerate() {
                 let Some(owner) = scope_of(&d.qualified_name) else {
@@ -78,7 +235,7 @@ impl CppTables {
                     t.classes.insert(named_scopes(owner));
                 }
                 if !d.base_types.is_empty() {
-                    t.add_bases(cpp_class_name(owner), &d.base_types);
+                    t.add_bases(cpp_class_name(owner), &d.base_types, read);
                 }
             }
         }
@@ -92,12 +249,17 @@ impl CppTables {
         t
     }
 
-    fn add_bases(&mut self, class: &str, bases: &[String]) {
+    fn add_bases(&mut self, class: &str, bases: &[String], read: &CppBases) {
         let slot = self.bases.entry(class.to_string()).or_default();
         for b in bases {
-            crate::cross_file::push_bare_base(slot, b);
+            crate::cross_file::push_cpp_base(slot, b, read);
         }
-        self.base_names.extend(slot.iter().cloned());
+        // An outside base (`^Widget`) is one too: a call on it may enter
+        // the class that derives from it.
+        self.base_names.extend(slot.iter().map(|b| {
+            b.trim_start_matches(crate::class_scope::OUTSIDE_BASE)
+                .to_string()
+        }));
     }
 
     /// Whether the run says anything of a type of this bare name, or it is
@@ -207,6 +369,27 @@ impl CppScope<'_> {
     /// under a `using namespace` leaves the namespace off its class.
     fn is_class_name(&self, name: &str) -> bool {
         self.tables.by_name.contains_key(name)
+    }
+
+    /// Whether each of `hits`, members the class scopes of `path` declare or
+    /// inherit, is reached through bases whose scope names the class.
+    fn inherits_settled(&self, path: &str, hits: &[CallableId]) -> bool {
+        let around: Vec<&str> = std::iter::successors(Some(path), |p| scope_of(p))
+            .map(cpp_class_name)
+            .collect();
+        hits.iter().all(|h| {
+            self.member_of(*h).map(cpp_class_name).is_none_or(|m| {
+                around
+                    .iter()
+                    .any(|c| *c == m || self.tables.read.settles(c, m))
+            })
+        })
+    }
+
+    /// Whether what [`Self::of_this`] found for `caller` is certain.
+    pub(crate) fn this_settled(&self, caller: CallableId, hits: &[CallableId]) -> bool {
+        self.node(caller)
+            .is_none_or(|n| self.inherits_settled(self.scope_path(n), hits))
     }
 
     /// The candidates the class scopes of `path` declare or inherit: those
@@ -544,7 +727,8 @@ impl CppScope<'_> {
             let mut seen = BTreeSet::new();
             hits.retain(|c| seen.insert(*c));
             self.keep_fitting(&mut hits, call.arity);
-            return found(hits, false, true);
+            let doubt = !self.inherits_settled(path, &hits);
+            return found(hits, doubt, true);
         }
         if !from.simple_name.contains(|c: char| c.is_ascii_lowercase()) {
             return None;

@@ -134,7 +134,7 @@ Not applicable. AsyncAPI has no macros. YAML anchors and aliases (`&a` / `*a`) a
 
 - **No framework rule targets asyncapi.** `grep 'language: "' crates/cgg-core/src/frameworks/rules.rs` lists 39 distinct languages at 0.15.1, and neither asyncapi nor openapi is among them. Every rule is matched on `rule.language` (`crates/cgg-resolve/src/frameworks/mod.rs:648, 709`), so no rule can apply.
 - **No rule matches channels, operations or messages.** There are no rule ids, registrars, member_sources, signature_methods, container_attributes, markup_kinds or visibility entries for asyncapi.
-- **Related gap prose**: the Connexion `gap` (`rules.rs:~17044` at 0.15.1) covers Python handlers named by an OpenAPI `operationId` string, which since 0.14.0 the descriptor linker follows. It is OpenAPI, not AsyncAPI, and no rule reads AsyncAPI `operationId` or `x-` handler keys to root host-language code.
+- **Related gap prose**: the Connexion `gap` (`rules.rs` at 0.15.1) covers Python handlers named by an OpenAPI `operationId` string, which since 0.14.0 the descriptor linker follows. It is OpenAPI, not AsyncAPI, and no rule reads AsyncAPI `operationId` or `x-` handler keys to root host-language code.
 - **Benchmark**: `asyncapi-spec` (`https://github.com/asyncapi/spec.git`, subdir `examples`) is in `scripts/benchmark.sh:108`, and its APPS line is at `benchmark.sh:393` (0.15.1). README benchmark row `README.md:~2212`: 279 callables, 374 edges, 7%, 23 ms.
 
 ## 11. Test harness entries

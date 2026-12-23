@@ -552,26 +552,19 @@ fn bare_type(qn: &str) -> &str {
     qn.rsplit(['.', ':', '\\']).next().unwrap_or(qn)
 }
 
-/// The field types of each file that come from outside the tree, and the
-/// in-tree extension methods a value of one can still take.
+/// The field types of each file that come from outside the tree.
 #[derive(Debug, Default)]
 pub struct OutsideTypes {
     /// File → the types its fields are declared with, as recorded
     /// (`Tmpl`, `ak.Producer`).
     by_file: HashMap<FileId, HashSet<String>>,
-    /// `(language, method)` declared by a Dart `extension` or in a Scala
-    /// implicit class or `extension` clause: reached through any receiver.
-    extensions: HashSet<(String, String)>,
 }
 
 impl OutsideTypes {
-    /// Whether a call of `method` on a field declared `ty` in `file` can
-    /// only enter code outside the tree.
-    pub fn leaves(&self, file: FileId, language: &str, ty: &str, method: &str) -> bool {
+    /// Whether a field of `file` declared `ty` holds a value of a type from
+    /// outside the tree.
+    pub fn contains(&self, file: FileId, ty: &str) -> bool {
         self.by_file.get(&file).is_some_and(|t| t.contains(ty))
-            && !self
-                .extensions
-                .contains(&(language.to_string(), method.to_string()))
     }
 }
 
@@ -608,50 +601,7 @@ pub fn outside_types(graph: &Graph, facts: &[FileFacts]) -> OutsideTypes {
             (!outside.is_empty()).then_some((f.file, outside))
         })
         .collect();
-    let mut extensions = HashSet::new();
-    for f in facts {
-        match f.language.as_str() {
-            "dart" => extensions.extend(
-                f.definitions
-                    .iter()
-                    .filter(|d| d.qualified_name == d.simple_name)
-                    .map(|d| (f.language.clone(), d.simple_name.clone())),
-            ),
-            "scala" => {
-                let implicit: HashSet<&str> = f
-                    .definitions
-                    .iter()
-                    .filter(|d| {
-                        d.signature_hint.contains("implicit ")
-                            && d.signature_hint.contains("class ")
-                    })
-                    .map(|d| d.simple_name.as_str())
-                    .collect();
-                extensions.extend(
-                    f.definitions
-                        .iter()
-                        .filter(|d| {
-                            crate::names::owner_from_qn(&d.qualified_name)
-                                .is_some_and(|o| implicit.contains(bare_type(o)))
-                        })
-                        .map(|d| (f.language.clone(), d.simple_name.clone())),
-                );
-                extensions.extend(
-                    f.view_refs
-                        .iter()
-                        .filter(|v| {
-                            v.kind == cgg_lang::plugins::scala::EXTENSION_METHOD_KIND
-                        })
-                        .map(|v| (f.language.clone(), v.name.clone())),
-                );
-            }
-            _ => {}
-        }
-    }
-    OutsideTypes {
-        by_file,
-        extensions,
-    }
+    OutsideTypes { by_file }
 }
 
 /// [`FileHeads::py_external_params`] for `facts`, given its import

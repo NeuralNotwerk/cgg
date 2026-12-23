@@ -101,7 +101,7 @@ Supported:
 - **Nested / chained sends**: `[[Engine shared] start]` records both sites; the inner one types the outer receiver from its declared return type (`+ (Engine *)shared`, WS23, objc is in `TYPE_FIRST_RETURN_LANGS`). Fixture `lang-docs/objc/f1`: `[[Engine shared] start]` → `Engine::start` high, not `Motor::start`.
 - **`super` sends**: `[super run]` → receiver `super`.
   - With no in-graph candidate → `super-base-out-of-graph` (cross_file.rs:3124-3136). Fixture f1 `[super init]`; fixture f3 `[super viewDidLoad]`.
-  - With candidates, it is by-name fan-out, not a base-chain walk (fixture f2 `[super ping]` in `C : A` → `A::ping` **and** `B::ping`, both medium; re-checked 2026-11-25, `lang-docs/objc/f2`).
+  - With a base in the tree, it walks the base chain after 0.21.0.
 - **Multi-keyword sends** are recorded under the `method` field: the first keyword only (`[a setX:1 y:2]` → `setX`; fixture f2). This matches the truncated definition names, so they line up, but different selectors that share a first keyword collide.
 - **Plain C calls (WS22)**: `helper(x)`, `NSLog(…)` are recorded as the C plugin records them (`c::call_ref`); a call through a field (`self.block(x)`, `s->fp(x)`) is not recorded. Fixture `lang-docs/objc/f1` (2026-11-25): `helper(3)` → `helper` high; `NSLog` goes to the stdlib bucket. Fixture `lang-docs/objc/f2`: `c_side(1)` in a method binds `c_side` in `util.c` through `#import "util.h"`, high.
 - **Selectors and function values (WS26)**: under `--reference-edges` or `--dead-code`, `@selector(onNote:)` and `NSSelectorFromString(@"onNote:")` with a literal are value references named by the first keyword, receiver `cgg_core::OBJC_SELECTOR_RECEIVER`; they bind the method of that selector on every class declaring one (`high` for one, `medium` for several, refused over `--fanout-cap`). C function values in `.m`/`.mm` are read by `c_values` (ObjC methods are frames, their parameters bindings); a bare value is kept only when it names a C function, never a method, and a name the source continues with `::` or `(` is never a value. Fixture `lang-docs/objc/f1`: `selector:@selector(onNote:)` → `Service::onNote` and `CFDictionaryApplyFunction(nil, applier, nil)` → `applier`, both `via: reference`, high.
@@ -185,13 +185,13 @@ Not supported:
 
 ## 06. Inheritance, dispatch & overloading
 
-- **Base classes are not recorded.** `@interface C : A` produces no `ClassDecl` and no base record (objc.rs has no base handling). `bare_call_reaches` documents this: "Swift, Objective-C, whose plugins record no base types, so an inherited member cannot be told from an unrelated one" (cross_file.rs:4926-4928).
-- **Inherited `self` sends fail.** `[self run]` inside `Worker : Service`, where `run` is defined only in `Service` in another file → unresolved `candidates-in-other-files` (fixture f1 `main.m:13`). `resolve_via_bases` has nothing to walk.
-- **`super` sends**: by-name fan-out to every same-named method, or `super-base-out-of-graph` when there is none (§03). Fixture f2: `[super ping]` in `C::ping` → `A::ping` + `B::ping` (B is unrelated).
+- **Base classes** are read from `@interface C : A`, categories and protocols after 0.21.0 (`objc::interface_decls`).
+- **Inherited `self` sends** bind the base's method after 0.21.0.
+- **`super` sends** bind the base's method, or are `super-base-out-of-graph`.
 - **Protocol conformance** (`@interface G : NSObject <Greeter>`): not recorded.
   - There is no `trait_impl_target`, so `--dynamic-dispatch` adds no edges. Fixture f5 with `--dynamic-dispatch` shows the same edges as without.
   - Protocol method declarations are owner-less nodes tagged `abstract` (WS22), so the "drop abstract when a concrete candidate survives" narrowing removes them from a fan-out that also has a concrete `greet` (0.11.0 fixture f5 bound both; not re-run).
-- **`inheritance_fanout`**: objc is not in `INHERITANCE_LANGS` (dispatch.rs:110+).
+- **`inheritance_fanout`**: objc is in `INHERITANCE_LANGS` (dispatch.rs).
 - **`member_of_calling_class` / `overrides_below` / `nearest_class_copies`**: Java/C#/Ruby-only paths; objc is not included (cross_file.rs:4915-4941 doc).
 - **Categories / class extensions**: methods are merged into the class qn (`Service::extraThing`). That is correct ownership, but the category name is lost (fixture f1).
 - **Overloading**: Obj-C has no overloading by type. Selectors are the identity, and they are truncated, so distinct selectors with a shared first keyword collide and cannot be told apart (§02, fixture f2 `setX`). Not in `OVERLOAD_ARITY_LANGS`.
@@ -229,7 +229,7 @@ Not supported:
 - **Swift ↔ Obj-C bridging** (`@objc`, bridging headers, `NS_SWIFT_NAME`): not modelled for direct calls. Swift's plugin and objc are not in one family (lang_family.rs:28). The React Native `RCT_EXTERN_MODULE`/`RCT_EXTERN_METHOD` path is the exception: it reaches Swift methods (fixture (0.15.1) `SwiftMod.ping`).
 - **JNI / P/Invoke / PyO3 / napi / wasm-bindgen**: not applicable.
 - **Descriptor links** (protobuf rpc → host): no objc host mapping (descriptor.rs `family_of`; not verified for objc, none found by grep).
-- **Markup code-behind** (`.xib`, `.storyboard`): not read. `markup.rs` has no storyboard/xib support (grep finds none). `IBAction`/`IBOutlet` wiring is invisible (named in the `objc-selector` gap text, rules.rs:11643-11668).
+- **Markup code-behind** (`.xib`, `.storyboard`): not read. `markup.rs` has no storyboard/xib support (grep finds none). `IBAction`/`IBOutlet` wiring is invisible (named in the `objc-selector` gap text).
 
 ## 10. Frameworks & entry points
 
@@ -239,18 +239,17 @@ Every rule whose `language` is `objc`:
 
 | rule id | kind | trigger (detect) | matcher | node | evidence |
 |---|---|---|---|---|---|
-| `uikit-lifecycle` | Lifecycle | import prefix `<UIKit`/`UIKit`/`<AppKit`/`AppKit`/`<Cocoa`/`Cocoa`/`<WatchKit`/`WatchKit` | methods: `viewDidLoad`, `loadView`, `viewWillAppear`, `viewDidAppear`, `viewWillDisappear`, `viewDidDisappear`, `viewWillLayoutSubviews`, `viewDidLayoutSubviews`, `viewDidLayout`, `viewWillTransitionToSize`, `updateViewConstraints`, `didReceiveMemoryWarning`, `viewDidUnload`, `awakeFromNib`, `prepareForSegue`, `layoutSubviews`, `drawRect`, `didMoveToSuperview`, `willMoveToSuperview`, `traitCollectionDidChange`, `touchesBegan`, `touchesMoved`, `touchesEnded`, `touchesCancelled`, `prepareForReuse`, `willActivate`, `didDeactivate`, `awakeWithContext`, `dealloc` | false (root mark only) | rules.rs:11454; fixture f3: `AppVC::viewDidLoad` root `uikit-lifecycle:base-type` |
-| `uikit-appdelegate` | Lifecycle | same import prefixes as above | methods: `application`, `applicationDidFinishLaunching`, `applicationWillFinishLaunching`, `applicationDidBecomeActive`, `applicationWillResignActive`, `applicationDidEnterBackground`, `applicationWillEnterForeground`, `applicationWillTerminate`, `applicationShouldTerminate`, `applicationShouldTerminateAfterLastWindowClosed`, `applicationShouldHandleReopen`, `applicationSupportsSecureRestorableState`, `applicationDidReceiveMemoryWarning` | false | rules.rs:11510; fixture f3: `AppDelegate::application` (`application:didFinishLaunchingWithOptions:`) rooted |
-| `cocoa-delegate` | Lifecycle | `<Foundation`/`Foundation`/UIKit/AppKit/Cocoa/`<WebKit`/`WebKit` | methods: `URLSession`, `tableView`, `collectionView`, `numberOfSectionsInTableView`, `numberOfSections`, `scrollViewDidScroll`, `textFieldShouldReturn`, `textViewDidChange`, `pickerView`, `searchBar`, `webView`, `splitViewController`, `navigationController`, `tabBarController`, `gestureRecognizer`, `imagePickerController`, `locationManager`, `centralManager`, `observeValueForKeyPath`, `encodeWithCoder`, `initWithCoder`, `copyWithZone`, `supportsSecureCoding` | false | rules.rs:11550; fixture f3: `AppVC::tableView` rooted; fixture f2 (Foundation only, no match) → reported "detected, but no entry point matched its rules" |
-| `objc-main` | Cli | `<UIKit`/`UIKit`/`<Foundation`/`Foundation`/`<Cocoa`/`Cocoa` | none (gap rule) | false | rules.rs:11602; gap text printed in `seen_no_rules` (fixtures f2, f3). `main` is rooted anyway by the universal `builtin:main` (roots.rs:19) |
-| `xctest` | Test | `<XCTest`/`XCTest` | methods `test*`, `setUp`, `tearDown` | true (one harness node `<framework-entry>::test::xctest`) | rules.rs:11626; fixture f3: `MyTests::setUp`, `MyTests::testSomething` get `entry` edges (low); `testingNot` not matched (pattern boundary, mod.rs:574-578) |
-| `objc-selector` | Lifecycle | `<Foundation`/`Foundation`/`<UIKit`/`UIKit` | none (gap rule) | false | rules.rs:11643; disclosure only |
-| `react-native` | Ffi | `<React`/`React` | attributes `RCT_EXPORT_METHOD`/`RCT_REMAP_METHOD`/`RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD`; methods `requiresMainQueueSetup`, `constantsToExport`, … | true | rules.rs:11701 (0.14.0); fixture (0.15.1): `<framework-entry>::ffi::react-native::Cal::addEvent` |
-| `appkit` | Lifecycle | AppKit/Cocoa imports | methods `autosavesInPlace`, `windowNibName`, … | false | rules.rs:11731 (0.14.0); fixture (0.15.1): `Service::autosavesInPlace` rooted `appkit:base-type` |
-| `core-data` | Lifecycle | `CoreData` | methods `awakeFromInsert`, `willSave`, … | false | rules.rs:11792 (0.14.0); fixture (0.15.1): `Service::awakeFromInsert` rooted `core-data:base-type` |
+| `uikit-lifecycle` | Lifecycle | import prefix `<UIKit`/`UIKit`/`<AppKit`/`AppKit`/`<Cocoa`/`Cocoa`/`<WatchKit`/`WatchKit` | methods: `viewDidLoad`, `loadView`, `viewWillAppear`, `viewDidAppear`, `viewWillDisappear`, `viewDidDisappear`, `viewWillLayoutSubviews`, `viewDidLayoutSubviews`, `viewDidLayout`, `viewWillTransitionToSize`, `updateViewConstraints`, `didReceiveMemoryWarning`, `viewDidUnload`, `awakeFromNib`, `prepareForSegue`, `layoutSubviews`, `drawRect`, `didMoveToSuperview`, `willMoveToSuperview`, `traitCollectionDidChange`, `touchesBegan`, `touchesMoved`, `touchesEnded`, `touchesCancelled`, `prepareForReuse`, `willActivate`, `didDeactivate`, `awakeWithContext`, `dealloc` | false (root mark only) | fixture f3: `AppVC::viewDidLoad` root `uikit-lifecycle:base-type` |
+| `uikit-appdelegate` | Lifecycle | same import prefixes as above | methods: `application`, `applicationDidFinishLaunching`, `applicationWillFinishLaunching`, `applicationDidBecomeActive`, `applicationWillResignActive`, `applicationDidEnterBackground`, `applicationWillEnterForeground`, `applicationWillTerminate`, `applicationShouldTerminate`, `applicationShouldTerminateAfterLastWindowClosed`, `applicationShouldHandleReopen`, `applicationSupportsSecureRestorableState`, `applicationDidReceiveMemoryWarning` | false | fixture f3: `AppDelegate::application` (`application:didFinishLaunchingWithOptions:`) rooted |
+| `cocoa-delegate` | Lifecycle | `<Foundation`/`Foundation`/UIKit/AppKit/Cocoa/`<WebKit`/`WebKit` | methods: `URLSession`, `tableView`, `collectionView`, `numberOfSectionsInTableView`, `numberOfSections`, `scrollViewDidScroll`, `textFieldShouldReturn`, `textViewDidChange`, `pickerView`, `searchBar`, `webView`, `splitViewController`, `navigationController`, `tabBarController`, `gestureRecognizer`, `imagePickerController`, `locationManager`, `centralManager`, `observeValueForKeyPath`, `encodeWithCoder`, `initWithCoder`, `copyWithZone`, `supportsSecureCoding` | false | fixture f3: `AppVC::tableView` rooted; fixture f2 (Foundation only, no match) → reported "detected, but no entry point matched its rules" |
+| `objc-main` | Cli | `<UIKit`/`UIKit`/`<Foundation`/`Foundation`/`<Cocoa`/`Cocoa` | none (gap rule) | false | gap text printed in `seen_no_rules` (fixtures f2, f3). `main` is rooted anyway by the universal `builtin:main` (roots.rs:19) |
+| `xctest` | Test | `<XCTest`/`XCTest` | methods `test*`, `setUp`, `tearDown` | true (one harness node `<framework-entry>::test::xctest`) | fixture f3: `MyTests::setUp`, `MyTests::testSomething` get `entry` edges (low); `testingNot` not matched (pattern boundary, mod.rs:574-578) |
+| `objc-selector` | Lifecycle | `<Foundation`/`Foundation`/`<UIKit`/`UIKit` | none (gap rule) | false | disclosure only |
+| `react-native` | Ffi | `<React`/`React` | attributes `RCT_EXPORT_METHOD`/`RCT_REMAP_METHOD`/`RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD`; methods `requiresMainQueueSetup`, `constantsToExport`, … | true | rules.rs (0.14.0); fixture (0.15.1): `<framework-entry>::ffi::react-native::Cal::addEvent` |
+| `appkit` | Lifecycle | AppKit/Cocoa imports | methods `autosavesInPlace`, `windowNibName`, … | false | rules.rs (0.14.0); fixture (0.15.1): `Service::autosavesInPlace` rooted `appkit:base-type` |
+| `core-data` | Lifecycle | `CoreData` | methods `awakeFromInsert`, `willSave`, … | false | rules.rs (0.14.0); fixture (0.15.1): `Service::awakeFromInsert` rooted `core-data:base-type` |
 
 - **Rules listing several languages**: none include objc. Each `RuleSpec` has a single `language` field, and there are nine objc rows (above). The Swift namesakes (`uikit-lifecycle` 10836, `uikit-appdelegate` 10880, `cocoa-delegate` 10917, `xctest` 10981, `appkit` 11272, `core-data` 11367) are `language: "swift"` and do not apply to `.m`.
-- **Stale gap text**: `xctest`'s `gap` string says cgg "has no prefix matcher", but the rule has `methods: ["test*", …]` and works (fixture f3). Since `has_matchers()` is true, the gap is not printed (mod.rs:395-404).
 - **Detection blind spot**: only imports recorded by an objc file count. A UIKit/Foundation import that appears only in a `.h` (parsed as C) or a prefix header (`.pch`, not claimed by any plugin) does not activate any objc rule. Fixture f1: `Foundation` imported only in `Service.h` → `recognised: []`, `seen_no_rules: []`.
 - **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`**: no objc entries (rules.rs contains no other objc lines).
 - **Registrar verbs**: none (the objc plugin captures no registrar arguments; selectors passed to `addTarget:action:` and similar are read as selector values instead, §03). `RCT_EXPORT_METHOD`-defined methods carry the macro as an attribute, which the `react-native` rule matches.
@@ -259,7 +258,7 @@ Every rule whose `language` is `objc`:
 
 ## 11. Test harness entries
 
-- **`xctest`** (kind Test, rules.rs:5396-5412):
+- **`xctest`** (kind Test):
   - Gated on an objc file importing `XCTest`.
   - Roots methods named `test*` (an uppercase/non-lowercase char after `test`), `setUp` and `tearDown`.
   - Mints one harness node `<framework-entry>::test::xctest` with `entry` edges at `low` confidence (fixture f3).
@@ -268,7 +267,7 @@ Every rule whose `language` is `objc`:
 - **Not covered**: `+setUp`/`+tearDown` are matched by name like the instance versions (unverified distinction); `invokeTest`, `measureBlock:` blocks, Kiwi/Specta/Quick (`describe(...)`, `it(...)`), and OCMock are not covered. There is no base-type check that the class is an `XCTestCase`.
 - **Builtin test-name fallback** (`is_test_name`): objc takes the default arm, `test_` or `Test` prefix (word boundary after `Test` since WS20). Obj-C's `testFoo` is matched only through the `xctest` rule, never by the builtin.
 - **Test files**: `*Test(s).m`/`.mm` are test files (WS20 test-file arm).
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: python/php/ruby only (rules.rs:27971). Helpers in a test class (`MyTests::helperForTest`) are live only if called.
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: python/php/ruby only. Helpers in a test class (`MyTests::helperForTest`) are live only if called.
 - **Test-file gating**: `xctest` is import-detected, so the name-only test-file gate does not apply.
 
 ## 12. Dead-code analysis
@@ -327,7 +326,7 @@ High is reachable through:
 
 Medium:
 
-- every by-name fan-out on an untyped variable, parameter, block parameter or `super` (fixtures f1, f2, f3);
+- every by-name fan-out on a variable, parameter or block parameter (declared types are not read; fixtures f1, f3);
 - cross-file sends to a variable even with a single candidate (fixture f1 `[s run]` → `Service::run` medium);
 - intra-file sends whose receiver only the lowercase heuristic typed (weak, `medium` since WS19; 0.15.1 fixture: `[a ping]` → `A::ping`, `[b ping]` → `B::ping`, both medium);
 - asm → objc FFI (medium);
@@ -353,28 +352,17 @@ Typed-receiver certainty comes only from constructions and declared return types
 
 ## 16. Known gaps & limitations
 
-- ~~C function calls are never recorded in `.m`/`.mm`~~: fixed in 0.11.1 (WS22, §03). A block invocation through a field (`self.blk(1)`) is still not recorded.
 - **Selectors are truncated to the first keyword** (objc.rs:176-180, 111-114). Distinct selectors sharing a head collide (`setX:y:`/`setX:z:`), and edges go to an arbitrary one (fixture f2).
+- A block invocation through a field (`self.blk(1)`) is not recorded.
 - **`+`/`-` methods of one selector share a qn**, so `ambiguous-in-file` (fixture f5).
-- **No base classes or protocol conformance recorded**:
-  - inherited `self` sends are unresolved (fixture f1);
-  - `super` fans out to unrelated classes (fixture f2);
-  - `--dynamic-dispatch` is a no-op;
-  - documented in cross_file.rs:5750-5756 and CHANGELOG.md:458-460.
 - **Protocol members are owner-less** (tagged `abstract` since WS22).
 - **Little type inference**: beyond the lowercase-name heuristic, constructions and a send's declared return type, parameters, declared locals, casts, `id<P>` and properties are all ignored (§05).
-- **Obj-C headers are parsed as C**: `@interface`/`@protocol`/`@property` in `.h` are lost, and their framework imports never activate objc rules (fixtures f1, f4).
-- **`.mm` uses the Obj-C grammar**: C++ classes, namespaces and calls are lost (fixture f3).
+- **Obj-C headers are parsed as C**: a `@protocol` declared in a `.h` has no callables (fixtures f1, f4).
+- **`.mm` uses the Obj-C grammar**: C++ classes and namespace qualifiers are lost (fixture f3).
 - **No `@property`/`@synthesize` accessor nodes; dot syntax is not a call** except under `--property-edges`, where a dot read of a parameterless method is a `prop` edge (fixtures f2, f6; the default graph is unchanged at 0.15.1).
 - **Little macro support**: `RCT_EXPORT_METHOD` and kin define methods (0.14.0; calls inside their bodies are lost, §02), but there are no `#define` callables and no `c_macro::expand` (cgg/src/lib.rs:890 passes only C and C++ facts) (fixtures f2, f6).
-- **Computed `performSelector`, KVC, `IBAction`/storyboard wiring are invisible** (literal `@selector` is read since WS26). They are disclosed by `objc-selector` and by the `xctest` gap text, which is stale (rules.rs:11625: "has no prefix matcher" while the rule's methods are `test*`).
+- **Computed `performSelector`, KVC, `IBAction`/storyboard wiring are invisible** (literal `@selector` is read since WS26). They are disclosed by `objc-selector`.
 - **No dead-code signals at all**: degraded class, `max_confidence: medium` (fixture f3).
-- **Thin test coverage**: inline tests in objc.rs, a detection probe (cgg/tests/detect_prefixes.rs:52-57), and four integration cases: `resolve.rs` `objc_selectors_and_function_values_are_references` and `objc_values_see_c_header_fields`, `confidence.rs:833-850` (`[[Cell alloc] initWithX:]`) and the `property_edges.rs:81` dot-syntax row.
-- **Benchmark**: one corpus repo, AFNetworking (scripts/benchmark.sh:73; README.md:1325 "AFNetworking | objc | 288 | 93 | 5%"). App rows `app-orleans-samples` and `app-rn-expensify` list objc rules as `~` (not expected to fire) (benchmark.sh:209-210).
-- **README language table** row (README.md:499): "Objective-C | #import | — | Message expressions": no type inference claimed.
-- **Odd resolution observations** (cause not investigated):
-  - `[[Service alloc] init]` stayed unresolved in 0.11.0 (fixture f1); constructions now bind (§03);
-  - duplicate unresolved records for one block-nested send (fixture f1 `main.m:13`).
 
 ## Summary scorecard
 
@@ -385,14 +373,14 @@ Typed-receiver certainty comes only from constructions and declared return types
 | 03. Call-site forms | partial | message sends, C calls, `alloc`/`init` constructions, `@selector` and C function values; no dot-syntax, no arity, casts not peeled |
 | 04. Imports & module resolution | partial | `#import`/`#include` closure + family retry + prototype unification; no external-module refusal, no `@import`, sends not import-scoped |
 | 05. Type inference & receiver typing | minimal | `self`, class-name receivers, constructions, a send's declared return type and the same-file lowercase-name heuristic |
-| 06. Inheritance, dispatch & overloading | none | no bases, no conformance (protocol members only tagged `abstract`), `super` fans out by name, no dynamic dispatch |
+| 06. Inheritance, dispatch & overloading | partial | superclasses, protocols and categories; `self` sends reach overrides at medium; `--dynamic-dispatch`; `super` is medium |
 | 07. Scoping & shadowing | minimal | no locals table; same-file preprocessor alternatives bind at medium |
 | 08. Macros, preprocessor & codegen | none | no `#define` callables, excluded from `c_macro::expand` |
 | 09. FFI & cross-language links | partial | C/C++/asm ↔ objc C functions work both ways through the include closure; React Native JS → `RCT_EXPORT_METHOD`, Flutter method channels |
 | 10. Frameworks & entry points | partial | 7 matching rules (UIKit/AppKit lifecycle, app delegate, Cocoa delegates, XCTest, React Native, AppKit, Core Data) + 2 gap rules; name-only, header imports ignored |
-| 11. Test harness entries | partial | XCTest `test*`/`setUp`/`tearDown` via harness node; no base check, no Kiwi/Specta |
+| 11. Test harness entries | partial | XCTest `test*`/`setUp`/`tearDown` via harness node; no Kiwi/Specta |
 | 12. Dead-code analysis | minimal | degraded class, no declared signals, max medium; C calls and selectors now credit |
 | 13. Builtins & stdlib tables | partial | 408-name `objc.txt` screen; no cast/constructor/nullability tables |
 | 14. Confidence & certainty | partial | high for `self`/unique class receivers, constructions, C calls and selectors; lowercase-heuristic and fan-out medium |
 | 15. Dynamic use & reflection | none | no dynuse; literal selectors are references; KVC/`NSClassFromString` invisible |
-| 16. Known gaps & limitations | n/a | selector truncation, no inheritance, headers-as-C are the headline gaps |
+| 16. Known gaps & limitations | n/a | selector truncation and headers-as-C are the headline gaps |

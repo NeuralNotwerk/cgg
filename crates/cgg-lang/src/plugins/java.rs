@@ -486,6 +486,10 @@ impl<'a> JavaWalker<'a> {
                             arity: node
                                 .child_by_field_name("arguments")
                                 .map(super::arg_count),
+                            // `outer.new Inner()`: a member class of
+                            // `outer`'s type, not one in scope here.
+                            constructs: true,
+                            dot_call: node.child(0).is_some_and(|c| c.kind() != "new"),
                             ..Default::default()
                         });
                     }
@@ -835,6 +839,7 @@ impl<'a> JavaWalker<'a> {
             }
             self.facts.references.push(RefRecord {
                 name: ty,
+                constructs: true,
                 site_line,
                 site_byte: new_tok.start_byte() as u32,
                 value_ref: true,
@@ -1289,6 +1294,7 @@ pub(super) fn constructor_delegation(node: Node, src: &[u8]) -> Option<RefRecord
         site_byte: node.start_byte() as u32,
         arity: node.child_by_field_name("arguments").map(super::arg_count),
         not_def: Some(ctor.start_byte() as u32),
+        constructs: true,
         ..Default::default()
     })
 }

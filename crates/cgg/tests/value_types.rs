@@ -5,6 +5,8 @@
 //! * A local, field or file-level variable has the type its value says: a
 //!   construction, a bare call, a member of a type (`Db.shared()`). The
 //!   binding in scope at the call decides, never another function's local.
+//! * A receiver written as a chain of members of a type (`App.shared.store`)
+//!   is typed by its last member; one that leaves the tree reaches nothing.
 //! * A Dart type no import brings from the tree is outside it, whatever
 //!   class of the tree has the same name.
 //! * Scala import clauses bind each name apart, renames included.
@@ -488,4 +490,141 @@ fn nested_functions_are_called_from_their_own_block() {
          \x20 def mk(): Zz = new Zz()\n}\n",
     )]);
     own.check("S.h", &["Db.save high"]);
+}
+
+const SWIFT_CHAINS: &str = "import Foundation\n\
+class Store { let log = Log()\nfunc save() {} }\n\
+class Log { func put() {} }\n\
+class Net { func save() {}\nfunc put() {}\nfunc resume() {}\nfunc get() {} }\n\
+class Root { let store = Store() }\n\
+class App: Root { static let shared = App()\nstatic var main: App { App() }\n\
+  let session = URLSession.shared\nvar make: () -> Store\nfunc find(_ s: String) -> Store? { nil } }\n\
+class Db { func get() {}\nfunc opt() -> Db? { nil } }\n";
+
+#[test]
+fn swift_member_chains_have_the_type_of_their_last_member() {
+    let c = Calls::of(&[
+        ("a.swift", SWIFT_CHAINS),
+        (
+            "b.swift",
+            "func field() { App.shared.store.save() }\n\
+             func deep() { App.main.store.log.put() }\n\
+             func marks() { App.shared\n  .find(\"a)\")?.log.put() }\n\
+             func local() { let s = App.shared.store\ns.save() }\n\
+             func bound() { if let x = Db().opt() { x.get() } }\n\
+             func outside() { URLSession.shared.resume() }\n\
+             func middle() { App.shared.session.resume() }\n\
+             func held() { let t = URLSession.shared\nt.resume() }\n\
+             func closure() { App.shared.make().save() }\n\
+             func block() { App.shared.find { $0 }.save() }\n",
+        ),
+    ]);
+    c.check("field", &["Store.save high"]);
+    c.check("deep", &["Log.put high"]);
+    c.check("marks", &["App.find high", "Log.put high"]);
+    c.check("local", &["Store.save high"]);
+    c.check("bound", &["Db.get high", "Db.opt high"]);
+    for nothing in ["outside", "middle", "held", "closure"] {
+        c.check(nothing, &[]);
+    }
+    c.check("block", &["App.find high"]);
+}
+
+#[test]
+fn a_swift_extension_of_an_outside_type_is_reached_through_a_chain() {
+    let c = Calls::of(&[(
+        "a.swift",
+        "extension URLSession { static let mine = URLSession()\nfunc track() {} }\n\
+         class Net { func track() {} }\n\
+         func f() { URLSession.mine.track() }\n",
+    )]);
+    c.check("f", &["URLSession.track high"]);
+}
+
+#[test]
+fn a_swift_alias_with_members_of_its_own_keeps_them() {
+    let c = Calls::of(&[(
+        "a.swift",
+        "struct Row { func id() {} }\n\
+         enum Api { typealias Hit = Row }\n\
+         extension Api.Hit { static func query() -> Self { Row() }\nfunc url() {} }\n\
+         func f() { let h = Api.Hit.query()\nh.url()\nh.id() }\n",
+    )]);
+    c.check(
+        "f",
+        &["Api.Hit.query high", "Api.Hit.url high", "Row.id high"],
+    );
+}
+
+#[test]
+fn dart_member_chains_have_the_type_of_their_last_member() {
+    let c = Calls::of(&[
+        (
+            "lib/app.dart",
+            "import 'package:http/http.dart' as http;\n\
+             class Store { void save() {} final log = Log(); }\n\
+             class Log { void put() {} }\n\
+             class Client { void save() {} void put() {} void send() {} }\n\
+             class App { static final instance = App(); final Store store = Store();\n\
+               static App get main => instance; final client = http.Client(); }\n\
+             class Z { void go() {} }\nclass Y { void go() {} }\n\
+             Z mk() => Z();\n\
+             class Base { Y named() => Y(); }\n\
+             class Sub extends Base { Sub.named() { mk(); } void run() {} }\n",
+        ),
+        (
+            "lib/b.dart",
+            "import 'app.dart';\n\
+             void field() { App.instance.store.save(); }\n\
+             void getter() { App.main.store.log.put(); }\n\
+             void middle() { App.instance.client.send(); }\n\
+             void named() { final s = Sub.named(); s.run(); }\n\
+             void result() { final x = mk(); x.go(); }\n",
+        ),
+        (
+            "lib/c.dart",
+            "import 'package:http/http.dart';\n\
+             void head() { Client.shared.send(); }\n",
+        ),
+    ]);
+    c.check("field", &["Store.save high"]);
+    c.check("getter", &["Log.put high"]);
+    c.check("result", &["Z.go high", "mk high"]);
+    c.check("named", &["Sub.named high", "Sub.run high"]);
+    c.check("middle", &[]);
+    c.check("head", &[]);
+}
+
+#[test]
+fn scala_member_chains_have_the_type_of_their_last_member() {
+    let c = Calls::of(&[
+        (
+            "a.scala",
+            "package p\nclass Db { def get(): Unit = {} }\n\
+             class Store { def save(): Unit = {}; val log = new Log }\n\
+             class Log { def put(): Unit = {} }\n\
+             class Session { def put(): Unit = {}; def get(): Unit = {} }\n\
+             object Config { val db = new Db; lazy val store: Store = open()\n\
+               def open(): Store = new Store }\n\
+             object Router { def from(f: Int => Int): Store = new Store }\n",
+        ),
+        (
+            "b.scala",
+            "package q\nimport p.{Config, Router}\nimport org.ext.Session\n\
+             object M {\n\
+               def field() = { Config.db.get() }\n\
+               def deep() = { Config.store.log.put() }\n\
+               def result() = { Config.open().save() }\n\
+               def block() = { val r = Router.from { x => x }; r.save() }\n\
+               def outside() = { Session.shared.get() }\n\
+               def held() = { val s = Session.shared; s.get() }\n\
+             }\n",
+        ),
+    ]);
+    c.check("M.field", &["Db.get high"]);
+    c.check("M.deep", &["Log.put high"]);
+    c.check("M.result", &["Config.open high", "Store.save high"]);
+    c.check("M.block", &["Router.from high", "Store.save high"]);
+    c.check("M.outside", &[]);
+    c.check("M.held", &[]);
 }

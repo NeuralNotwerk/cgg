@@ -65,10 +65,10 @@ The order is a judgment, not a measurement. Apply three keys in turn:
    framework-coverage bookkeeping (APPS claims, detect-only rows).
 
 Write the result as a `## Priority order (<date>)` section at the top of
-BACKLOG.md that names items by their bold lead (bands P0…P7), so the
-items themselves do not move. Corpus additions and tooling nits go last;
-items needing the user (e.g. a PR stack) are noted, not ranked. Replace
-the section when re-prioritizing.
+BACKLOG.md that names items by their bold lead, in bands P0, P1 and P2,
+so the items themselves do not move. An item not named is P2. Corpus
+additions and tooling nits go last; items needing the user (e.g. a PR
+stack) are noted, not ranked. Replace the section when re-prioritizing.
 
 ## 3. Run a work round
 

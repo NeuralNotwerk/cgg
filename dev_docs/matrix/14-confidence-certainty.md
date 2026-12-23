@@ -1,5 +1,7 @@
 # 14. Confidence & certainty
 
+> **After 0.21.0 (2026-12-22).** Only the **Parity gaps** items that changed since 0.21.0 were re-run on fixtures; closed gaps keep their number. The cells and the notes under the matrix are the snapshots dated below.
+>
 > **0.17.1 (`integrate/0171`, 2026-12-08).** copies of a path bind the nearest copy (COPIES row); Apex joined `OVERLOAD_ARITY_LANGS`. Only the cells and notes named were re-checked, against the 0.17.1 commits, their tests and fixtures under `target/scratch/fx0171docs/`.
 >
 > **Re-checked against 0.17.0 on 2026-12-08.** Two changes since 0.15.1 are reflected here. (1) 0.17.0 writes an `uncertain` cause on edges below `high` (`Uncertainty`, `crates/cgg-core/src/graph.rs:68-93`, spellings at `:99-111`); the new section "Why an edge is not `high`" lists the eight causes, the resolver arms that write each, and their evidence (tests `uncertain_edges_name_their_cause` and `an_unreachable_site_names_its_cause` in `crates/cgg/tests/confidence.rs`, plus fixture `target/scratch/docs-fx2/m12-17/unc`, `-t json --dead-code`, which printed `preprocessor`, `overloads`, `guessed-type`, `unreachable` and `shared-include`). (2) 0.16.1 ranks C-family include roots: only a sole match or a single best ancestor include root is `high`, any other pick among header copies `medium` (COPIES column, c and cpp rows; tests `c_suffix_include_*` in `crates/cgg/tests/resolve.rs:4579-4800`). The QL row (0.17.0) is new, from the `ql_*` tests in `crates/cgg/tests/resolve.rs` and fixtures `docs-fx2/m12-17/{ql,ql2,ql13}`. `OVERLOAD_ARITY_LANGS` is now `type_hints.rs:2635` and includes `ql`. Every other cell is the 0.15.1 reading.
@@ -224,32 +226,18 @@ Ranked by how many languages a gap affects, and by how wrong the resulting `high
    - Fixture `sh2/`: `a.sh` sources `b.sh`; `c.sh` defines `dup` too; the call binds `c.sh:dup` at `high`, and renaming `c.sh`→`0c.sh` makes it bind `b.sh` instead (the choice is name-order dependent).
    - Fixture `st_84071/`: `load("b.bzl","dup")` → `c.bzl:dup` `high`.
    - Effort **S** (add `cert.path(cids)` to the arm). Separately, the lookup must restrict to the sourced or loaded file: **M**.
-3. **No locals table, so there is no shadowing guard for Go, C, C++, C#, R, Groovy, Julia, Haskell, Clojure, Nix, Starlark, Solidity, Fortran and Perl. Rust, Kotlin, Dart, Scala, Swift, Python, JS, TS, Lua, OCaml and Zig have one.** *Mostly closed in 0.11.1–0.13.x: Go, C#, C, C++, Groovy, R, Julia, Haskell, Clojure, Nix, Starlark, Solidity, F# and Fortran now have locals (`locals.rs` `spec`/`collect`); re-run for Go, C, C++ and C# (`m14/{go,c,cpp,cs2}`). Perl still has none. The false highs left in R, Julia, Haskell, Clojure, Nix, Fortran, Groovy and Solidity at 0.15.1 are not shadowing defects (rows above).*
-   - Evidence: `locals.rs:380-393` lists only 11 languages.
-   - False `high` from shadowing is observed in go.md (f10), c.md (f7), cpp.md (f11), csharp.md (f11b), r.md (f8c), julia.md (p6), haskell.md (f2), clojure.md (p1), nix.md (f1), starlark.md (t2) and solidity.md (f1).
-   - Effort **M** per language (a `Spec` of binder node kinds), **L** in total.
-4. **Cross-file arity-narrowed overloads are never `high` in Java or Scala, while C++ gets `high`.** *Fixed: Java and Scala cross-file arity-to-one is `high` at 0.13.3 (`m14/{jv,scala}`).*
-   - Evidence: fixture `jv/` (`A.over(1)` from `B.java` → `medium`), fixture `sc2/` (`A.over(1)` → `medium`), fixture `cp/` (C++ `over(1)` cross-file → `high`). The intra-file Scala case is `high` (fixture `sc/`).
-   - Cause: overloads share a QN, so `qn_collisions` (`cross_file.rs:1013-1021`) contains it and `CertainCtx::path` refuses. CLAUDE.md's "an overload set narrowed to one by arity" is `high` only intra-file or through the C-family path.
-   - Effort **S**: exempt collisions that are one file's overload set (`one_method`, `cross_file.rs:4787`) when arity left one.
-5. **No arity narrowing for Kotlin, C#, Swift, Groovy, F#, Solidity, TypeScript or Julia, compared with Java, Scala and C++.** *Kotlin, C#, Swift, Groovy and TypeScript joined `OVERLOAD_ARITY_LANGS` in 0.11.1 (re-run for Kotlin, C#, Groovy, TS); F#, Solidity and Julia are still absent.*
-   - Evidence: `OVERLOAD_ARITY_LANGS` (`type_hints.rs:1583`). Fixtures `kt/` and `cs/` show `over(1)`/`M(1)` → both overloads `medium`. kotlin.md, groovy.md, solidity.md and fsharp.md §14 show the same.
-   - Effort **M**: the plugins must set `RefRecord::arity`, and `accepts_arity` must handle named/default args (Kotlin, C#, Swift labels).
-6. **JS and TS locals are not a typing source (`const t = new X()`, or annotated `const t: X = …`), unlike Dart params, Kotlin/Java locals and Go `x := NewT()`.** *Fixed in 0.11.1 (WS23); `m14/{js,ts}` bind at `high`.*
-   - Evidence: fixture `ts3/` (same-file `const t = new Svc(); t.run()` → 3 `medium` edges, including `Third.run` in another file) and fixture `ts/` go4 (`const t: Svc = new Svc()` → 2 `medium`); javascript.md §05 lines 193-196 and typescript.md §05 lines 209-210 agree.
-   - Effort **M**: a file-wide or scoped `local_types` capture for `lexical_declaration`/`variable_declarator`.
+3. **No locals table, so there is no shadowing guard for 14 languages.** Closed except for Perl.
+4. **Cross-file arity-narrowed overloads are never `high` in Java or Scala, while C++ gets `high`.** Closed in 0.13.3.
+5. **No arity narrowing for Kotlin, C#, Swift, Groovy, F#, Solidity, TypeScript or Julia, compared with Java, Scala and C++.** Closed for Kotlin, C#, Swift, Groovy and TypeScript. F#, Solidity and Julia are absent from `OVERLOAD_ARITY_LANGS`.
+6. **JS and TS locals are not a typing source (`const t = new X()`, or annotated `const t: X = …`), unlike Dart params, Kotlin/Java locals and Go `x := NewT()`.** Closed in 0.11.1.
 7. **Kotlin, Scala and Groovy `super` is never `high` because of a blanket language rule, while Java, C#, Python and Dart judge it per call.**
    - Evidence: `super_owner_may_be_anonymous` (`cross_file.rs:4697-4699`, applied at `5287`) excludes the whole language because anonymous-object `super` is recorded against the enclosing class.
    - Effort **M**: record whether a site is inside an object expression or anonymous class (plugin), then refuse only those sites.
 8. **Descriptor languages (Smithy, Proto, GraphQL, OpenAPI, AsyncAPI) can never reach cross-file `high`, even with one candidate or a fully qualified name.**
    - Evidence: `cross_file.rs:5222-5240` returns `by_simple` candidates (up to 4) without setting `module_certain`; graphql.md t1 (one `Person` → `medium`); proto.md (package qualifier stripped).
    - Effort **S** for a single candidate whose namespace or package matches (Smithy `ns#Shape`, proto `pkg.Msg`, an OpenAPI file `$ref`). **M** for namespace-aware narrowing.
-9. **PHP inherited and trait members are never `high`, while Java, C#, Dart and Ruby use `one_declaring_ancestor`.**
-   - Evidence: php.md §14 (`libscope.rs:2059-2063`, `2187-2189`, `2286-2293`: `certain` only for a hit on the class itself).
-   - Effort **M**: count declaring ancestors in `PhpIndex`, including traits.
-10. **OCaml cross-file `high` is unreachable, while F# (stem-matched module) and Haskell (single opened module) reach it.**
-    - Evidence: ocaml.md §14 (step 1b at `cross_file.rs:5942-5968` needs qn `B.foo`, and OCaml qns carry no module, ocaml.md §02).
-    - Effort **M**: give file-module-qualified qns or a module-to-file map (`module_files` already exists for `open`).
+9. **PHP inherited and trait members are never `high`, while Java, C#, Dart and Ruby use `one_declaring_ancestor`.** Closed.
+10. **OCaml cross-file `high` is unreachable, while F# (stem-matched module) and Haskell (single opened module) reach it.** Closed after 0.21.0.
 11. **Swift owner uniqueness is per file, so a cross-file static or construction call is `medium`; Kotlin and Java judge owners by QN path.** *Partly: at 0.15.1 a cross-file static or construction call is `high` when the type is declared in one file (fixture `sw/`); it stays `medium` when an `extension` puts members in another file.*
     - Evidence: `unique_owner_names` `_ => (path, file_path())` (`cross_file.rs:4416`); swift.md §14 (b.swift L5, L7).
     - Effort **S/M**: treat a Swift module (target directory) as the site, as Go and C# use directories.
@@ -262,9 +250,7 @@ Ranked by how many languages a gap affects, and by how wrong the resulting `high
 14. *Still open at 0.15.1: fixture `erl/` `-import(b, [g/1])` then `g(1)` binds `b:g/2` at `medium`, so it also picks the wrong arity.* **Erlang `-import` bare calls are always `medium` and arity-blind, while Elixir `import` bare calls reach `high` (and Elixir module-qualified calls are arity-narrowed).**
     - Evidence: erlang.md §14 (f2, f3); elixir.md §14 (`cross_file.rs:5945-5975`).
     - Effort **S**.
-15. **Dart and Scala local and field receivers stay `medium`, while Kotlin and Java locals and fields reach `high`.** *Fields are typed since 0.15.1 (Dart, Scala, Groovy, Swift, PHP, Java, C++); locals are still `medium` (fixtures `dart/`, `sc2/`).*
-    - Evidence: dart.md §14 (f1 L55-57, f10); scala.md §14 (local `val`, constructor param, class `val`).
-    - Effort **M**.
+15. **Dart and Scala local and field receivers stay `medium`, while Kotlin and Java locals and fields reach `high`.** Closed after 0.21.0.
 16. **JS/TS typed anchoring requires the candidate in the caller's file. Python accepts "imported from the candidate's own package".**
     - Evidence: `CertainCtx::anchored` `"javascript" | "typescript" => in_caller_file` (`cross_file.rs:4605`).
     - Mitigated for imported classes by the ModuleIndex path: fixture `ts/` go (param `s: Svc` imported → `high`), fixture `js2/` go3. It still bites for types reached through re-exports or by name only.
@@ -275,7 +261,7 @@ Ranked by how many languages a gap affects, and by how wrong the resulting `high
 18. **The `--guess-unique-names` low band exists only for Rust.**
     - Evidence: `cross_file.rs:2687`. This is deliberate (CLAUDE.md), but no other language has an opt-in `low` recall path.
     - Effort **S** to generalise the gate. Generalising would need per-language guards like `unique_name_guess`'s.
-19. **Kivy, HCL, Verilog, VHDL and asm have no structural `high` beyond same-file names.**
+19. **Kivy, HCL, Verilog and asm have no structural `high` beyond same-file names.**
     - HCL's only `high` is wrong (hcl.md fixture c).
     - Verilog and asm never resolve cross-file.
     - Kivy owner matching is by bare class name (`ffi.rs:424-428`).

@@ -1,6 +1,6 @@
 # scala
 
-> Changed after 0.21.0, against the notes below. Locals and fields are typed from their annotation or value (`new T`, `T(…)`, `make()`, `T.member`; §05), so `val x = new A(); x.m()` is `A::m` at `high`. Import clauses are split into one record per name, renames of members included (§04). A bare `Foo(args)` reaches a companion's own `apply` (§03), `new Foo` the constructor. A class with no members takes part in inheritance. A named `def` inside a method is a node called only from its own block (§02). A receiver of an imported type from outside the tree gets no by-name edges. Tests: `crates/cgg/tests/value_types.rs`.
+> Changed after 0.21.0, against the notes below. Locals and fields are typed from their annotation or value (`new T`, `T(…)`, `make()`, `T.member`; §05), so `val x = new A(); x.m()` is `A::m` at `high`. Import clauses are split into one record per name, renames of members included (§04). A bare `Foo(args)` reaches a companion's own `apply` (§03), `new Foo` the constructor. A class with no members takes part in inheritance. A named `def` inside a method is a node called only from its own block (§02). A receiver of an imported type from outside the tree gets no by-name edges. A chain of members of an object (`Config.db.get()`) is typed by its last member (§05). Tests: `crates/cgg/tests/value_types.rs`.
 >
 > 0.17.1 (`integrate/0171`, 2026-12-08): a call through a type or object an explicit import names (`import p.Util` … `Util.f()`, renamed selectors too) binds that package's type's member, up its bases, or is external when neither the import nor its package is in the tree (`LibIndex::resolve_scala_receiver`); certainty counts only the types of the kind the call picked (an object and its companion class share a name), copies of a path read packages before distance, and `--externals` reads import selectors the way the resolver does (§04). Evidence: test `scala_explicit_import_binds_only_that_package_type` (`crates/cgg/tests/resolve.rs`); re-runs of `docs-fx/c/scala/scoped2`, `scoped3`; fixture `target/scratch/fx0171docs/scala`.
 >
@@ -91,9 +91,9 @@ Not supported, or only partly:
 
 - **No callable for a class, object or trait itself.** Since WS22 a primary constructor is a callable (above), but only for a class with a parameter list, and it spans the header only.
   - Code in a class body (field initialisers, `test("…") { … }` registrations, `lazy val`) belongs to no callable (section 03).
-  - The `play-module` gap text says the same (rules.rs:5545-5561).
+  - The `play-module` gap text says the same.
 - **`val` / `var` / `lazy val` function values are not callables.** Examples: `val f = (i: Int) => …`, `val index = Action { … }`, `val routes: Route = …`. Only `class_fields` records them (scala.rs:207-237).
-  - Evidence: fixture f3 `val f: Int => Int` has no node. The `play-mvc` and `akka-http` gap texts say the same (rules.rs:5540, 5583).
+  - Evidence: fixture f3 `val f: Int => Int` has no node. The `play-mvc` and `akka-http` gap texts say the same.
 - **Lambdas and partial functions are not callables.** Their call sites are attributed to the enclosing def by span (fixture f2: a call inside `withAnimal(d => d.bark())` is an edge from `Zoo::main`).
 - **Anonymous-class members are named under the enclosing class.**
   - Fixture f2: `new Runnable { def run() = speak() }` inside `Dog::run` produced a second callable also named `Dog::run`.
@@ -138,7 +138,7 @@ Not supported, or only partly:
   - Cause: `record_call` (scala.rs:525) uses the callee's text for any non-field callee. Still reproduced on 0.13.3 (`curried(1)(2)` → external `curried(1)`).
 - **Infix method calls are not recorded.** `1 max2 2`, `s + q` and `a max b` produce no reference (fixture f4 L30, fixture f1 L48; there is no `infix_expression` arm in `walk`).
 - **Prefix operators are not recorded.** `-s` → `unary_-` produces no reference (fixture f1 L49).
-- **`apply` sugar is not linked.** `Ops(3)` stays `no-candidate-in-file` and never reaches `Ops::apply` (fixture f4 L24). When the class has a constructor, `Square(3.0)` now binds the class's constructors (medium, two constructors of one argument each) rather than the companion's `Square::apply`, which is what Scala calls (0.13.3, `<scratch>/lang-docs/scala/f1`). `Ops.apply(4)` written out does bind (fixture f4 L25, `high`).
+- **`apply` sugar**: `Ops(3)` reaches the companion's `Ops::apply` after 0.21.0.
 - **Calls through a local function value.** `val g = …; g(1)` and `val f: Int => Int; f(2)` land in the **external** bucket, not as `shadowed-by-local` (fixtures f3 L19, f4 L32). The `f(new Dog)` parameter call in fixture f2 L35 does the same.
 - **Method values** (WS26, supported since 0.11.1). Under `--reference-edges` or `--dead-code`, `xs.map(parse)`, `inc _`, `obj.m _`, `f andThen g`, a `val` initializer and a returned value are `value_ref` sites, bare or through their receiver (`record_method_value`, scala.rs:386-413; `value_position`, scala.rs:731; test `method_values_are_reference_sites`, scala.rs:1057). A name in a value position is recorded both ways, and `prune_paren_less` keeps the paren-less call and drops the value reference when a parameterless `def` of that name exists. `val`/`var` members and class parameters go to `data_members` and are reads, bare or through a receiver (`MEMBER_DATA_READ_LANGS`); an `x.m` value through an untyped variable binds only through its type; a method value outside any callable credits only its own file's callables. 0.13.3 fixture `<scratch>/lang-docs/scala/f1`: `List(1).map(inc)` and `val f = inc _` give `Main::main → Main::inc` `reference` high.
 - **Paren-less member access through a local `val`.**
@@ -183,8 +183,7 @@ Not supported, or only partly:
 - **Not supported, or only partly:**
   - ~~Renamed-import receivers are not followed~~ (fixture f1 L45, through 0.17.0). At 0.17.1 `import com.ex.util.{Tools => T, Other}; T.tool()` binds `Tools::tool` `high`, as `Other.go()` does (fixture `target/scratch/fx0171docs/scala`).
   - **Scala 3 top-level defs are unreachable from other files, even when imported explicitly.** Fixture f8: `import p._; top3(1)` and `import p.top3; top3(1)` are both `candidates-in-other-files` (still so on 0.13.3, `<scratch>/lang-docs/scala/f2`). Only a file named `package.scala` qualifies (cross_file.rs:5030-5037, whose comment reads "Scala 2 has no top-level `def`").
-  - **Scala → Java calls in the same tree do not resolve.** The JVM language family is commented out (crates/cgg-core/src/lang_family.rs:32).
-    - Fixture f6: `j.jm()` with `j: org.v.J` (a Java class in the tree) and `J.js()` were both `no-candidate-in-file`, and the Java methods became dead-code findings.
+  - **Scala ↔ Java calls in the same tree** bind by receiver type after 0.21.0 (`jvm_calls`).
   - **No manifest reading** (`build.sbt`, `build.sc`). `manifest.rs` has no Scala branch (grep).
   - **An unknown capitalised receiver head is reported external, not unresolved.** Fixture f2: `UnknownThing.call()` → external. The exact rule that fires was not confirmed.
   - **`not-in-imported-module`** (modules.rs) is not used for Scala: modules.rs has no Scala branch (grep for `scala` in modules.rs: none).
@@ -264,7 +263,6 @@ Not supported, or only partly:
 - **Conditional definitions**: not applicable (PHP only).
 - **Known false binding.** A bare call from one object to a name declared only in **another object of the same file** binds intra-file at `high`.
   - Fixture f5: `A::four` `inner()` → `B::inner` `high`. Fixture f5b, with the object renamed `Q`: `Q::inner` `high`. Still reproduced on 0.13.3 (`<scratch>/lang-docs/scala/f1`: `Q::four → A::inner` high).
-  - The CHANGELOG lists this as not covered: "Scala bare calls bound in-file to another class's same-named member" (CHANGELOG.md:708-709).
   - Across files the same call is refused (fixture f5 `C.scala`: `candidates-in-other-files`).
 
 ## 08. Macros, preprocessor & codegen
@@ -275,7 +273,7 @@ Not supported, or only partly:
   - No `#define` / `#if`.
   - No `macro:<name>` tagging and no `name_mentions` (grep: neither appears in scala.rs).
 - **Code generated at build time is invisible.**
-  - sbt source generators, the Play routes compiler and protobuf `GreeterGrpc` stubs are not in the tree, so they are not seen. The `play-mvc` gap text covers the routes compiler (rules.rs:5540).
+  - sbt source generators, the Play routes compiler and protobuf `GreeterGrpc` stubs are not in the tree, so they are not seen. The `play-mvc` gap text covers the routes compiler.
   - Fixture f4: `extends GreeterGrpc.Greeter` names an out-of-tree generated base.
 
 ## 09. FFI & cross-language links
@@ -286,46 +284,44 @@ Not supported, or only partly:
 - **Descriptor links** (`descriptor::link_descriptors`) are host-language-agnostic.
   - Fixture f4: proto `rpc SayHello` in `service Greeter` → `GreeterImpl::sayHello`, `low`, resolver `descriptor-linker`, `Via::Descriptor`.
   - A proto `message` never links to a Scala callable (test `a_proto_message_in_a_package_links_to_nothing`, descriptor.rs:473, which uses a Scala callable).
-- **Java interop inside one tree is not linked** (section 04, fixture f6).
 - **Markup code-behind**: not applicable (`markup.rs` is C#-only).
 - **Scala.js exports** (0.14.0): `scalajs-export` entries are kind `ffi` (`@JSExportTopLevel`/`@JSExport`/…; fixture `<framework-entry>::ffi::scalajs-export::JSExportTopLevel("f")`).
 - **Client/server links** (0.15.1): gRPC stub calls (`cgg_lang::grpc` reads Scala) and HTTP clients (sttp, http4s client, Play WS chains) link to their servers (`dispatch`, `low`, resolver `channel`).
 
 ## 10. Frameworks & entry points
 
-Eighteen rules have `language: "scala"` in `crates/cgg-core/src/frameworks/rules.rs` at 0.15.1 (line numbers below date from 0.11.0). No rule lists Scala among several languages; every multi-runtime framework has its own per-language row (rules.rs:4231 comment). Detection is by import prefix (`detect`), except `scala-main`, whose marker is the evidence (`marker_is_the_evidence`).
+Eighteen rules have `language: "scala"` in `crates/cgg-core/src/frameworks/rules.rs` at 0.15.1. No rule lists Scala among several languages; every multi-runtime framework has its own per-language row. Detection is by import prefix (`detect`), except `scala-main`, whose marker is the evidence (`marker_is_the_evidence`).
 
-| rule id | line | kind | trigger | binds? |
-| --- | --- | --- | --- | --- |
-| `aws-lambda` | 4189 | network | import `com.amazonaws.services.lambda` / `com.amazonaws.lambda`; `base_types` `RequestHandler`, `RequestStreamHandler`; method `handleRequest` | yes. Fixture f3: `<framework-entry>::network::aws-lambda::H::handleRequest` → `H::handleRequest`. Test `aws-lambda/scala` (crates/cgg/tests/frameworks.rs:1192) |
-| `azure-functions` | 4343 | network | import `com.microsoft.azure.functions`; attribute `FunctionName` | yes. Fixture f3: `@FunctionName("hello")` entry → `App::hello`. Test `azure-functions/scala` (frameworks.rs:1313) |
-| `gcp-functions` | 4898 | network | import `com.google.cloud.functions`; `base_types` `HttpFunction`, `BackgroundFunction`, `CloudEventsFunction`, `RawBackgroundFunction`, `TypedFunction`; methods `service`, `accept`, `apply` | yes. Test `gcp-functions/scala` (frameworks.rs:1331) |
-| `play-mvc` | 5499 | network | import `play.api.mvc`, `play.mvc`, `play.api.routing` | **no**: gap-only (no attributes, bases, methods or registrars) |
-| `play-module` | 5516 | lifecycle | import `play.api.inject`, `play.api.ApplicationLoader`, `play.api.BuiltInComponents` | **no**: gap-only |
-| `akka-http` | 5537 | network | import `akka.http.scaladsl` / `javadsl`, `org.apache.pekko.http.*` | **no**: gap-only |
-| `akka-scala` | 5559 | queue | import `akka.actor`, `org.apache.pekko.actor` | **no**: gap-only (`receive`, `preStart` and the like are "named too commonly") |
-| `akka-typed` | 5576 | queue | import `akka.actor.typed`, `org.apache.pekko.actor.typed`, `akka.persistence.typed`, … | **no**: gap-only |
-| `http4s` | 5598 | network | import `org.http4s` | **no**: gap-only |
-| `spark` | 5615 | cli | import `org.apache.spark` | **no**: gap-only |
-| `scalatest` | 5632 | test | import `org.scalatest`, `org.scalatestplus` | **no**: gap-only. Fixture f3 reported it under `seen_no_rules` with its gap text |
-| `specs2` | 5649 | test | import `org.specs2` | **no**: gap-only |
-| `langchain4j` | — | tool | `@Tool` / `ToolExecutor` | yes (0.14.0) |
-| `flink` | — | queue | base types | yes (0.14.0) |
-| `zio-test` | — | test | bases `ZIOSpecDefault`/`ZIOSpec`/…; methods `spec`/`bootstrap`/`aspects` | yes (0.14.0). Fixture: `<framework-entry>::test::zio-test -> MySpec::spec` |
-| `slick` | — | lifecycle | bases `Table`/`AbstractTable`; method `*` | root marks (0.14.0) |
-| `scalajs-export` | — | ffi | attrs `JSExportTopLevel`/`JSExport`/`JSExportAll`/`JSExportStatic` | yes (0.14.0) |
-| `scala-main` | — | cli | attr `main`, no import needed | yes (0.14.0). Fixture: `<framework-entry>::cli::scala-main::Main::run` |
+| rule id | kind | trigger | binds? |
+| --- | --- | --- | --- |
+| `aws-lambda` | network | import `com.amazonaws.services.lambda` / `com.amazonaws.lambda`; `base_types` `RequestHandler`, `RequestStreamHandler`; method `handleRequest` | yes. Fixture f3: `<framework-entry>::network::aws-lambda::H::handleRequest` → `H::handleRequest`. Test `aws-lambda/scala` (crates/cgg/tests/frameworks.rs:1192) |
+| `azure-functions` | network | import `com.microsoft.azure.functions`; attribute `FunctionName` | yes. Fixture f3: `@FunctionName("hello")` entry → `App::hello`. Test `azure-functions/scala` (frameworks.rs:1313) |
+| `gcp-functions` | network | import `com.google.cloud.functions`; `base_types` `HttpFunction`, `BackgroundFunction`, `CloudEventsFunction`, `RawBackgroundFunction`, `TypedFunction`; methods `service`, `accept`, `apply` | yes. Test `gcp-functions/scala` (frameworks.rs:1331) |
+| `play-mvc` | network | import `play.api.mvc`, `play.mvc`, `play.api.routing` | **no**: gap-only (no attributes, bases, methods or registrars) |
+| `play-module` | lifecycle | import `play.api.inject`, `play.api.ApplicationLoader`, `play.api.BuiltInComponents` | **no**: gap-only |
+| `akka-http` | network | import `akka.http.scaladsl` / `javadsl`, `org.apache.pekko.http.*` | **no**: gap-only |
+| `akka-scala` | queue | import `akka.actor`, `org.apache.pekko.actor` | **no**: gap-only (`receive`, `preStart` and the like are "named too commonly") |
+| `akka-typed` | queue | import `akka.actor.typed`, `org.apache.pekko.actor.typed`, `akka.persistence.typed`, … | **no**: gap-only |
+| `http4s` | network | import `org.http4s` | **no**: gap-only |
+| `spark` | cli | import `org.apache.spark` | **no**: gap-only |
+| `scalatest` | test | import `org.scalatest`, `org.scalatestplus` | **no**: gap-only. Fixture f3 reported it under `seen_no_rules` with its gap text |
+| `specs2` | test | import `org.specs2` | **no**: gap-only |
+| `langchain4j` | tool | `@Tool` / `ToolExecutor` | yes (0.14.0) |
+| `flink` | queue | base types | yes (0.14.0) |
+| `zio-test` | test | bases `ZIOSpecDefault`/`ZIOSpec`/…; methods `spec`/`bootstrap`/`aspects` | yes (0.14.0). Fixture: `<framework-entry>::test::zio-test -> MySpec::spec` |
+| `slick` | lifecycle | bases `Table`/`AbstractTable`; method `*` | root marks (0.14.0) |
+| `scalajs-export` | ffi | attrs `JSExportTopLevel`/`JSExport`/`JSExportAll`/`JSExportStatic` | yes (0.14.0) |
+| `scala-main` | cli | attr `main`, no import needed | yes (0.14.0). Fixture: `<framework-entry>::cli::scala-main::Main::run` |
 
 - A gap-only rule is still detected. It surfaces in `--framework-coverage` / the audit `framework_coverage.seen_no_rules` with its `gap` text (fixture f3).
 - **Entry nodes.** These are `<framework-entry>::<kind>::<id>::…` nodes with `entry` edges at `low` (fixture f3). `--no-entry-nodes` suppresses them (generic).
-- **Helper tables**: `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for` and `self_module_markers_for` have no Scala entries. Grep of rules.rs:11648-12151 shows only `java` keys.
+- **Helper tables**: `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for` and `self_module_markers_for` have no Scala entries. Grep of rules.rs shows only `java` keys.
 - **Registrar verbs**: none (section 03).
-- **Not covered**: Spring for Scala, JUnit for Scala, Finatra, ZIO apps (`ZIOAppDefault`), Cats Effect `IOApp`, Scalatra, Lift, Lagom. There is no Scala rule for any of them, and `junit` exists only for `java` and `kotlin` (rules.rs:7086, 7524).
-- **Stale gap prose.** The `play-mvc` gap says "the Scala plugin records no base types and no annotations" (rules.rs:5540). Both have been recorded since 0.6.8 (scala.rs:52-55, 357-361), and fixtures f2/f3 show them. The `akka-scala` gap ("scala carries no base type cgg can constrain them with", rules.rs:5599) is stale for the same reason. The claims about classes, vals and closures in those texts are still accurate.
+- **Not covered**: Spring for Scala, JUnit for Scala, Finatra, ZIO apps (`ZIOAppDefault`), Cats Effect `IOApp`, Scalatra, Lift, Lagom. There is no Scala rule for any of them, and `junit` exists only for `java` and `kotlin`.
 
 ## 11. Test harness entries
 
-- **Only `zio-test` enumerates** (0.14.0): it mints `<framework-entry>::test::zio-test` and roots `spec` (`framework:test-harness`). `scalatest` and `specs2` are kind `test`, but they have no attributes, methods or registrars (rules.rs:5660-5692), so they mint no node and root nothing (fixture f3: `nodes_minted` 2, both network).
+- **Only `zio-test` enumerates** (0.14.0): it mints `<framework-entry>::test::zio-test` and roots `spec` (`framework:test-harness`). `scalatest` and `specs2` are kind `test`, but they have no attributes, methods or registrars, so they mint no node and root nothing (fixture f3: `nodes_minted` 2, both network).
   - ScalaTest bodies (`test("…") { … }`, `"x" should "y" in { … }`) are class-body statements, which belong to no callable (section 02).
   - Fixture f3: `new Svc().handle(1)` inside `test("handles")` was `no-candidate-in-file`.
   - The curried registration recorded a junk external name `test("handles")` (section 03).
@@ -412,35 +408,24 @@ Eighteen rules have `language: "scala"` in `crates/cgg-core/src/frameworks/rules
 
 From code comments, `gap` texts and the CHANGELOG:
 
-- Scala bare calls bound in-file to another class's same-named member (CHANGELOG.md:708-709). Reproduced as a false `high` in fixture f5.
 - Scala self-types (CHANGELOG.md:1351).
-- Implicit-class extensions and Java interface methods behind typed patterns are unresolved (`candidates-in-other-files`, CHANGELOG.md:1491-1493).
-- The framework gap texts for `play-mvc`, `play-module`, `akka-http`, `akka-scala`, `akka-typed`, `http4s`, `spark`, `scalatest` and `specs2` (rules.rs:5527-5692) list:
-  - no callable for classes, objects, `val`s or closures (constructors are callables since 0.11.1; the gap texts are stale on that point);
+- The framework gap texts for `play-mvc`, `play-module`, `akka-http`, `akka-scala`, `akka-typed`, `http4s`, `spark`, `scalatest` and `specs2` list:
+  - no callable for objects, `val`s or closures;
   - routes in `conf/routes` are not read;
   - UDFs are registered by string;
   - partial-function routes.
-- "Scala 2 has no top-level `def`" (cross_file.rs:5030-5037). This makes Scala 3 top-level defs unreachable cross-file.
-- The JVM family is commented out pending tests (lang_family.rs:29-32), so Scala↔Java calls in one tree do not resolve.
 
 Found while cataloguing (fixtures):
 
-- Curried calls record the outer call under a junk name (`curried(1)`, `test("handles")`) (fixtures f3, f4; scala.rs:425-449).
+- Curried calls record the outer call under a junk name (`curried(1)`, `test("handles")`) (fixtures f3, f4).
 - Infix (`a max b`, `s + q`) and prefix (`-s`) operator calls are not recorded (fixtures f1, f4).
-- `Foo(…)` → companion `apply` is not linked; with a constructor in the tree it binds the constructor instead (§03). Case-class construction and `this(…)` delegation bind since WS22.
 - No visibility, so Scala dead code is capped at `medium` (section 12).
 - Anonymous-class members collide with the enclosing class's names (fixture f2 `Dog::run` ×2).
 - Scala 3 `enum`, `given` and `extension` members have no owner (fixture f3).
-- Renamed-import receivers (`{Tools => T}`) are not followed (fixture f1).
-- Calls through a local or parameter function value land in the external bucket rather than `shadowed-by-local` (fixtures f2, f3, f4).
 - Trait linearization is not modelled; both mixins are bound (fixture f2).
-- Paren-less access through a local `val` binds nothing, or binds wrong (fixtures f5, f5b).
+- Paren-less access through a local `val` (`a.go`) binds nothing (fixtures f5, f5b).
+- Implicit-class extensions, and local values built by a member call (`val a = f.nx()`), are not typed.
 - `*Suite.scala` is not a test-file name (testfile.rs:118).
-- libscope's `scala_import` does not split multi-clause imports, while heads.rs does (libscope.rs:2540 vs heads.rs:1035-1036). This is from code reading, not run.
-- ~~An object called through an explicit import is not narrowed to the imported package~~: through 0.17.0, with `p.Util` and `q.Util` both declaring `f`, `import p.Util; Util.f()` bound `q`'s `Util::f` (`medium`, `name-only`; fixtures `docs-fx/c/scala/scoped2`, `scoped3`). Since 0.17.1 it binds `p`'s `Util::f` at `high` in both fixtures (`LibIndex::resolve_scala_receiver`). An object-member import (`import p.Util._`) checks the package through the tree's type declarations, not a substring of the file path.
-- The stale "records no base types and no annotations" claim in the `play-mvc` and `akka-scala` gap prose (section 10).
-
-Ignored tests: none for Scala; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).
 
 ## Summary scorecard
 
@@ -449,13 +434,13 @@ Ignored tests: none for Scala; the workspace's seven `#[ignore]` tests (0.17.0) 
 | 01 Detection & parsing | full | `.scala`/`.sc`, `scala` shebang, one grammar handles Scala 2 and 3; `.sbt` not detected |
 | 02 Callables extracted | partial | defs, abstract decls, primary and aux ctors, operators, overloads, `override`; no class, `val`-function or lambda callables; Scala 3 enum/given/extension members ownerless; no visibility |
 | 03 Call-site forms | partial | bare, member, generic, cast/new receivers, constructions, `this(…)`/`extends Base(x)`, arity, paren-less, method values; curried calls mangled, infix/prefix ops and `apply` sugar missing |
-| 04 Imports & module resolution | partial | selectors, wildcards, renames, implicit packages, external refusal, block/template-scoped imports (0.16.1), explicit-import and renamed receivers narrowed to the imported package (0.17.1); Scala 3 top-level defs and Scala→Java unresolved |
-| 05 Type inference & receiver typing | partial | params, `T \| Null`, typed lambdas/patterns, callback settling, field typing (0.15.1); no local typing; no implicit conversions |
+| 04 Imports & module resolution | partial | selectors, wildcards, renames, implicit packages, external refusal, block/template-scoped imports (0.16.1), explicit-import and renamed receivers narrowed to the imported package (0.17.1); Java, Kotlin and Groovy classes |
+| 05 Type inference & receiver typing | partial | params, `T \| Null`, typed lambdas/patterns, callback settling, fields and locals; no implicit conversions |
 | 06 Inheritance, dispatch & overloading | partial | bases via imports, inherited bare calls, super, inheritance fan-out (package-resolved bases, arity pruning since 0.16.1), arity overloads; no linearization, no extension methods |
-| 07 Scoping & shadowing | partial | locals table, shadowed-by-local, lexical nesting; same-file cross-object bare calls bind falsely at high |
+| 07 Scoping & shadowing | partial | locals table, shadowed-by-local, lexical nesting |
 | 08 Macros, preprocessor & codegen | partial | case-class members synthesised (0.15.0); no macro/inline/quote handling, no name_mentions |
 | 09 FFI & cross-language links | partial | protobuf rpc → Scala method; Scala.js exports; gRPC stub and HTTP client links; JNI imports unlinked; no Java interop |
-| 10 Frameworks & entry points | partial | 18 rules; 9 enumerate (Lambda, Azure, GCP, `@main`, ZIO Test, Slick, Flink, Scala.js, LangChain4j); 9 gap-only |
+| 10 Frameworks & entry points | partial | Lambda, Azure, GCP, `@main`, ZIO Test, Slick, Flink, Scala.js, LangChain4j enumerate; the rest gap-only |
 | 11 Test harness entries | minimal | ZIO Test enumerates; scalatest/specs2 gap-only; `@Test` attr and file gating |
 | 12 Dead-code analysis | minimal | degraded class, max medium; main / toplevel / conventional-name roots and the 0.14.0 rule roots |
 | 13 Builtins & stdlib tables | full | scala.txt (248), implicit packages, cast, null and top types |

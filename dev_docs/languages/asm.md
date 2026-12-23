@@ -94,7 +94,7 @@ Fixtures used below live under `<scratch>/parity/asm/{f1,f2,f3}`. They were run 
 
 ## 10. Frameworks & entry points
 
-- **One rule: `cmsis-vectors`** (`language: "asm"`, rules.rs:14760, 0.14.0; Lifecycle, root marks only, `node: false`), matching CMSIS exception and IRQ handler names (`NMI_Handler`, `HardFault_Handler`, …, `SysTick_Handler`, `*_IRQHandler`) in any asm file. Fixture (0.15.1): `NMI_Handler` rooted `cmsis-vectors:base-type`; audit `recognised: [{"id":"cmsis-vectors","language":"asm","kind":"lifecycle"}]`. There are no member_sources, signature_methods, container_attributes, markup_kinds or registrar verbs.
+- **One rule: `cmsis-vectors`** (`language: "asm"`, rules.rs, 0.14.0; Lifecycle, root marks only, `node: false`), matching CMSIS exception and IRQ handler names (`NMI_Handler`, `HardFault_Handler`, …, `SysTick_Handler`, `*_IRQHandler`) in any asm file. Fixture (0.15.1): `NMI_Handler` rooted `cmsis-vectors:base-type`; audit `recognised: [{"id":"cmsis-vectors","language":"asm","kind":"lifecycle"}]`. There are no member_sources, signature_methods, container_attributes, markup_kinds or registrar verbs.
 - An asm-only tree with no handler names gives `no_markers: []` at 0.15.1 (the 0.11.0 `no_markers` asm row was not reproduced).
 - `crates/cgg/tests/detect_prefixes.rs:92` has an asm `import_form` (`.global _start\n_start:\n  call {prefix}`) (not re-read at 0.15.1).
 

@@ -131,7 +131,6 @@ Not supported or partial:
 - **Pipelines and composition are not call edges**: `1 |> zed`, `zed >> zed` record `zed` only as a value reference, so the default graph (without `--reference-edges`) has no edge for them (0.13.3 n1: `1 |> helper` → no `direct` edge).
 - **User-defined operator calls**: `3 |>> helper` → nothing. Fixture f1.
 - **Constructor calls** `Service("a")` bind the type's constructors; with no arity narrowing (F# is not in `OVERLOAD_ARITY_LANGS`) both `Service.Service` nodes are reached at `medium` (0.13.3 n1).
-- **Duplicate sites for curried applications.** In `printfn "%d" x`, each nested `application_expression` records its own site at the same byte (re-confirmed 0.13.3 n4: two `printfn` external records at byte 301).
 - **Registrar arguments**: not captured. The plugin never calls `registrar::*` (grep), and no F# rule declares registrars.
 - **Arity**: never recorded (`RefRecord::arity` is not set).
 
@@ -213,7 +212,7 @@ Not supported or partial:
 - **Quotations** `<@ … @>` / `<@@ … @@>`: the contents are walked as ordinary code, so calls inside are recorded as real call edges. Fixture f8 `quoted → handler`.
 - **Type providers and generated code**: not modelled. There is no `macro:<name>` tagging.
 - **`name_mentions`**: never filled by the F# plugin.
-- **Computation-expression custom operations** (`router { get "/" h }`): not recorded as calls (rules.rs:6172 gap text).
+- **Computation-expression custom operations** (`router { get "/" h }`): not recorded as calls.
 
 ## 09. FFI & cross-language links
 
@@ -221,22 +220,22 @@ Not supported or partial:
   - `ffi.rs`'s `pinvoke` pass is documented for C# only (ffi.rs:13, 637, 809-856).
 - **PyO3, wasm-bindgen, napi, JNI and `extern "C"`**: not applicable to F#.
 - **Descriptor links**: an rpc links (low) to the same-named member of a class whose `inherit` base names the service (`Greeter.GreeterBase`; the generic owner/base check, 0.14.0); the F# `grpc-dotnet` row enters it. 0.15.1 audit fixture: `type GreeterImpl() = inherit Greeter.GreeterBase()` with `override this.SayHello` gives `greet.Greeter.SayHello -> GreeterImpl.SayHello` descriptor low.
-- **Markup code-behind**: none. `markup.rs` is read by the C# plugin only, and `markup_kinds_for` has only C# arms (rules.rs:27977). Avalonia/WPF F# code-behind is not linked.
+- **Markup code-behind**: none. `markup.rs` is read by the C# plugin only, and `markup_kinds_for` has only C# arms. Avalonia/WPF F# code-behind is not linked.
 - **C# ↔ F# in one solution**: no family link (lang_family.rs:34 is commented out).
 
 ## 10. Frameworks & entry points
 
-There are 26 `RuleSpec`s with `language: "fsharp"` at 0.15.1. The table lists the seven F#-specific ones, with their 0.15.1 line numbers. The other 19 are F# twins of .NET rules (each spec has a single language): `grpc-dotnet` (7671, base `$.$Base`), `aws-lambda` (9989; a function taking the runtime's `ILambdaContext` last), `orleans` (24334), `harmony`, `reqnroll`, `mcmaster-cli`, `spectre-cli`, `fluentvalidation`, `fluentmigrator`, `rebus`, `nservicebus`, `dotnetcore-cap`, `fastendpoints`, `abp-appservice`, `abp`, `akka-net`, `mcp-csharp-sdk` (tool), `semantic-kernel` (tool) and `semantic-kernel-hooks`. 0.15.1 audit fixture: `aws-lambda` enters `let handler (req) (ctx: ILambdaContext)`, and `grpc-dotnet` enters `GreeterImpl`.
+There are 26 `RuleSpec`s with `language: "fsharp"` at 0.15.1. The table lists the seven F#-specific ones. The other 19 are F# twins of .NET rules (each spec has a single language): `grpc-dotnet` (7671, base `$.$Base`), `aws-lambda` (9989; a function taking the runtime's `ILambdaContext` last), `orleans`, `harmony`, `reqnroll`, `mcmaster-cli`, `spectre-cli`, `fluentvalidation`, `fluentmigrator`, `rebus`, `nservicebus`, `dotnetcore-cap`, `fastendpoints`, `abp-appservice`, `abp`, `akka-net`, `mcp-csharp-sdk` (tool), `semantic-kernel` (tool) and `semantic-kernel-hooks`. 0.15.1 audit fixture: `aws-lambda` enters `let handler (req) (ctx: ILambdaContext)`, and `grpc-dotnet` enters `GreeterImpl`.
 
 | rule id | kind | detect | trigger | effective? |
 | --- | --- | --- | --- | --- |
-| `azure-functions` (rules.rs:7635) | network | `Microsoft.Azure.Functions.Worker`, `Microsoft.Azure.WebJobs` | attributes `Function`, `FunctionName` | **Yes** |
-| `fsharp-entrypoint` (rules.rs:12816) | cli | `System`, `Argu`, `CommandLine` | none | No, detect-only gap |
-| `giraffe` (rules.rs:12833) | network | `Giraffe` | none | No, gap |
-| `saturn` (rules.rs:12850) | network | `Saturn` | none | No, gap |
-| `suave` (rules.rs:12867) | network | `Suave` | none | No, gap |
-| `expecto` (rules.rs:12884) | test | `Expecto` | none | No, gap |
-| `fsharp-nunit` (rules.rs:12901) | test | `NUnit.Framework`, `FsUnit`, `NUnitLite` | attributes `Test`, `TestCase`, `TestCaseSource`, `SetUp`, `TearDown`, `OneTimeSetUp`, `OneTimeTearDown`, `Fact`, `Theory` | **Yes** (§11) |
+| `azure-functions` | network | `Microsoft.Azure.Functions.Worker`, `Microsoft.Azure.WebJobs` | attributes `Function`, `FunctionName` | **Yes** |
+| `fsharp-entrypoint` | cli | `System`, `Argu`, `CommandLine` | none | No, detect-only gap |
+| `giraffe` | network | `Giraffe` | none | No, gap |
+| `saturn` | network | `Saturn` | none | No, gap |
+| `suave` | network | `Suave` | none | No, gap |
+| `expecto` | test | `Expecto` | none | No, gap |
+| `fsharp-nunit` | test | `NUnit.Framework`, `FsUnit`, `NUnitLite` | attributes `Test`, `TestCase`, `TestCaseSource`, `SetUp`, `TearDown`, `OneTimeSetUp`, `OneTimeTearDown`, `Fact`, `Theory` | **Yes** (§11) |
 
 Notes on each rule:
 
@@ -252,9 +251,9 @@ Notes on each rule:
   - The `expecto` gap says "the fsharp plugin populates no attributes".
   - The `fsharp-nunit` gap says the plugin "hardcodes `attributes: Vec::new()`".
 
-  Both have been false since 0.6.8, and fixtures f6 and f10 show attributes recorded and `fsharp-nunit` matching. Both texts are still unchanged at 0.15.1 (rules.rs:12884, 12901); 0.13.3 n1 records `['EntryPoint']` on `Main.start`.
-- **`member_sources_for`**: no F# arm. `TestCaseSource` data members named by string are not rooted. `member_sources_for` (rules.rs:27736) has C#, Java and other arms, none for F#.
-- **`signature_methods_for`**, **`container_attributes_for`**, **`markup_kinds_for`**, **`visibility_entries_for`** and **`self_module_markers_for`**: no F# arm (re-checked at 0.15.1; helper tables now from about rules.rs:27628).
+  Both have been false since 0.6.8, and fixtures f6 and f10 show attributes recorded and `fsharp-nunit` matching. Both texts are still unchanged at 0.15.1; 0.13.3 n1 records `['EntryPoint']` on `Main.start`.
+- **`member_sources_for`**: no F# arm. `TestCaseSource` data members named by string are not rooted. `member_sources_for` has C#, Java and other arms, none for F#.
+- **`signature_methods_for`**, **`container_attributes_for`**, **`markup_kinds_for`**, **`visibility_entries_for`** and **`self_module_markers_for`**: no F# arm (re-checked at 0.15.1; helper tables now from about rules.rs).
 - **Registrar verbs**: no F# rule declares `registrars`, so `registrar_verbs_for("fsharp")` is `None` (re-checked at 0.15.1), and the plugin does no capture.
 - **Corpus apps**: `benchmark.sh` covers each rule with an app:
   - `app-fsautocomplete-expecto` (`~expecto`), line 255;
@@ -274,10 +273,10 @@ Notes on each rule:
   - Dead-code roots list them as `test-entry` (`framework:test-harness`).
   - It is attribute-based, so the test-file gating for name-only rules does not apply.
   - CHANGELOG.md:105-115 lists `fsharp-nunit` among the harness nodes (WS18).
-  - xUnit `Fact`/`Theory` are included in the same rule's attribute list (rules.rs:6225-6226).
-- **Unattributed members of a `[<TestFixture>]` class are not roots.** Fixture f6: `MyTests.NotATest` is reported never-referenced. F# is not in `TEST_CLASS_MEMBERS_ARE_ROOTS` (`["python", "php", "ruby"]`, rules.rs:27971).
+  - xUnit `Fact`/`Theory` are included in the same rule's attribute list.
+- **Unattributed members of a `[<TestFixture>]` class are not roots.** Fixture f6: `MyTests.NotATest` is reported never-referenced. F# is not in `TEST_CLASS_MEMBERS_ARE_ROOTS` (`["python", "php", "ruby"]`).
 - **`expecto`**: kind `test`, but no matcher (§10). `testCase`/`testList`/`testProperty` values are invisible.
-- **`reqnroll`** (F# twin, rules.rs:24521, 0.14.0): an attribute harness for SpecFlow/Reqnroll step bindings (`Given`/`When`/`Then`, hooks).
+- **`reqnroll`** (F# twin, rules.rs, 0.14.0): an attribute harness for SpecFlow/Reqnroll step bindings (`Given`/`When`/`Then`, hooks).
 - **FsCheck properties, `[<Property>]`, xUnit through `FsUnit.Xunit`, BenchmarkDotNet in F#**: no F# rule. `benchmarkdotnet` is C#-only.
 - **`--no-test-entries`**: generic. It turns the harness node into root marks (not exercised for F#).
 - **Test tagging (`TestRole`)**: none. `test_defs` is not declared; capabilities show `"test_tagging": "none"` (fixture f6). One `only-used-by-tests` finding was withheld for `tests-not-requested` (`missing-signal` before 0.19.1).
@@ -352,14 +351,10 @@ Notes on each rule:
 
 From code, rule gap texts and CHANGELOG:
 
-- `gap_for("fsharp-entrypoint" | "giraffe" | "saturn" | "suave" | "expecto", "fsharp")`: entries are not enumerated (rules.rs:12817-12902).
-- The `fsharp-nunit` and `expecto` gap texts are **stale**: they claim attributes are never populated (rules.rs:12884, 12901; contradicted by fsharp.rs:169-174 and fixture f6).
+- `gap_for("fsharp-entrypoint" | "giraffe" | "saturn" | "suave" | "expecto", "fsharp")`: entries are not enumerated.
 - F#/C# family sharing is disabled (lang_family.rs:34).
-- No `#[ignore]`d F# tests.
 
-Fixed since the 0.11.0 audit (re-checked with 0.13.3 fixtures): multi-segment module paths, operator-folded calls, module paths in qualified names and module-qualified resolution, module abbreviations (single-segment targets), the locals table, constructors and `inherit`, every `let`/`and` binding and return-annotated functions, value references.
-
-Still open at 0.13.3:
+Found with fixtures:
 
 1. **Pipelines, composition and operator operands are value references, not call edges** (`x |> f`, `f >> g`); user-defined operator calls record nothing (§03).
 2. **Bare calls after `open` fan out by name**, reaching never-opened modules (§04). Re-confirmed at 0.15.1: after `open App.Core`, a bare `step x` binds `App.Core.Util.step` and the never-opened `App.Other.step`, both `medium`; it narrows only when the opened module itself declares the name (`high`).
@@ -367,15 +362,14 @@ Still open at 0.13.3:
 4. **No inheritance dispatch** (partly closed): bases (`inherit`, `interface I with`) are recorded since 0.14.0 and an intra-file `base.M()` binds the base member at `medium`, but a cross-file `base.M()` still reaches a sibling, and F# is not in `INHERITANCE_LANGS`, so `--dynamic-dispatch` adds nothing (§06).
 5. **Missing callables**: operators, active patterns, `member val`, abstract slots, `.fsi` `val`s, `extern` (P/Invoke), and point-free value bindings (§02).
 6. **Record, union and type-extension members are owner-less** (§02).
-7. **No visibility**, so dead code is capped at medium. An `[<EntryPoint>]` function is a root only through the built-in `main` name rule, not by its attribute (§12).
-8. **Duplicate call sites** for curried applications (§03).
-9. **`.fsi` parsed with the implementation grammar** produces a false `val` call site; `LANGUAGE_SIGNATURE` is unused (§01).
-10. **`.fsx` shebang scripts without an extension** are not detected; top-level script calls are `no-enclosing-callable` (§01, §02).
-11. **Return types, curried-parameter types, pattern annotations, lambda annotations and casts** are not used for receiver typing (§05).
-12. **No stdlib table**, so `--include-stdlib` produces no F# `std` nodes (§13).
-13. **`#if` branches are both extracted**, and the later one wins (§08).
-14. **Quotations are treated as executed code** (§08).
-15. **No arity narrowing** for overloads and constructors (§06).
+7. **No visibility**, so dead code is capped at medium. An `[<EntryPoint>]` function not named `main` reads as dead (§12).
+8. **`.fsi` parsed with the implementation grammar** produces a false `val` call site; `LANGUAGE_SIGNATURE` is unused (§01).
+9. **`.fsx` shebang scripts without an extension** are not detected; top-level script calls are `no-enclosing-callable` (§01, §02).
+10. **Return types, curried-parameter types, pattern annotations, lambda annotations and casts** are not used for receiver typing (§05).
+11. **No stdlib table**, so `--include-stdlib` produces no F# `std` nodes (§13).
+12. **`#if` branches are both extracted**, and the later one wins (§08).
+13. **Quotations are treated as executed code** (§08).
+14. **No arity narrowing** for overloads and constructors (§06).
 
 ## Summary scorecard
 
@@ -383,7 +377,7 @@ Still open at 0.13.3:
 | --- | --- | --- |
 | 01. Detection & parsing | partial | `.fs/.fsi/.fsx` by extension; no shebang; `.fsi` uses the implementation grammar and yields a false `val` site |
 | 02. Callables extracted | partial | every `let`/`and` function and class member, constructors; module paths in QNs; no operators, active patterns, abstract slots, auto-properties; record/union/extension members owner-less |
-| 03. Call-site forms | partial | bare, dotted (any depth), type-applied and operator-folded applications; value refs under `--reference-edges`; pipelines are values not calls; no chains or arity; duplicate curried sites |
+| 03. Call-site forms | partial | bare, dotted (any depth), type-applied and operator-folded applications; value refs under `--reference-edges`; pipelines are values not calls; no chains or arity |
 | 04. Imports & module resolution | partial | module-qualified calls via `resolve_fsharp` (high); module abbreviations (single-segment targets only); packages recorded; bare calls after `open` still by name |
 | 05. Type inference & receiver typing | minimal | first parenthesised parameter annotations only; no locals, return types, curried params, lambdas or casts |
 | 06. Inheritance, dispatch & overloading | minimal | same-QN overload sets bind at medium; `inherit` (generic too) and `interface I with` recorded as bases, `inherit` reaches the base constructor; cross-file `base.` fans to siblings, not in INHERITANCE_LANGS or arity langs |

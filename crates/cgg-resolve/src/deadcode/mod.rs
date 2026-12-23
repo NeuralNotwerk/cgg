@@ -591,7 +591,7 @@ impl<'a> Contracts<'a> {
             })
             .filter_map(|c| owner_stem(&c.qualified_name))
             .collect();
-        let hierarchy = crate::dispatch::ClassHierarchy::build(facts);
+        let hierarchy = crate::dispatch::ClassHierarchy::build_scoped(graph, facts);
         let derived = hierarchy.derived_index();
         let go = graph
             .callables
@@ -682,7 +682,10 @@ impl<'a> Contracts<'a> {
         let outside = ancestors
             .iter()
             .find(|a| !self.hierarchy.declares(lang, a))
-            .cloned();
+            .map(|a| {
+                a.trim_start_matches(crate::class_scope::OUTSIDE_BASE)
+                    .to_string()
+            });
         match outside {
             Some(a) => Some(Evidence::ImplementsExternalContract { contract: a }),
             // A marker with no outside ancestor in view: the base it
@@ -740,15 +743,15 @@ impl<'a> Contracts<'a> {
         if stem == owner || !self.owners.contains(&(lang, stem)) {
             return false;
         }
-        let up = self.hierarchy.ancestors(lang, owner);
-        if up.iter().any(|a| a == stem) {
-            return false;
-        }
-        !self
-            .hierarchy
-            .ancestors(lang, stem)
-            .iter()
-            .any(|a| a == owner)
+        // By bare name: the hint may mean the type outside the tree that a
+        // base names, not its namesake.
+        let above = |from: &str, to: &str| {
+            self.hierarchy
+                .ancestors(lang, from)
+                .iter()
+                .any(|a| a.trim_start_matches(crate::class_scope::OUTSIDE_BASE) == to)
+        };
+        !above(owner, stem) && !above(stem, owner)
     }
 }
 

@@ -54,7 +54,7 @@ Fixtures cited below live under `<scratch>/parity/clojure/` (p1 … p5). Each wa
 - **Schema-style heads.** `(s/defn f :- T [x :- T] …)`, `(mu/defn- …)`, `(mu/defmethod …)`, `(core/defn …)` are definitions when the head's namespace resolves to one in `frameworks::rules::CLOJURE_DEFN_MACRO_NAMESPACES` (`clojure.core`, `schema.core`, `malli.experimental`) or to a namespace of the tree defining or `import-vars`-re-exporting that macro (`settle_defn_macros`, run in `analyze_in_pool`; test `schema_defn_heads_are_settled_definitions`).
 - **Not supported / partial:**
   - **Multi-arity `defn`** (`(defn multi ([] …) ([x] …))`) is ONE callable. Arities are not split and no arity is recorded (p1 `app.core/multi`, one node).
-  - **Not definitions at all:** `extend` (the map form), `gen-class` methods, `fn` / `#(…)` lambdas, `deftest`, `defspec`, `defroutes`, `s/fdef`/`s/def` (spec), `declare`, and any user `def*` macro whose namespace is not settled as a `defn` macro (`defn-traced`, `defsc`, …). `deftest` is named explicitly as missing in the `clojure-test` rule gap (rules.rs:3618).
+  - **Not definitions at all:** `extend` (the map form), `gen-class` methods, `fn` / `#(…)` lambdas, `deftest`, `defspec`, `defroutes`, `s/fdef`/`s/def` (spec), `declare`, and any user `def*` macro whose namespace is not settled as a `defn` macro (`defn-traced`, `defsc`, …). `deftest` is named explicitly as missing in the `clojure-test` rule gap.
   - **Quoted templates.** A `defn` whose name is unquoted (`~n`, `~(symbol …)`, an `unquoting_lit`) is skipped (test `unquoted_defn_names_are_not_definitions`). A quoted `` `(defn literal-name …) `` inside a macro body would still be a definition (unverified).
   - **Synthetic route handlers.** `handler_at_<line>` is a `NamedClosure` with attribute `synthetic` (`synthetic_kind` `closure` in `-t json` since 0.16.0), covered in §10. Since 0.14.0 a leading keyword id also routes an inline `(fn …)` (re-frame `(reg-event-db ::save (fn …))` → `handler_at_<line>`), except on a `clojure.core` verb.
 
@@ -154,9 +154,9 @@ Fixtures cited below live under `<scratch>/parity/clojure/` (p1 … p5). Each wa
 
 ## 10. Frameworks & entry points
 
-Nine rules carry `language: "clojure"` (rules.rs:8849-9016 at 0.15.1). No multi-language rule names Clojure.
+Nine rules carry `language: "clojure"` (at 0.15.1). No multi-language rule names Clojure.
 
-- **`compojure`**, kind `Network`, `detect: ["compojure"]`, registrars `get post put patch delete head options any context defroutes` (rules.rs:3510).
+- **`compojure`**, kind `Network`, `detect: ["compojure"]`, registrars `get post put patch delete head options any context defroutes`.
   - Since 0.11.1 a registrar verb that is also a `clojure.core` function (`get`), written without a route string, captures nothing (test `a_core_get_without_a_route_captures_no_handler`). `app-metabase-compojure` in benchmark.sh:202 is the verified app. re-frame, `cljs-export` and `shadow-cljs-hooks` (below) enumerate or root too.
   - **Registrar capture** (`record_registrar`, clojure.rs:799). It is gated on `ctx.is_registrar_verb(last_segment(head))`. The builtin verbs are per language (`builtin_verbs_for`, `crates/cgg-lang/src/lib.rs:169`; lowercased by `registrar_verb`, :141) and also match case-insensitively, so `GET` matches. `compojure.core/GET` reduces to `GET` (test `a_namespaced_operator_reduces_to_its_verb`).
     - A **leading** `str_lit` is the route. A non-leading string never is: `(get m "k")` stays a map lookup (test `a_map_lookup_does_not_mint_a_handler`).
@@ -168,11 +168,11 @@ Nine rules carry `language: "clojure"` (rules.rs:8849-9016 at 0.15.1). No multi-
     - Partial: `context` and the nested `POST` on one line both synthesize `handler_at_12`. That gives two callables with one name and two `value-ref-ambiguous` unresolved records (p1).
     - Partial: `(defroutes app-routes …)` records `app-routes` as a value ref with no enclosing callable (`value-ref-no-enclosing`, p1).
   - `handler_on_enclosing_owner: false`. The comment at frameworks/mod.rs:1514-1520 explains why: in Clojure the "owner" is the namespace, so `(get m id)` would bind `id`.
-- **`ring`**, `Network`, `detect: ["ring"]`, detect-only gap rule (rules.rs:3281-3296). The gap: `run-jetty` has no argument capture. In p1 the file is detected ("seen, no rules"), and `start -> <external>::run-jetty`.
-- **`http-kit`**, `Network`, `detect: ["org.httpkit"]`, gap rule (rules.rs:3298-3313).
-- **`pedestal`**, `Network`, `detect: ["io.pedestal"]`, gap rule: routes are data (rules.rs:3315-3358).
-- **`reitit`**, `Network`, `detect: ["reitit"]`, gap rule: `:handler` values sit inside literals (rules.rs:3360-3375).
-- **`clojure-test`**, `Test`, `detect: ["clojure.test"]`, gap rule (rules.rs:3377-3395), covered in §11.
+- **`ring`**, `Network`, `detect: ["ring"]`, detect-only gap rule. The gap: `run-jetty` has no argument capture. In p1 the file is detected ("seen, no rules"), and `start -> <external>::run-jetty`.
+- **`http-kit`**, `Network`, `detect: ["org.httpkit"]`, gap rule.
+- **`pedestal`**, `Network`, `detect: ["io.pedestal"]`, gap rule: routes are data.
+- **`reitit`**, `Network`, `detect: ["reitit"]`, gap rule: `:handler` values sit inside literals.
+- **`clojure-test`**, `Test`, `detect: ["clojure.test"]`, gap rule, covered in §11.
 - **`re-frame`** (since 0.14.0), `Lifecycle`, node, `detect: ["re-frame"]`, registrars `reg-event-db`, `reg-event-fx`, `reg-event-ctx`, `reg-sub`, `reg-sub-raw`, `reg-fx`, `reg-cofx`, `reg-global-interceptor`. The keyword id is the route; an inline `(fn …)` handler is minted `handler_at_<line>`. Fixture 0.15.1: `<framework-entry>::lifecycle::re-frame::reg-event-db(":init") -> app.ui/handle-init`.
 - **`cljs-export`** (since 0.14.0), `Ffi`, node, attribute `export` (from `^:export` metadata); no `detect` (the marker is the evidence). §09.
 - **`shadow-cljs-hooks`** (since 0.14.0), `Lifecycle`, root marks only (`node: false`), attributes `dev/after-load`, `dev/before-load`, `dev/after-load-async`, `dev/before-load-async`. Fixture 0.15.1: `app.ui/reload` rooted `shadow-cljs-hooks:attribute`.
@@ -182,7 +182,7 @@ Nine rules carry `language: "clojure"` (rules.rs:8849-9016 at 0.15.1). No multi-
 
 ## 11. Test harness entries
 
-- **`clojure-test` is a detect-only gap rule** (rules.rs:3606-3620). `deftest`, `testing` and `defspec` are not definitions, so test bodies have no callable. 0.13.3 p1 `core_test.clj`: `a-test` absent, and `(c/inner)` inside it has no enclosing callable, so it makes `app.core/inner` a `toplevel:invocation` dead-code root instead of an edge.
+- **`clojure-test` is a detect-only gap rule**. `deftest`, `testing` and `defspec` are not definitions, so test bodies have no callable. 0.13.3 p1 `core_test.clj`: `a-test` absent, and `(c/inner)` inside it has no enclosing callable, so it makes `app.core/inner` a `toplevel:invocation` dead-code root instead of an edge.
 - **Name convention.** `is_test_name` falls to the default arm (`test_` / `Test` prefix, deadcode/roots.rs:975-988). An underscore name like `test_thing` becomes a `builtin:test-name` root (p1 dc.json). Idiomatic kebab names (`test-helper`, `foo-test`) do not match.
 - **No test harness node** (`<framework-entry>::test::…`). Clojure is not in `TEST_CLASS_MEMBERS_ARE_ROOTS`, and there is no `TEST_ATTRS` for it.
 - **Test-file gating**: the `test/` directory rule and the `_test.clj(s/c)` file-name arm (§01).
@@ -237,7 +237,7 @@ Nine rules carry `language: "clojure"` (rules.rs:8849-9016 at 0.15.1). No multi-
 
 ## 16. Known gaps & limitations
 
-- **Framework gap strings** (rules.rs): ring, http-kit, pedestal, reitit, clojure-test (rules.rs:3618: "the Clojure plugin does not treat `deftest` as a definition at all").
+- **Framework gap strings** (rules.rs): ring, http-kit, pedestal, reitit, clojure-test ("the Clojure plugin does not treat `deftest` as a definition at all").
 - **Fixed since the 0.11.0 audit** (re-checked with 0.13.3 fixtures p1/p2): name metadata in callable names; protocol/interface/type/`reify`/`extend-*` members (now methods, with dispatch fan-out); value references; the locals table; `#_` discards; `#(…)` bodies; `letfn` functions; multimethods sharing one qn; `:refer` scoping and the wrong hyphenated-namespace fan-out.
 - **Gaps and bugs still confirmed at 0.13.3** (re-run at 0.15.1: items 1-4, 6-8 and 10 still hold; item 5 partly closed):
   1. `defn-` / `^:private` visibility is not recorded, and there is no dispatch capability, so the language is `degraded` and every dead-code finding is capped at medium.

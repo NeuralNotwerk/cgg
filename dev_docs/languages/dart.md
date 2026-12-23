@@ -1,6 +1,6 @@
 # dart
 
-> Changed after 0.21.0, against the notes below. Fields, top-level variables and locals are typed from their annotation or value (`T()`, `T.named()`, `make()`, `T.open()`; §05). A receiver whose type no import brings from the tree is external and gets no by-name edges, honouring `show`, `hide`, `export` and parts, unless an import or part cgg did not find may declare it (§04). A local function is a node called only from its own block (§02). Not done: a top-level variable read from another file is untyped. Tests: `crates/cgg/tests/value_types.rs`.
+> Changed after 0.21.0, against the notes below. Fields, top-level variables and locals are typed from their annotation or value (`T()`, `T.named()`, `make()`, `T.open()`; §05). A receiver whose type no import brings from the tree is external and gets no by-name edges, honouring `show`, `hide`, `export` and parts, unless an import or part cgg did not find may declare it (§04). A local function is a node called only from its own block (§02). Not done: a top-level variable read from another file is untyped. A chain of members of a type (`App.instance.store.save()`), getters included, is typed by its last member (§05). Tests: `crates/cgg/tests/value_types.rs`.
 >
 > Re-checked against 0.17.0 (2026-12-08): inheritance fan-out (`--dynamic-dispatch`, `--dead-code`) now resolves a base by the file that declares or imports it, so same-named classes in other libraries no longer receive each other's overrides (0.16.1), and `-t json` edges below `high` carry an `uncertain` cause (0.17.0); imports stay file-level. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
@@ -288,30 +288,30 @@ Not supported, or partial:
 
 ## 10. Frameworks & entry points
 
-Ten rules have `language: "dart"` (`crates/cgg-core/src/frameworks/rules.rs:11824-12062` at 0.15.1). None names Dart in a multi-language list. The first five are detection-only: empty `attributes`, `registrars`, `base_types` and `methods`, and a `gap` string shown in the coverage table under "seen, no rules". The five added in 0.14.0 enumerate or root by base type and method name.
+Ten rules have `language: "dart"` (`crates/cgg-core/src/frameworks/rules.rs` at 0.15.1). None names Dart in a multi-language list. The first five are detection-only: empty `attributes`, `registrars`, `base_types` and `methods`, and a `gap` string shown in the coverage table under "seen, no rules". The five added in 0.14.0 enumerate or root by base type and method name.
 
 | rule id | kind | detect (import prefix) | node | what it does |
 |---|---|---|---|---|
-| `flutter` | Lifecycle | `package:flutter` | false | Detection only. The gap names `build`, `createState`, `initState`, `didChangeDependencies`, `didUpdateWidget`, `deactivate`, `dispose`, `reassemble` as too common to match by name (rules.rs:5430-5446). |
-| `flame` | Lifecycle | `package:flame` | false | Detection only. The gap names `onLoad`, `onMount`, `onRemove`, `onGameResize`, `onParentResize`, `onChildrenChanged`, `update`, `render` (rules.rs:5447-5463). |
-| `dart-main` | Cli | `dart`, `package:flutter`, `package:flame` | false | Detection only. Any `dart:` import triggers it; f1 shows "dart-main — found in 1 file(s), entries NOT enumerated" (rules.rs:5464-5480). |
+| `flutter` | Lifecycle | `package:flutter` | false | Detection only. The gap names `build`, `createState`, `initState`, `didChangeDependencies`, `didUpdateWidget`, `deactivate`, `dispose`, `reassemble` as too common to match by name. |
+| `flame` | Lifecycle | `package:flame` | false | Detection only. The gap names `onLoad`, `onMount`, `onRemove`, `onGameResize`, `onParentResize`, `onChildrenChanged`, `update`, `render`. |
+| `dart-main` | Cli | `dart`, `package:flutter`, `package:flame` | false | Detection only. Any `dart:` import triggers it; f1 shows "dart-main — found in 1 file(s), entries NOT enumerated". |
 | `flutter-test` | Test | `package:flutter_test`, `package:test`, `package:test_api`, `package:flame_test`, `package:integration_test` | true | No entries. The gap says the plugin records no value or closure arguments; since WS26 it records tear-offs under `--reference-edges`/`--dead-code`, but there are still no registrar verbs, so the rule enumerates nothing. |
 | `shelf` | Network | `package:shelf`, `package:shelf_router`, `package:shelf_static`, `package:shelf_io` | true | No entries. The gap says handler values are invisible; they are now value references under `--dead-code`, so a handler passed by name is no longer unreferenced, but no route entry is minted. |
 | `equatable` | Lifecycle | `package:equatable` | false | Root marks: `props`, `stringify` on `Equatable`/`EquatableMixin` subclasses. |
 | `getx` | Lifecycle | `package:get` | false | Root marks: `onInit`, `onReady`, `onClose`, `dependencies`, the middleware hooks and the app-lifecycle callbacks on `GetxController`/`GetxService`/`Bindings`/`GetMiddleware`/… subclasses. Fixture 0.15.1: `Ctl::onInit` rooted `getx:base-type`. |
 | `riverpod` | Lifecycle | `package:riverpod`, `package:flutter_riverpod`, `package:hooks_riverpod`, `package:riverpod_annotation` | false | Root marks: `build`, `createState`, `initState`, `dispose`, … and the `ProviderObserver` hooks on `Notifier`/`AsyncNotifier`/`ConsumerWidget`/`ConsumerState`/… subclasses. |
-| `dart-frog` | Network | `package:dart_frog` | true | Entries for `onRequest`/`middleware`, routed by the file's path under `routes/` (`path_route_dir`, rules.rs:28134). Fixture 0.15.1: `<framework-entry>::network::dart-frog::/ -> onRequest`. |
+| `dart-frog` | Network | `package:dart_frog` | true | Entries for `onRequest`/`middleware`, routed by the file's path under `routes/` (`path_route_dir`). Fixture 0.15.1: `<framework-entry>::network::dart-frog::/ -> onRequest`. |
 | `dart-args` | Cli | `package:args` | true | Entries for `run` on `Command` subclasses. Fixture 0.15.1: `<framework-entry>::cli::dart-args::Cmd::run`. |
 
 - Fixture f2 coverage output: `recognised (none)`; `seen, no rules: dart-main, flutter, flutter-test`. A 0.15.1 fixture using the newer packages reports `recognised: dart-args, dart-frog, getx`.
-- `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for` and `visibility_entries_for` have no Dart entries. The one Dart helper-table row is `path_route_dir("dart-frog", "dart") = "routes"` (rules.rs:28134).
+- `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for` and `visibility_entries_for` have no Dart entries. The one Dart helper-table row is `path_route_dir("dart-frog", "dart") = "routes"`.
 - **Registrar verbs**: none; the plugin reads only `ExtractCtx::reference_sites`.
 - **Framework-entry nodes**: `dart-frog` and `dart-args` mint them (0.14.0); the other rules mint none (f2 has no `<framework-entry>` callables).
 - Benchmark corpus: `dart-flame` (scripts/benchmark.sh:77), and `APPS` entries `app-dartpad-shelf`, `dart-flame` and `dart-flutter` (benchmark.sh:301, 360-361). The README benchmark row now reads `| flame | dart | 2,480 | 1,793 | 56% | 100ms |` (README.md:2191 at 0.15.1); benchmark.sh lines 79, 303, 405-406.
 
 ## 11. Test harness entries
 
-- **`flutter-test`** (kind `Test`, `node: true`) is detected by import but enumerates nothing (rules.rs:5481-5503). No `<framework-entry>::test::flutter-test` node is minted (f2).
+- **`flutter-test`** (kind `Test`, `node: true`) is detected by import but enumerates nothing. No `<framework-entry>::test::flutter-test` node is minted (f2).
 - **Test cases** `test('x', () { … })`, `testWidgets(…)`, `group(…)`, `setUp(…)` are recorded only as calls to external names. f2 audit: `test` / `expect` / `setUp` are external; `group` is in the stdlib bucket because `group` is listed in `stdlib/dart.txt`.
   - The closures' calls are attributed to the file's `main()` (f2: `main → greet`, `main → helperOnlyFromTest`, both high).
   - So a helper called only from a test body is **reached from `main`** rather than "reported as dead" as the rule's gap text says. The gap text is inaccurate for that case.
@@ -362,7 +362,7 @@ Ten rules have `language: "dart"` (`crates/cgg-core/src/frameworks/rules.rs:1182
 
 `medium` is produced by:
 
-- by-name fan-out on untyped receivers (local receivers, even annotated ones; f10; a typed local `final Svc t = Svc(); t.run()` still fans out at medium on 0.15.1);
+- by-name fan-out on untyped receivers (loop variables, and a local built by a named constructor with a body);
 - several namespaces providing a name (libscope.rs:699-702, 750-753: `certain: false`);
 - extension calls (f1 L64).
 
@@ -382,17 +382,13 @@ Mermaid marks a medium edge with a leading `?` (f3: `N13 -->|?2x| N2`, `N13 -->|
 
 - **`bin/` is skipped by default** (`BUILTIN_DENY_DIRS`, cgg-walk/src/lib.rs:52); every Dart CLI entry point is invisible unless the run passes `--allow-dir bin` (0.13.0; f2).
 - **No constructor callables for bodiless constructors** (f1, f3; re-checked on 0.13.3). A body constructor does bind cross-file now (§03).
-- **Most local variable types are not inferred**: `Foo x = …`, `var x = Foo()` and nullable locals fan out by name at medium (f10; re-checked on 0.15.1). Parameters, casts, constructions, closure parameters, typed fields (0.15.1) and (since WS23) `final x = f()` through `f`'s declared return type are typed.
+- **A local built by a named constructor that has a body** (`Alp.named()`) and loop variables fan out by name at medium.
 - **Cascades (`..m()`), `new`/`const` constructions, operators, call-operator objects and getters/setters are not call sites** (f1, f5).
-- **No registrar verbs**: tear-offs are value references since WS26, but test closures and shelf routes are still not enumerated (registrar arguments are a 0.14.0 known gap); the `flutter-test` and `shelf` gap text (rules.rs:11875, 11898) still says the plugin records no value arguments, which is now stale.
-- **Enum, extension and extension-type members have no owner**; top-level getters/setters, abstract getters and local functions are not callables (f1, f3).
+- **No registrar verbs**: tear-offs are value references since WS26, but test closures and shelf routes are still not enumerated (registrar arguments are a 0.14.0 known gap).
+- **Enum, extension and extension-type members have no owner**; top-level getters/setters and abstract getters are not callables (f1, f3).
 - **No plain Flutter/Flame lifecycle roots** exist (GetX and Riverpod subclasses are rooted by their rules since 0.14.0), and Dart findings are capped at medium (§12). `@override` is recorded since WS20, so overrides of external bases carry `implements-external-contract`.
-- **Framework rules `flutter`, `flame`, `dart-main`, `flutter-test` and `shelf` are detection-only**, each with a `gap_for` text (rules.rs:11824-11898). Their texts still say Dart "carries no base type cgg can constrain them with", which is stale: Dart records bases and the newer `equatable`, `getx`, `riverpod`, `dart-frog` and `dart-args` rules match by base type and enumerate or root (0.14.0).
-- **Single-letter type names** defeat the callback closure typing (f9).
 - **External-module labelling** for `show`/`hide`-filtered names cites an unrelated import (f2 `dart:io`).
 - **`.dart_tool/` is not denied** (f6).
-- **No ignored tests** mention Dart (grep `#[ignore` with dart finds nothing).
-- ~~**Stale README benchmark row** for flame~~: the row now reads 2,480 callables, 1,793 edges, 56% (README.md:2191 at 0.15.1).
 
 ## Summary scorecard
 
@@ -402,9 +398,9 @@ Mermaid marks a medium edge with a leading `?` (f3: `N13 -->|?2x| N2`, `N13 -->|
 | 02 Callables extracted | partial | methods/getters/operators/body-ctors ok; bodiless ctors, enum/extension owners, top-level accessors, local fns missing |
 | 03 Call-site forms | partial | bare/member/`?.`/`!`/generic/static ok; tear-offs as value refs, member aliases, getters under `--property-edges`; cascades, `new`/`const`, operators, call operator missing |
 | 04 Imports & module resolution | full | library scope with parts, exports, show/hide, prefixes, `package:` via pubspec; minor external-label quirk |
-| 05 Type inference & receiver typing | partial | params, casts, constructions, closure params, bare-call result locals, field typing (0.15.1); no annotated-local or chained-return typing |
+| 05 Type inference & receiver typing | partial | params, casts, constructions, closure params, bare-call result locals, field typing (0.15.1); loop variables and named constructors with a body untyped |
 | 06 Inheritance, dispatch & overloading | partial | bases incl. mixins and `on` clauses, super, inherited bare calls, INHERITANCE_LANGS (file/import-resolved bases since 0.16.1); no extension-method index |
-| 07 Scoping & shadowing | partial | DART_SPEC locals and shadowed-by-local; local fns/closure vars go external |
+| 07 Scoping & shadowing | partial | DART_SPEC locals and shadowed-by-local; closure variables go external |
 | 08 Macros, preprocessor & codegen | n/a | no macros; `.g.dart` parts resolve but are untagged |
 | 09 FFI & cross-language links | partial | Flutter method channels, HTTP/gRPC/Socket.IO/STOMP client links, proto → Dart impl (0.15.1); no dart:ffi |
 | 10 Frameworks & entry points | partial | 10 rules; dart_frog, package:args, GetX, Riverpod, Equatable enumerate or root; flutter, flame, dart-main, flutter-test, shelf detection-only |
@@ -413,4 +409,4 @@ Mermaid marks a medium edge with a leading `?` (f3: `N13 -->|?2x| N2`, `N13 -->|
 | 13 Builtins & stdlib tables | partial | dart.txt 394 names, Function callback, TOP_TYPES; no wrapper tables |
 | 14 Confidence & certainty | partial | high via libscope/params/casts/typed fields; local receivers stuck at medium |
 | 15 Dynamic use & reflection | none | no dynuse, mirrors or noSuchMethod handling |
-| 16 Known gaps & limitations | n/a | see list: bin/ skip, ctors, locals typing, cascades, value refs |
+| 16 Known gaps & limitations | n/a | see list: bin/ skip, ctors, cascades |

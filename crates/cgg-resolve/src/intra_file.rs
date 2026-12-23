@@ -130,6 +130,96 @@ const DECLARATION_RECORD_KINDS: &[&str] = &[
     "anon",
 ];
 
+/// The bases a file's classes write that are no class of this file: the
+/// file imports the name, or the name is qualified by something the file
+/// does not declare (`ext.Widget`). `Widget` beside them, nested in
+/// another class or namespace, is a namesake, and what the class inherits
+/// is for the cross-file resolver, which reads where each base leads.
+struct BasesElsewhere<'f> {
+    /// Imported name -> what it is called where it is declared.
+    imported: std::collections::HashMap<&'f str, &'f str>,
+    /// The names of the file's scopes, for a file that qualifies a base.
+    scopes: std::collections::HashSet<&'f str>,
+    qualified: bool,
+}
+
+/// Marks a base in the tables below that is a class of another file.
+const ELSEWHERE: char = '^';
+
+impl<'f> BasesElsewhere<'f> {
+    fn of(facts: &'f FileFacts) -> Self {
+        let lang = facts.language.as_str();
+        let imports_types = matches!(
+            lang,
+            "java"
+                | "kotlin"
+                | "groovy"
+                | "scala"
+                | "csharp"
+                | "python"
+                | "javascript"
+                | "typescript"
+                | "php"
+        );
+        let qualified = imports_types || matches!(lang, "ruby" | "cpp" | "dart");
+        let mut imported = std::collections::HashMap::new();
+        for i in facts.imports.iter().filter(|_| imports_types) {
+            // C# imports a type only under an alias.
+            if lang == "csharp" && i.alias.is_empty() {
+                continue;
+            }
+            let last = i.path.rsplit(['.', '\\', '/']).next().unwrap_or("");
+            let names = if i.alias.is_empty() { last } else { &i.alias };
+            for n in names.split(',') {
+                let n = n.trim().trim_matches(['(', ')', '{', '}']).trim();
+                let (declared, local) = match n.split_once(" as ") {
+                    Some((d, l)) => (d.trim(), l.trim()),
+                    // An alias of the whole path (`using W = Ext.Widget;`).
+                    None if matches!(lang, "python" | "javascript" | "typescript") => {
+                        (n, n)
+                    }
+                    None => (last, n),
+                };
+                imported.insert(local, declared);
+            }
+        }
+        let mut scopes = std::collections::HashSet::new();
+        if qualified {
+            let qns = facts
+                .classes
+                .iter()
+                .map(|c| c.class_qn.as_str())
+                .chain(facts.definitions.iter().map(|d| d.qualified_name.as_str()))
+                .chain(facts.packages.iter().map(String::as_str))
+                .chain(facts.type_spans.iter().map(|t| t.name.as_str()));
+            for q in qns {
+                scopes.extend(q.split(['.', ':', '\\', '/']));
+            }
+        }
+        BasesElsewhere {
+            imported,
+            scopes,
+            qualified,
+        }
+    }
+
+    /// `name`, the bare name of the base `written`, as the tables hold it.
+    fn read(&self, written: &str, name: &str) -> String {
+        let path = written.trim().trim_start_matches([':', '\\']);
+        let path = path.split(['<', '[', '(']).next().unwrap_or(path);
+        let head = path.split(['.', ':', '\\']).next().unwrap_or(path).trim();
+        let elsewhere = if head.len() < path.trim().len() {
+            (self.qualified && !self.scopes.contains(head)).then_some(name)
+        } else {
+            self.imported.get(head).copied()
+        };
+        match elsewhere {
+            Some(declared) if !name.is_empty() => format!("{ELSEWHERE}{declared}"),
+            _ => name.to_string(),
+        }
+    }
+}
+
 /// A type's or module's name as the file's bases name it: the last path
 /// segment, without type or constructor arguments.
 fn bare_type_name(t: &str) -> &str {
@@ -298,6 +388,9 @@ fn caller_chain<'d>(
 /// names its imports write.
 struct MemberReach {
     bases: std::collections::HashMap<String, Vec<String>>,
+    /// Bases as written that [`BasesElsewhere`] finds in no class of the
+    /// file.
+    elsewhere: std::collections::HashSet<String>,
     import_segments: std::collections::HashSet<String>,
     /// [`MemberReach::in_scope`] answers, keyed by what they depend on:
     /// the calling definition, the candidate, and the recorded type
@@ -313,14 +406,15 @@ impl MemberReach {
     fn build(facts: &FileFacts) -> Self {
         let mut bases: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
+        let elsewhere = BasesElsewhere::of(facts);
         let mut push = |owner: &str, b: &str| {
-            let b = bare_type_name(b);
+            let b = elsewhere.read(b, bare_type_name(b));
             if b.is_empty() {
                 return;
             }
             let slot = bases.entry(bare_type_name(owner).to_string()).or_default();
-            if !slot.iter().any(|x| x == b) {
-                slot.push(b.to_string());
+            if !slot.contains(&b) {
+                slot.push(b);
             }
         };
         for c in &facts.classes {
@@ -370,6 +464,15 @@ impl MemberReach {
         }
         MemberReach {
             bases,
+            elsewhere: facts
+                .definitions
+                .iter()
+                .flat_map(|d| &d.base_types)
+                .chain(facts.type_spans.iter().flat_map(|t| &t.bases))
+                .flat_map(|b| b.split(" with "))
+                .filter(|b| elsewhere.read(b, "x").starts_with(ELSEWHERE))
+                .map(str::to_string)
+                .collect(),
             import_segments,
             memo: Default::default(),
         }
@@ -574,7 +677,7 @@ impl MemberReach {
             }
             // The bases a definition's own record names: a Java anonymous
             // class body's base, an extension's conformances.
-            for b in &c.base_types {
+            for b in c.base_types.iter().filter(|b| !self.elsewhere.contains(*b)) {
                 let b = bare_type_name(b);
                 if !b.is_empty() && !receivers.iter().any(|e| e == b) {
                     receivers.push(b.to_string());
@@ -595,7 +698,12 @@ impl MemberReach {
             // An anonymous class's bases are written as one compound type
             // (`Publisher[T] with Probe`).
             for n in std::iter::once(t.name.as_str())
-                .chain(t.bases.iter().flat_map(|b| b.split(" with ")))
+                .chain(
+                    t.bases
+                        .iter()
+                        .flat_map(|b| b.split(" with "))
+                        .filter(|b| !self.elsewhere.contains(*b)),
+                )
                 .chain(t.self_types.iter().map(String::as_str))
                 .map(|n| bare_type_name(n.split(['[', '(']).next().unwrap_or(n)))
             {
@@ -1061,6 +1169,17 @@ fn is_async_method(d: &DefRecord) -> bool {
         .is_some_and(|owner| owner.starts_with(|c: char| c.is_uppercase()))
 }
 
+/// The scope declaring the class a constructor makes: `p.Outer` for Java's
+/// `p.Outer.C.C` and for Kotlin's `p.Outer.C`, whose class is its own
+/// constructor. `None` at the top of the default package.
+fn jvm_class_scope<'q>(language: &str, constructor_qn: &'q str) -> Option<&'q str> {
+    let class = match language {
+        "kotlin" => constructor_qn,
+        _ => constructor_qn.rsplit_once('.')?.0,
+    };
+    Some(class.rsplit_once('.')?.0)
+}
+
 /// Languages whose class records ([`FileFacts::classes`]) list every
 /// class a file declares with all its bases: a class with no recorded
 /// base has none, so a `self` call in it reaches no other class of the
@@ -1150,6 +1269,9 @@ struct FileClasses {
     /// A(make_base())`): which class that is is known only at run time,
     /// so a chain through one is open.
     computed: std::collections::HashSet<String>,
+    /// Some class has a base [`BasesElsewhere`] finds in no class of the
+    /// file.
+    leaves_file: bool,
 }
 
 /// A Python base the plugin recorded as the call that computes it
@@ -1173,6 +1295,7 @@ fn class_simple_name(t: &str) -> &str {
 impl FileClasses {
     fn build(facts: &FileFacts) -> Self {
         let mut out = FileClasses::default();
+        let elsewhere = BasesElsewhere::of(facts);
         for c in &facts.classes {
             let name = class_simple_name(&c.class_qn).to_string();
             if name.is_empty() {
@@ -1190,9 +1313,9 @@ impl FileClasses {
                 if is_computed_base(&facts.language, b) {
                     continue;
                 }
-                let b = class_simple_name(b);
-                if !b.is_empty() && !bases.iter().any(|x| x == b) {
-                    bases.push(b.to_string());
+                let b = elsewhere.read(b, class_simple_name(b));
+                if !b.is_empty() && !bases.contains(&b) {
+                    bases.push(b);
                 }
             }
         }
@@ -1218,12 +1341,17 @@ impl FileClasses {
                 if is_computed_base(&facts.language, b) {
                     continue;
                 }
-                let b = class_simple_name(b);
-                if !b.is_empty() && b != owner && !bases.iter().any(|x| x == b) {
-                    bases.push(b.to_string());
+                let b = elsewhere.read(b, class_simple_name(b));
+                if !b.is_empty() && b != owner && !bases.contains(&b) {
+                    bases.push(b);
                 }
             }
         }
+        out.leaves_file = out
+            .bases
+            .values()
+            .flatten()
+            .any(|b| b.starts_with(ELSEWHERE));
         out
     }
 
@@ -1867,7 +1995,10 @@ pub fn link_file_in(
                     "this" => scope
                         .of_this(caller, &ids)
                         .or_else(|| Some(scope.members(&ids)).filter(|m| !m.is_empty()))
-                        .map(|m| (m, false)),
+                        .map(|m| {
+                            let doubt = !scope.this_settled(caller, &m);
+                            (m, doubt)
+                        }),
                     "" => scope
                         .lookup(
                             &crate::cpp_scope::NameCall {
@@ -2065,8 +2196,8 @@ pub fn link_file_in(
             }
         }
 
-        // Elixir: a bare call reaches the calling module's own functions
-        // and those of a module the file `import`s or `use`s — never
+        // Elixir: a bare call reaches the calling module's own function,
+        // else one of a module the file `import`s or `use`s — never
         // another module's function written further up the same file.
         if rref.receiver_hint.is_empty()
             && !rref.dot_call
@@ -2084,9 +2215,15 @@ pub fn link_file_in(
                 })
             };
             let before = candidates.len();
+            let declared = own.is_some()
+                && candidates
+                    .iter()
+                    .any(|(_, d)| module(&d.qualified_name) == own);
             candidates.retain(|(_, d)| match module(&d.qualified_name) {
-                None => true,
-                Some(m) => own.as_deref() == Some(m.as_str()) || imported(&m),
+                None => !declared,
+                Some(m) => {
+                    own.as_deref() == Some(m.as_str()) || !declared && imported(&m)
+                }
             });
             methods_out_of_scope += (before - candidates.len()) as u32;
         }
@@ -2121,6 +2258,29 @@ pub fn link_file_in(
                 let m = m.replace("::", ".");
                 m == written || aliased.as_deref() == Some(&m) || m.ends_with(&nested)
             });
+        }
+
+        // Java, Kotlin: a bare construction reaches a class declared in a
+        // scope around it. A class nested in another one of the file is
+        // reached only by inheriting it, which the cross-file resolver reads.
+        if rref.receiver_hint.is_empty()
+            && !rref.dot_call
+            && matches!(facts.language.as_str(), "java" | "kotlin")
+            && let Some(caller) = enclosing
+        {
+            let caller_qn = facts.definitions[caller].qualified_name.as_str();
+            let before = candidates.len();
+            candidates.retain(|(_, d)| {
+                d.variant != DefVariant::Constructor
+                    || jvm_class_scope(&facts.language, &d.qualified_name).is_none_or(
+                        |scope| {
+                            caller_qn
+                                .strip_prefix(scope)
+                                .is_some_and(|r| r.is_empty() || r.starts_with('.'))
+                        },
+                    )
+            });
+            methods_out_of_scope += (before - candidates.len()) as u32;
         }
 
         // Julia: a module's bare names are its own and those its `using`
@@ -2516,6 +2676,33 @@ pub fn link_file_in(
                         segs.pop();
                     }
                     segs.contains(&rh)
+                });
+            }
+        }
+
+        // A class whose base is another file's (or none of the tree's)
+        // inherits nothing from a class of this file with that name:
+        // cross-file reads where the base leads.
+        if !candidates.is_empty()
+            && (is_self
+                || matches!(rh, "" | "$this" | "base")
+                || rh.starts_with("super")
+                || facts.language == "cpp")
+        {
+            let classes = file_classes.get_or_init(|| FileClasses::build(facts));
+            if classes.leaves_file
+                && let Some((caller_class, _)) =
+                    calling_class(facts, &nesting, classes, enclosing)
+            {
+                let chain = classes.with_ancestors(caller_class);
+                candidates.retain(|(_, d)| {
+                    !is_class_member(&facts.language, d)
+                        || owner_from_qn(&d.qualified_name)
+                            .map(class_simple_name)
+                            .is_none_or(|o| {
+                                chain.contains(o)
+                                    || !chain.contains(&format!("{ELSEWHERE}{o}"))
+                            })
                 });
             }
         }

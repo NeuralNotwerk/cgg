@@ -113,9 +113,8 @@ Supported shapes:
 
 Not supported, or partial:
 
-- **Aliased import** `import a.Lib2 as Aliased`: the plugin records the alias, but the JVM import arm keys `direct_imports` by the path's last segment and never reads `ImportRecord::alias`, so `Aliased.l2()` is `candidates-in-other-files` (f1 line 46).
-- **Wildcard import** `import c.*`: recorded as path `c` with no `*`, so the arm reads it as an import of a class `c` and never reaches its `*` branch. `Lib.ls()` fans out medium to both `a.Lib.ls` and `c.Lib.ls` (f4 line 7).
-- **Static wildcard** `import static a.Lib2.*`: the bare `l2()` binds medium by name (f4 line 8), not through the import.
+- **Aliased import** `import a.Lib2 as Aliased`: `Aliased.l2()` binds high after 0.21.0.
+- **Wildcard imports** `import c.*` and `import static a.Lib2.*` bind through the import after 0.21.0.
 - **Scoped imports** (0.16.1): not applicable; `SCOPED_IMPORTS_NA` in `crates/cgg/tests/scoped_imports.rs` gives "imports are file-level only".
 - **Groovy default imports** (`java.lang.*`, `java.util.*`, `groovy.lang.*`, …) are not modelled.
 - **No `FileFacts::packages`**: the package exists only as the qualified-name prefix.
@@ -135,7 +134,7 @@ Supported:
 
 Not supported, or partial:
 
-- **Typed and constructed locals** `Dog d1 = new Dog()`, `def d2 = new Dog()`, `var d3 = new Dog()`: not typed; `d1.speak()` fans out medium to `Dog.speak` and `Cat.speak` (f2 lines 13, 15, 17). With a single same-named method in the tree the site is refused as `candidates-in-other-files` instead (f3 line 5; Java does the same, f3j).
+- **Typed and constructed locals** `Dog d1 = new Dog()`, `def d2 = new Dog()`, `var d3 = new Dog()` are typed after 0.21.0.
 - **Typed fields** (0.15.1): `pet.speak()` and `this.pet.speak()` bind the field's class (high; audit fixture `fx/field/groovy`). At 0.14.1 they were a medium fan-out (f2 lines 21, 22).
 - **Typed closure parameters** `{ Dog d -> d.speak() }`: medium fan-out (f2 line 24); `closure_types.rs` has no groovy case.
 - **Implicit and delegate receivers** (`with {}`, `tap {}`, Gradle DSL, Spock blocks): none.
@@ -190,19 +189,19 @@ Not supported, or partial:
 
 Framework rules match `rule.language == f.language` exactly (cgg-resolve/src/frameworks/mod.rs:720, 781). Every rule below declares `language: "groovy"`. No multi-language rule covers groovy, and no Java rule (JUnit, Spring, JAX-RS, Micronaut, …) applies to Groovy files. Fixture f9 exercises the rules.
 
-| Rule id | rules.rs | Kind | Trigger | Node | result (f9 = 0.11.0 audit) |
-|---|---|---|---|---|---|
-| `aws-lambda` | 4529 | network | detect import `com.amazonaws.services.lambda` / `com.amazonaws.lambda`; `base_types` `RequestHandler`, `RequestStreamHandler`; method `handleRequest` | yes | recognised; minted `<framework-entry>::network::aws-lambda::LambdaH.handleRequest` |
-| `azure-functions` | 4679 | network | detect `com.microsoft.azure.functions`; attribute `FunctionName` | yes | minted `<framework-entry>::network::azure-functions::FunctionName("hello")` |
-| `gcp-functions` | 5245 | network | detect `com.google.cloud.functions`; `base_types` `HttpFunction`, `BackgroundFunction`, `CloudEventsFunction`, `RawBackgroundFunction`, `TypedFunction`; methods `service`, `accept`, `apply` | yes | not run in f9; `crates/cgg/tests/frameworks.rs:1337` case `gcp-functions/groovy` |
-| `gradle-task` | 5986 | cli | detect `org.gradle`; **no matchers** (detection only) | yes | `seen_no_rules` |
-| `gradle-plugin` | 6003 | lifecycle | detect `org.gradle`; `base_types` `Plugin`; method `apply` | **no** (root mark) | recognised, 1 entry: `MyPlugin.apply` root `gradle-plugin:base-type` (`Plugin<Project>` matched) |
-| `spock` | 6020 | test | detect `spock.lang` / `spock.util` / `spock.mock`; attribute `string-named`; `base_types` `Specification`; methods `setup`, `cleanup`, `setupSpec`, `cleanupSpec` | yes | enumerates (f6, 0.13.3): `<framework-entry>::test::spock` → `FooSpec.setup`, `FooSpec.it computes` |
-| `grails` | 6040 | network | detect `grails.artefact`, `grails.gorm`, `grails.web`, `grails.plugins`, `grails.boot`, `grails.converters`, `org.grails`; **no matchers** | yes | `seen_no_rules`; `BookController.index` reported dead (medium) |
-| `jenkins-pipeline` | 6065 | cli | detect `hudson`, `jenkins.model`, `jenkins.util`, `org.jenkinsci.plugins`, `com.cloudbees.groovy.cps`; **no matchers** | yes | not run; Jenkinsfile is not even detected (f5) |
-| `grails-quartz` | — | schedule | detect `org.quartz` / `grails.plugins.quartz`; method `execute` | yes | 0.14.0; fixture `<framework-entry>::schedule::grails-quartz::MyJob.execute` |
-| `hubitat` | — | lifecycle | no detect; methods `installed`, `updated`, `parse`, …; method-name/path gated | **no** (root mark) | 0.14.0 |
-| `gradle-task-annotations` | 10692 | lifecycle | detect `org.gradle`; attributes `TaskAction`, `Input`, `InputFile`, `InputFiles`, `InputDirectory`, `OutputFile`, `OutputFiles`, `OutputDirectory`, `OutputDirectories`, `Nested`, `Classpath`, `Mutate`, `Model`, `Defaults`, `Finalize`, `Validate` | **no** (root mark) | recognised; `MyTask.doIt` root `gradle-task-annotations:attribute` |
+| Rule id | Kind | Trigger | Node | result (f9 = 0.11.0 audit) |
+|---|---|---|---|---|
+| `aws-lambda` | network | detect import `com.amazonaws.services.lambda` / `com.amazonaws.lambda`; `base_types` `RequestHandler`, `RequestStreamHandler`; method `handleRequest` | yes | recognised; minted `<framework-entry>::network::aws-lambda::LambdaH.handleRequest` |
+| `azure-functions` | network | detect `com.microsoft.azure.functions`; attribute `FunctionName` | yes | minted `<framework-entry>::network::azure-functions::FunctionName("hello")` |
+| `gcp-functions` | network | detect `com.google.cloud.functions`; `base_types` `HttpFunction`, `BackgroundFunction`, `CloudEventsFunction`, `RawBackgroundFunction`, `TypedFunction`; methods `service`, `accept`, `apply` | yes | not run in f9; `crates/cgg/tests/frameworks.rs:1337` case `gcp-functions/groovy` |
+| `gradle-task` | cli | detect `org.gradle`; **no matchers** (detection only) | yes | `seen_no_rules` |
+| `gradle-plugin` | lifecycle | detect `org.gradle`; `base_types` `Plugin`; method `apply` | **no** (root mark) | recognised, 1 entry: `MyPlugin.apply` root `gradle-plugin:base-type` (`Plugin<Project>` matched) |
+| `spock` | test | detect `spock.lang` / `spock.util` / `spock.mock`; attribute `string-named`; `base_types` `Specification`; methods `setup`, `cleanup`, `setupSpec`, `cleanupSpec` | yes | enumerates (f6, 0.13.3): `<framework-entry>::test::spock` → `FooSpec.setup`, `FooSpec.it computes` |
+| `grails` | network | detect `grails.artefact`, `grails.gorm`, `grails.web`, `grails.plugins`, `grails.boot`, `grails.converters`, `org.grails`; **no matchers** | yes | `seen_no_rules`; `BookController.index` reported dead (medium) |
+| `jenkins-pipeline` | cli | detect `hudson`, `jenkins.model`, `jenkins.util`, `org.jenkinsci.plugins`, `com.cloudbees.groovy.cps`; **no matchers** | yes | not run; Jenkinsfile is not even detected (f5) |
+| `grails-quartz` | schedule | detect `org.quartz` / `grails.plugins.quartz`; method `execute` | yes | 0.14.0; fixture `<framework-entry>::schedule::grails-quartz::MyJob.execute` |
+| `hubitat` | lifecycle | no detect; methods `installed`, `updated`, `parse`, …; method-name/path gated | **no** (root mark) | 0.14.0 |
+| `gradle-task-annotations` | lifecycle | detect `org.gradle`; attributes `TaskAction`, `Input`, `InputFile`, `InputFiles`, `InputDirectory`, `OutputFile`, `OutputFiles`, `OutputDirectory`, `OutputDirectories`, `Nested`, `Classpath`, `Mutate`, `Model`, `Defaults`, `Finalize`, `Validate` | **no** (root mark) | recognised; `MyTask.doIt` root `gradle-task-annotations:attribute` |
 
 Further evidence:
 
@@ -220,23 +219,17 @@ Helper tables: groovy appears in **none** of them. A grep for `groovy` in rules.
 
 Visibility entries and registrar verbs: none. The plugin records no visibility and no registrar arguments.
 
-**Stale gap prose** (still present in 0.13.3):
-
-- The `gradle-task` (rules.rs:6027) and `grails` (rules.rs:6089) gap strings say the Groovy plugin records neither annotations nor base types. Both are recorded (groovy.rs:162, 295), and `@TaskAction` and `Plugin<Project>` match.
-- The `gradle-task` gap also says the plugin "deliberately skips `closure_expression`". No such kind exists; `closure` nodes are walked but never made callables.
-- The `spock` gap (rules.rs:6064) is current.
-
 Not supported:
 
 - Grails controllers, interceptors, TagLibs and GORM hooks (Grails Quartz jobs are covered, `grails-quartz`);
-- Jenkins declarative and scripted pipelines and shared-library `vars/*.groovy` `call`;
+- Jenkins declarative and scripted pipelines;
 - Gradle closures (`doLast`, `doFirst`, `task x {}`, `tasks.register`);
 - Spring Boot (`@RestController`, `@Component`), Micronaut and Ratpack in Groovy files (no groovy rules);
 - `static void main`. It is rooted only by the generic `builtin:main` dead-code root (§12). It is not a framework entry.
 
 ## 11. Test harness entries
 
-- **Spock** (`spock` rule, rules.rs:6048-6067, kind `test`): detected by a `spock.lang`/`spock.util`/`spock.mock` import; enters `string-named` methods (feature methods) and the `setup`, `cleanup`, `setupSpec` and `cleanupSpec` fixtures of a `Specification`. Fixture f6 mints `<framework-entry>::test::spock` with entry edges to `FooSpec.setup` and `FooSpec.it computes`, both `test-entry` roots (`framework:test-harness`).
+- **Spock** (`spock` rule, rules.rs, kind `test`): detected by a `spock.lang`/`spock.util`/`spock.mock` import; enters `string-named` methods (feature methods) and the `setup`, `cleanup`, `setupSpec` and `cleanupSpec` fixtures of a `Specification`. Fixture f6 mints `<framework-entry>::test::spock` with entry edges to `FooSpec.setup` and `FooSpec.it computes`, both `test-entry` roots (`framework:test-harness`).
 - **JUnit or TestNG in Groovy**: no groovy rule, so no harness node; `@Test` is rooted only by the generic dead-code `builtin:test-attr` root.
 - **Naming patterns**: Groovy's usual `testSomething` (lower-case `test`, no word boundary) is **not** a test name: f6 `App.testSomething` is reported `never-referenced`.
 - **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: groovy is not listed.
@@ -340,20 +333,12 @@ What forces **medium**:
 ## 16. Known gaps & limitations
 
 1. **Closures are never callables**, and script, `.gradle`, Jenkinsfile bodies have no enclosing callable: their calls are `no-enclosing-callable` (f1, f5).
-2. **Imports**: `as` aliases are recorded but not read by the JVM import arm; wildcard `.*` imports are recorded without the `*`; default imports are not modelled; no `FileFacts::packages`; no `external-module` refusal, which produced a wrong medium edge to an unrelated workspace method (f1 line 48).
-3. **Typing**: parameters, constructions, casts (`(T)` and `as`), declared return types and call-result locals (weak) only. Typed locals (`Dog d = …`, `def d = new Dog()`) and closure parameters are untyped (f2; still at 0.15.1). Typed fields bind since 0.15.1. No delegate typing.
-4. **Bare calls ignore class scope**: they fan out to unrelated classes (f1 line 40), bind high to an unrelated same-file class's method (f7 line 8), and do not prefer the caller's own class (f7 line 9).
-5. **No `overrides_below`** for typed receivers, and `super` is always medium.
-6. **No JVM-family linking** (lang_family.rs:32 commented out).
-7. **Unmodelled constructs**: anonymous class methods are named under the enclosing class; trait composition, GORM dynamic finders and `metaClass` are not modelled (properties and common `groovy.transform` members are synthetic callables since 0.15.0).
-8. **Dead code is capped at medium** (class `degraded`, no visibility). No reflection screen, no `testFoo` convention, no Grails or Jenkins roots.
-9. **Detection**: no `.gvy`, `.gy` or `.gsh`, no `groovy` shebang, no `Jenkinsfile` (f5).
-10. **Construction of a class with no declared constructor** leaves an unresolved `no-candidate-in-file` record (f1 line 44 `new Lib()`, f2 lines 8, 12, 14, 16, f6 line 3); Java leaves none for the same shape (f10).
-11. **Stale rule prose**: the `gradle-task` and `grails` gap strings (rules.rs:6027, 6089) still say the plugin records neither annotations nor base types, and `gradle-task`'s says it skips `closure_expression`. The prose is more wrong than before: `gradle-task-annotations` and `gradle-plugin` now root what it calls invisible.
-
-Ignored tests: none for Groovy; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).
-
-The plugin's 13 inline tests (groovy.rs:595-955) cover method pointers, string-named methods, packages, every call form, continued chains, imports, closures, script functions, empty and malformed input, `abstract` tagging, constructors and call-result locals; `groovy_next.rs` pins the grammar's shapes.
+2. **Typing**: closure parameters are untyped, and there is no delegate typing.
+3. **A bare call no in-scope class answers binds an unrelated class's method**, at medium.
+4. **Unmodelled constructs**: anonymous class methods are named under the enclosing class; trait composition, GORM dynamic finders and `metaClass` are not modelled (properties and common `groovy.transform` members are synthetic callables since 0.15.0).
+5. **`super` calls and calls an override may answer** are always medium, the latter without an edge to the override.
+6. **Dead code is capped at medium** (class `degraded`, no visibility). No reflection screen, no `testFoo` convention, no Grails or Jenkins roots.
+7. **Detection**: no `.gvy`, `.gy` or `.gsh`, no `groovy` shebang, no `Jenkinsfile` (f5).
 
 ## Summary scorecard
 
@@ -362,16 +347,16 @@ The plugin's 13 inline tests (groovy.rs:595-955) cover method pointers, string-n
 | 01 Detection & parsing | partial | `.groovy`/`.gradle` only; no shebang, `.gvy`/`.gsh` or Jenkinsfile; dekobon grammar parses idiomatic Groovy, explicit type arguments included |
 | 02 Callables extracted | good | methods, constructors, traits, records, annotation types, string-named and script methods; no closures or script body; anonymous classes mis-scoped |
 | 03 Call-site forms | good | parenthesised and command calls, constructions, `this(…)`/`super(…)`, `?.`/`*.`, quoted names, method pointers, arity, explicit type arguments; no operators or closure-variable calls |
-| 04 Imports & module resolution | partial | single and static imports work; `as` aliases and wildcards broken; no packages, external-module refusal or JVM family |
-| 05 Type inference & receiver typing | partial | parameters, `new`, `(T)`/`as` casts, declared return types, weak call-result locals, fields (0.15.1); no typed locals or closure parameters |
+| 04 Imports & module resolution | partial | single, static, wildcard and aliased imports, external refusal, Java and Kotlin classes; default imports not modelled |
+| 05 Type inference & receiver typing | partial | parameters, `new`, `(T)`/`as` casts, declared return types, weak call-result locals, fields, typed locals; no closure parameters |
 | 06 Inheritance, dispatch & overloading | partial | bases recorded; arity narrowing; inheritance fan-out (package-resolved bases, arity pruning since 0.16.1); `super` always medium; bare calls unscoped; no `overrides_below` |
 | 07 Scoping & shadowing | good | `locals::collect_groovy` parameters, closures, locals; `shadowed-by-local`; no class scoping of bare calls |
 | 08 Macros, preprocessor & codegen | partial | no macros; properties and common `groovy.transform` members synthesised (0.15.0); GORM codegen not modelled |
-| 09 FFI & cross-language links | minimal | proto rpc → Groovy impl only; no FFI; no HTTP/gRPC-stub/channel collectors; Groovy↔Java family disabled |
-| 10 Frameworks & entry points | partial | 11 groovy rules; 8 enumerate (aws-lambda, azure-functions, gcp-functions, gradle-plugin, gradle-task-annotations, spock, grails-quartz, hubitat); grails, jenkins and gradle-task are detection only |
+| 09 FFI & cross-language links | minimal | proto rpc → Groovy impl only; no FFI; no HTTP/gRPC-stub/channel collectors; Groovy ↔ Java/Kotlin calls bind by typed receiver |
+| 10 Frameworks & entry points | partial | aws-lambda, azure-functions, gcp-functions, gradle-plugin, gradle-task-annotations, spock, grails-quartz, hubitat, jenkins-shared-library enumerate; grails, jenkins-pipeline and gradle-task are detection only |
 | 11 Test harness entries | partial | Spock features and fixtures enumerate; `@Test` via generic root only; no `testFoo` convention |
 | 12 Dead-code analysis | minimal | class degraded, max medium; value references and attributes full; no visibility or reflection screen |
 | 13 Builtins & stdlib tables | partial | `groovy.txt` with 339 names; `TOP_TYPES` `Object`; default imports not modelled |
-| 14 Confidence & certainty | partial | high for typed parameters, casts, `new`, imports, return types and arity; false highs for bare same-file names across classes |
+| 14 Confidence & certainty | partial | high for typed parameters, casts, `new`, imports, return types and arity |
 | 15 Dynamic use & reflection | none | no dynuse; `invokeMethod` and `methodMissing` invisible |
-| 16 Known gaps & limitations | n/a | 11 items above; biggest are closures/script bodies, import aliases/wildcards, typed locals and bare-call class scope |
+| 16 Known gaps & limitations | n/a | listed above; the biggest are closures and script bodies |

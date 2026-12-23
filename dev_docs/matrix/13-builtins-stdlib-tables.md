@@ -1,5 +1,7 @@
 # 13. Builtins & stdlib tables
 
+> **After 0.21.0 (2026-12-22).** Only the **Parity gaps** items that changed since 0.21.0 were re-run on fixtures; closed gaps keep their number. The cells and the notes under the matrix are the snapshots dated below.
+>
 > **0.17.1 (`integrate/0171`, 2026-12-08).** QL gained `stdlib/ql.txt` (primitive types; library `ql-builtins`). Only the cells and notes named were re-checked, against the 0.17.1 commits, their tests and fixtures under `target/scratch/fx0171docs/`.
 >
 > **Re-checked against 0.17.0 on 2026-12-08.** No manifest or table changed since 0.15.1 (`git log v0.15.1..HEAD -- crates/cgg-core/src/stdlib/ crates/cgg-core/src/stdlib.rs crates/cgg-core/src/external.rs` is empty; still 32 `stdlib/*.txt`, none for QL). QL (0.17.0, the 49th plugin) gained row 49 from fixture `target/scratch/docs-fx2/m12-17/ql13` (`--include-external --include-stdlib -t json -o`, read from the audit buckets): `0 stdlib`, every built-in call external. Every other row is the 0.15.1 reading.
@@ -167,11 +169,7 @@ The ranking weighs how much call-graph output is wrong, how many languages are a
    - Swift `[Int]` → `<external>::xs::map` (fixture `tr/swift`).
    - TS `string[]` → external (typescript.md §13).
    - Effort: **S–M**.
-7. **Case-insensitive languages are matched case-sensitively.** No case folding exists in external.rs. *Partly closed for SQL only (0.15.0, a plugin-side uppercase fold); Fortran `SQRT`/`Abs` and PHP `STRLEN` still external at 0.15.1 (fixtures `fx-13/{fort,php}`).* *Still true at 0.13.3: Fortran `SQRT`/`Abs` and PHP `STRLEN` are external while PHP `strlen` is stdlib (fixtures `m13/{fort,php}`; external.rs has no `to_lowercase`).*
-   - Fortran `SQRT` → external (fortran.md h). This misfiles all fixed-form intrinsics.
-   - PHP `STRLEN` → external (php.md p3), although PHP's own in-tree function lookup folds case (libscope.rs:2222-2229).
-   - PowerShell, CMake and VHDL will need the same once they get manifests.
-   - Effort: **S**.
+7. **Case-insensitive languages are matched case-sensitively.** Fortran and SQL ignore case. PHP `STRLEN` is unattributed while `strlen` is stdlib.
 8. **Call-operator names exist only for Python, PHP and Ruby** (cross_file.rs:394-401; unchanged at 0.13.3, cross_file.rs:403-405). Kotlin `operator fun invoke`, Scala `apply`, C++ `operator()`, Swift `callAsFunction`, Groovy `call` and Dart `call` have the same concept with no entry. Effort: **S** (table rows; step 7 is a pure addition).
 9. **Construction-as-receiver-type is missing where the construction is a method or cast, not syntax.** *Partly closed in 0.11.1: ObjC `[X alloc]` is typed; PowerShell and Solidity constructions bind the constructor but leave the receiver untyped (fixtures `fx-13/{objc2,ps3,sol2}`).*
    - Perl `Pkg->new` (not typed; `Foo->new->bar` is `<external>::Foo->new::bar`, fixture `fx-13/perl`)

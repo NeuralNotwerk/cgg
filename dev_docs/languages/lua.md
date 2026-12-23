@@ -141,7 +141,7 @@ Not supported / partial:
 
 ## 10. Frameworks & entry points
 
-Rules with `language: "lua"` in `crates/cgg-core/src/frameworks/rules.rs` (seven rows, rules.rs:8392-8663 at 0.15.1; no rule lists several languages):
+Rules with `language: "lua"` in `crates/cgg-core/src/frameworks/rules.rs` (seven rows at 0.15.1; no rule lists several languages):
 
 | rule id | kind | trigger | enumerates? |
 | --- | --- | --- | --- |
@@ -155,16 +155,16 @@ Rules with `language: "lua"` in `crates/cgg-core/src/frameworks/rules.rs` (seven
 
 - Fixture 0.15.1 (`fx-E/lua`) with `--framework-coverage`: "kong (network, 1 entry) · neovim-plugin (public, 1 entry) · love2d (lifecycle, 2 entries) · busted (test, 2 entries)"; entries `<framework-entry>::network::kong::XHandler:access` and `<framework-entry>::public::neovim-plugin::M.setup`. `crates/cgg/tests/detect_prefixes.rs` synthesises `local _x = require("<prefix>")` for every Lua detect prefix.
 - Kong's nested route tables (`["/path"] = { GET = function … }`) are still not callables (unverified at 0.15.1).
-- `method_paths_for` has Lua arms (kong, apisix, neovim; rules.rs:28407-28411). `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`, `self_module_markers_for`: no Lua arms (not re-grepped at 0.15.1).
+- `method_paths_for` has Lua arms (kong, apisix, neovim; rules.rs). `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`, `self_module_markers_for`: no Lua arms (not re-grepped at 0.15.1).
 - **Registrar verbs**: only `busted` (test-file gated); Lua registrar calls mint inline-function handlers `handler_at_<line>`.
 - **Frameworks with no rule at all** (unsupported): Lapis, Defold (`init/update/on_message`), Roblox/Luau, Corona/Solar2D, WoW addons, Hammerspoon, AwesomeWM, Redis scripts, Pandoc filters.
 
 ## 11. Test harness entries
 
-- **`busted`** (kind `test`, rules.rs:8611, since 0.14.0): `describe`/`it`/… callbacks in `*_spec.lua` or a file requiring `busted`/`luassert` become `handler_at_<line>` closures, entered from one `<framework-entry>::test::busted` node; their calls bind normally (fixture 0.15.1 `spec/util_spec.lua`: `handler_at_2`, `handler_at_3`, and `handler_at_3 -> M.decode` high, `cross-file:imports`). No LuaUnit, Telescope or `plenary.busted` rule.
+- **`busted`** (kind `test`, rules.rs, since 0.14.0): `describe`/`it`/… callbacks in `*_spec.lua` or a file requiring `busted`/`luassert` become `handler_at_<line>` closures, entered from one `<framework-entry>::test::busted` node; their calls bind normally (fixture 0.15.1 `spec/util_spec.lua`: `handler_at_2`, `handler_at_3`, and `handler_at_3 -> M.decode` high, `cross-file:imports`). No LuaUnit, Telescope or `plenary.busted` rule.
 - **Name-based test roots**: `is_test_name` default arm — names starting `test_` or `Test` (roots.rs:975-990). Fixture p1: `test_something` → root `builtin:test-name` (`test-entry`). This is LuaUnit-shaped (`function TestX:testFoo()` simple name `testFoo` does **not** match: lowercase `test` without underscore; inferred from the code).
 - **Test-file classification**: `*_spec.lua` and `*_test.lua` are test files by name since 0.11.1 (`testfile.rs:134`), plus the generic `TEST_DIRS`. Fixture `lang-docs/lua/a` (0.13.3): `spec/foo_spec.lua` and top-level `bar_test.lua` → `test_role: file-name`.
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** = `["python","php","ruby"]` (rules.rs:27971): Lua not included.
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** = `["python","php","ruby"]`: Lua not included.
 
 ## 12. Dead-code analysis
 
@@ -205,7 +205,7 @@ Rules with `language: "lua"` in `crates/cgg-core/src/frameworks/rules.rs` (seven
 
 ## 16. Known gaps & limitations
 
-- **`openresty` gap** (rules.rs:~8630): nginx `*_by_lua*` directives are not parsed. ~~Stale `kong` gap text~~: `kong` phase methods are entries since 0.14.0.
+- **`openresty` gap**: nginx `*_by_lua*` directives are not parsed. ~~Stale `kong` gap text~~: `kong` phase methods are entries since 0.14.0.
 - **CHANGELOG follow-ups**: CHANGELOG.md:1349-1350 ("Not covered (WS14) … Lua module tables (`function M.f` is not extracted, WS8)") — superseded by CHANGELOG.md:863-868 which split names and added module binding; module tables returned as literals remain unextracted (fixture p2 `ret.lua`). Registrar capture, deliberately not added at 0.11.x, exists since 0.14.0.
 - **Unsupported constructs found while cataloguing** (all fixture-confirmed unless marked):
   1. Anonymous functions are not callables (callbacks, route tables) → calls inside them at top level are orphaned, except closures handed to a registrar (busted `describe`/`it`, 0.14.0), which are `handler_at_<line>` callables.

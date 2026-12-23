@@ -53,7 +53,6 @@ Not supported or partial:
 - **Closures and arrow functions** are callables only when handed to a registrar verb (Laravel `Route::get('/x', function…)`, Pest `it('…', fn…)`): `handler_at_<line>`, routed by the call's leading string (php.rs `extract_inline_handlers`, since 0.14.0); `synthetic_kind` `closure` in `-t json` since 0.16.0 (fixture `docs-fx/d/php/route`). Fixture `matrix-audit/fx-m0104-C/php/web.php`: `Route::get('/x', function () { helper(); })` gives `handler_at_3`, `handler_at_3 -> helper` high, and `<framework-entry>::network::laravel::get("/x")`. Any other closure (`$fn = function…`, `array_map(fn…)`) is not a callable: its calls are attributed to the enclosing named callable (fixture p1: `User::run -> helper_fn`), or are `no-enclosing-callable` at top level.
 - **Anonymous classes** `new class { public function anon() {} }`: the methods are attributed to the *enclosing* class, because the scope is not pushed for a nameless class (php.rs:139-145). Fixture p2 yields the qn `Factory::anon`, which is the wrong owner (still so in 0.13.3, fixture `lang-docs/php/p1`: `User::anon`).
 - **Property hooks (PHP 8.4)**, **enum cases** and **class constants** are not callables. php.rs has no arm for them, and the fixture p1 enum case `Hearts` produced no node.
-- **Braced namespaces** `namespace A { … }` are mis-recorded (see §04). Callables are still extracted with their class-scoped qns, as fixture p4 shows.
 - **Namespace-qualified callable names**: two classes `App\A\User` and `App\B\User` both yield `User::m` qns. Only `PhpIndex` distinguishes them, by file.
 - **Overloads and clauses**: not applicable, because PHP has no overloading. Same-name re-declarations are handled as copies (§07).
 
@@ -100,7 +99,7 @@ Supported:
 
 Not supported or partial:
 
-- **Braced namespaces** `namespace A { … }`: `record_use` takes the *whole node text* (php.rs:384). When the block exceeds 400 bytes the record is dropped (php.rs:260-262). A shorter block becomes a garbage namespace, mis-expanded by the `{…}` group-use logic (php.rs:271-283). Either way the classes and functions in it are not under the right namespace. Fixture p4 (a large braced file): `\A\use_base(…)` and `Square::nope()` gave external only, and `use A\Sq as Square` + `new Square()` did not resolve. Fixture p5 `braced.php` (small block): `\C\cf()` → `<external>::\C\cf`, with no edge, while the semicolon form in the same run resolved `\A\use_base`.
+- **Braced namespaces** `namespace A { … }` scope their members like the semicolon form after 0.21.0.
 - **`FileFacts::packages`** is never written. The namespace lives only in `ImportRecord{kind:"package"}`, and php.rs never pushes `facts.packages`.
 - **`heads.rs` / `WorkspaceVocab`**: PHP is not handled there (heads.rs language arms: python, go, java/kotlin, …). External-module refusal for PHP comes only from `PhpIndex` (`Scoped::External`).
 - **`not-in-imported-module`**: never produced for PHP. `PhpIndex::resolve` returns only `Bound`, `External`, `Ambiguous` or `None` (libscope.rs:2304-2368).
@@ -119,11 +118,11 @@ Supported:
 - **Construction receiver** `(new Foo())->m()` → `typed_receiver` (§03). Fixture p1 L39.
 - **Typed receiver of an external class** `?Client $c; $c->send()` → `<external>::Client::send` through `PhpIndex` (fixture p1).
 - **Typed properties** (0.15.1): `private Helper $helper; $this->helper->help()` and promoted properties (`__construct(private Helper $h)`, `$this->h->help()`) bind `Helper::help` high (`plugins::record_member_fields`, `$this->` prefix; fixture `matrix-audit/fx/field/php`: `$this->zq->m()` and `$this->zp->m()` → `A::m` high).
-- **Locals** use the shared file-wide, last-write-wins map. PHP records no `scope_byte` (comment at type_hints.rs:718-722; test `locals_outside_cpp_keep_the_file_wide_lookup`, type_hints.rs:5614).
+- **Locals** are typed per function after 0.21.0.
 
 Not supported:
 
-- **Local assignment typing** `$y = new Helper(); $y->help();` gives `<external>::$y::help` (fixture p1 L38; fixture p3 `$local`; fixture p14 `$o`). The plugin pushes no `local_types` (php.rs has no such call).
+- **Local assignment typing**: `$y = new Helper(); $y->help();` binds `Helper::help` after 0.21.0.
 - **Return-type propagation into locals and chains** `$x = Svc::make(); $x->uniqueM()` and `Svc::make()->uniqueM()` both give external (fixture p3 L11, L16).
 - **Docblock types** `/** @var Svc */`, `@param`, `@return`: not read (fixture p3 `$doc`). PHPStan/Psalm generics are not read either.
 - **`instanceof` narrowing, `assert($x instanceof Foo)`, and `static`/`self` return types for fluent chains**: not modelled.
@@ -163,7 +162,7 @@ Not supported or partial:
 - **Positional shadowing**: not applicable.
 - **Conditional definitions**: supported (php.rs:396-412, `DefRecord::conditional`). `PhpIndex::one_copy` prefers the single unconditional definition when the include chain does not decide, and that binding is never certain (libscope.rs:2192-2215; CHANGELOG.md:687-690). Fixture p10: `run2` (no require) gives `get_multi` (inc/cache.php, unconditional) at medium. Two unconditional copies (`dup` in two files) are refused: `candidates-in-other-files {candidates: 2}`.
 - **Scoped imports (0.17.1)**: in a file declaring several namespaces, a `use` is scoped from itself to the end of its namespace (a braced `namespace A { … }` body, or up to the next `namespace B;`: `php_use_scope`, php.rs), and `PhpIndex`'s `use` table is read by site; a class's bases are qualified at the class. Row `php` of `crates/cgg/tests/scoped_imports.rs`; fixtures `target/scratch/fx0171docs/sc/php` (statement form: `a` → `M\f`, `b` → `N\f`, high) and `target/scratch/fx0171docs/sc/php2` (braced form: `c` → `m.php`, `d` → `n.php`, high). A `require` inside a function still defines its functions globally. Through 0.17.0 PHP was listed in `SCOPED_IMPORTS_NA`.
-- **Namespace scoping** by byte position (`php_ns_at`, libscope.rs:2135) supports several semicolon-form namespaces in one file. Braced namespaces are broken (§04), though since 0.17.1 a `use` inside a small braced block is scoped to it (above).
+- **Namespace scoping** by byte position (`php_ns_at`, libscope.rs:2135) supports several namespaces in one file, semicolon or braced form; a `use` in a braced block is scoped to it.
 - **Owner disambiguation in a file**: `A::y()` and `$this->y()` with `A::y` and `B::y` in one file pick `A::y` (fixture p10). A unique name in another class is still bound (§06).
 
 ## 08. Macros, preprocessor & codegen
@@ -186,39 +185,39 @@ There are 31 rules with `language: "php"` in `crates/cgg-core/src/frameworks/rul
 
 | rule id | kind | detect | trigger (attrs / registrars / base_types+methods) | node | evidence |
 | --- | --- | --- | --- | --- | --- |
-| `laravel` | network | `Illuminate\Support\Facades\Route`, `Illuminate\Routing`, `Illuminate`; paths `routes/web.php`, `routes/api.php`, `routes/console.php` | registrars `get post put patch delete any match resource apiResource redirect view` with string targets; base_types `Controller Command Job` × methods `index show store update destroy create edit handle` | yes | rules.rs:1035-1069; test `shape_e_laravel_supports_both_the_string_and_the_array_form` (crates/cgg/tests/frameworks.rs:330); fixture p2 `Route::get('/users',[UserController::class,'index'])` and `'UserController@store'`; fixture p8 `PostController::show`, `Cmd::handle` |
-| `symfony` | network | `Symfony\Component\Routing\Attribute\Route`, `…\Annotation\Route`, `Symfony\Bundle`, `Symfony\Component\HttpFoundation` | attributes `Route Get Post Put Delete Patch AsCommand AsMessageHandler`; base_types `AbstractController Command` × methods `execute __invoke` | yes | rules.rs:1070-1100; test `shape_a_php_symfony_attribute_is_captured` (frameworks.rs:110); fixture p2 `#[Route('/x')]`; fixture p8 `XCmd::execute` |
-| `wordpress` | network | paths `wp-content/`, `functions.php`; detect_calls `add_action add_filter register_rest_route add_shortcode` | registrars `add_action add_filter register_rest_route add_shortcode register_activation_hook`, string targets | yes | rules.rs:1101-1131; fixture p2 `add_action('init','my_init')`; fixture p8 `[$this,'on_init']`, `array('Plug','stat_cb')`, `'Plug::sc'` |
-| `codeigniter` | network | `CodeIgniter`; path `app/Config/Routes.php` | registrars `get post put patch delete add match`, string targets; base_types `BaseController Controller` (no methods) | yes | rules.rs:1132-1148 (not fixture-tested) |
-| `slim` | network | `Slim` | none: a gap rule | yes | rules.rs:2861-2877, `gap:` at 2874 |
-| `cakephp` | network | `Cake` | none: a gap rule | yes | rules.rs:2878-2894, gap at 2891 |
-| `yii` | network | `yii`, `Yii`, `Yiisoft` | none: a gap rule (no `action*` prefix matcher) | yes | rules.rs:2895-2911, gap at 2908 |
-| `drupal` | network | `Drupal` | none: a gap rule (hooks in `.module`/`.install`, `*.routing.yml`) | yes | rules.rs:2912-2928, gap at 2925 |
-| `magento` | network | `Magento` | none: a gap rule (XML-bound `execute`, plugins) | yes | rules.rs:2929-2945, gap at 2942 |
-| `aws-lambda` | network | `Bref` | base_types `Handler HttpHandler SqsHandler S3Handler SnsHandler EventBridgeHandler PsrRequestHandler DynamoDbHandler KinesisHandler` × methods `handle handleRequest handleSqs handleS3 handleSns` | yes | rules.rs:4742-4777; frameworks.rs:1180 `aws-lambda/php`; fixture p8 `H::handle` |
-| `gcp-functions` | network | `Google\CloudFunctions` | registrars `http cloudEvent`, string targets | yes | rules.rs:4778-4796; frameworks.rs:1241 `gcp-functions/php`; fixture p8 `FunctionsFramework::http('hello','helloHttp')` |
-| `phpunit` | test | `PHPUnit` | attributes `Test Before After BeforeClass AfterClass`; base_types `TestCase PHPUnit\Framework\TestCase KernelTestCase WebTestCase DuskTestCase` × methods `test* setUp tearDown setUpBeforeClass tearDownAfterClass assertPreConditions assertPostConditions` | yes (one harness node) | rules.rs:7054-7084; §11 |
-| `symfony-messenger` | queue | `Symfony\Component\Messenger` | attribute `AsMessageHandler`; base_types `MessageHandlerInterface MessageSubscriberInterface BatchHandlerInterface BatchHandlerTrait HandlerDescriptor` × methods `__invoke handle getHandledMessages shouldFlush process` | yes | rules.rs:10586-10614; a class-level `#[AsMessageHandler]` applies to `__invoke` since 0.14.0 (fixture `matrix-audit/fx-E/php`) |
-| `laravel-lifecycle` | lifecycle | `Illuminate\Support\ServiceProvider`, `…\Providers`, `…\Migration`, `…\Seeder`, `…\FormRequest`, `Illuminate\Mail\Mailable`, `…\Notification`, `Illuminate\View\Component` | base_types `ServiceProvider AuthServiceProvider EventServiceProvider RouteServiceProvider BroadcastServiceProvider Migration Seeder FormRequest Mailable Notification Component` × methods `register boot booting booted provides map mapWebRoutes mapApiRoutes up down run rules authorize messages attributes prepareForValidation passedValidation withValidator failedValidation build envelope content attachments headers via viaQueues viaConnections toMail toDatabase toArray toBroadcast toSlack toVonage shouldSend databaseType render mount shouldRender data` | **no** (root mark only) | rules.rs:10615-10692; fixture p8 `Prov::register`/`boot` rooted, `Prov::other` dead |
-| `laravel-events` | queue | `…EventServiceProvider`, `Illuminate\Foundation\Http\Kernel`, `…\Facades\Event`, `InteractsWithQueue`, `Dispatchable`, `ShouldQueue`, `ShouldBroadcast` | none: a gap rule (listeners, middleware, observers wired by class string) | no | rules.rs:10693-10717, gap at 10686 |
-| `swoole` | network | `Swoole`, `OpenSwoole` | none: a gap rule (`$server->on('request', closure)`) | no | rules.rs:10718-10734, gap at 10703 |
-| `roadrunner` | network | `Spiral\RoadRunner`, `Spiral\Goridge` | none: a gap rule (worker loop) | no | rules.rs:10735-10751, gap at 10720 |
-| `livewire` | network | `Livewire` | attributes `On Computed Renderless`; base `Livewire\Component`; every public instance member is an entry (`public_members_are_entries`) | yes | rules.rs:28436 (0.14.0) |
-| `filament` | lifecycle | `Filament` | Filament resource/page/widget bases × their hook methods | no (root mark) | rules.rs:25784 |
-| `nextcloud` | network | `OCP\AppFramework` | controller attributes and bases; every public instance member is an entry | yes | rules.rs:25847 |
-| `nextcloud-lifecycle` | lifecycle | `OCP` | app/job/listener bases × lifecycle methods | no (root mark) | rules.rs:25883 |
-| `hyperf` | network | `Hyperf` | route attributes and controller bases | yes | rules.rs:25955 |
-| `doctrine-lifecycle` | lifecycle | Doctrine | lifecycle-callback attributes (`#[ORM\PrePersist]` …), listener bases and methods | no (root mark) | rules.rs:26010 |
-| `api-platform` | network | `ApiPlatform` | state provider/processor bases × their methods | yes | rules.rs:26064 |
-| `laravel-mcp` | tool | `Laravel\Mcp` | MCP tool/resource/prompt bases × handler methods | yes | rules.rs:26105 |
-| `laravel-ai` | tool | `Laravel\Ai` | base `Laravel\Ai\Contracts\Tool` × `handle description schema` | yes | rules.rs:26135 |
-| `laravel-ai-agent` | lifecycle | `Laravel\Ai` | agent bases × their hook methods | no (root mark) | rules.rs:26152 |
-| `symfony-ai` | tool | `Symfony\AI` | attribute `AsTool` | yes | rules.rs:26186 |
-| `mcp-php` | tool | `Mcp\Capability`, `Mcp\Server`, `PhpMcp\Server` | attributes `McpTool McpResource McpResourceTemplate McpPrompt`; builder registrars | yes | rules.rs:26205 |
-| `prism-php` | tool | `Prism\Prism` | registrar `using`; base `Prism\Prism\Tool` × `__invoke` | yes | rules.rs:26233 |
-| `pest` | test | `Pest`, path `tests/Pest.php` | registrars `test it describe beforeEach afterEach beforeAll afterAll dataset` (§11) | yes (one harness node) | rules.rs:26250 |
+| `laravel` | network | `Illuminate\Support\Facades\Route`, `Illuminate\Routing`, `Illuminate`; paths `routes/web.php`, `routes/api.php`, `routes/console.php` | registrars `get post put patch delete any match resource apiResource redirect view` with string targets; base_types `Controller Command Job` × methods `index show store update destroy create edit handle` | yes | test `shape_e_laravel_supports_both_the_string_and_the_array_form` (crates/cgg/tests/frameworks.rs:330); fixture p2 `Route::get('/users',[UserController::class,'index'])` and `'UserController@store'`; fixture p8 `PostController::show`, `Cmd::handle` |
+| `symfony` | network | `Symfony\Component\Routing\Attribute\Route`, `…\Annotation\Route`, `Symfony\Bundle`, `Symfony\Component\HttpFoundation` | attributes `Route Get Post Put Delete Patch AsCommand AsMessageHandler`; base_types `AbstractController Command` × methods `execute __invoke` | yes | test `shape_a_php_symfony_attribute_is_captured` (frameworks.rs:110); fixture p2 `#[Route('/x')]`; fixture p8 `XCmd::execute` |
+| `wordpress` | network | paths `wp-content/`, `functions.php`; detect_calls `add_action add_filter register_rest_route add_shortcode` | registrars `add_action add_filter register_rest_route add_shortcode register_activation_hook`, string targets | yes | fixture p2 `add_action('init','my_init')`; fixture p8 `[$this,'on_init']`, `array('Plug','stat_cb')`, `'Plug::sc'` |
+| `codeigniter` | network | `CodeIgniter`; path `app/Config/Routes.php` | registrars `get post put patch delete add match`, string targets; base_types `BaseController Controller` (no methods) | yes | rules.rs (not fixture-tested) |
+| `slim` | network | `Slim` | none: a gap rule | yes | rules.rs, `gap:` at 2874 |
+| `cakephp` | network | `Cake` | none: a gap rule | yes | rules.rs, gap at 2891 |
+| `yii` | network | `yii`, `Yii`, `Yiisoft` | none: a gap rule (no `action*` prefix matcher) | yes | rules.rs, gap at 2908 |
+| `drupal` | network | `Drupal` | none: a gap rule (hooks in `.module`/`.install`, `*.routing.yml`) | yes | rules.rs, gap at 2925 |
+| `magento` | network | `Magento` | none: a gap rule (XML-bound `execute`, plugins) | yes | rules.rs, gap at 2942 |
+| `aws-lambda` | network | `Bref` | base_types `Handler HttpHandler SqsHandler S3Handler SnsHandler EventBridgeHandler PsrRequestHandler DynamoDbHandler KinesisHandler` × methods `handle handleRequest handleSqs handleS3 handleSns` | yes | frameworks.rs:1180 `aws-lambda/php`; fixture p8 `H::handle` |
+| `gcp-functions` | network | `Google\CloudFunctions` | registrars `http cloudEvent`, string targets | yes | frameworks.rs:1241 `gcp-functions/php`; fixture p8 `FunctionsFramework::http('hello','helloHttp')` |
+| `phpunit` | test | `PHPUnit` | attributes `Test Before After BeforeClass AfterClass`; base_types `TestCase PHPUnit\Framework\TestCase KernelTestCase WebTestCase DuskTestCase` × methods `test* setUp tearDown setUpBeforeClass tearDownAfterClass assertPreConditions assertPostConditions` | yes (one harness node) | §11 |
+| `symfony-messenger` | queue | `Symfony\Component\Messenger` | attribute `AsMessageHandler`; base_types `MessageHandlerInterface MessageSubscriberInterface BatchHandlerInterface BatchHandlerTrait HandlerDescriptor` × methods `__invoke handle getHandledMessages shouldFlush process` | yes | a class-level `#[AsMessageHandler]` applies to `__invoke` since 0.14.0 (fixture `matrix-audit/fx-E/php`) |
+| `laravel-lifecycle` | lifecycle | `Illuminate\Support\ServiceProvider`, `…\Providers`, `…\Migration`, `…\Seeder`, `…\FormRequest`, `Illuminate\Mail\Mailable`, `…\Notification`, `Illuminate\View\Component` | base_types `ServiceProvider AuthServiceProvider EventServiceProvider RouteServiceProvider BroadcastServiceProvider Migration Seeder FormRequest Mailable Notification Component` × methods `register boot booting booted provides map mapWebRoutes mapApiRoutes up down run rules authorize messages attributes prepareForValidation passedValidation withValidator failedValidation build envelope content attachments headers via viaQueues viaConnections toMail toDatabase toArray toBroadcast toSlack toVonage shouldSend databaseType render mount shouldRender data` | **no** (root mark only) | fixture p8 `Prov::register`/`boot` rooted, `Prov::other` dead |
+| `laravel-events` | queue | `…EventServiceProvider`, `Illuminate\Foundation\Http\Kernel`, `…\Facades\Event`, `InteractsWithQueue`, `Dispatchable`, `ShouldQueue`, `ShouldBroadcast` | none: a gap rule (listeners, middleware, observers wired by class string) | no | rules.rs, gap at 10686 |
+| `swoole` | network | `Swoole`, `OpenSwoole` | none: a gap rule (`$server->on('request', closure)`) | no | rules.rs, gap at 10703 |
+| `roadrunner` | network | `Spiral\RoadRunner`, `Spiral\Goridge` | none: a gap rule (worker loop) | no | rules.rs, gap at 10720 |
+| `livewire` | network | `Livewire` | attributes `On Computed Renderless`; base `Livewire\Component`; every public instance member is an entry (`public_members_are_entries`) | yes | rules.rs (0.14.0) |
+| `filament` | lifecycle | `Filament` | Filament resource/page/widget bases × their hook methods | no (root mark) | rules.rs |
+| `nextcloud` | network | `OCP\AppFramework` | controller attributes and bases; every public instance member is an entry | yes | rules.rs |
+| `nextcloud-lifecycle` | lifecycle | `OCP` | app/job/listener bases × lifecycle methods | no (root mark) | rules.rs |
+| `hyperf` | network | `Hyperf` | route attributes and controller bases | yes | rules.rs |
+| `doctrine-lifecycle` | lifecycle | Doctrine | lifecycle-callback attributes (`#[ORM\PrePersist]` …), listener bases and methods | no (root mark) | rules.rs |
+| `api-platform` | network | `ApiPlatform` | state provider/processor bases × their methods | yes | rules.rs |
+| `laravel-mcp` | tool | `Laravel\Mcp` | MCP tool/resource/prompt bases × handler methods | yes | rules.rs |
+| `laravel-ai` | tool | `Laravel\Ai` | base `Laravel\Ai\Contracts\Tool` × `handle description schema` | yes | rules.rs |
+| `laravel-ai-agent` | lifecycle | `Laravel\Ai` | agent bases × their hook methods | no (root mark) | rules.rs |
+| `symfony-ai` | tool | `Symfony\AI` | attribute `AsTool` | yes | rules.rs |
+| `mcp-php` | tool | `Mcp\Capability`, `Mcp\Server`, `PhpMcp\Server` | attributes `McpTool McpResource McpResourceTemplate McpPrompt`; builder registrars | yes | rules.rs |
+| `prism-php` | tool | `Prism\Prism` | registrar `using`; base `Prism\Prism\Tool` × `__invoke` | yes | rules.rs |
+| `pest` | test | `Pest`, path `tests/Pest.php` | registrars `test it describe beforeEach afterEach beforeAll afterAll dataset` (§11) | yes (one harness node) | rules.rs |
 
-- **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`, `self_module_markers_for`**: no PHP entries (each match lists only java/csharp/rust/solidity/js). `public_members_are_entries` covers `("livewire" | "nextcloud", "php")` (`rules.rs:28439`): every public instance member of a matched class is an entry. A PHPUnit `#[DataProvider('cases')]` therefore does not root `cases` (fixture p9: `AttrOnly::cases` reported dead).
+- **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`, `self_module_markers_for`**: no PHP entries (each match lists only java/csharp/rust/solidity/js). `public_members_are_entries` covers `("livewire" | "nextcloud", "php")`: every public instance member of a matched class is an entry. A PHPUnit `#[DataProvider('cases')]` therefore does not root `cases` (fixture p9: `AttrOnly::cases` reported dead).
 - **Registrar verbs** come from the PHP rules: the union of laravel, wordpress, codeigniter and gcp-functions verbs, gated per language (`ExtractCtx::for_language`, test `the_registrar_gate_is_scoped_to_one_language`, crates/cgg-lang/src/lib.rs:390).
 - **Attribute keys**: an attribute is recorded as the whole `#[…]` text, with stacked groups split (attrs.rs:97-110; test `stacked_attribute_groups_are_separate_attributes`, php.rs:817).
 
@@ -234,16 +233,16 @@ Gaps found:
 
 ## 11. Test harness entries
 
-- **`phpunit`** (kind `test`, rules.rs:15611 at 0.15.1) mints ONE node, `<framework-entry>::test::phpunit`, with entry edges to each case (fixture p2: `-> UserTest::setUp`, `-> UserTest::testIndex`). A case is selected by:
+- **`phpunit`** (kind `test`, rules.rs at 0.15.1) mints ONE node, `<framework-entry>::test::phpunit`, with entry edges to each case (fixture p2: `-> UserTest::setUp`, `-> UserTest::testIndex`). A case is selected by:
   - **Base class + name pattern**: a class whose bases include `TestCase` (or the other listed bases) × `test*` (case-sensitive prefix pattern) and the `setUp` family. Fixture p9: `ExtTest::testA` is an entry.
   - **Attribute** `#[Test]` (`Before`, `After`, …). Fixture p9: `AttrOnly::checks` (`#[Test] #[DataProvider('cases')]`) is an entry.
   - **Name-only gating**: a `test*` method in a class with no TestCase base, in a file that is neither a test file nor importing PHPUnit, is not a case. Fixture p9 `src/Prod.php`: `Prod::testConnection` and `Prod::setUp` are reported dead.
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** includes `"php"` (rules.rs:27971). Every other member of a TestCase subclass is a test root mark. Fixture p2: `UserTest::unusedHelper` and `UserTest::it_works` are "LIVE ONLY IN TESTS … [TestEntry]" (`--why-live`). Fixture p9: `ExtTest::provider` is not reported.
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** includes `"php"`. Every other member of a TestCase subclass is a test root mark. Fixture p2: `UserTest::unusedHelper` and `UserTest::it_works` are "LIVE ONLY IN TESTS … [TestEntry]" (`--why-live`). Fixture p9: `ExtTest::provider` is not reported.
 - **Test-file classification**: a PHP file is a test file if its name ends with `Test.php` (testfile.rs:106), or by the shared directory rule (`test/`, `tests/`, … testfile.rs:35-42).
 - **`--no-test-entries`** turns the harness into root marks with no node. Fixture p9 under that flag shows no `framework-entry` lines in the graph.
 - **Indirect TestCase inheritance** (since 0.14.0, class records seed the base index): `abstract class MidCase extends TestCase {}` / `DeepTest extends MidCase` gives `test::phpunit -> DeepTest::testDeep` (fixture `matrix-audit/fx-E/php`).
 - **Fully-qualified `#[\PHPUnit\Framework\Attributes\Test]`** matches by its last segment (0.14.0; fixture: `test::phpunit -> DeepTest::fqAttr`, a method not named `test*`).
-- **`pest`** (kind `test`, rules.rs:26250): Pest closures (`test('x', fn…)`, `it(…)`, `describe`, hooks) are `handler_at_<line>` test cases in a tree with `tests/Pest.php` or a `Pest` import (fixture: `test::pest -> handler_at_2`, `-> handler_at_3`; without either, no entry).
+- **`pest`** (kind `test`): Pest closures (`test('x', fn…)`, `it(…)`, `describe`, hooks) are `handler_at_<line>` test cases in a tree with `tests/Pest.php` or a `Pest` import (fixture: `test::pest -> handler_at_2`, `-> handler_at_3`; without either, no entry).
 - Not supported: `#[DataProvider]`/`@dataProvider` targets (§10); Codeception, Behat contexts (`@Given`) and PHPSpec have no rules; `@test` docblock annotations are not read.
 
 ## 12. Dead-code analysis
@@ -251,12 +250,12 @@ Gaps found:
 - **Signal coverage** (`--dead-code` table, fixture p2/p6): `php … class degraded, vis no, attrs yes, refs yes, disp yes`. The class is "degraded" because no PHP callable carries a visibility (caps.rs:160-170). `refs` is backed by the WS26 callable-argument references (§03); `disp` shows "yes" because the plugin *declares* `impls` (php.rs:21-29), not because `trait_impl_target` exists.
 - **Visibility**: never extracted (php.rs:239), so every finding carries `language-lacks-visibility`, which caps it at medium (deadcode.rs:324; evidence.rs:320). With the default `--dead-code-confidence high`, PHP reports nothing (fixture p2: every finding was in the `medium` band). `private` methods are not treated as file/class-local and `public` ones are not exported roots (fixture p2 `UserController::deadPrivate` is medium, like `unusedAction`).
 - **Roots**: `toplevel:invocation`, where a call in file-level script code roots its callee (roots.rs:552-610). Fixture p6: `script_fn` in a shebang script and `render_item` in a `.phtml` template are live. Other roots are framework entries (§10), test roots (§11), and `UNIVERSAL_ENTRY` `main` (roots.rs:20).
-- **Dunder lifecycle** (constructors aside, which constructions now reach, §03): PHP is in `DUNDER_LANGS` (roots.rs:218), but `is_dunder` requires a trailing `__` (roots.rs:967-969), so PHP magic methods (`__construct`, `__destruct`, `__invoke`, `__call`, `__callStatic`, `__get`, `__toString`) are never rooted. PHP has no `LIFECYCLE` entry (roots.rs:100). Fixture p2 reports `Ctor::__construct`, `Ctor::__destruct`, `Factory::__call` and `Factory::__callStatic` unreferenced, and fixture p8 reports `Plug::__construct`. `CONVENTIONAL_METHODS` (roots.rs:220) holds no PHP names.
+- **Magic methods** (`__destruct`, `__call`, `__get`, `__toString`, …) are roots after 0.21.0.
 - **`implements-external-contract`**: since 0.11.1 (WS20) PHP 8.3 `#[\Override]` is read through `override_marker_text` (test at `crates/cgg-resolve/src/deadcode/mod.rs:2476`). fixture `lang-docs/php/p2` (0.13.3): `Impl::handle` (`#[\Override]`, implements the external `Vendor\Ext\Contract`) carries `implements-external-contract`; the unmarked `Impl::unused` does not. Both are medium, as every PHP finding is.
 - **Reflection doubt** (§15): `method_exists($this, 'reflected')` adds `name-collides-with-screened-site:reflection` (fixture p2 `Factory::reflected`).
 - **Unresolved-name doubt**: `name-matches-unresolved-site` drops a finding to low (fixture p2 `Factory::anon`, called via untyped `$o->anon()`).
 - **Inheritance fan-out under `--dead-code`**: overrides of in-tree declarations are reached (dispatch.rs:142-157; bases resolved by namespace since 0.16.1, §06).
-- Not supported: visibility-scoped reasoning, a magic-method lifecycle (`__destruct`, `__call`, `__toString`, …; fixture `lang-docs/php/p3` reports `Ctor::__destruct`), `__invoke`-as-callable roots, autoload/class-string roots (`$container->get(Foo::class)`), and hooks named by string in config (Drupal, Magento, Laravel `$listen`).
+- Not supported: visibility-scoped reasoning, autoload/class-string roots (`$container->get(Foo::class)`), and hooks named by string in config (Drupal, Magento, Laravel `$listen`).
 
 ## 13. Builtins & stdlib tables
 
@@ -298,31 +297,21 @@ Gaps found:
 
 ## 16. Known gaps & limitations
 
-From code and docs:
+From the rules:
 
-- `gap:` strings on 8 PHP rules: slim, cakephp, yii, drupal, magento, laravel-events, swoole, roadrunner (rules.rs:2874, 2891, 2908, 2925, 2942, 10714, 10731, 10748).
-- CHANGELOG.md:705-708: "Not covered (WS14b): … PHP functions with two unconditional copies (WordPress `__`)". Confirmed in fixture p10 (`dup`).
-- type_hints.rs:718-722 and 3268-3271: PHP records no `scope_byte`, so locals stay file-wide, and the scoped lookup "cost PHP 8,142 typed-receiver edges" when it was tried. type_hints.rs:1474-1479: the C++ parameter parser must not be used for PHP.
-- README.md:529 lists PHP as `require_once/include | params | —`, which still omits namespaces, `use` and construction typing.
-- No `#[ignore]` PHP tests were found (`grep -rn ignore` over the PHP test names above shows none).
+- `gap:` strings on 8 PHP rules: slim, cakephp, yii, drupal, magento, laravel-events, swoole, roadrunner.
 
 Found while cataloguing, each with a fixture:
 
-1. ~~**`new Foo()` is never a call**~~: fixed in 0.11.1 (WS21); `new Foo` calls `Foo::__construct` (§03).
-2. **Magic methods are never runtime roots**, because `is_dunder` needs `__x__` (p2, p8). `__destruct`, `__call`, `__toString` and the others are false-positive dead code; `__construct` is reached only when a construction names its class.
-3. **Untyped `$var->m()` is never resolved**: there is no duck fan-out (cross_file.rs:8033-8040; p3, p14). Typed properties type `$this->prop->m()` since 0.15.1 (`record_member_fields`); there is still no local-assignment, docblock or chained-return typing (p1, p3; `$b = new B(); $b->bm()` is `candidates-in-other-files`).
-4. **Braced `namespace X { }` is mis-recorded**: the whole block text is taken as the namespace, and the record is dropped beyond 400 bytes (php.rs:250-262; p4, p5).
-5. ~~**Wrong-owner high edge**~~: `$this->x()` binds through the calling class's chain (libscope.rs) since 0.11.1 (p10; fixture `fx-16/C/php`).
-6. **Closures, arrow functions and anonymous-class methods**: only closures handed to a registrar (pest, routes) are callables (`handler_at_<line>`, 0.14.0); other closures are not, and anonymous-class methods are mis-owned (p1, p2).
-7. **A case-mismatched or `\`-qualified call that resolves also emits an `<external>` leaf** for the same site (p3 `$s->UNIQUEM()`; p5 `\A\use_base`). The cause is unverified, probably case/backslash-sensitive audit reconciliation.
-8. **Stdlib lookup is case-sensitive** (p3 `STRLEN`); a leading `\` is handled since WS25.
-9. **Attributes**: comma-grouped (`#[Deprecated, Route('/z')]`) and docblock annotations are missed (p12, p13). Qualified (`#[ORM\PrePersist]`) and class-level attributes are read since 0.14.0.
-10. ~~**Bases of method-less classes are lost**~~: fixed in 0.14.0 for framework matching; a class record carries its `extends`/`implements` bases, read through `use` and the namespace (p9). The call resolver's chain still breaks at an empty class (§06).
-11. **No visibility**, so all dead-code findings are capped at medium and nothing shows at the default `high` band (p2). `#[\Override]` is read since WS20.
-12. **Detection**: `.inc`, `.module`, `.install` and `.php5` are not detected, and there is no `<?php` content detection (p6, p7).
-13. **Include chain**: basename-only matching, and no narrowing among copies in one file (libscope.rs:2107-2112, 2162-2166; p1).
-14. **Registrar quirk**: a handler string after a non-string first argument is dropped (p8 `register_activation_hook`).
-15. **Callables as values** (`'fn'`, `[$this,'m']`) are references only at the callback positions of `PHP_CALLABLE_ARG_FUNCS` and registrar verbs (WS26); elsewhere (`$cb = [$this, 'm']`, a user-defined higher-order function) they give nothing, and first-class callable syntax is recorded as a direct call (p1, p2).
+1. **An untyped `$var->m()` binds only when the tree has one `m`**, at medium. Docblock types and results of calls (`$r = mk(); $r->go()`) do not type a receiver.
+2. **Closures**: only those handed to a registrar are callables (`handler_at_<line>`), and anonymous-class methods are owned by the enclosing class (p1, p2).
+3. **Stdlib lookup is case-sensitive** (p3 `STRLEN`); a leading `\` is handled since WS25.
+4. **Attributes**: comma-grouped ones (`#[Deprecated, Route('/z')]`) are missed (p12).
+5. **No visibility**, so all dead-code findings are capped at medium and nothing shows at the default `high` band (p2). `#[\Override]` is read since WS20.
+6. **Detection**: `.inc`, `.module`, `.install` and `.php5` are not detected, and there is no `<?php` content detection (p6, p7).
+7. **Include chain**: basename-only matching, and no narrowing among copies in one file (libscope.rs:2107-2112, 2162-2166; p1).
+8. **Registrar quirk**: a handler string after a non-string first argument is dropped (p8 `register_activation_hook`).
+9. **Callables as values** (`'fn'`, `[$this,'m']`) are references only at the callback positions of `PHP_CALLABLE_ARG_FUNCS` and registrar verbs (WS26); elsewhere (`$cb = [$this, 'm']`, a user-defined higher-order function) they give nothing, and first-class callable syntax is recorded as a direct call (p1, p2).
 
 ## Summary scorecard
 
@@ -331,16 +320,16 @@ Found while cataloguing, each with a fixture:
 | 01 Detection & parsing | partial | `.php`/`.phtml`/shebang only; no `.inc`/`.module`/content detection; depth skip works |
 | 02 Callables extracted | partial | functions, methods, interface/trait/enum members (bodiless ones `abstract`), conditional defs; closures/arrow fns only as registrar handlers (`handler_at_<line>`); anon-class methods mis-owned |
 | 03 Call-site forms | partial | bare/member/nullsafe/static/FQ calls; `new Foo()` → `__construct`; callables at core-function callback positions are value refs; variable/dynamic calls unmodelled |
-| 04 Imports & module resolution | partial | namespaces, `use` (grouped, function, alias), require chain via PhpIndex; braced namespaces broken; no composer/PSR-4 |
-| 05 Type inference & receiver typing | minimal | typed params (nullable/union/promoted), typed and promoted properties (0.15.1) and `(new X)->m()`; no locals, docblocks or return-type chains |
-| 06 Inheritance, dispatch & overloading | partial | parent/self/static/$this through bases and traits, external bases, inheritance fan-out resolved by namespace (0.16.1); class records carry bases (0.14.0) but the resolver chain still breaks at a method-less class |
-| 07 Scoping & shadowing | partial | conditional defs and include-chain copy narrowing; no locals; nested functions correctly global |
+| 04 Imports & module resolution | partial | namespaces, `use` (grouped, function, alias), require chain via PhpIndex; no composer/PSR-4 |
+| 05 Type inference & receiver typing | partial | typed params (nullable/union/promoted), typed and promoted properties, constructed locals, `(new X)->m()`; no docblocks or call results |
+| 06 Inheritance, dispatch & overloading | partial | parent/self/static/$this through bases and traits, external bases, inheritance fan-out resolved by namespace (0.16.1), through method-less classes |
+| 07 Scoping & shadowing | partial | conditional defs and include-chain copy narrowing; nested functions correctly global |
 | 08 Macros, preprocessor & codegen | n/a | PHP has no macros; no generated-code detection |
 | 09 FFI & cross-language links | partial | proto→host descriptor link; HTTP/AMQP/MCP/gRPC client→server `dispatch` links (0.15.1); no PHP FFI/extension links |
-| 10 Frameworks & entry points | partial | 31 rules (23 enumerate or root-mark, 8 gap-only), incl. 5 `tool` rows; comma-grouped and docblock attributes missed |
-| 11 Test harness entries | partial | PHPUnit base+`test*` and `#[Test]`, class members as test roots; Pest via `pest`; indirect bases and FQ `#[Test]` matched; no DataProvider, Behat, Codeception |
+| 10 Frameworks & entry points | partial | most rows enumerate or root-mark, 8 are gap-only; comma-grouped attributes missed |
+| 11 Test harness entries | partial | PHPUnit base+`test*` and `#[Test]`, class members as test roots; Pest via `pest`; indirect bases and FQ `#[Test]` matched; Behat, Codeception and Drupal bases |
 | 12 Dead-code analysis | minimal | no visibility so everything is capped at medium; magic methods other than constructed `__construct` never reached; `#[\Override]` → `implements-external-contract` |
 | 13 Builtins & stdlib tables | partial | 324-name php.txt; `\`-prefixed calls handled; case-sensitive lookups miss |
 | 14 Confidence & certainty | partial | PhpIndex certainty is sound for own-class lookups; typed properties high (0.15.1); no duck fan-out; the intra-file wrong-owner high is fixed |
 | 15 Dynamic use & reflection | minimal | `call_user_func`/`call_user_func_array`/`method_exists` with plain-identifier strings, plus `get_class_methods`/`ReflectionClass` member enumeration |
-| 16 Known gaps & limitations | n/a | 15 fixture-backed gaps listed above (4 closed) |
+| 16 Known gaps & limitations | n/a | listed above |

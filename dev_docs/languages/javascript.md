@@ -24,7 +24,7 @@ Fixtures cited below live under `<scratch>/parity/javascript/` (f1 … f11). The
 - **Shebang `node`**: `#!/usr/bin/env node` with no extension is detected as `javascript` (`shebang:node`). Evidence: javascript.rs:32-34; test `node_shebang_maps_to_javascript` (detect.rs:876).
   - Fixture f6: `#!/usr/bin/env nodejs` and `#!/usr/bin/env -S node --experimental` are both detected as JavaScript. Since WS25 the interpreter is the program's basename or the first operand after `env` (options skipped) and must equal a keyword (`node`, `nodejs`; javascript.rs:33) or the keyword plus a version, so `ts-node` is no longer claimed by `node`.
   - **Not JS**: `#!/usr/bin/env bun` and `#!/usr/bin/env deno` are detected as **typescript** (fixture f6, `shebang:bun`, `shebang:deno`).
-- **Unsupported extensions**: `.es6` is skipped as `unknown-extension` (fixture f6). `.vue`, `.svelte` and `.astro` are not parsed at all; this is stated in the `vue`/`svelte`/`astro` rule gaps (rules.rs:11602, 11636, 1921).
+- **Unsupported extensions**: `.es6` is skipped as `unknown-extension` (fixture f6). `.vue`, `.svelte` and `.astro` are not parsed at all; this is stated in the `vue`/`svelte`/`astro` rule gaps.
 - **Content detection**: none for JS. (Content sniffs exist for `.h` C/C++ headers, OpenAPI/AsyncAPI and SSM YAML/JSON, `.cls` LaTeX vs Apex, and Jinja templates under `templates/`.)
 - **Re-parse/fallback**: none. A file with syntax errors is still extracted with `parse_status = "error"` (cgg/src/lib.rs:460-464). **Partial**: error recovery can misclassify definitions. Fixture f6: in `broken.js` (`function broken( { return 1;` followed by `function ok(){}`), `ok` was extracted with kind `inherentmethod`.
 - **Depth skip**: a tree deeper than `MAX_TREE_DEPTH` = 4000 is skipped as `SkipReason::TooDeep` (cgg/src/lib.rs:157, 454-459). This is shared by every language.
@@ -111,12 +111,12 @@ Qualified names are the class/interface scope joined with `.` (`JsWalker::qn`, j
 - **String targets**: registrar capture also emits `STRING_REF_HINT` records for string arguments other than the route. An only argument is kept: `new Worker('./w.js')` (registrar.rs:452-462). They are used only by framework rules.
 - **`fn.call/apply`, `Reflect.apply`**: recorded as calls named `call`/`apply` on receiver `fn`. They never reach `fn` (fixture f2, 0.13.3: `cleanup.call(null)` is refused `candidates-in-other-files`). `fn.bind(x)` in a value position is a reference to `fn` (above).
 - **Computed member** `obj["m"]()` / `this[name]()`: the `function` is a `subscript_expression`, which `record_call` drops (`_ => return`, javascript.rs:1248). Fixture f1 L60 and f4: no record.
-- **Dynamic import** `import('./b.js').then(m => m.later())`: not modelled as an import. `m.later()` fell back to by-name (fixture f4 `later` medium). In fixture f2, `m.doWork()` fanned out to both `doWork`s.
+- **Dynamic import** `import('./b.js').then(m => m.later())` resolves `m` to the module after 0.21.0.
 - **JSX** (0.15.0): an element naming a component (`<Widget/>`, `<UI.Button>`) is a call of that component (0.15.1 fixture: `Page -> Widget` high). Intrinsic elements are not. Attribute values such as `onClick={this.handle}` are value references (above).
 - **Arity**: not recorded (`arity: None`; JS is not in `OVERLOAD_ARITY_LANGS`, type_hints.rs:2635).
 - **Keyword arguments**: not applicable (`kwargs: Vec::new()`).
 - **Explicit generics / paren-less calls / `path_receiver` / `dot_call`**: never set by the JS plugin.
-- **Registrar verbs** for JS are the union of the JS rules' `registrars` (`registrar_verbs_for`, rules.rs:11957-11978):
+- **Registrar verbs** for JS are the union of the JS rules' `registrars` (`registrar_verbs_for`):
   - HTTP verbs plus `all`, `use`, `route`, `on`, `once`, `addListener`, `prependListener`, `prependOnceListener`, `notFound`, `onError`.
   - `del`, `opts`, `pre`.
   - `Worker`, `Piscina`, `process`.
@@ -262,7 +262,7 @@ Resolution:
 - **JS → native module calls**: `require('./index.node')` names a file cgg does not analyze. Calls through it are `not-in-imported-module` (fixture f7).
 - **PyO3, JNI, P/Invoke, extern C, asm**: not applicable to JS.
 - **Descriptor links** (`descriptor::link_descriptors`, descriptor.rs:121): language-agnostic. A protobuf `rpc` binds to a host method whose owner contains the service name (case-insensitive). Fixture f8: `Greeter.SayHello` (proto) → `GreeterService.sayHello` (JS), low, `descriptor-linker`.
-- **Markup code-behind** (`markup.rs`, `markup_kinds_for`): C# only (rules.rs:27977). Not applicable.
+- **Markup code-behind** (`markup.rs`, `markup_kinds_for`): C# only. Not applicable.
 - **Client/server links** (0.15.1): a JS client call is a `channel-call` that the linker binds to the server's handler (`dispatch`, `low`, resolver `channel`): fetch/axios → HTTP routes (fixture: `fetchUsers -> listUsers`, `http`), Socket.IO, Electron IPC, EventEmitter `emit` → `on` (fixture: `fire -> onData`, `event-emitter`), React Native bridges, Workers RPC, tRPC and GraphQL clients (CLAUDE.md, `frameworks::channels`).
 
 ## 10. Frameworks & entry points
@@ -271,32 +271,32 @@ Every `RuleSpec` with `language: "javascript"` at the 0.11.0 audit (37 rules, ex
 
 | rule id (line) | kind | trigger | enumerates? |
 | --- | --- | --- | --- |
-| `express` (407) | network | detect `express`; registrars get/post/put/delete/patch/head/options/all/use/route | yes. Fixture f3: `express::get("/users") -> listUsers` and `post("/admin") -> handler_at_8`. Tests `shape_b_express_named_handler_binds_to_its_route`, `shape_c_anonymous_handler_still_gets_its_route_named` (tests/frameworks.rs:835,165). `app.use(mw)`/`app.use(arrow)` is an entry named by the handler (0.15.1, #24; fixture: `express::mw -> mw`, `express::handler_at_7`); outside Express files a verb needs a router-like receiver (`app`, `router`, …) |
-| `bullmq` (494) | queue | detect `bullmq`, `bull`; registrars Worker/process/on | yes (unverified by fixture) |
-| `worker-threads` (528) | queue | detect `worker_threads`, `piscina`, `node:worker_threads`; registrars Worker/Piscina; `self_module_markers_for` = `parentPort`, `workerData` (rules.rs:11694-11701) | module-path entry for an uncalled, non-synthetic function of the worker file (frameworks/mod.rs:1780-1870; test `shape_f_worker_module_path_rescues_a_whole_file`, tests/frameworks.rs:1088). Fixture f3 got none: the worker's only function was called from a synthetic closure ("detected, but no entry point matched") |
-| `nextjs` (565) | network | detect `next`, `next/`; `FILE_ROUTERS` (`app/**/page`, `app/**/route` HTTP methods, `pages/*` default + data functions, root `middleware`) | yes since 0.15.0, file-system routes routed by path (fixture: `nextjs::/users -> UsersPage`, `nextjs::/about -> getStaticProps`) |
-| `koa` (1717) | network | registrars `router.get…`, `api.*`, `app.use`, `koa.use` | yes since 0.15.1 (#23). Fixture: `koa::get("/k") -> kget` |
-| `hapi` (1751), `fastify` (1785), `remix` (1819), `sveltekit` (1853), `nuxt` (1887), `astro` (1921) | network | detect only | **no**: each has a `gap` text |
-| `electron` (1967) | queue | detect `electron`; registrars `ipcMain.handle/handleOnce/on/once`, `ipcRenderer.on/once`, `contextBridge.exposeInMainWorld`, `app.on/once` | yes. Test `electron_ipc_handlers_are_entries_and_other_on_calls_are_not` (tests/frameworks.rs:927) |
-| `socket-io` (2027) | network | registrars `on`/`once`, gated on a Socket.IO import, never Node core server events (0.15.1, #20) | yes. Fixture: `socket-io::on("chat") -> onChat`; emits from `socket.io-client` link to handlers (`dispatch`, `channel`) |
-| `cloudflare-workers` (2061) | network | detect `cloudflare:*`, `@cloudflare/*`; registrar `addEventListener`; methods fetch/scheduled/queue/email/trace/tail | yes. Test `cloudflare_legacy_addeventlistener_binds` (tests/frameworks.rs:1881) |
-| `deno-http` (2141) | network | detect `jsr:@std/http`, `@std/http`, `https://deno.land`; registrar `serve`; method `fetch` | yes (unverified by fixture) |
-| `hono` (2192) | network | detect `hono`, `@hono`; HTTP verbs plus all/use/on/notFound/onError | yes (unverified by fixture) |
-| `aws-lambda` (4129) | network | detect `aws-lambda`, `@aws-lambda-powertools`, `@middy/core`; registrar `middy`; methods `handler`, `lambdaHandler` | yes. Fixture f3: `aws-lambda::handler -> handler` (exports.handler) and `aws-lambda::base -> base` (middy-wrapped). The gap notes detection is per language, run-wide |
-| `azure-functions` (4412) | network | detect `@azure/functions`; registrars http/timer/storageBlob/… | yes, the v4 options-object `handler`. Test `azure_functions_binds_the_attribute_and_the_options_object` (tests/frameworks.rs:1785). The v3 model is invisible (gap) |
-| `firebase-functions` (4473) | network | detect `firebase-functions`; v2 registrars onRequest/onCall/onDocument*/… | yes, v2 only |
-| `gcp-functions` (4792) | network | detect `@google-cloud/functions-framework`; registrars http/cloudEvent/typed | yes. Test `gcp_functions_binds_every_runtime_shape` (tests/frameworks.rs:1746). Legacy `exports.x` invisible (gap) |
-| `node-event-emitter` (6918) | lifecycle | detect `events`, `node:events`, `node:process`, `node:stream`, `stream`, `eventemitter3/2`; registrars on/once/addListener/prependListener/prependOnceListener | yes. Fixture f3: `on("data") -> onData`, `on("exit") -> handler_at_7`, `on("message") -> handler_at_3` (the last from `parentPort.on` in the worker) |
-| `feathers` (8442), `express-gateway` (8568), `meteor` (8585), `sails` (8602) | network | detect only | **no** (gaps: services are object properties or config strings) |
-| `graphql-yoga` (8497), `apollo-server` (8543) | network | detect only | resolver maps are entered by `graphql-resolvers` (their gap texts say so) |
+| `express` | network | detect `express`; registrars get/post/put/delete/patch/head/options/all/use/route | yes. Fixture f3: `express::get("/users") -> listUsers` and `post("/admin") -> handler_at_8`. Tests `shape_b_express_named_handler_binds_to_its_route`, `shape_c_anonymous_handler_still_gets_its_route_named` (tests/frameworks.rs:835,165). `app.use(mw)`/`app.use(arrow)` is an entry named by the handler (0.15.1, #24; fixture: `express::mw -> mw`, `express::handler_at_7`); outside Express files a verb needs a router-like receiver (`app`, `router`, …) |
+| `bullmq` | queue | detect `bullmq`, `bull`; registrars Worker/process/on | yes (unverified by fixture) |
+| `worker-threads` | queue | detect `worker_threads`, `piscina`, `node:worker_threads`; registrars Worker/Piscina; `self_module_markers_for` = `parentPort`, `workerData` | module-path entry for an uncalled, non-synthetic function of the worker file (frameworks/mod.rs:1780-1870; test `shape_f_worker_module_path_rescues_a_whole_file`, tests/frameworks.rs:1088). Fixture f3 got none: the worker's only function was called from a synthetic closure ("detected, but no entry point matched") |
+| `nextjs` | network | detect `next`, `next/`; `FILE_ROUTERS` (`app/**/page`, `app/**/route` HTTP methods, `pages/*` default + data functions, root `middleware`) | yes since 0.15.0, file-system routes routed by path (fixture: `nextjs::/users -> UsersPage`, `nextjs::/about -> getStaticProps`) |
+| `koa` | network | registrars `router.get…`, `api.*`, `app.use`, `koa.use` | yes since 0.15.1 (#23). Fixture: `koa::get("/k") -> kget` |
+| `hapi`, `fastify`, `remix`, `sveltekit`, `nuxt`, `astro` | network | detect only | **no**: each has a `gap` text |
+| `electron` | queue | detect `electron`; registrars `ipcMain.handle/handleOnce/on/once`, `ipcRenderer.on/once`, `contextBridge.exposeInMainWorld`, `app.on/once` | yes. Test `electron_ipc_handlers_are_entries_and_other_on_calls_are_not` (tests/frameworks.rs:927) |
+| `socket-io` | network | registrars `on`/`once`, gated on a Socket.IO import, never Node core server events (0.15.1, #20) | yes. Fixture: `socket-io::on("chat") -> onChat`; emits from `socket.io-client` link to handlers (`dispatch`, `channel`) |
+| `cloudflare-workers` | network | detect `cloudflare:*`, `@cloudflare/*`; registrar `addEventListener`; methods fetch/scheduled/queue/email/trace/tail | yes. Test `cloudflare_legacy_addeventlistener_binds` (tests/frameworks.rs:1881) |
+| `deno-http` | network | detect `jsr:@std/http`, `@std/http`, `https://deno.land`; registrar `serve`; method `fetch` | yes (unverified by fixture) |
+| `hono` | network | detect `hono`, `@hono`; HTTP verbs plus all/use/on/notFound/onError | yes (unverified by fixture) |
+| `aws-lambda` | network | detect `aws-lambda`, `@aws-lambda-powertools`, `@middy/core`; registrar `middy`; methods `handler`, `lambdaHandler` | yes. Fixture f3: `aws-lambda::handler -> handler` (exports.handler) and `aws-lambda::base -> base` (middy-wrapped). The gap notes detection is per language, run-wide |
+| `azure-functions` | network | detect `@azure/functions`; registrars http/timer/storageBlob/… | yes, the v4 options-object `handler`. Test `azure_functions_binds_the_attribute_and_the_options_object` (tests/frameworks.rs:1785). The v3 model is invisible (gap) |
+| `firebase-functions` | network | detect `firebase-functions`; v2 registrars onRequest/onCall/onDocument*/… | yes, v2 only |
+| `gcp-functions` | network | detect `@google-cloud/functions-framework`; registrars http/cloudEvent/typed | yes. Test `gcp_functions_binds_every_runtime_shape` (tests/frameworks.rs:1746). Legacy `exports.x` invisible (gap) |
+| `node-event-emitter` | lifecycle | detect `events`, `node:events`, `node:process`, `node:stream`, `stream`, `eventemitter3/2`; registrars on/once/addListener/prependListener/prependOnceListener | yes. Fixture f3: `on("data") -> onData`, `on("exit") -> handler_at_7`, `on("message") -> handler_at_3` (the last from `parentPort.on` in the worker) |
+| `feathers`, `express-gateway`, `meteor`, `sails` | network | detect only | **no** (gaps: services are object properties or config strings) |
+| `graphql-yoga`, `apollo-server` | network | detect only | resolver maps are entered by `graphql-resolvers` (their gap texts say so) |
 | `graphql-resolvers` (0.15.1) | network | resolver maps | yes, routed `Query.field` |
-| `restify` (8619) | network | registrars get/post/put/patch/del/head/opts/pre | yes (unverified by fixture) |
-| `polka` (8663) | network | HTTP verbs plus all/use | yes (unverified by fixture) |
-| `vitest` (8716), `jest` (8750), `playwright` (8820) | **test** | block-verb registrars (`describe`/`it`/`test`/hooks) | yes, one harness node each (section 11; fixture: `test::vitest -> handler_at_2`); also `mocha`, `node-test`, `js-test-globals` |
-| `react` (11447) | lifecycle, `node: false` | detect `react`, `react-dom`; methods componentDidMount, componentDidUpdate, componentWillUnmount, componentDidCatch, shouldComponentUpdate, getSnapshotBeforeUpdate, getDerivedStateFromProps, getDerivedStateFromError, componentWillMount/ReceiveProps/Update and `UNSAFE_` variants | root mark only. Fixture f3: `Widget.componentDidMount` root (`react:base-type`). **`render` is not in the list**: fixture f3 reported `Widget.render` dead (medium) |
-| `react-hooks` (11496) | lifecycle | detect `react` | no entries; JSX elements are calls (0.15.0; fixture: `Page -> Card` high), hook callbacks and `on*` props are not entries |
-| `react-native` (11513) | lifecycle | registrars registerComponent/registerHeadlessTask/registerRunnable/registerRootComponent | yes (unverified by fixture) |
-| `vue` (11574), `svelte` (11608) | lifecycle | detect only | **no** (`.vue`/`.svelte` not parsed) |
+| `restify` | network | registrars get/post/put/patch/del/head/opts/pre | yes (unverified by fixture) |
+| `polka` | network | HTTP verbs plus all/use | yes (unverified by fixture) |
+| `vitest`, `jest`, `playwright` | **test** | block-verb registrars (`describe`/`it`/`test`/hooks) | yes, one harness node each (section 11; fixture: `test::vitest -> handler_at_2`); also `mocha`, `node-test`, `js-test-globals` |
+| `react` | lifecycle, `node: false` | detect `react`, `react-dom`; methods componentDidMount, componentDidUpdate, componentWillUnmount, componentDidCatch, shouldComponentUpdate, getSnapshotBeforeUpdate, getDerivedStateFromProps, getDerivedStateFromError, componentWillMount/ReceiveProps/Update and `UNSAFE_` variants | root mark only. Fixture f3: `Widget.componentDidMount` root (`react:base-type`). **`render` is not in the list**: fixture f3 reported `Widget.render` dead (medium) |
+| `react-hooks` | lifecycle | detect `react` | no entries; JSX elements are calls (0.15.0; fixture: `Page -> Card` high), hook callbacks and `on*` props are not entries |
+| `react-native` | lifecycle | registrars registerComponent/registerHeadlessTask/registerRunnable/registerRootComponent | yes (unverified by fixture) |
+| `vue`, `svelte` | lifecycle | detect only | **no** (`.vue`/`.svelte` not parsed) |
 
 - **Shapes supported** (registrar.rs header):
   - B: a named handler argument.
@@ -305,18 +305,18 @@ Every `RuleSpec` with `language: "javascript"` at the 0.11.0 audit (37 rules, ex
   - F: a worker module path.
   - Test `ordinary_callbacks_do_not_mint_synthesized_handlers` (tests/frameworks.rs:957) and `a_registrar_binds_the_handler_named_in_argument_position` (frameworks/mod.rs:5227).
   - Test `a_registrar_naming_nothing_visible_is_dropped_not_guessed` (frameworks/mod.rs:5418).
-- **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`**: no JS entries (rules.rs:11714-11874).
+- **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`**: no JS entries.
 - **Detection prefixes** are exercised by `crates/cgg/tests/detect_prefixes.rs` (JS form `const _x = require('{prefix}')`, line 36).
 - **Decorator (attribute) rules**: only `lwc` (`@api`) and `cloudflare-agents` (`@callable`, `@unstable_callable`) use attributes (fixture: `C.doIt` rooted from `@api`). Other decorator matching is TypeScript/NestJS.
 
 ## 11. Test harness entries
 
-- **Rules of kind `test`** for JS (WS24): `vitest`, `jest`, `mocha`, `node-test`, `playwright` and `js-test-globals` (rules.rs:9362-9584). Each mints ONE `<framework-entry>::test::<id>` node with an entry edge to each test callback. The block verbs gate only files `classify_test_file` marks as test code, and only called bare or chained off another block verb (`re.test(s)` is not a test). Harness choice is per file (`HarnessChoice`, resolve frameworks/mod.rs:1678; `harness_globals_rank`, rules.rs:27913): the harness the file imports, else the tree's globals harness (Jest, Mocha or Vitest, detected by import or config file), else `js-test-globals`. There are no `ava`, `tap`, `jasmine` or `cypress` rules.
+- **Rules of kind `test`** for JS (WS24): `vitest`, `jest`, `mocha`, `node-test`, `playwright` and `js-test-globals`. Each mints ONE `<framework-entry>::test::<id>` node with an entry edge to each test callback. The block verbs gate only files `classify_test_file` marks as test code, and only called bare or chained off another block verb (`re.test(s)` is not a test). Harness choice is per file (`HarnessChoice`, resolve frameworks/mod.rs:1678; `harness_globals_rank`): the harness the file imports, else the tree's globals harness (Jest, Mocha or Vitest, detected by import or config file), else `js-test-globals`. There are no `ava`, `tap`, `jasmine` or `cypress` rules.
 - **Test blocks are callables**: each `describe`/`it`/`test`/hook callback is a `handler_at_<line>` closure (attribute `synthetic`, `test_role = support`) whose route is the description; a function passed by name (`test("x", namedCase)`) is entered too. Fixture (0.13.3) f1 (`test/a.test.js`, no harness import, `jest` only in `devDependencies`): `<framework-entry>::test::js-test-globals` → `handler_at_2` (`describe`) and `handler_at_3` (`it`), and `handler_at_3 -> useAll` high. Production code reached only from tests is `only-used-by-tests`, not dead.
 - **Test-file classification** (`testfile.rs`):
   - By name, `.test.{js,jsx,mjs,cjs}` and `.spec.{js,jsx,mjs,cjs}` (testfile.rs:84-100; the `.spec.mjs`/`.cjs` arms were added in 0.11.1).
   - By directory, `test`, `tests`, `__tests__`, `spec`, `specs`, `testdata`, `e2e` (testfile.rs:35-45; test `generic_test_directories_are_the_weakest_signal`, testfile.rs:293).
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: python, php and ruby only (rules.rs:27971). Not JS.
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: python, php and ruby only. Not JS.
 - **`test_defs` signal**: not declared, so the dead-code capability table shows `test_tagging: none` (fixture f3 dc.json).
 
 ## 12. Dead-code analysis
@@ -397,23 +397,18 @@ Every `RuleSpec` with `language: "javascript"` at the 0.11.0 audit (37 rules, ex
 - **Callables missing**: anonymous object-literal function values; anonymous default exports; anonymous IIFEs; `static {}` blocks (fixtures f1, f4, f9).
 - **Owner-less QNs**: object-literal methods, `X.prototype.m = …`, `exports.m = …` and nested functions get bare QNs. Prototype classes cannot be told apart, and calls on them bind by name (fixtures f1, f4).
 - **Duplicate QNs** for getter/setter pairs (fixture f1 `Base.label` ×2).
-- **No field type inference**: `this.f = new Foo(); this.f.m()` is not typed (fixture f1, 0.13.3; still fans out to `Foo.m` and `Bar.m` at 0.15.1). Constructed locals are typed since WS23.
-- **Dynamic import / computed access / `call`/`apply`** are not followed (fixtures f4, f2).
+- **No field type inference**: `this.f = new Foo(); this.f.m()` is not typed and fans out by name.
+- **Computed access and `call`/`apply`** are not followed (fixtures f4, f2).
 - **JSX element names are calls** since 0.15.0 (`<Panel/>` → `Panel`). A class component's element reaches no method, and its `render` is not rooted (next item). JSX attribute values are references under `--dead-code`/`--reference-edges` (section 03).
-- **The `react` rule omits `render`** (rules.rs:11475-11498; fixture f3 `Widget.render` dead).
-- **Detect-only web frameworks**: hapi, fastify, remix, sveltekit, nuxt, astro, feathers, express-gateway, meteor, sails (`gap_for`, rules.rs:~28445). Koa, socket-io and Next.js (file routes) enumerate, and Yoga/Apollo resolver maps are entered by `graphql-resolvers`.
-- ~~Named-function-in-registrar duplicate~~: fixed; the entry targets the named function (0.15.1 re-check).
-- ~~Express `app.use(fn)` without a route~~: an entry since 0.15.1 (#24), when the receiver is router-named and the file imports Express.
+- **The `react` rule omits `render`** (fixture f3 `Widget.render` dead).
+- **Detect-only web frameworks**: express-gateway and sails; the gap texts of remix, sveltekit, nuxt, astro and vue name what their rules leave out.
 - **Dead-code ceiling is medium** (no `visibility`/`exports` signal); exports are not roots (section 12).
 - **No camelCase napi mapping** (section 09).
-- **External vs not-in-imported-module** misfiling for an unknown member of a workspace package (`core.missing`, still `<external>::core::missing` at 0.15.1). Run-time-built exports remain; tsconfig `paths` targets and `next/…`-style directories are handled since 0.11.1.
 - **Bundler-only aliases** are not read (CHANGELOG.md:1214).
 - **Inheritance base resolution depends on how the root is written** (found 0.17.0): with a root written `.` or `./x` (file paths `./a/shape.js`), `--dynamic-dispatch` falls back to the base's name and links same-named bases in other modules to each override; the same tree given as `x` or an absolute path resolves the base through the import (section 06). Python is not affected.
-- **WS14 follow-up**: "a JS/TS prop holding a bound action creator of the same name when the file does not import it" (CHANGELOG.md:1351-1352).
 - **Shebang**: `node` and `nodejs` (the interpreter must equal the keyword since WS25, so `ts-node` is TypeScript); `bun`/`deno` scripts are classed as TypeScript (fixture f6).
 - **`.es6`, `.vue`, `.svelte`, `.astro`** are not analyzed.
 - **Parse errors** can misclassify functions as methods (fixture f6 `ok`).
-- **Ignored tests**: none for JavaScript; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).
 
 ## Summary scorecard
 
@@ -422,13 +417,13 @@ Every `RuleSpec` with `language: "javascript"` at the 0.11.0 audit (37 rules, ex
 | 01 Detection & parsing | full | `.js/.mjs/.cjs/.jsx` and the `node` shebang; JSX via the JS grammar; minified handling; no error-recovery re-parse |
 | 02 Callables extracted | partial | functions, arrows, classes, class-field functions, accessors, CJS assignments, test callbacks; anonymous object values and IIFEs missing; owner-less prototype and object members |
 | 03 Call-site forms | partial | bare, member, `new`, optional, tagged, chained, value refs (incl. `bind`, JSX attributes), member-read aliases, JSX component elements (0.15.0); computed access, call/apply, dynamic import missing |
-| 04 Imports & module resolution | full | ESM, CJS (block/function-scoped `require` since 0.16.1), re-export barrels, default/instance exports, package.json/deno/jsconfig/tsconfig names and exports; dynamic import missing |
-| 05 Type inference & receiver typing | partial | `new X().m()`, constructed locals in scope, member-read aliases, same-file lowercase-name convention (weak, medium); no field typing |
+| 04 Imports & module resolution | full | ESM, CJS (block/function-scoped `require` since 0.16.1), re-export barrels, default/instance exports, package.json/deno/jsconfig/tsconfig names and exports |
+| 05 Type inference & receiver typing | partial | `new X().m()`, constructed locals in scope, member-read aliases, same-file lowercase-name convention (weak, medium); no `this.x = new T()` field typing |
 | 06 Inheritance, dispatch & overloading | partial | `extends` bases, `super`, inherited members, inheritance fan-out (base resolved through imports since 0.16.1, except under a `./` root); prototype/mixin inheritance not modelled; no overloads |
 | 07 Scoping & shadowing | full | locals, shadowed-by-local, lexical nesting (not in minified files) |
 | 08 Macros, preprocessor & codegen | n/a | no macro system; only synthetic `handler_at_*` closures; JSX component elements are calls |
 | 09 FFI & cross-language links | partial | napi/wasm-bindgen callable-to-callable by exact name only; descriptor links work; client/server channels (HTTP, Socket.IO, IPC, events, …; 0.15.1) |
-| 10 Frameworks & entry points | partial | 70 rules (0.15.1); most enumerate (express incl. route-less `use`, koa, socket-io, nextjs file routes, hono, electron, lambda, cloud functions, event emitter, agent/MCP SDKs, …); hapi, fastify, remix, sveltekit, nuxt, astro, feathers, express-gateway, meteor, sails, vue, svelte are detect-only gaps |
+| 10 Frameworks & entry points | partial | most enumerate (express incl. route-less `use`, koa, socket-io, nextjs file routes, hono, electron, lambda, cloud functions, event emitter, agent/MCP SDKs, …); express-gateway and sails are detect-only |
 | 11 Test harness entries | full | jest/vitest/mocha/node-test/playwright/js-test-globals harness nodes over `handler_at_*` test callbacks |
 | 12 Dead-code analysis | partial | capped at medium (degraded: no visibility/exports signal); exports not roots; unreachable regions consumed |
 | 13 Builtins & stdlib tables | full | 569-name stdlib list including Node core modules; no cast/construct tables (none needed) |

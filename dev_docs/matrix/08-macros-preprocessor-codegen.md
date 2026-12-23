@@ -1,5 +1,7 @@
 # 08. Macros, preprocessor & codegen
 
+> **After 0.21.0 (2026-12-22).** Only the **Parity gaps** items that changed since 0.21.0 were re-run on fixtures; closed gaps keep their number. The cells and the notes under the matrix are the snapshots dated below.
+>
 > **Re-checked against 0.17.0 on 2026-12-08.** Added row 49, QL (new in 0.17.0), from `ql.rs` and fixtures `target/scratch/docs-fx2/m06-11/ql08`, `ql08b` (cgg 0.17.0). `git diff v0.15.1 3f20d070` touches `c_macro.rs` only by an iterator refactor (`rfind`), so the C/C++ rows stand. No other row was re-run at 0.17.0.
 >
 > **Re-checked against 0.15.1 on 2026-12-04.** Fixtures `target/scratch/matrix-audit/fx/m08/*` and `fx/jsx` (cgg 0.15.1) updated the Gen column for Java, Kotlin, C#, Scala, Groovy and ObjC (generated members are synthetic `derive:<lang>.<origin>` targets since 0.15.0), the JS/TS JSX notes, the ObjC row, the C/C++ function-defining framework macros (0.14.0), and gaps 1 and 13. Apex and SQL rows added. Not re-run at 0.15.1: the Haskell, Erlang, Julia, OCaml, Clojure, Nix, Starlark, R, Perl, Lean, Kivy, Verilog, VHDL, asm, HCL, CMake and IDL rows; whether the view-template rewrites (JSP, Razor, HAML, ERB, EEx, Jinja, 0.15.0) belong in the Gen column of Java, C#, Ruby, Elixir and Python is left open.
@@ -151,11 +153,7 @@ Ranked by impact. In each, a language has the concept but lacks support that a c
    - What ObjC lacks, compared with C: `#define` callables, `c_macro` expansion, `toplevel:macro-invocation` roots and macro-argument `name_mentions`.
    - Evidence: `lib.rs:530` filters `c_macro::expand` to `"c" | "cpp"`, and objc.rs has no `preproc_function_def` arm (only `preproc_include`/`preproc_import`, objc.rs:131). Fixture `objc`.
    - ObjC records C calls since 0.11.1; what remains is the macro wiring (`#define` callables, `c_macro::expand`, roots, `name_mentions`). Effort M.
-2. **Calls inside macro definition bodies are lost in Rust, C and C++, while Clojure, Elixir and CMake record them. (M)**
-   - Fixture `rs2`: a `helper` reached only through an expression-position `macro_rules!` is reported dead at **high**.
-   - Fixtures `c2`/`cpp2`: `LOG → do_log` is missing.
-   - Fixtures `cl`, `ex`, `cm`: `my-macro → inner`, `mk → helper` and `my_mac → helper` are recorded.
-   - Cheapest fix (S): record identifiers called in the body as `name_mentions` (`via: macro-body`), so dead code drops to medium. Full fix (M): attribute the body's calls to the macro callable, as Clojure does.
+2. **Calls inside macro definition bodies are lost in Rust, C and C++, while Clojure, Elixir and CMake record them. (M)** C and C++ calls are linked from each invocation's caller at `medium` (`c-macro-body`). A `helper` reached only through an expression-position `macro_rules!` is not.
 3. **Rust expansion is narrower than C/C++ expansion. (M)**
    - C and C++ expand from the `#include` closure at depth 8 (`c_macro.rs:37`, test `header_macro_generates_functions_in_the_including_file`). Rust expands only same-file, non-repetition arms (rust doc §08; fixture `rs`, `rep_a` not minted).
    - `#[macro_export]` and `$(…)*` arms are where most real `macro_rules!` item generators live.
@@ -191,20 +189,7 @@ Ranked by impact. In each, a language has the concept but lacks support that a c
 12. **CMake `macro()` is not tagged `macro`, while C, C++ and Rust macro definitions carry the attribute. (S)**
     - Fixture `cm`: `my_mac` has no attributes.
     - Practical impact is low because CMake macro bodies already produce edges. Separately, `CMakeLists.txt` was not analysed at 0.11.0 (cmake doc §01); it is detected by name since 0.11.1.
-13. *Partly fixed in 0.15.0:* **Compile-time codegen is synthesised only for Lombok, Java records, Kotlin data classes, Scala case classes, C# positional records and Groovy properties/`groovy.transform` (`derive:<lang>.<origin>`). Other partial modelling exists only in Rust, C#, Dart, Zig, Verilog, HCL and Proto. (L each)**
-    - Unmodelled:
-      - Python dataclass/attrs;
-      - Java annotation processors other than Lombok (Dagger, AutoValue, MapStruct) and Kotlin kapt/KSP;
-      - Groovy AST transforms outside `groovy.transform` (`@Delegate`, `@Singleton`, `@Lazy`);
-      - Swift macros and property wrappers;
-      - Scala macros and inline;
-      - Haskell TH;
-      - OCaml ppx;
-      - Lean `deriving`/`macro`/`notation`;
-      - Ruby `define_method`/`attr_*`;
-      - Perl Moose `has`;
-      - Elixir `use`.
-    - The cheapest step is a uniform "generated-file" tag for committed outputs (`*.g.dart`, `*.Designer.cs`, `*.g.cs`, `*_pb2.py`, `*.pb.go`), applied in the walker or detector, which today tags none of them (dart doc §08 at `dart.rs:267`; csharp doc §08). S-M.
+13. **Compile-time codegen is synthesised only for Lombok, Java records, Kotlin data classes, Scala case classes, C# positional records and Groovy properties/`groovy.transform` (`derive:<lang>.<origin>`). Other partial modelling exists only in Rust, C#, Dart, Zig, Verilog, HCL and Proto. (L each)** Partly fixed in 0.15.0:
 14. **YAML anchors and aliases are not expanded in OpenAPI or AsyncAPI. (M)** `structured::unwrap` skips `anchor`/`tag` children (`structured.rs:18-34`), but a `*ref` alias never resolves to its anchor (openapi fixtures `a/`, `f/`; asyncapi `alias`).
 
 ## Doc corrections

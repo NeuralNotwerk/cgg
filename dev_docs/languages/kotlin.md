@@ -143,8 +143,8 @@ Supported shapes:
 
 Not supported:
 
-- **Operator calls by syntax**: `a + b` (`plus`), `o()` (`invoke`), `o[1]` (`get`), destructuring `val (a) = o` (`component1`), `in` (`contains`), `by` delegates (`getValue`). None is a call site. Fixture f8: no edges to `Op.invoke`, `Op.get`, `Op.component1` or `Op.plus`. Fixture f1: `q + q` has no edge to `Square.plus`. Still so in 0.13.3 (fixture `lang-docs/kotlin/f1`: `a + a; a()` give no edges).
-- **Infix function calls** `1 shl2 2` (an `infix_expression`, not a `call_expression`): not recorded. Fixture f8: no edge to `u.shl2`.
+- **Operator calls by syntax** are call sites after 0.21.0 when the left side is typed (resolver `operator`): `a + b`, `o[1]`, `o()`, `val (a) = o`, `in`, `by` delegates.
+- **Infix function calls** `1 shl2 2` are recorded after 0.21.0.
 - **Property reads through getters** (`o.p`) and extension properties (`"s".ext`): not calls (f8).
 - **Registrar arguments**: not captured. Since 0.15.1 a trailing lambda of a registrar verb (Ktor) is minted as a handler (§02); a `::handler` argument is a value reference (above); any other lambda passed to a framework is not a node.
 - **Calling a local lambda variable** `val target = { 1 }; target()`: refused as `shadowed-by-local` (f6 L12). That is correct, but the call yields no edge to the lambda body (no node).
@@ -180,8 +180,7 @@ Resolution:
 Not supported or partial:
 
 - **`not-in-imported-module`**: not applicable. `modules.rs` (`ModuleIndex`) has no Kotlin branch (grep finds no `kotlin` there).
-- **Import alias of an object member** `import u.Q.qf as aliased; aliased()`: **no edge**. Fixture f8: `aliased` is in the `(unattributed)` bucket.
-- **Import alias of an object** `import com.acme.util.Fmt as F; F.fmt()`: unresolved, `candidates-in-other-files` (fixture f1 L41). Both alias gaps remain in 0.13.3 (fixture `lang-docs/kotlin/f2`).
+- **Import aliases** of an object and of an object member bind after 0.21.0.
 - **Scoped imports** (0.16.1): not applicable; `SCOPED_IMPORTS_NA` in `crates/cgg/tests/scoped_imports.rs` gives "imports are file-level only".
 - **No manifest reading**: `build.gradle(.kts)`, `settings.gradle` and Android `AndroidManifest.xml` are not read. There is no `manifest.rs` use in kotlin.rs.
 - **No JVM cross-language linking**: `language_family` leaves the JVM family commented out (cgg-core/src/lang_family.rs:26). Kotlin → Java and Java → Kotlin calls in one tree produce **no edges**. Fixture f9:
@@ -300,40 +299,40 @@ Rules are keyed `(id, language)` and matched against `rule.language == "kotlin"`
 
 **0.15.1 update.** There are now **84 Kotlin rules**. New since 0.13.3: `react-native` (ffi), `spring-di`, `bukkit`, `forge-events`, `libgdx`, `jda`, `netty`, `quartz`, `bpmn-delegates`, `rocketmq`, `xxl-job`, `log4j-plugins`, `spring-websocket`, `spring-message-mapping` (which now holds `MessageMapping`/`SubscribeMapping`), `dgs`, `spring-graphql`, `temporal`, `grpc-kotlin`, `fault-tolerance`, `spring-ai`, `spring-ai-hooks`, `langchain4j`, `langchain4j-agentic`, `langchain4j-hooks`, `koog` (tool), `intellij-platform`, `androidx-paging`, `room`, `kotlinx-serialization`, `flink` and `kotlin-js-export` (ffi). Annotations written on `constructor(…)` apply to the class's constructor node (0.15.1), which matters for `jsr330-inject`/`spring-di`.
 
-**0.13.3 update.** `cgg-core/src/frameworks/rules.rs` then had **53 Kotlin rules** (counted by `language: "kotlin"`). WS24 added Kotlin copies of 23 Java rules: `spring-jobs`, `spring-messaging`, `jakarta-rs`, `micronaut`, `akka`, `java-concurrent`, `servlet`, `java-closeable`, `jsr250-lifecycle`, `spring-context`, `jsr330-inject`, `gradle-services`, `gradle-model-rules`, `jackson`, `moshi`, `junit-sources`, `testng`, `caliper`, `jpa-mapping`, `hibernate-listeners`, `storm`, `javafx` and `swing`. The Android `activity`, `fragment`, `service`, `contentprovider` and `application` rules now carry `base_types` and match by supertype (e.g. `android-activity` at rules.rs:4077); their stale "does not record class supertypes" gap text is gone (an `rg` for it finds nothing). Spring gained `@MessageMapping` (moved to `spring-message-mapping` since), `@ExceptionHandler`, `@InitBinder` and `@ModelAttribute`; `junit` gained the JUnit 3 `TestCase` base. In Java and Kotlin an annotation now belongs to a rule only in a file importing from the rule's packages, or written qualified (`IMPORT_SCOPED_ATTRIBUTES`; `.kts` scripts exempt). The table below is the 0.11.0 list of 30, with 0.11.0 line numbers; its "gap only" marks for the Android lifecycle rules are superseded:
+**0.13.3 update.** `cgg-core/src/frameworks/rules.rs` then had **53 Kotlin rules** (counted by `language: "kotlin"`). WS24 added Kotlin copies of 23 Java rules: `spring-jobs`, `spring-messaging`, `jakarta-rs`, `micronaut`, `akka`, `java-concurrent`, `servlet`, `java-closeable`, `jsr250-lifecycle`, `spring-context`, `jsr330-inject`, `gradle-services`, `gradle-model-rules`, `jackson`, `moshi`, `junit-sources`, `testng`, `caliper`, `jpa-mapping`, `hibernate-listeners`, `storm`, `javafx` and `swing`. The Android `activity`, `fragment`, `service`, `contentprovider` and `application` rules now carry `base_types` and match by supertype (e.g. `android-activity` at rules.rs); their stale "does not record class supertypes" gap text is gone (an `rg` for it finds nothing). Spring gained `@MessageMapping` (moved to `spring-message-mapping` since), `@ExceptionHandler`, `@InitBinder` and `@ModelAttribute`; `junit` gained the JUnit 3 `TestCase` base. In Java and Kotlin an annotation now belongs to a rule only in a file importing from the rule's packages, or written qualified (`IMPORT_SCOPED_ATTRIBUTES`; `.kts` scripts exempt). The table below is the 0.11.0 list of 30, with 0.11.0 line numbers; its "gap only" marks for the Android lifecycle rules are superseded:
 
-| id | line | kind | node | trigger |
-| --- | --- | --- | --- | --- |
-| `spring` | 769 | network | yes | detect `org.springframework.web`/`.boot`; attributes `RequestMapping`, `GetMapping`, `PostMapping`, `PutMapping`, `DeleteMapping`, `PatchMapping`. Fixture f5: `<framework-entry>::network::spring::GetMapping("/x") -> w.Ctl.get`. |
-| `ktor` | 2346 | network | yes | detect `io.ktor.server`/`routing`/`application`; since 0.15.1 (#26) registrars get/post/put/patch/delete/head/options/webSocket/sse/handle/onCall*; each trailing lambda becomes `handler_at_<line>`, bare verbs only in files importing `io.ktor.server`. Fixture: `ktor::get("/hi") -> w.handler_at_7 -> w.helperA`. |
-| `android-worker` | 3716 | queue | yes | detect `androidx.work`; methods `doWork`, `startWork`, `createWork`, `onStopped`. Fixture f5: `<framework-entry>::queue::android-worker::w.W.doWork`. |
-| `android-broadcastreceiver` | 3733 | network | yes | detect `android.content.BroadcastReceiver`, appwidget, glance, admin; method `onReceive`. |
-| `android-jobservice` | 3755 | queue | yes | detect `android.app.job`; methods `onStartJob`, `onStopJob`. |
-| `android-service-bind` | 3772 | network | yes | detect Service/IntentService/LifecycleService/…; methods `onBind`, `onUnbind`, `onRebind`. |
-| `android-service-start` | 3797 | network | yes | same detect; methods `onStartCommand`, `onHandleIntent`, `onHandleWork`. |
-| `android-activity` | 3822 | lifecycle | no | detect Activity/appcompat/activity/fragment/flutter; **gap only**, nothing enumerated. Fixture f3 shows it under "seen, no rules". |
-| `android-fragment` | 3845 | lifecycle | no | **gap only**. |
-| `android-service` | 3866 | lifecycle | no | **gap only**. |
-| `android-contentprovider` | 3891 | network | yes (none minted) | **gap only**. |
-| `android-application` | 3913 | lifecycle | no | **gap only**. |
-| `aws-lambda` | 4166 | network | yes | detect `com.amazonaws.services.lambda`; base types `RequestHandler`, `RequestStreamHandler`; method `handleRequest`. Fixture f5: `…aws-lambda::w.H.handleRequest`. Test `aws-lambda/kotlin` (crates/cgg/tests/frameworks.rs:1186). |
-| `azure-functions` | 4324 | network | yes | detect `com.microsoft.azure.functions`; attribute `FunctionName`. Test `azure-functions/kotlin` (frameworks.rs:1307). |
-| `gcp-functions` | 4870 | network | yes | detect `com.google.cloud.functions`; bases `HttpFunction`, `BackgroundFunction`, `CloudEventsFunction`, `RawBackgroundFunction`, `TypedFunction`; methods `service`, `accept`, `apply`. Test `gcp-functions/kotlin` (frameworks.rs:1325). |
-| `junit` | 7495 | **test** | yes | see §11. |
-| `kotlinx-coroutines` | 7529 | lifecycle | no | **gap only**: coroutine bodies are lambdas. (The gap prose "records neither value references…" is stale: `::name` is a value reference since WS26.) |
-| `kotlin-runtime` | 7546 | lifecycle | no | detect `kotlin`, `kotlinx`, `java` (fires on almost every file); **gap only**: `init {}`, accessors, `operator fun`, `toString`/`equals`/`hashCode`, delegates, `::` refs. Fixture f1 lists it under "seen, no rules". The gap prose is partly stale: `init {}` bodies belong to the class callable (fixture: `i.I -> i.I.setup` from `init { setup() }`), and `::` refs are value references since WS26. |
-| `jmh` | 9445 | **test** | yes | detect `org.openjdk.jmh`, `kotlinx.benchmark`; attributes `Benchmark`, `Setup`, `TearDown`. |
-| `cucumber` | 9521 | **test** | yes | detect `io.cucumber`, `cucumber.api`; attributes `Given`, `When`, `Then`, `And`, `But`, `Before`, `After`, `BeforeStep`, `AfterStep`, `BeforeAll`, `AfterAll`, `ParameterType`, `DataTableType`, `DocStringType`…. |
-| `dagger` | 9556 | lifecycle | no (root mark) | detect `dagger`; attributes `Provides`, `Binds`, `BindsOptionalOf`, `Multibinds`, `ContributesAndroidInjector`. Fixture f5: `w.M.prov` root `dagger:attribute`. |
-| `guice` | 9579 | lifecycle | no | detect `com.google.inject`; attributes `Provides`, `ProvidesIntoSet`, `ProvidesIntoMap`, `ProvidesIntoOptional`, `Inject`. |
-| `eventbus` | 9602 | lifecycle | no | detect Guava/greenrobot eventbus; attribute `Subscribe`. |
-| `gradle-task` | 9619 | lifecycle | no | detect `org.gradle.api`; attributes `TaskAction`, `Input*`, `Output*`, `Nested`, `Classpath`…. |
-| `spring-batch` | 9901 | queue | yes | detect `org.springframework.batch`; listener attributes (`BeforeStep`, `AfterChunk`, `OnReadError`…); bases `Tasklet`, `ItemProcessor`, `ItemReader`, `ItemWriter`, `ItemStream*`, `StepEx…`; methods `execute`, `process`, `read`, `write`, `open`, `update`, `close`, …. |
-| `spring-integration` | 10017 | queue | no | **gap only**. |
-| `jpa-lifecycle` | 10059 | lifecycle | no | detect `jakarta.persistence`/`javax.persistence`; attributes `PrePersist`, `PostPersist`, `PreUpdate`, `PostUpdate`, `PreRemove`, `PostRemove`, `PostLoad`. |
-| `android-compose` | 10322 | lifecycle | no | **gap only**: `setContent { }` roots are lambdas. |
-| `compose` | 11278 | lifecycle | no (root mark) | detect `androidx.compose`, `org.jetbrains.compose`, `androidx.activity.compose`; attribute `Composable`. Fixture f5: `w.Screen`, `w.Inner` rooted by `compose:attribute`. |
-| `ktor-client` | 11299 | lifecycle | yes (none minted) | **gap only**. |
+| id | kind | node | trigger |
+| --- | --- | --- | --- |
+| `spring` | network | yes | detect `org.springframework.web`/`.boot`; attributes `RequestMapping`, `GetMapping`, `PostMapping`, `PutMapping`, `DeleteMapping`, `PatchMapping`. Fixture f5: `<framework-entry>::network::spring::GetMapping("/x") -> w.Ctl.get`. |
+| `ktor` | network | yes | detect `io.ktor.server`/`routing`/`application`; since 0.15.1 (#26) registrars get/post/put/patch/delete/head/options/webSocket/sse/handle/onCall*; each trailing lambda becomes `handler_at_<line>`, bare verbs only in files importing `io.ktor.server`. Fixture: `ktor::get("/hi") -> w.handler_at_7 -> w.helperA`. |
+| `android-worker` | queue | yes | detect `androidx.work`; methods `doWork`, `startWork`, `createWork`, `onStopped`. Fixture f5: `<framework-entry>::queue::android-worker::w.W.doWork`. |
+| `android-broadcastreceiver` | network | yes | detect `android.content.BroadcastReceiver`, appwidget, glance, admin; method `onReceive`. |
+| `android-jobservice` | queue | yes | detect `android.app.job`; methods `onStartJob`, `onStopJob`. |
+| `android-service-bind` | network | yes | detect Service/IntentService/LifecycleService/…; methods `onBind`, `onUnbind`, `onRebind`. |
+| `android-service-start` | network | yes | same detect; methods `onStartCommand`, `onHandleIntent`, `onHandleWork`. |
+| `android-activity` | lifecycle | no | detect Activity/appcompat/activity/fragment/flutter; **gap only**, nothing enumerated. Fixture f3 shows it under "seen, no rules". |
+| `android-fragment` | lifecycle | no | **gap only**. |
+| `android-service` | lifecycle | no | **gap only**. |
+| `android-contentprovider` | network | yes (none minted) | **gap only**. |
+| `android-application` | lifecycle | no | **gap only**. |
+| `aws-lambda` | network | yes | detect `com.amazonaws.services.lambda`; base types `RequestHandler`, `RequestStreamHandler`; method `handleRequest`. Fixture f5: `…aws-lambda::w.H.handleRequest`. Test `aws-lambda/kotlin` (crates/cgg/tests/frameworks.rs:1186). |
+| `azure-functions` | network | yes | detect `com.microsoft.azure.functions`; attribute `FunctionName`. Test `azure-functions/kotlin` (frameworks.rs:1307). |
+| `gcp-functions` | network | yes | detect `com.google.cloud.functions`; bases `HttpFunction`, `BackgroundFunction`, `CloudEventsFunction`, `RawBackgroundFunction`, `TypedFunction`; methods `service`, `accept`, `apply`. Test `gcp-functions/kotlin` (frameworks.rs:1325). |
+| `junit` | **test** | yes | see §11. |
+| `kotlinx-coroutines` | lifecycle | no | **gap only**: coroutine bodies are lambdas. |
+| `kotlin-runtime` | lifecycle | no | detect `kotlin`, `kotlinx`, `java` (fires on almost every file); **gap only**: `init {}`, accessors, `operator fun`, `toString`/`equals`/`hashCode`, delegates, `::` refs. Fixture f1 lists it under "seen, no rules". |
+| `jmh` | **test** | yes | detect `org.openjdk.jmh`, `kotlinx.benchmark`; attributes `Benchmark`, `Setup`, `TearDown`. |
+| `cucumber` | **test** | yes | detect `io.cucumber`, `cucumber.api`; attributes `Given`, `When`, `Then`, `And`, `But`, `Before`, `After`, `BeforeStep`, `AfterStep`, `BeforeAll`, `AfterAll`, `ParameterType`, `DataTableType`, `DocStringType`…. |
+| `dagger` | lifecycle | no (root mark) | detect `dagger`; attributes `Provides`, `Binds`, `BindsOptionalOf`, `Multibinds`, `ContributesAndroidInjector`. Fixture f5: `w.M.prov` root `dagger:attribute`. |
+| `guice` | lifecycle | no | detect `com.google.inject`; attributes `Provides`, `ProvidesIntoSet`, `ProvidesIntoMap`, `ProvidesIntoOptional`, `Inject`. |
+| `eventbus` | lifecycle | no | detect Guava/greenrobot eventbus; attribute `Subscribe`. |
+| `gradle-task` | lifecycle | no | detect `org.gradle.api`; attributes `TaskAction`, `Input*`, `Output*`, `Nested`, `Classpath`…. |
+| `spring-batch` | queue | yes | detect `org.springframework.batch`; listener attributes (`BeforeStep`, `AfterChunk`, `OnReadError`…); bases `Tasklet`, `ItemProcessor`, `ItemReader`, `ItemWriter`, `ItemStream*`, `StepEx…`; methods `execute`, `process`, `read`, `write`, `open`, `update`, `close`, …. |
+| `spring-integration` | queue | no | **gap only**. |
+| `jpa-lifecycle` | lifecycle | no | detect `jakarta.persistence`/`javax.persistence`; attributes `PrePersist`, `PostPersist`, `PreUpdate`, `PostUpdate`, `PreRemove`, `PostRemove`, `PostLoad`. |
+| `android-compose` | lifecycle | no | **gap only**: `setContent { }` roots are lambdas. |
+| `compose` | lifecycle | no (root mark) | detect `androidx.compose`, `org.jetbrains.compose`, `androidx.activity.compose`; attribute `Composable`. Fixture f5: `w.Screen`, `w.Inner` rooted by `compose:attribute`. |
+| `ktor-client` | lifecycle | yes (none minted) | **gap only**. |
 
 Helper tables (rules.rs, after line ~27650):
 
@@ -358,11 +357,11 @@ Missing compared with Java:
 
 ## 11. Test harness entries
 
-- **`junit`** (rules.rs:7523, kind `test`):
+- **`junit`** (kind `test`):
   - detect `org.junit`, `kotlin.test`, `junit.framework`;
   - attributes `Test`, `BeforeTest`, `AfterTest`, `BeforeClass`, `AfterClass`, `ParameterizedTest`, `RepeatedTest`, `TestFactory`, `TestTemplate`, `BeforeEach`, `AfterEach`, `BeforeAll`, `AfterAll`, `Before`, `After`, `Ignore`.
   - It mints one harness node `<framework-entry>::test::junit` with `entry` edges to each case. Fixture f5: `junit -> w.CtlTest.setUp`, `junit -> w.CtlTest.works`. Dead-code roots: `framework:test-harness`, kind `test-entry`.
-- **`jmh`** (rules.rs:9473) and **`cucumber`** (rules.rs:9549) are also kind `test` (annotation based); since WS24 so are Kotlin `testng` and `caliper`, and `junit` also matches the JUnit 3 `TestCase` base with `test*`/`setUp`/`tearDown`.
+- **`jmh`** and **`cucumber`** are also kind `test` (annotation based); since WS24 so are Kotlin `testng` and `caliper`, and `junit` also matches the JUnit 3 `TestCase` base with `test*`/`setUp`/`tearDown`.
 - **Annotation vs naming**: all Kotlin test rules are annotation based. The built-in name rule `is_test_name` falls to the default `test_` / `Test` prefix for Kotlin (deadcode/roots.rs:975-988). Kotlin backtick names (`` fun `does a thing`() ``) without `@Test` are not tests (fixture f5: `` w.CtlTest.`backtick name` `` reported).
 - **Built-in `TEST_ATTRS`** includes `Test` (roots.rs:211-225), so `@Test` is also a `builtin:test-attr` root without the junit import.
 - **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: Python/PHP/Ruby only (rules.rs `TEST_CLASS_MEMBERS_ARE_ROOTS`). Kotlin test-class helpers stay reportable (fixture f5: `w.CtlTest.helperT`).
@@ -399,7 +398,6 @@ Unresolved-doubt handling is generic: `no-unresolved-site-with-name` appears on 
 
 Not supported:
 
-- Operator functions (`plus`, `invoke`, `get`, `componentN`) are reported dead even when used by syntax (fixture f3: `d.MyAct.plus` reported while `a + a` is written in `main`).
 - `::ref` targets were reported dead in 0.11.0 (fixture f3 `byRef`); since WS26 a callable reference credits its target (§03).
 - `exports`: Kotlin has no export records. Public API is reflected only through visibility.
 
@@ -451,48 +449,32 @@ None. Kotlin is not in `dynuse.rs`'s `REFLECTIVE` table, which covers Python, Ru
 
 From code comments, rule gaps and the CHANGELOG:
 
-- Primary-constructor properties were not receiver types in 0.11.0 (CHANGELOG.md:709; fixture f7); fixed in 0.11.1 (§05).
-- Kotlin is not linked to Java in mixed trees (CHANGELOG.md:263-264; lang_family.rs:32; fixture f9).
 - Coroutine bodies and lambdas have no nodes (`kotlinx-coroutines` gap), except trailing lambdas passed to a registrar verb (Ktor routes), which are minted as `handler_at_<line>`. `::` references are value refs since WS26.
-- `init {}`, companion initialisers, property accessors, `operator fun`, `by` delegates and `toString`/`equals`/`hashCode` are invoked by syntax (`kotlin-runtime` gap). Operators are still open (`a + b` gives no `plus` edge). Whether `init {}` was ever a real gap is unverified: its calls are attributed to the class constructor node (0.15.1 fixture: `u.Ini -> u.helperI` high).
-- The Ktor client, Compose `setContent {}` and Spring Integration are gaps. Ktor routes are entries since 0.15.1, with trailing lambdas minted as `handler_at_<line>` (#26). The Android lifecycle rules match by supertype since WS24, and the stale "does not record class supertypes" prose is gone (§10).
-- `bare_call_reaches` deliberately leaves Kotlin's bare-call scope unrestricted (cross_file.rs:~4676-4690).
+- The Ktor client and Spring Integration are gaps (§10).
 
 Found while cataloguing (fixtures):
 
-- Fixed (WS28): call sites carry arity, and overloads narrow by it (§06).
-- A same-file bare member call is refused as `ambiguous-in-file` when another class in the file declares the same name (f2).
-- Import aliases of objects or object members do not resolve: `import …Fmt as F; F.fmt()`, `import u.Q.qf as aliased` (f1, f8).
-- `Op.Factory.create()` through a **named** companion is unresolved, although `Op.create()` resolves (f8).
-- Fixed (WS35): declared return types type locals and chains (§05).
 - Lambda parameters, smart casts and `by lazy` properties are untyped (f7, f10).
-- Operators, infix calls, `invoke`, indexing and destructuring produce no edges (f1, f8).
 - `external` is not recorded, so there is no JNI FFI classification (f5). `override` is recorded since WS20 (§12).
-- Interfaces get a constructor node (f1, f2; still so in 0.13.3). Interface members are `abstract` since WS22.
 - Nested local functions and object-expression members are QN'd at the enclosing scope, which allows QN collisions (f2).
-- In a packaged file, top-level functions are `InherentMethod` (kind `method`), not `FreeFunction` (f1; cross_file.rs:3929-3932).
 - `.kts` script top-level statements are `no-enclosing-callable` (f8).
 - No `*IT.kt`/`androidTest` test-path recognition (testfile.rs:103).
 - No reflection or `dynuse` screens (dynuse.rs:26-55).
-- Grammar: a one-line nested class body marks the file `parse_status: error` (bisect fixture). A newline before `(` can merge two statements into one call (f1 L59/60). In 0.13.3 fixture `lang-docs/kotlin/f2`, a one-line `class Op { companion object Factory { fun create() {} } }` lost the class: its member became `u.create` and no `u.Op` node was made; written over several lines it is `u.Op.create`. Still so at 0.17.0 for a top-level class: `class A { fun f(x: Int) {} fun f(s: String) {} fun g() { f(1) } }` on one line is `parse_status: error` and yields `A`, `A.f` (one overload) and a top-level `g` (fixture `docs-fx/c/kotlin/oneline`). Since 0.17.1 `parse_source` writes `;` for the blank between a `}` and a declaration on the same line (which the grammar rejects though Kotlin needs no separator), so that file yields `A`, both `A.f` overloads and `A.g`, and `A.g -> A.f` binds the set at medium (`overloads`); `parse_status` is still `error` (re-run of `docs-fx/c/kotlin/oneline`; test `kotlin_members_on_one_line_without_separators_are_extracted`). The one-line `companion object` class still loses `u.Op` (fixture `target/scratch/fx0171docs/kt3`), and `fun f() = 1 fun g()` (an expression body, no `}`) on one line is not separated.
-- `--property-edges` misses a Kotlin `get()` written on its own line (§02).
-
-Ignored tests: none for Kotlin; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).
 
 ## Summary scorecard
 
 | section | support | note |
 | --- | --- | --- |
 | 01. Detection & parsing | partial | `.kt`/`.kts` only; no shebang or content detection; the one-line top-level object misparse is repaired, but other grammar quirks remain |
-| 02. Callables extracted | partial | functions, members, class-as-constructor, extensions; data-class members synthetic since 0.15.0; no accessors, lambdas (except registrar trailing lambdas), init blocks or script bodies; local and anonymous-object functions lose their owner |
-| 03. Call-site forms | partial | bare, chained, cast and constructed receivers, generics, scope-function receivers, arity and `::` value refs; no operators, infix calls or registrar args |
-| 04. Imports & module resolution | partial | JVM imports, star imports, external-head refusal, extension imports; aliases of objects fail; no Java↔Kotlin linking |
+| 02. Callables extracted | partial | functions, members, class-as-constructor, extensions; data-class members synthetic since 0.15.0; no accessors, lambdas (except registrar trailing lambdas) or script bodies; local and anonymous-object functions lose their owner |
+| 03. Call-site forms | partial | bare, chained, cast and constructed receivers, generics, scope-function receivers, arity and `::` value refs; operators and infix calls on typed receivers; no registrar args |
+| 04. Imports & module resolution | partial | JVM imports, star imports, external-head refusal, extension imports; Java, Groovy and Scala classes |
 | 05. Type inference & receiver typing | partial | params, declared and constructed locals, class-scoped and constructor properties, call results by declared return type, casts, enclosing params in lambdas; no lambda params or smart casts |
-| 06. Inheritance, dispatch & overloading | partial | bases recorded, super, inherited members, extensions, inheritance fan-out (package-resolved bases, arity pruning since 0.16.1), arity narrowing; same-file member ambiguity |
+| 06. Inheritance, dispatch & overloading | partial | bases recorded, super, inherited members, extensions, inheritance fan-out (package-resolved bases, arity pruning since 0.16.1), arity narrowing |
 | 07. Scoping & shadowing | full | locals table, shadowed-by-local, lexical narrowing; positional and conditional shadowing n/a |
 | 08. Macros, preprocessor & codegen | n/a | no macros; data-class members synthesised; kapt/KSP codegen not modelled |
-| 09. FFI & cross-language links | partial | descriptor, JS export, React Native, Flutter channel and client-server links; `external fun` (JNI) not classified; no Java interop |
-| 10. Frameworks & entry points | partial | 84 rules (Spring family, Android incl. lifecycles by supertype, Lambda, Azure, GCP, Micronaut, JAX-RS, Compose and Dagger roots); Ktor routes enumerate (trailing lambdas); coroutines, Compose `setContent`, Ktor client gap-only |
+| 09. FFI & cross-language links | partial | descriptor, JS export, React Native, Flutter channel and client-server links; `external fun` (JNI) not classified |
+| 10. Frameworks & entry points | partial | Spring family, Android incl. lifecycles by supertype, Lambda, Azure, GCP, Micronaut, JAX-RS, Compose and Dagger roots; Ktor routes enumerate (trailing lambdas); coroutines and Ktor client gap-only |
 | 11. Test harness entries | partial | JUnit (incl. JUnit 3 base), kotlin.test, TestNG, JMH, Caliper and Cucumber; Kotest and Spek 2 specs by constructor; no TestRole tagging |
 | 12. Dead-code analysis | partial | visibility, attributes and value refs full; findings capped medium (no dispatch model); `override` gives external-contract evidence |
 | 13. Builtins & stdlib tables | partial | 304-name stdlib list; run/apply/with tables; no implicit packages or wrapper tables |

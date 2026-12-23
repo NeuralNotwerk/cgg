@@ -1,5 +1,7 @@
 # 04. Imports & module resolution
 
+> **After 0.21.0 (2026-12-22).** Only the **Parity gaps** items that changed since 0.21.0 were re-run on fixtures; closed gaps keep their number. The cells and the notes under the matrix are the snapshots dated below.
+>
 > **0.17.1 (`integrate/0171`, 2026-12-08).** Starlark labels, Julia `using`/selected/aliased imports, Scala explicit-import receivers, QL types and modules named apart from their files, and the new scoped-import forms (C#, PHP, Perl, Clojure, F#, QL; Python class bodies, JS/TS assigned `require`, Lean `section`/`namespace`) — see the rows and the scoped-import table. Only the cells and notes named were re-checked, against the 0.17.1 commits, their tests and fixtures under `target/scratch/fx0171docs/`.
 >
 > **Re-checked against 0.17.0 on 2026-12-08.** Three 0.16.1 fixes and the new QL row were checked with fixtures under `target/scratch/docs-fx2/m0105/` run through the 0.17.0 binary (cited as **fx17:…**). (1) *Imports scoped to a function or block* (see the section below the matrix): every row of `crates/cgg/tests/scoped_imports.rs` (Python, Rust, Scala, Elixir, JavaScript, TypeScript, Lua, OCaml, C++, Fortran, Zig, PowerShell, Lean) was re-run through the binary from its own source text (fx17:`scoped/<lang>`, all pass), plus `ex5` (Elixir, two modules in one file) and `f90` (Fortran, two modules in one file). (2) *C-family include-root ranking*: fx17:`inc/{c,cpp,m}`. (3) *Go `vendor/` binding*: fx17:`govend`. No cell verdict changed; the notes of rows 1, 2, 4–6, 9, 10, 15, 18, 20, 21, 26, 28, 31, 32 and 46 and parity gap 15 were updated. Row 49 (QL) is new: fixtures `ql`, `ql03`, `ql04`, and `ql-codeql` `java/ql/lib` (30795091). Earlier notes follow.
@@ -162,10 +164,7 @@ Every cell comes from the language doc's section 04 unless a fixture or code lin
 
 Ranked by how many languages a gap affects and how many wrong or high edges it produces. Effort: S is under a day and local to one arm or function, M is a few days or a new resolver path, L is a cross-cutting design change.
 
-1. **Include-style imports bind an arbitrary same-named copy at `high` in every non-C language.** *Fixed in 0.11.1 (CHANGELOG: "Include-style imports bound an arbitrary same-named copy at `high`"); 0.13.3 fixtures m04/{bash,rb,r,sol,cm} bind the named copy. Remaining at 0.13.3: a PowerShell backslash path binds every copy at `medium`, and a Starlark `:x.bzl`/`//:x.bzl` label binds nothing (fx m04/star3; fixed in 0.17.1, Starlark labels are read from the workspace root and package). The 0.11.0 finding follows.* The languages are bash, ruby, r, powershell, solidity, starlark and cmake, and probably nix, lua (legacy reach) and perl `require`, which are unverified.
-   - *Comparable:* the C family scopes these sites with `c_include_copies` (cross_file.rs:5712-5744). Every other language takes `lookup_with_reexports(lang, qn, by_qn, …)` (cross_file.rs:5746), and `by_qn` "keeps an arbitrary one". These languages' QNs are bare names, so the lookup cannot tell the copies apart.
-   - *Evidence:* fixture `wc`. Each language had `main` importing `lib/X` with a decoy copy in `zz/`. In all four languages tested, the edge went to `zz/`'s copy at **high**, resolver `cross-file:imports`: `main@main.rb -> dup_fn@zz/two.rb`, `mainr@main.R -> dupr@zz/u2.R`, `Main@main.ps1 -> Get-Dup@zz/h2.ps1` and `C.m@C.sol -> dsol@zz/B.sol`. After renaming `zz/` to `aa/` (fixture `wc2`), all four bound `lib/`, the right file. So the choice is the path-sorted last copy, and it has nothing to do with the import.
-   - *Fix:* have `collect_include_defs` record `(qn, FileId)`, or generalise `c_include_copies` to any include-style kind. **S–M.**
+1. **Include-style imports bind an arbitrary same-named copy at `high` in every non-C language.** Closed: every include-style import binds the named copy, PowerShell backslash paths included.
 
 2. **External-module refusal is limited to 9 languages.** `heads.rs:660-671` covers python, javascript, typescript, go, java, kotlin, scala, csharp and cpp. Six more have an in-resolver equivalent: rust (step 4c), php (`PhpIndex`), dart, zig and elixir (`libscope`), and lua (`modules.rs`).
    - *Missing where the concept clearly exists:*
@@ -179,22 +178,16 @@ Ranked by how many languages a gap affects and how many wrong or high edges it p
    - CMake recursion passes the raw path without the `.cmake` retry (cmake.md t8).
    - *Comparable:* C, C++, ObjC and Erlang `-include` are transitive to depth 8. **S.**
 
-4. **Module-qualified calls never resolve in OCaml, Julia, Haskell, Swift and F#**, and in F# only when there is an `open` plus a stem match. *F# fixed in 0.11.2 (`LibIndex::resolve_fsharp`, fx m04/fs). OCaml `B.foo`, Haskell `Q.foo` and Julia `A.fa()` still make no edge at 0.13.3 (fx m04/{ml,hs,jl}).*
-   - *Comparable:* Elixir (`resolve_elixir`), Clojure (`alias/f` exact, high), Erlang (`m:f` exact), Lua, Python and Go all bind `M.f` in the named module.
-   - *Evidence:* ocaml.md §04 (`B.foo` lands in the external bucket, "the dominant OCaml call form"), julia.md §04/§03 (`A.fa(3)`), haskell.md §04 (qualified sites never emitted), swift.md f13 (`Helpers.util()`) and fsharp.md f3/f9.
-   - The root cause is shared: these plugins' QNs do not carry the module (§02). **M–L.**
+4. **Module-qualified calls never resolve in OCaml, Julia, Haskell, Swift and F#** Closed for F#, OCaml, Julia and Haskell (`import qualified`). Swift `Module.f()` does not bind.
 
-5. **No JVM (or C#/F#, or JS/TS) language family.** `lang_family.rs:32-34` is commented out, so Java↔Kotlin↔Scala↔Groovy and C#↔F# calls in one tree never link.
-   - *Comparable:* C/C++/ObjC has a family with qualified-name retry (cross_file.rs:7363-7371).
-   - *Evidence:* java.md f8, kotlin.md f9 and scala.md f6. In scala.md f6 the Java methods became dead-code findings. **M.**
+5. **No JVM (or C#/F#, or JS/TS) language family.** Calls between Java, Kotlin, Groovy and Scala classes bind by typed receiver, construction or static import after 0.21.0 (`jvm_calls`), except members a Scala class inherits. C# ↔ F# and JS ↔ TS calls do not link.
 
 6. **Selective import lists are ignored, which gives wrong or over-broad edges.**
    - Haskell `hiding` binds the hidden name at **high** (haskell.md f2).
    - Erlang `-import(M,[f/1])` is arity-blind (erlang.md f1, f3).
    - Clojure `:refer` is ignored (clojure.md p3).
    - Elixir `only:`/`except:` are ignored (cross_file.rs:2066-2071).
-   - Fortran `only:`, the Starlark symbol list, Solidity `{A as B}`, Perl Exporter `@EXPORT`/`qw()`, Lean `open A (x)`/`hiding`, Julia `import A: f` (not even recorded) and R `@importFrom`/`box::use` are not read either.
-   - PowerShell `Export-ModuleMember`/`FunctionsToExport` (export-side) is ignored too.
+   - Fortran `only:`, the Starlark symbol list, Solidity `{A as B}`, Perl Exporter `@EXPORT`/`qw()`, Lean `open A (x)`/`hiding` and R `@importFrom`/`box::use` are not read either.
    - *Comparable:* Python `from m import a`, Dart `show`/`hide` (refuses filtered names) and Scala selectors/`D => _` all honour the list. **M** total, S per language.
 
 7. **The step-1d gate is keyed on "has any import", not on language scoping** (cross_file.rs:6015-6030). Two failure directions:
@@ -203,16 +196,13 @@ Ranked by how many languages a gap affects and how many wrong or high edges it p
    - *Comparable:* Go (same-package, `go_same_package`), Erlang, OCaml, Starlark and Zig get bare-call scoping right. A per-language "global namespace" flag, or a same-target or same-module rule, is **M**.
 
 8. **Alias forms broken or unrecorded.**
-   - Groovy `import X as Y` records `Y = X` (groovy.rs:220).
-   - Scala renamed receivers `{Tools => T}; T.tool()` are not followed (scala.md f1). *Fixed in 0.17.1.*
-   - Kotlin object and member aliases bind nothing (kotlin.md f1, f8).
    - Solidity `import * as L`/`import "x" as L`: the alias is dropped (solidity.rs:126).
    - Nix `h = import ./x.nix`: the alias is always empty (nix.rs:199).
-   - Fortran renames, Julia `import A.f as g`, OCaml `module X = B`, Clojure `:as-alias`, R `box::use(alias = pkg)` and Lean `renaming` are also unhandled.
-   - *Comparable:* Python, JS/TS, Go, C#, Dart, Elixir, Lua and Zig aliases all bind high, as do Rust module aliases (`use m as a;`, reached as `crate::a::f`), C++ namespace aliases and F# `module U = …`. **S** per language.
+   - Clojure `:as-alias`, R `box::use(alias = pkg)` and Lean `renaming` are also unhandled.
+   - *Comparable:* Python, JS/TS, Go, C#, Dart, Elixir, Lua, Kotlin, Groovy, Scala, OCaml, Julia and Zig aliases all bind high, as do Rust module aliases (`use m as a;`, reached as `crate::a::f`), C++ namespace aliases and F# `module U = …`. **S** per language.
 
 9. **Manifest reading is limited to Rust, JS/TS, Go, Dart and Zig** (plugins/manifest.rs).
-   - Missing where a manifest names modules: Python (`pyproject`, which leaves the `py-setuptools-entrypoints` rule a declared gap at rules.rs:6900), Java/Kotlin/Groovy (Gradle/Maven), PHP (composer PSR-4), Solidity (`remappings.txt`/`foundry.toml`, solidity.md f5 unresolved), Elixir (umbrella `apps/*`), Swift (`Package.swift`), Haskell (`.cabal`), Julia (`Project.toml`), Erlang (`rebar.config`), PowerShell (`.psd1` `RootModule`), C# (`.csproj` `RootNamespace`), Zig (`build.zig.zon`) and Bazel (`MODULE.bazel`).
+   - Missing where a manifest names modules: Python (`pyproject`, which leaves the `py-setuptools-entrypoints` rule a declared gap at rules.rs), Java/Kotlin/Groovy (Gradle/Maven), PHP (composer PSR-4), Solidity (`remappings.txt`/`foundry.toml`, solidity.md f5 unresolved), Elixir (umbrella `apps/*`), Swift (`Package.swift`), Haskell (`.cabal`), Julia (`Project.toml`), Erlang (`rebar.config`), PowerShell (`.psd1` `RootModule`), C# (`.csproj` `RootNamespace`), Zig (`build.zig.zon`) and Bazel (`MODULE.bazel`).
    - **M** each. Solidity remappings and PHP PSR-4 have the most resolution impact.
 
 10. **`not-in-imported-module` coverage is uneven.**
@@ -223,13 +213,12 @@ Ranked by how many languages a gap affects and how many wrong or high edges it p
     - **S.**
 
 11. **The namespace and package record is missing or non-standard.**
-    - Groovy never writes `packages`, although Java and Kotlin do (groovy.md §04). That blocks gap 2's cheap fix.
     - Scala stores `scala-package` as an import record (heads.rs:126-140).
-    - PHP stores `kind: "package"` only, and braced namespaces are broken (php.rs:250-283).
-    - Elixir, Clojure, Haskell, OCaml, Lean, Smithy and Proto have namespaces that the resolver does not use for narrowing. Proto binds `a.Outer.Inner` to an unrelated `b.Inner` (proto.md c).
+    - PHP stores `kind: "package"` only.
+    - Elixir, Clojure, Haskell, Lean, Smithy and Proto have namespaces that the resolver does not use for narrowing. Proto binds `a.Outer.Inner` to an unrelated `b.Inner` (proto.md c).
     - **S–M.**
 
-12. **C++ `using namespace X;` / `using X::f;` and C++20 modules are not recorded** (no `using_directive` arm in cpp.rs). The C# `using`/`using static` equivalents are fully modelled. **S–M.**
+12. **C++ `using namespace X;` / `using X::f;` and C++20 modules are not recorded** Closed after 0.21.0 (C++20 modules are not read).
 
 13. **Descriptor languages ignore their own imports.**
     - Proto `import`, Smithy `use` (both copies bind in smithy.md f), and the OpenAPI/AsyncAPI `$ref` file part (a local `#/` binds another document's `Pet`, openapi.md a) are all unused.
@@ -244,10 +233,6 @@ Ranked by how many languages a gap affects and how many wrong or high edges it p
     - **S** each, by emitting the record.
 
 15. **Single-language parse defects in import forms**, each **S**:
-    - C# `global using static` (csharp.rs:428, heads.rs:875; fixture f10).
-    - Groovy `import c.*` losing `*` (groovy.md f5).
-    - Python comma imports defeating framework detection (python.md f12).
-    - PowerShell backslash paths (powershell.md f2, f4).
     - Go external dot-import opening any-directory binding (cross_file.rs:4154-4158; go.md f14).
     - Lean current namespace not auto-opened (lean.md `imp/ns_same`).
     - *Fixed by 0.17.0:* Elixir imports file-scoped instead of module-scoped (elixir.md f5); fx17:`ex5`: `import M` in `defmodule A` gives `A::a -> M::f` high and no edge from a sibling `defmodule B`.

@@ -197,8 +197,8 @@ References are recorded only by `record()` (`lean.rs:512-587`). In term mode (`b
 ## 10. Frameworks & entry points
 
 - **Two marker-only rules (no import gate), since 0.14.0** (together with the fix "Lean attributes could never match a rule": `attribute_key` strips `@[`, `deadcode/roots.rs:355`). Tests `lean_export_and_extern_are_ffi_entries`, `lean_attribute_registered_declarations_are_not_dead` (`crates/cgg/tests/native_misc.rs:87, 99`).
-  - `lean-ffi` (`rules.rs:15321`, `TrustKind::Ffi`, `attributes: ["export","extern"]`, `node: true`): an entry node per `@[export]`/`@[extern]` declaration (§09).
-  - `lean-attributes` (`rules.rs:15343`, Lifecycle, `node: false`): root marks for `@[init]`, `@[implemented_by]`, `@[csimp]`, `@[command_elab]`, `@[term_elab]`, `@[tactic]`, `@[macro]` and `@[builtin_*]`.
+  - `lean-ffi` (`TrustKind::Ffi`, `attributes: ["export","extern"]`, `node: true`): an entry node per `@[export]`/`@[extern]` declaration (§09).
+  - `lean-attributes` (Lifecycle, `node: false`): root marks for `@[init]`, `@[implemented_by]`, `@[csimp]`, `@[command_elab]`, `@[term_elab]`, `@[tactic]`, `@[macro]` and `@[builtin_*]`.
   - There are no `member_sources_for`, `signature_methods_for`, `container_attributes_for` or `markup_kinds_for` entries for Lean.
 - **Registrar verbs**: not applicable. `ExtractCtx` supplies only `reference_sites` (the `implemented_by f` value reference, `lean.rs:77`).
 - **Benchmark coverage**: `lean-batteries` in `REPOS` (`scripts/benchmark.sh:95`), plus the framework apps `app-leancopilot-lean` (`lean-ffi`) and `app-loogle-lean` (`lean-attributes`, `lean-ffi`) (benchmark.sh:326-327). README benchmark row: Batteries, 2,335 callables, 7,472 edges, 59% (not re-checked at 0.15.1).
