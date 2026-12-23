@@ -478,7 +478,8 @@ fn route_objects_carry_their_method_and_plugins_their_prefix() {
         ("hapi::route(\"/any\")", "any"),
         ("fastify::get(\"/v1/a\")", "aH"),
         ("fastify::route(\"GET /v1/b\")", "bH"),
-        ("fastify::get(\"/c\")", "cH"),
+        ("fastify::get(\"/x/c\")", "cH"),
+        ("fastify::get(\"/y/c\")", "cH"),
     ] {
         assert!(has(&e, &format!("network::{n}"), t), "{n} -> {t}: {e:?}");
     }

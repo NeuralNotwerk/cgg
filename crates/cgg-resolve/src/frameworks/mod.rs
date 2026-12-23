@@ -7150,10 +7150,8 @@ fn match_registrars(
             continue;
         }
         let own_router = router.is_some_and(|r| r == rule.id);
-        if !own_router
-            && rules::verbs_need_own_router(&rule.id, &rule.language)
-            && !names_receiver(rule, &r.context)
-        {
+        let needs_router = rules::verbs_need_own_router(&rule.id, &rule.language);
+        if needs_router && !own_router && !names_receiver(rule, &r.context) {
             continue;
         }
         // A package-function registrar (`lambda.Start`) is the rule's only
@@ -7489,7 +7487,7 @@ fn match_registrars(
             if AMBIGUOUS_VERBS.iter().any(|v| v.eq_ignore_ascii_case(verb))
                 && r.route.is_empty()
                 && !receiverless
-                && !own_router
+                && !(needs_router && own_router)
                 && !names_receiver(rule, &r.context)
                 && !(rules::routeless_in_framework_files(&rule.id, &rule.language)
                     && carries
