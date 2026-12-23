@@ -2765,6 +2765,13 @@ fn field_taint(value: &Value, field: Option<&str>) -> Taint {
     out
 }
 
+/// Whether an index segment is a literal string key (`["name"]`).
+fn is_named_key(segment: &str) -> bool {
+    segment
+        .strip_prefix('[')
+        .is_some_and(|key| key.starts_with(['"', '\'']))
+}
+
 fn is_boundary(text: &str, at: usize) -> bool {
     matches!(text.as_bytes().get(at), Some(b'.') | Some(b'['))
 }
@@ -6446,7 +6453,13 @@ impl<'e, 'a> Frame<'e, 'a> {
                 && let Some(slot) = self.env.get(&format!("{ancestor}[*]"))
             {
                 found = true;
-                value.taint.union(&slot.taint);
+                // Which key it sits under is lost: a named read of a `held`
+                // label written under any other is not known to see it.
+                let mut taint = slot.taint.clone();
+                if is_named_key(next) {
+                    taint.retain(|label| !label.is_held());
+                }
+                value.taint.union(&taint);
             }
         }
         value.fields = below(&self.env, key)
@@ -10265,7 +10278,13 @@ impl<'e, 'a> Frame<'e, 'a> {
                 let Some(arg) = args.at(position) else {
                     continue;
                 };
-                let taint = arg.value.whole();
+                // The receiver's own value; what a field of it holds is not
+                // handed over.
+                let taint = if position == RECEIVER {
+                    arg.value.all()
+                } else {
+                    arg.value.whole()
+                };
                 if taint.is_empty() {
                     continue;
                 }
