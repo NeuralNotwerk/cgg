@@ -5500,7 +5500,13 @@ pub fn resolve(
                     // TypeScript (WS28), read the whole set even when the
                     // count is unknown (named arguments, a spread): every
                     // overload is a candidate then, never the one the
-                    // index happened to keep.
+                    // index happened to keep. Clang's `overloadable` C
+                    // functions are read as C++'s.
+                    let set_lang = if lang == "c" && clang_overloads(graph, &cids) {
+                        "cpp"
+                    } else {
+                        lang.as_str()
+                    };
                     let cids = if (r.arity.is_some()
                         || matches!(
                             lang.as_str(),
@@ -5511,8 +5517,7 @@ pub fn resolve(
                                 | "typescript"
                                 | "solidity"
                         ))
-                        && crate::type_hints::OVERLOAD_ARITY_LANGS
-                            .contains(&lang.as_str())
+                        && crate::type_hints::OVERLOAD_ARITY_LANGS.contains(&set_lang)
                     {
                         let mut all: Vec<CallableId> = Vec::new();
                         for c in &cids {
@@ -5536,7 +5541,8 @@ pub fn resolve(
                     } else {
                         cids
                     };
-                    let cids = narrow_by_arity(graph, &lang, r.arity, cids, &signatures);
+                    let cids =
+                        narrow_by_arity(graph, set_lang, r.arity, cids, &signatures);
                     narrow_by_labels(graph, &lang, &r.arg_labels, cids)
                 });
                 // The labels leaving only the caller itself, behind another
@@ -11863,6 +11869,19 @@ fn qn_carries_module(lang: &str) -> bool {
             | "objc"
             | "rust"
     )
+}
+
+/// Whether every candidate is a C function under Clang's
+/// `__attribute__((overloadable))`.
+fn clang_overloads(graph: &Graph, cids: &[CallableId]) -> bool {
+    !cids.is_empty()
+        && cids.iter().all(|c| {
+            graph.callables.get(c).is_some_and(|n| {
+                n.attributes
+                    .iter()
+                    .any(|a| a == cgg_core::stdlib::C_OVERLOADABLE)
+            })
+        })
 }
 
 /// Whether every candidate is one method's overloads: an overloading

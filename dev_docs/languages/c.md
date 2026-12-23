@@ -196,7 +196,7 @@ Not applicable to C, which has no classes, inheritance or overloading. Specifica
 - **Invocations inside function bodies are never expanded** (by design, c_macro.rs:9-11). Fixture f12: `REGISTER2(inside)` inside `main` → `inside` is not credited and is reported dead.
 - **A `;`-less invocation before a `static` function goes uncredited.** Fixture f12, first variant: `REGISTER(handler)` followed by `static void inside(void)`. The macro is not credited (`REGISTER` reported dead), and `inside`'s span and `signature_hint` start at the invocation (`"REGISTER(handler) static void inside(void)"`, `start_line` 3).
 - **Calls inside a `#define` body are not recorded** (§03; fixture f6: `do_log` is not reached via `LOG`).
-- **Object-like macros are not followed** (§04/§05). Fixture f6: `#define ALLOC my_alloc` then `ALLOC(3)` → `ALLOC` lands in the `external` bucket, and `my_alloc` is not reached.
+- **Object-like macros that name one function are followed** (0.22.2; `c_macro/body_calls.rs`): `#define ALLOC my_alloc` then `ALLOC(3)` calls `my_alloc`, at `high` when the tree holds one unconditional `#define` of the name and `medium` otherwise. Any other object-like macro is not followed (§04/§05).
 - **`#if`/`#ifdef` are not evaluated.** Both branches are parsed (fixture f9: `#if 0` content is live). Alternatives are reconciled by `preproc_branches` in the caller's own file (§07) and by `c_include_copies` across files (§04).
 - **Templates, quote/unquote**: not applicable.
 

@@ -202,6 +202,7 @@ extern int var __attribute__((alias(\"other_var\")));
             "b.c",
             "#include \"libc.h\"
 void use(void) { nap(1); direct(1); typed(1); twice(1); }
+int main(void) { use(); return 0; }
 ",
         ),
     ]);
@@ -259,6 +260,46 @@ int two(void) { return g(1); }
     let two: Vec<_> = e.iter().filter(|(s, _, _)| s == "two").collect();
     assert_eq!(two.len(), 2, "{e:?}");
     assert!(two.iter().all(|(_, d, c)| d == "g" && c == "medium"));
+}
+
+#[test]
+fn a_header_s_overloads_are_told_apart_too() {
+    let (_dir, g) = tree(&[
+        (
+            "simd.h",
+            "#define OV static __inline__ __attribute__((overloadable))
+OV int add(int a) { return a; }
+OV int add(int a, int b) { return a + b; }
+OV int neg(int a) { return a; }
+OV int neg(float a) { return 1; }
+",
+        ),
+        (
+            "m.c",
+            "#include \"simd.h\"
+int one(void) { return add(1); }
+int two(void) { return neg(1); }
+",
+        ),
+    ]);
+    let sig = |k: &str| {
+        let c = &g["callables"];
+        g["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| c[e["src"].as_str().unwrap()]["simple_name"] == k)
+            .map(|e| {
+                let text = &c[e["dst"].as_str().unwrap()]["signature_hint"];
+                (
+                    text.as_str().unwrap().contains("int b"),
+                    e["confidence"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sig("one"), [(false, "high".to_string())]);
+    assert_eq!(sig("two"), vec![(false, "medium".to_string()); 2]);
 }
 
 #[test]
@@ -334,4 +375,67 @@ fn a_symbol_list_implements_nothing() {
     };
     assert!(!asm("far") && !asm("near") && asm("code"));
     assert!(has(&g, "use", "near", "high"), "{:?}", edges(&g));
+}
+
+/// The library file that includes `codec.h` sits in `lib/a`, whose own file
+/// `extra` holds a `main` of some kind; `tool` is a program with a copy.
+fn codec_tree(extra: (&str, &str)) -> Value {
+    let (_d, g) = tree(&[
+        (
+            "src/run.c",
+            "#include \"io/codec.h\"\nint main(void) { return decode(1); }\n",
+        ),
+        (
+            "src/lib/a/io/codec.h",
+            "static int decode(int x) { return x; }\n",
+        ),
+        (
+            "src/tools/deep/er/io/codec.h",
+            "static int decode(int x) { return -x; }\n",
+        ),
+        ("src/lib/a/io/note.c", "int note(void) { return 0; }\n"),
+        extra,
+    ]);
+    g
+}
+
+fn decode_file(g: &Value) -> String {
+    let c = &g["callables"];
+    let e = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| c[e["dst"].as_str().unwrap()]["qualified_name"] == "decode")
+        .expect("an edge to decode");
+    let file = c[e["dst"].as_str().unwrap()]["file"].as_str().unwrap();
+    g["files"][file]["path"]
+        .as_str()
+        .unwrap()
+        .replace('\\', "/")
+}
+
+#[test]
+fn a_self_test_main_does_not_make_a_program_directory() {
+    let own = "src/lib/a/io/codec.h";
+    for extra in [
+        (
+            "src/lib/a/io/parse.c",
+            "int parse(void) { return 1; }\n#ifdef SELF_TEST\nint main(void) { return parse(); }\n#endif\n",
+        ),
+        (
+            "src/lib/a/io/parse_test.c",
+            "int main(void) { return 0; }\n",
+        ),
+    ] {
+        let g = codec_tree(extra);
+        assert!(decode_file(&g).ends_with(own), "{}", extra.0);
+    }
+    // A program of its own still loses, whichever platform's `main` is built.
+    for text in [
+        "int main(void) { return 0; }\n",
+        "#ifdef _WIN32\nint wmain(void) { return 0; }\n#else\nint main(void) { return 0; }\n#endif\n",
+    ] {
+        let g = codec_tree(("src/lib/a/io/tool.c", text));
+        assert!(!decode_file(&g).ends_with(own), "{text}");
+    }
 }

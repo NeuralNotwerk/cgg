@@ -593,10 +593,9 @@ impl<'a> CWalker<'a> {
 
     fn record_call(&mut self, node: Node) {
         if let Some(mut r) = call_ref(node, self.source) {
-            // C has no overloads to narrow, but for Clang's.
-            if self.overloads.is_some() {
-                r.arity = node.child_by_field_name("arguments").map(argument_count);
-            }
+            // C has no overloads to narrow, but for Clang's, which a header
+            // may declare.
+            r.arity = node.child_by_field_name("arguments").map(argument_count);
             if !self.call_frames.is_empty() && r.receiver_hint.is_empty() {
                 let nesting = super::c_macro::arg_nesting(&self.call_frames, r.site_byte);
                 if !nesting.is_empty() {

@@ -293,8 +293,8 @@ struct Index<'a> {
 
 impl Index<'_> {
     /// The definition in effect at `byte`, through the includes that name
-    /// a file exactly; when those bring none, through the ones only one
-    /// file of the tree matches under some include root too.
+    /// a file exactly; when those bring none, through the ones a file of
+    /// the tree matches under some include root too.
     fn lookup(&self, file: usize, byte: u32, name: &str) -> Option<Binding> {
         let defs = self.names.get(name)?;
         [false, true].into_iter().find_map(|rooted| {
@@ -478,16 +478,45 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
             by_last.entry(last).or_default().push(i);
         }
     }
-    // The one file of the tree an `#include` path can name.
-    let under_a_root = |inc: &str| {
-        let inc = inc.trim_start_matches("./").trim_start_matches("../");
-        let last = Path::new(inc).file_name()?;
-        let mut hits = by_last
+    // The file of the tree an `#include` path names under some include
+    // root, and whether it is the only one that can be meant. Of several
+    // the nearest root's is taken, as the resolver ranks them: one that
+    // holds the includer first, then the fewest directories up and down.
+    // Two equally near name none.
+    let mut picked: HashMap<(&Path, &str), Option<(usize, bool)>> = HashMap::new();
+    let under_a_root = |dir: &Path, inc: &str| {
+        let suffix = inc.trim_start_matches("./").trim_start_matches("../");
+        let last = Path::new(suffix).file_name()?;
+        let hits: Vec<usize> = by_last
             .get(last)?
             .iter()
             .copied()
-            .filter(|&i| files[i].path.ends_with(inc));
-        hits.next().filter(|_| hits.next().is_none())
+            .filter(|&i| files[i].path.ends_with(suffix))
+            .collect();
+        if let [] | [_] = hits.as_slice() {
+            return hits.first().map(|&i| (i, true));
+        }
+        let depth = Path::new(suffix).components().count();
+        let mut ranked: Vec<((bool, usize, usize), usize)> = hits
+            .into_iter()
+            .filter_map(|i| {
+                let root = files[i].path.ancestors().nth(depth)?;
+                let common = dir
+                    .components()
+                    .zip(root.components())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let down = root.components().count() - common;
+                let up = dir.components().count() - common;
+                Some(((down > 0, up, down), i))
+            })
+            .collect();
+        ranked.sort_unstable();
+        match ranked.as_slice() {
+            [a, b, ..] if a.0 == b.0 => None,
+            [a, ..] => Some((a.1, false)),
+            [] => None,
+        }
     };
     // `<lib/x.h>`, but not the toolchain's `<string.h>`.
     let is_rooted = |i: &cgg_core::ImportRecord| {
@@ -506,9 +535,18 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
                     let exact = quoted(i)
                         .then(|| paths.get(&normalize(&dir.join(&i.path))))
                         .flatten();
-                    let file = exact.copied().or_else(|| under_a_root(&i.path))?;
-                    let conditional =
-                        dirs.contains(&CMacroDirective::ConditionalInclude(i.site_byte));
+                    let (file, sole) = match exact {
+                        Some(file) => (*file, true),
+                        None => {
+                            (*picked
+                                .entry((dir, i.path.as_str()))
+                                .or_insert_with(|| under_a_root(dir, &i.path)))?
+                        }
+                    };
+                    // What a guess brings in may not be what is compiled.
+                    let conditional = !sole
+                        || dirs
+                            .contains(&CMacroDirective::ConditionalInclude(i.site_byte));
                     Some(Include {
                         file,
                         byte: i.site_byte,
@@ -573,7 +611,7 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
                 continue;
             }
             let mut reached = Reached::default();
-            expander.follow(at, &site.name, 0, &mut reached);
+            expander.follow_binding(at, &site.name, &binding, 0, &mut reached);
             let through_alias = binding
                 .choices()
                 .iter()
@@ -811,19 +849,29 @@ impl<'a> Expander<'a> {
     ) where
         'a: 'n,
     {
-        let binding = self.index.lookup(at.0, at.1, name);
-        let ids = match &binding {
-            None | Some(Binding::Undef) => {
-                if !out.calls.contains(&name) {
-                    out.calls.push(name);
-                }
-                return;
+        match self.index.lookup(at.0, at.1, name) {
+            Some(b) if !matches!(b, Binding::Undef) => {
+                self.follow_binding(at, name, &b, depth, out)
             }
-            Some(b) => b.choices(),
-        };
-        out.guessed |= !matches!(binding, Some(Binding::One(_)))
+            _ if out.calls.contains(&name) => {}
+            _ => out.calls.push(name),
+        }
+    }
+
+    /// [`Expander::follow`] for a name whose definition in effect is known.
+    fn follow_binding<'n>(
+        &self,
+        at: (usize, u32),
+        name: &'n str,
+        binding: &Binding,
+        depth: u8,
+        out: &mut Reached<'n>,
+    ) where
+        'a: 'n,
+    {
+        out.guessed |= !matches!(binding, Binding::One(_))
             || self.defined.get(name).is_none_or(|n| *n != 1);
-        for id in ids {
+        for id in binding.choices() {
             match *id {
                 MacroId::Call(f, i) => {
                     if !out.macros.contains(&(f, i)) {

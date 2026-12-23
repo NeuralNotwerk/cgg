@@ -715,6 +715,7 @@ APPS=(
 # Format: id|why no application was found
 APPS_UNVERIFIED=(
     "bash-builtins|roots the functions handed to trap, complete -F, bind -x and compdef without an entry node, so no application lists it (app-pyenv-bats uses trap); verified by crates/cgg/tests/everyday_calls.rs::bash_builtin_handlers_are_roots"
+    "postgres-ext|the corpus holds no PostgreSQL extension; measured on pgvector/pgvector (105 SQL functions entered); verified by crates/cgg/tests/c_aliases.rs::postgres_functions_are_called_by_the_server"
     "criterion-c|no corpus application writes Criterion (Snaipe) cases; verified by crates/cgg/tests/frameworks_c_test_macros.rs::criterion_cases_enter_by_suite_and_case"
     "gtest-environment|no corpus application in APPS derives testing::Environment; verified by crates/cgg/tests/frameworks_c_test_macros.rs::gtest_spellings_environments_listeners_and_using_bases"
     "gtest-listener|no corpus application in APPS writes a gtest event listener; verified by crates/cgg/tests/frameworks_c_test_macros.rs::gtest_spellings_environments_listeners_and_using_bases"
