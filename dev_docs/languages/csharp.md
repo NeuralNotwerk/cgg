@@ -326,10 +326,10 @@ There are 63 rules with `language: "csharp"` (rules.rs, 0.15.1). The table lists
 | `masstransit` | queue | N | `MassTransit` | base `IConsumer`, method `Consume` |
 | `blazor` | network | N | `Microsoft.AspNetCore.Components` | no matchers. Gap: the `@page` route is in markup |
 | `azure-functions` | network | N | `Microsoft.Azure.Functions.Worker`, `Microsoft.Azure.WebJobs` | attributes `Function`, `FunctionName`. Gap: trigger kind is on the first parameter and not read; every entry is `network` |
-| `wcf` | network | N | `System.ServiceModel`, `CoreWCF` | no matchers. Gap: `[OperationContract]` through `[ServiceContract]` interfaces |
+| `wcf` | network | N | `System.ServiceModel`, `CoreWCF` | attribute `OperationContract`: the implementations of the contract, `ClientBase<T>` proxies aside (0.22.2). Gap: which endpoints the configuration exposes |
 | `grpc-dotnet` | network | N | `Grpc.Core`, `Grpc.AspNetCore`, `Grpc.Net.Client` | base `$.$Base` (nested-base pattern, `Greeter.GreeterBase`; 0.14.0). No gap |
 | `xunit` | test | N | `Xunit` | attributes `Fact`, `Theory` (the gap text says the runner-built class, fixtures and `IAsyncLifetime` are not covered) |
-| `nunit` | test | N | `NUnit.Framework`, `NUnitLite` | no matchers. Gap: `[ValueSource]`, `[SetUpFixture]` |
+| `nunit` | test | N | `NUnit.Framework`, `NUnitLite` | no matchers. Gap: `[SetUpFixture]` |
 | `nunit-runner` | test | N | `NUnit.Framework` | attributes `Test/TestCase/TestCaseSource/Theory/SetUp/TearDown/OneTimeSetUp/OneTimeTearDown`; member sources `TestCaseSource`, `ValueSource` (type member `GetEnumerator`) |
 | `xunit-data` | test | N | `Xunit` | member sources `MemberData`, `ClassData` (type member `GetEnumerator`) |
 | `dotnet-serialization` | lifecycle | R | `System.Runtime.Serialization`, `Newtonsoft.Json` | attributes `OnDeserialized/OnDeserializing/OnSerialized/OnSerializing/OnError` |
@@ -372,7 +372,7 @@ Helper tables and their C# entries:
 - **`member_sources_for`**: `nunit-runner` (`TestCaseSource`, `ValueSource`) and `xunit-data` (`MemberData`, `ClassData`). These read string, `nameof(…)` and `typeof(T)` arguments.
   - Test: `xunit_and_nunit_sources_follow_nameof_and_typeof` (frameworks/mod.rs:6720).
   - Fixture f2: `[MemberData(nameof(Data))]` rooted `XTests.Data`, and `[TestCaseSource(nameof(Cases))]` rooted `NTests.Cases`.
-  - `[ValueSource]` sits on a parameter, and parameter attributes are not recorded (nunit gap; CHANGELOG.md:809).
+  - `[ValueSource]` sits on a parameter and is recorded as an attribute of the method's class (`rules::parameter_attributes_read`, 0.22.2). No other parameter attribute is.
 - **`signature_methods_for`**: no C# entries. Only `java-serialization` has any. C# deserialization constructors `(SerializationInfo, StreamingContext)` are not rooted (`csharp-runtime` gap).
 - **`container_attributes_for`**: no C# entries (Rust `impl` blocks only).
 - **`parameter_types_for`**: `aws-lambda` (`ILambdaContext` as last parameter).
@@ -411,7 +411,7 @@ Issues found while cataloguing:
 - **Not covered**:
   - xUnit test-class constructors and `IClassFixture<T>` fixture types (`xunit` gap)
   - `IAsyncLifetime.InitializeAsync`/`DisposeAsync` (only `DisposeAsync` is rooted, through `csharp-disposable`/`blazor-lifecycle` names)
-  - NUnit `[SetUpFixture]`, `[ValueSource]`
+  - NUnit `[SetUpFixture]`
   - FsCheck/CsCheck property tests
 
 ## 12. Dead-code analysis
@@ -438,7 +438,7 @@ Issues found while cataloguing:
   - **Mislabel**: `Proc : IExternal, IDisposable` reported the contract as `IDisposable`, the first outside ancestor (`find`, deadcode/mod.rs:520-523), not the `IExternal` the method implements.
   - **Gap**: an *implicit* interface implementation (`public void Tick()` in `class Proc : IExternal`) carries no marker, so it gets no contract evidence. It is medium only because it is public (fixture f2 `Proc.Tick`).
 - **`implemented-trait-surface`**: an interface or abstract member whose implementation is called (fixture f1: `IRunner.Run`, `Base.Abs` medium).
-- **`implicitly-invokable-kind`**: constructors and property accessors are never `high`. Fixture f1: every `Svc.Svc` constructor and every `get`/`set` came out medium. Destructors are excluded from findings entirely (deadcode/mod.rs:599-601; fixture f1: `~Svc` not reported).
+- **`implicitly-invokable-kind`**: constructors and property accessors are never `high`. Fixture f1: every `Svc.Svc` constructor and every `get`/`set` came out medium; since 0.22.2 an accessor whose property C# code uses by name is withheld (`property-used-by-name`). Destructors are excluded from findings entirely (deadcode/mod.rs:599-601; fixture f1: `~Svc` not reported).
 - **Reflection cap**: `name-collides-with-screened-site` from `dynuse` (section 15). Fixture f2: `Startup.ByReflection` medium after `GetMethod("ByReflection")`.
 - **`incoming-only-from-dead-code`**: medium (fixture f2: `Startup.Lambda`, `Ev.OnChanged`, `Cond.G`).
 - **`macro-generated`**: not applicable.
@@ -515,7 +515,7 @@ Each item below has evidence above.
 5. **Expression-bodied properties are not callables**. Their calls are `no-enclosing-callable` (fixtures f1, f9).
 6. **Local functions are owned by the type, not the enclosing method** (fixture f1).
 7. **File-scoped namespaces do not prefix qualified names** (fixture f1: `Program.Main`), so they are inconsistent with block-namespace files, and since 0.15.0 with the same file's synthetic record members (`Acme.App.Pt.Pt`).
-8. **`<Using>` items a NuGet package brings are not seen**, and the build files are scanned, not evaluated (conditions count as met, `$(Property)` paths are skipped).
+8. **`<Using>` items a NuGet package brings are seen for Orleans, MSTest, TUnit and the Aspire AppHost only**, and the build files are scanned, not evaluated (conditions count as met, `$(Property)` paths are skipped).
 9. **Implicit interface implementations get no `implements-external-contract` evidence**, and the contract name reported for explicit ones can be the wrong base (fixture f2).
 10. **C# methods named `Test*` are test roots by name**: `is_test_name` (deadcode/roots.rs:1278) now needs a word boundary after `Test`, so `Testing()` is no longer rooted, but a production `TestConnection()` still is (0.13.3, `<scratch>/lang-docs/csharp/f2`: `builtin:test-name`).
 11. **`.Tests` project directories are not test-tagged** (fixture f7).
@@ -523,8 +523,8 @@ Each item below has evidence above.
 13. **No static/instance distinction**: no `StaticMethod` variant, so the "static members never override" rule in dispatch.rs:416 never fires for C#.
 14. **`[LibraryImport]` is not FFI, and P/Invoke never links to an in-tree C body** (`classify_ffi`, ffi.rs:869-903; fixture f6).
 15. **`dynuse` misses `Assembly.Load` and `Expression.Call`** (`InvokeMember`/`GetField` are screened since 0.11.1; `Assembly.Load` appears only in the `--externals` `LIBRARY_LOAD_APIS`).
-16. **No .NET project model**: no `.csproj` `RootNamespace` or project references (its `<Using>` items and `ImplicitUsings` are read: `cgg_lang::cs_project`).
-17. Rule gaps listed by `gap_for`: `blazor` (routes), `azure-functions` (trigger kinds), `wcf`, `xunit` (fixtures/constructors), `nunit` (`ValueSource`, `SetUpFixture`), `aws-lambda` (handlers named only in JSON outside SAM/CloudFormation), `gcp-functions`, `csharp-runtime`, `hangfire`, `maui`, `wpf-winforms`, `godot-signal` (other scenes), `avalonia-xaml`.
+16. **No .NET project model**: no `.csproj` `RootNamespace` or project references but for the package `using`s they pass on (its `<Using>` items and `ImplicitUsings` are read: `cgg_lang::cs_project`).
+17. Rule gaps listed by `gap_for`: `blazor` (routes), `azure-functions` (trigger kinds), `wcf` (configured endpoints), `xunit` (fixtures/constructors), `nunit` (`SetUpFixture`), `aws-lambda` (handlers named only in JSON outside SAM/CloudFormation), `gcp-functions`, `csharp-runtime`, `hangfire`, `maui`, `wpf-winforms`, `godot-signal` (other scenes), `avalonia-xaml`.
 
 ## Summary scorecard
 

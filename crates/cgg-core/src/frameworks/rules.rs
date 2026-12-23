@@ -36077,7 +36077,9 @@ pub fn class_attributes_read(language: &str) -> &'static [&'static str] {
 /// member sending the request.
 pub fn client_proxy_bases(id: &str, language: &str) -> &'static [&'static str] {
     match (id, language) {
-        ("wcf", "csharp") => &["ClientBase", "DuplexClientBase"],
+        ("wcf", "csharp") => {
+            &["ClientBase", "DuplexClientBase", "SoapHttpClientProtocol"]
+        }
         _ => NONE,
     }
 }

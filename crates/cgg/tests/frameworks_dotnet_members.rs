@@ -473,6 +473,7 @@ fn wcf_operations_enter_the_service_and_not_its_proxy() {
 [ServiceContract] public interface ICalc { [OperationContract] int Add(int a, int b); int Local(); }
 public class Calc : ICalc { public int Add(int a, int b) => a + b; public int Local() => 1; }
 public class CalcClient : ClientBase<ICalc>, ICalc { public int Add(int a, int b) => Channel.Add(a, b); public int Local() => 2; }
+public class CalcSoap : System.Web.Services.Protocols.SoapHttpClientProtocol, ICalc { public int Add(int a, int b) => 0; public int Local() => 3; }
 [ServiceContract] public class Direct { [OperationContract(IsOneWay = true)] public void Ping() { } public void Spare() { } }
 [ServiceContract] public interface IRemote { [OperationContract] int Far(); }
 public class RemoteClient : ClientBase<IRemote>, IRemote { public int Far() => Channel.Far(); }
