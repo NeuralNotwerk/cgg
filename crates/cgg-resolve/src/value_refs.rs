@@ -45,6 +45,7 @@ fn leaf(r: &RefRecord) -> &str {
 /// binding in scope at the site. Facts without a value-ref record are not
 /// touched, so this is free on a run that records none.
 pub fn prune(all_facts: &mut [FileFacts]) {
+    prune_registrar_locals(all_facts);
     if !all_facts
         .iter()
         .any(|f| f.references.iter().any(|r| r.value_ref))
@@ -149,6 +150,11 @@ pub fn prune(all_facts: &mut [FileFacts]) {
         .collect();
     let objc_functions: HashSet<String> =
         objc_functions.into_iter().map(str::to_string).collect();
+    let objc_properties: HashSet<String> = all_facts
+        .iter()
+        .flat_map(|f| f.objc_properties.iter().cloned())
+        .collect();
+    let cpp_values = CppValues::of(all_facts);
     let mut erlang_clauses: HashMap<String, Vec<Option<u32>>> = HashMap::new();
     for f in all_facts.iter().filter(|f| f.language == "erlang") {
         for d in &f.definitions {
@@ -253,6 +259,8 @@ pub fn prune(all_facts: &mut [FileFacts]) {
         // value at all — so the import exception does not apply.
         let rust = f.language == "rust";
         let objc = f.language == "objc";
+        let cpp = f.language == "cpp";
+        let def_spans = (cpp || objc).then(|| crate::spans::SpanIndex::build(&defs));
         let local_defs = LOCAL_DEF_LANGS.contains(&f.language.as_str());
         // OCaml records a value as its path (`M.default`); the binding it
         // names is the last segment.
@@ -274,6 +282,20 @@ pub fn prune(all_facts: &mut [FileFacts]) {
             } else {
                 HashSet::new()
             };
+        // The callable a site is in, and whether a class of this file
+        // writes a method of the name.
+        let caller = |r: &RefRecord| {
+            def_spans
+                .as_ref()
+                .and_then(|s| s.enclosing(&defs, r.site_byte))
+                .map_or("", |i| defs[i].qualified_name.as_str())
+        };
+        let declares = |class: Option<&str>, name: &str| {
+            defs.iter().any(|d| {
+                d.simple_name == name
+                    && crate::cpp_scope::scope_of(&d.qualified_name) == class
+            })
+        };
         f.references.retain(|r| {
             !r.value_ref
                 || ((known.contains(leaf(r))
@@ -282,6 +304,13 @@ pub fn prune(all_facts: &mut [FileFacts]) {
                     && (!objc
                         || !r.receiver_hint.is_empty()
                         || objc_functions.contains(&r.name))
+                    && !(objc
+                        && r.receiver_hint == cgg_core::OBJC_SELECTOR_RECEIVER
+                        && objc_properties.contains(&r.name)
+                        && !declares(crate::cpp_scope::scope_of(caller(r)), &r.name))
+                    && !(cpp
+                        && r.receiver_hint.is_empty()
+                        && !cpp_values.may_name(&r.name, caller(r)))
                     && own_clauses.as_ref().is_none_or(|own| {
                         erlang_value_names_a_clause(r, own, &erlang_clauses)
                     })
@@ -294,6 +323,114 @@ pub fn prune(all_facts: &mut [FileFacts]) {
         });
         f.definitions = defs;
         f.imports = imports;
+    }
+}
+
+/// Drop the C-family registrar captures (`pthread_create(&t, 0, func,
+/// arg)`) of a parameter or a local: what it holds is not the function
+/// that shares its name.
+fn prune_registrar_locals(all_facts: &mut [FileFacts]) {
+    for f in all_facts {
+        if !matches!(f.language.as_str(), "c" | "cpp" | "objc")
+            || !f
+                .references
+                .iter()
+                .any(|r| r.receiver_hint == cgg_core::VALUE_REF_HINT)
+        {
+            continue;
+        }
+        let locals = crate::scope::FileLocals::build(f);
+        let defs = std::mem::take(&mut f.definitions);
+        f.references.retain(|r| {
+            r.receiver_hint != cgg_core::VALUE_REF_HINT
+                || !locals.binds(&r.name, r.site_byte)
+                || !binding_is_a_value(&locals, &defs, r, false)
+        });
+        f.definitions = defs;
+    }
+}
+
+/// What a bare C++ name in value position can name: a function that is no
+/// member, or a static member of a class around the site or of one of its
+/// bases. Any other member is named through its class (`&C::m`), and a
+/// constructor not at all.
+struct CppValues {
+    /// Names some function that is no member has.
+    free: HashSet<String>,
+    /// Name → the bare names of the classes with a member of the name that
+    /// is or may be static.
+    members: HashMap<String, HashSet<String>>,
+    /// Bare class name → its bases' bare names.
+    bases: HashMap<String, Vec<String>>,
+}
+
+impl CppValues {
+    fn of(all_facts: &[FileFacts]) -> Self {
+        let mut v = CppValues {
+            free: HashSet::new(),
+            members: HashMap::new(),
+            bases: HashMap::new(),
+        };
+        let cpp = || all_facts.iter().filter(|f| f.language == "cpp");
+        for c in cpp().flat_map(|f| &f.classes) {
+            let of = v
+                .bases
+                .entry(crate::cross_file::cpp_class_name(&c.class_qn).to_string())
+                .or_default();
+            for b in &c.base_types {
+                of.push(crate::cross_file::cpp_class_name(b).to_string());
+            }
+        }
+        for d in cpp().flat_map(|f| &f.definitions) {
+            let owner = crate::cpp_scope::scope_of(&d.qualified_name)
+                .map(crate::cross_file::cpp_class_name);
+            let Some(owner) =
+                owner.filter(|o| d.class_member || v.bases.contains_key(*o))
+            else {
+                v.free.insert(d.simple_name.clone());
+                continue;
+            };
+            // A body outside the class does not repeat `static`; only a
+            // trailing `const` or `override` says it cannot be.
+            let sig = &d.signature_hint;
+            let is_static = sig.split_whitespace().any(|w| w == "static");
+            let out_of_line = sig.contains(&format!("::{}", d.simple_name));
+            let tail = sig.rsplit(')').next().unwrap_or("").trim();
+            if d.simple_name != owner && (is_static || (out_of_line && tail.is_empty())) {
+                v.members
+                    .entry(d.simple_name.clone())
+                    .or_default()
+                    .insert(owner.to_string());
+            }
+        }
+        v
+    }
+
+    /// Whether the bare value `name` in the callable `caller` can be a
+    /// function.
+    fn may_name(&self, name: &str, caller: &str) -> bool {
+        if self.free.contains(name) {
+            return true;
+        }
+        let Some(owners) = self.members.get(name) else {
+            return false;
+        };
+        let mut around: Vec<&str> = Vec::new();
+        let mut scope = crate::cpp_scope::scope_of(caller);
+        while let Some(s) = scope {
+            around.push(crate::cross_file::cpp_class_name(s));
+            scope = crate::cpp_scope::scope_of(s);
+        }
+        let mut seen: HashSet<&str> = HashSet::new();
+        while let Some(class) = around.pop() {
+            if owners.contains(class) {
+                return true;
+            }
+            if seen.insert(class) {
+                around.extend(self.bases.get(class).into_iter().flatten().map(|b| &**b));
+            }
+        }
+        false
     }
 }
 
@@ -504,7 +641,8 @@ pub fn prune_paren_less(all_facts: &mut [FileFacts]) {
     }
     let empty = HashSet::new();
     for f in all_facts.iter_mut() {
-        if !f.references.iter().any(|r| r.paren_less) {
+        // A VHDL `f(x)` that may index an array is the VHDL linker's.
+        if f.language == "vhdl" || !f.references.iter().any(|r| r.paren_less) {
             continue;
         }
         let known = names.get(&f.language).unwrap_or(&empty);
