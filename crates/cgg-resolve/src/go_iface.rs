@@ -379,6 +379,9 @@ impl GoMethodSets {
         id: CallableId,
     ) -> Option<&'static str> {
         let c = graph.callables.get(&id)?;
+        if !cgg_core::stdlib::go_result_matches(&c.simple_name, &c.signature_hint) {
+            return None;
+        }
         let dir = dir_of(std::path::Path::new(
             &*graph.files.get(&c.file)?.path_in_tree(),
         ));

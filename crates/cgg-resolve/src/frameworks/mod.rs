@@ -32,6 +32,7 @@ pub mod channels;
 pub mod csharp_di;
 pub mod cypress;
 pub mod deploy;
+pub mod dotnet;
 mod go_types;
 pub mod graphql;
 pub mod haml;
@@ -192,6 +193,10 @@ pub fn detect_with_templates(
         .iter()
         .any(|r| r.language == "go" && !r.interfaces.is_empty())
         .then(|| crate::go_iface::GoMethodSets::build(graph, facts));
+    let cs_scope = active
+        .iter()
+        .any(|r| r.language == "csharp")
+        .then(|| dotnet::CsScope::build(facts));
     let mut entries: Vec<FrameworkEntry> = active
         .par_iter()
         .flat_map_iter(|rule| {
@@ -211,8 +216,12 @@ pub fn detect_with_templates(
                     &in_tree_imports,
                     &mock_names,
                     &decl_clients,
+                    cs_scope.as_ref(),
                     &mut entries,
                 );
+                if let Some(scope) = &cs_scope {
+                    dotnet::match_test_classes(graph, scope, rule, &mut entries);
+                }
                 if rules::attributes_need_module_container(&rule.id, &rule.language) {
                     keep_in_gating_modules(graph, facts, rule, &mut entries);
                 }
@@ -224,15 +233,29 @@ pub fn detect_with_templates(
                     facts,
                     bases,
                     rule,
+                    &|base, at| {
+                        accepts_base(rule, &evidence, &in_tree_imports, base, at)
+                            && !is_the_trees(cs_scope.as_ref(), rule, at, base)
+                            && bases.pattern_admits(rule, base)
+                    },
                     &evidence,
-                    &in_tree_imports,
                     &mut entries,
                 );
                 jvm::match_host_constructed(
                     graph,
                     bases,
                     rule,
-                    &|base, at| accepts_base(rule, &evidence, &in_tree_imports, base, at),
+                    &|base, at| {
+                        accepts_base(rule, &evidence, &in_tree_imports, base, at)
+                            && !is_the_trees(cs_scope.as_ref(), rule, at, base)
+                    },
+                    &mut entries,
+                );
+                dotnet::match_outside_overrides(
+                    graph,
+                    bases,
+                    rule,
+                    &evidence,
                     &mut entries,
                 );
                 if let Some(embeds) = &go_embeds {
@@ -299,6 +322,7 @@ pub fn detect_with_templates(
             {
                 let _s = cgg_core::profile::span("frameworks::match-containers");
                 match_container_attributes(graph, facts, rule, &evidence, &mut entries);
+                match_service_impls(graph, facts, bases, rule, &evidence, &mut entries);
             }
             {
                 let _s =
@@ -347,7 +371,16 @@ pub fn detect_with_templates(
     entries.extend(channels::serve_entries(graph, facts));
     entries.extend(channels::queue_entries(graph, facts));
 
+    // Code under `#if 0` runs under no framework either.
+    entries.retain(|e| {
+        graph
+            .callables
+            .get(&e.target)
+            .is_none_or(|c| !c.attributes.iter().any(|a| a == cgg_core::DISABLED_CODE))
+    });
+
     let declaration_roots = redirect_abstract_entries(graph, facts, &mut entries);
+    yield_targets(&mut entries, graph);
     most_specific_rule(&mut entries, graph, &all, &evidence);
     // Rules that matched something before dedup: one whose every match
     // went to another rule's entry on the same handler (the `aws-lambda`
@@ -565,6 +598,21 @@ impl Detection {
             // that can match a path is a cut of that path at a separator,
             // so the candidates are a map lookup per cut instead.
             let mut import_hits: HashSet<usize> = HashSet::new();
+            // A C# base written with its namespace names the framework with
+            // no `using`, as the base a `.razor` file gives its code-behind
+            // does (`cgg_lang::plugins::markup`).
+            if f.language == "csharp" {
+                for b in f.classes.iter().flat_map(|c| &c.base_types) {
+                    let b = b.split(['<', '(']).next().unwrap_or(b);
+                    for key in prefix_keys(b).filter(|k| k.len() < b.len()) {
+                        if let Some(ids) =
+                            prefix_index.get(&("csharp", Cow::Borrowed(key)))
+                        {
+                            import_hits.extend(ids.iter().copied());
+                        }
+                    }
+                }
+            }
             for imp in &f.imports {
                 let raw = imp.path.trim().trim_matches(|c| c == '"' || c == '\'');
                 // An import of the tree's own module is not a framework,
@@ -586,6 +634,11 @@ impl Detection {
                     }
                 }
                 let folded = import_folded(&f.language, raw);
+                let excluded = |i: &usize| {
+                    rules::detect_excludes(&all[*i].id, &all[*i].language)
+                        .iter()
+                        .any(|p| import_covers(&f.language, raw, p))
+                };
                 if let Some(package) = registry_package(&f.language, raw) {
                     for key in prefix_keys(&package) {
                         if let Some(ids) =
@@ -602,7 +655,8 @@ impl Detection {
                         prefix_index.get(&(f.language.as_str(), Cow::Borrowed(key)))
                     {
                         import_hits.extend(ids.iter().copied().filter(|i| {
-                            !in_tree || own_vocabulary.defines(head, &all[*i])
+                            (!in_tree || own_vocabulary.defines(head, &all[*i]))
+                                && !excluded(i)
                         }));
                     }
                 }
@@ -637,6 +691,21 @@ impl Detection {
                     }
                 }
             }
+            // Rust names a crate without a `use` through a path: an
+            // attribute's (`#[tauri::command]`), a call's
+            // (`rocket::build()`) or a macro's.
+            if f.language == "rust" {
+                for key in rust_paths(f, attrs_by_file.get(&f.file))
+                    .into_iter()
+                    .flat_map(prefix_keys)
+                {
+                    if let Some(ids) =
+                        prefix_index.get(&(f.language.as_str(), Cow::Borrowed(key)))
+                    {
+                        import_hits.extend(ids.iter().copied());
+                    }
+                }
+            }
             // C#: what the project's SDK opens in every file.
             for ns in &f.implicit_usings {
                 for key in prefix_keys(ns) {
@@ -664,7 +733,9 @@ impl Detection {
             }
 
             for (ri, rule) in candidates {
-                let mut hit = import_hits.contains(ri);
+                let mut hit = import_hits.contains(ri)
+                    || (rules::evidence_from_includes(&rule.id, &rule.language)
+                        && includes_vendored(f, &rule.detect));
                 if hit {
                     imported_rules.insert((rule.id.clone(), rule.language.clone()));
                 }
@@ -921,19 +992,25 @@ impl Detection {
             .iter()
             .filter(|r| {
                 matches!(r.language.as_str(), "c" | "cpp")
-                    && !r.registrars.is_empty()
-                    && rules::registrars_need_file_evidence(&r.id, &r.language)
+                    && (!r.registrars.is_empty()
+                        && rules::registrars_need_file_evidence(&r.id, &r.language)
+                        || rules::evidence_from_includes(&r.id, &r.language))
             })
             .collect();
         if !gated.is_empty() {
             let calls_verb = |f: &FileFacts, r: &FrameworkRule| {
                 f.language == r.language
                     && !file_hits.contains(&(r.id.clone(), r.language.clone(), f.file))
-                    && f.references.iter().any(|x| {
+                    && (f.references.iter().any(|x| {
                         r.registrars
                             .iter()
                             .any(|v| v == &x.name || x.context.ends_with(v.as_str()))
-                    })
+                    }) || f.definitions.iter().any(|d| {
+                        r.methods.contains(&d.simple_name)
+                            || d.attributes.iter().any(|a| {
+                                r.attributes.iter().any(|m| m == attribute_key(a))
+                            })
+                    }))
             };
             let want = |f: &FileFacts| gated.iter().any(|r| calls_verb(f, r));
             let closures = crate::cross_file::c_include_closures(facts, &want);
@@ -941,6 +1018,9 @@ impl Detection {
                 let by_id: HashMap<FileId, &FileFacts> =
                     facts.iter().map(|f| (f.file, f)).collect();
                 let names = |f: &FileFacts, r: &FrameworkRule| {
+                    if rules::evidence_from_includes(&r.id, &r.language) {
+                        return includes_vendored(f, &r.detect);
+                    }
                     f.imports.iter().any(|imp| {
                         let raw = imp
                             .path
@@ -968,7 +1048,15 @@ impl Detection {
                         }
                     }
                 }
-                file_hits.extend(found);
+                for (id, language, file) in found {
+                    // No file of the rule's own language need name the
+                    // library itself (`.cpp` cases over a `.h` that does).
+                    if rules::evidence_from_includes(&id, &language) {
+                        beyond_path.insert((id.clone(), language.clone()));
+                        *hits.entry((id.clone(), language.clone())).or_default() += 1;
+                    }
+                    file_hits.insert((id, language, file));
+                }
             }
         }
 
@@ -1760,6 +1848,48 @@ fn prefix_keys(path: &str) -> impl Iterator<Item = &str> {
     )
 }
 
+/// The paths a Rust file writes in attributes and calls, less those
+/// through a module it declares itself (`mod rocket;`).
+fn rust_paths<'a>(
+    f: &'a FileFacts,
+    attributes: Option<&Vec<&'a str>>,
+) -> BTreeSet<&'a str> {
+    let mut paths: BTreeSet<&str> = attributes
+        .into_iter()
+        .flatten()
+        .map(|a| attribute_key(a))
+        .filter(|k| k.contains("::"))
+        .collect();
+    for r in &f.references {
+        if r.path_receiver {
+            paths.insert(r.receiver_hint.as_str());
+        } else if r.macro_call && r.name.contains("::") {
+            paths.insert(r.name.as_str());
+        }
+    }
+    let own: HashSet<&str> = f
+        .imports
+        .iter()
+        .filter(|i| i.path.strip_prefix("self::") == Some(i.alias.as_str()))
+        .map(|i| i.alias.as_str())
+        .collect();
+    paths.retain(|p| !own.contains(p.split("::").next().unwrap_or(p)));
+    paths
+}
+
+/// Whether a C or C++ file includes one of the headers `detect` names,
+/// directly or under a directory of its own (`external/catch.hpp`,
+/// `../unity/unity.h`): `detect` matches the include from some path
+/// segment on.
+fn includes_vendored(f: &FileFacts, detect: &[String]) -> bool {
+    f.imports.iter().any(|imp| {
+        let raw = imp.path.trim();
+        std::iter::once(raw)
+            .chain(raw.match_indices('/').map(|(i, _)| &raw[i + 1..]))
+            .any(|tail| detect.iter().any(|p| import_matches(tail, p)))
+    })
+}
+
 /// The predicate the prefix index replaces. Kept as the definition of
 /// what "this import proves this framework" means, and pinned to the
 /// index by `prefix_index_agrees_with_import_matches` — an index that
@@ -2184,11 +2314,17 @@ fn match_attributes(
     imports: &InTreeImports,
     mock_names: &HashMap<FileId, Vec<String>>,
     clients: &DeclarativeClients,
+    cs_scope: Option<&dotnet::CsScope<'_>>,
     out: &mut Vec<FrameworkEntry>,
 ) {
     if rule.attributes.is_empty() {
         return;
     }
+    let cs_scope = cs_scope.filter(|_| rule.language == "csharp");
+    let gated: Vec<String> = rules::gated_attributes(&rule.id, &rule.language)
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
     // Attributes that make a test case only in a test file or a class
     // deriving the rule's base (Spock's `string-named`).
     let need_test_class = rules::attributes_need_test_class(&rule.id, &rule.language);
@@ -2215,7 +2351,7 @@ fn match_attributes(
             &idx.by_owner,
             &rule.base_types,
             rules::LEXICAL_CONSTANT_LANGS.contains(&rule.language.as_str()),
-            &|_, _| true,
+            &|base, _| idx.pattern_admits(rule, base),
         )
         .is_some()
     };
@@ -2229,6 +2365,24 @@ fn match_attributes(
     // to one per file: the rule whose evidence the file carries.
     let own_file_only = rules::attributes_need_file_evidence(&rule.id, &rule.language);
     let yields_to = rules::attributes_yield_to(&rule.id, &rule.language);
+    // The attribute macros the tree itself defines, for a rule they
+    // override.
+    let own_macros: HashSet<&str> =
+        if rules::attributes_refuse_own_macros(&rule.id, &rule.language) {
+            graph
+                .callables
+                .values()
+                .filter(|c| c.language == rule.language)
+                .filter(|c| {
+                    c.attributes
+                        .iter()
+                        .any(|a| attribute_key(a) == "proc_macro_attribute")
+                })
+                .map(|c| c.simple_name.as_str())
+                .collect()
+        } else {
+            HashSet::new()
+        };
     let folded_marker = rules::path_attribute_folds_into_verb(&rule.id, &rule.language);
     let route_keyword = rules::attribute_route_keyword(&rule.id, &rule.language);
     for (id, node) in &graph.callables {
@@ -2281,6 +2435,9 @@ fn match_attributes(
         for attr in &node.attributes {
             let key = attribute_key(attr);
             let verb = attribute_verb(attr);
+            if own_macros.contains(key) {
+                continue;
+            }
             if !need_test_class.is_empty()
                 && (need_test_class.contains(&key) || need_test_class.contains(&verb))
                 && !in_test_class(node, key)
@@ -2292,8 +2449,48 @@ fn match_attributes(
             if mocks.is_some_and(|m| is_mock_decorator(m, key)) {
                 continue;
             }
-            if !matches_ci_or_pattern(&rule.attributes, key)
-                && !matches_ci_or_pattern(&rule.attributes, verb)
+            let listed = matches_ci_or_pattern(&rule.attributes, key)
+                || matches_ci_or_pattern(&rule.attributes, verb);
+            if !listed && gated.is_empty() {
+                continue;
+            }
+            if let Some(scope) = cs_scope {
+                let names = |n: &str| {
+                    matches_ci_or_pattern(&rule.attributes, n)
+                        || matches_ci_or_pattern(&gated, n)
+                };
+                let counts = match scope.attribute(rule, node, verb, &names) {
+                    dotnet::Attribute::Own => false,
+                    dotnet::Attribute::Derived => true,
+                    dotnet::Attribute::Outside => {
+                        listed
+                            || names(verb)
+                                && (evidence.file_carries(
+                                    &rule.id,
+                                    &rule.language,
+                                    node.file,
+                                ) || rule
+                                    .detect
+                                    .iter()
+                                    .any(|p| import_covers(&rule.language, key, p)))
+                    }
+                };
+                if !counts {
+                    continue;
+                }
+            } else if !listed {
+                continue;
+            }
+            // A PHP docblock annotation is recorded by its class's full
+            // name, which says whose it is: `@OA\Get` is no route.
+            if rule.language == "php"
+                && attr.starts_with('@')
+                && key.contains('\\')
+                && !rule.detect.is_empty()
+                && !rule
+                    .detect
+                    .iter()
+                    .any(|p| import_covers(&rule.language, key, p))
             {
                 continue;
             }
@@ -2738,6 +2935,107 @@ fn match_container_attributes(
             } else {
                 format!("member of {attr} block")
             },
+            file: node.file,
+            site_line: node.start_line,
+            node: rule.node,
+        });
+    }
+}
+
+/// **Shape A, on a generated trait's impl** — `#[tonic::async_trait] impl
+/// Greeter for S { … }`: the methods of the block that take a `Request<…>`
+/// and return a `Response<…>` serve that gRPC service
+/// ([`rules::service_impl_attributes_for`]). Only in a file using the
+/// framework, and never for a trait the tree declares itself, except in the
+/// `<service>_server` module of checked-in generated code: `#[async_trait]`
+/// sits on every async trait's impl.
+fn match_service_impls(
+    graph: &Graph,
+    facts: &[FileFacts],
+    idx: &BaseTypeIndex,
+    rule: &FrameworkRule,
+    evidence: &Detection,
+    out: &mut Vec<FrameworkEntry>,
+) {
+    let wanted = rules::service_impl_attributes_for(&rule.id, &rule.language);
+    if wanted.is_empty() {
+        return;
+    }
+    // Trait name -> whether a generated server module declares it.
+    let mut declared: HashMap<&str, bool> = HashMap::new();
+    for f in facts.iter().filter(|f| f.language == rule.language) {
+        for d in &f.definitions {
+            if !f
+                .rust_trait_spans
+                .iter()
+                .any(|(s, e)| *s <= d.start_byte && d.end_byte <= *e)
+            {
+                continue;
+            }
+            let Some((owner, _)) = crate::names::split_last_segment(&d.qualified_name)
+            else {
+                continue;
+            };
+            let (module, name) = owner.rsplit_once("::").unwrap_or(("", owner));
+            *declared.entry(name).or_default() |= module.ends_with("_server");
+        }
+    }
+    let mut spans: HashMap<FileId, Vec<(u32, u32, &str)>> = HashMap::new();
+    for f in facts.iter().filter(|f| {
+        f.language == rule.language
+            && evidence.file_carries(&rule.id, &rule.language, f.file)
+    }) {
+        for c in &f.attributed_containers {
+            if let Some(a) = c
+                .attributes
+                .iter()
+                .find(|a| wanted.contains(&attribute_verb(a)))
+            {
+                spans.entry(f.file).or_default().push((
+                    c.start_byte,
+                    c.end_byte,
+                    a.trim(),
+                ));
+            }
+        }
+    }
+    for (id, node) in &graph.callables {
+        if node.synthetic || node.language != rule.language {
+            continue;
+        }
+        let Some((_, _, attr)) = spans.get(&node.file).and_then(|v| {
+            v.iter()
+                .find(|(s, e, _)| *s <= node.start_byte && node.end_byte <= *e)
+        }) else {
+            continue;
+        };
+        let Some(service) = idx
+            .bases
+            .get(&(node.file, node.start_byte))
+            .and_then(|b| b.first())
+        else {
+            continue;
+        };
+        if declared.get(last_segment(service)) == Some(&false) {
+            continue;
+        }
+        let serves = node
+            .signature_hint
+            .split_once("->")
+            .is_some_and(|(params, ret)| {
+                params.contains("Request<") && ret.contains("Response<")
+            });
+        if !serves {
+            continue;
+        }
+        out.push(FrameworkEntry {
+            framework: rule.id.clone(),
+            kind: rule.kind,
+            shape: EntryShape::Attribute,
+            route: String::new(),
+            target: *id,
+            target_name: node.qualified_name.clone(),
+            evidence: format!("implements the `{service}` service in an {attr} block"),
             file: node.file,
             site_line: node.start_line,
             node: rule.node,
@@ -4005,6 +4303,26 @@ struct BaseTypeIndex {
     /// a root class ([`objc_closed_classes`]): none derives from a
     /// library's type.
     closed: HashSet<String>,
+    /// PHP: the last segments of the classes the tree declares
+    /// ([`rules::base_patterns_need_outside_type`]).
+    php_classes: HashSet<String>,
+}
+
+impl BaseTypeIndex {
+    /// Whether `rule` takes `base` though only one of its patterns names it.
+    /// A pattern names a library's class, never one the tree declares.
+    fn pattern_admits(&self, rule: &FrameworkRule, base: &str) -> bool {
+        if !rules::base_patterns_need_outside_type(&rule.id, &rule.language) {
+            return true;
+        }
+        let last = last_segment(base);
+        !self.php_classes.contains(last)
+            || rule.base_types.iter().any(|b| {
+                !b.contains('*')
+                    && (b.eq_ignore_ascii_case(last)
+                        || b.eq_ignore_ascii_case(base.trim_start_matches('\\')))
+            })
+    }
 }
 
 /// The C# `override` members whose declaration no in-tree ancestor of
@@ -4101,11 +4419,15 @@ impl BaseTypeIndex {
         } else {
             HashMap::new()
         };
+        let cpp_types = cpp_declared_types(facts, language);
         let expand_in = |f: &FileFacts, declared: &[String]| -> Vec<String> {
             let mut out = match php.get(&f.file) {
                 Some(names) => names.expand(declared),
                 None => declared.to_vec(),
             };
+            if language == "cpp" && !f.cpp_using.is_empty() {
+                cpp_using_bases(f, declared, &cpp_types, &mut out);
+            }
             if !aliases.is_empty() {
                 for d in declared {
                     let bare = d.split(['<', '(']).next().unwrap_or(d).trim();
@@ -4236,6 +4558,56 @@ impl BaseTypeIndex {
             by_owner,
             outside_overrides: outside_overrides(facts, language),
             closed,
+            php_classes: facts
+                .iter()
+                .filter(|f| language == "php" && f.language == language)
+                .flat_map(|f| &f.classes)
+                .map(|c| last_segment(&c.class_qn).to_string())
+                .collect(),
+        }
+    }
+}
+
+/// The names of the C++ classes the tree declares, when some file opens a
+/// namespace (`using namespace testing;`): see [`cpp_using_bases`].
+fn cpp_declared_types<'a>(facts: &'a [FileFacts], language: &str) -> HashSet<&'a str> {
+    let own = || facts.iter().filter(|f| f.language == language);
+    if language != "cpp" || !own().any(|f| f.cpp_using.iter().any(|u| u.directive)) {
+        return HashSet::new();
+    }
+    own()
+        .flat_map(|f| &f.classes)
+        .map(|c| last_segment(&c.class_qn))
+        .collect()
+}
+
+/// Adds to `out` the qualified spelling of each base a C++ file writes bare
+/// through a `using`: under `using ::testing::Test;` the base `Test` is
+/// `testing::Test`. Under `using namespace testing;` it is too, unless the
+/// tree declares a class of that name.
+fn cpp_using_bases(
+    f: &FileFacts,
+    declared: &[String],
+    tree_types: &HashSet<&str>,
+    out: &mut Vec<String>,
+) {
+    for d in declared {
+        let bare = d.split('<').next().unwrap_or(d).trim();
+        if bare.contains("::") {
+            continue;
+        }
+        for u in f.cpp_using.iter().filter(|u| u.block.is_none()) {
+            let path = u.path.trim_start_matches("::");
+            let full = if u.directive && !tree_types.contains(bare) {
+                format!("{path}::{bare}")
+            } else if !u.directive && path.contains("::") && last_segment(path) == bare {
+                path.to_string()
+            } else {
+                continue;
+            };
+            if !out.contains(&full) {
+                out.push(full);
+            }
         }
     }
 }
@@ -4747,13 +5119,24 @@ fn accepts_base(
         || evidence.carries_for(rule, at, marker_head(base), imports)
 }
 
+/// Whether a C# base is a type the tree declares, not the framework's of
+/// that name ([`dotnet::CsScope::is_the_trees`]).
+fn is_the_trees(
+    scope: Option<&dotnet::CsScope<'_>>,
+    rule: &FrameworkRule,
+    at: FileId,
+    base: &str,
+) -> bool {
+    rule.language == "csharp" && scope.is_some_and(|s| s.is_the_trees(rule, at, base))
+}
+
 fn match_base_types(
     graph: &Graph,
     facts: &[FileFacts],
     idx: &BaseTypeIndex,
     rule: &FrameworkRule,
+    accept: &dyn Fn(&str, FileId) -> bool,
     evidence: &Detection,
-    imports: &InTreeImports,
     out: &mut Vec<FrameworkEntry>,
 ) {
     if rule.base_types.is_empty() || idx.bases.is_empty() {
@@ -4804,8 +5187,6 @@ fn match_base_types(
         // ObjectListView)`, and only three levels up does anything name
         // Django's `View`. Matching the immediate bases alone sees none
         // of a real application's class-based views.
-        let accept =
-            |base: &str, at: FileId| accepts_base(rule, evidence, imports, base, at);
         let context = crate::names::split_last_segment(&node.qualified_name)
             .map(|(o, _)| o)
             .unwrap_or("");
@@ -4820,7 +5201,7 @@ fn match_base_types(
                     by_owner,
                     &rule.base_types,
                     lexical,
-                    &accept,
+                    accept,
                 )
             });
         let Some(hit) = walk.clone() else {
@@ -5259,6 +5640,14 @@ fn match_methods(
         if !(callable_matches_methods(rule, node) || path_match()) {
             continue;
         }
+        if node.language == "go"
+            && !cgg_core::stdlib::go_result_matches(
+                &node.simple_name,
+                &node.signature_hint,
+            )
+        {
+            continue;
+        }
         if matched_only_with_arguments(rule, node)
             || rules::methods_take_an_argument(&rule.id, &rule.language)
                 .contains(&node.simple_name.as_str())
@@ -5562,7 +5951,12 @@ fn match_member_sources(
                 }) else {
                     continue;
                 };
-                let named = named_members(attr, src.named);
+                let mut named = named_members(attr, src.named);
+                if named.members.is_empty() && named.owner_type.is_some() {
+                    named
+                        .members
+                        .extend(src.type_members.iter().map(|m| (None, m.to_string())));
+                }
                 for (qual, member) in &named.members {
                     let owner = qual
                         .clone()
@@ -5600,30 +5994,38 @@ fn match_member_sources(
         for attr in &node.attributes {
             let key = attribute_key(attr);
             let verb = attribute_verb(attr);
-            let Some(src) = sources.iter().find(|s| {
+            let own_owner = crate::names::owner_from_qn(&node.qualified_name);
+            let mut wanted: Vec<(Option<String>, String)> = Vec::new();
+            // One attribute may name members in two ways (`DynamicData`'s
+            // rows by position, its display name by element).
+            for src in sources.iter().filter(|s| {
                 s.attribute.eq_ignore_ascii_case(key)
                     || s.attribute.eq_ignore_ascii_case(verb)
-            }) else {
-                continue;
-            };
-            let own_owner = crate::names::owner_from_qn(&node.qualified_name);
-            let named = named_members(attr, src.named);
-            let mut wanted: Vec<(Option<String>, String)> = Vec::new();
-            for (qual, member) in &named.members {
-                let owner = qual
-                    .clone()
-                    .or_else(|| named.owner_type.clone())
-                    .or_else(|| own_owner.map(str::to_string));
-                wanted.push((owner, member.clone()));
-            }
-            if named.members.is_empty() {
-                if let Some(t) = &named.owner_type {
-                    for m in src.type_members {
-                        wanted.push((Some(t.clone()), (*m).to_string()));
+            }) {
+                let named = named_members(attr, src.named);
+                for (qual, member) in &named.members {
+                    let owner = qual
+                        .clone()
+                        .or_else(|| {
+                            named
+                                .owner_type
+                                .clone()
+                                .filter(|_| !src.named_on_own_class())
+                        })
+                        .or_else(|| own_owner.map(str::to_string));
+                    wanted.push((owner, member.clone()));
+                }
+                if named.members.is_empty() {
+                    if let Some(t) = &named.owner_type {
+                        for m in src.type_members {
+                            wanted.push((Some(t.clone()), (*m).to_string()));
+                        }
+                    } else if src.default_self {
+                        wanted.push((
+                            own_owner.map(str::to_string),
+                            node.simple_name.clone(),
+                        ));
                     }
-                } else if src.default_self {
-                    wanted
-                        .push((own_owner.map(str::to_string), node.simple_name.clone()));
                 }
             }
             for (owner, member) in wanted {
@@ -6548,7 +6950,10 @@ fn match_registrars(
             } else {
                 r
             };
+            // A `/path` is not such a string but the route of the
+            // registration chained on the call (`r.With(mw).Get("/x", h)`).
             if !r.route.is_empty()
+                && !r.route.starts_with('/')
                 && eq_any_ci(
                     rules::registrars_refuse_routes(&rule.id, &rule.language),
                     verb,
@@ -6584,6 +6989,10 @@ fn match_registrars(
             // The generic guards a user rule gets (built-in rules opt into
             // each by id): see `user_rule_refuses`.
             if user_rule_refuses(graph, rule, gf, gr, verb, receiverless, evidence) {
+                continue;
+            }
+            // A macro read only where the library is included.
+            if rules::evidence_from_includes(&rule.id, &rule.language) && !carries {
                 continue;
             }
             // Verbs that are a library's only bare or through its
@@ -6673,6 +7082,18 @@ fn match_registrars(
                 && rules::builder_verbs(&rule.id, &rule.language)
                     .iter()
                     .any(|b| b.eq_ignore_ascii_case(verb))
+            {
+                continue;
+            }
+            // `app.Map("/x", Branch)` over an `IApplicationBuilder` builds a
+            // branch of the pipeline: `Branch` serves nothing.
+            if is_value
+                && rule.language == "csharp"
+                && verb == "Map"
+                && index
+                    .by_simple(&r.name, f.file)
+                    .and_then(|id| graph.callables.get(&id))
+                    .is_some_and(|n| n.signature_hint.contains("IApplicationBuilder"))
             {
                 continue;
             }
@@ -7023,6 +7444,28 @@ fn match_registrars(
                 } else {
                     Vec::new()
                 };
+                // Of several projects' `Startup`, the one beside the call.
+                let constructs =
+                    rules::registrars_construct_types(&rule.id, &rule.language);
+                let beside = |m: &str| -> Option<CallableId> {
+                    if !constructs {
+                        return None;
+                    }
+                    let dir = |f: FileId| graph.files.get(&f)?.path.parent();
+                    let here = dir(f.file)?;
+                    let mut ids = index
+                        .by_owner_method
+                        .get(&(type_owner.clone(), m.to_string()))?
+                        .iter()
+                        .filter(|id| {
+                            graph
+                                .callables
+                                .get(*id)
+                                .is_some_and(|n| dir(n.file) == Some(here))
+                        });
+                    let one = ids.next()?;
+                    ids.next().is_none().then_some(*one)
+                };
                 let named = rule.methods.iter().map(String::as_str);
                 let named = named
                     .chain(constructed.iter().copied())
@@ -7033,6 +7476,7 @@ fn match_registrars(
                 {
                     let Some(target) = member
                         .or_else(|| index.by_owner_method(Some(&type_owner), m, f.file))
+                        .or_else(|| beside(m))
                         .or_else(|| {
                             // The package the object's type is written with.
                             let q = r.receiver_module.as_deref()?;
@@ -7085,6 +7529,30 @@ fn match_registrars(
                         file: f.file,
                         site_line: r.site_line,
                         node: rule.node,
+                    });
+                }
+                // The host builds the class it is handed.
+                if any
+                    && constructs
+                    && let Some(node) = index
+                        .by_owner_method(Some(&type_owner), &type_owner, f.file)
+                        .or_else(|| beside(&type_owner))
+                        .and_then(|t| graph.callables.get(&t))
+                {
+                    out.push(FrameworkEntry {
+                        framework: rule.id.clone(),
+                        kind: rule.kind,
+                        shape: EntryShape::BaseType,
+                        route: String::new(),
+                        target: node.id,
+                        target_name: node.qualified_name.clone(),
+                        evidence: format!(
+                            "`{}` handed to `{}`, which constructs it",
+                            r.name, r.context
+                        ),
+                        file: f.file,
+                        site_line: r.site_line,
+                        node: false,
                     });
                 }
                 if any || takes_type {
@@ -8533,6 +9001,32 @@ fn dedup(entries: &mut Vec<FrameworkEntry>, graph: &Graph) {
             e.framework.clone(),
             e.route.clone(),
         )
+    });
+}
+
+/// Drops the entries of a rule on a target the rule it yields to claims
+/// too ([`rules::yields_targets_to`]). A root mark does not displace an
+/// entry with a node.
+fn yield_targets(entries: &mut Vec<FrameworkEntry>, graph: &Graph) {
+    let winner = |e: &FrameworkEntry| {
+        let language = &graph.callables.get(&e.target)?.language;
+        rules::yields_targets_to(&e.framework, language)
+    };
+    let winners: HashSet<&'static str> = entries.iter().filter_map(winner).collect();
+    if winners.is_empty() {
+        return;
+    }
+    // (rule, target) -> whether that rule enters it through a node.
+    let mut claimed: HashMap<(&str, CallableId), bool> = HashMap::new();
+    for e in entries.iter() {
+        if let Some(w) = winners.get(e.framework.as_str()) {
+            *claimed.entry((w, e.target)).or_default() |= e.node;
+        }
+    }
+    entries.retain(|e| {
+        winner(e)
+            .and_then(|w| claimed.get(&(w, e.target)))
+            .is_none_or(|by_node| e.node && !by_node)
     });
 }
 

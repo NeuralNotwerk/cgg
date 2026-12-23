@@ -12,6 +12,7 @@
 // deliberate source-compatibility for future optional fields.
 #![allow(clippy::needless_update)]
 
+pub mod case_fold;
 mod class_scope;
 pub mod components;
 mod cpp_construct;
@@ -31,14 +32,19 @@ pub mod go_iface;
 pub mod handoffs;
 pub mod heads;
 pub mod intra_file;
+pub mod julia_modules;
 pub mod jvm_calls;
+pub mod kotlin_operators;
+pub mod kotlin_scope;
 mod libscope;
 pub mod member_types;
 mod modules;
 pub mod names;
+pub mod ocaml_modules;
 pub mod property_edges;
 pub mod py_objects;
-mod rust_modules;
+pub mod r_packages;
+pub mod rust_modules;
 mod scope;
 pub use scope::local_receiver_heads;
 pub mod renames;
@@ -49,6 +55,7 @@ pub mod ts_namespaces;
 pub mod type_hints;
 pub mod unreachable;
 pub mod value_refs;
+mod vhdl;
 
 use cgg_core::{CallableId, FileId};
 use serde::{Deserialize, Serialize};

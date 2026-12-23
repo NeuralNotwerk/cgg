@@ -492,6 +492,17 @@ fn has_attr(attrs: &[String], wanted: &[&str]) -> Option<String> {
     None
 }
 
+/// The attribute that makes `node` a test in any project. A PHP docblock
+/// tag (`@test`) is prose outside a PHPUnit class, so it is left to the
+/// `phpunit` rule, which knows the class.
+fn test_attr(
+    node: &cgg_core::graph::CallableNode,
+    suffix: Option<&str>,
+) -> Option<String> {
+    has_path_attr(&node.attributes, TEST_ATTRS, suffix)
+        .filter(|a| !(node.language == "php" && a.starts_with('@')))
+}
+
 /// [`has_attr`], also reading a `::`-qualified attribute by its last
 /// segment. In Rust the path names the proc-macro itself:
 /// `#[ntex::test]` IS a test attribute and `#[tauri::command]` a command,
@@ -699,10 +710,14 @@ pub(crate) fn discover_with(
             };
             // Test classes in these languages were production roots
             // before WS18 (every member), so their cases keep counting
-            // toward root coverage exactly as before.
+            // toward root coverage exactly as before; those of a rule
+            // added since do not.
+            let rule = src.qualified_name.split("::").nth(2).unwrap_or("");
             if graph.callables.get(&e.dst).is_some_and(|d| {
-                cgg_core::frameworks::rules::TEST_CLASS_MEMBERS_ARE_ROOTS
-                    .contains(&d.language.as_str())
+                cgg_core::frameworks::rules::harness_counts_toward_root_coverage(
+                    rule,
+                    &d.language,
+                )
             }) && let Some(pos) = graph.callables.get_index_of(&e.dst)
             {
                 set.coverage_test.push(pos as u32);
@@ -726,11 +741,20 @@ pub(crate) fn discover_with(
     // every private helper it calls are reported — the cascade that
     // doubles the cost of each missed entry point.
     for (label, id) in framework_matches {
-        let kind = if label.starts_with(cgg_core::frameworks::TEST_ROOT_LABEL_PREFIX) {
+        let kind = if let Some(rule) =
+            label.strip_prefix(cgg_core::frameworks::TEST_ROOT_LABEL_PREFIX)
+        {
             // A test-class member mark (see `TEST_CLASS_MEMBERS_ARE_ROOTS`):
             // these were production roots before WS18 and still count
-            // toward root coverage.
-            if let Some(pos) = graph.callables.get_index_of(id) {
+            // toward root coverage, unless their rule is newer than that.
+            let rule = rule.split(':').next().unwrap_or(rule);
+            if graph.callables.get(id).is_some_and(|d| {
+                cgg_core::frameworks::rules::harness_counts_toward_root_coverage(
+                    rule,
+                    &d.language,
+                )
+            }) && let Some(pos) = graph.callables.get_index_of(id)
+            {
                 set.coverage_test.push(pos as u32);
             }
             RootKind::TestEntry
@@ -830,7 +854,10 @@ pub(crate) fn discover_with(
         linked
             .iter()
             .map(|l| ((l.to_string(), u.name.clone()), u))
-            .chain(std::iter::once(((lang, u.name.clone()), u)))
+            .chain(std::iter::once({
+                let name = crate::case_fold::key(&lang, &u.name).into_owned();
+                ((lang, name), u)
+            }))
             .collect::<Vec<_>>()
     }) {
         match by_site.entry(key) {
@@ -849,7 +876,8 @@ pub(crate) fn discover_with(
             if node.synthetic {
                 continue;
             }
-            let key = (node.language.clone(), node.simple_name.clone());
+            let name = crate::case_fold::key(&node.language, &node.simple_name);
+            let key = (node.language.clone(), name.into_owned());
             if let Some(u) = by_site.get(&key)
                 && (!vendored.contains(&u.file)
                     || u.file == node.file
@@ -1107,7 +1135,7 @@ pub(crate) fn discover_with(
         }
         let lang = node.language.as_str();
         let test_suffix = (lang == "rust").then_some("_test");
-        if (has_path_attr(&node.attributes, TEST_ATTRS, test_suffix).is_some()
+        if (test_attr(node, test_suffix).is_some()
             || (is_test_name(lang, &node.simple_name) && in_go_test_file(graph, node)))
             && let Some(pos) = graph.callables.get_index_of(id)
         {
@@ -1186,7 +1214,7 @@ pub(crate) fn discover_with(
         }
 
         // Test cases and harness hooks.
-        if let Some(a) = has_path_attr(&node.attributes, TEST_ATTRS, test_suffix) {
+        if let Some(a) = test_attr(node, test_suffix) {
             set.push(
                 graph,
                 *id,
@@ -1204,6 +1232,26 @@ pub(crate) fn discover_with(
                 RootKind::TestEntry,
                 "builtin:test-name",
                 format!("name `{}` matches a test convention", node.simple_name),
+                &mut seen,
+            );
+            continue;
+        }
+
+        // rstest's `#[fixture]` builds a test's argument; in Rust no
+        // other framework's marker is spelled so. It was a production root
+        // before, so it still counts toward root coverage.
+        if lang == "rust"
+            && let Some(a) = has_path_attr(&node.attributes, &["fixture"], None)
+        {
+            if let Some(pos) = graph.callables.get_index_of(id) {
+                set.coverage_test.push(pos as u32);
+            }
+            set.push(
+                graph,
+                *id,
+                RootKind::TestEntry,
+                "builtin:test-attr",
+                a,
                 &mut seen,
             );
             continue;
@@ -1291,6 +1339,32 @@ pub(crate) fn discover_with(
             continue;
         }
 
+        // The simulator (or the hardware) elaborates these and runs them.
+        if lang == "vhdl"
+            && let Some((kind, rule, why)) =
+                node.attributes.iter().find_map(|a| match a.as_str() {
+                    cgg_core::VHDL_PROCESS_ATTR => Some((
+                        RootKind::LifecycleCallback,
+                        "vhdl:process",
+                        "run by the simulator",
+                    )),
+                    cgg_core::VHDL_ARCHITECTURE_ATTR => Some((
+                        RootKind::LifecycleCallback,
+                        "vhdl:architecture",
+                        "elaborated with its entity",
+                    )),
+                    cgg_core::VHDL_TESTBENCH_ATTR => Some((
+                        RootKind::TestEntry,
+                        "vhdl:testbench",
+                        "an entity without ports, simulated as the top",
+                    )),
+                    _ => None,
+                })
+        {
+            set.push(graph, *id, kind, rule, why.to_string(), &mut seen);
+            continue;
+        }
+
         // The database fires a trigger; nothing calls it by name.
         if lang == "sql"
             && node
@@ -1333,6 +1407,23 @@ pub(crate) fn discover_with(
             }
         }
 
+        // A Kotlin operator is called by syntax: a use whose receiver has
+        // no known type draws no edge.
+        if lang == "kotlin"
+            && !node.synthetic
+            && crate::kotlin_operators::is_operator(&node.signature_hint)
+        {
+            set.push(
+                graph,
+                *id,
+                RootKind::LifecycleCallback,
+                "kotlin:operator",
+                "an `operator fun`, called by syntax".to_string(),
+                &mut seen,
+            );
+            continue;
+        }
+
         // Runtime-invoked lifecycle and conventional names.
         let lifecycle = LIFECYCLE
             .iter()
@@ -1347,6 +1438,8 @@ pub(crate) fn discover_with(
                 .signature_hint
                 .split_whitespace()
                 .any(|w| w == "static");
+        // The garbage collector runs a finalizer (`~Type()`).
+        let finalizer = lang == "csharp" && node.kind == CallableKind::Destructor;
         // A JSP page's body (`cgg_lang::jsp`): the servlet container runs
         // it for a request, and its `_jspService_N` continuations with it.
         let jsp_page = lang == "java"
@@ -1387,6 +1480,7 @@ pub(crate) fn discover_with(
             || contract
             || jinja_template
             || static_ctor
+            || finalizer
             || jsp_page
             || razor_view
             || haml_view
@@ -2469,6 +2563,47 @@ mod tests {
         crate::deadcode::testutil::link(&mut g, 0, 1);
         let set = discover(&g, &[], &[], &[]);
         assert_eq!(set.coverage_test, vec![1]);
+    }
+
+    // A harness rule added after WS18 roots its tests without lifting
+    // coverage, whether it enters them through a node or marks them.
+    #[test]
+    fn a_newer_harness_rule_does_not_lift_root_coverage() {
+        for (rule, language, counts) in [
+            ("phpunit", "php", true),
+            ("phpunit-vendor", "php", false),
+            ("behat", "php", false),
+            ("cpp-test-macros", "cpp", false),
+            ("unity", "cpp", false),
+            ("gtest-environment", "cpp", false),
+            ("criterion-c", "c", false),
+            ("cargo-bench", "rust", false),
+        ] {
+            let mut h = node(
+                0,
+                &format!("<framework-entry>::test::{rule}"),
+                rule,
+                language,
+            );
+            h.synthetic = true;
+            h.framework_entry = Some(cgg_core::frameworks::TrustKind::Test);
+            let entered = node(1, "T::a", "a", language);
+            let marked = node(2, "T::b", "b", language);
+            let mark = (format!("test:{rule}:base-type"), CallableId::new(2));
+            let mut g = graph_with(vec![h, entered, marked]);
+            crate::deadcode::testutil::link(&mut g, 0, 1);
+            let set = discover(&g, &[], &[], &[mark]);
+            let want: &[u32] = if counts { &[1, 2] } else { &[] };
+            assert_eq!(set.coverage_test, want, "{rule}");
+            assert!(set.test.contains(&1) && set.test.contains(&2), "{rule}");
+            assert!(set.production.is_empty(), "{rule}");
+        }
+        // rstest's `#[fixture]` counted as a production root before it
+        // became a test root.
+        let mut f = node(0, "c::t::conn", "conn", "rust");
+        f.attributes = vec!["#[fixture]".into()];
+        let set = discover(&graph_with(vec![f]), &[], &[], &[]);
+        assert_eq!((set.coverage_test, set.test), (vec![0], vec![0]));
     }
 
     #[test]

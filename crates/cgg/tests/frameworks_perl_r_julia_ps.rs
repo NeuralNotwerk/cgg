@@ -149,6 +149,63 @@ fn moose_lifecycle_roots_build_hooks_case_sensitively() {
     assert!(dead.contains("Point::build"), "{dead:?}");
 }
 
+/// A sub carries its package's bases, so a base-class rule reaches the
+/// methods the framework calls, through an in-tree base as well.
+#[test]
+fn perl_base_class_hooks_are_entries() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "lib/My/Mw.pm",
+        "package My::Mw;\nuse parent 'Plack::Middleware';\n\
+         sub call { }\nsub prepare_app { }\nsub helper { }\n1;\n",
+    );
+    write(
+        tmp.path(),
+        "lib/My/Plug.pm",
+        "package My::Plug;\nuse Mojo::Base 'Mojolicious::Plugin';\n\
+         sub register { }\nsub spare { }\n1;\n",
+    );
+    write(
+        tmp.path(),
+        "lib/My/Controller.pm",
+        "package My::Controller;\nuse Moose;\n\
+         BEGIN { extends 'Catalyst::Controller'; }\nsub auto { }\n1;\n",
+    );
+    write(
+        tmp.path(),
+        "lib/My/Controller/Root.pm",
+        "package My::Controller::Root;\nuse Moose;\n\
+         BEGIN { extends 'My::Controller'; }\nsub end { }\nsub stray { }\n1;\n",
+    );
+    // `register` and `call` of a package with another base.
+    write(
+        tmp.path(),
+        "lib/My/Other.pm",
+        "package My::Other;\nuse parent 'My::Plugin';\n\
+         sub register { }\nsub call { }\n1;\n",
+    );
+    let (dead, _, err) = dead_code(tmp.path());
+    for live in [
+        "My::Mw::call",
+        "My::Mw::prepare_app",
+        "My::Plug::register",
+        "My::Controller::auto",
+        "My::Controller::Root::end",
+    ] {
+        assert!(!dead.contains(live), "{live}: {dead:?} {err}");
+    }
+    for d in [
+        "My::Mw::helper",
+        "My::Plug::spare",
+        "My::Controller::Root::stray",
+        "My::Other::register",
+        "My::Other::call",
+    ] {
+        assert!(dead.contains(d), "{d}: {dead:?}");
+    }
+}
+
 #[test]
 fn irssi_commands_and_signals_are_entries() {
     let tmp = TempDir::new().unwrap();

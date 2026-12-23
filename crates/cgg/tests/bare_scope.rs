@@ -405,12 +405,12 @@ fn build() void {
 }
 ",
         )],
-        absent: &[("run", "helper")],
+        absent: &[("Svc.run", "Other.helper")],
         // A decl literal (`.origin()`) names the result type's declaration.
         present: &[
-            ("run", "own", "high"),
-            ("run", "free", "high"),
-            ("build", "origin", "high"),
+            ("Svc.run", "Svc.own", "high"),
+            ("Svc.run", "free", "high"),
+            ("build", "Point.origin", "high"),
         ],
     },
     // A Zig module bound through a conditional (`if (c) @import("m")`)
@@ -760,8 +760,8 @@ const Other = struct { fn helper() void {} };
 fn top() void { helper(); }
 ",
         )],
-        absent: &[("top", "helper")],
-        present: &[("go", "outerFn", "high")],
+        absent: &[("top", "Other.helper")],
+        present: &[("Outer.Inner.go", "Outer.outerFn", "high")],
     },
     // PowerShell: a bare name is a command; a class's method of that name
     // is not a candidate, so the function binds alone.
@@ -812,7 +812,8 @@ function Caller { Helper }
         present: &[("Svc.run", "Base.inh", "medium")],
     },
     // A lambda with receiver (Kotlin) or a closure delegate (Groovy) can
-    // supply the receiver: the member is kept, never `high`.
+    // supply the receiver: the member is kept, never `high`. Outside a
+    // lambda Kotlin shows every receiver, and none has it.
     Case {
         lang: "kotlin",
         files: &[(
@@ -823,13 +824,14 @@ open class Base { fun inh() {} }
 class Svc : Base() {
   fun own() {}
   fun run() { helper(); own(); inh(); comp() }
+  fun dsl() { build { helper() } }
   companion object { fun comp() {} }
 }
 ",
         )],
-        absent: &[],
+        absent: &[("p.Svc.run", "p.Other.helper")],
         present: &[
-            ("p.Svc.run", "p.Other.helper", "medium"),
+            ("p.Svc.dsl", "p.Other.helper", "medium"),
             ("p.Svc.run", "p.Svc.own", "high"),
             ("p.Svc.run", "p.Base.inh", "high"),
             ("p.Svc.run", "p.Svc.comp", "high"),

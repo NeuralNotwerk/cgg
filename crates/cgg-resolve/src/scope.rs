@@ -37,8 +37,9 @@ pub(crate) struct FileLocals {
     /// the same name — a minified bundle binds one short name thousands
     /// of times, so a lookup climbs this chain instead of scanning.
     spans: HashMap<String, Vec<Span>>,
-    /// The language's names are case-insensitive (Fortran, WS27): the
-    /// plugin records bindings lowercased, and a name is looked up so.
+    /// The language's names are case-insensitive
+    /// ([`crate::case_fold`]): the plugin records bindings lowercased,
+    /// and a name is looked up so.
     fold_case: bool,
     /// Names the file's imports bind, kept only in a language whose
     /// calls look functions up apart from values
@@ -65,13 +66,8 @@ pub(crate) struct FileLocals {
 /// parameter); one of another type (`fun g(varargType: KType)` calling
 /// `varargType(varargType)`) does not.
 const SEPARATE_CALL_NAMESPACE_LANGS: &[&str] = &[
-    "kotlin", "groovy", "ruby", "elixir", "erlang", "php", "perl", "java",
+    "kotlin", "groovy", "ruby", "elixir", "erlang", "php", "perl", "java", "apex",
 ];
-
-/// Languages whose names are case-insensitive: their locals are recorded
-/// lowercased (`cgg_lang::locals`), and a call site's name is folded to
-/// match.
-const CASE_INSENSITIVE_LANGS: &[&str] = &["fortran"];
 
 /// Whether the parameter `name` declared at `decl` has a function type,
 /// read from the signature of the innermost definition holding `decl`:
@@ -254,10 +250,11 @@ impl FileLocals {
         };
         FileLocals {
             spans,
-            fold_case: CASE_INSENSITIVE_LANGS.contains(&facts.language.as_str()),
+            fold_case: crate::case_fold::CASE_INSENSITIVE_LANGS
+                .contains(&facts.language.as_str()),
             imported,
             callable_params,
-            calls_never_values: facts.language == "java",
+            calls_never_values: matches!(facts.language.as_str(), "java" | "apex"),
         }
     }
 

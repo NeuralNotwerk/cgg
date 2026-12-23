@@ -108,7 +108,12 @@ impl<'a> RWalker<'a> {
             (node.start_position().row as u32) + 1,
             (node.end_position().row as u32) + 1,
         );
+        let place = assigned_at(node);
+        if place != Place::Inside {
+            self.facts.module_level_defs.push(node.start_byte() as u32);
+        }
         self.facts.definitions.push(DefRecord {
+            conditional: place == Place::Conditional,
             simple_name: name.clone(),
             qualified_name: name,
             variant: DefVariant::FreeFunction,
@@ -208,21 +213,58 @@ impl<'a> RWalker<'a> {
         ) {
             return;
         }
+        let mut path_receiver = false;
         let (name, recv) = if let Some(pos) = func.rfind('$') {
             (func[pos + 1..].to_string(), func[..pos].to_string())
         } else if let Some(pos) = func.rfind("::") {
-            (func[pos + 2..].to_string(), func[..pos].to_string())
+            // `pkg::f` and `pkg:::f`.
+            path_receiver = true;
+            (
+                func[pos + 2..].to_string(),
+                func[..pos].trim_end_matches(':').to_string(),
+            )
         } else {
             (func, String::new())
         };
         self.facts.references.push(RefRecord {
             name,
             receiver_hint: recv,
+            path_receiver,
             site_line: (node.start_position().row as u32) + 1,
             site_byte: node.start_byte() as u32,
             ..Default::default()
         });
     }
+}
+
+/// Where an assignment is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// At the file's own level, in braces or not.
+    File,
+    /// There, under an `if` or in a loop.
+    Conditional,
+    /// In a function or an argument of a call.
+    Inside,
+}
+
+fn assigned_at(node: Node) -> Place {
+    let mut place = Place::File;
+    let mut at = node.parent();
+    while let Some(n) = at {
+        match n.kind() {
+            "program" => return place,
+            "braced_expression" | "parenthesized_expression" => {}
+            // `f <- g <- function() …`.
+            "binary_operator" => {}
+            "if_statement" | "for_statement" | "while_statement" | "repeat_statement" => {
+                place = Place::Conditional
+            }
+            _ => return Place::Inside,
+        }
+        at = n.parent();
+    }
+    place
 }
 
 /// Whether a line opens an R code chunk: ```` ```{r} ````, ```` ```{r label,
@@ -388,6 +430,115 @@ pub fn expand_source_dirs(facts: &mut [&mut FileFacts]) {
     }
 }
 
+/// A `DESCRIPTION` larger than this is not read.
+const MAX_DESCRIPTION_BYTES: u64 = 1 << 20;
+
+/// Gives each file of an R package (a `DESCRIPTION` with a `Package:`
+/// field) its package: the files directly in `R/`, which the package
+/// loads into one namespace, and those under `tests/`.
+pub fn settle_packages(facts: &mut [&mut FileFacts], tree: &crate::TreeFiles) {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    let mut read: HashMap<PathBuf, Option<(String, Vec<String>)>> = HashMap::new();
+    let mut members: HashMap<PathBuf, Vec<(usize, String)>> = HashMap::new();
+    for (i, f) in facts.iter_mut().enumerate() {
+        let path = f.path.clone();
+        for root in path.ancestors().skip(1) {
+            let manifest = root.join("DESCRIPTION");
+            if !tree.contains(&manifest) {
+                continue;
+            }
+            let package = read.entry(root.to_path_buf()).or_insert_with(|| {
+                tree.read_text(&manifest, MAX_DESCRIPTION_BYTES)
+                    .and_then(|t| read_description(&t))
+            });
+            let Some((name, _)) = package else {
+                continue;
+            };
+            let below: Vec<String> = path
+                .strip_prefix(root)
+                .map(|p| {
+                    p.components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let package = cgg_core::RPackage {
+                name: name.clone(),
+                root: root.to_string_lossy().into_owned(),
+                load_order: None,
+            };
+            match below.as_slice() {
+                [dir, file] if dir == "R" => {
+                    members
+                        .entry(root.to_path_buf())
+                        .or_default()
+                        .push((i, file.clone()));
+                    f.r_package = Some(package);
+                }
+                [dir, _, ..] if dir == "tests" => f.r_package = Some(package),
+                _ => {}
+            }
+            break;
+        }
+    }
+    for (root, mut files) in members {
+        // `Collate:` lists the files in order; without it they load in the
+        // C locale's order of their names. A file it leaves out is not
+        // loaded, and comes last.
+        let collate = match read.get(&root) {
+            Some(Some((_, c))) => c.as_slice(),
+            _ => &[],
+        };
+        let listed = |file: &str| {
+            collate
+                .iter()
+                .position(|c| c == file)
+                .unwrap_or(collate.len())
+        };
+        files.sort_by(|(_, a), (_, b)| (listed(a), a).cmp(&(listed(b), b)));
+        for (order, (i, _)) in files.iter().enumerate() {
+            if let Some(p) = &mut facts[*i].r_package {
+                p.load_order = Some(order as u32);
+            }
+        }
+    }
+}
+
+/// The `Package:` name and `Collate:` files of a `DESCRIPTION`; `None`
+/// when it names no package.
+fn read_description(text: &str) -> Option<(String, Vec<String>)> {
+    let mut package = None;
+    let mut collate = String::new();
+    let mut in_collate = false;
+    for line in text.lines() {
+        if line.starts_with([' ', '\t']) {
+            if in_collate {
+                collate.push(' ');
+                collate.push_str(line.trim());
+            }
+            continue;
+        }
+        in_collate = false;
+        let Some((field, value)) = line.split_once(':') else {
+            continue;
+        };
+        match field.trim() {
+            "Package" => package = Some(value.trim().to_string()),
+            "Collate" => {
+                in_collate = true;
+                collate = value.trim().to_string();
+            }
+            _ => {}
+        }
+    }
+    let files = collate
+        .split_whitespace()
+        .map(|f| f.trim_matches(['\'', '"']).to_string())
+        .collect();
+    package.filter(|p| !p.is_empty()).map(|p| (p, files))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,6 +557,47 @@ mod tests {
             &tree,
             src.as_bytes(),
         )
+    }
+
+    #[test]
+    fn a_description_names_the_package_and_its_order() {
+        let got = read_description(
+            "Package: p\nTitle: a: b\nCollate:\n    'z.R'\n    \"a.R\" b.R\nImports: x\n",
+        );
+        let files = ["z.R", "a.R", "b.R"].map(String::from).to_vec();
+        assert_eq!(got, Some(("p".to_string(), files)));
+        assert_eq!(read_description("Title: x\n"), None);
+    }
+
+    #[test]
+    fn where_a_function_is_assigned() {
+        let f = extract(
+            "a <- function() { b <- function() 1 }\n\
+             if (x) c <- function() 1 else { d <- function() 2 }\n\
+             local({ e <- function() 1 })\n\
+             lapply(xs, function(i) { g <- function() 1 })\n\
+             h <- k <- function() 1\n",
+        );
+        let of = |level: bool, cond: bool| -> Vec<&str> {
+            f.definitions
+                .iter()
+                .filter(|d| {
+                    f.module_level_defs.contains(&d.start_byte) == level
+                        && d.conditional == cond
+                })
+                .map(|d| d.simple_name.as_str())
+                .collect()
+        };
+        assert_eq!(of(true, false), ["a", "k"]);
+        assert_eq!(of(true, true), ["c", "d"]);
+        assert_eq!(of(false, false), ["b", "e", "g"]);
+        let r = extract("p::f(1)\nq:::g(1)\nx$h(1)\n");
+        let got: Vec<(&str, &str, bool)> = r
+            .references
+            .iter()
+            .map(|r| (r.name.as_str(), r.receiver_hint.as_str(), r.path_receiver))
+            .collect();
+        assert_eq!(got, [("f", "p", true), ("g", "q", true), ("h", "x", false)]);
     }
 
     #[test]

@@ -19,6 +19,12 @@ use std::path::PathBuf;
 use crate::graph::CallableKind;
 use crate::ids::FileId;
 
+/// The [`RefRecord::context`] of a Kotlin operator or infix use
+/// ([`FileFacts::operator_uses`]), which marks it while it is lent to the
+/// file's references for its receiver to be typed. For a value called like
+/// a function the value's name follows.
+pub const OPERATOR_USE_CONTEXT: &str = "<operator>";
+
 /// Sentinel `RefRecord::receiver_hint` value marking a function
 /// referenced as a *value* (passed by name to a registrar/callback)
 /// rather than called — Issue 4. The leading control char can never
@@ -27,6 +33,10 @@ use crate::ids::FileId;
 /// `--reference-edges`) and never lets them reach the unresolved /
 /// external buckets.
 pub const VALUE_REF_HINT: &str = "\u{1}value-ref";
+
+/// Attribute of a C-family definition written under `#if 0`, which no
+/// build compiles: no framework rule enters it.
+pub const DISABLED_CODE: &str = "#if 0";
 
 /// `RefRecord::slot` of the qualifier a registrar capture emits beside a
 /// wrapped handler (`SiteView` of `path("/x", SiteView.as_view())`): a
@@ -339,6 +349,12 @@ pub struct DefRecord {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub signature_hint: String,
 
+    /// The declared return type as the declaring file means it (a Kotlin
+    /// alias followed, a class by its path), set before type propagation
+    /// where the resolver can tell; the signature is read otherwise.
+    #[serde(skip)]
+    pub resolved_return: Option<String>,
+
     /// Language-native visibility (`"pub"`, `"public"`, `""`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub visibility: String,
@@ -390,7 +406,8 @@ pub struct DefRecord {
 
     /// Declared inside a conditional statement (PHP `if (!function_exists
     /// ('f')) { function f() … }`): a fallback that exists only when no
-    /// other definition was loaded. Not copied onto the graph.
+    /// other definition was loaded. R: assigned under an `if`. Not copied
+    /// onto the graph.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub conditional: bool,
 
@@ -634,7 +651,9 @@ pub struct RefRecord {
     /// trailing closure — when any argument is labeled (WS28). Swift
     /// overloads are told apart by their labels as often as by their
     /// count (`init(count:)`, `init(data:)`); see
-    /// `type_hints::swift_accepts_labels`. Empty otherwise.
+    /// `type_hints::accepts_labels`. Kotlin: the same, a named argument's
+    /// name being its label, when the call names one or ends in a lambda.
+    /// Empty otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arg_labels: Vec<String>,
 
@@ -728,7 +747,8 @@ pub struct RefRecord {
     /// `char`, `u8`. A Rust type implementing one generic trait several
     /// times (`impl From<&str> for T`, `impl From<u8> for T`) is called
     /// through whichever impl the argument's type selects; this picks it.
-    /// `None` when unknown. Only the Rust plugin sets it.
+    /// `None` when unknown. The Rust plugin sets it, and the Kotlin one on
+    /// operator uses.
     ///
     /// Before type propagation it may instead hold
     /// [`ARG_VAR_PREFIX`]`<name>`: the argument is the variable (or
@@ -773,6 +793,122 @@ pub struct FieldValue {
     pub targets: Vec<(FileId, u32)>,
 }
 
+/// The modules a Julia file declares and the files it includes
+/// ([`FileFacts::julia_scopes`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JuliaScopes {
+    /// In source order, so an enclosing module comes first.
+    pub modules: Vec<JuliaModule>,
+    /// The path each `include("x.jl")` names, and where it is written: the
+    /// file's code runs in the module around the `include`. Empty for a
+    /// path that is not written out.
+    pub includes: Vec<(String, u32)>,
+    /// The names each `export` lists, and where it is written. Empty for
+    /// one computed (`@eval export $name`).
+    pub exports: Vec<(String, u32)>,
+    /// The span of each `@reexport using M`: what it brings in, the module
+    /// around it exports as well.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reexports: Vec<(u32, u32)>,
+}
+
+/// `module M … end` in a Julia file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JuliaModule {
+    pub name: String,
+    pub start_byte: u32,
+    pub end_byte: u32,
+}
+
+/// One thing an OCaml file binds, and where its name is in scope
+/// ([`FileFacts::ocaml_bindings`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OcamlBinding {
+    /// Empty for an `open` or `include`, which bring the names they hold.
+    pub name: String,
+    pub what: OcamlBound,
+    pub from: u32,
+    pub to: u32,
+    /// The start byte of the `struct … end` around it; `None` at the
+    /// file's own level.
+    pub structure: Option<u32>,
+    /// Bound in an expression (`let … in`), so no member of the structure.
+    pub local: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OcamlBound {
+    /// The start byte of the callable a `let` defines; `None` for a value
+    /// that is none (`external`, `let (a, b) = …`).
+    Value(Option<u32>),
+    Module(OcamlModuleExpr),
+    Open(OcamlModuleExpr),
+    Include(OcamlModuleExpr),
+}
+
+/// What a module is written as. A functor, and its application, is its
+/// body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OcamlModuleExpr {
+    /// `A.B`.
+    Path(String),
+    /// The `struct … end` that starts there.
+    Structure(u32),
+    /// A functor's parameter, a first-class module.
+    Opaque,
+}
+
+/// What an `.mli` shows of the `.ml` beside it
+/// ([`FileFacts::ocaml_interface`]): the names it declares, in a nested
+/// signature too.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OcamlInterface {
+    /// Values and modules, and whether each is declared at the file's own
+    /// level.
+    pub names: Vec<(String, bool)>,
+    /// It includes a signature it does not write out, at its own level.
+    pub open: bool,
+    /// The same of a nested one, or a module typed by a signature's name.
+    pub nested_open: bool,
+}
+
+/// An OCaml file as a compilation unit, read by the driver from the `dune`
+/// file that builds it ([`FileFacts::ocaml_unit`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OcamlUnit {
+    /// The directory whose files see each other as modules.
+    pub group: String,
+    /// The libraries the directory's stanzas name; `None` when no `dune`
+    /// file builds it.
+    pub libraries: Option<Vec<String>>,
+    /// The library the file is a module of.
+    pub library: Option<OcamlLibrary>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OcamlLibrary {
+    /// Its `name`, which is also its module's, then its `public_name`.
+    pub names: Vec<String>,
+    /// Whether its modules are reached through the library's own.
+    pub wrapped: bool,
+}
+
+/// The R package a file belongs to, from the `DESCRIPTION` above it
+/// ([`FileFacts::r_package`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RPackage {
+    /// Its name (`Package:`), as `pkg::f()` writes it.
+    pub name: String,
+    /// The directory of its `DESCRIPTION`, which tells two packages of one
+    /// name apart.
+    pub root: String,
+    /// The place of an `R/` file in the order the package loads them; a
+    /// later file's function replaces an earlier one of its name. `None`
+    /// for a file under `tests/`, which sees the package's functions and
+    /// adds none.
+    pub load_order: Option<u32>,
+}
+
 /// What a call through a TypeScript namespace, or on a Go receiver typed
 /// through struct fields, names ([`FileFacts::ns_calls`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -783,6 +919,20 @@ pub struct NsCall {
     /// Empty when the name is no callable the call can reach: a member the
     /// namespace does not export, or one holding a value (a Go field).
     pub defs: Vec<(FileId, u32)>,
+    /// Something the tree does not show may answer the name instead: the
+    /// edge is never `high`.
+    pub doubtful: bool,
+}
+
+impl NsCall {
+    /// The name `qn` leads to `defs` and nothing else.
+    pub fn new(qn: String, defs: Vec<(FileId, u32)>) -> Self {
+        NsCall {
+            qn,
+            defs,
+            doubtful: false,
+        }
+    }
 }
 
 /// A value a JavaScript/TypeScript file binds inside a function or a block
@@ -916,9 +1066,10 @@ pub struct FileFacts {
     #[serde(skip)]
     pub receiver_bindings: Vec<crate::externals::ReceiverBinding>,
     /// Receivers type propagation rewrote, as (site_byte, call name,
-    /// receiver as written), in rewrite order. Read only by the externals
+    /// receiver as written), in rewrite order. Read by the externals
     /// pass, which needs the receiver as the source wrote it (`self._c`,
-    /// `app.router`) and whether the one it sees is a propagated type.
+    /// `app.router`) and whether the one it sees is a propagated type, and
+    /// by Kotlin's extension lookup for the latter.
     #[serde(skip)]
     pub written_receivers: Vec<(u32, String, String)>,
     /// Statements that control flow cannot reach.
@@ -936,6 +1087,13 @@ pub struct FileFacts {
     /// C++: the file's `using` declarations and directives ([`CppUsing`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cpp_using: Vec<CppUsing>,
+    /// Objective-C: the `@property` names the file declares. A
+    /// `@selector` naming one names an accessor nothing writes out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objc_properties: Vec<String>,
+    /// C++: the type parameters of the file's templates (`T`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpp_type_params: Vec<String>,
     /// C++: the calls written from the global scope (`::f()`, `::A::f()`),
     /// by site byte and called name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1065,9 +1223,34 @@ pub struct FileFacts {
     /// before linking (`cgg_resolve::ts_namespaces`, and `go_fields` for a
     /// Go call on a field's value, `s.db.Get()`), once the references
     /// no longer change places; a call absent here is no namespace's.
+    /// R: the package function a call names (`r_packages`). Julia: the
+    /// function `M.f()` names (`julia_modules`). OCaml: what a bare or
+    /// qualified name leads to (`ocaml_modules`).
     /// In-memory only.
     #[serde(skip)]
     pub ns_calls: HashMap<usize, NsCall>,
+    /// The start bytes of the definitions bound at the file's own level,
+    /// not inside a function or a call's argument, where the plugin tells
+    /// them apart (R).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub module_level_defs: Vec<u32>,
+    /// Julia: the modules, `include`s and `export`s of the file. `None`
+    /// when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub julia_scopes: Option<Box<JuliaScopes>>,
+    /// OCaml: the values, modules, `open`s and `include`s of the file, in
+    /// source order (`cgg_resolve::ocaml_modules`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ocaml_bindings: Vec<OcamlBinding>,
+    /// OCaml: what an `.mli` file declares.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocaml_interface: Option<OcamlInterface>,
+    /// OCaml: how `dune` builds the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocaml_unit: Option<OcamlUnit>,
+    /// R: the package the file belongs to, read by the driver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r_package: Option<RPackage>,
     /// Go: the calls whose receiver's declared type is a dependency's
     /// (`s.hc.Do()`, `hc *http.Client`), by index in
     /// [`Self::references`], with the import path. No callable of the tree
@@ -1109,6 +1292,9 @@ pub struct FileFacts {
     /// a library's object from being called by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub php_built_fields: Vec<(String, String)>,
+    /// What only the VHDL linker reads (see [`VhdlFacts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vhdl: Option<Box<VhdlFacts>>,
     /// The objects a file keeps in dicts it builds (see [`KeyedObject`]).
     /// Python only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1143,6 +1329,20 @@ pub struct FileFacts {
     /// by the resolver, which knows what the tree declares.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub renamed_classes: Vec<(String, String)>,
+
+    /// Named functions declared inside another function's body, by start
+    /// byte, with the span their name is visible in: the block around them
+    /// (Kotlin: from the declaration on). Kotlin and Rust, whose names for
+    /// them carry the type around them, not the function; empty of any
+    /// block that did not parse, where a type's members may look nested.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub local_functions: std::collections::BTreeMap<u32, (u32, u32)>,
+
+    /// Kotlin: calls written as syntax (`a + b`, `a[i]`, `useCase(x)`, `by
+    /// d`, `a shows b`), under the name of the function they would call.
+    /// Most are the language's own; `kotlin_operators` binds the rest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operator_uses: Vec<RefRecord>,
     /// `--module-scope-calls`: the synthetic `<module>` caller of the
     /// file's top-level references. Kept out of
     /// [`FileFacts::definitions`] on purpose: every reader of that list
@@ -1230,6 +1430,14 @@ pub struct FileFacts {
     /// with no `let` of its own falls back to, never takes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rust_pattern_locals: Vec<(String, u32)>,
+    /// Kotlin: the packages imported with `*`, which [`FileFacts::imports`]
+    /// writes like an import of one name. In-memory only.
+    #[serde(skip)]
+    pub star_imports: Vec<String>,
+    /// Rust: the calls (`site_byte`) through a variable declared with a
+    /// builtin type (`n: i32`), and that type. In-memory only.
+    #[serde(skip)]
+    pub rust_builtin_receivers: Vec<(u32, String)>,
     /// Rust: the byte spans of the file's `trait` bodies, so a member is
     /// known to be declared by a trait whatever variant it was recorded
     /// as (an `async fn` default method is `AsyncFunction`).
@@ -1772,6 +1980,77 @@ pub struct LocalType {
     pub type_module: String,
 }
 
+/// `DefRecord::attributes` entry of a VHDL process: the simulator runs it,
+/// and no call can name it.
+pub const VHDL_PROCESS_ATTR: &str = "process";
+/// `DefRecord::attributes` entry of a VHDL architecture. It is elaborated
+/// with its entity, so whether that is used is asked of the entity.
+pub const VHDL_ARCHITECTURE_ATTR: &str = "architecture";
+/// `DefRecord::attributes` entry of a VHDL entity without ports: nothing
+/// can connect to it, so it is what a simulation starts from.
+pub const VHDL_TESTBENCH_ATTR: &str = "testbench";
+
+/// The declarations of one VHDL file, for `cgg_resolve::vhdl`. Names are in
+/// lower case, as VHDL compares them. A *region* is the path of the entity
+/// (`top`), architecture (`top.rtl`), package, subprogram, process or
+/// protected type a declaration is made in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VhdlFacts {
+    /// What the call sites are, by `RefRecord::site_byte`; a site not here
+    /// is a call of a function.
+    pub sites: Vec<(u32, VhdlSite)>,
+    /// `(region, name, type)` of every signal, constant, variable, file,
+    /// port, generic, parameter and type (whose own `type` is empty).
+    pub objects: Vec<(String, String, String)>,
+    /// Parameters of each subprogram, by `DefRecord::start_byte`: name and
+    /// whether it has a default.
+    pub params: Vec<(u32, Vec<(String, bool)>)>,
+    /// Names of the packages declared here, with or without a body.
+    pub packages: Vec<String>,
+    /// `(package, subprogram)` each package declaration makes visible.
+    pub exports: Vec<(String, String)>,
+    /// `package p is new work.gp …`: `(p, gp)`.
+    pub instances: Vec<(String, String)>,
+    /// Use clauses.
+    pub uses: Vec<VhdlUse>,
+    /// Contexts referred to (`context lib.ctx;`) as `(lib, ctx)`.
+    pub contexts: Vec<(String, String)>,
+    /// `configuration c of e`: `(c, e)`.
+    pub configurations: Vec<(String, String)>,
+    /// `for u : comp use entity work.e`: `(comp, e)`.
+    pub bindings: Vec<(String, String)>,
+}
+
+/// `use lib.pkg.all;` or `use lib.pkg.name;`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VhdlUse {
+    /// The context declaration holding the clause; empty for the file's own.
+    pub context: String,
+    pub library: String,
+    pub package: String,
+    /// `None` for `.all`.
+    pub name: Option<String>,
+}
+
+/// What a VHDL call site names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VhdlSite {
+    /// `u : entity work.x port map (…)`.
+    Entity,
+    /// `u : x port map (…)`, `u : component x …`.
+    Component,
+    /// `u : configuration work.c …`.
+    Configuration,
+    /// `p(…);`.
+    Procedure,
+    /// `f(…)` or `p(…);` under a name the standard packages declare
+    /// (`to_string`), which the tree may overload.
+    Predefined,
+    /// `u : x;`, a procedure without arguments or a component without
+    /// ports.
+    ProcedureOrComponent,
+}
+
 /// One value of a dict the file builds: `AGENTS = {"writer": Writer()}`,
 /// `self.agents["editor"] = Editor()`. A call through the dict
 /// (`AGENTS[name].run()`) reaches the classes of its values.
@@ -1881,6 +2160,10 @@ pub struct MacroAlias {
     pub name: String,
     /// Replacement tokens as written, whitespace-collapsed.
     pub replacement: String,
+    /// C++ type alias: the namespaces and classes it is declared in, then
+    /// `f()` for one written in the body of `f`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope: String,
 }
 
 /// One address-taken member, with the table it was stored into.
@@ -2026,6 +2309,8 @@ impl FileFacts {
             unified_decls: Vec::new(),
             constructions: Vec::new(),
             cpp_using: Vec::new(),
+            cpp_type_params: Vec::new(),
+            objc_properties: Vec::new(),
             cpp_rooted: Vec::new(),
             type_aliases: Vec::new(),
             untyped_receivers: Vec::new(),
@@ -2041,6 +2326,12 @@ impl FileFacts {
             type_spans: Vec::new(),
             ts_scopes: Vec::new(),
             ns_calls: HashMap::new(),
+            module_level_defs: Vec::new(),
+            julia_scopes: None,
+            ocaml_bindings: Vec::new(),
+            ocaml_interface: None,
+            ocaml_unit: None,
+            r_package: None,
             dep_receivers: HashMap::new(),
             field_values: Vec::new(),
             ts_hiding: Vec::new(),
@@ -2049,12 +2340,15 @@ impl FileFacts {
             module_returns: Vec::new(),
             php_traits: Vec::new(),
             php_built_fields: Vec::new(),
+            vhdl: None,
             keyed_objects: Vec::new(),
             host_global_writes: Vec::new(),
             import_lists: Vec::new(),
             member_aliases: Vec::new(),
             value_copies: Vec::new(),
             renamed_classes: Vec::new(),
+            operator_uses: Vec::new(),
+            local_functions: Default::default(),
             module_scope: None,
             attributed_containers: Vec::new(),
             markup_bindings: Vec::new(),
@@ -2068,6 +2362,8 @@ impl FileFacts {
             module_path: None,
             inline_modules: Vec::new(),
             rust_pattern_locals: Vec::new(),
+            star_imports: Vec::new(),
+            rust_builtin_receivers: Vec::new(),
             rust_trait_spans: Vec::new(),
             c_macro_directives: Vec::new(),
             c_macro_body_refs: Vec::new(),

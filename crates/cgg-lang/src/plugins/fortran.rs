@@ -47,6 +47,7 @@ impl LanguagePlugin for FortranPlugin {
             source,
             facts: &mut facts,
             module: String::new(),
+            closed_module: String::new(),
             ctx: *ctx,
         };
         w.walk(tree.root_node());
@@ -109,6 +110,8 @@ struct FortranWalker<'a> {
     source: &'a [u8],
     facts: &'a mut FileFacts,
     module: String,
+    /// The module that ended last, which a submodule may name.
+    closed_module: String,
     /// The registrar-verb gate: ESMF/NUOPC hand a component's phase
     /// routines to the framework by name
     /// (`call NUOPC_CompSpecialize(m, specLabel=l, specRoutine=Advance)`).
@@ -129,10 +132,38 @@ impl<'a> FortranWalker<'a> {
 
     fn walk(&mut self, node: Node) {
         match node.kind() {
+            // The module's name holds up to its `end module`: a program unit
+            // written after it is not one of its procedures.
+            "module" => {
+                let outer = std::mem::take(&mut self.module);
+                self.walk_children(node);
+                self.closed_module = std::mem::replace(&mut self.module, outer);
+            }
+            // The procedures of a submodule of the module just before it
+            // are that module's.
+            "submodule" => {
+                let ancestor = node
+                    .children(&mut node.walk())
+                    .find(|c| c.kind() == "submodule_statement")
+                    .and_then(|s| s.child_by_field_name("ancestor"))
+                    .map(|a| self.text(a).trim().to_string())
+                    .unwrap_or_default();
+                let module = if ancestor.eq_ignore_ascii_case(&self.closed_module) {
+                    self.closed_module.clone()
+                } else {
+                    String::new()
+                };
+                let outer = std::mem::replace(&mut self.module, module);
+                self.walk_children(node);
+                self.module = outer;
+            }
             "module_statement" => {
                 self.extract_module(node);
                 self.walk_children(node);
             }
+            // Outside a `module` node: a module the grammar lost the
+            // beginning of.
+            "end_module_statement" => self.module.clear(),
             "use_statement" => {
                 self.record_import(node);
                 self.walk_children(node);

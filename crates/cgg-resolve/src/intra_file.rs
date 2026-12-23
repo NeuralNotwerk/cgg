@@ -140,6 +140,15 @@ fn bare_type_name(t: &str) -> &str {
 /// The receiver type a Kotlin extension declares, from its signature:
 /// `Preference` in `operator fun <T> Preference<Set<T>>.plusAssign(item: T)`.
 fn kotlin_extension_receiver<'s>(sig: &'s str, name: &str) -> Option<&'s str> {
+    let recv = kotlin_extension_receiver_path(sig, name)?;
+    recv.rsplit('.').next()
+}
+
+/// [`kotlin_extension_receiver`] with the path as written (`Outer.Inner`).
+pub(crate) fn kotlin_extension_receiver_path<'s>(
+    sig: &'s str,
+    name: &str,
+) -> Option<&'s str> {
     let at = sig.find("fun ")? + 4;
     let mut rest = sig[at..].trim_start();
     if rest.starts_with('<') {
@@ -162,9 +171,102 @@ fn kotlin_extension_receiver<'s>(sig: &'s str, name: &str) -> Option<&'s str> {
     }
     let recv = &rest[..rest.find(&format!(".{name}("))?];
     let recv = recv.split('<').next()?.trim().trim_end_matches('?');
-    let recv = recv.rsplit('.').next()?;
-    (!recv.is_empty() && recv.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    recv.split('.')
+        .all(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'))
         .then_some(recv)
+}
+
+/// The innermost Zig container around `start..end`; `(0, u32::MAX)` is
+/// the file itself.
+fn zig_innermost(facts: &FileFacts, start: u32, end: u32) -> (u32, u32) {
+    facts
+        .type_spans
+        .iter()
+        .filter(|t| t.start_byte <= start && end <= t.end_byte && !zig_file_alias(t))
+        .map(|t| (t.start_byte, t.end_byte))
+        .min_by_key(|(s, e)| e - s)
+        .unwrap_or((0, u32::MAX))
+}
+
+/// A file-level `const Self = @This();`: the span of the whole file.
+fn zig_file_alias(t: &cgg_core::TypeSpan) -> bool {
+    t.start_byte == 0 && !t.name.contains('.')
+}
+
+/// The containers one Zig file names.
+struct ZigTypes<'a> {
+    facts: &'a FileFacts,
+    /// By path (`Tree.Node`), with the containers and functions around
+    /// each declaration written out. Two share one when each is declared
+    /// in a block of its own (`const H = struct { … }` in two tests).
+    by_path: std::collections::HashMap<&'a str, Vec<(u32, u32)>>,
+    /// The paths a name can be looked up through: `(path, start, end)`,
+    /// innermost first.
+    scopes: Vec<(&'a str, u32, u32)>,
+}
+
+impl<'a> ZigTypes<'a> {
+    fn build(facts: &'a FileFacts) -> Self {
+        let mut by_path: std::collections::HashMap<&str, Vec<(u32, u32)>> =
+            std::collections::HashMap::new();
+        for t in facts.type_spans.iter().filter(|t| !t.name.is_empty()) {
+            let span = if zig_file_alias(t) {
+                (0, u32::MAX)
+            } else {
+                (t.start_byte, t.end_byte)
+            };
+            let spans = by_path.entry(t.name.as_str()).or_default();
+            if !spans.contains(&span) {
+                spans.push(span);
+            }
+        }
+        let parents: std::collections::HashSet<&str> = by_path
+            .keys()
+            .filter_map(|n| n.rsplit_once('.').map(|(p, _)| p))
+            .collect();
+        let mut scopes: Vec<(&str, u32, u32)> = facts
+            .type_spans
+            .iter()
+            .map(|t| (t.name.as_str(), t.start_byte, t.end_byte))
+            .chain(
+                facts
+                    .definitions
+                    .iter()
+                    .map(|d| (d.qualified_name.as_str(), d.start_byte, d.end_byte)),
+            )
+            .filter(|(n, _, _)| parents.contains(n))
+            .collect();
+        scopes.sort_by_key(|(_, s, e)| (e - s, *s));
+        Self {
+            facts,
+            by_path,
+            scopes,
+        }
+    }
+
+    /// The container `recv` (`Node`, `Tree.Node`, `Self`, `@This()`)
+    /// names at byte `site`; a `self` of no written type is an instance
+    /// of the one around it.
+    fn container(&self, recv: &str, site: u32) -> Option<(u32, u32)> {
+        if recv == "self" || recv.starts_with("@This") {
+            return Some(zig_innermost(self.facts, site, site + 1));
+        }
+        let spans = self
+            .scopes
+            .iter()
+            .filter(|(_, s, e)| *s <= site && site < *e)
+            .find_map(|(n, _, _)| self.by_path.get(format!("{n}.{recv}").as_str()))
+            .or_else(|| self.by_path.get(recv))?;
+        match spans.as_slice() {
+            [one] => Some(*one),
+            // The one the call is written in, or none of them.
+            many => many
+                .iter()
+                .filter(|(s, e)| *s <= site && site < *e)
+                .min_by_key(|(s, e)| e - s)
+                .copied(),
+        }
+    }
 }
 
 /// The callers a bare call is written in: the enclosing definition and
@@ -854,6 +956,52 @@ fn rust_in_scope<'f>(
     local
 }
 
+/// The candidates left once the functions local to a block
+/// ([`FileFacts::local_functions`]) are judged by it. A bare name is the
+/// one of the innermost block holding the call, over any function outside
+/// it (Kotlin: that takes the arguments); a local whose block does not
+/// hold the call is nothing it can reach, and neither is one through a
+/// receiver, unless it is a Kotlin extension.
+fn by_block_scope<'f>(
+    facts: &FileFacts,
+    mut candidates: Vec<Candidate<'f>>,
+    rref: &cgg_core::RefRecord,
+    bare: bool,
+) -> Vec<Candidate<'f>> {
+    if facts.local_functions.is_empty() {
+        return candidates;
+    }
+    let kotlin = facts.language == "kotlin";
+    let scope = |d: &DefRecord| facts.local_functions.get(&d.start_byte).copied();
+    let site = rref.site_byte;
+    candidates.retain(|(_, d)| {
+        scope(d).is_none_or(|(from, to)| {
+            from <= site
+                && site < to
+                && (bare
+                    || kotlin
+                        && crate::cross_file::is_kotlin_extension(
+                            &d.signature_hint,
+                            &d.simple_name,
+                        ))
+                && !(kotlin
+                    && rref.arity.is_some_and(|n| {
+                        crate::type_hints::accepts_arity(d.arity_signature(), n)
+                            == Some(false)
+                    }))
+        })
+    });
+    let innermost = candidates
+        .iter()
+        .filter_map(|(_, d)| scope(d))
+        .map(|(_, to)| to)
+        .min();
+    if bare && innermost.is_some() {
+        candidates.retain(|(_, d)| scope(d).map(|(_, to)| to) == innermost);
+    }
+    candidates
+}
+
 /// Lua: where a `local` function's binding comes into scope, `None` for
 /// any other definition. `local function f` is in scope from its own
 /// start (its body may recurse); `local f = function … end` only after the
@@ -918,7 +1066,7 @@ fn is_async_method(d: &DefRecord) -> bool {
 /// base has none, so a `self` call in it reaches no other class of the
 /// file.
 const CLASS_RECORD_LANGS: &[&str] =
-    &["python", "java", "kotlin", "csharp", "php", "ruby"];
+    &["python", "java", "apex", "kotlin", "csharp", "php", "ruby"];
 
 /// Languages whose `self`/`this` call reaches the calling class's
 /// members: the
@@ -928,6 +1076,7 @@ const CLASS_RECORD_LANGS: &[&str] =
 const SELF_SCOPED_LANGS: &[&str] = &[
     "python",
     "java",
+    "apex",
     "kotlin",
     "csharp",
     "php",
@@ -958,7 +1107,7 @@ pub(crate) fn inherits_overloads(lang: &str) -> bool {
 pub(crate) fn self_receiver_reaches_bases(lang: &str, receiver: &str) -> bool {
     let this = match lang {
         "python" | "ruby" | "swift" => "self",
-        "java" | "kotlin" | "csharp" | "dart" | "javascript" | "typescript"
+        "java" | "apex" | "kotlin" | "csharp" | "dart" | "javascript" | "typescript"
         | "groovy" => "this",
         _ => return false,
     };
@@ -1194,6 +1343,7 @@ pub fn link_file_in(
     let spans = SpanIndex::build(&facts.definitions);
     // Built on the first `self`/`this` call that needs it.
     let file_classes: std::cell::OnceCell<FileClasses> = std::cell::OnceCell::new();
+    let zig_types: std::cell::OnceCell<ZigTypes> = std::cell::OnceCell::new();
     // Scala records a class's methods as `FreeFunction`s under the class
     // path: the class, object and trait paths declared here (`Outer::Inner`,
     // as a qualified name spells them), built on first use by the
@@ -1329,12 +1479,16 @@ pub fn link_file_in(
             let Some(src_id) = src.or(module_src) else {
                 continue;
             };
-            let matches: Vec<u32> = facts
+            let matches: Vec<Candidate> = facts
                 .definitions
                 .iter()
                 .enumerate()
                 .filter(|(_, d)| d.simple_name == rref.name)
-                .map(|(i, _)| i as u32)
+                .map(|(i, d)| (i as u32, d))
+                .collect();
+            let matches: Vec<u32> = by_block_scope(facts, matches, rref, true)
+                .into_iter()
+                .map(|(i, _)| i)
                 .collect();
             let matches = match &rust_modules {
                 Some(m) => {
@@ -1375,8 +1529,12 @@ pub fn link_file_in(
 
         // SQL routines are named by schema, whatever file creates them: the
         // cross-file pass binds every SQL call (`sql_names`), with the
-        // whole run in view.
-        if facts.language == "sql" {
+        // whole run in view. VHDL's design units likewise (`vhdl`), where
+        // `f(x)` is as often an array element as a call.
+        if facts.language == "vhdl" && rref.paren_less {
+            continue;
+        }
+        if matches!(facts.language.as_str(), "sql" | "vhdl") {
             out.unresolved.push(AuditUnresolvedCall::new(
                 src.or(module_src),
                 facts.file,
@@ -1395,14 +1553,21 @@ pub fn link_file_in(
         // A TypeScript namespace member, settled by scope: the callee is
         // its definition here, or another file's (cross-file binds it), or
         // nothing callable. None of the readings by name below applies.
+        // Where another file holds some of the definitions, cross-file
+        // binds the call to all of them at once.
+        let by_place =
+            crate::modules::SETTLED_BY_PLACE.contains(&facts.language.as_str());
         let settled: Option<Vec<(u32, &DefRecord)>> = facts.ns_calls.get(&ri).map(|ns| {
+            if by_place && ns.defs.iter().any(|(file, _)| *file != facts.file) {
+                return Vec::new();
+            }
             ns.defs
                 .iter()
                 .filter(|(file, _)| *file == facts.file)
                 .filter_map(|(_, start)| defs_at.get(start))
                 .flatten()
                 .map(|&i| (i, &facts.definitions[i as usize]))
-                .filter(|(_, d)| d.qualified_name == ns.qn)
+                .filter(|(_, d)| by_place || d.qualified_name == ns.qn)
                 .collect()
         });
         let ns_hidden = facts.ns_hidden.contains_key(&ri);
@@ -1478,6 +1643,44 @@ pub fn link_file_in(
             if let Some(nearest) = candidates.iter().filter_map(|(_, d)| around(d)).min()
             {
                 candidates.retain(|(_, d)| around(d) == Some(nearest));
+            }
+        }
+
+        // A local may hold a function another returned: judged below.
+        if !locals.shadows_bare_call(rref) {
+            let bare = rref.receiver_hint.is_empty() && !rref.dot_call;
+            candidates = by_block_scope(facts, candidates, rref, bare);
+            // Kotlin: a local extension in scope is the nearest of its
+            // name. Certain on the very type it extends; else a member of
+            // the receiver's type may win over it.
+            if !bare
+                && let Some(src_id) = src
+                && let Some((i, d)) = candidates
+                    .iter()
+                    .find(|(_, d)| facts.local_functions.contains_key(&d.start_byte))
+            {
+                let on = kotlin_extension_receiver(&d.signature_hint, &d.simple_name);
+                let exact = !rref.weak_receiver_type
+                    && on.is_some_and(|t| {
+                        t == rref.receiver_hint
+                            || t == "String" && rref.receiver_hint == "\"\""
+                    });
+                out.edges.push(CallEdge {
+                    src: src_id,
+                    dst: def_ids[&(facts.file, *i)],
+                    site_line: rref.site_line,
+                    site_byte: rref.site_byte,
+                    confidence: if exact {
+                        Confidence::High
+                    } else {
+                        Confidence::Medium
+                    },
+                    via: Via::Direct,
+                    resolver: resolver_id.clone(),
+                    weight: 1,
+                    uncertain: (!exact).then_some(Uncertainty::GuessedType),
+                });
+                continue;
             }
         }
 
@@ -1781,6 +1984,19 @@ pub fn link_file_in(
                         doubt = false;
                     }
                 }
+            }
+            // Kotlin's classes and their bases are read by path across
+            // files (`kotlin_scope`), an enclosing class's members among
+            // them: left to cross-file. In a lambda the receiver is not
+            // shown, and the file's own candidate stays the guess, unless
+            // the file imports the name.
+            if doubt
+                && facts.language == "kotlin"
+                && (!rref.loose_self
+                    || facts.imports.iter().any(|i| i.alias == rref.name))
+            {
+                candidates.clear();
+                doubt = false;
             }
             member_doubt = doubt;
             methods_out_of_scope += (before - candidates.len()) as u32;
@@ -2173,8 +2389,20 @@ pub fn link_file_in(
             }
         }
         let is_self = rh == "self" || rh == "Self" || rh == "cls" || rh == "this";
-        if rust_path {
-            // Settled by the path above.
+        // Zig: the receiver names a container, found from the call's scope
+        // outward, and only that container's own functions are its
+        // members. One this file does not declare is the cross-file
+        // resolver's (`LibIndex::resolve_zig`).
+        if facts.language == "zig" && !rh.is_empty() && !candidates.is_empty() {
+            let want = zig_types
+                .get_or_init(|| ZigTypes::build(facts))
+                .container(rh, rref.site_byte);
+            candidates.retain(|(_, d)| {
+                want.is_some_and(|w| w == zig_innermost(facts, d.start_byte, d.end_byte))
+            });
+        }
+        if rust_path || facts.language == "zig" {
+            // Settled above.
         } else if is_self {
             // `self`/`Self`-qualified call. The owner is the *enclosing
             // method's* type. We resolve it from the enclosing definition,
@@ -2543,7 +2771,8 @@ pub fn link_file_in(
         if let Some(settled) = settled {
             candidates = settled;
             (shadowed_by_local, lexically_hidden) = (false, false);
-            (member_doubt, dispatch_guess) = (false, false);
+            member_doubt = facts.ns_calls.get(&ri).is_some_and(|ns| ns.doubtful);
+            dispatch_guess = false;
             methods_out_of_scope = 0;
         }
         match candidates.as_slice() {
@@ -2636,7 +2865,7 @@ pub fn link_file_in(
                         resolver_id.clone()
                     },
                     weight: 1,
-                    uncertain: if macro_body {
+                    uncertain: if macro_body || rref.from_macro_arg && rref.value_ref {
                         Some(Uncertainty::Preprocessor)
                     } else if rref.weak_receiver_type || dispatch_guess {
                         Some(Uncertainty::GuessedType)
@@ -2659,6 +2888,7 @@ pub fn link_file_in(
                 if (src.is_some() || module_src.is_some())
                     && binds_same_name_set(&facts.language)
                     && (looked_up
+                        || by_place && facts.ns_calls.contains_key(&ri)
                         || rest
                             .iter()
                             .all(|(_, d)| d.qualified_name == first.qualified_name)) =>
@@ -2701,7 +2931,9 @@ pub fn link_file_in(
                 }
                 // The set is reached through a receiver whose type was
                 // guessed: which overload is known, the method is not.
-                let uncertain = if rref.weak_receiver_type {
+                let uncertain = if rref.from_macro_arg && rref.value_ref {
+                    Some(Uncertainty::Preprocessor)
+                } else if rref.weak_receiver_type {
                     confidence = Confidence::Medium;
                     Some(Uncertainty::GuessedType)
                 } else if confidence == Confidence::High {
@@ -2735,15 +2967,20 @@ pub fn link_file_in(
             // alternative at `medium` (never `high`: which one is a matter
             // of configuration). A same-named body outside any conditional,
             // or two in one branch, is a real duplicate and stays
-            // ambiguous. `--fanout-cap 0` never guesses.
+            // ambiguous. `--fanout-cap 0` never guesses. Rust: one block
+            // declares a function name twice only under exclusive `#[cfg]`s.
             [(_, first), rest @ ..]
                 if (src.is_some() || module_src.is_some())
                     && fanout_cap > 0
-                    && PREPROC_ALTERNATIVE_LANGS.contains(&facts.language.as_str())
                     && rest
                         .iter()
                         .all(|(_, d)| d.qualified_name == first.qualified_name)
-                    && pairwise_preproc_exclusive(&candidates) =>
+                    && (PREPROC_ALTERNATIVE_LANGS.contains(&facts.language.as_str())
+                        && pairwise_preproc_exclusive(&candidates)
+                        || facts.language == "rust"
+                            && candidates.iter().all(|(_, d)| {
+                                facts.local_functions.contains_key(&d.start_byte)
+                            })) =>
             {
                 let src_id = src.or(module_src).expect("guarded above");
                 // A call inside one branch reaches only the alternative of
@@ -3053,11 +3290,14 @@ fn overloads_for_arity(
     } else {
         fits
     };
-    // Swift: then by the labels the call writes (WS28).
-    let labeled: Vec<u32> = if language == "swift" && !rref.arg_labels.is_empty() {
+    // Swift, Kotlin: then by the labels the call writes (WS28).
+    let labeled: Vec<u32> = if crate::type_hints::LABEL_LANGS.contains(&language)
+        && !rref.arg_labels.is_empty()
+    {
         fits.iter()
             .filter(|(_, d)| {
-                crate::type_hints::swift_accepts_labels(
+                crate::type_hints::accepts_labels(
+                    language,
                     &d.signature_hint,
                     &rref.arg_labels,
                 ) != Some(false)
@@ -4193,8 +4433,8 @@ mod tests {
     /// A bare call in a member reaches the members of its own type, the
     /// types enclosing it, its bases and imports — never those of an
     /// unrelated type of the same file, which bound `high` before 0.18.2.
-    /// Kotlin and Groovy keep it (a lambda with receiver or a closure
-    /// delegate may supply the receiver), and C++ (namespace functions
+    /// Groovy keeps it (a closure delegate may supply the receiver; Kotlin
+    /// only in a lambda), and C++ (namespace functions
     /// recorded like members, argument-dependent lookup), at medium.
     #[test]
     fn a_bare_call_reaches_only_members_in_scope() {
@@ -4209,7 +4449,7 @@ mod tests {
             ("ql", "::", None),
             ("fsharp", ".", None),
             ("powershell", ".", None),
-            ("kotlin", ".", Some(Confidence::Medium)),
+            ("kotlin", ".", None),
             ("groovy", ".", Some(Confidence::Medium)),
         ] {
             let q = |o: &str, n: &str| format!("{o}{sep}{n}");
@@ -4280,9 +4520,9 @@ mod tests {
         }
     }
 
-    /// A Kotlin extension's body sees its receiver's members; one of
-    /// another type is kept beside it as a guess (a lambda with receiver),
-    /// which makes the in-scope one a guess too.
+    /// A Kotlin extension's body sees its receiver's members; a name
+    /// another type of the file declares as well is left to cross-file,
+    /// which reads the receiver by its path.
     #[test]
     fn a_kotlin_extension_reaches_its_receiver_type() {
         assert_eq!(
@@ -4328,10 +4568,8 @@ mod tests {
             .iter()
             .map(|e| (e.site_byte, e.dst.as_u32(), e.confidence))
             .collect();
-        assert_eq!(
-            got,
-            vec![(110, 0, Confidence::Medium), (120, 1, Confidence::High)]
-        );
+        // `set` is `Other`'s too.
+        assert_eq!(got, vec![(120, 1, Confidence::High)]);
     }
 
     /// C++: an anonymous namespace is transparent, and a body a macro

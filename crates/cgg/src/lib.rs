@@ -741,17 +741,6 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         let _s = cgg_core::profile::span("side::grpc");
                         cgg_lang::grpc::collect(lang, &out.tree, &bytes, &mut f);
                     }
-                    // HTTP requests and route prefixes (`cgg_lang::http`),
-                    // joined to route entries by `frameworks::http`.
-                    if cgg_lang::http::applies(lang, &f.imports, &bytes) && not_minified {
-                        let _s = cgg_core::profile::span("side::http");
-                        cgg_lang::http::collect(lang, &out.tree, &bytes, &mut f);
-                    }
-                    // Route mounts and groups written with a literal
-                    // path, joined to the routes under them.
-                    if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
-                        cgg_lang::http::collect_mounts(lang, &bytes, &mut f);
-                    }
                     // tRPC routers and proxy calls (`cgg_lang::trpc`).
                     if cgg_lang::trpc::applies(lang, &bytes) && not_minified {
                         let _s = cgg_core::profile::span("side::trpc");
@@ -921,6 +910,17 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             &bytes,
                             &f.locals,
                         );
+                    }
+                    // HTTP requests and route prefixes (`cgg_lang::http`),
+                    // joined to route entries by `frameworks::http`. After the
+                    // locals: a parameter is not the constant it hides.
+                    if cgg_lang::http::applies(lang, &f.imports, &bytes) && not_minified {
+                        let _s = cgg_core::profile::span("side::http");
+                        cgg_lang::http::collect(lang, &out.tree, &bytes, &mut f);
+                    }
+                    // Route mounts and groups, joined to the routes under them.
+                    if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
+                        cgg_lang::http::collect_mounts(lang, &bytes, &mut f);
                     }
                     // Calls that send SQL to a database
                     // (`cgg_lang::sql_text`): labels in the default
@@ -1128,6 +1128,34 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             }
         }
         cgg_lang::plugins::r::expand_source_dirs(&mut r_facts);
+        cgg_lang::plugins::r::settle_packages(&mut r_facts, &tree_files);
+    }
+    // Apex names are case-insensitive: each takes its declaration's
+    // spelling.
+    {
+        let mut apex_facts: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && fr.lang == "apex"
+                && let Some(facts) = fr.facts.as_mut()
+            {
+                apex_facts.push(facts);
+            }
+        }
+        cgg_lang::plugins::apex::settle_case(&mut apex_facts);
+    }
+    // The `dune` file above an OCaml file says which modules it sees.
+    {
+        let mut ocaml_facts: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && fr.lang == "ocaml"
+                && let Some(facts) = fr.facts.as_mut()
+            {
+                ocaml_facts.push(facts);
+            }
+        }
+        cgg_lang::plugins::ocaml::settle_units(&mut ocaml_facts, &tree_files);
     }
 
     // Cloudflare Workers RPC: a binding names the class its worker's
@@ -1345,11 +1373,17 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
 
     // --- Phase 3: type propagation + intra-file link -----------------------
     let _phase_resolve_intra_file = cgg_core::profile::span("resolve::intra-file");
+    // Fortran and CMake names ignore case: linking compares them
+    // folded, and they are put back as written once every call is linked.
+    let case_fold = cgg_resolve::case_fold::fold(&mut graph, &mut all_facts);
     // Receiver-carrying value references (Java `this::m`, C# method
     // groups) that cannot name any callable are variables, not
     // references: drop them before they read as calls. A no-op unless
     // the run records reference sites.
     cgg_resolve::value_refs::prune(&mut all_facts);
+    // Operator and infix uses a function of the tree could answer take
+    // part in type propagation, and no other pass until they are linked.
+    cgg_resolve::kotlin_operators::admit(&mut all_facts);
     // Paren-less member sites (Scala `b.size`) that no parameterless
     // callable is named by are value reads, not calls.
     {
@@ -1357,6 +1391,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         cgg_resolve::value_refs::prune_paren_less(&mut all_facts);
     }
     let link_started = Instant::now();
+    // Rust: a dependency renamed in `Cargo.toml` goes by its own name.
+    cgg_resolve::rust_modules::settle_renamed_crates(&mut all_facts);
+    // `import a.b.Foo as Bar` (Kotlin, Groovy): `Bar` is read as `a.b.Foo`.
+    cgg_resolve::renames::settle_renamed_classes(&mut all_facts);
+    let kotlin_aliases = {
+        let _s = cgg_core::profile::span("resolve::kotlin-names");
+        cgg_resolve::kotlin_scope::settle_kotlin_names(&mut all_facts)
+    };
     // Dart, Scala, Swift: `let x = Db.shared()` is what `shared` returns.
     let swift_aliases = cgg_resolve::type_hints::swift_type_alias_index(&all_facts);
     cgg_resolve::member_types::settle_type_members(
@@ -1379,11 +1421,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .iter()
         .map(|((lang, name), v)| ((lang.as_str(), name.as_str()), v.as_str()))
         .collect();
+    cgg_lang::plugins::elixir::settle_uses(&mut all_facts);
     // Each class's in-tree bases, for the per-method field languages:
     // what a field's type inherits, and the fields a class inherits.
-    // `import a.b.Foo as Bar` (Kotlin, Groovy): `Bar` is read as `a.b.Foo`.
-    cgg_resolve::renames::settle_renamed_classes(&mut all_facts);
-    cgg_lang::plugins::elixir::settle_uses(&mut all_facts);
     let class_bases = cgg_resolve::type_hints::class_base_index(&all_facts);
     // Indexed once for the whole run, not once per receiver. The
     // lowercasing Strategy 4 needs depends only on this map, and doing
@@ -1414,7 +1454,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let macro_types =
         cgg_resolve::type_hints::resolve_macro_types(&macro_replacements, &field_types);
     let type_aliases = cgg_resolve::type_hints::type_alias_index(&all_facts);
-    let kotlin_aliases = cgg_resolve::type_hints::kotlin_type_alias_index(&all_facts);
+    let no_aliases = HashMap::new();
     // Untyped closures passed to a workspace function take their
     // parameter types from its declared callback type.
     cgg_resolve::type_hints::settle_closure_args(&mut all_facts);
@@ -1437,6 +1477,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         let _s = cgg_core::profile::span("resolve::ts-namespaces");
         cgg_resolve::ts_namespaces::settle(&mut all_facts);
     }
+    cgg_resolve::r_packages::settle(&mut all_facts);
+    cgg_resolve::julia_modules::settle(&mut all_facts);
+    cgg_resolve::ocaml_modules::settle(&mut all_facts);
     {
         // Per-file and independent: each call only mutates its own facts.
         let _s = cgg_core::profile::span("resolve::type-propagate");
@@ -1447,7 +1490,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 &field_types,
                 &macro_types,
                 match facts.language.as_str() {
-                    "kotlin" => &kotlin_aliases,
+                    "kotlin" => kotlin_aliases.get(&facts.file).unwrap_or(&no_aliases),
                     "swift" => &swift_aliases,
                     _ => &type_aliases,
                 },
@@ -1475,6 +1518,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             );
         });
     }
+    cgg_resolve::kotlin_operators::withdraw(&mut all_facts);
     // The names a call can be "known" by — defined somewhere in the tree,
     // so not an external call — per language family. A TypeScript
     // `@Input()` from `@angular/core` is not made in-tree by a Java record
@@ -1646,6 +1690,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // not on `RunOptions` at all — `From<&Cli>` discards it explicitly.
 
     // --- Phase 3c: cross-file import-chain resolver -----------------------
+    cgg_resolve::cross_file::demote_open_prototypes(&mut graph);
     let components = cgg_resolve::components::ComponentRoots::from_paths(
         outcome.candidates.iter().map(|c| c.path.as_path()),
     );
@@ -1688,7 +1733,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // Calls outside every callable and what they bound: the file's own
     // reading wins. Handler factories and the dead-code pass's top-level
     // roots read them.
-    let top_level = cgg_resolve::factories::merge_top_level(
+    let mut top_level = cgg_resolve::factories::merge_top_level(
         std::mem::take(&mut intra_top_level),
         cf_out.top_level,
     );
@@ -1824,6 +1869,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     }
     metrics.unresolved_calls += cf_unresolved.len() as u64;
     graph.unresolved.extend(cf_unresolved);
+    case_fold.restore(
+        &mut graph,
+        &mut all_facts,
+        &mut file_records,
+        &mut top_level,
+    );
 
     // --- Phase 3d: FFI linker (cross-language edges) ----------------------
     // Salesforce markup (Visualforce pages, Aura bundles): entries and
@@ -1946,6 +1997,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .extend(cgg_resolve::frameworks::aspnet::view_edges(
             &graph, &all_facts,
         ));
+    // Unity's `Invoke("M", t)` and `SendMessage("M")` to the methods named.
+    ffi_out
+        .edges
+        .extend(cgg_resolve::frameworks::dotnet::unity_message_edges(
+            &graph, &all_facts,
+        ));
     graph.edges.extend(ffi_out.edges);
     // Into the per-file records too, as the cross-file pass's are: the
     // run's counts are read off both, and must agree.
@@ -2029,7 +2086,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             continue;
         };
         let slot = resolved_names.entry((src.file, e.site_byte)).or_default();
-        slot.insert(dst.simple_name.clone());
+        slot.insert(
+            cgg_resolve::case_fold::key(&dst.language, &dst.simple_name).into_owned(),
+        );
         if let Some(rets) = returned_as.get(&dst.file) {
             for (key, local) in rets.iter() {
                 if *local == dst.qualified_name {
@@ -2084,11 +2143,17 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 .then_some((src.file, e.site_byte))
         })
         .collect();
+    let languages: HashMap<FileId, String> = graph
+        .files
+        .values()
+        .map(|f| (f.id, f.language.clone()))
+        .collect();
     let resolved_at = |file: FileId, byte: u32, name: &str| -> bool {
-        resolved_names
-            .get(&(file, byte))
-            .is_some_and(|names| names.contains(leaf_of(name)) || names.contains(name))
-            || paren_less_sites.contains(&(file, byte, name))
+        resolved_names.get(&(file, byte)).is_some_and(|names| {
+            let lang = languages.get(&file).map_or("", String::as_str);
+            let key = cgg_resolve::case_fold::key(lang, name);
+            names.contains(leaf_of(&key)) || names.contains(key.as_ref())
+        }) || paren_less_sites.contains(&(file, byte, name))
             || (refs_at.get(&(file, byte)) == Some(&1)
                 && direct_sites.contains(&(file, byte)))
     };
