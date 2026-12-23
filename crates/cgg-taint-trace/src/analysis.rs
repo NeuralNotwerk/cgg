@@ -996,6 +996,9 @@ struct ParamSpec {
     /// access-path characters), and the engine binds the pattern's names
     /// from that name's value once the arguments and defaults are in.
     pattern: Option<(usize, usize)>,
+    /// A TypeScript parameter property (`constructor(private x: T)`), which
+    /// the constructor also stores as `this.x`.
+    property: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1760,6 +1763,7 @@ fn param_spec(node: Node<'_>, source: &[u8]) -> Option<ParamSpec> {
         default: None,
         annotation: None,
         pattern: None,
+        property: false,
     };
     match node.kind() {
         "identifier" => Some(spec(text(node)?, ParamKind::Normal)),
@@ -1776,6 +1780,7 @@ fn param_spec(node: Node<'_>, source: &[u8]) -> Option<ParamSpec> {
                 .map(|value| (value.start_byte(), value.end_byte())),
             annotation: node.child_by_field_name("type").and_then(text),
             pattern: None,
+            property: false,
         }),
         "list_splat_pattern" => {
             Some(spec(text(node.named_child(0)?)?, ParamKind::VarArgs))
@@ -2096,7 +2101,7 @@ fn site_claimed(
     graph: &Graph,
     source: &[u8],
 ) -> bool {
-    claim(call, edges, graph, source, true)
+    claim(call, edges, graph, source, |_| true)
 }
 
 /// A claim whose call returns no value at the site: the handler's return
@@ -2107,7 +2112,22 @@ fn site_silent(
     graph: &Graph,
     source: &[u8],
 ) -> bool {
-    claim(call, edges, graph, source, false)
+    claim(call, edges, graph, source, |role| {
+        role != EdgeRole::Boundary
+    })
+}
+
+/// A silent claim by something other than a callback registration
+/// (`p.then(f)`): one saying the call itself is a hand-off.
+fn site_handed_off(
+    call: Node<'_>,
+    edges: &[EdgeEntry],
+    graph: &Graph,
+    source: &[u8],
+) -> bool {
+    claim(call, edges, graph, source, |role| {
+        !matches!(role, EdgeRole::Boundary | EdgeRole::Registration)
+    })
 }
 
 fn claim(
@@ -2115,16 +2135,13 @@ fn claim(
     edges: &[EdgeEntry],
     graph: &Graph,
     source: &[u8],
-    boundary: bool,
+    counts: impl Fn(EdgeRole) -> bool,
 ) -> bool {
-    let callee_span = call
-        .child_by_field_name("function")
-        .map(|node| node.start_byte()..node.end_byte())
-        .unwrap_or_else(|| call.start_byte()..call.end_byte());
+    let callee_span = callee_span(call);
     let call_span = call.start_byte()..call.end_byte();
     let mut chain = None;
     edges.iter().any(|edge| {
-        if !boundary && edge.role == EdgeRole::Boundary {
+        if !counts(edge.role) {
             return false;
         }
         let registration = edge.role == EdgeRole::Registration;
@@ -2138,6 +2155,25 @@ fn claim(
     })
 }
 
+/// Whether a call inside `call`'s callee starts at `site`: `src()` in
+/// `[src()].forEach(…)`. An edge there is that call's.
+fn starts_nested_call(call: Node<'_>, site: usize) -> bool {
+    let Some(callee) = callee_node(call) else {
+        return false;
+    };
+    let mut current = callee.descendant_for_byte_range(site, site + 1);
+    while let Some(node) = current
+        && node.start_byte() == site
+        && node.id() != call.id()
+    {
+        if CALL_KINDS.contains(&node.kind()) {
+            return true;
+        }
+        current = node.parent();
+    }
+    false
+}
+
 /// Whether an edge whose site lies in `call`'s callee is `call`'s, and not
 /// that of another call of the chain sharing the site byte.
 fn owns_edge<'t>(
@@ -2147,8 +2183,9 @@ fn owns_edge<'t>(
     graph: &Graph,
     source: &[u8],
 ) -> bool {
-    if edge.site as usize != call.start_byte() {
-        return true;
+    let site = edge.site as usize;
+    if site != call.start_byte() {
+        return !starts_nested_call(call, site);
     }
     let chain = chain.get_or_insert_with(|| same_start_chain(call));
     owns_shared_site(call, chain, graph.callables.get(&edge.dst), source)
@@ -2295,6 +2332,7 @@ fn signature_specs(callable: &cgg_core::graph::CallableNode) -> Vec<ParamSpec> {
                 default: None,
                 annotation: None,
                 pattern: None,
+                property: false,
             })
         })
         .collect()
@@ -2306,10 +2344,7 @@ fn call_targets(
     graph: &Graph,
     source: &[u8],
 ) -> Vec<CallableId> {
-    let callee_span = call
-        .child_by_field_name("function")
-        .map(|node| node.start_byte()..node.end_byte())
-        .unwrap_or_else(|| call.start_byte()..call.end_byte());
+    let callee_span = callee_span(call);
     let call_span = call.start_byte()..call.end_byte();
     let mut chain = None;
     let mut out = Vec::new();
@@ -2330,8 +2365,29 @@ fn call_targets(
     out
 }
 
-const CALL_KINDS: [&str; 2] = ["call", "call_expression"];
+const CALL_KINDS: [&str; 3] = ["call", "call_expression", "new_expression"];
 const MEMBER_KINDS: [&str; 2] = ["attribute", "member_expression"];
+
+/// What a call names: `f` in `f(…)`, `K` in JavaScript's `new K(…)`.
+fn callee_node(call: Node<'_>) -> Option<Node<'_>> {
+    call.child_by_field_name("function").or_else(|| {
+        (call.kind() == "new_expression")
+            .then(|| call.child_by_field_name("constructor"))
+            .flatten()
+    })
+}
+
+/// The bytes an edge of `call` may have its site in: the callee, with the
+/// `new` before it, where cgg puts a construction's site.
+fn callee_span(call: Node<'_>) -> std::ops::Range<usize> {
+    match callee_node(call) {
+        Some(callee) if call.kind() == "new_expression" => {
+            call.start_byte()..callee.end_byte()
+        }
+        Some(callee) => callee.byte_range(),
+        None => call.byte_range(),
+    }
+}
 
 /// The calls starting where `call` starts that hold it through their
 /// callee, or that it holds through its own: `View(1)` and
@@ -2408,6 +2464,10 @@ fn written_call_name<'s>(call: Node<'_>, source: &'s [u8]) -> Option<&'s str> {
 /// Whether `call` is written under `callee`'s name, or under its class's
 /// for a constructor (`View(…)` for `View.__init__`).
 fn names_callee(call: Node<'_>, source: &[u8], callee: &CallableNode) -> bool {
+    if call.kind() == "new_expression" {
+        // `new B(…)` may run the constructor `B` inherits.
+        return callee.simple_name == "constructor";
+    }
     let Some(written) = written_call_name(call, source) else {
         return false;
     };
@@ -2457,10 +2517,7 @@ fn response_targets(
     graph: &Graph,
     source: &[u8],
 ) -> Vec<CallableId> {
-    let callee = call
-        .child_by_field_name("function")
-        .map(|node| node.start_byte()..node.end_byte())
-        .unwrap_or_else(|| call.start_byte()..call.end_byte());
+    let callee = callee_span(call);
     let mut chain = None;
     let mut out = Vec::new();
     for edge in edges {

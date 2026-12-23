@@ -27,9 +27,10 @@ use super::{
     AnalysisLanguage, CallLiterals, Decorator, EdgeEntry, EdgeRole, Function,
     MAX_DYNAMIC_TARGETS, MAX_TRACE_STEPS, ParamKind, ParamSpec, ParsedFile, Port,
     SanitizerSelector, Selector, TaintFinding, TaintModel, TaintSanitizedFlow, TaintStep,
-    TaintStepSite, access_key, access_root_and_suffix, call_targets, edge_matches,
-    exact_node, first_named, flow::Kind as FlowKind, javascript, param_specs, receivers,
-    reference_targets, response_targets, signature_specs, site_claimed, site_silent,
+    TaintStepSite, access_key, access_root_and_suffix, call_targets, callee_node,
+    callee_span, edge_matches, exact_node, first_named, flow::Kind as FlowKind,
+    javascript, param_specs, receivers, reference_targets, response_targets,
+    signature_specs, site_claimed, site_handed_off, site_silent,
 };
 
 const PYTHON_LANGUAGE: u8 = 1 << 0;
@@ -973,7 +974,9 @@ pub(super) enum StepKind {
     CallReturn,
     /// A request/response channel handed the handler's reply back.
     Response,
-    /// A callee wrote the value into an argument or the receiver.
+    /// A callee wrote the value into an argument or the receiver, or code
+    /// with no call here did: another method of the class into a field, or
+    /// the module or another function into a global.
     Mutation,
     /// A declared taint-in-taint-out model carried the value.
     Model,
@@ -1405,6 +1408,12 @@ enum Target {
     /// A callable cgg has no body for, known only by its qualified name so
     /// selectors can still match it when it is called through a value.
     External(Rc<str>),
+    /// The `resolve` a `new Promise(executor)` at this byte hands its
+    /// executor: its argument is what the promise yields.
+    Resolve {
+        file: FileId,
+        site: usize,
+    },
 }
 
 /// Class evidence carried in `Value::types`: `Name` is an instance of exactly
@@ -2643,7 +2652,7 @@ fn string_literal(node: Node<'_>, source: &[u8]) -> Option<String> {
     for child in children(node) {
         match child.kind() {
             "interpolation" => return None,
-            "string_content" | "escape_sequence" => {
+            "string_content" | "string_fragment" | "escape_sequence" => {
                 text.push_str(child.utf8_text(source).ok()?);
             }
             _ => {}
@@ -2658,6 +2667,39 @@ fn literal_index(node: Node<'_>, source: &[u8]) -> Option<String> {
         "integer" => node.utf8_text(source).ok().map(|text| format!("[{text}]")),
         _ => None,
     }
+}
+
+/// The parameters of a lambda or a JavaScript function.
+fn closure_specs(
+    node: Node<'_>,
+    source: &[u8],
+    language: AnalysisLanguage,
+) -> Vec<ParamSpec> {
+    if language.is_javascript_family() {
+        return javascript::function_specs(node, source);
+    }
+    node.child_by_field_name("parameters")
+        .map(|parameters| param_specs(parameters, source))
+        .unwrap_or_default()
+}
+
+/// Array methods that run a callback on each element.
+fn runs_on_elements(method: &str) -> bool {
+    matches!(
+        method,
+        "forEach"
+            | "map"
+            | "flatMap"
+            | "filter"
+            | "some"
+            | "every"
+            | "find"
+            | "findIndex"
+            | "findLast"
+            | "findLastIndex"
+            | "reduce"
+            | "reduceRight"
+    )
 }
 
 /// Builtin container and string method names. A same-named method found only
@@ -3056,6 +3098,97 @@ struct Module {
     globals: HashSet<String>,
     functions: HashMap<String, CallableId>,
     imports: HashMap<String, String>,
+    /// Names a plain Python `import` binds, with the module each denotes.
+    modules: HashMap<String, String>,
+}
+
+/// The top-level names of a JavaScript or TypeScript file: its functions
+/// (declared, or held by a declarator), and every other variable.
+fn build_js_module(
+    file_id: FileId,
+    file: &ParsedFile,
+    by_start: &HashMap<(FileId, usize), CallableId>,
+) -> Module {
+    fn names(pattern: Node<'_>, source: &[u8], out: &mut HashSet<String>) {
+        match pattern.kind() {
+            "identifier" | "shorthand_property_identifier_pattern" => {
+                out.extend(pattern.utf8_text(source).ok().map(str::to_string));
+            }
+            "pair_pattern" => {
+                if let Some(value) = pattern.child_by_field_name("value") {
+                    names(value, source, out);
+                }
+            }
+            "assignment_pattern" | "object_assignment_pattern" => {
+                if let Some(left) = pattern.child_by_field_name("left") {
+                    names(left, source, out);
+                }
+            }
+            "object_pattern" | "array_pattern" | "rest_pattern" => {
+                for part in children(pattern) {
+                    names(part, source, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let source = &file.source;
+    let mut globals = HashSet::new();
+    let mut functions = HashMap::new();
+    for statement in children(file.tree.root_node()) {
+        let statement = statement
+            .child_by_field_name("declaration")
+            .filter(|_| statement.kind() == "export_statement")
+            .unwrap_or(statement);
+        match statement.kind() {
+            "function_declaration" | "generator_function_declaration" => {
+                if let Some(name) = statement
+                    .child_by_field_name("name")
+                    .and_then(|name| name.utf8_text(source).ok())
+                    && let Some(id) = by_start.get(&(file_id, statement.start_byte()))
+                {
+                    functions.insert(name.to_string(), *id);
+                }
+            }
+            "lexical_declaration" | "variable_declaration" => {
+                for declarator in children(statement) {
+                    let Some(name) = declarator.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let held = declarator
+                        .child_by_field_name("value")
+                        .filter(|value| {
+                            matches!(
+                                value.kind(),
+                                "arrow_function"
+                                    | "function_expression"
+                                    | "function"
+                                    | "generator_function"
+                            )
+                        })
+                        .and_then(|value| by_start.get(&(file_id, value.start_byte())));
+                    match (held, name.utf8_text(source)) {
+                        (Some(id), Ok(name)) => {
+                            functions.insert(name.to_string(), *id);
+                        }
+                        _ => names(name, source, &mut globals),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let name = Path::new(&file.path)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("module");
+    Module {
+        name: Rc::from(name),
+        globals,
+        functions,
+        imports: HashMap::new(),
+        modules: HashMap::new(),
+    }
 }
 
 fn build_module(
@@ -3064,10 +3197,14 @@ fn build_module(
     file: &ParsedFile,
     by_start: &HashMap<(FileId, usize), CallableId>,
 ) -> Module {
+    if file.language.is_javascript_family() {
+        return build_js_module(file_id, file, by_start);
+    }
     let source = &file.source;
     let mut globals = HashSet::new();
     let mut functions = HashMap::new();
     let mut imports = HashMap::new();
+    let mut modules = HashMap::new();
     fn targets(node: Node<'_>, source: &[u8], out: &mut HashSet<String>) {
         match node.kind() {
             "identifier" => {
@@ -3116,6 +3253,26 @@ fn build_module(
                     && let Some(id) = by_start.get(&(file_id, definition.start_byte()))
                 {
                     functions.insert(name.to_string(), *id);
+                }
+            }
+            "import_statement" => {
+                for name in children(child) {
+                    let text = |node: Option<Node<'_>>| {
+                        node.and_then(|node| node.utf8_text(source).ok())
+                    };
+                    let (dotted, bound) = if name.kind() == "aliased_import" {
+                        (
+                            text(name.child_by_field_name("name")),
+                            text(name.child_by_field_name("alias")),
+                        )
+                    } else {
+                        // `import a.b` binds `a`, through which `a.b.X` reads.
+                        let root = text(Some(name)).and_then(|t| t.split('.').next());
+                        (root, root)
+                    };
+                    if let (Some(dotted), Some(bound)) = (dotted, bound) {
+                        modules.insert(bound.to_string(), dotted.to_string());
+                    }
                 }
             }
             "import_from_statement" => {
@@ -3172,7 +3329,91 @@ fn build_module(
         globals,
         functions,
         imports,
+        modules,
     }
+}
+
+/// Whether a syntax kind is a JavaScript-family function.
+fn is_js_function(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function_declaration"
+            | "generator_function_declaration"
+            | "method_definition"
+            | "function_expression"
+            | "function"
+            | "generator_function"
+            | "arrow_function"
+    )
+}
+
+/// Container methods that store an argument in their receiver
+/// ([`Frame::container_call`]).
+fn stores_argument(method: &str) -> bool {
+    matches!(
+        method,
+        "append"
+            | "add"
+            | "appendleft"
+            | "insert"
+            | "push"
+            | "put"
+            | "extend"
+            | "update"
+            | "setdefault"
+    )
+}
+
+/// Whether `node`, or the longest access path it starts (`node.a[k].b`), is
+/// written: assigned, bound by a pattern, or the receiver of a container
+/// method that stores its argument.
+fn is_written(node: Node<'_>, language: AnalysisLanguage, source: &[u8]) -> bool {
+    let mut top = node;
+    while let Some(parent) = top.parent() {
+        let holds = |field| parent.child_by_field_name(field) == Some(top);
+        match language.lower(parent) {
+            FlowKind::Field if holds("object") => {
+                let method = parent
+                    .child_by_field_name("attribute")
+                    .or_else(|| parent.child_by_field_name("property"))
+                    .and_then(|name| name.utf8_text(source).ok());
+                if method.is_some_and(stores_argument)
+                    && parent.parent().is_some_and(|call| {
+                        language.lower(call) == FlowKind::Call
+                            && callee_node(call) == Some(parent)
+                    })
+                {
+                    return true;
+                }
+                top = parent;
+            }
+            FlowKind::Index if holds("value") || holds("object") => top = parent,
+            FlowKind::Tuple | FlowKind::List | FlowKind::DictPattern => top = parent,
+            FlowKind::Assign | FlowKind::Augment => return holds("left"),
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The name under which the fields of the class starting at byte `start`
+/// are held in `Engine::globals`. Never an identifier.
+fn class_state(start: usize) -> String {
+    format!("\u{2}class@{start}")
+}
+
+/// `value` with only the labels a source put there: a parameter's label
+/// means nothing outside the unit it belongs to.
+fn real_only(mut value: Value) -> Value {
+    let real = |label: &Label| matches!(label, Label::Real { .. });
+    value.taint.retain(real);
+    for (_, taint) in &mut value.fields {
+        taint.retain(real);
+    }
+    value.fields.retain(|(_, taint)| !taint.is_empty());
+    value.types.clear();
+    value.callables.clear();
+    value
 }
 
 // ---------------------------------------------------------------------------
@@ -3274,6 +3515,20 @@ struct Engine<'a> {
     temp: Cell<u32>,
     /// Whether an `async def` returns a coroutine (it has no `yield`).
     coroutines: RefCell<HashMap<CallableId, Option<Deferred>>>,
+    /// Python files by the last segment of their dotted path, with that path.
+    module_files: HashMap<String, Vec<(FileId, String)>>,
+    /// Where the class of each method starts: a class is known by its place,
+    /// because names repeat.
+    class_starts: RefCell<HashMap<CallableId, usize>>,
+    /// Callables stored under a key of a module-level mapping, by the
+    /// mapping's file and name, then the key as an access segment.
+    registries: RefCell<HashMap<(FileId, String), BTreeMap<String, Value>>>,
+    /// Units that put a source's label in state others read, and the
+    /// functions each registered in a mapping.
+    state_writers: RefCell<HashSet<Unit>>,
+    registrars: RefCell<HashMap<Unit, Vec<CallableId>>>,
+    /// What the `resolve` of each promise now being constructed was given.
+    promises: RefCell<HashMap<(FileId, usize), Value>>,
 }
 
 /// What receiver sources put on one method's receiver: request data in
@@ -3406,6 +3661,27 @@ impl Slice {
         out.sort_unstable();
         out
     }
+}
+
+/// A Python file's path as the dotted name it is imported by from the root.
+fn python_module_path(path: &str) -> String {
+    let path = path.strip_suffix(".py").unwrap_or(path);
+    let path = path.strip_suffix("/__init__").unwrap_or(path);
+    path.trim_start_matches("./").replace('/', ".")
+}
+
+fn python_module_files(
+    files: &HashMap<FileId, ParsedFile>,
+) -> HashMap<String, Vec<(FileId, String)>> {
+    let mut out: HashMap<String, Vec<(FileId, String)>> = HashMap::new();
+    for (id, file) in files {
+        if file.language == AnalysisLanguage::Python {
+            let dotted = python_module_path(&file.path);
+            let last = dotted.rsplit('.').next().unwrap_or(&dotted).to_string();
+            out.entry(last).or_default().push((*id, dotted));
+        }
+    }
+    out
 }
 
 /// A method Python calls with no attribute naming it (`C(…)`, `a + b`,
@@ -3879,6 +4155,107 @@ impl<'a> Engine<'a> {
             sanitized: RefCell::new(Vec::new()),
             sanitized_keys: RefCell::new(HashSet::new()),
             temp: Cell::new(0),
+            module_files: python_module_files(files),
+            class_starts: RefCell::new(HashMap::new()),
+            registries: RefCell::new(HashMap::new()),
+            state_writers: RefCell::new(HashSet::new()),
+            registrars: RefCell::new(HashMap::new()),
+            promises: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// The function a closure at `node` is written in: the nearest one
+    /// around it the graph holds, `None` in the module's own code.
+    fn owner_of(&self, file: FileId, node: Node<'_>) -> Option<CallableId> {
+        let mut current = node.parent();
+        while let Some(node) = current {
+            if (matches!(node.kind(), "function_definition" | "lambda")
+                || is_js_function(node.kind()))
+                && let Some(id) = self.by_start.get(&(file, node.start_byte()))
+            {
+                return Some(*id);
+            }
+            current = node.parent();
+        }
+        None
+    }
+
+    /// The module-level name of another Python file that `key`, an access
+    /// path rooted at a name `file` imports, denotes, and what is left of
+    /// the path below it. `None` unless exactly one file of the tree can be
+    /// the module.
+    fn state_slot(&self, file: FileId, key: &str) -> Option<(FileId, String, String)> {
+        let (root, suffix) = access_root_and_suffix(key);
+        let module = self.modules.get(&file)?;
+        let mut dotted = module
+            .imports
+            .get(root)
+            .or_else(|| module.modules.get(root))?
+            .clone();
+        let mut rest = suffix;
+        loop {
+            if let Some((of, name)) = dotted.rsplit_once('.')
+                && let Some(owner) = self.module_file(file, of)
+                && self.modules[&owner].globals.contains(name)
+            {
+                return Some((owner, name.to_string(), rest.to_string()));
+            }
+            let next = path_segments(rest).first().copied()?;
+            if !next.starts_with('.') || next == ".*" {
+                return None;
+            }
+            dotted.push_str(next);
+            rest = &rest[next.len()..];
+        }
+    }
+
+    /// The one file `dotted` names as seen from `from`: a path ending in it,
+    /// preferring one beside `from` (a relative import's dots are not kept).
+    fn module_file(&self, from: FileId, dotted: &str) -> Option<FileId> {
+        let last = dotted.rsplit('.').next()?;
+        let named: Vec<&(FileId, String)> = self
+            .module_files
+            .get(last)?
+            .iter()
+            .filter(|(_, path)| {
+                path.strip_suffix(dotted)
+                    .is_some_and(|before| before.is_empty() || before.ends_with('.'))
+            })
+            .collect();
+        if let [only] = named.as_slice() {
+            return Some(only.0);
+        }
+        let here = python_module_path(&self.files[&from].path);
+        let package = here.rsplit_once('.').map_or("", |(package, _)| package);
+        let beside = if package.is_empty() {
+            dotted.to_string()
+        } else {
+            format!("{package}.{dotted}")
+        };
+        named
+            .iter()
+            .find(|(_, path)| *path == beside)
+            .map(|(id, _)| *id)
+    }
+
+    /// Holds a source's labels `value` carries under `name` of `file`'s
+    /// state, for the units that read it.
+    fn hold_state(&self, unit: Unit, file: FileId, name: &str, value: Value) {
+        let value = real_only(value);
+        if value.is_clean() {
+            return;
+        }
+        self.state_writers.borrow_mut().insert(unit);
+        let changed = self
+            .globals
+            .borrow_mut()
+            .entry((file, name.to_string()))
+            .or_default()
+            .join(&value);
+        if changed {
+            self.changed_globals
+                .borrow_mut()
+                .push((file, name.to_string()));
         }
     }
 
@@ -3993,6 +4370,13 @@ impl<'a> Engine<'a> {
 
     /// Whether a label `unit` met can come out of it to its callers.
     fn releases(&self, unit: Unit, carries: bool) -> bool {
+        if self.state_writers.borrow().contains(&unit)
+            || self.registrars.borrow().get(&unit).is_some_and(|held| {
+                held.iter().any(|id| self.carriers.borrow().contains(id))
+            })
+        {
+            return true;
+        }
         match unit {
             // A nested function also writes its enclosing one's variables, and
             // a JavaScript closure is run by the code it is written into.
@@ -4254,9 +4638,9 @@ impl<'a> Engine<'a> {
         shared
     }
 
-    /// Records the class and callable evidence of a module-global write. Like
-    /// Pysa, taint does not flow between functions through module state; a
-    /// global write only matters to `global:` sinks at the writing site.
+    /// Records the class and callable evidence of a module-global write. The
+    /// taint a name is left with is recorded once its writer ends
+    /// (`Frame::publish_state`), so a value sanitized in place is not.
     fn write_global(&self, file: FileId, key: &str, value: &Value) {
         let (root, suffix) = access_root_and_suffix(key);
         if !suffix.is_empty() || (value.types.is_empty() && value.callables.is_empty()) {
@@ -4373,6 +4757,9 @@ impl<'a> Engine<'a> {
             );
         }
         let mut attribute_users: HashMap<String, Vec<usize>> = HashMap::new();
+        // Units reading and writing each piece of state: a module's name, or
+        // a field of a class's own object.
+        let mut state_users: HashMap<(FileId, String), [Vec<usize>; 2]> = HashMap::new();
         let mut held_by_module = HashSet::new();
         let mut own_methods: HashMap<&str, HashMap<&str, Vec<CallableId>>> =
             HashMap::new();
@@ -4485,6 +4872,35 @@ impl<'a> Engine<'a> {
                 Unit::Module(_) => false,
             };
             let mut writes_globals = false;
+            let mut state: Vec<(FileId, String, bool)> = Vec::new();
+            let mut registry_files: Vec<FileId> = Vec::new();
+            // The receiver's name and the class whose fields it holds.
+            let receiver = match unit {
+                Unit::Function(id) if is_method(&self.functions[id]) => {
+                    let mut around = node.parent();
+                    while let Some(parent) = around
+                        && !matches!(
+                            parent.kind(),
+                            "class_definition"
+                                | "class_declaration"
+                                | "class"
+                                | "abstract_class_declaration"
+                        )
+                    {
+                        around = parent.parent();
+                    }
+                    around.map(|class| {
+                        self.class_starts
+                            .borrow_mut()
+                            .insert(*id, class.start_byte());
+                        (
+                            self.functions[id].specs[0].name.as_str(),
+                            class_state(class.start_byte()),
+                        )
+                    })
+                }
+                _ => None,
+            };
             let mut is_source = false;
             let mut is_sink = false;
             // A closure the graph holds no callable for is this unit's code.
@@ -4493,7 +4909,14 @@ impl<'a> Engine<'a> {
             };
             scan_unit(node, is_module, file.language, &is_unit, &mut |candidate| {
                 match candidate.kind() {
-                    "global_statement" => writes_globals = true,
+                    "global_statement" => {
+                        writes_globals = true;
+                        for name in children(candidate) {
+                            if let Ok(name) = name.utf8_text(&file.source) {
+                                state.push((file_id, name.to_string(), true));
+                            }
+                        }
+                    }
                     // A declared class: a subclass may be the value's.
                     "type" => class_links.extend(
                         candidate
@@ -4507,8 +4930,7 @@ impl<'a> Engine<'a> {
                 }
                 match file.language.lower(candidate) {
                     FlowKind::Call => {
-                        let Some(callee) = candidate.child_by_field_name("function")
-                        else {
+                        let Some(callee) = callee_node(candidate) else {
                             return;
                         };
                         let written = callee
@@ -4563,13 +4985,37 @@ impl<'a> Engine<'a> {
                         if file.language.lower(candidate) == FlowKind::Name
                             && let Ok(name) = candidate.utf8_text(&file.source)
                         {
-                            if !is_module && module.globals.contains(name) {
-                                links.push(Unit::Module(file_id));
+                            if module.globals.contains(name) {
+                                if !is_module {
+                                    links.push(Unit::Module(file_id));
+                                }
+                                if file.language == AnalysisLanguage::Python {
+                                    let written = is_written(
+                                        candidate,
+                                        file.language,
+                                        &file.source,
+                                    );
+                                    state.push((file_id, name.to_string(), written));
+                                    if written && !is_module {
+                                        registry_files.push(file_id);
+                                    }
+                                }
+                            } else if (module.imports.contains_key(name)
+                                || module.modules.contains_key(name))
+                                && let Some((owner, name, _)) = self
+                                    .state_slot(file_id, &written_path(candidate, file))
+                            {
+                                let written =
+                                    is_written(candidate, file.language, &file.source);
+                                links.push(Unit::Module(owner));
+                                state.push((owner, name, written));
+                                if written {
+                                    registry_files.push(owner);
+                                }
                             }
                             let called = candidate.parent().is_some_and(|parent| {
                                 file.language.lower(parent) == FlowKind::Call
-                                    && parent.child_by_field_name("function")
-                                        == Some(candidate)
+                                    && callee_node(parent) == Some(candidate)
                             });
                             for target in self.resolve_reference(file_id, name).iter() {
                                 links.push(Unit::Function(*target));
@@ -4636,6 +5082,19 @@ impl<'a> Engine<'a> {
                             && let Ok(name) = attribute.utf8_text(&file.source)
                         {
                             attributes.insert(name);
+                            if let Some((receiver, class)) = &receiver
+                                && candidate.child_by_field_name("object").is_some_and(
+                                    |object| {
+                                        object.utf8_text(&file.source) == Ok(receiver)
+                                    },
+                                )
+                            {
+                                state.push((
+                                    file_id,
+                                    format!("{class}.{name}"),
+                                    is_written(candidate, file.language, &file.source),
+                                ));
+                            }
                             own_class |= name == "__class__";
                             class_links.extend(class_nodes.get(name));
                             let ids = self
@@ -4779,9 +5238,32 @@ impl<'a> Engine<'a> {
                     .or_default()
                     .push(*unit);
             }
+            registry_files.sort_unstable();
+            registry_files.dedup();
+            for owner in registry_files {
+                let mut writers = self.global_writers.borrow_mut();
+                let writers = writers.entry(owner).or_default();
+                if !writers.contains(unit) {
+                    writers.push(*unit);
+                }
+            }
+            state.sort_unstable();
+            state.dedup();
+            for (owner, name, written) in state {
+                state_users.entry((owner, name)).or_default()[usize::from(written)]
+                    .push(position);
+            }
             forward[position].extend(class_links);
             forward[position]
                 .extend(links.iter().filter_map(|link| index.get(link)).copied());
+        }
+
+        // What reads a piece of state depends on what writes it.
+        for [readers, writers] in state_users.values() {
+            for &reader in readers {
+                forward[reader]
+                    .extend(writers.iter().copied().filter(|writer| *writer != reader));
+            }
         }
 
         let mut backward: Vec<Vec<usize>> = vec![Vec::new(); nodes];
@@ -4876,10 +5358,30 @@ impl<'a> Engine<'a> {
                         frame.exec(child);
                     }
                 }
+                if self.carried.get() {
+                    for name in &module.globals {
+                        if let Some(value) = frame.lookup(name) {
+                            self.hold_state(unit, file_id, name, value);
+                        }
+                    }
+                }
                 Summary::default()
             }
         }
     }
+}
+
+/// The attribute path starting at the name `root` (`reg.TABLE` of
+/// `reg.TABLE["k"]`), no further than its first index.
+fn written_path(root: Node<'_>, file: &ParsedFile) -> String {
+    let mut top = root;
+    while let Some(parent) = top.parent()
+        && file.language.lower(parent) == FlowKind::Field
+        && parent.child_by_field_name("object") == Some(top)
+    {
+        top = parent;
+    }
+    access_key(file.language, top, &file.source).unwrap_or_default()
 }
 
 /// The paths a JavaScript or TypeScript object pattern reads off `value`,
@@ -5105,6 +5607,8 @@ struct Frame<'e, 'a> {
     /// (`TaintStep::binding`); a target not listed was resolved by the
     /// tracer itself.
     bindings: Vec<(CallableId, Binding)>,
+    /// Receiver fields `seed_fields` filled and this frame has not written.
+    seeded: HashSet<String>,
     /// Names this frame to the cap recorder while it lives.
     _caps: CapGuard,
 }
@@ -5162,6 +5666,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             site: None,
             origins: Vec::new(),
             bindings: Vec::new(),
+            seeded: HashSet::new(),
             _caps: caps,
         }
     }
@@ -5199,10 +5704,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         let Some(caller) = self.function else {
             return Vec::new();
         };
-        let callee_span = call
-            .child_by_field_name("function")
-            .map(|node| node.start_byte()..node.end_byte())
-            .unwrap_or_else(|| call.start_byte()..call.end_byte());
+        let callee_span = callee_span(call);
         let call_span = call.start_byte()..call.end_byte();
         targets
             .iter()
@@ -5364,6 +5866,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             if index == 0
                 && let Some(class) = &function.class
                 && is_method(function)
+                && self.file.language == AnalysisLanguage::Python
             {
                 let kind = if is_classmethod(function) {
                     format!("class:{class}+")
@@ -5402,8 +5905,103 @@ impl<'e, 'a> Frame<'e, 'a> {
                 }
             }
         }
+        self.seed_fields(function, line);
         self.seed_defaults(function, &vec![false; function.specs.len()]);
         self.bind_param_patterns(function.file, &function.specs, line);
+        self.bind_param_properties(&function.specs, line);
+    }
+
+    /// Puts on a method's receiver what a source left in its fields through
+    /// the class's other methods: whoever calls them, in whatever order, is
+    /// not known here. A constructor's object is fresh and has none.
+    fn seed_fields(&mut self, function: &'a Function, line: u32) {
+        let Some(start) = self.e.class_starts.borrow().get(&function.id).copied() else {
+            return;
+        };
+        if matches!(
+            self.e.graph.callables[&function.id].simple_name.as_str(),
+            "__init__" | "__new__" | "constructor"
+        ) {
+            return;
+        }
+        let state = (function.file, class_state(start));
+        self.e
+            .deps
+            .borrow_mut()
+            .entry(Dep::Global(state.0, state.1.clone()))
+            .or_default()
+            .insert(self.unit);
+        let Some(held) = self.e.globals.borrow().get(&state).cloned() else {
+            return;
+        };
+        let receiver = &function.specs[0].name;
+        for (field, taint) in &held.fields {
+            let key = format!("{receiver}{field}");
+            let step = self.call_step(
+                line,
+                StepKind::Mutation,
+                None,
+                format!("{key} set by another method"),
+            );
+            self.e.carried.set(true);
+            let slot = self.env.entry(key.clone()).or_default();
+            slot.taint.union(&taint.with_step(&step));
+            self.seeded.insert(key);
+        }
+    }
+
+    /// Records what a source leaves in state other units read when this one
+    /// ends: the receiver's fields and the names declared `global`.
+    fn publish_state(&mut self) {
+        if !self.owner || !self.e.carried.get() {
+            return;
+        }
+        let Some(function) = self.current_function() else {
+            return;
+        };
+        let start = self.e.class_starts.borrow().get(&function.id).copied();
+        if let Some(start) = start
+            && let receiver = function.specs[0].name.as_str()
+            && !self.assigned.contains(receiver)
+        {
+            let mut held = Value::default();
+            for key in &self.written {
+                let Some(field) = key
+                    .strip_prefix(receiver)
+                    .filter(|field| field.starts_with('.'))
+                else {
+                    continue;
+                };
+                let Some(value) = self.lookup(key).map(real_only) else {
+                    continue;
+                };
+                if !value.taint.is_empty() {
+                    held.field_mut(field).union(&value.taint);
+                }
+                for (below, taint) in &value.fields {
+                    held.field_mut(&bound_path(&format!("{field}{below}")))
+                        .union(taint);
+                }
+            }
+            self.e
+                .hold_state(self.unit, self.file_id, &class_state(start), held);
+        }
+        for name in &self.declared_globals {
+            if self.assigned.contains(name)
+                && let Some(value) = self.lookup(name)
+            {
+                self.e.hold_state(self.unit, self.file_id, name, value);
+            }
+        }
+    }
+
+    /// Stores each TypeScript parameter property on the object under
+    /// construction.
+    fn bind_param_properties(&mut self, specs: &[ParamSpec], line: u32) {
+        for spec in specs.iter().filter(|spec| spec.property) {
+            let value = self.lookup(&spec.name).unwrap_or_default();
+            self.bind_key(&format!("this.{}", spec.name), value, line, true);
+        }
     }
 
     fn seed_defaults(&mut self, function: &'a Function, supplied: &[bool]) {
@@ -5438,6 +6036,9 @@ impl<'e, 'a> Frame<'e, 'a> {
             self.on_return(value, line_of(body));
         } else {
             self.exec(body);
+        }
+        if self.live {
+            self.publish_state();
         }
     }
 
@@ -5722,7 +6323,10 @@ impl<'e, 'a> Frame<'e, 'a> {
         {
             return slot.types.clone();
         }
-        if node.kind() == "identifier" && self.is_self_name(self.text(node)) {
+        if node.kind() == "identifier"
+            && self.file.language == AnalysisLanguage::Python
+            && self.is_self_name(self.text(node))
+        {
             return self
                 .class
                 .iter()
@@ -5745,17 +6349,125 @@ impl<'e, 'a> Frame<'e, 'a> {
         !plain && !self.env_has_root(root) && !self.assigned.contains(root)
     }
 
-    fn read_global(&mut self, name: &str) -> Option<Value> {
+    fn read_global(&mut self, name: &str, line: u32) -> Option<Value> {
         if !self.is_module_global(name, false) {
             return None;
         }
+        self.read_state(self.file_id, name, line)
+    }
+
+    /// What the module-level `name` of `file` holds, as every unit that
+    /// binds it leaves it.
+    fn read_state(&mut self, file: FileId, name: &str, line: u32) -> Option<Value> {
+        let state = (file, name.to_string());
         self.e
-            .depend(self.unit, Dep::Global(self.file_id, name.to_string()));
+            .depend(self.unit, Dep::Global(state.0, state.1.clone()));
+        let value = self.e.globals.borrow().get(&state).cloned()?;
+        if value.is_clean() {
+            return Some(value);
+        }
+        let step = self.call_step(
+            line,
+            StepKind::Mutation,
+            None,
+            format!("read from module global {name}"),
+        );
+        self.e.carried.set(true);
+        Some(value.with_step(&step))
+    }
+
+    /// Whether `root` is not this function's own name, so that it denotes
+    /// the module's.
+    fn is_outer_name(&self, root: &str) -> bool {
+        self.module_level
+            || self.declared_globals.contains(root)
+            || (!self.assigned.contains(root) && !self.env.contains_key(root))
+    }
+
+    /// The module-level mapping an indexed path reads or writes, in this file
+    /// or the one its root is imported from, and the index.
+    fn registry_slot(&self, key: &str) -> Option<((FileId, String), String)> {
+        if self.file.language != AnalysisLanguage::Python {
+            return None;
+        }
+        let (root, suffix) = access_root_and_suffix(key);
+        if !self.is_outer_name(root) {
+            return None;
+        }
+        let own = self.e.modules.get(&self.file_id)?.globals.contains(root);
+        let (state, index) = if own {
+            ((self.file_id, root.to_string()), suffix.to_string())
+        } else {
+            let (file, name, rest) = self.e.state_slot(self.file_id, key)?;
+            ((file, name), rest)
+        };
+        (index.starts_with('[') && path_segments(&index).len() == 1)
+            .then_some((state, index))
+    }
+
+    /// Records functions stored under a key of a module-level mapping.
+    fn register(&self, key: &str, value: &Value) {
+        let mut held = Value::default();
+        for callee in &value.callables {
+            if callee.deferred.is_none()
+                && (self.module_level || callee.captured.is_none())
+            {
+                let mut callee = callee.clone();
+                callee.captured = None;
+                held.add_callable(callee);
+            }
+        }
+        if held.callables.is_empty() {
+            return;
+        }
+        let Some((state, index)) = self.registry_slot(key) else {
+            return;
+        };
         self.e
-            .globals
-            .borrow()
-            .get(&(self.file_id, name.to_string()))
-            .cloned()
+            .registrars
+            .borrow_mut()
+            .entry(self.unit)
+            .or_default()
+            .extend(
+                held.callables
+                    .iter()
+                    .filter_map(|callee| match callee.target {
+                        Target::Function(id) => Some(id),
+                        _ => None,
+                    }),
+            );
+        let changed = self
+            .e
+            .registries
+            .borrow_mut()
+            .entry(state.clone())
+            .or_default()
+            .entry(index)
+            .or_default()
+            .join(&held);
+        if changed {
+            self.e.changed_globals.borrow_mut().push(state);
+        }
+    }
+
+    /// The functions registered under the indexed path `key`: those of its
+    /// literal key and of keys written with an expression, or, when `key` is
+    /// one itself (`TABLE[name]`), every one the mapping holds.
+    fn registered(&self, key: &str) -> Value {
+        let mut out = Value::default();
+        let Some((state, index)) = self.registry_slot(key) else {
+            return out;
+        };
+        self.e
+            .depend(self.unit, Dep::Global(state.0, state.1.clone()));
+        if let Some(entries) = self.e.registries.borrow().get(&state) {
+            for (held, value) in entries {
+                if index == "[*]" || held == "[*]" || *held == index {
+                    out.join(value);
+                }
+            }
+        }
+        out
     }
 
     /// Access paths a `global:` selector may match for `key`: the key, its
@@ -5962,6 +6674,9 @@ impl<'e, 'a> Frame<'e, 'a> {
                 self.e.write_global(self.file_id, &key, &value);
             }
         }
+        if !value.callables.is_empty() && suffix.ends_with(']') {
+            self.register(&key, &value);
+        }
         if self.owner
             && (!suffix.is_empty() || !strong)
             && !self.assigned.contains(&root)
@@ -5997,7 +6712,14 @@ impl<'e, 'a> Frame<'e, 'a> {
             );
         } else {
             let slot = self.env.entry(key.clone()).or_default();
-            slot.taint.union(&value.taint);
+            if self.seeded.remove(&key) {
+                // What this method does to the field explains a label better
+                // than another method's write.
+                let held = std::mem::replace(&mut slot.taint, value.taint);
+                slot.taint.union(&held);
+            } else {
+                slot.taint.union(&value.taint);
+            }
             for kind in value.types {
                 slot.add_type(kind);
             }
@@ -6537,7 +7259,17 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
             FlowKind::FunctionDefinition => self.define_nested(node),
             FlowKind::Sequence => {
-                for child in children(node) {
+                let statements = children(node);
+                if node.kind() == "statement_block" {
+                    // A JavaScript function declaration is bound before the
+                    // block runs.
+                    for child in &statements {
+                        if child.kind() == "function_declaration" {
+                            self.define_nested(*child);
+                        }
+                    }
+                }
+                for child in statements {
                     self.exec(child);
                 }
             }
@@ -6550,6 +7282,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                     .map(|value| self.eval(value))
                     .unwrap_or_default();
                 self.on_return(value, line_of(node));
+                self.publish_state();
                 self.leave(ExitKind::Return);
             }
             FlowKind::Raise => {
@@ -6737,6 +7470,14 @@ impl<'e, 'a> Frame<'e, 'a> {
     fn assign(&mut self, node: Node<'a>) -> Value {
         let line = line_of(node);
         let Some(right) = self.assignment_right(node) else {
+            if node.kind() == "variable_declarator"
+                && let Some(name) = self.assignment_left(node)
+                && self.lower(name) == FlowKind::Name
+                && !self.env_has_root(self.text(name))
+            {
+                // `let x;` is this function's own name from here on.
+                self.bind_key(self.text(name), Value::default(), line, true);
+            }
             return Value::default();
         };
         if let Some(left) = self.assignment_left(node)
@@ -6920,17 +7661,10 @@ impl<'e, 'a> Frame<'e, 'a> {
                 if *file != self.file_id {
                     return false;
                 }
-                let mut node = self.node_at(*file, *start, *end).and_then(|n| n.parent());
-                while let Some(current) = node {
-                    if current.kind() == "function_definition" {
-                        return self.e.by_start.get(&(*file, current.start_byte()))
-                            == self.function.as_ref();
-                    }
-                    node = current.parent();
-                }
-                self.function.is_none()
+                self.node_at(*file, *start, *end)
+                    .is_some_and(|node| self.e.owner_of(*file, node) == self.function)
             }
-            Target::External(_) => false,
+            Target::External(_) | Target::Resolve { .. } => false,
         }
     }
 
@@ -7768,10 +8502,20 @@ impl<'e, 'a> Frame<'e, 'a> {
         let line = line_of(node);
         let mut value = if let Some(value) = self.lookup(name) {
             value
-        } else if let Some(value) = self.read_global(name) {
+        } else if let Some(value) = self.read_global(name, line) {
             value
         } else {
-            self.name_value(name)
+            let mut value = self.name_value(name);
+            if self.file.language == AnalysisLanguage::Python
+                && let Some((file, state, rest)) = self.e.state_slot(self.file_id, name)
+                && rest.is_empty()
+                && let Some(held) = self.read_state(file, &state, line)
+            {
+                // Another module's name: the labels it holds. Its class and
+                // callables stay what the import alone tells.
+                value.join(&real_only(held));
+            }
+            value
         };
         self.add_global_sources(&mut value, name, line);
         value
@@ -8007,6 +8751,11 @@ impl<'e, 'a> Frame<'e, 'a> {
                 self.any_index(&container_value)
             }
         };
+        if value.callables.is_empty()
+            && let Some(key) = key.as_deref()
+        {
+            value.join(&self.registered(key));
+        }
         if let Some(key) = key {
             self.add_global_sources(&mut value, &key, line);
         }
@@ -8022,15 +8771,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 end: node.end_byte(),
             },
         };
-        let specs = node
-            .child_by_field_name("parameters")
-            .map(|parameters| match self.file.language {
-                AnalysisLanguage::Python => param_specs(parameters, &self.file.source),
-                AnalysisLanguage::JavaScript | AnalysisLanguage::TypeScript => {
-                    javascript::param_specs(parameters, &self.file.source)
-                }
-            })
-            .unwrap_or_default();
+        let specs = closure_specs(node, &self.file.source, self.file.language);
         let mut callee = Callee::with_target(target);
         callee.defaults = self.definition_defaults(self.file_id, &specs);
         callee.captured = Some(Rc::new(self.env.clone()));
@@ -8871,7 +9612,8 @@ impl<'e, 'a> Frame<'e, 'a> {
 
     fn eval_call(&mut self, call: Node<'a>) -> Value {
         let line = line_of(call);
-        let Some(function) = call.child_by_field_name("function") else {
+        let constructs = call.kind() == "new_expression";
+        let Some(function) = callee_node(call) else {
             let mut out = Value::default();
             for child in children(call) {
                 let value = self.eval(child);
@@ -8893,7 +9635,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 .map(|attribute| self.text(attribute));
             if let Some(object) = function.child_by_field_name("object") {
                 receiver_node = Some(object);
-                if is_super_call(object, source) {
+                if object.kind() == "super" || is_super_call(object, source) {
                     is_super = true;
                     receiver = self.super_receiver();
                 } else {
@@ -8905,6 +9647,9 @@ impl<'e, 'a> Frame<'e, 'a> {
                     });
                 }
             }
+        } else if function.kind() == "super" {
+            is_super = true;
+            receiver = self.super_receiver();
         } else {
             callee_value = self.eval(function);
         }
@@ -8915,6 +9660,15 @@ impl<'e, 'a> Frame<'e, 'a> {
         } else {
             self.e.resolve_reference(self.file_id, &written).to_vec()
         };
+        if constructs {
+            // `new K(…)` yields an object, not what `K` returns: only a
+            // constructor whose `this` the tracer reads says what it holds.
+            callee_value.callables.clear();
+            graph_targets.retain(|target| {
+                self.e.functions.get(target).is_some_and(is_method)
+                    && self.e.graph.callables[target].simple_name == "constructor"
+            });
+        }
         // A hand-off or boundary edge at this callee is the call: a
         // same-named imported value is not also invoked.
         let claimed = self.function.is_some()
@@ -8927,8 +9681,14 @@ impl<'e, 'a> Frame<'e, 'a> {
         // call the rules name: its sources, sinks, sanitizers and models
         // apply, and a request/response channel returns its handler's
         // reply.
-        let silent =
-            claimed && site_silent(call, self.edges, self.e.graph, &self.file.source);
+        // A callback registered with a method known to run it
+        // (`p.then(f)`, `xs.forEach(f)`) is run there.
+        let silent = claimed
+            && site_silent(call, self.edges, self.e.graph, &self.file.source)
+            && !(self.file.language.is_javascript_family()
+                && method
+                    .is_some_and(|method| method == "then" || runs_on_elements(method))
+                && !site_handed_off(call, self.edges, self.e.graph, &self.file.source));
         if silent {
             graph_targets.clear();
         }
@@ -9009,7 +9769,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             let name = match &plan.callee.target {
                 Target::Function(id) => self.e.qualified(*id).to_string(),
                 Target::External(name) => name.to_string(),
-                Target::Lambda { .. } => continue,
+                Target::Lambda { .. } | Target::Resolve { .. } => continue,
             };
             if !names.contains(&name) {
                 names.push(name);
@@ -9112,9 +9872,36 @@ impl<'e, 'a> Frame<'e, 'a> {
             self.response_value(call, line)
         } else if plans.is_empty() && modeled {
             Value::default()
+        } else if plans.is_empty()
+            && constructs
+            && written == "Promise"
+            && let Some(settled) = self.new_promise(call, &args, line, &mut entries)
+        {
+            settled
         } else if plans.is_empty() {
             if method == Some("__init__") {
                 self.external_base_constructor(is_super, receiver_node, &args, line);
+            } else if function.kind() == "super" {
+                // The base's constructor is not in the tree, and may store
+                // any argument on the object.
+                let stored =
+                    args.positional
+                        .iter()
+                        .fold(Taint::default(), |mut stored, arg| {
+                            stored.union(&arg.value.all());
+                            stored
+                        });
+                if let Some(key) = args.receiver.as_ref().and_then(|r| r.key.clone())
+                    && !stored.is_empty()
+                {
+                    let step = self.step(
+                        line,
+                        StepKind::ConstructorStore,
+                        "stored by out-of-tree base constructor".into(),
+                    );
+                    let value = Value::from_taint(stored).with_step(&step);
+                    self.bind_key(&key, value, line, false);
+                }
             }
             if self.seeded_receiver(receiver_node) {
                 // An unknown method of the handler itself (`self.render()`,
@@ -9146,10 +9933,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         } else {
             let mut result = Value::default();
             let ambiguous = plans.len() > 1;
-            let site = call
-                .child_by_field_name("function")
-                .map_or(call.start_byte(), |function| function.start_byte())
-                as u32;
+            let site = callee_span(call).start as u32;
             let bindings = self.call_bindings(&graph_bound, call, site, method.is_some());
             let outer = std::mem::replace(&mut self.bindings, bindings);
             for plan in &plans {
@@ -9554,7 +10338,10 @@ impl<'e, 'a> Frame<'e, 'a> {
                 }
                 targets.extend(extra);
             }
-        } else if targets.is_empty() && callee_value.callables.is_empty() {
+        } else if targets.is_empty()
+            && callee_value.callables.is_empty()
+            && self.file.language == AnalysisLanguage::Python
+        {
             // A class name or a class object called as a constructor.
             let leaf = written.rsplit('.').next().unwrap_or(written);
             let mut classes: Vec<&str> = Vec::new();
@@ -9610,6 +10397,16 @@ impl<'e, 'a> Frame<'e, 'a> {
             return Bind::Plain;
         };
         let function = self.e.functions.get(&target);
+        if callable.simple_name == "constructor"
+            && let Some(function) = function.filter(|function| is_method(function))
+            && let Some(class) = &function.class
+        {
+            return if leaf == "super" {
+                Bind::Receiver
+            } else {
+                Bind::Constructor(Rc::from(class.as_str()))
+            };
+        }
         if callable.simple_name == "__init__" && method != Some("__init__") {
             let class = if self.e.classes.contains(leaf) {
                 leaf.to_string()
@@ -9846,7 +10643,9 @@ impl<'e, 'a> Frame<'e, 'a> {
                 self.e.temp.set(temp + 1);
                 let key = format!("$new{temp}");
                 let mut fresh = Value::default();
-                if let Some(new) = self.e.classes.resolve(class, "__new__") {
+                // Classes are indexed by name for Python alone.
+                let python = self.file.language == AnalysisLanguage::Python;
+                if python && let Some(new) = self.e.classes.resolve(class, "__new__") {
                     // `__new__` builds the object `__init__` then receives.
                     let mut class_object = Value::default();
                     class_object.add_type(Rc::from(format!("class:{class}")));
@@ -9871,7 +10670,9 @@ impl<'e, 'a> Frame<'e, 'a> {
                     fresh.types.clear();
                     fresh.callables.clear();
                 }
-                fresh.add_type(class.clone());
+                if python {
+                    fresh.add_type(class.clone());
+                }
                 self.bind_key(&key, fresh.clone(), line, true);
                 let receiver = ArgVal {
                     value: fresh,
@@ -9897,7 +10698,9 @@ impl<'e, 'a> Frame<'e, 'a> {
                     self.env.remove(&candidate);
                     self.written.remove(&candidate);
                 }
-                object.add_type(class.clone());
+                if python {
+                    object.add_type(class.clone());
+                }
                 if let Target::Function(id) = plan.callee.target {
                     // A source modeled on `__init__`'s receiver taints the object.
                     for (param, source) in
@@ -10129,6 +10932,15 @@ impl<'e, 'a> Frame<'e, 'a> {
             Target::External(_) => {
                 self.obscure(receiver.as_ref(), &positional, args, line)
             }
+            Target::Resolve { file, site } => {
+                if let Some(first) = positional.first()
+                    && let Some(held) =
+                        self.e.promises.borrow_mut().get_mut(&(*file, *site))
+                {
+                    held.join(&first.value);
+                }
+                Value::default()
+            }
             Target::Lambda { file, start, end } => {
                 if self.depth >= MAX_INLINE_DEPTH {
                     note(Cap::InlineDepth);
@@ -10141,19 +10953,11 @@ impl<'e, 'a> Frame<'e, 'a> {
                 let Some(node) = self.node_at(*file, *start, *end) else {
                     return Value::default();
                 };
-                let specs = node
-                    .child_by_field_name("parameters")
-                    .map(|parameters| {
-                        let source = &self.e.files[file].source;
-                        match self.e.files[file].language {
-                            AnalysisLanguage::Python => param_specs(parameters, source),
-                            AnalysisLanguage::JavaScript
-                            | AnalysisLanguage::TypeScript => {
-                                javascript::param_specs(parameters, source)
-                            }
-                        }
-                    })
-                    .unwrap_or_default();
+                let specs = closure_specs(
+                    node,
+                    &self.e.files[file].source,
+                    self.e.files[file].language,
+                );
                 let mut bound = bind_args(
                     &specs,
                     receiver,
@@ -10163,11 +10967,25 @@ impl<'e, 'a> Frame<'e, 'a> {
                     splat,
                 );
                 self.fill_defaults(&mut bound, &callee.defaults);
-                let name: Rc<str> = Rc::from(format!("{}.<lambda>", self.name));
+                // The closure's code belongs to the function it is written
+                // in, wherever it runs: that one has the edges of its calls.
+                let owner = self.e.owner_of(*file, node);
+                let name: Rc<str> = if owner == self.function && *file == self.file_id {
+                    Rc::from(format!("{}.<lambda>", self.name))
+                } else {
+                    let written_in = match owner {
+                        Some(owner) => self.e.frame_name(owner),
+                        None => {
+                            Rc::from(format!("{}.$toplevel", self.e.modules[file].name))
+                        }
+                    };
+                    Rc::from(format!("{written_in}.<lambda>"))
+                };
                 self.inline_code(
                     *file,
                     node,
                     None,
+                    owner,
                     &specs,
                     name,
                     bound,
@@ -10333,6 +11151,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                     function.file,
                     node,
                     Some(function),
+                    None,
                     &function.specs,
                     name,
                     bound,
@@ -10477,6 +11296,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         file: FileId,
         node: Node<'a>,
         function: Option<&'a Function>,
+        owner: Option<CallableId>,
         specs: &[ParamSpec],
         name: Rc<str>,
         bound: Vec<Option<ArgVal>>,
@@ -10493,9 +11313,15 @@ impl<'e, 'a> Frame<'e, 'a> {
             self.depth + 1,
         );
         if function.is_none() {
-            child.class = self.class.clone();
-            child.function = self.function;
-            child.edges = self.edges;
+            child.function = owner;
+            child.edges = owner
+                .and_then(|id| self.e.edges.get(&id))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            child.class = owner
+                .and_then(|id| self.e.functions.get(&id))
+                .and_then(|function| function.class.as_deref())
+                .map(Rc::from);
         }
         child.stack = self.stack.clone();
         child.site = Some(
@@ -10513,6 +11339,15 @@ impl<'e, 'a> Frame<'e, 'a> {
         } else {
             Env::new()
         };
+        if is_js_function(node.kind())
+            && node.kind() != "arrow_function"
+            && specs.first().is_none_or(|spec| spec.name != "this")
+        {
+            // Only an arrow function sees the `this` around it.
+            for key in root_keys(&child.env, "this") {
+                child.env.remove(&key);
+            }
+        }
         let mut supplied = vec![false; specs.len()];
         for (index, spec) in specs.iter().enumerate() {
             detach_root(&mut child.env, &spec.name);
@@ -10558,6 +11393,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         child.bind_param_patterns(file, specs, line);
         child.written.clear();
         child.assigned.clear();
+        child.bind_param_properties(specs, line);
         child.run_body(node);
 
         for hit in std::mem::take(&mut child.out.hits) {
@@ -11048,8 +11884,17 @@ impl<'e, 'a> Frame<'e, 'a> {
                 self.e.exposed.set(true);
             }
         }
+        let javascript = self.file.language.is_javascript_family();
+        if javascript
+            && let Some(value) =
+                self.javascript_call(written, method, args, line, entries)
+        {
+            return value;
+        }
         let leaf = written.rsplit('.').next().unwrap_or(written);
-        let class = if self.e.classes.contains(leaf) {
+        let class = if javascript {
+            None
+        } else if self.e.classes.contains(leaf) {
             Some(leaf)
         } else {
             callee_value
@@ -11175,6 +12020,171 @@ impl<'e, 'a> Frame<'e, 'a> {
         result
     }
 
+    /// A call of the JavaScript runtime that runs a callback on values only
+    /// its receiver holds, or whose result is more exact than all of its
+    /// arguments: promises, array iteration and `Object.assign`. `None`
+    /// leaves the call to the unknown-call policy.
+    fn javascript_call(
+        &mut self,
+        written: &str,
+        method: Option<&'a str>,
+        args: &CallArgs,
+        line: u32,
+        entries: &mut Vec<Entry>,
+    ) -> Option<Value> {
+        let first = args.positional.first()?;
+        match written {
+            "Promise.resolve" | "Promise.all" | "Promise.allSettled" => {
+                return Some(first.value.clone());
+            }
+            "Promise.race" | "Promise.any" => return Some(self.element(&first.value)),
+            "Object.assign" => {
+                let mut out = first.value.clone();
+                for source in &args.positional[1..] {
+                    out.join(&Value {
+                        types: Vec::new(),
+                        callables: Vec::new(),
+                        ..source.value.clone()
+                    });
+                }
+                if let Some(key) = &first.key {
+                    self.bind_key(key, out.clone(), line, false);
+                }
+                return Some(out);
+            }
+            _ => {}
+        }
+        if self.depth >= MAX_INLINE_DEPTH
+            || !first.value.callables.iter().any(|c| c.deferred.is_none())
+        {
+            return None;
+        }
+        let method = method?;
+        let receiver = args.receiver.as_ref()?.value.clone();
+        if method == "then" {
+            // The settled value reaches the first callback alone; what the
+            // callbacks return is what the new promise yields.
+            let mut out = self.run_callback(first, vec![receiver], line, entries);
+            if let Some(rejected) = args.positional.get(1) {
+                out.join(&self.run_callback(rejected, Vec::new(), line, entries));
+            }
+            return Some(out);
+        }
+        if !runs_on_elements(method) {
+            return None;
+        }
+        let element = self.element(&receiver);
+        if matches!(method, "reduce" | "reduceRight") {
+            let mut carried = match args.positional.get(1) {
+                Some(initial) => initial.value.clone(),
+                None => element.clone(),
+            };
+            // The second round sees what the first one returned.
+            for _ in 0..2 {
+                let returned = self.run_callback(
+                    first,
+                    vec![carried.clone(), element.clone()],
+                    line,
+                    entries,
+                );
+                if !carried.join(&returned) {
+                    break;
+                }
+            }
+            return Some(carried);
+        }
+        let returned = self.run_callback(
+            first,
+            vec![element, Value::default(), receiver.clone()],
+            line,
+            entries,
+        );
+        if !matches!(method, "map" | "flatMap") {
+            let mut out = Value::from_taint(args.all_taint());
+            out.field_mut("[*]").union(&returned.all());
+            return Some(out);
+        }
+        let mut out = Value::default();
+        out.add_type(Rc::from("list"));
+        if method == "flatMap" {
+            let item = self.element(&returned);
+            out.field_mut("[*]").union(&item.all());
+        }
+        out.field_mut("[*]").union(&returned.taint);
+        for (field, taint) in &returned.fields {
+            out.field_mut(&bound_path(&format!("x[*]{field}"))[1..])
+                .union(taint);
+        }
+        Some(out)
+    }
+
+    /// Runs the functions `callback` holds with `values` as arguments, and
+    /// joins what they return.
+    fn run_callback(
+        &mut self,
+        callback: &ArgVal,
+        values: Vec<Value>,
+        line: u32,
+        entries: &mut Vec<Entry>,
+    ) -> Value {
+        let call_args = CallArgs {
+            positional: values
+                .into_iter()
+                .map(|value| ArgVal {
+                    value,
+                    key: None,
+                    index: None,
+                })
+                .collect(),
+            ..CallArgs::default()
+        };
+        let mut out = Value::default();
+        for (count, callee) in callback
+            .value
+            .callables
+            .iter()
+            .filter(|callee| callee.deferred.is_none())
+            .enumerate()
+        {
+            if count == 4 {
+                note(Cap::Callables);
+                break;
+            }
+            out.join(&self.invoke(callee, None, &call_args, line, entries));
+        }
+        out
+    }
+
+    /// `new Promise(executor)`: runs the executor and yields what it passes
+    /// to `resolve`. What it rejects with never reaches a `then` callback.
+    fn new_promise(
+        &mut self,
+        call: Node<'a>,
+        args: &CallArgs,
+        line: u32,
+        entries: &mut Vec<Entry>,
+    ) -> Option<Value> {
+        let executor = args.positional.first()?;
+        if self.depth >= MAX_INLINE_DEPTH || executor.value.callables.is_empty() {
+            return None;
+        }
+        let key = (self.file_id, call.start_byte());
+        let mut resolve = Value::default();
+        resolve.add_callable(Callee::with_target(Target::Resolve {
+            file: key.0,
+            site: key.1,
+        }));
+        // One of the same place still running belongs to a caller.
+        let outer = self.e.promises.borrow_mut().insert(key, Value::default());
+        self.run_callback(executor, vec![resolve, Value::default()], line, entries);
+        let mut promises = self.e.promises.borrow_mut();
+        let settled = promises.remove(&key);
+        if let Some(outer) = outer {
+            promises.insert(key, outer);
+        }
+        settled
+    }
+
     fn container_call(
         &mut self,
         method: &str,
@@ -11278,6 +12288,10 @@ impl<'e, 'a> Frame<'e, 'a> {
                 };
                 if let Some(default) = args.positional.get(1) {
                     value.join(&default.value);
+                }
+                if let Some(key) = &receiver.key {
+                    let index = first_index.as_deref().unwrap_or("[*]");
+                    value.join(&self.registered(&format!("{key}{index}")));
                 }
                 if method == "pop"
                     && let (Some(key), Some(field)) = (&receiver.key, &first_index)
