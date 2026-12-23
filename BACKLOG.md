@@ -49,6 +49,24 @@ Objective-C, PowerShell, Groovy (Gradle, Jenkins), Lua, Elixir. T4: R,
 Haskell, Clojure, F#, OCaml, Perl, Julia, Erlang, Zig, Solidity, CMake,
 Nix, Starlark, Fortran, VHDL/Verilog, Apex, QL, Lean, Kivy, Assembly.
 
+### Release plan: one language group at a time (user, 2026-12-23)
+
+The bugs below ship as patch releases on 0.22, two or three languages at a
+time: fix a group, release it, start the next. A bug is wrong or missing
+output, P1 or P2. New framework rows, new readers and other features wait.
+
+| Release | Languages |
+| --- | --- |
+| 0.22.1 | Python, JavaScript/TypeScript, Java |
+| 0.22.2 | C#, Go, C and C++ |
+| 0.22.3 | Kotlin, Rust, PHP |
+| 0.22.4 | Swift, Dart, Scala |
+| 0.22.5 | Ruby, Objective-C, PowerShell |
+| later | the other T3 and T4 languages, two or three at a time |
+
+A shared-code fix that also corrects another language ships with it. An
+analogue that needs its own work is written down for that language's group.
+
 ### P0: wrong or silently missing edges in common code, and safety
 
 None. 0.22.0 fixed the items listed here for 0.21.0, and the one its round
@@ -651,6 +669,9 @@ Left for later releases:
 
 ## Performance
 
+- **0.22.0 takes 12.5% longer than 0.21.0 over the corpus** (median +12.2%;
+  repos whose edge count hardly moved, +11.5%). The cost is spread over many
+  small additions; no single cause is left.
 - **`KindTable` in the other walkers.** 0.19.2 tests node kinds by kind
   id in the hot walks (about 13% of instructions on deer-flow went to
   `Node::kind`); the plugin extract walks and locals collectors still
@@ -745,6 +766,9 @@ Left for later releases:
 - **The Python call-operator lookup reads types file-wide.** `x()` on an
   untyped `x` binds `Foo.__call__` (`medium`) because another function's `x`
   is a `Foo` (`cross_file` `var_types`).
+- **Robyn's own source tree loses two route handlers** (2026-12-23). Since
+  0.22.0 a scan of the framework's repository misses two handlers passed to
+  `add_route` that 0.21.0 entered; the same file scanned alone is right.
 - **A callable held in a field is external.** Python `self.check()`, where
   `__init__` stores a passed function in `self.check`, reads as
   `<external>::self::check` and reaches no candidate.
