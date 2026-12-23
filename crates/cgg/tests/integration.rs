@@ -93,6 +93,7 @@ pub mod handler_factories;
 pub mod harness_coverage;
 pub mod hierarchy_lookup;
 pub mod inheritance_scope;
+pub mod inherited_overrides;
 pub mod inversify;
 pub mod java_lombok;
 pub mod jinja;

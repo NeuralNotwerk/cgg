@@ -6542,6 +6542,7 @@ pub fn resolve(
                 || crate::intra_file::self_receiver_reaches_bases(lang, "this")
                 || BARE_MEMBER_DISPATCH_LANGS.contains(&lang)
                 || SELF_SITE_ONLY_LANGS.contains(&lang)
+                || lang == "php"
         });
         let retracted: std::collections::HashSet<(CallableId, CallableId, u32)> =
             out.retracted.iter().copied().collect();
@@ -6621,6 +6622,95 @@ pub fn resolve(
                     src,
                     dst: o,
                     site_line: d.site_line,
+                    site_byte: site,
+                    confidence: Confidence::Medium,
+                    via: Via::Direct,
+                    resolver: resolver.clone(),
+                    weight: 1,
+                    uncertain: Some(cgg_core::graph::Uncertainty::Candidates),
+                });
+            }
+        }
+        // A call the linker of one file left on an override below the
+        // calling class, whose own (inherited) member is another file's.
+        let below = calls_left_below(
+            graph,
+            facts,
+            graph
+                .edges
+                .iter()
+                .filter(|e| !retracted.contains(&(e.src, e.dst, e.site_byte)))
+                .chain(out.edges.iter()),
+            &by_owner_method,
+            &derived_by_any_base,
+        );
+        for b in below {
+            let (src, dst, site) = b.key;
+            let Some(caller) = graph.callables.get(&src) else {
+                continue;
+            };
+            let lang = caller.language.as_str();
+            let fit = OverloadFit::new(lang, b.arity, &signatures);
+            let found = resolve_via_bases_fitting(
+                lang,
+                &b.own,
+                &b.name,
+                &by_owner_method,
+                &bases_by_owner,
+                |v| fit.any_fits(graph, v),
+            )
+            .and_then(|cids| {
+                InheritedCall {
+                    graph,
+                    lang,
+                    links: base_links.as_ref(),
+                    cpp: &cpp_bases,
+                    cs: &cs_types,
+                    caller: src,
+                    receiver: b.receiver,
+                    method: &b.name,
+                    bases_by_owner: &bases_by_owner,
+                    by_owner_method: &by_owner_method,
+                }
+                .settle(cids, &mut false)
+            })
+            .and_then(|cids| nearest_class_copies(graph, &cids, caller.file));
+            let bodies: Vec<&cgg_core::graph::CallableNode> = found
+                .iter()
+                .flatten()
+                .filter(|c| fit.any_fits(graph, &[**c]))
+                .filter_map(|c| graph.callables.get(c))
+                .filter(|n| !n.attributes.iter().any(|a| a == "abstract"))
+                .collect();
+            // Only a declaration above: the overrides hold every body.
+            if bodies.is_empty() && found.is_some() {
+                continue;
+            }
+            // The member hides, not overrides, the inherited one.
+            if !bodies.is_empty()
+                && !bodies.iter().any(|n| dispatched_member(graph, n, &[dst]))
+            {
+                out.retracted.push(b.key);
+            } else {
+                out.demoted.push(b.key);
+            }
+            let overrides = if bodies.len() + b.overrides.len() <= fanout_cap {
+                b.overrides
+            } else {
+                Vec::new()
+            };
+            for to in bodies.iter().map(|n| n.id).chain(overrides) {
+                if bodies.is_empty()
+                    || to == src
+                    || out.retracted.contains(&(src, to, site))
+                    || !present.insert((src, to, site))
+                {
+                    continue;
+                }
+                out.edges.push(CallEdge {
+                    src,
+                    dst: to,
+                    site_line: b.site_line,
                     site_byte: site,
                     confidence: Confidence::Medium,
                     via: Via::Direct,
@@ -6962,6 +7052,112 @@ fn self_call_doubts<'e>(
         }
     }
     out
+}
+
+/// A `self`/`this` or bare call bound to an override below the calling
+/// class ([`calls_left_below`]).
+struct LeftBelow<'f> {
+    key: (CallableId, CallableId, u32),
+    site_line: u32,
+    /// The calling class, by bare name, and what the call names.
+    own: String,
+    name: String,
+    receiver: &'f str,
+    arity: Option<u32>,
+    /// Every override below the calling class.
+    overrides: Vec<CallableId>,
+}
+
+/// The calls on the calling object bound to a method of a class derived from
+/// the calling one, which does not declare the member itself: what it
+/// inherits runs on a plain instance, and the file with the call may not
+/// hold it. C++ is read by scope (`cpp_scope`) already.
+fn calls_left_below<'f, 'e>(
+    graph: &Graph,
+    facts: &'f [FileFacts],
+    edges: impl Iterator<Item = &'e CallEdge>,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    derived_by_base: &HashMap<(String, String), Vec<String>>,
+) -> Vec<LeftBelow<'f>> {
+    let mut left: Vec<LeftBelow<'f>> = Vec::new();
+    let mut below: HashMap<(&str, &str, &str), Vec<CallableId>> = HashMap::new();
+    for e in edges.filter(|e| matches!(e.via, Via::Direct)) {
+        let (Some(src), Some(dst)) =
+            (graph.callables.get(&e.src), graph.callables.get(&e.dst))
+        else {
+            continue;
+        };
+        let lang = src.language.as_str();
+        let (Some(own), Some(owner)) = (
+            owner_from_qn(&src.qualified_name),
+            owner_from_qn(&dst.qualified_name),
+        ) else {
+            continue;
+        };
+        let name = dst.simple_name.as_str();
+        let of = |o: &str| (lang.to_string(), o.to_string());
+        // `new Deep()` in `Sub` is no call on the calling object.
+        if own == owner
+            || dst.kind == CallableKind::Constructor
+            || name == owner
+            || src.file != dst.file
+            || lang != dst.language
+            || lang == "cpp"
+            || !derived_by_base.contains_key(&of(own))
+            || by_owner_method.contains_key(&(of(own).0, of(own).1, name.to_string()))
+        {
+            continue;
+        }
+        let overrides = below.entry((lang, own, name)).or_insert_with(|| {
+            overrides_below(lang, &[own], name, by_owner_method, derived_by_base)
+        });
+        if !overrides.contains(&e.dst) {
+            continue;
+        }
+        left.push(LeftBelow {
+            key: (e.src, e.dst, e.site_byte),
+            site_line: e.site_line,
+            own: own.to_string(),
+            name: name.to_string(),
+            receiver: "",
+            arity: None,
+            overrides: overrides_seen_from(graph, src.file, overrides.clone()),
+        });
+    }
+    if left.is_empty() {
+        return left;
+    }
+    // The calls among them that are on the calling object.
+    let mut sites: HashMap<(FileId, u32, &str), &'f cgg_core::RefRecord> = HashMap::new();
+    let files: std::collections::HashSet<FileId> = left
+        .iter()
+        .filter_map(|l| graph.callables.get(&l.key.0).map(|n| n.file))
+        .collect();
+    for f in facts.iter().filter(|f| files.contains(&f.file)) {
+        let lang = f.language.as_str();
+        for r in &f.references {
+            let on_self =
+                crate::intra_file::self_receiver_reaches_bases(lang, &r.receiver_hint)
+                    || lang == "php" && r.receiver_hint == "this"
+                    || lang == "scala" && r.receiver_hint == "this"
+                    || BARE_MEMBER_DISPATCH_LANGS.contains(&lang)
+                        && r.receiver_hint.is_empty()
+                        && !r.dot_call
+                        && !r.path_receiver;
+            if on_self && !r.value_ref {
+                sites.insert((f.file, r.site_byte, r.name.as_str()), r);
+            }
+        }
+    }
+    left.retain_mut(|l| {
+        let file = graph.callables.get(&l.key.0).map(|n| n.file);
+        let site = file.and_then(|f| sites.get(&(f, l.key.2, l.name.as_str())));
+        if let Some(r) = site {
+            (l.receiver, l.arity) = (r.receiver_hint.as_str(), r.arity);
+        }
+        site.is_some()
+    });
+    left
 }
 
 /// The views of one file a call site's imports differ between, when the
