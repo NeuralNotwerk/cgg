@@ -76,6 +76,7 @@ mod ts_namespaces;
 pub mod typescript;
 pub mod verilog;
 pub mod vhdl;
+mod vuex;
 pub mod zig;
 
 use crate::PluginRegistry;

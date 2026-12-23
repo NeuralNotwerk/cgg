@@ -57,6 +57,7 @@ pub mod type_hints;
 pub mod unreachable;
 pub mod value_refs;
 mod vhdl;
+mod vuex;
 
 use cgg_core::{CallableId, FileId};
 use serde::{Deserialize, Serialize};

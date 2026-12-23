@@ -1659,6 +1659,29 @@ pub(crate) fn capture(
         });
         return captured;
     }
+    if matches!(ctx.language, "javascript" | "typescript") {
+        let verb = last_segment(context.trim());
+        if verb == "resource" {
+            captured
+                .view_refs
+                .extend(resource_actions(call, args, source));
+        }
+        if cgg_core::frameworks::rules::JS_MODULE_LOADERS.contains(&verb) {
+            let mut c = args.walk();
+            for arg in args.named_children(&mut c) {
+                if let Some(module) = loaded_module(arg, source) {
+                    out.push(RefRecord {
+                        name: module,
+                        receiver_hint: STRING_REF_HINT.to_string(),
+                        site_line: (arg.start_position().row as u32) + 1,
+                        site_byte: arg.start_byte() as u32,
+                        context: context.to_string(),
+                        ..RefRecord::default()
+                    });
+                }
+            }
+        }
+    }
     // `r.Handle("/x", http.HandlerFunc(f))`: the conversion is the
     // handler of the registration around it, which captures `f` itself.
     if is_handler_adapter(ctx, context.trim())
@@ -1883,6 +1906,204 @@ pub(crate) fn capture(
         });
     }
     captured
+}
+
+/// What the calls chained on a JS/TS `resource(…)` leave of its actions
+/// ([`crate::RESOURCE_ACTIONS_KIND`]).
+fn resource_actions(call: Node, args: Node, source: &[u8]) -> Vec<cgg_core::ViewRef> {
+    let mut out = Vec::new();
+    let mut cur = call;
+    while let Some(outer) = cur
+        .parent()
+        .filter(|m| {
+            m.kind() == "member_expression"
+                && m.child_by_field_name("object")
+                    .is_some_and(|o| o.id() == cur.id())
+        })
+        .and_then(|m| m.parent())
+        .filter(|c| c.kind() == "call_expression")
+    {
+        let verb = callee_of(outer)
+            .and_then(|f| f.child_by_field_name("property"))
+            .and_then(|p| p.utf8_text(source).ok())
+            .unwrap_or("");
+        let named: Vec<String> = arguments_of(outer)
+            .and_then(|a| a.named_child(0))
+            .filter(|a| a.kind() == "array")
+            .map(|a| {
+                let mut c = a.walk();
+                a.named_children(&mut c)
+                    .filter_map(|s| string_within(s, source))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if verb == "apiOnly" || matches!(verb, "only" | "except") && !named.is_empty() {
+            out.push(cgg_core::ViewRef {
+                kind: crate::RESOURCE_ACTIONS_KIND.to_string(),
+                name: verb.to_string(),
+                site_line: (outer.start_position().row as u32) + 1,
+                site_byte: args.start_byte() as u32,
+                detail: std::iter::once(args.end_byte().to_string())
+                    .chain(named)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            });
+        }
+        cur = outer;
+    }
+    out
+}
+
+/// The module an argument of a JS/TS module loader names by a computed
+/// path, relative to the file: `path.join(__dirname, "a", "w.js")` and
+/// `new URL("./w.mjs", import.meta.url)`, one of them held by a variable,
+/// or an option's `filename` (Piscina). A literal is the caller's.
+fn loaded_module(arg: Node, source: &[u8]) -> Option<String> {
+    match arg.kind() {
+        "object" => {
+            let mut c = arg.walk();
+            let value = arg
+                .named_children(&mut c)
+                .filter(|p| p.kind() == "pair")
+                .find(|p| {
+                    p.child_by_field_name("key")
+                        .and_then(|k| k.utf8_text(source).ok())
+                        .is_some_and(|k| unquote(k) == "filename")
+                })?
+                .child_by_field_name("value")?;
+            string_within(value, source)
+                .filter(|s| s.starts_with("./") || s.starts_with("../"))
+                .or_else(|| module_path(value, source, 0))
+        }
+        "string" => None,
+        _ => module_path(arg, source, 0),
+    }
+}
+
+fn module_path(node: Node, source: &[u8], depth: u8) -> Option<String> {
+    if depth > 3 {
+        return None;
+    }
+    let text = |n: Node| n.utf8_text(source).ok().unwrap_or("").trim().to_string();
+    let here = |n: Node| {
+        matches!(
+            text(n).as_str(),
+            "__dirname" | "import.meta.dirname" | "import.meta.dir"
+        )
+    };
+    let below = |rest: &str| {
+        let rest = rest.trim_start_matches('/');
+        let rest = rest.strip_prefix("./").unwrap_or(rest);
+        match rest {
+            "" => None,
+            up if up.starts_with("../") => Some(up.to_string()),
+            _ => Some(format!("./{rest}")),
+        }
+    };
+    match node.kind() {
+        // `new URL("./w.js", import.meta.url)`.
+        "new_expression" => {
+            let args = arguments_of(node)?;
+            (text(callee_of(node)?) == "URL"
+                && args
+                    .named_child(1)
+                    .is_some_and(|b| text(b) == "import.meta.url"))
+            .then(|| string_within(args.named_child(0)?, source))
+            .flatten()
+            .filter(|s| !s.contains("://") && !s.starts_with('/'))
+            .and_then(|s| below(&s))
+        }
+        "call_expression" => {
+            let args = arguments_of(node)?;
+            let first = args.named_child(0)?;
+            match last_segment(&text(callee_of(node)?)) {
+                "join" | "resolve" if here(first) => {
+                    let mut c = args.walk();
+                    let parts: Option<Vec<String>> = args
+                        .named_children(&mut c)
+                        .skip(1)
+                        .map(|a| string_within(a, source))
+                        .collect();
+                    let parts = parts.filter(|p| !p.is_empty())?;
+                    if parts.iter().skip(1).any(|p| p.starts_with('/')) {
+                        return None;
+                    }
+                    below(&parts.join("/"))
+                }
+                // `require.resolve("./w")`.
+                "resolve" if args.named_child_count() == 1 => {
+                    string_within(first, source)
+                        .filter(|s| s.starts_with("./") || s.starts_with("../"))
+                }
+                "fileURLToPath" | "pathToFileURL" => {
+                    module_path(first, source, depth + 1)
+                }
+                _ => None,
+            }
+        }
+        // `__dirname + "/w.js"`.
+        "binary_expression" => {
+            let (l, r) = (
+                node.child_by_field_name("left")?,
+                node.child_by_field_name("right")?,
+            );
+            (here(l) && text(node.child_by_field_name("operator")?) == "+")
+                .then(|| string_within(r, source))
+                .flatten()
+                .filter(|s| s.starts_with('/'))
+                .and_then(|s| below(&s))
+        }
+        "template_string" => {
+            let t = text(node);
+            let rest = t.strip_prefix("`${__dirname}/")?.strip_suffix('`')?;
+            (!rest.contains("${")).then(|| below(rest)).flatten()
+        }
+        // `new URL(…).href`, `.pathname`.
+        "member_expression" => {
+            let prop = text(node.child_by_field_name("property")?);
+            matches!(prop.as_str(), "href" | "pathname")
+                .then(|| node.child_by_field_name("object"))
+                .flatten()
+                .and_then(|o| module_path(o, source, depth + 1))
+        }
+        // A constant declared around the call.
+        "identifier" => {
+            let name = text(node);
+            let mut scope = node.parent();
+            while let Some(s) = scope {
+                if matches!(s.kind(), "statement_block" | "program") {
+                    let mut c = s.walk();
+                    for d in s.named_children(&mut c) {
+                        let d = match d.kind() {
+                            "export_statement" => d.child_by_field_name("declaration"),
+                            _ => Some(d),
+                        };
+                        let Some(d) = d.filter(|d| {
+                            d.kind() == "lexical_declaration"
+                                && text(*d).starts_with("const")
+                        }) else {
+                            continue;
+                        };
+                        let mut dc = d.walk();
+                        for v in d.named_children(&mut dc) {
+                            if v.child_by_field_name("name")
+                                .is_some_and(|n| text(n) == name)
+                            {
+                                return module_path(
+                                    v.child_by_field_name("value")?,
+                                    source,
+                                    depth + 1,
+                                );
+                            }
+                        }
+                    }
+                }
+                scope = s.parent();
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 /// The module-level function (`name`) or method (`Class::name`) a

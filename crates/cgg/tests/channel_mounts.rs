@@ -821,7 +821,8 @@ def ume(): ...
         r#"get("/in/u/me")"#,
         r#"get("/api/v1/users/me")"#,
         r#"get("/n/deep/me")"#,
-        r#"get("/tw/x")"#,
+        r#"get("/a/tw/x")"#,
+        r#"get("/b/tw/x")"#,
         r#"get("/v1/bare/x")"#,
         r#"get("/only/x")"#,
     ] {

@@ -757,3 +757,40 @@ fn class_factories_returning_their_own_method() {
     }
     assert!(!targets.contains("Items.cacheHandler"), "{targets:#?}");
 }
+
+/// A factory returning the call of another it imported under a name of
+/// its own (`const make = require('./guard')`) is followed into it.
+#[test]
+fn a_factory_returning_a_renamed_import() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "guard.js",
+        "module.exports = TokenGuard;\n\
+         function TokenGuard(o) {\n\
+         \x20 async function handler(req, res, next) { next(); }\n\
+         \x20 return handler;\n}\n",
+    );
+    write(
+        tmp.path(),
+        "count.js",
+        "module.exports = Count;\nfunction Count(o) { return 1; }\n",
+    );
+    write(
+        tmp.path(),
+        "session.js",
+        "const make = require('./guard');\nconst count = require('./count');\n\
+         module.exports.guard = () => { return make({ a: 1 }); };\n\
+         module.exports.total = () => { return count({ a: 1 }); };\n",
+    );
+    write(
+        tmp.path(),
+        "app.js",
+        "const express = require('express');\nconst app = express();\n\
+         app.use('/a', require('./session').guard());\n\
+         app.use('/b', require('./session').total());\n",
+    );
+    let targets = factory_targets(tmp.path());
+    assert!(targets.contains("guard"), "{targets:#?}");
+    assert!(!targets.contains("total"), "{targets:#?}");
+}

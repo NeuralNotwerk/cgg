@@ -4224,6 +4224,57 @@ pub fn resolve(
                     continue;
                 }
 
+                // JS/TS: a call through a name read off another module's
+                // object, or on a `require('…')`. What the module answers
+                // stands against any reading by name; when it does not, the
+                // call is read as written.
+                if let Some((receiver, name)) = facts.js_through.get(&ri)
+                    && let Some((cids, confidence)) = js_through_call(
+                        graph,
+                        facts,
+                        r,
+                        (receiver, name),
+                        &modix,
+                        &file_mods,
+                    )
+                {
+                    let Some(src) = enclosing else {
+                        out.top_level.push(crate::factories::TopLevelBinding {
+                            file: facts.file,
+                            site_byte: r.site_byte,
+                            site_line: r.site_line,
+                            name: r.name.clone(),
+                            targets: cids,
+                            confidence,
+                            bound: true,
+                            exclusive: false,
+                        });
+                        continue;
+                    };
+                    // What the file's own pass found by the bare name.
+                    let guessed = by_simple.get(&(lang.clone(), r.name.clone()));
+                    out.retracted.extend(
+                        guessed
+                            .into_iter()
+                            .flatten()
+                            .map(|c| (src, *c, r.site_byte))
+                            .filter(|e| existing_edges.contains(e)),
+                    );
+                    let uncertain = cause_of(confidence, cids.len());
+                    out.edges.extend(cids.into_iter().map(|dst| CallEdge {
+                        src,
+                        dst,
+                        site_line: r.site_line,
+                        site_byte: r.site_byte,
+                        confidence,
+                        via: Via::Direct,
+                        resolver: resolver_id.clone(),
+                        weight: 1,
+                        uncertain,
+                    }));
+                    continue;
+                }
+
                 // The intra-file pass already settled this NAME at this
                 // call site — do not let cross-file re-open it under a
                 // different candidate for the same name (see
@@ -6289,6 +6340,8 @@ pub fn resolve(
         out.top_level.append(&mut o.top_level);
         out.retracted.append(&mut o.retracted);
     }
+    // Vuex actions and mutations called by name.
+    crate::vuex::link(facts, &modix, &callables_by_span, &mut out);
     // A hidden function goes only where the member that hides it came in.
     if !out.retracted.is_empty() {
         let replaced: std::collections::HashSet<(CallableId, u32)> =
@@ -6892,6 +6945,7 @@ fn import_views<K>(
     base.ns_calls = HashMap::new();
     base.ns_hidden = HashMap::new();
     base.dep_receivers = HashMap::new();
+    base.js_through = HashMap::new();
     groups
         .into_iter()
         .map(|(key, references)| {
@@ -6920,6 +6974,7 @@ fn import_views<K>(
             view.ns_calls = moved(&facts.ns_calls, &references);
             view.ns_hidden = moved(&facts.ns_hidden, &references);
             view.dep_receivers = moved(&facts.dep_receivers, &references);
+            view.js_through = moved(&facts.js_through, &references);
             view.references = references
                 .iter()
                 .map(|&ri| facts.references[ri].clone())
@@ -16494,6 +16549,52 @@ fn member_alias_call(
                 Confidence::High
             } else {
                 Confidence::Medium
+            };
+            Some((cids, confidence))
+        }
+        _ => None,
+    }
+}
+
+/// What the module lookup binds a [`FileFacts::js_through`] call to, read
+/// as `receiver.name()`; `None` when it does not say.
+fn js_through_call(
+    graph: &Graph,
+    facts: &FileFacts,
+    r: &cgg_core::RefRecord,
+    (receiver, name): (&str, &str),
+    modix: &crate::modules::ModuleIndex<'_>,
+    file_mods: &crate::modules::FileModules,
+) -> Option<(Vec<CallableId>, Confidence)> {
+    if let Some(cids) = modix.js_own_path(facts.file, receiver, name) {
+        let confidence = match cids.len() {
+            1 => Confidence::High,
+            _ => Confidence::Medium,
+        };
+        return Some((cids, confidence));
+    }
+    let call = cgg_core::RefRecord {
+        name: name.to_string(),
+        receiver_hint: receiver.to_string(),
+        dot_call: false,
+        ..r.clone()
+    };
+    match file_mods.resolve(
+        modix,
+        &facts.language,
+        facts.file,
+        &call,
+        None,
+        constructor_names(&facts.language),
+        &|_, _| None,
+    )? {
+        crate::modules::Scoped::Bound { cids, certain }
+            if !cids.is_empty()
+                && cids.iter().all(|c| graph.callables.contains_key(c)) =>
+        {
+            let confidence = match cids.len() == 1 && certain {
+                true => Confidence::High,
+                false => Confidence::Medium,
             };
             Some((cids, confidence))
         }

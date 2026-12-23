@@ -5,8 +5,9 @@
 //! Read are the object a top-level `const`/`let`/`var` holds, the one the
 //! module exports (`module.exports = {…}`, `export default {…}`) and an
 //! `exports.api = {…}`, with the object literals nested in them. Of what is
-//! nested in the module's export only the names and objects are read, not the
-//! functions: it is as often a framework's options (`methods`, `computed`).
+//! nested in the module's export only the names, the objects and the
+//! shorthand methods are read, not the functions written as values: it is as
+//! often a framework's options (`methods`, `computed`).
 //! An object written in a function, passed to a call or held in an array is a
 //! value like any other and is left alone.
 
@@ -28,6 +29,9 @@ pub(crate) struct Objects {
     /// Bindings that are the module's export as well (`const api =
     /// module.exports = {…}`), with the byte of the declaration.
     pub exported: Vec<(String, u32)>,
+    /// The options of what may be a Vuex store, by path, and the names the
+    /// store is bound to ([`cgg_core::VuexFacts::stores`]).
+    pub stores: Vec<(String, Vec<String>)>,
     /// Bindings the file also uses as a value, and `default`.
     pub held: HashSet<String>,
 }
@@ -45,7 +49,7 @@ fn text<'s>(n: Node, source: &'s [u8]) -> &'s str {
 }
 
 /// Through parentheses and TypeScript's type-only wrappers.
-fn unwrap(mut n: Node<'_>) -> Node<'_> {
+pub(super) fn unwrap(mut n: Node<'_>) -> Node<'_> {
     while matches!(
         n.kind(),
         "parenthesized_expression" | "satisfies_expression" | "as_expression"
@@ -59,7 +63,7 @@ fn unwrap(mut n: Node<'_>) -> Node<'_> {
 }
 
 /// A plain dotted path (`a.b.c`, `module.exports.api`), as segments.
-fn path_of<'s>(n: Node, source: &'s [u8]) -> Option<Vec<&'s str>> {
+pub(super) fn path_of<'s>(n: Node, source: &'s [u8]) -> Option<Vec<&'s str>> {
     match n.kind() {
         "identifier" | "this" => Some(vec![text(n, source)]),
         "member_expression" => {
@@ -117,10 +121,11 @@ impl Reader<'_> {
             "export_statement" => {
                 if let Some(d) = stmt.child_by_field_name("declaration") {
                     self.statement(d);
-                } else if let Some(v) = stmt.child_by_field_name("value").map(unwrap)
-                    && v.kind() == "object"
-                {
-                    self.object(v, "default", 0);
+                } else if let Some(v) = stmt.child_by_field_name("value").map(unwrap) {
+                    match v.kind() {
+                        "object" => self.object(v, "default", 0),
+                        _ => self.store(v, "default"),
+                    }
                 }
             }
             "lexical_declaration" | "variable_declaration" => {
@@ -137,6 +142,7 @@ impl Reader<'_> {
                     }
                     let (value, targets) = self.assigned(unwrap(value));
                     if value.kind() != "object" {
+                        self.store(value, text(name, self.source));
                         continue;
                     }
                     let name = text(name, self.source).to_string();
@@ -157,6 +163,9 @@ impl Reader<'_> {
                 };
                 let (value, targets) = self.assigned(a);
                 if value.kind() != "object" {
+                    if let Some(t) = targets.first() {
+                        self.store(value, t);
+                    }
                     return;
                 }
                 // `module.exports = exports = {…}` is the module's export.
@@ -195,7 +204,10 @@ impl Reader<'_> {
         let at = self.out.objects.len();
         self.out.objects.push(JsObject {
             path: path.to_string(),
+            start_byte: obj.start_byte() as u32,
             members: Vec::new(),
+            spreads: Vec::new(),
+            written: Vec::new(),
         });
         self.spans
             .push((obj.start_byte() as u32, obj.end_byte() as u32));
@@ -204,8 +216,9 @@ impl Reader<'_> {
         let exported = matches!(path, "" | "default");
         // The objects under its keys are as often a framework's options
         // (`methods`, `computed`), whose functions keep the names they have.
-        let options = path.starts_with('.') || path.starts_with("default.");
+        let options = path.starts_with(['.', '<']) || path.starts_with("default.");
         let mut members: Vec<JsMember> = Vec::new();
+        let mut spreads: Vec<Option<String>> = Vec::new();
         let mut c = obj.walk();
         for m in obj.named_children(&mut c) {
             let key = match m.kind() {
@@ -222,6 +235,13 @@ impl Reader<'_> {
             let Some(name) = name else {
                 // A spread or a computed key may carry any key before it.
                 members.iter_mut().for_each(|m| m.doubtful = true);
+                let base = (m.kind() == "spread_element")
+                    .then(|| m.named_child(0).map(unwrap))
+                    .flatten()
+                    .and_then(|v| path_of(v, self.source))
+                    .filter(|p| p[0] != "this")
+                    .map(|p| p.join("."));
+                spreads.push(base);
                 continue;
             };
             let full = match exported {
@@ -243,6 +263,7 @@ impl Reader<'_> {
             });
         }
         self.out.objects[at].members = members;
+        self.out.objects[at].spreads = spreads;
     }
 
     /// What the property `m`, whose function goes by `full`, holds. `nested`
@@ -256,10 +277,16 @@ impl Reader<'_> {
         level: usize,
     ) -> JsMemberValue {
         let mut function = |f: Node| {
-            if options {
-                return JsMemberValue::Value;
-            }
             let start = f.start_byte() as u32;
+            if options {
+                return match f.kind() {
+                    "method_definition" => JsMemberValue::Function {
+                        start,
+                        form: JsFunctionForm::Option,
+                    },
+                    _ => JsMemberValue::Value,
+                };
+            }
             self.out.names.insert(start, full.to_string());
             JsMemberValue::Function {
                 start,
@@ -290,10 +317,40 @@ impl Reader<'_> {
                         Some(p) if p[0] != "this" => JsMemberValue::Name(p.join(".")),
                         _ => JsMemberValue::Value,
                     },
+                    "true" => JsMemberValue::True,
                     _ => JsMemberValue::Value,
                 }
             }
         }
+    }
+
+    /// `new Vuex.Store({…})` or `createStore({…})`, bound to `name`: its
+    /// options go by a path no code can write.
+    fn store(&mut self, v: Node, name: &str) {
+        let callee = match v.kind() {
+            "new_expression" => v.child_by_field_name("constructor"),
+            "call_expression" => v.child_by_field_name("function"),
+            _ => None,
+        };
+        if !callee.is_some_and(|c| {
+            matches!(
+                text(c, self.source),
+                "Vuex.Store" | "Store" | "Vuex.createStore" | "createStore"
+            )
+        }) {
+            return;
+        }
+        let Some(options) = v
+            .child_by_field_name("arguments")
+            .and_then(|a| a.named_child(0))
+            .map(unwrap)
+            .filter(|o| o.kind() == "object")
+        else {
+            return;
+        };
+        let path = format!("<store@{}>", options.start_byte());
+        self.object(options, &path, 0);
+        self.out.stores.push((path, vec![name.to_string()]));
     }
 
     /// Marks the members something in the file may write again. Every write
@@ -367,6 +424,28 @@ impl Reader<'_> {
         // Outermost first, so that a doubt reaches the objects inside.
         for (o, (start, end)) in self.out.objects.iter_mut().zip(&self.spans) {
             let all = whole.contains(written_path(&o.path));
+            if !o.spreads.is_empty() {
+                if all {
+                    o.spreads.push(None);
+                }
+                let under = |k: &String| match written_path(&o.path) {
+                    "" => Some(k.clone()),
+                    p => Some(k.strip_prefix(p)?.strip_prefix('.')?.to_string()),
+                };
+                let mut written: Vec<String> = keys
+                    .iter()
+                    .filter_map(under)
+                    .chain(
+                        own.iter()
+                            .filter(|(at, _)| start <= at && at < end)
+                            .map(|(_, k)| k.clone()),
+                    )
+                    .filter(|k| !k.contains('.'))
+                    .collect();
+                written.sort();
+                written.dedup();
+                o.written = written;
+            }
             for m in &mut o.members {
                 let full = match o.path.as_str() {
                     "" => m.name.clone(),

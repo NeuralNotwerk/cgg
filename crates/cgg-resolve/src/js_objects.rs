@@ -9,6 +9,13 @@
 //! of the object is the module lookup's (`modules`), which reads the same
 //! [`FileFacts::js_objects`].
 //!
+//! A name bound to a member (`const { list } = nest.users`, `const save =
+//! api.save`; [`FileFacts::js_reads`]) stands for what it was read from.
+//! Where that is another module's, or the call is written on a
+//! `require('./m')`, the module lookup is asked with the path spelled out
+//! ([`FileFacts::js_through`]). A key only a spread brings is looked up in
+//! what is spread, last first.
+//!
 //! A key that something may replace is settled by neither: what the resolver
 //! then finds by name is a guess ([`functions`]).
 
@@ -16,7 +23,7 @@ use std::collections::HashMap;
 
 use cgg_core::{
     DefRecord, DefVariant, FileFacts, JsFunctionForm, JsMember, JsMemberValue, JsObject,
-    NsCall,
+    JsRead, NsCall, RefRecord,
 };
 
 use crate::ts_namespaces::{FileView, imports_name, plain_ident};
@@ -39,6 +46,9 @@ pub(crate) enum Found<'a> {
     /// What the module calls by this path: the head a name the file
     /// declares or imports, not one of its objects.
     Path(Vec<&'a str>),
+    /// The first of these paths to lead anywhere, those before it being
+    /// known not to: what is spread into an object, last first.
+    Spread(Vec<Vec<&'a str>>),
 }
 
 impl<'a> Objects<'a> {
@@ -60,7 +70,45 @@ impl<'a> Objects<'a> {
             .members
             .iter()
             .find(|m| m.name == key)
-            .filter(|m| !m.doubtful)
+    }
+
+    pub(crate) fn get(&self, path: &str) -> Option<&'a JsObject> {
+        self.by_path.get(path).copied()
+    }
+
+    /// Whether the object `path` is written whole and has no `key`.
+    fn lacks(&self, path: &str, key: &str) -> bool {
+        self.by_path.get(path).is_some_and(|o| {
+            o.spreads.is_empty() && o.members.iter().all(|m| m.name != key)
+        })
+    }
+
+    /// Where `rest` leads through what is spread into the object `path`,
+    /// which has no key `rest[0]` of its own: the last spread to carry it.
+    fn spread(&self, path: &str, rest: &[&'a str], hops: u8) -> Option<Found<'a>> {
+        let o = self.by_path.get(path)?;
+        let key = rest.first()?;
+        if hops >= MAX_HOPS || o.written.iter().any(|w| w == key) {
+            return None;
+        }
+        let mut found: Vec<Vec<&'a str>> = Vec::new();
+        for base in o.spreads.iter().rev() {
+            let Some(base) = base.as_deref() else { break };
+            if self.lacks(base, key) {
+                continue;
+            }
+            let mut segs: Vec<&'a str> = base.split('.').collect();
+            let own = self.has(segs[0]);
+            segs.extend(rest);
+            if own && found.is_empty() {
+                return self.follow_at(segs[0], &segs[1..], hops + 1);
+            }
+            found.push(segs);
+            if own {
+                break;
+            }
+        }
+        (!found.is_empty()).then_some(Found::Spread(found))
     }
 
     /// Where the keys `rest` lead from the object `path`; `None` when a key
@@ -73,7 +121,13 @@ impl<'a> Objects<'a> {
         let mut path = path.to_string();
         for (i, key) in rest.iter().enumerate() {
             let last = i + 1 == rest.len();
-            match &self.member(&path, key)?.value {
+            let Some(member) = self.member(&path, key) else {
+                return self.spread(&path, &rest[i..], hops);
+            };
+            if member.doubtful {
+                return None;
+            }
+            match &member.value {
                 JsMemberValue::Function { start, .. } => {
                     return last.then_some(Found::Function(*start));
                 }
@@ -91,7 +145,7 @@ impl<'a> Objects<'a> {
                     }
                     return Some(Found::Path(segs));
                 }
-                JsMemberValue::Value => return None,
+                JsMemberValue::True | JsMemberValue::Value => return None,
             }
         }
         None
@@ -105,7 +159,24 @@ pub(crate) fn functions(f: &FileFacts) -> impl Iterator<Item = (u32, bool)> + '_
         .iter()
         .flat_map(|o| &o.members)
         .filter_map(|m| match m.value {
-            JsMemberValue::Function { start, .. } => Some((start, m.doubtful)),
+            JsMemberValue::Function { start, form } if form != JsFunctionForm::Option => {
+                Some((start, m.doubtful))
+            }
+            _ => None,
+        })
+}
+
+/// The start of each shorthand method in an object nested in the module's
+/// own export ([`JsFunctionForm::Option`]).
+pub(crate) fn option_methods(f: &FileFacts) -> impl Iterator<Item = u32> + '_ {
+    f.js_objects
+        .iter()
+        .flat_map(|o| &o.members)
+        .filter_map(|m| match m.value {
+            JsMemberValue::Function {
+                start,
+                form: JsFunctionForm::Option,
+            } => Some(start),
             _ => None,
         })
 }
@@ -119,10 +190,12 @@ pub(crate) fn reached_by_path(f: &FileFacts) -> impl Iterator<Item = (u32, bool)
         .iter()
         .flat_map(|o| &o.members)
         .filter_map(|m| match m.value {
-            JsMemberValue::Function { start, form } => Some((
-                start,
-                !matches!(form, JsFunctionForm::Method | JsFunctionForm::Named),
-            )),
+            JsMemberValue::Function { start, form } if form != JsFunctionForm::Option => {
+                Some((
+                    start,
+                    !matches!(form, JsFunctionForm::Method | JsFunctionForm::Named),
+                ))
+            }
             _ => None,
         })
 }
@@ -132,75 +205,92 @@ enum Settled {
     Call(NsCall),
     /// The same call, written as `receiver.name()`.
     Rewrite(String, String),
+    /// The call the module lookup is to try as `receiver.name()`.
+    Through(String, String),
+}
+
+/// The names a file binds to members ([`FileFacts::js_reads`]), by name.
+struct Reads<'a>(HashMap<&'a str, Vec<&'a JsRead>>);
+
+impl<'a> Reads<'a> {
+    fn of(f: &'a FileFacts) -> Self {
+        let mut by_name: HashMap<&str, Vec<&JsRead>> = HashMap::new();
+        for r in &f.js_reads {
+            by_name.entry(r.name.as_str()).or_default().push(r);
+        }
+        Self(by_name)
+    }
+
+    /// The path `segs`, written at `site`, with its head read through the
+    /// names bound to members, and where that path is written. `None` when
+    /// the head is a value of its own there.
+    fn expand(
+        &self,
+        view: &FileView<'_>,
+        mut segs: Vec<&'a str>,
+        mut site: u32,
+    ) -> Option<(Vec<&'a str>, u32)> {
+        for _ in 0..MAX_HOPS {
+            let scope = view.binding(segs[0], site).ok()?;
+            let mut reads = self
+                .0
+                .get(segs[0])
+                .into_iter()
+                .flatten()
+                .filter(|r| r.scope == scope);
+            let read = match (reads.next(), reads.next()) {
+                (Some(read), None) => read,
+                (None, _) if scope.is_none() => return Some((segs, site)),
+                _ => return None,
+            };
+            let mut path: Vec<&str> = read.path.iter().map(String::as_str).collect();
+            path.extend(&segs[1..]);
+            (segs, site) = (path, read.site_byte);
+        }
+        None
+    }
+}
+
+/// `require('./m').api` at the start of a receiver.
+fn on_require(receiver: &str) -> bool {
+    crate::modules::loaded_module(receiver).is_some()
 }
 
 /// Settles the calls the file makes through its own objects.
 pub fn settle(facts: &mut FileFacts) {
-    if facts.js_objects.is_empty() {
+    let mut settled: Vec<(usize, Settled)> = Vec::new();
+    let mut values: Vec<(RefRecord, NsCall)> = Vec::new();
+    if !matches!(facts.language.as_str(), "javascript" | "typescript") {
         return;
     }
-    let mut settled: Vec<(usize, Settled)> = Vec::new();
-    {
+    if !facts.js_objects.is_empty() || !facts.js_reads.is_empty() {
         let f = &*facts;
-        let objects = Objects::of(f);
-        let view = FileView::of(std::slice::from_ref(f), 0);
-        // Each function that is a key's, and the object `this` is in it.
-        let mut this_of: HashMap<u32, &str> = HashMap::new();
-        for o in &f.js_objects {
-            for m in &o.members {
-                if let JsMemberValue::Function { start, form } = m.value
-                    && form != JsFunctionForm::Arrow
-                {
-                    this_of.insert(start, o.path.as_str());
-                }
-            }
-        }
-        let defs = Defs::of(f);
+        let file = Settler::of(f);
         for (ri, r) in f.references.iter().enumerate() {
-            let recv = r.receiver_hint.as_str();
-            if recv.is_empty()
-                || r.value_ref
+            if r.value_ref
                 || r.property_read
                 || r.typed_receiver
                 || f.ns_calls.contains_key(&ri)
             {
                 continue;
             }
-            let mut segs: Vec<&str> = recv
-                .split('.')
-                .map(|s| s.trim().trim_end_matches(['!', '?']))
-                .collect();
-            if !segs.iter().all(|s| plain_ident(s)) || !plain_ident(&r.name) {
-                continue;
-            }
-            segs.push(r.name.as_str());
-            let site = r.site_byte;
-            let found = match segs.as_slice() {
-                ["this", rest @ ..] => defs
-                    .around(site)
-                    .and_then(|start| this_of.get(&start))
-                    .and_then(|path| objects.follow(path, rest)),
-                [head, ..] if view.hidden(head, site, false) => None,
-                ["module", "exports", rest @ ..] | ["exports", rest @ ..]
-                    if !objects.has(segs[0]) =>
-                {
-                    match rest {
-                        [head, more @ ..] if !more.is_empty() && objects.has(head) => {
-                            objects.follow(head, more)
-                        }
-                        _ => objects.follow("", rest),
-                    }
-                }
-                [head, rest @ ..] => objects.follow(head, rest),
-                [] => None,
-            };
-            let done = match found {
-                None => continue,
-                Some(Found::Function(start)) => defs.call(start),
-                Some(Found::Path(path)) => named(f, &defs, &view, &path, site),
-            };
-            settled.extend(done.map(|s| (ri, s)));
+            settled.extend(file.settle(r).map(|s| (ri, s)));
         }
+        for r in &f.js_value_reads {
+            if let Some(Settled::Call(call)) = file.settle(r) {
+                values.push((r.clone(), call));
+            }
+        }
+    }
+    for (ri, r) in facts.references.iter().enumerate() {
+        if !r.typed_receiver && !r.value_ref && on_require(&r.receiver_hint) {
+            let call = (r.receiver_hint.clone(), r.name.clone());
+            facts.js_through.insert(ri, call);
+        }
+    }
+    for (r, call) in values {
+        facts.ns_calls.insert(facts.references.len(), call);
+        facts.references.push(r);
     }
     for (ri, s) in settled {
         match s {
@@ -211,6 +301,121 @@ pub fn settle(facts: &mut FileFacts) {
                 let r = &mut facts.references[ri];
                 r.dot_call = false;
                 (r.receiver_hint, r.name) = (receiver, name);
+            }
+            Settled::Through(receiver, name) => {
+                facts.js_through.insert(ri, (receiver, name));
+            }
+        }
+    }
+}
+
+/// What the calls of one file are settled against.
+struct Settler<'a> {
+    file: &'a FileFacts,
+    objects: Objects<'a>,
+    view: FileView<'a>,
+    reads: Reads<'a>,
+    defs: Defs<'a>,
+    /// Each function that is a key's, and the object `this` is in it.
+    this_of: HashMap<u32, &'a str>,
+}
+
+impl<'a> Settler<'a> {
+    fn of(f: &'a FileFacts) -> Self {
+        let mut this_of: HashMap<u32, &str> = HashMap::new();
+        for o in &f.js_objects {
+            for m in &o.members {
+                if let JsMemberValue::Function { start, form } = m.value
+                    && !matches!(form, JsFunctionForm::Arrow | JsFunctionForm::Option)
+                {
+                    this_of.insert(start, o.path.as_str());
+                }
+            }
+        }
+        Settler {
+            file: f,
+            objects: Objects::of(f),
+            view: FileView::of(std::slice::from_ref(f), 0),
+            reads: Reads::of(f),
+            defs: Defs::of(f),
+            this_of,
+        }
+    }
+
+    fn settle(&self, r: &'a RefRecord) -> Option<Settled> {
+        let (f, objects, view) = (self.file, &self.objects, &self.view);
+        let recv = r.receiver_hint.as_str();
+        if recv.is_empty() && (r.dot_call || !self.reads.0.contains_key(r.name.as_str()))
+        {
+            return None;
+        }
+        let mut segs: Vec<&str> = match recv {
+            "" => Vec::new(),
+            _ => recv
+                .split('.')
+                .map(|s| s.trim().trim_end_matches(['!', '?']))
+                .collect(),
+        };
+        if !segs.iter().all(|s| plain_ident(s)) || !plain_ident(&r.name) {
+            return None;
+        }
+        segs.push(r.name.as_str());
+        let written = r.site_byte;
+        if segs[0] == "this" {
+            let start = self.defs.around(written)?;
+            let path = *self.this_of.get(&start)?;
+            segs[0] = path;
+            let found = objects.follow(path, &segs[1..])?;
+            return self.found(found, &segs, written, false);
+        }
+        let count = segs.len();
+        let (segs, site) = self.reads.expand(view, segs, written)?;
+        let read = site != written || segs.len() != count;
+        let found = match segs.as_slice() {
+            ["module", "exports", rest @ ..] | ["exports", rest @ ..]
+                if !objects.has(segs[0]) =>
+            {
+                match rest {
+                    [head, more @ ..] if !more.is_empty() && objects.has(head) => {
+                        objects.follow(head, more)
+                    }
+                    _ => objects.follow("", rest),
+                }
+            }
+            [head, rest @ ..] if objects.has(head) => objects.follow(head, rest),
+            // What another module holds, through the name it was read into.
+            [head, ..] if read && (on_require(head) || imports_name(f, head)) => {
+                let (name, receiver) = segs.split_last()?;
+                return Some(Settled::Through(receiver.join("."), name.to_string()));
+            }
+            _ => None,
+        };
+        self.found(found?, &segs, site, read)
+    }
+
+    /// The call of what the path `segs`, written at `site`, was found to
+    /// lead to.
+    fn found(
+        &self,
+        found: Found<'_>,
+        segs: &[&str],
+        site: u32,
+        read: bool,
+    ) -> Option<Settled> {
+        match found {
+            // Which spread carries it is for the module lookup to say.
+            Found::Spread(_) => {
+                let (name, receiver) = segs.split_last()?;
+                Some(Settled::Through(receiver.join("."), name.to_string()))
+            }
+            Found::Function(start) => self.defs.call(start),
+            Found::Path(path) => {
+                match named(self.file, &self.defs, &self.view, &path, site)? {
+                    Settled::Rewrite(receiver, name) if read => {
+                        Some(Settled::Through(receiver, name))
+                    }
+                    other => Some(other),
+                }
             }
         }
     }

@@ -75,7 +75,8 @@ impl LanguagePlugin for JavaScriptPlugin {
         // A script calls the namespaces of the TypeScript modules it
         // imports. A minified file gets no scope evidence, as elsewhere.
         if crate::longest_line_bytes(source) <= crate::MINIFIED_LINE_BYTES {
-            out.ts_hiding = super::ts_namespaces::hiding(tree.root_node(), source);
+            super::ts_namespaces::hiding(tree.root_node(), source, &mut out);
+            super::vuex::collect(tree.root_node(), source, &mut out);
         }
         if ctx.deadcode_signals {
             out.unreachable =
@@ -446,6 +447,10 @@ pub(crate) struct JsWalker<'a> {
     /// The module-level objects the file uses as values too
     /// ([`cgg_core::HELD_OBJECT_ATTR`]).
     held_objects: std::collections::HashSet<String>,
+    /// The names the file's object literals are bound to.
+    object_heads: std::collections::HashSet<String>,
+    /// The file may write a TypeScript namespace.
+    writes_namespace: bool,
 }
 
 /// TypeScript `import P = A.B;` declarations at file or namespace level
@@ -539,7 +544,32 @@ impl<'a> JsWalker<'a> {
             ns_aliases: Vec::new(),
             object_functions: std::collections::HashMap::new(),
             held_objects: std::collections::HashSet::new(),
+            object_heads: std::collections::HashSet::new(),
+            writes_namespace: false,
         }
+    }
+
+    /// The registration around h3's `defineEventHandler(f)`: in
+    /// `router.get("/x", defineEventHandler(f))` the wrapper only types `f`,
+    /// which the call around it registers.
+    fn h3_registration<'t>(&self, callee: &str, call: Node<'t>) -> Option<Node<'t>> {
+        use cgg_core::frameworks::rules;
+        if !rules::H3_HANDLER_WRAPPERS.contains(&callee)
+            || !self
+                .facts
+                .imports
+                .iter()
+                .any(|i| rules::js_router_of(&i.path) == Some("h3"))
+        {
+            return None;
+        }
+        call.parent()
+            .filter(|p| p.kind() == "arguments")?
+            .parent()
+            .filter(|c| {
+                c.child_by_field_name("function")
+                    .is_some_and(|f| f.kind() == "member_expression")
+            })
     }
 
     /// The registrar a callee written through a file-level alias stands
@@ -552,6 +582,11 @@ impl<'a> JsWalker<'a> {
         } else {
             callee
         };
+        if let Some(outer) = self.h3_registration(&callee, call)
+            && let Some(f) = outer.child_by_field_name("function")
+        {
+            return self.text(f).split_whitespace().collect();
+        }
         match self.registrar_aliases.get(&callee) {
             Some(target) => target.clone(),
             // A call of an in-tree registrar wrapper registers through
@@ -794,6 +829,8 @@ impl<'a> JsWalker<'a> {
             if self.facts.language == "typescript" {
                 let span = (node.start_byte(), node.end_byte());
                 collect_ns_aliases(node, span, self.source, &mut self.ns_aliases);
+                self.writes_namespace = std::str::from_utf8(self.source)
+                    .is_ok_and(|s| s.contains("namespace ") || s.contains("module "));
             }
             self.record_module_objects(node);
             self.record_aura_object(node);
@@ -1420,6 +1457,18 @@ impl<'a> JsWalker<'a> {
                     self.value_ref_in(v, 0);
                 }
             }
+            // `` html`<b @click=${this._go}>` ``: the tag is handed the value.
+            // An untagged template only prints it.
+            "template_substitution"
+                if node
+                    .parent()
+                    .and_then(|t| t.parent())
+                    .is_some_and(|p| p.kind() == "call_expression") =>
+            {
+                if let Some(v) = node.named_child(0) {
+                    self.value_ref_in(v, 0);
+                }
+            }
             "jsx_expression" if parent_kind() == "jsx_attribute" => {
                 if let Some(v) = node.named_child(0) {
                     self.value_ref_in(v, 0);
@@ -1446,6 +1495,9 @@ impl<'a> JsWalker<'a> {
                 ) else {
                     return;
                 };
+                if self.own_value_read(v, prop) {
+                    return;
+                }
                 let recv = match obj.kind() {
                     "this" => "this".to_string(),
                     "identifier" => {
@@ -1532,6 +1584,37 @@ impl<'a> JsWalker<'a> {
             }
             _ => {}
         }
+    }
+
+    /// `api.save`, `Parser.to` as a value, `api` an object literal and
+    /// `Parser` a namespace of the file: which function it names, if any,
+    /// is settled later ([`FileFacts::js_value_reads`]).
+    fn own_value_read(&mut self, v: Node, prop: Node) -> bool {
+        if self.object_heads.is_empty() && !self.writes_namespace {
+            return false;
+        }
+        let Some(mut path) = super::js_objects::path_of(v, self.source) else {
+            return false;
+        };
+        let head = path[0];
+        let object = self.object_heads.contains(head);
+        if !object
+            && (!self.writes_namespace
+                || head == "this"
+                || self.facts.imports.iter().any(|i| i.alias == head))
+        {
+            return false;
+        }
+        let name = path.pop().unwrap_or_default().to_string();
+        self.facts.js_value_reads.push(RefRecord {
+            name,
+            receiver_hint: path.join("."),
+            site_line: (prop.start_position().row as u32) + 1,
+            site_byte: prop.start_byte() as u32,
+            value_ref: true,
+            ..Default::default()
+        });
+        true
     }
 
     /// Record `name_node` as a value reference through `recv`, on the
@@ -1786,7 +1869,21 @@ impl<'a> JsWalker<'a> {
         let found = super::js_objects::collect(program, self.source);
         self.held_objects = found.held;
         self.facts.js_objects = found.objects;
+        self.object_heads = self
+            .facts
+            .js_objects
+            .iter()
+            .filter_map(|o| o.path.split('.').next())
+            .filter(|h| !matches!(*h, "" | "default"))
+            .map(str::to_string)
+            .collect();
         self.object_functions = found.names;
+        if !found.stores.is_empty() {
+            self.facts.vuex = Some(Box::new(cgg_core::VuexFacts {
+                stores: found.stores,
+                ..Default::default()
+            }));
+        }
         // `const api = module.exports = { … }`.
         for (name, at) in found.exported {
             self.facts.imports.push(ImportRecord {
@@ -1820,6 +1917,11 @@ impl<'a> JsWalker<'a> {
             })
             .flat_map(|o| &o.members)
             .filter_map(|m| match m.value {
+                // A framework's options are held by the framework.
+                cgg_core::JsMemberValue::Function {
+                    form: cgg_core::JsFunctionForm::Option,
+                    ..
+                } => None,
                 cgg_core::JsMemberValue::Function { start, .. } => Some(start),
                 _ => None,
             })
@@ -3208,6 +3310,11 @@ impl<'a> JsWalker<'a> {
             if !inner.is_empty() {
                 route = inner;
             }
+        }
+        if route.is_empty()
+            && let Some(outer) = self.h3_registration(self.text(func), node)
+        {
+            route = super::registrar::route_of(outer, self.source);
         }
         if cypress && route.is_empty() {
             return;
