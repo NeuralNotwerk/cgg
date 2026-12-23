@@ -10471,8 +10471,11 @@ impl<'a> ClassCall<'a> {
             }
             None => {
                 // The rules for a receiver's class decide a tie of its
-                // members on a value.
-                if !self.construction && self.receiver == Receiver::Typed {
+                // members on a value, and which of Kotlin's `expect` and
+                // `actual` declarations an object's member is.
+                if !self.construction
+                    && (self.receiver == Receiver::Typed || lang == "kotlin")
+                {
                     return None;
                 }
                 let files: std::collections::BTreeSet<_> =
