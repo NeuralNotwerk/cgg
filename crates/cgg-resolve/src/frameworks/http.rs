@@ -1421,13 +1421,18 @@ pub fn full_routes(facts: &[FileFacts], entries: &[FrameworkEntry]) -> Vec<Vec<S
         let swap = some(&outside.swap);
         let also = some(&outside.also);
         let only = some(&outside.only);
+        // A Python router is named by the places the tree writes, whatever
+        // others it does not.
+        let python = by_file.get(&e.file).is_some_and(|f| f.language == "python");
         if let Some(s) = only.as_ref().or(also.as_ref().xor(swap.as_ref()))
+                && let written = s.iter().any(|p| !p.is_empty() && !p.starts_with(OPEN))
                 // Mounted at no prefix as well (by a test, say), it is named
                 // by the prefix, as in one file.
                 && let top = outermost(
                     s.iter()
                         .map(String::as_str)
-                        .filter(|p| !p.is_empty() || s.len() == 1),
+                        .filter(|p| !p.is_empty() || s.len() == 1)
+                        .filter(|p| !(python && written && p.starts_with(OPEN))),
                 )
                 && !top.is_empty()
                 && !(top.len() > 1 && outside.mixed.contains(&e.file))

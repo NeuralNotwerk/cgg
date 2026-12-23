@@ -1360,6 +1360,39 @@ app.include_router(router, prefix=\"/scratch\")
     assert_eq!(entries, want);
 }
 
+/// A place the tree does not write hides none of those it does.
+#[test]
+fn a_python_router_keeps_its_written_places_beside_an_unknown_one() {
+    let entries = check(
+        &[
+            (
+                "routes.py",
+                "from fastapi import APIRouter
+router = APIRouter(prefix=\"/items\")
+@router.get(\"/list\")
+def lst(): ...
+",
+            ),
+            (
+                "main.py",
+                "from fastapi import FastAPI
+from conf import settings
+from routes import router
+app = FastAPI()
+app.include_router(router, prefix=\"/v1\")
+app.include_router(router, prefix=\"/v2\")
+app.include_router(router, prefix=settings.prefix)
+",
+            ),
+        ],
+        &[],
+    );
+    let want: BTreeSet<String> = [r#"get("/v1/items/list")"#, r#"get("/v2/items/list")"#]
+        .map(str::to_string)
+        .into();
+    assert_eq!(entries, want);
+}
+
 /// FastAPI joins a router's prefix and a route's path as text.
 #[test]
 fn a_fastapi_path_with_no_slash_is_joined_as_text() {
