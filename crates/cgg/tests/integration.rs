@@ -158,6 +158,7 @@ pub mod ts_namespaces;
 pub mod ts_typing;
 pub mod user_rules;
 pub mod value_types;
+pub mod vuex;
 pub mod walker;
 
 /// Every `tests/*.rs` file must be a module above: with `autotests = false`

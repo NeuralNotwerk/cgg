@@ -86,7 +86,9 @@ impl LanguagePlugin for TypeScriptPlugin {
         super::javascript::mark_default_exports(&mut out, tree.root_node(), source);
         mark_module_augmentations(&mut out, tree.root_node(), source);
         out.ts_scopes = super::ts_namespaces::scopes(tree.root_node(), source);
-        out.ts_hiding = super::ts_namespaces::hiding(tree.root_node(), source);
+        super::ts_namespaces::hiding(tree.root_node(), source, &mut out);
+        super::ts_namespaces::keep_own_value_reads(&mut out);
+        super::vuex::collect(tree.root_node(), source, &mut out);
         // Angular: injector-constructed classes, and the members their
         // templates call.
         super::angular::collect(tree, source, path, ctx.tree_files(), &mut out);

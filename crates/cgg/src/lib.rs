@@ -4327,15 +4327,24 @@ fn factories_returning_functions(
         let _s = cgg_core::profile::span("factories::delegates");
         // The calls those bodies return, bound as the resolvers bound
         // them: one direct `high` edge from the factory at the call to a
-        // callable of the name written.
-        let mut wanted: HashMap<CallableId, Vec<(String, u32, u32)>> = HashMap::new();
+        // callable of the name written, or the one a bare call reaches.
+        let mut wanted: HashMap<CallableId, Vec<(String, u32, u32, bool)>> =
+            HashMap::new();
         for id in &pending {
             for s in read.get(id).into_iter().flatten().flatten() {
-                if let Served::Delegate { name, start, end } = s {
-                    wanted
-                        .entry(*id)
-                        .or_default()
-                        .push((name.clone(), *start, *end));
+                if let Served::Delegate {
+                    name,
+                    start,
+                    end,
+                    bare,
+                } = s
+                {
+                    wanted.entry(*id).or_default().push((
+                        name.clone(),
+                        *start,
+                        *end,
+                        *bare,
+                    ));
                 }
             }
         }
@@ -4354,8 +4363,12 @@ fn factories_returning_functions(
                 let Some(dst) = graph.callables.get(&e.dst) else {
                     continue;
                 };
-                for (name, start, end) in calls {
-                    if (*start..*end).contains(&e.site_byte) && dst.simple_name == *name {
+                for (name, start, end, bare) in calls {
+                    // `const make = require('./x')` calls what `x`
+                    // exports, whatever its own name.
+                    let named =
+                        dst.simple_name == *name || *bare && e.site_byte == *start;
+                    if named && (*start..*end).contains(&e.site_byte) {
                         found.entry((e.src, *start)).or_default().push((
                             e.site_byte,
                             e.dst,
@@ -4368,7 +4381,7 @@ fn factories_returning_functions(
         let mut next: Vec<CallableId> = Vec::new();
         let mut next_set: HashSet<CallableId> = HashSet::new();
         for (id, calls) in &wanted {
-            for (_, start, _) in calls {
+            for (_, start, ..) in calls {
                 let hits = found.get(&(*id, *start)).map(Vec::as_slice).unwrap_or(&[]);
                 // The call's own site: the first byte any hit sits at.
                 let first = hits.iter().map(|h| h.0).min();

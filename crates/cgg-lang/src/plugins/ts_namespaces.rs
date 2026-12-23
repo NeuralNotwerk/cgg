@@ -2,7 +2,9 @@
 //! for `cgg_resolve::ts_namespaces` to resolve qualified and bare calls
 //! against.
 
-use cgg_core::{TsHiding, TsMemberKind, TsScope, TsScopeMember};
+use std::collections::HashSet;
+
+use cgg_core::{FileFacts, JsRead, TsHiding, TsMemberKind, TsScope, TsScopeMember};
 use tree_sitter::Node;
 
 fn text<'s>(n: Node, source: &'s [u8]) -> &'s str {
@@ -213,13 +215,67 @@ fn member(
 
 /// Every value bound inside a function or a block, with the span it is in
 /// scope in. What the file or a namespace declares directly is not here.
-pub(crate) fn hiding(root: Node, source: &[u8]) -> Vec<TsHiding> {
+///
+/// The names bound to a member of what the module names go to
+/// [`FileFacts::js_reads`] from the same walk.
+pub(crate) fn hiding(root: Node, source: &[u8], facts: &mut FileFacts) {
+    let heads = module_heads(facts);
     let mut h = Hiding {
         source,
         out: Vec::new(),
+        heads: &heads,
+        reads: Vec::new(),
+        assigned: HashSet::new(),
+        vars: HashSet::new(),
+        in_namespace: false,
     };
     h.walk(root, None, None);
-    h.out
+    let (out, mut reads, assigned) = (h.out, h.reads, h.assigned);
+    reads.retain(|r| !assigned.contains(r.name.as_str()));
+    facts.ts_hiding = out;
+    facts.js_reads = reads;
+}
+
+/// The names whose members the resolver can look up: the file's object
+/// literals, its namespaces and what it imports.
+fn module_heads(facts: &FileFacts) -> HashSet<String> {
+    let first = |p: &str| p.split('.').next().unwrap_or(p).to_string();
+    let mut heads: HashSet<String> = own_heads(facts).map(first).collect();
+    for i in &facts.imports {
+        if matches!(i.kind.as_str(), "import" | "from-import") {
+            heads.extend(i.alias.split(',').map(|item| {
+                let item = item.trim();
+                item.rsplit_once(" as ")
+                    .map_or(item, |(_, l)| l.trim())
+                    .to_string()
+            }));
+        }
+    }
+    heads.retain(|h| !h.is_empty() && h != "default");
+    heads
+}
+
+/// The paths of the file's object literals and namespaces.
+fn own_heads(facts: &FileFacts) -> impl Iterator<Item = &str> {
+    let objects = facts.js_objects.iter().map(|o| o.path.as_str());
+    let scopes = facts.ts_scopes.iter().map(|s| s.path.as_str());
+    objects.chain(scopes).filter(|p| !p.is_empty())
+}
+
+/// Keeps the value reads of the file's own objects and namespaces.
+pub(crate) fn keep_own_value_reads(facts: &mut FileFacts) {
+    if facts.js_value_reads.is_empty() {
+        return;
+    }
+    let reads = std::mem::take(&mut facts.js_value_reads);
+    let own: HashSet<&str> = own_heads(facts)
+        .map(|p| p.split('.').next().unwrap_or(p))
+        .collect();
+    let kept = reads
+        .into_iter()
+        .filter(|r| own.contains(r.receiver_hint.split('.').next().unwrap_or("")))
+        .collect();
+    facts.js_value_reads = kept;
 }
 
 type Span = (u32, u32);
@@ -231,9 +287,125 @@ fn span(n: Node) -> Span {
 struct Hiding<'s> {
     source: &'s [u8],
     out: Vec<TsHiding>,
+    heads: &'s HashSet<String>,
+    reads: Vec<JsRead>,
+    /// The names an assignment writes, or a second `var` of the scope.
+    assigned: HashSet<&'s str>,
+    vars: HashSet<(&'s str, Option<Span>)>,
+    in_namespace: bool,
 }
 
-impl Hiding<'_> {
+impl<'s> Hiding<'s> {
+    /// The path a value reads: names, or a `require('…')` and names.
+    fn read_path(&self, v: Node) -> Option<Vec<String>> {
+        match v.kind() {
+            "identifier" => {
+                let head = text(v, self.source);
+                self.heads.contains(head).then(|| vec![head.to_string()])
+            }
+            "call_expression" => self
+                .loads_module(v)
+                .then(|| text(v, self.source))
+                .filter(|t| t.starts_with("require"))
+                .map(|t| vec![t.to_string()]),
+            "member_expression" => {
+                let mut path = self.read_path(v.child_by_field_name("object")?)?;
+                let key = v
+                    .child_by_field_name("property")
+                    .filter(|k| k.kind() == "property_identifier")?;
+                path.push(text(key, self.source).to_string());
+                Some(path)
+            }
+            _ => None,
+        }
+    }
+
+    /// Records the names a declarator binds to members of `value`.
+    fn read(&mut self, d: Node, scope: Option<Span>) {
+        let (Some(name), Some(value)) = (
+            d.child_by_field_name("name"),
+            d.child_by_field_name("value"),
+        ) else {
+            return;
+        };
+        if !matches!(name.kind(), "identifier" | "object_pattern")
+            || scope.is_none() && self.in_namespace
+        {
+            return;
+        }
+        let Some(path) = self.read_path(super::js_objects::unwrap(value)) else {
+            return;
+        };
+        if path.len() == 1 && (name.kind() == "identifier" || path[0].contains('(')) {
+            // A copy of a name; what a `require` binds is an import.
+            return;
+        }
+        self.read_pattern(name, path, d.start_byte() as u32, scope, 0);
+    }
+
+    fn read_pattern(
+        &mut self,
+        p: Node,
+        path: Vec<String>,
+        site_byte: u32,
+        scope: Option<Span>,
+        depth: u8,
+    ) {
+        match p.kind() {
+            "identifier" | "shorthand_property_identifier_pattern" => {
+                self.reads.push(JsRead {
+                    name: text(p, self.source).to_string(),
+                    path,
+                    site_byte,
+                    scope,
+                });
+            }
+            "object_pattern" if depth < 6 => {
+                let mut c = p.walk();
+                for x in p.named_children(&mut c) {
+                    // `{ a = b }` may be `b`: not read.
+                    let (key, to) = match x.kind() {
+                        "shorthand_property_identifier_pattern" => (Some(x), Some(x)),
+                        "pair_pattern" => (
+                            x.child_by_field_name("key")
+                                .filter(|k| k.kind() == "property_identifier"),
+                            x.child_by_field_name("value"),
+                        ),
+                        _ => (None, None),
+                    };
+                    if let (Some(key), Some(to)) = (key, to) {
+                        let mut path = path.clone();
+                        path.push(text(key, self.source).to_string());
+                        self.read_pattern(to, path, site_byte, scope, depth + 1);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Adds each name an assignment's left side writes.
+    fn written(&mut self, left: Node) {
+        match left.kind() {
+            "identifier" | "shorthand_property_identifier_pattern" => {
+                self.assigned.insert(text(left, self.source));
+            }
+            "object_pattern"
+            | "array_pattern"
+            | "pair_pattern"
+            | "rest_pattern"
+            | "assignment_pattern"
+            | "object_assignment_pattern"
+            | "parenthesized_expression" => {
+                let mut c = left.walk();
+                for x in left.named_children(&mut c) {
+                    self.written(x);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn add(&mut self, name: Node, (start_byte, end_byte): Span, names_type: bool) {
         let name = text(name, self.source);
         if !name.is_empty() {
@@ -333,7 +505,9 @@ impl Hiding<'_> {
             "internal_module" | "module" => {
                 // Its body is a `statement_block` that declares members.
                 if let Some(body) = n.child_by_field_name("body") {
+                    let outer = std::mem::replace(&mut self.in_namespace, true);
                     self.children(body, None, None);
+                    self.in_namespace = outer;
                 }
                 return;
             }
@@ -394,7 +568,22 @@ impl Hiding<'_> {
                             .is_some_and(|v| self.loads_module(v))
                     {
                         self.pattern(name, at.as_slice());
+                        self.read(d, at);
                     }
+                    if n.kind() == "variable_declaration"
+                        && let Some(name) = d
+                            .child_by_field_name("name")
+                            .filter(|n| n.kind() == "identifier")
+                            .map(|n| text(n, self.source))
+                        && !self.vars.insert((name, at))
+                    {
+                        self.assigned.insert(name);
+                    }
+                }
+            }
+            "assignment_expression" | "augmented_assignment_expression" => {
+                if let Some(l) = n.child_by_field_name("left") {
+                    self.written(l);
                 }
             }
             _ => {}

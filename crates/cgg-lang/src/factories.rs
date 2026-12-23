@@ -75,8 +75,15 @@ pub enum Served {
     /// The result of a call of the function `name` spanning
     /// `start..end` of the source: a function only when that call binds
     /// to one in-tree function that returns one. The factory stays the
-    /// target; its call of the other reaches the returned code.
-    Delegate { name: String, start: u32, end: u32 },
+    /// target; its call of the other reaches the returned code. `bare`
+    /// is a call written as the name alone, which an import may have
+    /// given a function named otherwise.
+    Delegate {
+        name: String,
+        start: u32,
+        end: u32,
+        bare: bool,
+    },
     /// A method of the factory's own receiver or type, by name, taken
     /// as a value (`return ctrl.handleX`, `this.handle`): a function
     /// only when the driver finds exactly one such method beside the
@@ -819,6 +826,7 @@ impl<'s> Reader<'s> {
             name: name.to_string(),
             start: call.start_byte() as u32,
             end: call.end_byte() as u32,
+            bare: self.text(callee) == name,
         }])
     }
 
@@ -1032,6 +1040,7 @@ mod tests {
                 name: "mk".into(),
                 start: at,
                 end: at + 7,
+                bare: true,
             }])
         );
         assert!(matches!(
