@@ -543,7 +543,7 @@ APPS=(
     "app-shoot-typeorm|https://github.com/MaddyUnderStars/shoot.git|bullmq,express,node-event-emitter,typeorm-listeners,vitest,~typeorm-subscribers"
     "app-workadventure-phaser|https://github.com/workadventure/workadventure.git|electron,express,node-event-emitter,node-test,phaser,playwright,vitest,~svelte,~svelte-lifecycle,electron-lifecycle,electron-ui"
     "app-dataview-obsidian|https://github.com/blacksmithgu/obsidian-dataview.git|~node-event-emitter,obsidian,jest"
-    "app-homeassistant-lit|https://github.com/home-assistant/frontend.git|lit,node-event-emitter,playwright,vitest,~worker-threads"
+    "app-homeassistant-lit|https://github.com/home-assistant/frontend.git|lit,node-event-emitter,playwright,vitest,worker-threads"
     "app-container-argparser|https://github.com/apple/container.git|swift-argument-parser,swift-main,swift-nio,swift-testing,~cocoa-delegate"
     "app-spi-vapor|https://github.com/SwiftPackageIndex/SwiftPackageIndex-Server.git|fluent,swift-main,swift-testing,vapor,vapor-commands,~cocoa-delegate"
     "app-icecubes-widgetkit|https://github.com/Dimillian/IceCubesApp.git|appintents,apple-app-extension,cocoa-delegate,swift-testing,uikit-appdelegate,uikit-lifecycle,widgetkit,xctest,~combine,~interface-builder,~swift-main,~swiftui"

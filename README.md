@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(13163 callables, 45686 edges, 13449 cross-file, 2169ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(13163 callables, 45686 edges, 13449 cross-file, 1927ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1766,14 +1766,17 @@ Core), not the standard library, and a typed receiver is attributed (low)
 when the file's namespace imports come from one third-party library,
 whatever `System` namespaces sit beside them. A call through a value cgg
 cannot follow back to a library is `unattributed`. The chain stops at a
-reassigned name, a parameter with no declared type, a loop variable, a
-library-load handle, or a call on the way that stays in the tree. A call
+reassigned name (one reassigned through its own operator, `p = p / "x"`,
+keeps its library), a parameter with no declared type, a loop variable, a
+library-load handle, or a call on the way that stays in the tree, unless in
+Python, JS/TS or Java the function called declares a library return type. A call
 through the handle itself is not left `unattributed`: it is a
 `native::<library>::<symbol>` exit (`loaded-library-receiver`, medium),
 with library `<dynamic>` (low) when the load names no literal. Methods
 every value has (JS promise and string methods, Kotlin scope functions,
 Rust `Option`/`Result` methods) are not named after the receiver's
-library. In C# that still includes fluent chains
+library, except `then`, `catch` and `finally` on Bluebird's and Q's own
+promises. In C# that still includes fluent chains
 (`b.Property(…).HasMaxLength(…)`) and untyped lambda parameters
 (`Entity("x", b => b.HasKey(…))`). Dependency manifests are **not** read
 for attribution: a library appears because the code imports or calls it.
@@ -2408,7 +2411,11 @@ The NetBox and PhotoPrism rows are known to have moved in 0.21.0 (149 of
 PhotoPrism's 150 Chi `network` entries in 0.20.2 were Gin handlers entered
 twice). 0.22.0 changed it once more: Rails routes are expanded from
 `config/routes.rb`, entered only for actions a controller defines, and
-routes carry their full mount path. The table has not been regenerated.
+routes carry their full mount path. 0.22.1 changed it again: a router
+mounted at several prefixes has an entry for each, a JS/TS route is entered
+only for the framework that owns its receiver, and Java and Kotlin route
+annotations written with constants are read. The table has not been
+regenerated.
 
 Those numbers are what cgg could see, not what exists. crates.io
 registers most handlers through `.routes(routes!(…))`, a proc-macro cgg
@@ -2466,7 +2473,7 @@ Linked today:
 | Celery | `task.delay()`, `apply_async`, `send_task("name")` | `@app.task`, `@shared_task` |
 | Sidekiq / ActiveJob | `Job.perform_async`, `perform_later` | the job's `perform` |
 | gRPC | a stub's methods (`stub.SayHello`, `client.say_hello`, `SayHelloAsync`) in 14 languages | the `.proto` rpc, which links on to its implementation; with no `.proto`, the servicer itself |
-| HTTP | fetch/axios, requests/httpx, RestTemplate/OkHttp, Go `net/http`, Faraday, Guzzle, `HttpClient`, Dart `http`, URLSession, reqwest, test clients; Feign/Retrofit/Refit interfaces | every `network` entry routed `verb("path")` by the full path the tree states (class prefix, enclosing groups and scopes, mounts, plugins and nests, through constants of the file or an imported one), and the file routes of Next.js, SvelteKit, Astro, Remix and Nitro. Under a prefix the tree does not state (read from configuration), a route links only by two or more trailing segments. An entry there, or in a file mounted at several prefixes, is named by its own path |
+| HTTP | fetch/axios, requests/httpx, RestTemplate/OkHttp, Go `net/http`, Faraday, Guzzle, `HttpClient`, Dart `http`, URLSession, reqwest, test clients; Feign/Retrofit/Refit interfaces | every `network` entry routed `verb("path")` by the full path the tree states (class prefix, enclosing groups and scopes, mounts, plugins and nests, through constants of the file or an imported one), and the file routes of Next.js, SvelteKit, Astro, Remix and Nitro. Under a prefix the tree does not state (read from configuration), a route links only by two or more trailing segments. An entry there is named by its own path. A router mounted at several prefixes has one entry per mount, up to eight; past eight it is named by its own path |
 | tRPC | `x.a.b.useQuery()`, `.query()`, `.mutate()` | each procedure, routed by its full path through the router mounts |
 | GraphQL | operation documents (`gql`, `.graphql`, generated `useXQuery`) | resolver maps, gqlgen, Hot Chocolate, and annotated resolvers (DGS, Spring, NestJS, graphene, strawberry, graphql-ruby, …) |
 | Message queues | Kafka, RabbitMQ/AMQP, JMS, SQS, BullMQ, NATS producers; Temporal and RQ starts | the consumer's handler, per library and language |
@@ -2648,9 +2655,11 @@ Callables, edges and cross-file measured with cgg 0.17.1 on 2026-12-09;
 `Time` measured with cgg 0.17.0 on 2026-12-08, default `--jobs` (the
 0.17.1 run shared the machine with other jobs, so its times were not
 kept; the paired release comparison puts 0.17.1 at +2.0% over 0.17.0).
-**The table has not been regenerated for 0.22.0 or 0.22.1, which change
-default graphs in most languages**: on the whole UVVM repository (VHDL) edges go
-from 896 to 41,138, and on Alamofire from 9,700 to 7,517.
+**The table has not been regenerated for 0.22.0, which changes default
+graphs in most languages, or for 0.22.1, which changes them mainly in
+Python, JavaScript, TypeScript and Java**: with 0.22.0, edges on the whole
+UVVM repository (VHDL) go from 896 to 41,138, and on Alamofire from 9,700
+to 7,517.
 
 | Project | Language | Callables | Edges | Cross-file | Time |
 | ------- | -------- | --------- | ----- | ---------- | ---- |

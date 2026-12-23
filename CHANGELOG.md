@@ -270,7 +270,33 @@ these languages**; a few changes reach others (see Compatibility).
 
 ### Performance
 
-PERFORMANCE_TBD
+Release comparison against v0.22.0 (`scripts/compare-release.py`, all 500
+corpus repos, `--jobs 1`; 0.22.0's timings read from the cache, only 0.22.1
+timed): **715.5 s → 748.5 s (+4.6%), median per-repo delta +4.5%**, 139
+repos faster.
+
+**Much of that is the machine, not the release.** The host was running
+other heavy jobs, and languages this release does not touch read 5–10%
+slower too. Both builds were therefore timed again side by side, in CPU
+seconds:
+
+| Repositories | 0.22.0 | 0.22.1 | Change |
+| --- | ---: | ---: | ---: |
+| 14 in languages this release hardly touches | 58.0 s | 57.9 s | −0.2% |
+| erlang-otp | 46.2 s | 47.9 s | +3.6% |
+| 15 large Python, JS/TS and Java projects | 194.5 s | 200.5 s | +3.1% |
+
+In the last group app-revel-backend-ninja (+6.1%) and app-saleor-celery
+(+3.4%) pay for the new Python object lookups, and ts-typeorm (+7.3% there,
++3.6% in a later run) for typed fields. Two repos of the corpus run are past
+the max(10%, 1 s) runway: app-deerflow-langchain (7.9 → 9.1 s) and
+app-druid-jaxrs (10.6 → 11.7 s).
+
+The largest edge losses were read against source in 19 repositories before
+the tag. Where a call site is left with no edge at all, the lost one was
+nearly always a false match by name: Python's `set()`, `range()` and
+`open()` bound to methods and functions of the tree, and Java's
+`StringBuilder` to unrelated classes and test stubs.
 
 ### Compatibility
 
