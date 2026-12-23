@@ -6451,7 +6451,8 @@ fn parse_colon_param<'a>(lang: &str, param: &'a str) -> Option<(&'a str, &'a str
         .trim_start_matches('*')
         .trim();
     // Take just the type identifier (before any <, [, etc.)
-    let ty = ty.split(['<', '[', ',', ')']).next().unwrap_or(ty).trim();
+    let ty = cgg_core::js_array_type(lang, ty)
+        .unwrap_or_else(|| ty.split(['<', '[', ',', ')']).next().unwrap_or(ty).trim());
     if name.is_empty() || ty.is_empty() {
         return None;
     }
@@ -7717,10 +7718,13 @@ fn js_module_qualified_class<'a>(facts: &FileFacts, written: &'a str) -> Option<
 }
 
 /// A JS/TS declaration's type when it is one plain class name (`Svc`,
-/// `Svc<T>`, `Svc | null`): not an array, a union of several types, a
-/// function or object type, a qualified name or a primitive.
+/// `Svc<T>`, `Svc | null`): not a union of several types, a function or
+/// object type, a qualified name or a primitive. `Svc[]` is an `Array`.
 fn js_plain_class_type<'a>(facts: &FileFacts, written: &'a str) -> Option<&'a str> {
     let ty = cgg_core::declared_type(&facts.language, written)?;
+    if let Some(array) = cgg_core::js_array_type(&facts.language, ty) {
+        return Some(array);
+    }
     let ty = ty.split('<').next().unwrap_or(ty).trim();
     (is_plain_ident(ty) && ty.starts_with(char::is_uppercase) && !is_primitive(ty))
         .then_some(ty)
@@ -7735,6 +7739,9 @@ pub(crate) fn js_module_class_type<'a>(
     written: &'a str,
 ) -> Option<&'a str> {
     let mut ty = cgg_core::declared_type(&facts.language, written)?.trim();
+    if let Some(array) = cgg_core::js_array_type(&facts.language, ty) {
+        return Some(array);
+    }
     for _ in 0..4 {
         let Some((outer, rest)) = ty.split_once('<') else {
             break;
