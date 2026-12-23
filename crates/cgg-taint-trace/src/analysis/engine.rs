@@ -2499,6 +2499,8 @@ impl Summary {
 struct PathKey {
     segments: [u32; MAX_PATH_SEGMENTS],
     len: u8,
+    /// Whether the path was cut: what it names is somewhere below it.
+    cut: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -2536,6 +2538,11 @@ impl Interner {
         interner.path_widened.push(false);
         interner.ops_id(&[]);
         interner
+    }
+
+    /// Whether `id` names no exact place in the parameter.
+    fn is_cut(&self, id: u32) -> bool {
+        id == MADE_PATH || (id != ALL_PATH && self.path_parts[id as usize].cut)
     }
 
     fn path_str(&self, id: u32) -> Rc<str> {
@@ -2619,6 +2626,7 @@ impl Interner {
             }
             let mut first = PathKey {
                 len: 1,
+                cut: true,
                 ..PathKey::default()
             };
             first.segments[0] = key.segments[0];
@@ -7450,7 +7458,7 @@ impl<'e, 'a> Frame<'e, 'a> {
     }
 
     fn project(&self, value: &Value, path: u32, whole: bool) -> Taint {
-        let gather = if whole && path != MADE_PATH {
+        let gather = if whole && !self.e.interner.borrow().is_cut(path) {
             Value::whole
         } else {
             Value::all
@@ -10337,7 +10345,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                     self.bind_key(&key, value, line, false);
                 }
             }
-            if self.seeded_receiver(receiver_node) {
+            let made = if self.seeded_receiver(receiver_node) {
                 // An unknown method of the handler itself (`self.render()`,
                 // `self.get_current_user()`) does not return the request
                 // data its receiver sources put on it; only the calls the
@@ -10363,6 +10371,12 @@ impl<'e, 'a> Frame<'e, 'a> {
                     line,
                     &mut entries,
                 )
+            };
+            if constructs {
+                // An object made of the value: the value is one of its parts.
+                made.held()
+            } else {
+                made
             }
         } else {
             let mut result = Value::default();
