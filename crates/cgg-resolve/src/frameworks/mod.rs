@@ -5902,6 +5902,20 @@ fn match_parameter_types(
     }
 }
 
+/// Whether a Dart parameter list is only optional parameters (`({bool x =
+/// false})`, `([int? n])`), so the method can be called with none.
+fn all_optional(signature: &str, name: &str) -> bool {
+    signature
+        .split_once(&format!("{name}("))
+        .is_some_and(|(_, rest)| {
+            let list = rest.trim_start();
+            list.starts_with('[')
+                || list.strip_prefix('{').is_some_and(|l| {
+                    !l.split('}').next().unwrap_or(l).contains("required ")
+                })
+        })
+}
+
 /// **Shape D, signature form** — a runtime hook found by exact name and
 /// parameter list (Java serialization's `readObject(ObjectInputStream)`).
 /// A same-named method with any other parameter list is not one.
@@ -5921,9 +5935,26 @@ fn match_signature_methods(
         let Some(hook) = hooks.iter().find(|h| h.name == node.simple_name) else {
             continue;
         };
-        let Some(params) = param_types(&node.signature_hint, hook.name) else {
+        // The runtime calls it on an instance: never a free function, a
+        // static, or an extension's member (which has no owner here).
+        if crate::names::split_last_segment(&node.qualified_name).is_none()
+            || node
+                .signature_hint
+                .split('(')
+                .next()
+                .is_some_and(|head| head.split_whitespace().any(|w| w == "static"))
+        {
+            continue;
+        }
+        let Some(mut params) = param_types(&node.signature_hint, hook.name) else {
             continue;
         };
+        if hook.params.is_empty()
+            && rule.language == "dart"
+            && all_optional(&node.signature_hint, hook.name)
+        {
+            params.clear();
+        }
         if params.len() != hook.params.len()
             || params.iter().zip(hook.params).any(|(a, b)| a != b)
         {
