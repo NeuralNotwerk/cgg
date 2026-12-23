@@ -25802,7 +25802,9 @@ pub const SPECS: &[RuleSpec] = &[
         detect: &["marimo"],
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: &["cell", "function", "class_definition"],
+        // `@app.function` and `@app.class_definition` are called by name,
+        // from other cells and other files: ordinary code.
+        attributes: &["cell"],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
@@ -37182,13 +37184,23 @@ pub fn registrars_through_own_import_only(id: &str, language: &str) -> bool {
 
 /// Registrar verbs whose string arguments are not routes: wsgiref's
 /// `make_server("localhost", 8000, app)` names the host it binds, and the
-/// app serves every path.
+/// app serves every path. RQ's `enqueue(f, "http://…")` passes the string to
+/// `f`, and APScheduler's `add_job(f, "cron")` names a trigger.
 pub fn registrar_strings_are_not_routes(
     id: &str,
     language: &str,
 ) -> &'static [&'static str] {
     match (id, language) {
         ("py-wsgiref", "python") => &["make_server"],
+        ("rq", "python") => &[
+            "enqueue",
+            "enqueue_call",
+            "enqueue_at",
+            "enqueue_in",
+            "enqueue_many",
+            "schedule",
+        ],
+        ("apscheduler", "python") => &["add_job", "add_listener"],
         _ => &[],
     }
 }

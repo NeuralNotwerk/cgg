@@ -542,3 +542,61 @@ fn a_convention_rule_whose_handler_another_rule_entered_is_no_gap() {
         .to_string();
     assert!(!seen.contains("aws-lambda"), "{err}");
 }
+
+/// A task is labelled by its name, never by a setting or an argument.
+#[test]
+fn a_task_label_is_the_tasks_name() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        tmp.path().join("t.py"),
+        r#"from celery import shared_task
+from huey import RedisHuey, crontab
+from rq import Queue
+import marimo
+
+huey = RedisHuey("x")
+q = Queue()
+app = marimo.App()
+
+@shared_task(name="mail.send")
+def send(): pass
+
+@shared_task(queue="slow")
+def slow(): pass
+
+@huey.periodic_task(crontab(minute="0"))
+def hourly(): pass
+
+def fetch(url): pass
+
+def go():
+    q.enqueue(fetch, "http://example.com/x")
+
+@app.cell
+def cell(): pass
+
+@app.function
+def helper(): pass
+"#,
+    )
+    .unwrap();
+    let out = std::process::Command::new(assert_cmd::cargo::cargo_bin("cgg"))
+        .args(["--jobs", "1", "-q"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    let g = String::from_utf8(out.stdout).unwrap();
+    for want in [
+        "celery::task",
+        "huey::t.hourly",
+        "rq::t.fetch",
+        "celery::t.slow",
+        "marimo::t.cell",
+    ] {
+        let want = want.replace("celery::task", "mail.send");
+        assert!(g.contains(&want), "no `{want}` in:\n{g}");
+    }
+    for no in ["(\"0\")", "\"slow\"", "http://example", "marimo::t.helper"] {
+        assert!(!g.contains(no), "`{no}` in:\n{g}");
+    }
+}

@@ -734,9 +734,19 @@ pub(crate) struct FileHeads {
     /// in [`Self::py_external_params`]: which function a parameter
     /// binding belongs to.
     py_def_spans: Vec<(u32, u32)>,
+    /// Python: bare names the file calls and never binds
+    /// ([`cgg_core::PyFacts::unbound_calls`]).
+    py_unbound: HashSet<String>,
 }
 
 impl FileHeads {
+    /// Whether `r` calls by a bare name one the Python file never binds:
+    /// a builtin, or one put there at run time. No definition of another
+    /// file is in scope under it.
+    pub(crate) fn never_bound(&self, r: &cgg_core::RefRecord) -> bool {
+        r.receiver_hint.is_empty() && !r.dot_call && self.py_unbound.contains(&r.name)
+    }
+
     pub(crate) fn build(facts: &FileFacts, vocab: &WorkspaceVocab) -> Self {
         Self::build_with(facts, &facts.imports, vocab)
     }
@@ -764,6 +774,11 @@ impl FileHeads {
                 .map(str::to_string)
                 .collect(),
             harness_globals: facts.harness_globals.iter().cloned().collect(),
+            py_unbound: facts
+                .py
+                .iter()
+                .flat_map(|p| p.unbound_calls.iter().cloned())
+                .collect(),
             ..FileHeads::default()
         };
         let lang = facts.language.as_str();

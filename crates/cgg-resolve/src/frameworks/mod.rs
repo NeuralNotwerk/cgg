@@ -2589,15 +2589,18 @@ fn match_attributes(
                     .unwrap_or_else(|| node.simple_name.clone());
                 format!("{verb}(\"{path}\")")
             } else {
-                let path = match constant_paths.get(&(
-                    node.file,
-                    node.start_byte,
-                    attr.as_str(),
-                )) {
-                    // Written with a constant: its value, or unknown.
-                    Some(path) => Some(path.to_string()).filter(|p| !p.is_empty()),
-                    None => attribute_route_arg(attr)
-                        .or_else(|| folded_path.clone().flatten()),
+                let path = if rule.language == "python"
+                    && matches!(rule.kind, TrustKind::Queue | TrustKind::Schedule)
+                {
+                    task_name(attr)
+                } else {
+                    match constant_paths.get(&(node.file, node.start_byte, attr.as_str()))
+                    {
+                        // Written with a constant: its value, or unknown.
+                        Some(path) => Some(path.to_string()).filter(|p| !p.is_empty()),
+                        None => attribute_route_arg(attr)
+                            .or_else(|| folded_path.clone().flatten()),
+                    }
                 };
                 match path {
                     Some(path) => format!("{verb}(\"{path}\")"),
@@ -2622,6 +2625,26 @@ fn match_attributes(
             // identical markers still collapse.
         }
     }
+}
+
+/// Keywords whose value names a Python task (`@app.task(name="mail.send")`,
+/// dramatiq's `actor_name=`).
+const TASK_NAME_KEYS: &[&str] = &["name", "actor_name", "task_id", "id"];
+
+/// What a Python task decorator calls its task: the string under a name
+/// keyword, else the first positional one. Any other string is a setting
+/// (`queue="slow"`, huey's `crontab(minute="0")`), which several tasks
+/// share.
+fn task_name(attr: &str) -> Option<String> {
+    TASK_NAME_KEYS
+        .iter()
+        .find_map(|k| attribute_keyed_string(attr, k))
+        .or_else(|| {
+            split_top_level_args(attribute_args(attr)?)
+                .into_iter()
+                .filter(|a| split_keyed(a).is_none())
+                .find_map(quoted)
+        })
 }
 
 /// HTTP method names a route decorator may write before its path
@@ -4166,6 +4189,11 @@ pub fn forwards_to_a_router(f: &FileFacts, registrar: &str) -> bool {
     {
         return true;
     }
+    imports_a_framework_with(f, verb)
+}
+
+/// Whether `f` imports a framework that registers through `verb`.
+pub fn imports_a_framework_with(f: &FileFacts, verb: &str) -> bool {
     rules::SPECS.iter().any(|spec| {
         (spec.language == f.language
             || twin_language(&f.language).is_some_and(|t| t == spec.language))
