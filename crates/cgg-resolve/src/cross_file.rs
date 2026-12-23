@@ -549,6 +549,11 @@ fn push_scoped_base(
     }
 }
 
+/// The [`OUTSIDE_BASE`] of a C++ class template derived from its own
+/// parameter (`template <class T> struct D : T`): some class, which may be
+/// one of the tree.
+const TEMPLATE_BASE: &str = "^typename";
+
 /// [`push_scoped_base`] for C++.
 pub(crate) fn push_cpp_base(
     slot: &mut Vec<String>,
@@ -556,7 +561,11 @@ pub(crate) fn push_cpp_base(
     read: &crate::cpp_scope::CppBases,
 ) {
     if read.leaves_tree(b) {
-        let marked = format!("{OUTSIDE_BASE}{}", cpp_class_name(b));
+        let marked = if b.starts_with("typename::") {
+            TEMPLATE_BASE.to_string()
+        } else {
+            format!("{OUTSIDE_BASE}{}", cpp_class_name(b))
+        };
         if !slot.contains(&marked) {
             slot.push(marked);
         }
@@ -5344,13 +5353,14 @@ pub fn resolve(
                             || cpp_tables.names_type(&r.receiver_hint)
                             || cpp_unread_pointee(r)
                             || cpp_tables.is_base(&r.receiver_hint))
-                        && !with_ancestors(
+                        && (facts.cpp_type_params.contains(&r.receiver_hint)
+                            || !with_ancestors(
                             &lang,
                             vec![cpp_class_name(&r.receiver_hint).to_string()],
                             &bases_by_owner,
                         )
                         .iter()
-                        .any(|c| c.starts_with(OUTSIDE_BASE)))
+                        .any(|c| c.starts_with(OUTSIDE_BASE) && c != TEMPLATE_BASE)))
                         || (lang == "zig"
                             && refused_module.is_none()
                             && external.is_none())

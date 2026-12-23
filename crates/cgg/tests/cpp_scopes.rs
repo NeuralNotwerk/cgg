@@ -449,7 +449,7 @@ TEST_F(GenInt, Three) { run(); }
 }
 
 /// Through a namespace alias it is the class it names; a template parameter
-/// is no class of the tree.
+/// is no certain class.
 #[test]
 fn a_base_is_read_where_it_is_written() {
     assert_eq!(
@@ -462,7 +462,11 @@ struct D1 : al::Core { void t() { cm(); } };
 template <class Core> struct D2 : Core { void own() {} void t() { this->own(); this->cm(); } };
 "#
         )]),
-        ["D1::t:4 -> real::Core::cm high", "D2::t:5 -> D2::own high"]
+        [
+            "D1::t:4 -> real::Core::cm high",
+            "D2::t:5 -> D2::own high",
+            "D2::t:5 -> real::Core::cm medium name-only"
+        ]
     );
 }
 
@@ -612,6 +616,36 @@ void go() { dap::variant<int, long> v; v.is<int>(); v.set(1); }
         [
             "go:2 -> dap::variant<T0, Ts...>::is high",
             "go:2 -> dap::variant<T0, Ts...>::set high"
+        ]
+    );
+}
+
+/// As a receiver's type, in a tree with a class of its name, and as a base.
+#[test]
+fn a_template_parameter_may_be_any_class() {
+    assert_eq!(
+        edges(&[
+            (
+                "t.cpp",
+                r#"
+struct T : ext::Lib { void z() {} };
+"#
+            ),
+            (
+                "a.cpp",
+                r#"
+struct S1 { void put(int) {} };
+struct S2 { void put(int) {} };
+template <typename T> void param(T& x) { x.put(1); }
+template <typename Args> void base(int n) { struct Mine : public Args { int k; }; Mine m; m.put(n); }
+"#
+            )
+        ]),
+        [
+            "base:5 -> S1::put medium guessed-type",
+            "base:5 -> S2::put medium guessed-type",
+            "param:4 -> S1::put medium guessed-type",
+            "param:4 -> S2::put medium guessed-type"
         ]
     );
 }

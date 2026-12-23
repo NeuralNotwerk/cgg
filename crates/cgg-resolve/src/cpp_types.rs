@@ -9,6 +9,7 @@
 //! the propagator reads a declared type.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use cgg_core::stdlib::{CPP_SHARED_FROM_THIS, CPP_SMART_POINTER_MAKERS};
 use cgg_core::{
@@ -46,6 +47,9 @@ struct Function<'a> {
     home: String,
     file: &'a FileFacts,
     def: &'a DefRecord,
+    /// What its declared return type names where it is written, read once:
+    /// every call of the name asks.
+    gives: OnceLock<Value>,
 }
 
 /// The run's C++ classes, aliases and the functions asked about.
@@ -88,14 +92,24 @@ impl<'a> Tables<'a> {
                     continue;
                 }
                 let scope = t.path(&a.scope);
-                t.aliases
-                    .entry(join(&scope, &a.name))
-                    .or_default()
-                    .push(Alias {
-                        target: &a.replacement,
-                        scope,
-                        file: f,
-                    });
+                let all = t.aliases.entry(join(&scope, &a.name)).or_default();
+                // Copies of a header say one thing; reading each of them
+                // multiplies at every alias of a chain.
+                let own = |f: &FileFacts| {
+                    let ty = bare_type(&a.replacement);
+                    f.cpp_type_params.iter().any(|p| p == ty)
+                };
+                if all
+                    .iter()
+                    .any(|b| b.target == a.replacement && own(b.file) == own(f))
+                {
+                    continue;
+                }
+                all.push(Alias {
+                    target: &a.replacement,
+                    scope,
+                    file: f,
+                });
             }
             for d in &f.definitions {
                 if asked.contains(d.simple_name.as_str())
@@ -108,6 +122,7 @@ impl<'a> Tables<'a> {
                             home,
                             file: f,
                             def: d,
+                            gives: OnceLock::new(),
                         },
                     );
                 }
@@ -350,7 +365,10 @@ impl<'a> Tables<'a> {
                 pointee: None,
             };
         }
-        let v = self.named(written, &x.home, x.file, depth - 1);
+        let v = x
+            .gives
+            .get_or_init(|| self.named(written, &x.home, x.file, DEPTH - 1))
+            .clone();
         match template_pointee(ty) {
             Some(p) if is_param(bare_type(p)) => match given() {
                 Some(class) => Value {
