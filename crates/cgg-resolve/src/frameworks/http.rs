@@ -412,6 +412,56 @@ fn stem_path(p: &str) -> &str {
     }
 }
 
+/// The tree's files by their path below the root, without extension.
+struct Stems {
+    exact: BTreeMap<String, Vec<FileId>>,
+    /// Last segment of the module a path names (a package's directory for
+    /// its `index`/`__init__`) -> (that module's path, file), so a mount
+    /// reads the few files its name can mean and not the whole tree.
+    by_last: BTreeMap<String, Vec<(String, FileId)>>,
+}
+
+impl Stems {
+    fn of(facts: &[FileFacts]) -> Self {
+        let mut exact: BTreeMap<String, Vec<FileId>> = BTreeMap::new();
+        let mut by_last: BTreeMap<String, Vec<(String, FileId)>> = BTreeMap::new();
+        for f in facts {
+            let below = f.path_below_root().replace('\\', "/");
+            let stem = stem_path(&below);
+            let package = stem
+                .strip_suffix("/index")
+                .or_else(|| stem.strip_suffix("/__init__"));
+            for module in std::iter::once(stem).chain(package) {
+                let last = module.rsplit('/').next().unwrap_or(module);
+                by_last
+                    .entry(last.to_string())
+                    .or_default()
+                    .push((module.to_string(), f.file));
+            }
+            exact.entry(stem.to_string()).or_default().push(f.file);
+        }
+        Stems { exact, by_last }
+    }
+
+    fn exact(&self, stem: &str) -> impl Iterator<Item = FileId> + '_ {
+        self.exact.get(stem).into_iter().flatten().copied()
+    }
+
+    /// The files whose module path is `module` or ends with it.
+    fn named<'a>(&'a self, module: &'a str) -> impl Iterator<Item = FileId> + 'a {
+        let last = module.rsplit('/').next().unwrap_or(module);
+        self.by_last
+            .get(last)
+            .into_iter()
+            .flatten()
+            .filter(move |(path, _)| {
+                path.strip_suffix(module)
+                    .is_some_and(|dir| dir.is_empty() || dir.ends_with('/'))
+            })
+            .map(|(_, f)| *f)
+    }
+}
+
 /// What the import binding `head` calls it in its own module.
 fn imported_name<'a>(mounter: &'a FileFacts, head: &'a str) -> &'a str {
     mounter
@@ -426,11 +476,7 @@ fn imported_name<'a>(mounter: &'a FileFacts, head: &'a str) -> &'a str {
 /// The in-tree files an import of the mounting file brings the router
 /// `head` from: the import bound to that name, read as a relative or
 /// dotted module path. None when several files answer.
-fn router_files(
-    mounter: &FileFacts,
-    head: &str,
-    by_stem: &BTreeMap<String, Vec<FileId>>,
-) -> Vec<FileId> {
+fn router_files(mounter: &FileFacts, head: &str, by_stem: &Stems) -> Vec<FileId> {
     let dir = {
         let p = mounter.path_below_root().replace('\\', "/");
         p.rsplit_once('/')
@@ -474,21 +520,11 @@ fn router_files(
             wanted.push(dotted);
         }
         for w in wanted {
-            let hits: Vec<FileId> = by_stem
-                .iter()
-                .filter(|(k, _)| {
-                    *k == &w
-                        || k.ends_with(&format!("/{w}"))
-                        || k.ends_with(&format!("/{w}/index"))
-                        || **k == format!("{w}/index")
-                        || k.ends_with(&format!("/{w}/__init__"))
-                        || **k == format!("{w}/__init__")
-                })
-                .flat_map(|(_, v)| v.iter().copied())
-                .filter(|f| *f != mounter.file)
-                .collect();
+            // A set: `index/index` names `index` twice over.
+            let hits: BTreeSet<FileId> =
+                by_stem.named(&w).filter(|f| *f != mounter.file).collect();
             if hits.len() == 1 {
-                out.insert(hits[0]);
+                out.extend(hits);
                 break;
             }
         }
@@ -519,18 +555,14 @@ fn relative_stem(dir: &str, path: &str) -> String {
 }
 
 /// The one in-tree file a relative module path names from `mounter`.
-fn module_file(
-    mounter: &FileFacts,
-    path: &str,
-    by_stem: &BTreeMap<String, Vec<FileId>>,
-) -> Option<FileId> {
+fn module_file(mounter: &FileFacts, path: &str, by_stem: &Stems) -> Option<FileId> {
     let below = mounter.path_below_root().replace('\\', "/");
     let dir = below.rsplit_once('/').map_or("", |(d, _)| d);
     let want = relative_stem(dir, path);
     let hits: Vec<FileId> =
         [want.clone(), format!("{want}/index"), format!("{want}/mod")]
             .iter()
-            .flat_map(|k| by_stem.get(k).into_iter().flatten().copied())
+            .flat_map(|k| by_stem.exact(k))
             .filter(|f| *f != mounter.file)
             .collect();
     (hits.len() == 1).then(|| hits[0])
@@ -655,13 +687,7 @@ fn mounted_prefixes(
         facts.iter().map(|f| (f.file, f)).collect();
     let all = mounts.values().flatten();
     if all.clone().any(|m| m.arg.is_some() || m.module.is_some()) {
-        let mut by_stem: BTreeMap<String, Vec<FileId>> = BTreeMap::new();
-        for f in facts {
-            by_stem
-                .entry(stem_path(&f.path_below_root().replace('\\', "/")).to_string())
-                .or_default()
-                .push(f.file);
-        }
+        let by_stem = Stems::of(facts);
         for (file, ms) in mounts {
             let Some(f) = by_file.get(file) else { continue };
             for m in ms {
@@ -1582,6 +1608,34 @@ pub fn edges(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_module_path_names_the_files_ending_in_it() {
+        let paths = [
+            "app/users.py",
+            "app/users/__init__.py",
+            "lib/super_users.py",
+            "web/api/index.js",
+            "users.py",
+        ];
+        let facts: Vec<FileFacts> = paths
+            .iter()
+            .enumerate()
+            .map(|(i, p)| FileFacts::new(FileId(i as u64), p.into(), "python"))
+            .collect();
+        let stems = Stems::of(&facts);
+        let named = |m: &str| {
+            let mut v: Vec<u64> = stems.named(m).map(|f| f.0).collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(named("users"), [0, 1, 4]);
+        assert_eq!(named("app/users"), [0, 1]);
+        assert_eq!(named("web/api"), [3]);
+        assert_eq!(named("api/index"), [3]);
+        assert_eq!(named("pp/users"), [] as [u64; 0]);
+        assert_eq!(stems.exact("users").count(), 1);
+    }
 
     /// A route's reach is read off its path below the root: a `test/` or
     /// `mock/` directory the tree sits in confines nothing.

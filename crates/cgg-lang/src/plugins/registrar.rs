@@ -1839,6 +1839,9 @@ pub(crate) fn capture(
     // It is handed over as an argument of its own (`app.get(p, h)`,
     // `add_url_rule(p, view_func=f)`), not inside one (`axios.get(url,
     // { params: { id } })`).
+    // Not in a minified file: its short names say nothing, and every file
+    // calling a wrapper is read a second time (a bundled package manager
+    // took 1.8 s of a 6 s run).
     let forwarded = |name: &str| -> bool {
         let Some(args) = arguments_of(call) else {
             return false;
@@ -1861,6 +1864,7 @@ pub(crate) fn capture(
     };
     if matches!(ctx.language, "python" | "javascript" | "typescript" | "go")
         && out.iter().any(bare_value)
+        && !on_minified_line(call, source)
         && let Some((wrapper, params)) = enclosing_wrapper(ctx, call, source)
         && !params.iter().any(|p| {
             p == last_segment(context)

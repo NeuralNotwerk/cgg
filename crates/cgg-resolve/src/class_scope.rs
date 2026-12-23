@@ -1610,6 +1610,25 @@ impl Ctx<'_> {
     }
 }
 
+/// One entry per base, where it first stood, settled when any mention is.
+fn merge_settled(bases: &mut Vec<(String, bool)>) {
+    if bases.len() < 2 {
+        return;
+    }
+    let mut at: HashMap<String, usize> = HashMap::with_capacity(bases.len());
+    let mut out: Vec<(String, bool)> = Vec::with_capacity(bases.len());
+    for (k, settled) in bases.drain(..) {
+        match at.get(&k) {
+            Some(i) => out[*i].1 |= settled,
+            None => {
+                at.insert(k.clone(), out.len());
+                out.push((k, settled));
+            }
+        }
+    }
+    *bases = out;
+}
+
 /// What one read of the facts gives [`QualifiedHierarchy`] and
 /// [`BaseLinks`].
 struct Read {
@@ -1866,16 +1885,15 @@ impl Read {
                     .entry(r.key.clone())
                     .or_default();
                 for w in &r.written {
-                    for k in ctx.resolve(names, &r.key, &r.namespace, w, true) {
-                        if !slot.contains(&k) {
-                            slot.push(k);
-                        }
-                    }
+                    slot.extend(ctx.resolve(names, &r.key, &r.namespace, w, true));
                 }
             }
+            // Deduplicated here, not on the way in: a base settled by its
+            // bare name alone (`X.Meta`) can stand for thousands of classes.
             for m in next.values_mut() {
                 for v in m.values_mut() {
                     v.sort();
+                    v.dedup();
                 }
             }
             let done = next == prev;
@@ -1940,17 +1958,17 @@ impl Read {
                         .or_default()
                         .entry(r.key.clone())
                         .or_default();
-                    for k in keys {
-                        if k == r.key {
-                            continue;
-                        }
-                        match slot.iter_mut().find(|(b, _)| *b == k) {
-                            Some((_, s)) => *s |= settled,
-                            None => slot.push((k, settled)),
-                        }
-                    }
+                    slot.extend(
+                        keys.into_iter()
+                            .filter(|k| *k != r.key)
+                            .map(|k| (k, settled)),
+                    );
                 }
             }
+            links
+                .values_mut()
+                .flat_map(HashMap::values_mut)
+                .for_each(merge_settled);
             for (_, _, key, ns, idx, written, named) in &method_raws {
                 if !named {
                     for w in written {
@@ -1976,9 +1994,10 @@ impl Read {
                 prev: prev.get(&names.language).unwrap_or(&empty),
             };
             let mut v: Vec<String> = Vec::new();
+            let mut seen: HashSet<String> = HashSet::new();
             for w in &written {
                 for k in ctx.resolve(names, &key, &ns, w, named) {
-                    if !v.contains(&k) {
+                    if seen.insert(k.clone()) {
                         v.push(k);
                     }
                 }
@@ -2074,5 +2093,18 @@ impl QualifiedHierarchy {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_base_named_twice_is_settled_when_one_mention_is() {
+        let mut v: Vec<(String, bool)> =
+            [("b", false), ("a", false), ("b", true), ("a", false)]
+                .map(|(k, s)| (k.to_string(), s))
+                .to_vec();
+        super::merge_settled(&mut v);
+        assert_eq!(v, [("b".to_string(), true), ("a".to_string(), false)]);
     }
 }

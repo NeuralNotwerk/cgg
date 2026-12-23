@@ -23,6 +23,9 @@ pub(crate) enum Line<'a> {
 enum Reader {
     /// Only a C++ compiler reads the branch.
     Cpp,
+    /// Only nvcc or hipcc reads it. They compile C++, but a helper written
+    /// for them (`ggml.h`'s one template) leaves a C header a C one.
+    Gpu,
     /// Only a C compiler reads it.
     C,
     Either,
@@ -33,8 +36,8 @@ enum Reader {
 const GUARDED_BYTES: usize = 8192;
 
 /// The lines of a header a C compiler reads, or all of them when a C
-/// compiler reads no code in it, and then the code only a C++ compiler
-/// reads within the first [`GUARDED_BYTES`]. `None` when the header refuses a C one
+/// compiler reads no code in it, and then the code `#ifdef __cplusplus`
+/// guards within the first [`GUARDED_BYTES`]. `None` when the header refuses a C one
 /// (`#ifndef __cplusplus` / `#error`).
 pub(crate) fn code_lines(stripped: &str) -> Option<(Vec<Line<'_>>, Vec<&str>)> {
     let mut out = Vec::new();
@@ -45,9 +48,11 @@ pub(crate) fn code_lines(stripped: &str) -> Option<(Vec<Line<'_>>, Vec<&str>)> {
     let mut continued = false;
     for raw in stripped.lines() {
         let t = raw.trim();
-        let cpp_only = conds.iter().any(|(r, _)| *r == Reader::Cpp);
+        let read_by = |by| conds.iter().any(|(r, _)| *r == by);
+        let gpu = read_by(Reader::Gpu);
+        let cpp_only = gpu || read_by(Reader::Cpp);
         // Lines only C++ reads are dropped at the end, if at all.
-        let mut push = |l| out.push((l, cpp_only));
+        let mut push = |l| out.push((l, cpp_only, gpu));
         let was_continued = continued;
         continued = t.ends_with('\\') && (was_continued || t.starts_with('#'));
         if t.is_empty() {
@@ -70,7 +75,7 @@ pub(crate) fn code_lines(stripped: &str) -> Option<(Vec<Line<'_>>, Vec<&str>)> {
         match word {
             "if" | "ifdef" | "ifndef" => {
                 conds.push(branch_reader(word, rest));
-                out.push((Line::If, false));
+                out.push((Line::If, false, false));
             }
             "elif" | "elifdef" | "elifndef" => {
                 if let Some(top) = conds.last_mut() {
@@ -82,7 +87,7 @@ pub(crate) fn code_lines(stripped: &str) -> Option<(Vec<Line<'_>>, Vec<&str>)> {
                         (_, (r, _)) => (r, false),
                     };
                 }
-                out.push((Line::Else, false));
+                out.push((Line::Else, false, false));
             }
             "else" => {
                 if let Some(top) = conds.last_mut() {
@@ -92,11 +97,11 @@ pub(crate) fn code_lines(stripped: &str) -> Option<(Vec<Line<'_>>, Vec<&str>)> {
                         _ => (Reader::Either, false),
                     };
                 }
-                out.push((Line::Else, false));
+                out.push((Line::Else, false, false));
             }
             "endif" => {
                 conds.pop();
-                out.push((Line::Endif, false));
+                out.push((Line::Endif, false, false));
             }
             "error" if conds.last() == Some(&(Reader::C, true)) => return None,
             "include" => push(Line::Include(t)),
@@ -106,16 +111,16 @@ pub(crate) fn code_lines(stripped: &str) -> Option<(Vec<Line<'_>>, Vec<&str>)> {
     }
     let guarded = out
         .iter()
-        .filter_map(|(l, cpp_only)| match l {
-            Line::Code(t) if *cpp_only => Some(*t),
+        .filter_map(|(l, cpp_only, gpu)| match l {
+            Line::Code(t) if *cpp_only && !gpu => Some(*t),
             _ => None,
         })
         .take_while(|t| t.as_ptr() as usize - stripped.as_ptr() as usize <= GUARDED_BYTES)
         .collect();
     let read = out
         .into_iter()
-        .filter(|(_, cpp_only)| !(c_code && *cpp_only))
-        .map(|(l, _)| l)
+        .filter(|(_, cpp_only, _)| !(c_code && *cpp_only))
+        .map(|(l, _, _)| l)
         .collect();
     Some((read, guarded))
 }
@@ -131,7 +136,7 @@ fn branch_reader(word: &str, cond: &str) -> (Reader, bool) {
             "__CUDACC__" | "__HIPCC__" | "__HIP__"
         );
         return match word {
-            "if" | "ifdef" if gpu => (Reader::Cpp, false),
+            "if" | "ifdef" if gpu => (Reader::Gpu, false),
             _ => (Reader::Either, false),
         };
     }

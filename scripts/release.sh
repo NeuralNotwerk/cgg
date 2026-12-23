@@ -273,6 +273,11 @@ if bad:
 # tmp-registry under target/package and fails with "no hash listed for
 # <crate>" (0.11.0, 2026-10-16) — a stale-state error, not a packaging one.
 rm -rf target/package
+# Cargo also keeps the unpacked crates of that tmp-registry, by name and
+# version, in a registry/src directory with no host in its name ("-<hash>").
+# A second run at the same version would build against the first run's
+# cgg-core (0.22.0, 2026-12-23), so those copies go too.
+rm -rf "${CARGO_HOME:-$HOME/.cargo}"/registry/src/-*/cgg-*[0-9].[0-9]*.[0-9]*
 gate "package crates (verified)" cargo package --workspace --allow-dirty \
     --exclude cgg-py --exclude cgg-ffi --exclude cgg-node
 # npm: the root package and every platform package pack with their files.

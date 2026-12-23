@@ -1782,36 +1782,75 @@ static ASSIGNED_TO: LazyLock<Regex> = LazyLock::new(|| {
 pub(crate) static IDENT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$").unwrap());
 
+/// Where `name` stands as a word of its own in `text`, not a member of
+/// something: each place with the byte its left boundary starts at.
+fn words_named<'t>(
+    text: &'t str,
+    name: &'t str,
+) -> impl Iterator<Item = (usize, usize)> + 't {
+    text.match_indices(name)
+        .filter_map(|(at, _)| match text[..at].chars().next_back() {
+            None => Some((0, at)),
+            Some(c) if word_char(c) || c == '.' => None,
+            Some(c) => Some((at - c.len_utf8(), at)),
+        })
+}
+
+fn word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+/// The end of `.member(` when `rest` opens with one, spaces allowed.
+fn member_call(rest: &str) -> Option<usize> {
+    let member = rest.trim_start().strip_prefix('.')?.trim_start();
+    let after = member.trim_start_matches(word_char);
+    let tail = after.trim_start().strip_prefix('(')?;
+    (after.len() < member.len()).then(|| rest.len() - tail.len())
+}
+
+/// Whether `rest` opens with `=` or `:=`, and not with `==`.
+fn assigns(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    rest.strip_prefix(':')
+        .unwrap_or(rest)
+        .strip_prefix('=')
+        .is_some_and(|r| r.chars().next().is_some_and(|c| c != '='))
+}
+
 /// Lines (1-based) of `src[from..]` where `name.<member>(` is written,
 /// stopping at the next reassignment of `name` when `from` follows its
-/// binding.
+/// binding. Scanned by hand: it runs for every router and mount of a file,
+/// and compiling a pattern per name cost more than reading all of flask.
 pub(crate) fn uses_of(whole: &str, from: usize, name: &str) -> Vec<u32> {
-    let Ok(use_re) = Regex::new(&format!(
-        r"(?:^|[^\w$.]){}\s*\.\s*[\w$]+\s*\(",
-        regex::escape(name)
-    )) else {
-        return Vec::new();
-    };
-    let Ok(assign_re) =
-        Regex::new(&format!(r"(?:^|[^\w$.]){}\s*:?=[^=]", regex::escape(name)))
-    else {
-        return Vec::new();
-    };
     let rest = &whole[from.min(whole.len())..];
     let stop = if from == 0 {
         rest.len()
     } else {
-        assign_re.find(rest).map_or(rest.len(), |m| m.start())
+        words_named(rest, name)
+            .find(|(_, at)| assigns(&rest[at + name.len()..]))
+            .map_or(rest.len(), |(before, _)| before)
     };
-    let base_line = line_at(whole, from);
-    let lines: Vec<u32> = use_re
-        .find_iter(&rest[..stop])
-        .map(|m| {
-            base_line
-                + rest[..m.start()].matches('\n').count() as u32
-                + u32::from(rest[m.start()..].starts_with('\n'))
-        })
-        .collect();
+    let rest = &rest[..stop];
+    let mut lines = Vec::new();
+    // The line of the last place counted from, and the end of the last call.
+    let (mut line, mut counted, mut end) = (None, 0, 0);
+    for (before, at) in words_named(rest, name) {
+        if before < end {
+            continue;
+        }
+        let after = at + name.len();
+        let Some(n) = member_call(&rest[after..]) else {
+            continue;
+        };
+        end = after + n;
+        let l = line.unwrap_or_else(|| line_at(whole, from))
+            + rest[counted..at].matches('\n').count() as u32;
+        (line, counted) = (Some(l), at);
+        lines.push(l);
+    }
+    if lines.is_empty() {
+        return lines;
+    }
     decorated_lines(whole, lines)
 }
 
@@ -2902,5 +2941,45 @@ mod tests {
                 ("/c".to_string(), "closure_end=6".to_string()),
             ]
         );
+    }
+
+    /// [`super::uses_of`] as the two patterns it stands for.
+    fn uses_by_pattern(whole: &str, from: usize, name: &str) -> Vec<u32> {
+        let n = regex::escape(name);
+        let uses =
+            regex::Regex::new(&format!(r"(?:^|[^\w$.]){n}\s*\.\s*[\w$]+\s*\(")).unwrap();
+        let set = regex::Regex::new(&format!(r"(?:^|[^\w$.]){n}\s*:?=[^=]")).unwrap();
+        let rest = &whole[from..];
+        let stop = match from {
+            0 => rest.len(),
+            _ => set.find(rest).map_or(rest.len(), |m| m.start()),
+        };
+        let lines = uses
+            .find_iter(&rest[..stop])
+            .map(|m| {
+                super::line_at(whole, from)
+                    + rest[..m.start()].matches('\n').count() as u32
+                    + u32::from(rest[m.start()..].starts_with('\n'))
+            })
+            .collect();
+        super::decorated_lines(whole, lines)
+    }
+
+    #[test]
+    fn the_uses_of_a_router_are_those_the_pattern_finds() {
+        let src = "bp.get(1)\nbp = Blueprint('x')\n@bp.route('/a')\ndef a(): pass\n\
+                   sub_bp.get(2)\nself.bp.get(3)\n$bp.get(4)\nbp .\n  post (5)\n\
+                   bp.get(bp.put(6))\nbp.name\nbp.()\nif bp == 1: bp.get(7)\n\
+                   ébp.get(8)\n«bp.get(9)\nbp.é(10)\nbp\u{a0}.get(11)\n\
+                   bp := New()\nbp.get(12)\nbp=";
+        for name in ["bp", "sub_bp", "self", "b", "$bp", "missing", "é"] {
+            for (from, _) in src.char_indices() {
+                assert_eq!(
+                    super::uses_of(src, from, name),
+                    uses_by_pattern(src, from, name),
+                    "{name} from {from}"
+                );
+            }
+        }
     }
 }

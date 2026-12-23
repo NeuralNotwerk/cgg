@@ -1436,6 +1436,7 @@ mod tests {
             "#ifdef __cplusplus\nextern \"C\" {\n#endif\nint f(int);\n#ifdef __cplusplus\n}\n#endif",
             "#ifdef __cplusplus\n#include <cstdint>\nusing std::uint8_t;\nint g() noexcept;\n#else\n#include <stdint.h>\n#endif\nint f(int);",
             "#ifndef __cplusplus\ntypedef int bool;\n#endif\nbool f(void);",
+            "#ifdef __CUDACC__\ntemplate<typename... A>\n__device__ constexpr void unused(A&&...) noexcept {}\n#endif\nint f(int);",
             "#ifdef A\nstruct p {\n#else\nstruct q {\n#endif\n int n;\n};\nint f(int);",
             "#ifdef A\nstruct p {\n#endif\nint f(int);",
             "static inline void b(void) { __asm__ volatile (\"\" ::: \"memory\"); }",

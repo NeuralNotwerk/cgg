@@ -360,3 +360,23 @@ fn java_method_references_are_registrar_handlers() {
         "{got:?}"
     );
 }
+
+/// A wrapper in a minified file is not followed: its names say nothing, and
+/// each caller would be read twice.
+#[test]
+fn a_registrar_wrapper_on_a_minified_line_is_not_followed() {
+    let wrapper = "function addRoute(p, h) { app.get(p, h); }";
+    let uses = "function show(req, res) {}\naddRoute('/x', show);\n";
+    let head = "const express = require('express');\nconst app = express();\n";
+    let routed = |pad: &str| {
+        let tmp = TempDir::new().unwrap();
+        write(
+            tmp.path(),
+            "app.js",
+            &format!("{head}{pad}{wrapper}\n{uses}"),
+        );
+        entries(tmp.path()).iter().any(|(_, t)| t.ends_with("show"))
+    };
+    assert!(routed(""));
+    assert!(!routed(&format!("var z='{}';", "a".repeat(3000))));
+}
