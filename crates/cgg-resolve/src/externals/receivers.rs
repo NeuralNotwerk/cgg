@@ -19,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 
 use cgg_core::audit::{AuditFileRecord, AuditUnresolvedCall};
 use cgg_core::externals::{ExternalEvidence, ExternalKind, ReceiverBinding};
+use cgg_core::ids::FileId;
 use cgg_core::stdlib::{
     LIBRARY_LOAD_APIS, RECEIVER_DATA_FUNCTIONS, RECEIVER_ELEMENT_ACCESSORS,
     RECEIVER_FACTORY_FUNCTIONS, RECEIVER_PAYLOAD_MEMBERS, RECEIVER_PLAIN_DATA_METHODS,
@@ -27,7 +28,6 @@ use cgg_core::stdlib::{
     is_receiver_object_method, is_receiver_passthrough_method, is_receiver_typed_method,
     is_receiver_universal_method, returns_js_library_promise,
 };
-use cgg_core::ids::FileId;
 use cgg_core::{FileFacts, LocalBinding, RefRecord};
 
 use super::imported::CrossFile;
@@ -290,11 +290,13 @@ impl<'a> Receivers<'a> {
                 }
                 if handed_back.is_some_and(|links| {
                     links.iter().any(|l| match l {
-                        Link::Member(m) => !(is_receiver_library_object_method(
-                            self.lang, &o.library, &o.module, m,
-                        ) || cgg_core::stdlib::is_receiver_library_member(
-                            self.lang, &o.library, m,
-                        )),
+                        Link::Member(m) => {
+                            !(is_receiver_library_object_method(
+                                self.lang, &o.library, &o.module, m,
+                            ) || cgg_core::stdlib::is_receiver_library_member(
+                                self.lang, &o.library, m,
+                            ))
+                        }
                         Link::Call => false,
                         Link::Index => true,
                     })
@@ -304,11 +306,13 @@ impl<'a> Receivers<'a> {
                 Some(o)
             }
             Value::Tree(class, file) if !promise_method => {
-                let on_self = bases_only || (chain.head == "this" && chain.links.is_empty());
+                let on_self =
+                    bases_only || (chain.head == "this" && chain.links.is_empty());
                 if on_self && !self.in_own_class(c.site_byte, &class) {
                     return None;
                 }
-                f.cross?.inherited(self.facts, &class, file, tail, bases_only)
+                f.cross?
+                    .inherited(self.facts, &class, file, tail, bases_only)
             }
             _ => None,
         }
@@ -698,7 +702,12 @@ impl Follow<'_, '_> {
             return None;
         }
         let head = chain.head.as_str();
-        if self.ctx.binds.get(head).is_some_and(|b| b.class != Class::Internal) {
+        if self
+            .ctx
+            .binds
+            .get(head)
+            .is_some_and(|b| b.class != Class::Internal)
+        {
             return None;
         }
         if chain.new || (lang == "python" && head.starts_with(char::is_uppercase)) {
@@ -715,7 +724,12 @@ impl Follow<'_, '_> {
             }
             return cross.member(self.rv.facts, &owner, None, head, true);
         }
-        if self.rv.levels(at).iter().any(|&d| self.rv.has_param(d, head)) {
+        if self
+            .rv
+            .levels(at)
+            .iter()
+            .any(|&d| self.rv.has_param(d, head))
+        {
             return None;
         }
         cross.function_result(self.rv.facts, head)
@@ -831,7 +845,7 @@ impl Follow<'_, '_> {
                                 before.path.pop();
                                 holds_library_promise(&before)
                             });
-                    if (returns_data(self.rv.lang, &name) && !library_object)
+                    if (returns_data(self.rv.lang, &o.library, &name) && !library_object)
                         || !self.rv.left_tree(&name, span)
                     {
                         return None;
@@ -918,7 +932,7 @@ impl Follow<'_, '_> {
             && members.len() == 1
             && RECEIVER_DATA_FUNCTIONS.contains(&callee))
             || ((members.len() >= 2 || type_head)
-                && returns_data(lang, callee)
+                && returns_data(lang, &library, callee)
                 && !(members.len() == 1
                     && (is_receiver_typed_method(lang, &library, &chain.head, callee)
                         || js(lang) && returns_js_library_promise(&library, callee))))
@@ -1274,12 +1288,7 @@ impl Follow<'_, '_> {
 
     /// The value a field of an in-tree type holds: its declared type, or
     /// the one value every assignment of it in this file gives it.
-    fn own_field_value(
-        &mut self,
-        owner: &str,
-        field: &str,
-        depth: u32,
-    ) -> Option<Value> {
+    fn own_field_value(&mut self, owner: &str, field: &str, depth: u32) -> Option<Value> {
         if depth > MAX_DEPTH {
             return None;
         }
@@ -1338,6 +1347,19 @@ impl Follow<'_, '_> {
                 continue;
             }
             let v = self.binding_value(b, depth + 1)?;
+            // Python: a class attribute may only declare what an object's
+            // attribute holds (`payload = models.JSONField()`).
+            if rv.lang == "python"
+                && let Value::Lib(o) = &v
+                && rv.owner_at(b.byte).as_deref() != Some(owner)
+                && (o.path.last().is_some_and(|p| {
+                    cgg_core::stdlib::is_python_field_declaration(last_segment(p))
+                }) || self
+                    .cross
+                    .is_none_or(|c| c.declares_fields(rv.facts, owner, &o.library)))
+            {
+                return None;
+            }
             match &agreed {
                 None => agreed = Some(v),
                 Some(a) if *a == v => {}
@@ -1403,6 +1425,12 @@ impl Follow<'_, '_> {
                 }
                 return None;
             }
+            // An array (`Hub[]`, `Map<K, V>[]`) is the language's own.
+            if matches!(lang.as_str(), "java" | "javascript" | "typescript")
+                && t.ends_with(']')
+            {
+                return None;
+            }
             let outer = t.split(['<', '[']).next().unwrap_or("").trim();
             if outer.is_empty() || outer.contains(['(', '{', '|', ' ', ',']) {
                 return None;
@@ -1422,9 +1450,15 @@ impl Follow<'_, '_> {
                 Class::System => ExternalKind::System,
                 _ => ExternalKind::ThirdParty,
             };
+            let library = library_of(&lang, &b.module, b.class);
+            let exported = self.ctx.members.get(head).map_or(last, String::as_str);
+            let named = if segs.len() == 1 { exported } else { last };
+            if cgg_core::stdlib::is_receiver_opaque_type(&lang, &library, named) {
+                return None;
+            }
             return Some(Value::Lib(Origin {
                 kind,
-                library: library_of(&lang, &b.module, b.class),
+                library,
                 module: b.module.clone(),
                 evidence: ExternalEvidence::TypedReceiver,
                 path: vec![if segs.len() == 1 {
@@ -1615,9 +1649,9 @@ fn preserving_row<'o>(
     o: &'o Origin,
 ) -> Option<(&'static TypePreservingOperator, &'o str)> {
     let ty = last_segment(o.path.first()?);
-    let row = RECEIVER_TYPE_PRESERVING_OPERATORS.iter().find(|r| {
-        r.lang == lang && r.library == o.library && r.types.contains(&ty)
-    })?;
+    let row = RECEIVER_TYPE_PRESERVING_OPERATORS
+        .iter()
+        .find(|r| r.lang == lang && r.library == o.library && r.types.contains(&ty))?;
     o.path[1..]
         .iter()
         .all(|p| row.same_type_members.contains(&p.trim_end_matches("(…)")))
@@ -1982,13 +2016,14 @@ fn is_import_call(v: &str) -> bool {
 /// Whether a method's result is the program's data rather than another
 /// object of the library: an element or payload accessor (`q.get()`,
 /// `r.json()`, `resp.getBody()`).
-fn returns_data(lang: &str, name: &str) -> bool {
+fn returns_data(lang: &str, library: &str, name: &str) -> bool {
     if is_receiver_passthrough_method(lang, name) {
         return false;
     }
     if RECEIVER_ELEMENT_ACCESSORS.contains(&name)
         || RECEIVER_PAYLOAD_MEMBERS.contains(&name)
         || is_receiver_universal_method(lang, name)
+        || cgg_core::stdlib::is_library_element_accessor(lang, library, name)
     {
         return true;
     }

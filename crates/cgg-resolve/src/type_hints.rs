@@ -8056,7 +8056,8 @@ pub(crate) fn written_return_type<'a>(lang: &str, sig: &'a str) -> Option<&'a st
         let sig = sig.trim();
         let (open, _) = param_list_span(sig)?;
         let head = sig[..open].trim_end();
-        let name = head.rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))?;
+        let name =
+            head.rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))?;
         *param_words(head[..=name].trim_end())
             .iter()
             .rev()
@@ -8077,7 +8078,7 @@ pub(crate) fn written_return_type<'a>(lang: &str, sig: &'a str) -> Option<&'a st
                 .filter(|w| *w == stem)
                 .count()
                 > 1))
-    .then_some(ty)
+        .then_some(ty)
 }
 
 /// The class a Swift signature declares after its parameter list (`func

@@ -1071,7 +1071,9 @@ impl Pass {
             wildcards: BTreeSet::new(),
             narrowed: false,
             type_wildcards: Vec::new(),
-            tree_types: (lang == "java").then(|| self.tree.declared.get(lang)).flatten(),
+            tree_types: (lang == "java")
+                .then(|| self.tree.declared.get(lang))
+                .flatten(),
             imports: Vec::new(),
             c_headers: Vec::new(),
             default_imports: HashSet::new(),

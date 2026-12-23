@@ -75,6 +75,11 @@ pub(super) trait CrossFile {
         called: bool,
     ) -> Option<Value>;
 
+    /// Whether a class attribute of the Python class `class` made by
+    /// `library` may declare a field rather than hold the value: the class
+    /// extends that library, or something unknown.
+    fn declares_fields(&self, file: &FileFacts, class: &str, library: &str) -> bool;
+
     /// What the in-tree function `name` means in `file` declares it
     /// returns.
     fn function_result(&self, file: &FileFacts, name: &str) -> Option<Value>;
@@ -130,6 +135,10 @@ pub(super) struct Imported<'a> {
     hops: Cell<u32>,
     /// The tree's classes, for the methods they inherit.
     pub(super) classes: OnceCell<super::classes::Classes>,
+    /// The library class each method called on an in-tree class is
+    /// inherited from; the flag: called through `super`.
+    pub(super) inherited:
+        RefCell<HashMap<(super::classes::ClassKey, String, bool), Option<Origin>>>,
 }
 
 impl<'a> Imported<'a> {
@@ -155,6 +164,7 @@ impl<'a> Imported<'a> {
             active: RefCell::new(HashSet::new()),
             hops: Cell::new(0),
             classes: OnceCell::new(),
+            inherited: RefCell::new(HashMap::new()),
         }
     }
 
@@ -197,7 +207,11 @@ impl<'a> Imported<'a> {
 
     /// Run `f` one hop deeper, refusing past [`MAX_HOPS`] or a lookup
     /// already under way.
-    pub(super) fn hop<T>(&self, key: (FileId, String), f: impl FnOnce() -> Option<T>) -> Option<T> {
+    pub(super) fn hop<T>(
+        &self,
+        key: (FileId, String),
+        f: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
         if self.hops.get() >= MAX_HOPS || !self.active.borrow_mut().insert(key.clone()) {
             return None;
         }
@@ -579,6 +593,12 @@ impl CrossFile for Imported<'_> {
         called: bool,
     ) -> Option<Value> {
         self.class_member(self.class_at(file, class, at)?, name, called)
+    }
+
+    fn declares_fields(&self, file: &FileFacts, class: &str, library: &str) -> bool {
+        self.class_named(file, class)
+            .and_then(|k| self.outside_bases(&k, None, false))
+            .is_none_or(|bases| bases.iter().any(|o| o.library == library))
     }
 
     fn function_result(&self, file: &FileFacts, name: &str) -> Option<Value> {

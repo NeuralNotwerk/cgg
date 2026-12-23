@@ -35,10 +35,14 @@ pub(super) fn reads(lang: &str) -> bool {
 
 /// JavaScript and TypeScript classes extend one another.
 fn family(lang: &str) -> &str {
-    if lang == "typescript" { "javascript" } else { lang }
+    if lang == "typescript" {
+        "javascript"
+    } else {
+        lang
+    }
 }
 
-type ClassKey = (FileId, String);
+pub(super) type ClassKey = (FileId, String);
 
 struct Entry {
     bases: Vec<String>,
@@ -64,6 +68,11 @@ pub(super) struct Classes {
     derived: HashMap<(String, String), Vec<ClassKey>>,
     /// The members assigned in each file (`this.x = …`).
     assigned: HashMap<FileId, HashSet<String>>,
+    /// Functions no class holds, by file and name: their definitions'
+    /// indices in the file.
+    functions: HashMap<(FileId, String), Vec<usize>>,
+    /// Java: the package each single-type import names a class in.
+    imported: HashMap<(FileId, String), String>,
 }
 
 fn simple(qn: &str) -> &str {
@@ -147,11 +156,28 @@ impl Classes {
                 }
             }
             for (i, d) in f.definitions.iter().enumerate() {
-                let Some(owner) = owner_of(d) else { continue };
-                if let Some(e) = out.at.get_mut(&(f.file, simple(owner).to_string()))
-                    && e.qn == owner
-                {
-                    e.methods.entry(d.simple_name.clone()).or_default().push(i);
+                let owner = owner_of(d).unwrap_or("");
+                match out.at.get_mut(&(f.file, simple(owner).to_string())) {
+                    Some(e) => {
+                        if e.qn == owner {
+                            e.methods.entry(d.simple_name.clone()).or_default().push(i);
+                        }
+                    }
+                    None if d.is_nested_fn() || is_method(d.variant) => {}
+                    None => out
+                        .functions
+                        .entry((f.file, d.simple_name.clone()))
+                        .or_default()
+                        .push(i),
+                }
+            }
+            if f.language == "java" {
+                for i in f.imports.iter().filter(|i| i.kind == "import") {
+                    if let Some((package, name)) = i.path.rsplit_once('.') {
+                        out.imported
+                            .entry((f.file, name.to_string()))
+                            .or_insert_with(|| package.to_string());
+                    }
                 }
             }
             for b in f.receiver_bindings.iter().filter(|b| b.decl) {
@@ -179,8 +205,10 @@ impl Classes {
                 .collect();
             out.assigned.insert(f.file, assigned);
         }
-        let lang_of: HashMap<FileId, &str> =
-            facts.iter().map(|f| (f.file, f.language.as_str())).collect();
+        let lang_of: HashMap<FileId, &str> = facts
+            .iter()
+            .map(|f| (f.file, f.language.as_str()))
+            .collect();
         for (key, e) in &out.at {
             let lang = lang_of.get(&key.0).copied().unwrap_or("");
             if lang == "java" {
@@ -294,14 +322,12 @@ impl<'a> Imported<'a> {
                         .map(String::as_str)
                         .unwrap_or("")
                 };
-                let import = file.imports.iter().find(|i| {
-                    i.kind == "import"
-                        && i.path.rsplit('.').next() == Some(name)
-                });
-                let want = match import {
-                    Some(i) => i.path.strip_suffix(name)?.trim_end_matches('.'),
-                    None => file.packages.first().map(String::as_str).unwrap_or(""),
-                };
+                let want = classes
+                    .imported
+                    .get(&(file.file, name.to_string()))
+                    .or(file.packages.first())
+                    .map(String::as_str)
+                    .unwrap_or("");
                 let top = |id: &&FileId| {
                     let qn = &classes.at[&(**id, name.to_string())].qn;
                     qn == name
@@ -413,11 +439,12 @@ impl<'a> Imported<'a> {
 
     /// The library classes `start` extends, through its in-tree bases:
     /// `None` when a base on the way is unknown, or when a class on the
-    /// way (`start` included unless `bases_only`) declares `method`.
-    fn outside_bases(
+    /// way (`start` included unless `bases_only`) declares `method` or
+    /// answers for any.
+    pub(super) fn outside_bases(
         &self,
         start: &ClassKey,
-        method: &str,
+        method: Option<&str>,
         bases_only: bool,
     ) -> Option<Vec<Origin>> {
         let classes = self.classes();
@@ -432,12 +459,11 @@ impl<'a> Imported<'a> {
             if e.ambiguous || seen.len() > MAX_CLASSES {
                 return None;
             }
-            if !(bases_only && key == *start) && classes.declares(&key, method) {
-                return None;
-            }
-            // A class answering any attribute itself.
-            if e.methods.contains_key("__getattr__")
-                || e.methods.contains_key("__getattribute__")
+            if let Some(m) = method
+                && (!(bases_only && key == *start) && classes.declares(&key, m)
+                    // A class answering any attribute itself.
+                    || e.methods.contains_key("__getattr__")
+                    || e.methods.contains_key("__getattribute__"))
             {
                 return None;
             }
@@ -490,7 +516,32 @@ impl<'a> Imported<'a> {
         method: &str,
         bases_only: bool,
     ) -> Option<Origin> {
-        let mut found = self.outside_bases(class, method, bases_only)?.into_iter();
+        // `this.#m` is never inherited, and `Object`'s methods are the
+        // language's.
+        let lang = &self.by_file.get(&class.0)?.language;
+        if method.starts_with('#')
+            || cgg_core::stdlib::is_root_object_method(lang, method)
+        {
+            return None;
+        }
+        let key = (class.clone(), method.to_string(), bases_only);
+        if let Some(known) = self.inherited.borrow().get(&key) {
+            return known.clone();
+        }
+        let found = self.inherit(class, method, bases_only);
+        self.inherited.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    fn inherit(
+        &self,
+        class: &ClassKey,
+        method: &str,
+        bases_only: bool,
+    ) -> Option<Origin> {
+        let mut found = self
+            .outside_bases(class, Some(method), bases_only)?
+            .into_iter();
         let mut first = found.next()?;
         if found.any(|o| o.library != first.library || o.kind != first.kind)
             || (!bases_only && self.overridden_below(class, method))
@@ -516,7 +567,7 @@ impl<'a> Imported<'a> {
         while let Some(o) = outer {
             let k = (file.file, o);
             let Some(e) = classes.at.get(&k) else { break };
-            if !self.outside_bases(&k, method, false)?.is_empty() {
+            if !self.outside_bases(&k, Some(method), false)?.is_empty() {
                 return None;
             }
             outer = e.outer.clone();
@@ -541,7 +592,7 @@ impl<'a> Imported<'a> {
             }
             let e = classes.at.get(&key).filter(|e| !e.ambiguous)?;
             if let Some(ty) = e.results.get(name).filter(|_| called) {
-                return self.returned(key.0, ty.as_deref()?, false);
+                return self.returned(key.0, ty.as_deref()?, false, Some(&class));
             }
             // A TypeScript getter is read as the field it types.
             let typed_field = !called
@@ -550,7 +601,7 @@ impl<'a> Imported<'a> {
                     .get(&key.0)
                     .is_some_and(|a| a.contains(name));
             if let Some(defs) = e.methods.get(name).filter(|_| !typed_field) {
-                return self.result_of(key.0, defs, !called);
+                return self.result_of(key.0, defs, !called, Some(&class));
             }
             if classes
                 .assigned
@@ -583,14 +634,12 @@ impl<'a> Imported<'a> {
     /// is an `imported-receiver`.
     fn placed(&self, v: Value, at: FileId, from: FileId) -> Value {
         match v {
-            Value::Tree(t, None) => match self
-                .by_file
-                .get(&at)
-                .and_then(|f| self.class_named(f, &t))
-            {
-                Some((f, t)) => Value::Tree(t, Some(f)),
-                None => Value::Tree(t, Some(at)),
-            },
+            Value::Tree(t, None) => {
+                match self.by_file.get(&at).and_then(|f| self.class_named(f, &t)) {
+                    Some((f, t)) => Value::Tree(t, Some(f)),
+                    None => Value::Tree(t, Some(at)),
+                }
+            }
             Value::Lib(mut o) if at != from => {
                 o.evidence = ExternalEvidence::ImportedReceiver;
                 Value::Lib(o)
@@ -601,7 +650,13 @@ impl<'a> Imported<'a> {
 
     /// The value every one of `defs` of `file` declares it returns;
     /// `read`: only for a property or getter, which is read, not called.
-    fn result_of(&self, file: FileId, defs: &[usize], read: bool) -> Option<Value> {
+    fn result_of(
+        &self,
+        file: FileId,
+        defs: &[usize],
+        read: bool,
+        of: Option<&ClassKey>,
+    ) -> Option<Value> {
         let f = *self.by_file.get(&file)?;
         let mut ty: Option<&str> = None;
         let mut awaitable = false;
@@ -627,19 +682,29 @@ impl<'a> Imported<'a> {
                 return None;
             }
         }
-        self.returned(file, ty?, awaitable)
+        self.returned(file, ty?, awaitable, of)
     }
 
-    /// The value a callable of `file` declared to return `ty` hands back.
-    fn returned(&self, file: FileId, ty: &str, awaitable: bool) -> Option<Value> {
+    /// The value a callable of `file` declared to return `ty` hands back;
+    /// `of`: the class it was called on, which `Self` and `this` name.
+    fn returned(
+        &self,
+        file: FileId,
+        ty: &str,
+        awaitable: bool,
+        of: Option<&ClassKey>,
+    ) -> Option<Value> {
         let promised = ["Promise<", "PromiseLike<"]
             .iter()
             .find_map(|p| ty.strip_prefix(p)?.strip_suffix('>'));
         let awaitable = awaitable || promised.is_some();
+        let ty = promised.unwrap_or(ty).trim();
         let view = self.view(file)?;
-        let v = view
-            .rv
-            .declared_value(&view.ctx, promised.unwrap_or(ty).trim())?;
+        let own = matches!(ty.trim_matches('"'), "Self" | "this" | "typing.Self");
+        let v = match of {
+            Some((f, c)) if own => Value::Tree(c.clone(), Some(*f)),
+            _ => view.rv.declared_value(&view.ctx, ty)?,
+        };
         let v = match v {
             Value::Tree(..) => self.placed(v, file, file),
             v => v,
@@ -655,27 +720,18 @@ impl<'a> Imported<'a> {
     /// returns.
     pub(super) fn function_value(&self, file: &FileFacts, name: &str) -> Option<Value> {
         let named = |f: FileId, name: &str| -> Option<Value> {
-            let facts = self.by_file.get(&f)?;
-            let defs: Vec<usize> = facts
-                .definitions
-                .iter()
-                .enumerate()
-                .filter(|(_, d)| {
-                    d.simple_name == name
-                        && !d.is_nested_fn()
-                        && !owner_of(d).is_some_and(|o| {
-                            self.classes().at.contains_key(&(f, simple(o).to_string()))
-                        })
-                })
-                .map(|(i, _)| i)
-                .collect();
+            let defs = self.classes().functions.get(&(f, name.to_string()))?;
             // A redefinition or a second binding of the name.
             if defs.len() != 1 {
                 return None;
             }
-            self.result_of(f, &defs, false)
+            self.result_of(f, defs, false, None)
         };
-        if file.definitions.iter().any(|d| d.simple_name == name) {
+        if self
+            .classes()
+            .functions
+            .contains_key(&(file.file, name.to_string()))
+        {
             return named(file.file, name);
         }
         match file.language.as_str() {
@@ -708,13 +764,14 @@ fn is_property(lang: &str, d: &DefRecord) -> bool {
             let a = a.trim_start_matches('@');
             a.split('(').next().unwrap_or(a).ends_with("property")
         }),
-        "javascript" | "typescript" => d
-            .signature_hint
-            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-            .filter(|w| !w.is_empty())
-            .take_while(|w| *w != d.simple_name)
-            .last()
-            == Some("get"),
+        "javascript" | "typescript" => {
+            d.signature_hint
+                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                .filter(|w| !w.is_empty())
+                .take_while(|w| *w != d.simple_name)
+                .last()
+                == Some("get")
+        }
         _ => false,
     }
 }

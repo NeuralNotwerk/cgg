@@ -1517,12 +1517,14 @@ pub fn is_receiver_library_object_method(
     module: &str,
     name: &str,
 ) -> bool {
-    RECEIVER_LIBRARY_OBJECT_METHODS.iter().any(|(l, lib, names)| {
-        *l == lang
-            && names.contains(&name)
-            && (*lib == library
-                || module.strip_prefix(lib).is_some_and(|r| r.starts_with('.')))
-    })
+    RECEIVER_LIBRARY_OBJECT_METHODS
+        .iter()
+        .any(|(l, lib, names)| {
+            *l == lang
+                && names.contains(&name)
+                && (*lib == library
+                    || module.strip_prefix(lib).is_some_and(|r| r.starts_with('.')))
+        })
 }
 
 /// Methods of one type of a library whose result is that library's own
@@ -1549,7 +1551,10 @@ pub fn is_receiver_typed_method(
     RECEIVER_TYPED_METHODS
         .iter()
         .any(|(l, lib, types, methods)| {
-            *l == lang && *lib == library && types.contains(&ty) && methods.contains(&method)
+            *l == lang
+                && *lib == library
+                && types.contains(&ty)
+                && methods.contains(&method)
         })
 }
 
@@ -1626,6 +1631,141 @@ pub fn returns_js_library_promise(library: &str, callee: &str) -> bool {
 /// Whether `library` is one of `JS_PROMISE_LIBRARIES`.
 pub fn is_js_promise_library(library: &str) -> bool {
     JS_PROMISE_LIBRARIES.iter().any(|(lib, _)| *lib == library)
+}
+
+/// More of `RECEIVER_ELEMENT_ACCESSORS`, by library: methods whose result
+/// is what the program put in the container, or a string.
+const RECEIVER_LIBRARY_ELEMENT_ACCESSORS: &[(&str, &str, &[&str])] = &[(
+    "java",
+    "java.util",
+    &[
+        "getFirst",
+        "getLast",
+        "removeFirst",
+        "removeLast",
+        "pollFirst",
+        "pollLast",
+        "peekFirst",
+        "peekLast",
+        "takeFirst",
+        "takeLast",
+        "firstElement",
+        "lastElement",
+        "nextElement",
+        "previous",
+        "push",
+        "put",
+        "putIfAbsent",
+        "computeIfAbsent",
+        "computeIfPresent",
+        "compute",
+        "merge",
+        "replace",
+        "getKey",
+        "getValue",
+        "setValue",
+        "firstKey",
+        "lastKey",
+        "ceiling",
+        "floor",
+        "higher",
+        "ceilingKey",
+        "floorKey",
+        "higherKey",
+        "lowerKey",
+        "orElse",
+        "orElseGet",
+        "orElseThrow",
+        "getNow",
+        "resultNow",
+        "reduce",
+        "getProperty",
+        "setProperty",
+        "getString",
+        "getObject",
+        "group",
+        "nextLine",
+        "nextToken",
+    ],
+)];
+
+/// Whether `name` of a value of `library` hands back an element
+/// (`RECEIVER_LIBRARY_ELEMENT_ACCESSORS`).
+pub fn is_library_element_accessor(lang: &str, library: &str, name: &str) -> bool {
+    RECEIVER_LIBRARY_ELEMENT_ACCESSORS
+        .iter()
+        .any(|(l, lib, names)| *l == lang && *lib == library && names.contains(&name))
+}
+
+/// Methods every object of `lang` has, whichever class it extends: Java's
+/// `Object`. A class that extends a library's and calls one of them
+/// inherits it from the language.
+pub fn is_root_object_method(lang: &str, name: &str) -> bool {
+    lang == "java"
+        && (JVM_OBJECT_METHODS[..3].contains(&name)
+            || matches!(
+                name,
+                "getClass" | "notify" | "notifyAll" | "wait" | "clone" | "finalize"
+            ))
+}
+
+/// Names a library exports for annotations that say nothing of the class a
+/// value has: `Any` may be anything, `Self` is the class around it, a
+/// `TypedDict` is a `dict`, and SQLAlchemy's `Mapped[str]` reads as a
+/// `str`.
+const RECEIVER_OPAQUE_TYPES: &[(&str, &[&str], &[&str])] = &[
+    (
+        "python",
+        &["typing", "typing_extensions"],
+        &[
+            "Any",
+            "Self",
+            "ClassVar",
+            "Final",
+            "Annotated",
+            "Literal",
+            "LiteralString",
+            "TypeVar",
+            "Type",
+            "Callable",
+            "Union",
+            "Optional",
+            "Required",
+            "NotRequired",
+            "NoReturn",
+            "Never",
+            "TypedDict",
+        ],
+    ),
+    (
+        "python",
+        &["sqlalchemy"],
+        &["Mapped", "DynamicMapped", "WriteOnlyMapped"],
+    ),
+];
+
+/// Whether `ty` of `library` is one of `RECEIVER_OPAQUE_TYPES`.
+pub fn is_receiver_opaque_type(lang: &str, library: &str, ty: &str) -> bool {
+    RECEIVER_OPAQUE_TYPES.iter().any(|(l, libs, types)| {
+        *l == lang && libs.contains(&library) && types.contains(&ty)
+    })
+}
+
+/// Python: calls that declare a field of the class whose body holds them
+/// (`x = field(default_factory=list)`, `attr.ib()`, `Field(…)`,
+/// `Column(…)`): an object's attribute of that name is a plain value,
+/// never the declaration.
+pub fn is_python_field_declaration(callee: &str) -> bool {
+    // An object's many-to-many attribute is the relation's own manager.
+    if callee.ends_with("ManyToManyField") {
+        return false;
+    }
+    matches!(
+        callee,
+        "field" | "ib" | "attrib" | "mapped_column" | "relationship"
+    ) || ["Field", "Column", "Property"]
+        .iter()
+        .any(|suffix| callee.ends_with(suffix))
 }
 
 static JAVA_PACKAGES: &str = include_str!("stdlib/java_packages.txt");
