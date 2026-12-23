@@ -97,14 +97,20 @@ impl<'a> SwiftWalker<'a> {
             .filter(|n| n.kind() == "property_declaration")
         {
             let mut pc = prop.walk();
-            let Some(ty) = prop
+            let ty = match prop
                 .named_children(&mut pc)
                 .find(|n| n.kind() == "type_annotation")
-                .and_then(|a| a.child_by_field_name("name"))
-                .and_then(|t| super::field_type("swift", self.text(t), &params))
-            else {
-                continue;
+            {
+                Some(a) => a
+                    .child_by_field_name("name")
+                    .and_then(|t| super::field_type("swift", self.text(t), &params)),
+                // `let z = Zz()` names its type by its value.
+                None => prop
+                    .child_by_field_name("value")
+                    .and_then(|v| swift_value_type(v, self.source))
+                    .filter(|t| t.starts_with(char::is_uppercase)),
             };
+            let Some(ty) = ty else { continue };
             let mut nc = prop.walk();
             for pat in prop.children_by_field_name("name", &mut nc) {
                 if let Some(id) = pat.child_by_field_name("bound_identifier") {
@@ -200,6 +206,22 @@ impl<'a> SwiftWalker<'a> {
             "property_declaration" => {
                 self.record_local_type(node);
             }
+            "if_statement" | "guard_statement" => self.record_optional_bindings(node),
+            // `typealias G = F`.
+            "typealias_declaration" => {
+                let mut c = node.walk();
+                let names: Vec<Node> =
+                    node.children_by_field_name("name", &mut c).collect();
+                if let [alias, target] = names.as_slice()
+                    && let Some(replacement) =
+                        super::field_type("swift", self.text(*target), &[])
+                {
+                    let name = self.qn(self.text(*alias));
+                    self.facts
+                        .type_aliases
+                        .push(cgg_core::MacroAlias { name, replacement });
+                }
+            }
             _ => {}
         }
         self.walk_children(node);
@@ -232,44 +254,64 @@ impl<'a> SwiftWalker<'a> {
             .find(|n| n.kind() == "type_annotation")
             .and_then(|a| a.child_by_field_name("name"))
             .and_then(|t| super::field_type("swift", self.text(t), &[]));
-        let constructed = || {
+        let valued = || {
             let mut vc = node.walk();
             let v = node.children_by_field_name("value", &mut vc).next()?;
-            if v.kind() != "call_expression" {
-                return None;
-            }
-            let callee = v.named_child(0)?;
-            let ty = match callee.kind() {
-                "simple_identifier" => self.text(callee),
-                // `Svc.init(…)`
-                "navigation_expression" => {
-                    let target = callee.child_by_field_name("target")?;
-                    let suffix = callee
-                        .child_by_field_name("suffix")
-                        .and_then(|s| s.child_by_field_name("suffix"))?;
-                    if target.kind() != "simple_identifier" || self.text(suffix) != "init"
-                    {
-                        return None;
-                    }
-                    self.text(target)
-                }
-                _ => return None,
-            };
-            ty.starts_with(|c: char| c.is_ascii_uppercase())
-                .then(|| ty.to_string())
+            swift_value_type(v, self.source)
         };
-        let Some(type_name) = annotated.or_else(constructed) else {
-            return;
-        };
+        let type_name = annotated.or_else(valued);
         if var_name.is_empty() {
             return;
         }
+        // A global: this file's when `private`, else the whole module's
+        // (`cgg_resolve::member_types::share_swift_globals`), which also
+        // needs to know of one whose type is not readable.
+        if node.parent().is_some_and(|p| p.kind() == "source_file") {
+            let mut mc = node.walk();
+            let private = node
+                .named_children(&mut mc)
+                .filter(|n| n.kind() == "modifiers")
+                .any(|m| self.text(m).contains("private"));
+            let end_byte = if private {
+                self.source.len() as u32
+            } else {
+                u32::MAX
+            };
+            self.facts.module_types.push(cgg_core::ModuleType {
+                var_name,
+                type_name: type_name.unwrap_or_default(),
+                decl_byte: node.start_byte() as u32,
+                start_byte: 0,
+                end_byte,
+                mutable: false,
+            });
+            return;
+        }
+        let Some(type_name) = type_name else { return };
         self.facts.local_types.push(cgg_core::LocalType {
             var_name,
             type_name,
             scope_byte: node.start_byte() as u32,
             type_module: String::new(),
         });
+    }
+
+    /// `if let x = make() {`, `guard let x = Db.shared() else {`: each
+    /// name bound by the condition, typed by its value as a local's is.
+    fn record_optional_bindings(&mut self, node: Node) {
+        for (name, value) in crate::value_copies::optional_bindings(node) {
+            if let Some(v) = value
+                && let Some(type_name) = swift_value_type(v, self.source)
+            {
+                let var_name = self.text(name).to_string();
+                self.facts.local_types.push(cgg_core::LocalType {
+                    var_name,
+                    type_name,
+                    scope_byte: node.start_byte() as u32,
+                    type_module: String::new(),
+                });
+            }
+        }
     }
 
     /// Value positions, when the run records reference sites: a function
@@ -377,9 +419,14 @@ impl<'a> SwiftWalker<'a> {
         let is_static = node
             .children(&mut node.walk())
             .any(|c| c.kind() == "modifiers" && self.text(c).contains("static"));
+        let nested = super::nested_in_function(
+            node,
+            &["function_body"],
+            &["class_body", "enum_class_body", "protocol_body"],
+        );
         let variant = if is_static {
             DefVariant::StaticMethod
-        } else if self.scope.is_empty() {
+        } else if nested.is_some() || self.scope.is_empty() {
             DefVariant::FreeFunction
         } else {
             DefVariant::InherentMethod
@@ -403,6 +450,9 @@ impl<'a> SwiftWalker<'a> {
             base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
         });
+        if let (Some(block), Some(d)) = (nested, self.facts.definitions.last_mut()) {
+            super::mark_nested(d, block);
+        }
     }
 
     fn record_requirement(&mut self, node: Node) {
@@ -559,6 +609,13 @@ impl<'a> SwiftWalker<'a> {
             });
         }
     }
+}
+
+/// [`crate::receiver::value_type`], with `Svc.init(…)` read as the `Svc` it
+/// constructs.
+fn swift_value_type(value: Node, src: &[u8]) -> Option<String> {
+    let ty = crate::receiver::value_type("swift", value, src)?;
+    Some(ty.strip_suffix(".init()").map(str::to_string).unwrap_or(ty))
 }
 
 /// How many arguments a Swift call passes, for overload narrowing

@@ -344,7 +344,7 @@ impl MemberReach {
         d: &DefRecord,
         site: u32,
     ) -> bool {
-        if d.variant == DefVariant::Constructor {
+        if d.variant == DefVariant::Constructor || d.is_nested_fn() {
             return true;
         }
         // A function a macro defines (gtest `TEST_F(Fixture, Name)`, an
@@ -1461,6 +1461,24 @@ pub fn link_file_in(
                                 .strip_prefix(scope)
                                 .is_some_and(|r| r.starts_with('.')))
             });
+        }
+
+        // Scala, Swift, Dart: a function declared in another's body is
+        // called bare from inside that function only, where it hides
+        // everything of its name further out.
+        if candidates.iter().any(|(_, d)| d.is_nested_fn()) {
+            let bare = rref.receiver_hint.is_empty() && !rref.dot_call;
+            // The span the function is declared for, where the call is in it.
+            let around = |d: &DefRecord| {
+                d.nested_in
+                    .filter(|(a, b)| (*a..*b).contains(&rref.site_byte))
+                    .map(|(a, b)| b - a)
+            };
+            candidates.retain(|(_, d)| !d.is_nested_fn() || bare && around(d).is_some());
+            if let Some(nearest) = candidates.iter().filter_map(|(_, d)| around(d)).min()
+            {
+                candidates.retain(|(_, d)| around(d) == Some(nearest));
+            }
         }
 
         // A bare call through a parameter or local calls the value it

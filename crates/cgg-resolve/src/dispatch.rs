@@ -476,7 +476,7 @@ pub fn inheritance_fanout_named(
         if !INHERITANCE_LANGS.contains(&f.language.as_str()) {
             continue;
         }
-        for d in &f.definitions {
+        for d in f.definitions.iter().filter(|d| !d.is_nested_fn()) {
             let (Some(&id), Some(key)) = (
                 by_span.get(&(f.file, d.start_byte)),
                 hierarchy.def_key(f.file, d.start_byte),
