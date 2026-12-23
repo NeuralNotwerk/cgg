@@ -96,7 +96,8 @@ impl LanguagePlugin for CppPlugin {
         w.walk(tree.root_node());
         let mut out = facts;
         if ctx.reference_sites {
-            let got = super::c_values::collect(ctx, tree, source, true, true);
+            let mut got = super::c_values::collect(ctx, tree, source, true, true);
+            super::c_values::without_declared_names(&mut got.refs, &out.definitions);
             out.references.extend(got.refs);
             out.data_members = got.members;
             out.type_names = got.types;
@@ -243,6 +244,27 @@ impl<'a> CppWalker<'a> {
                 }
                 return;
             }
+            "lambda_expression" => {
+                self.record_lambda_params(node);
+                self.walk_children(node);
+                return;
+            }
+            "for_range_loop" => {
+                // `for (const Part& p : parts)`: `p` is a local.
+                self.record_local(node, node);
+                self.walk_children(node);
+                return;
+            }
+            "catch_clause" => {
+                if let Some(list) = node.child_by_field_name("parameters") {
+                    let mut c = list.walk();
+                    for p in list.named_children(&mut c) {
+                        self.record_local(p, list);
+                    }
+                }
+                self.walk_children(node);
+                return;
+            }
             "expression_statement" => {
                 // `TEST_CASE("adds") { … }`, `PHP_METHOD(C, m) { … }` at
                 // item position: the invocation heads a definition.
@@ -268,6 +290,7 @@ impl<'a> CppWalker<'a> {
             }
             "template_declaration" => {
                 // template<typename T> void foo() {} — unwrap to find the function inside
+                self.record_type_params(node);
                 self.walk_children(node);
                 return;
             }
@@ -278,7 +301,7 @@ impl<'a> CppWalker<'a> {
                 if node.kind() == "field_declaration" {
                     self.record_field(node);
                 } else {
-                    self.record_local(node);
+                    self.record_local(node, node);
                     self.record_constructions(node);
                 }
                 self.try_record_prototype(node);
@@ -367,6 +390,7 @@ impl<'a> CppWalker<'a> {
                     node.child_by_field_name("type"),
                 ) {
                     self.record_type_alias(
+                        node,
                         self.text(n).to_string(),
                         self.text(t).to_string(),
                     );
@@ -384,6 +408,7 @@ impl<'a> CppWalker<'a> {
                 ) && d.kind() == "type_identifier"
                 {
                     self.record_type_alias(
+                        node,
                         self.text(d).to_string(),
                         self.text(t).to_string(),
                     );
@@ -802,13 +827,14 @@ impl<'a> CppWalker<'a> {
     }
 
     /// `Kernel* kernel = new Kernel()` and other block/file declarations.
-    /// A function prototype has no variable name and is skipped.
-    fn record_local(&mut self, node: Node) {
+    /// A function prototype has no variable name and is skipped. `at` is
+    /// the node the locals table dates the declaration from.
+    fn record_local(&mut self, node: Node, at: Node) {
         let Some(raw) = node.child_by_field_name("type").map(|t| self.text(t)) else {
             return;
         };
         let (ty, pointee) = (nominal_type(raw), pointee_type(raw));
-        let scope_byte = node.start_byte() as u32;
+        let scope_byte = at.start_byte() as u32;
         if ty.is_none() && pointee.is_none() {
             // `auto t = make();`: the bare call's result, recorded as
             // `make()` for type propagation to read the callee's declared
@@ -836,7 +862,18 @@ impl<'a> CppWalker<'a> {
             return;
         }
         for declarator in declarator_fields(node) {
-            let Some(var_name) = variable_name(declarator, self.source) else {
+            // `Part p(a, b);` reads as a function declaration. In a
+            // function's body it is taken for the variable: a function
+            // declared there is never a receiver.
+            let vexing = || {
+                (declarator.kind() == "function_declarator" && in_function_body(node))
+                    .then(|| declarator.child_by_field_name("declarator"))
+                    .flatten()
+                    .filter(|name| name.kind() == "identifier")
+                    .map(|name| self.text(name).to_string())
+            };
+            let Some(var_name) = variable_name(declarator, self.source).or_else(vexing)
+            else {
                 continue;
             };
             if let Some(p) = pointee
@@ -861,14 +898,77 @@ impl<'a> CppWalker<'a> {
         }
     }
 
-    fn record_type_alias(&mut self, name: String, target: String) {
+    /// `[](Part x) { x.m(); }`: a lambda is no definition, so its typed
+    /// parameters are recorded with the span they are in scope over.
+    fn record_lambda_params(&mut self, node: Node) {
+        let Some(list) = node
+            .child_by_field_name("declarator")
+            .and_then(|d| d.child_by_field_name("parameters"))
+        else {
+            return;
+        };
+        let mut c = list.walk();
+        for p in list.named_children(&mut c) {
+            let (Some(raw), Some(declarator)) = (
+                p.child_by_field_name("type").map(|t| self.text(t)),
+                p.child_by_field_name("declarator"),
+            ) else {
+                continue;
+            };
+            let Some(name) = variable_name(declarator, self.source) else {
+                continue;
+            };
+            let pointee =
+                pointee_type(raw).filter(|_| !is_pointer_declarator(declarator));
+            let typed = [
+                (name.clone(), nominal_type(raw)),
+                (format!("{name}{DEREF_SUFFIX}"), pointee),
+            ];
+            for (name, ty) in typed {
+                self.facts.scoped_types.extend(ty.map(|type_name| {
+                    cgg_core::ScopedType {
+                        name,
+                        type_name,
+                        start_byte: node.start_byte() as u32,
+                        end_byte: node.end_byte() as u32,
+                    }
+                }));
+            }
+        }
+    }
+
+    /// `template <class T, typename... Rest>`: names that stand for types
+    /// this file does not say.
+    fn record_type_params(&mut self, node: Node) {
+        let Some(list) = node.child_by_field_name("parameters") else {
+            return;
+        };
+        let mut c = list.walk();
+        for p in list.named_children(&mut c) {
+            let name = declared_type_param(p).map(|n| self.text(n).to_string());
+            if let Some(name) = name
+                && !self.facts.cpp_type_params.contains(&name)
+            {
+                self.facts.cpp_type_params.push(name);
+            }
+        }
+    }
+
+    fn record_type_alias(&mut self, at: Node, name: String, target: String) {
         let target = target.split_whitespace().collect::<Vec<_>>().join(" ");
         if name.is_empty() || target.is_empty() || name == target {
             return;
         }
+        let mut scope = self.scope.join("::");
+        if in_function_body(at)
+            && let Some(f) = self.facts.definitions.last()
+        {
+            scope = format!("{scope}::{}()", f.simple_name);
+        }
         self.facts.type_aliases.push(MacroAlias {
             name,
             replacement: target,
+            scope,
         });
     }
 
@@ -1109,9 +1209,11 @@ impl<'a> CppWalker<'a> {
         {
             return;
         }
-        self.facts
-            .macro_aliases
-            .push(MacroAlias { name, replacement });
+        self.facts.macro_aliases.push(MacroAlias {
+            name,
+            replacement,
+            scope: String::new(),
+        });
     }
 
     fn record_include(&mut self, node: Node) {
@@ -1148,6 +1250,13 @@ impl<'a> CppWalker<'a> {
             // ever fire. A distinct kind keeps the two consumers apart.
             let path = self.text(path_node).trim_matches(['<', '>']).to_string();
             if !path.is_empty() {
+                if super::c_macro::conditional(node, self.source) {
+                    self.facts.c_macro_directives.push(
+                        cgg_core::facts::CMacroDirective::ConditionalInclude(
+                            node.start_byte() as u32,
+                        ),
+                    );
+                }
                 self.facts.imports.push(ImportRecord {
                     scope: None,
                     kind: "system-include".into(),
@@ -1816,6 +1925,24 @@ fn declarator_fields(node: Node) -> Vec<Node> {
         }
     }
     out
+}
+
+/// The name a template's type parameter declares (`class T = Default`).
+fn declared_type_param(p: Node) -> Option<Node> {
+    if !p.kind().contains("type_parameter") && !p.kind().starts_with("template_template")
+    {
+        return None;
+    }
+    p.child_by_field_name("name").or_else(|| {
+        let mut c = p.walk();
+        p.named_children(&mut c)
+            .filter(|n| n.kind() == "type_identifier" || n.kind().contains("parameter"))
+            .last()
+            .and_then(|n| match n.kind() {
+                "type_identifier" => Some(n),
+                _ => declared_type_param(n),
+            })
+    })
 }
 
 /// Collapse runs of whitespace in a preprocessor argument to a single
