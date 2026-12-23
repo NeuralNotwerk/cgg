@@ -903,12 +903,12 @@ Compatibility).
   Rake, Roda and Padrino blocks are such nodes too. The calls in a Dart local
   function move to its node.
 - **`--dead-code`** reports fewer false findings, PHP, C# and VHDL
-  especially. More roots can lift a project, C# and Dart ones especially, over the coverage
-  gate that withholds "reachable only from dead code" findings, which then
-  appear. The
-  `phpunit-vendor` and Behat tests are live but do not count toward that
-  gate. The framework coverage table counts the newly rooted JVM
-  constructors as entries of their rule, and shows a rule's own explanation,
+  especially. More roots can lift a project (seen in C# and Dart)
+  over the coverage gate that withholds "reachable only from dead code"
+  findings, which then appear. The `phpunit-vendor` and Behat tests are live
+  but do not count toward that gate. The framework coverage table counts the
+  newly rooted JVM constructors as entries of their rule, and shows a rule's
+  own explanation,
   where it has one, when the rule matched nothing.
 - **Scans outside a git repository.** A subdirectory or single file scanned
   outside any git repository no longer takes names from manifests or
