@@ -371,7 +371,7 @@ impl<'t> Reader<'_, 't> {
                 self.map(node, &verbs, &args, scope);
             }
             v if HTTP_VERBS.contains(&v) => {
-                self.map(node, &[name.clone()], &args, scope);
+                self.map(node, std::slice::from_ref(&name), &args, scope);
             }
             // A gem's grouping macro (`api_version module: "Api::V1" do`)
             // hands its `module:` to `scope`.
