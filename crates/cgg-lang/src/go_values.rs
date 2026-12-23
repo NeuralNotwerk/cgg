@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use cgg_core::{
     GoExpr, GoFacts, GoHead, GoReceiver, GoStep, GoType, GoValue, LocalBinding, ValueCopy,
 };
-use tree_sitter::{Node, Tree};
+use tree_sitter::{Node, Tree, TreeCursor};
 
 /// Steps recorded of one value (a long fluent chain).
 const MAX_STEPS: usize = 48;
@@ -36,8 +36,10 @@ pub fn collect(
         named: Vec::new(),
         out: GoFacts::default(),
         copies: Vec::new(),
+        inside: 0,
+        outer: 0,
     };
-    w.walk(tree.root_node());
+    w.walk(&mut tree.walk());
     (w.out, w.copies)
 }
 
@@ -49,6 +51,10 @@ struct Walker<'a> {
     named: Vec<(String, GoType)>,
     out: GoFacts,
     copies: Vec<ValueCopy>,
+    /// How many functions hold the node being walked.
+    inside: u32,
+    /// Where its parent starts (`Node::parent` descends from the root).
+    outer: u32,
 }
 
 impl<'a> Walker<'a> {
@@ -56,18 +62,21 @@ impl<'a> Walker<'a> {
         n.utf8_text(self.src).unwrap_or("").trim()
     }
 
-    fn walk(&mut self, node: Node) {
+    fn walk(&mut self, cursor: &mut TreeCursor) {
         let scope = self.named.len();
+        let node = cursor.node();
         match node.kind() {
             "function_declaration" | "method_declaration" | "func_literal" => {
                 self.function(node);
-                self.children(node);
+                self.inside += 1;
+                self.children(cursor);
+                self.inside -= 1;
                 self.named.truncate(scope);
                 return;
             }
             "method_elem" | "method_spec" => self.results(node),
             "type_spec" | "type_alias" => {
-                self.type_declaration(node);
+                self.type_declaration(node, cursor);
                 return;
             }
             "short_var_declaration" | "var_spec" => self.assigned(node),
@@ -77,20 +86,22 @@ impl<'a> Walker<'a> {
             "call_expression" => self.receiver(node),
             _ => {}
         }
-        self.children(node);
+        self.children(cursor);
     }
 
-    fn children(&mut self, node: Node) {
-        let mut cursor = node.walk();
+    fn children(&mut self, cursor: &mut TreeCursor) {
+        let at = cursor.node().start_byte() as u32;
         if cursor.goto_first_child() {
             loop {
                 if cursor.node().is_named() {
-                    self.walk(cursor.node());
+                    self.outer = at;
+                    self.walk(cursor);
                 }
                 if !cursor.goto_next_sibling() {
                     break;
                 }
             }
+            cursor.goto_parent();
         }
     }
 
@@ -221,7 +232,7 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn type_declaration(&mut self, spec: Node) {
+    fn type_declaration(&mut self, spec: Node, cursor: &mut TreeCursor) {
         let (Some(name), Some(ty)) = (
             spec.child_by_field_name("name"),
             spec.child_by_field_name("type"),
@@ -229,11 +240,7 @@ impl<'a> Walker<'a> {
             return;
         };
         let name = self.text(name).to_string();
-        let local = spec
-            .parent()
-            .and_then(|d| d.parent())
-            .is_some_and(|p| p.kind() != "source_file");
-        if local {
+        if self.inside > 0 {
             // One that names itself is not followed.
             self.named.push((name.clone(), GoType::Unknown));
             let at = self.named.len();
@@ -267,7 +274,7 @@ impl<'a> Walker<'a> {
             ty => self.out.underlying.push((name, ty)),
         }
         // An interface's methods.
-        self.children(ty);
+        self.children(cursor);
         self.named.truncate(at);
     }
 
@@ -441,14 +448,7 @@ impl<'a> Walker<'a> {
             .child_by_field_name("type")
             .map(|t| self.type_of(t))
             .filter(|t| *t != GoType::Unknown);
-        let package_level = node.kind() == "var_spec" && {
-            let mut p = node.parent();
-            while let Some(n) = p.filter(|n| n.kind().starts_with("var_")) {
-                p = n.parent();
-            }
-            p.is_some_and(|p| p.kind() == "source_file")
-        };
-        if package_level {
+        if self.inside == 0 {
             for (i, name) in names.iter().enumerate() {
                 let ty = declared.clone().or_else(|| {
                     let v = values.get(i).filter(|_| values.len() == names.len())?;
@@ -615,9 +615,7 @@ impl<'a> Walker<'a> {
         if name.kind() != "identifier" || text == "_" {
             return;
         }
-        let from = node
-            .start_byte()
-            .min(node.parent().map_or(0, |p| p.start_byte())) as u32;
+        let from = self.outer.min(node.start_byte() as u32);
         let at = name.start_byte() as u32;
         let Some(b) = self.binding(text, at, from, value_byte.min(at)) else {
             return;
