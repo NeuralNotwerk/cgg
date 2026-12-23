@@ -50,6 +50,8 @@ pub(crate) struct CsTypes<'a> {
     types: HashMap<String, Type>,
     /// Bare names some type of the tree has.
     stems: HashSet<String>,
+    /// The namespaces the tree declares, and those around them.
+    spaces: HashSet<String>,
     files: HashMap<FileId, &'a FileFacts>,
 }
 
@@ -146,6 +148,9 @@ impl<'a> CsTypes<'a> {
         for f in facts.iter().filter(|f| f.language == "csharp") {
             out.files.insert(f.file, f);
             let ns = file_scoped_namespace(f);
+            for p in f.packages.iter().map(String::as_str).chain([ns]) {
+                out.spaces.extend(outward(p).map(str::to_string));
+            }
             let dir = f.path.parent().map(PathBuf::from).unwrap_or_default();
             for c in &f.classes {
                 let path = join(ns, &c.class_qn);
@@ -173,7 +178,11 @@ impl<'a> CsTypes<'a> {
                     Named::One { .. } => {}
                     Named::Several(_) => open = true,
                     Named::Unknown => {
-                        open |= out.may_name(b);
+                        // A nested class may name a member type the class
+                        // around it inherits.
+                        let nested = around.len() > namespace_at(f, site).len();
+                        open |= out.may_name(b)
+                            && (nested || !out.opens_outside(f, site, b));
                     }
                 }
             }
@@ -282,6 +291,22 @@ impl<'a> CsTypes<'a> {
         dotted_name(written).is_some_and(|w| {
             self.stems.contains(w.rsplit('.').next().unwrap_or(&w))
         })
+    }
+
+    /// Whether `written`, a name no scope around byte `site` of `f`
+    /// declares, can be a type of a namespace opened there and not
+    /// declared in the tree.
+    fn opens_outside(&self, f: &FileFacts, site: u32, written: &str) -> bool {
+        let ns = namespace_at(f, site);
+        dotted_name(written).is_some_and(|w| !w.contains('.'))
+            && f.imports.iter().any(|i| {
+                i.kind == "using"
+                    && i.alias.is_empty()
+                    && i.scope.is_none_or(|(b, e)| b <= site && site < e)
+                    && !outward(if i.is_ambient() { "" } else { ns })
+                        .chain(std::iter::once(""))
+                        .any(|s| self.spaces.contains(&join(s, &i.path)))
+            })
     }
 
     fn named_from(&self, f: &FileFacts, site: u32, around: &str, written: &str) -> Named {
