@@ -452,17 +452,17 @@ other read alone reports it.
 State read outside the function that sets it is followed in three places,
 whatever order the functions run in: a module's global names (in Python also
 through `from m import NAME`), the fields one method of a class assigns and
-another method of the same class body reads, and functions stored under a
-key of a Python module's mapping, by any module (`HANDLERS["go"] = deliver`;
-a literal key calls that entry, any other key every entry). A field counts
-when a method assigns it the value itself or a plain conversion of it
+another method of the same class body reads, and functions stored under a key
+of a Python module's mapping, by any module (`HANDLERS["go"] = deliver`; a
+literal key calls that entry, any other key every entry). A field counts when
+a method assigns it the value itself or a plain conversion of it
 (`json.loads`, `JSON.parse`, `os.path.join`, …). An object that a constructor
 or an unresolved call makes of the value (`self.db = create_engine(url)`,
 `self.api = Client(url)`), or a member of one, does not: inside the function
-that made it, it stays tainted, but other methods read it clean. Handing `self` or `this` itself to a call does not carry what other
-methods left in it. Not followed: fields a base class, a subclass or
-another object sets, and a field set from a parameter whose value only some
-other caller supplies.
+that made it, it stays tainted, but other methods read it clean. Handing
+`self` or `this` itself to a call does not carry what other methods left in
+it. Not followed: fields a base class, a subclass or another object sets, and
+a field set from a parameter whose value only some other caller supplies.
 
 Control flow is not path-sensitive, access paths are read to
 three segments after the root (one built up across calls is bounded to four,
