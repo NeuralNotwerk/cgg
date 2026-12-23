@@ -1018,7 +1018,15 @@ impl Opener<'_> {
                 .sole(ps, |p| p.functions.contains_key(&v.name))
                 .map(|p| types.packages[p].functions[&v.name].clone())
         };
-        let value = if v.through.is_empty() {
+        // A function literal written there.
+        let named = v.through.is_empty() && v.name.starts_with("handler_at_");
+        let mut defs = self.facts.definitions.iter().filter(|_| named);
+        let minted = defs.find(|d| {
+            d.start_byte == v.site_byte && d.variant == cgg_core::DefVariant::NamedClosure
+        });
+        let value = if let Some(d) = minted {
+            Handler::Function(vec![(file, d.start_byte)])
+        } else if v.through.is_empty() {
             if bound {
                 return None;
             }

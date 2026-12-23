@@ -15,7 +15,8 @@
 //!   references.
 //! * **Function literals** — `f := func(…) {…}` is a callable named after
 //!   its variable; a literal handed to a registrar is minted as the
-//!   route's handler (`extract_inline_handler`). Any other literal's body
+//!   route's handler (`extract_inline_handler`), and so is one written into
+//!   a field a framework calls (`RunE: func(…) {…}`). Any other literal's body
 //!   belongs to the enclosing function.
 //! * **Imports** — `import_declaration` specs, including aliased
 //!   (`al "path"`), dot-imports (`. "path"`), and blank imports
@@ -312,24 +313,10 @@ impl<'a> Walker<'a> {
         };
         // `r.Match(methods, "/x", func(…) {…})`, `r.Method("GET", "/x",
         // func(…) {…})`: the path comes second.
-        let route =
-            super::registrar::path_argument(node, self.source).unwrap_or(route);
+        let route = super::registrar::path_argument(node, self.source).unwrap_or(route);
         for closure in super::registrar::inline_closures(node) {
             let line = (closure.start_position().row as u32) + 1;
-            let simple = format!("handler_at_{line}");
-            self.facts.definitions.push(cgg_core::DefRecord {
-                simple_name: simple.clone(),
-                qualified_name: format!("{}.{simple}", self.pkg),
-                variant: cgg_core::DefVariant::NamedClosure,
-                start_line: line,
-                end_line: (closure.end_position().row as u32) + 1,
-                start_byte: closure.start_byte() as u32,
-                end_byte: closure.end_byte() as u32,
-                signature_hint: super::extract_signature(self.text(closure)),
-                visibility: String::new(),
-                attributes: vec!["synthetic".to_string()],
-                ..Default::default()
-            });
+            let simple = self.mint_handler(closure);
             self.facts.references.push(cgg_core::RefRecord {
                 name: simple,
                 receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
@@ -341,6 +328,26 @@ impl<'a> Walker<'a> {
                 ..Default::default()
             });
         }
+    }
+
+    /// The node of a function literal a framework calls, `handler_at_<line>`.
+    fn mint_handler(&mut self, closure: Node) -> String {
+        let line = (closure.start_position().row as u32) + 1;
+        let simple = format!("handler_at_{line}");
+        self.facts.definitions.push(cgg_core::DefRecord {
+            simple_name: simple.clone(),
+            qualified_name: format!("{}.{simple}", self.pkg),
+            variant: cgg_core::DefVariant::NamedClosure,
+            start_line: line,
+            end_line: (closure.end_position().row as u32) + 1,
+            start_byte: closure.start_byte() as u32,
+            end_byte: closure.end_byte() as u32,
+            signature_hint: super::extract_signature(self.text(closure)),
+            visibility: String::new(),
+            attributes: vec!["synthetic".to_string()],
+            ..Default::default()
+        });
+        simple
     }
 
     /// Walks a function, method or function literal with its receiver
@@ -457,7 +464,9 @@ impl<'a> Walker<'a> {
 
     /// The names written into struct fields, in
     /// `FileFacts::field_values`: `RunE: run` of a `cobra.Command{…}`
-    /// literal, for a type of another package, and `cmd.RunE = run`.
+    /// literal, for a type of another package, and `cmd.RunE = run`. In a
+    /// field a framework calls, also what is written in place or handed to
+    /// a wrapper there (`RunE: wrap(run)`).
     fn record_field_values(&mut self, node: Node) {
         match node.kind() {
             "literal_value" => {
@@ -474,7 +483,8 @@ impl<'a> Walker<'a> {
                         && let (Some(key), Some(value)) = (part("key"), part("value"))
                         && key.kind() == "identifier"
                     {
-                        self.push_field_value(&owner, false, key, value);
+                        let calls = self.is_handler_field(&owner, key);
+                        self.push_field_value(&owner, false, key, value, calls, 0);
                     }
                 }
             }
@@ -499,8 +509,13 @@ impl<'a> Walker<'a> {
                             to.child_by_field_name("field"),
                         )
                     {
+                        let calls =
+                            matches!(value.kind(), "func_literal" | "call_expression")
+                                && self
+                                    .made_nearby(owner)
+                                    .is_some_and(|ty| self.is_handler_field(&ty, field));
                         let owner = self.text(owner).to_string();
-                        self.push_field_value(&owner, true, field, value);
+                        self.push_field_value(&owner, true, field, value, calls, 0);
                     }
                 }
             }
@@ -508,8 +523,84 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn push_field_value(&mut self, owner: &str, assigned: bool, field: Node, v: Node) {
+    /// Whether a framework calls what is written into `field` of `owner`,
+    /// a type (`cobra.Command`) or what makes a value (`echo.New()`).
+    fn is_handler_field(&self, owner: &str, field: Node) -> bool {
+        let Some((package, ty)) = owner.split_once('.') else {
+            return false;
+        };
+        let ty = (!ty.ends_with(')')).then_some(ty);
+        self.import_of(package).is_some_and(|path| {
+            cgg_core::frameworks::rules::is_go_handler_field(path, ty, self.text(field))
+        })
+    }
+
+    /// What a variable is, as its declaration earlier in the same function
+    /// writes it: `cobra.Command` of `cmd := &cobra.Command{…}` or of a
+    /// parameter, `echo.New()` of `e := echo.New()`.
+    fn made_nearby(&self, v: Node) -> Option<String> {
+        if v.kind() != "identifier" {
+            return None;
+        }
+        let name = self.text(v);
+        let mut at = v;
+        while let Some(p) = at.parent() {
+            let mut c = p.walk();
+            let before = p
+                .named_children(&mut c)
+                .filter(|n| n.end_byte() <= at.start_byte())
+                .filter(|n| n.kind() == "short_var_declaration")
+                .filter_map(|n| {
+                    let left = n.child_by_field_name("left")?;
+                    let first = Self::first_assigned(left)?;
+                    (self.text(first) == name).then_some(n)
+                });
+            if let Some(n) = before.last() {
+                let value = Self::first_value(n.child_by_field_name("right")?)?;
+                return self.package_made_type(value);
+            }
+            if let Some(params) = p.child_by_field_name("parameters") {
+                let mut c = params.walk();
+                for d in params.named_children(&mut c) {
+                    let mut nc = d.walk();
+                    if d.children_by_field_name("name", &mut nc)
+                        .any(|n| self.text(n) == name)
+                    {
+                        return self.declared_var_type(d.child_by_field_name("type")?);
+                    }
+                }
+            }
+            at = p;
+        }
+        None
+    }
+
+    /// `calls`: the framework calls this field.
+    fn push_field_value(
+        &mut self,
+        owner: &str,
+        assigned: bool,
+        field: Node,
+        v: Node,
+        calls: bool,
+        depth: u8,
+    ) {
         let (name, through) = match v.kind() {
+            "func_literal" if calls => {
+                let name = self.mint_handler(v);
+                self.push_handed(owner, assigned, field, v, name, String::new());
+                return;
+            }
+            // `RunE: wrap(run)`: the functions handed to the wrapper.
+            "call_expression" if calls && depth < 3 => {
+                if let Some(args) = v.child_by_field_name("arguments") {
+                    let mut c = args.walk();
+                    for a in args.named_children(&mut c) {
+                        self.push_field_value(owner, assigned, field, a, true, depth + 1);
+                    }
+                }
+                return;
+            }
             "identifier" => (v, ""),
             "selector_expression" => {
                 let (Some(operand), Some(name)) = (
@@ -522,13 +613,32 @@ impl<'a> Walker<'a> {
             }
             _ => return,
         };
+        let (name, through) = (self.text(name).to_string(), through.to_string());
+        self.push_handed(owner, assigned, field, v, name, through);
+    }
+
+    fn push_handed(
+        &mut self,
+        owner: &str,
+        assigned: bool,
+        field: Node,
+        v: Node,
+        name: String,
+        through: String,
+    ) {
+        // The line the name is on.
+        let line = if v.kind() == "selector_expression" {
+            v.end_position().row
+        } else {
+            v.start_position().row
+        };
         let value = cgg_core::FieldValue {
             owner: owner.to_string(),
             assigned,
             field: self.text(field).to_string(),
-            name: self.text(name).to_string(),
-            through: through.to_string(),
-            site_line: name.start_position().row as u32 + 1,
+            name,
+            through,
+            site_line: line as u32 + 1,
             site_byte: v.start_byte() as u32,
             targets: Vec::new(),
         };
@@ -1618,11 +1728,16 @@ impl<'a> Walker<'a> {
     /// package name the path implies (last element, a `.vN`/`/vN` major
     /// version and a `go-` prefix dropped).
     fn imports_bind(&self, name: &str) -> bool {
+        self.import_of(name).is_some()
+    }
+
+    /// The path of the import that binds `name` ([`Self::imports_bind`]).
+    fn import_of(&self, name: &str) -> Option<&str> {
         self.facts
             .imports
             .iter()
             .filter(|i| i.kind == "import")
-            .any(|i| {
+            .find(|i| {
                 let alias = i.alias.trim();
                 if !alias.is_empty() {
                     return alias == name;
@@ -1645,6 +1760,7 @@ impl<'a> Walker<'a> {
                 }
                 last == name || last.strip_prefix("go-") == Some(name)
             })
+            .map(|i| i.path.trim())
     }
 
     fn ref_from_call(&mut self, node: Node) -> Option<RefRecord> {

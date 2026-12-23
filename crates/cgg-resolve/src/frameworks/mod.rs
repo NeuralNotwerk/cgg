@@ -3935,9 +3935,7 @@ impl GoReceivers {
             let mut sites: HashMap<String, Vec<GoReceiverSite>> = f
                 .references
                 .iter()
-                .filter(|r| {
-                    r.receiver_hint == VALUE_REF_HINT && r.context.contains('.')
-                })
+                .filter(|r| r.receiver_hint == VALUE_REF_HINT && r.context.contains('.'))
                 .map(|r| (last_segment(&r.context).to_string(), Vec::new()))
                 .collect();
             if sites.is_empty() {

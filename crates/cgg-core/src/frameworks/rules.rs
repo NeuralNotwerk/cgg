@@ -34921,6 +34921,26 @@ pub fn fields_for(id: &str, language: &str) -> &'static [&'static str] {
         .map_or(NONE, |(_, _, x)| *x)
 }
 
+/// Whether a Go framework calls what is written into `field` of `ty`, a
+/// type of the package `path`; `None` for a type not known.
+pub fn is_go_handler_field(path: &str, ty: Option<&str>, field: &str) -> bool {
+    HANDLER_FIELDS.iter().any(|(id, language, fields)| {
+        *language == "go"
+            && fields.iter().any(|f| {
+                f.split_once('.')
+                    .is_some_and(|(t, n)| n == field && ty.is_none_or(|ty| ty == t))
+            })
+            && SPECS.iter().any(|s| {
+                s.id == *id
+                    && s.language == "go"
+                    && s.detect.iter().any(|d| {
+                        path.strip_prefix(d)
+                            .is_some_and(|r| r.is_empty() || r.starts_with(['/', '.']))
+                    })
+            })
+    })
+}
+
 /// `(id, language, fields)`.
 const HANDLER_FIELDS: &[(&str, &str, &[&str])] = &[
     (
@@ -37067,13 +37087,16 @@ pub fn go_receiver_is_anothers(id: &str, verb: &str, path: &str) -> bool {
         SPECS.iter().filter(|s| s.language == "go").collect()
     });
     let mut go = GO.iter();
-    !go.clone().any(|s| s.id == id && (s.detect.is_empty() || of(s)))
+    !go.clone()
+        .any(|s| s.id == id && (s.detect.is_empty() || of(s)))
         && go.any(|s| {
             s.id != id
                 && of(s)
                 && s.registrars.iter().any(|r| {
                     let r = super::split_registrar_slot(r).0;
-                    r.rsplit('.').next().is_some_and(|v| v.eq_ignore_ascii_case(verb))
+                    r.rsplit('.')
+                        .next()
+                        .is_some_and(|v| v.eq_ignore_ascii_case(verb))
                 })
         })
 }
