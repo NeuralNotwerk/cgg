@@ -1751,15 +1751,17 @@ pub fn is_receiver_opaque_type(lang: &str, library: &str, ty: &str) -> bool {
     })
 }
 
+/// Python: a field declaration whose attribute, read on an object, is the
+/// library's own relation manager (Django's `ManyToManyField`).
+pub fn is_python_relation_field(callee: &str) -> bool {
+    callee.ends_with("ManyToManyField")
+}
+
 /// Python: calls that declare a field of the class whose body holds them
 /// (`x = field(default_factory=list)`, `attr.ib()`, `Field(…)`,
 /// `Column(…)`): an object's attribute of that name is a plain value,
 /// never the declaration.
 pub fn is_python_field_declaration(callee: &str) -> bool {
-    // An object's many-to-many attribute is the relation's own manager.
-    if callee.ends_with("ManyToManyField") {
-        return false;
-    }
     matches!(
         callee,
         "field" | "ib" | "attrib" | "mapped_column" | "relationship"

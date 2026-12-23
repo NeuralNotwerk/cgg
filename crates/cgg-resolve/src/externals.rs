@@ -2004,7 +2004,27 @@ impl Pass {
             followed = Some(o.path);
             found = Some((o.kind, o.library, o.module, o.evidence));
         }
-        if found.is_none() && !qual.is_empty() && !head.is_empty() {
+        let mut opaque = false;
+        // A receiver typed with an annotation that names no class
+        // (`a: Any`): nothing here says whose the method is.
+        if found.is_none()
+            && lang == "python"
+            && (rewritten
+                || r.is_some_and(|r| {
+                    r.typed_receiver || r.weak_receiver_type || r.retyped_receiver
+                }))
+        {
+            let bound = ctx.binds.get(&head).filter(|b| b.class != Class::Internal);
+            let library =
+                bound.map_or("typing".into(), |b| library_of(lang, &b.module, b.class));
+            let named = match bound {
+                Some(b) if b.module_binding => qual.rsplit('.').next().unwrap_or(&qual),
+                _ => ctx.members.get(&head).map_or(head.as_str(), String::as_str),
+            };
+            opaque = stdlib::is_receiver_opaque_type(lang, &library, named);
+            left_library = opaque;
+        }
+        if found.is_none() && !left_library && !qual.is_empty() && !head.is_empty() {
             if let Some(b) = ctx.binds.get(&head)
                 && b.class != Class::Internal
                 && !ctx.head_shadowed.contains(&c.site_byte)
@@ -2447,6 +2467,7 @@ impl Pass {
         // name says standard library, not the head's.
         if found.is_none()
             && bucket_stdlib
+            && !opaque
             && !ctx.head_shadowed.contains(&c.site_byte)
             && (!left_library
                 || stdlib::stdlib_names(lang).is_some_and(|s| s.contains(name.as_str())))

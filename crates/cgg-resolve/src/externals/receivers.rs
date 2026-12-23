@@ -1416,16 +1416,23 @@ impl Follow<'_, '_> {
                 continue;
             }
             let v = self.binding_value(b, depth + 1)?;
+            let declares = |is: &dyn Fn(&str) -> bool| match &v {
+                Value::Lib(o) => o
+                    .path
+                    .last()
+                    .is_some_and(|p| is(last_segment(p).trim_end_matches("(…)"))),
+                _ => false,
+            };
             // Python: a class attribute may only declare what an object's
             // attribute holds (`payload = models.JSONField()`).
             if rv.lang == "python"
                 && let Value::Lib(o) = &v
                 && rv.owner_at(b.byte).as_deref() != Some(owner)
-                && (o.path.last().is_some_and(|p| {
-                    cgg_core::stdlib::is_python_field_declaration(last_segment(p))
-                }) || self
-                    .cross
-                    .is_none_or(|c| c.declares_fields(rv.facts, owner, &o.library)))
+                && !declares(&cgg_core::stdlib::is_python_relation_field)
+                && (declares(&cgg_core::stdlib::is_python_field_declaration)
+                    || self
+                        .cross
+                        .is_none_or(|c| c.declares_fields(rv.facts, owner, &o.library)))
             {
                 return None;
             }
