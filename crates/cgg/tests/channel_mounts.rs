@@ -193,6 +193,8 @@ function a2(req, res) {}
 function b1(req, res) {}
 app.get('/audit/agent/:id', a1);
 app.get('/audit/verify/agent/:id', a2);
+function x(req, res) {}
+app.get('/audit/:a/x/:b', x);
 app.get('/spaces', b1);
 ";
     check(
@@ -206,11 +208,17 @@ const OTHER = 'https://api.other.com';
 export function c1(id: string) { return fetch(`${BASE}/agent/${id}`); }
 export function c2() { return fetch(`${API}/spaces`); }
 export function c3(id: string) { return fetch(`${OTHER}/audit/agent/${id}`); }
+export function c5(id: string) { return fetch(AGENT + id); }
+export function c6(id: string) { return fetch(AUDIT + '/' + id + '/x/' + id); }
+export function c7(id: string) { return fetch(AUDITS + id + '/x/' + id); }
+const AGENT = '/audit/agent/';
+const AUDITS = '/audit/';
+const AUDIT = '/audit';
 export function c4(BASE: string, id: string) { return fetch(`${BASE}/agent/${id}`); }
 ",
             ),
         ],
-        &["c1 -> a2", "c2 -> b1"],
+        &["c1 -> a2", "c2 -> b1", "c5 -> a1", "c6 -> x", "c7 -> x"],
     );
 }
 

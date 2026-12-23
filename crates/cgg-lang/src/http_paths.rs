@@ -82,21 +82,41 @@ impl<'a> Constants<'a> {
         out
     }
 
-    /// What the first part of `expr` stands for, when that part is a name
-    /// this file gives one value (`BASE` of `` `${BASE}/x` `` and
-    /// `BASE + "/x"`): its text, `{}` standing for an unknown part before
-    /// it. A default (`process.env.API || "http://localhost:80"`) is the
-    /// value the file writes.
+    /// What the names `expr` starts with stand for (`BASE` of
+    /// `` `${BASE}/x` `` and `BASE + "/x"`, `BASE + id` of
+    /// `BASE + id + "/x"`), when the file gives the first one value: its
+    /// text, `{}` standing for each unknown part. A default
+    /// (`process.env.API || "http://localhost:80"`) is the value the file
+    /// writes.
     pub(crate) fn base(&self, expr: &str, at: usize) -> Option<String> {
-        let first = split(expr, self.concatenation()).first()?.trim();
-        let name = match literal(first, self.language) {
-            Some(parts) => match parts.into_iter().next()? {
-                Piece::Unknown(Some(name)) => name,
-                _ => return None,
-            },
-            None => name_of(first)?,
-        };
-        let value = self.value(&name, at)?;
+        let mut names = Vec::new();
+        'terms: for term in split(expr, self.concatenation()) {
+            let term = term.trim();
+            let parts = literal(term, self.language)
+                .unwrap_or_else(|| vec![Piece::Unknown(name_of(term))]);
+            for part in parts {
+                match part {
+                    Piece::Text(t) if t.is_empty() => {}
+                    Piece::Text(_) => break 'terms,
+                    Piece::Unknown(name) => names.push(name),
+                }
+            }
+        }
+        let mut out = String::new();
+        for (i, name) in names.into_iter().enumerate() {
+            match name.and_then(|n| self.written(&n, at)) {
+                Some(v) => out.push_str(&v),
+                None if i == 0 => return None,
+                None if out.ends_with("{}") => {}
+                None => out.push_str("{}"),
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// The text of the constant `name`, a default counted as its value.
+    fn written(&self, name: &str, at: usize) -> Option<String> {
+        let value = self.value(name, at)?;
         let written = ["||", "??", " or ", "?:"]
             .iter()
             .fold(value.as_str(), |v, op| {
