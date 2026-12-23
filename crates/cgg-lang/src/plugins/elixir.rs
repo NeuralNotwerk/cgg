@@ -965,6 +965,7 @@ impl<'a> ElixirWalker<'a> {
             kwargs: Vec::new(),
             arity: None,
             value_ref: false,
+            constructs: false,
             paren_less: false,
             typed_receiver: false,
             weak_receiver_type: false,

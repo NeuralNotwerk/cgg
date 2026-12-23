@@ -30,7 +30,7 @@ fn run(files: &[(&str, &str)], args: &[&str]) -> serde_json::Value {
 }
 
 /// Every edge as `caller -> callee confidence`, `::` written as `.`.
-fn edges(files: &[(&str, &str)]) -> BTreeSet<String> {
+pub(crate) fn edges(files: &[(&str, &str)]) -> BTreeSet<String> {
     let doc = run(files, &["-t", "json", "--no-entry-nodes"]);
     let name = |id: &serde_json::Value| -> String {
         doc["callables"][id.as_str().unwrap_or_default()]["qualified_name"]
@@ -54,7 +54,7 @@ fn edges(files: &[(&str, &str)]) -> BTreeSet<String> {
 }
 
 /// Dead findings: qualified name (`::` as `.`) to confidence.
-fn dead(files: &[(&str, &str)]) -> BTreeMap<String, String> {
+pub(crate) fn dead(files: &[(&str, &str)]) -> BTreeMap<String, String> {
     let doc = run(
         files,
         &[

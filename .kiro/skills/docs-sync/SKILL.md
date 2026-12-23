@@ -85,7 +85,7 @@ grep -c 'register(' crates/cgg-lang/src/plugins.rs
 
 # Benchmark corpus size — parse the array, don't count quoted lines.
 # `grep -c '^    "' scripts/benchmark.sh` counts APPS and everything
-# else too (566), not the 51 REPOS entries (50 languages plus the
+# else too, not the 51 REPOS entries (50 languages plus the
 # combined `xv6 (c+asm)` row).
 python3 -c 'import re;t=open("scripts/benchmark.sh").read();m=re.search(r"REPOS=\(\s*\n(.*?)\n\)",t,re.S);print(sum(1 for l in m.group(1).splitlines() if l.strip().startswith(chr(34))))'
 
@@ -102,8 +102,8 @@ README rots.
 
 ## What `docs-check.py` already gates
 
-Don't hand-verify these; run the script. It is the last step of the
-pre-commit hook, and it enforces:
+Don't hand-verify these; run the script. The pre-commit hook runs it
+too. It enforces:
 
 0. `REPOS` in `benchmark.sh` covers exactly the same languages as
    `ENTRIES` in `update-readme-stats.sh`.

@@ -29,6 +29,7 @@ use cgg_core::{
     ids::{CallableId, ResolverId},
 };
 
+use crate::class_scope::OUTSIDE_BASE;
 use crate::names::owner_from_qn;
 
 /// Produce declaration → implementation fan-out edges for every trait
@@ -304,31 +305,52 @@ pub(crate) struct ClassHierarchy {
 
 impl ClassHierarchy {
     pub(crate) fn build(facts: &[FileFacts]) -> Self {
+        Self::build_with(facts, None)
+    }
+
+    /// [`Self::build`], with a base that names a type outside the tree
+    /// marked ([`OUTSIDE_BASE`]) where the tree declares an unrelated class
+    /// of its name.
+    pub(crate) fn build_scoped(graph: &Graph, facts: &[FileFacts]) -> Self {
+        let vocab = crate::heads::WorkspaceVocab::build(graph, facts);
+        let links = crate::class_scope::BaseLinks::read(facts, &vocab);
+        Self::build_with(facts, links.as_ref())
+    }
+
+    fn build_with(
+        facts: &[FileFacts],
+        links: Option<&crate::class_scope::BaseLinks>,
+    ) -> Self {
         let mut bases: HashMap<(String, String), Vec<String>> = HashMap::new();
         let mut declared: std::collections::HashSet<(String, String)> =
             std::collections::HashSet::new();
-        let mut add = |lang: &str, owner: &str, list: &[String]| {
-            let slot = bases
-                .entry((lang.to_string(), owner.to_string()))
-                .or_default();
-            for b in list {
-                let s = type_stem(b);
-                // Keep a base whose short name IS the owner's
-                // (`class Container extends Impl::Container`): it is a
-                // different class, and dropping it ends the chain.
-                if is_inheritable_base(s)
-                    && (s != owner || lang == "ql")
-                    && !slot.iter().any(|x| x == s)
-                {
-                    slot.push(s.to_string());
+        let mut add =
+            |lang: &str, file: cgg_core::FileId, owner: &str, list: &[String]| {
+                let slot = bases
+                    .entry((lang.to_string(), owner.to_string()))
+                    .or_default();
+                for b in list {
+                    let s = type_stem(b);
+                    // Keep a base whose short name IS the owner's
+                    // (`class Container extends Impl::Container`): it is a
+                    // different class, and dropping it ends the chain.
+                    if is_inheritable_base(s)
+                        && (s != owner || lang == "ql")
+                        && !slot.iter().any(|x| x == s)
+                    {
+                        if links.is_some_and(|l| l.is_outside(file, b)) {
+                            slot.push(format!("{OUTSIDE_BASE}{s}"));
+                        } else {
+                            slot.push(s.to_string());
+                        }
+                    }
                 }
-            }
-        };
+            };
         for f in facts {
             for (class, list) in objc_class_records(f) {
                 if looks_like_type(&class) {
                     declared.insert(("objc".to_string(), class.clone()));
-                    add("objc", &class, &list);
+                    add("objc", f.file, &class, &list);
                 }
             }
             if !INHERITANCE_LANGS.contains(&f.language.as_str()) {
@@ -344,7 +366,7 @@ impl ClassHierarchy {
                     continue;
                 }
                 declared.insert((f.language.clone(), name.to_string()));
-                add(&f.language, name, &c.base_types);
+                add(&f.language, f.file, name, &c.base_types);
             }
             for d in &f.definitions {
                 let Some(owner) = owner_from_qn(&d.qualified_name) else {
@@ -358,7 +380,7 @@ impl ClassHierarchy {
                 if !d.base_types.is_empty()
                     && !CLASS_RECORDS_ARE_EXACT.contains(&f.language.as_str())
                 {
-                    add(&f.language, owner, &d.base_types);
+                    add(&f.language, f.file, owner, &d.base_types);
                 }
             }
         }

@@ -17,7 +17,7 @@ work. Step 4 is the upstream offer, and has rules of its own.
 
 ## Step 0 — read the coverage table first
 
-cgg ships a built-in rule table (about 710 rule ids across 40
+cgg ships a built-in rule table (about 700 rule ids across 40
 languages, test harnesses and agent/MCP tool SDKs
 included), and **tells you which ones it
 recognised in your tree**.
@@ -58,7 +58,7 @@ Three outcomes, three different jobs:
   and cannot enumerate it. This is your case. The indented reason under
   each name is the rule's own `gap` prose, and it says whether a rule
   can fix it or whether the routes live somewhere cgg cannot read
-  (Next.js file-system routing, Blazor `.razor` markup). The reason
+  (Vue single-file components, Blazor `.razor` markup). The reason
   `detected, but no entry point matched its rules` means something
   different — see Step 3.
 - **Not listed at all** — an in-house framework, or one cgg has never

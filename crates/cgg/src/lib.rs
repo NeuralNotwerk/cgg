@@ -1401,7 +1401,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     };
     // Dart, Scala, Swift: `let x = Db.shared()` is what `shared` returns.
     let swift_aliases = cgg_resolve::type_hints::swift_type_alias_index(&all_facts);
-    cgg_resolve::member_types::settle_type_members(&mut all_facts, &swift_aliases);
+    cgg_resolve::member_types::settle_type_members(
+        &graph,
+        &mut all_facts,
+        &swift_aliases,
+    );
     cgg_resolve::member_types::settle_scala_applies(&mut all_facts);
     cgg_resolve::member_types::share_swift_globals(&mut all_facts);
     let return_types_owned: HashMap<(String, String), String> = {
@@ -1598,9 +1602,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     );
     let linked: Vec<LinkRow> = {
         let _s = cgg_core::profile::span("resolve::intra-file-parallel");
-        let cpp_tables = cgg_resolve::cpp_scope::CppTables::build(&all_facts, |f, i| {
-            def_ids.get(&(f.file, i as u32)).copied()
-        });
+        let cpp_bases = cgg_resolve::cpp_scope::CppBases::build(&all_facts);
+        let cpp_tables =
+            cgg_resolve::cpp_scope::CppTables::build(&all_facts, &cpp_bases, |f, i| {
+                def_ids.get(&(f.file, i as u32)).copied()
+            });
         let cpp = cgg_resolve::cpp_scope::CppScope {
             graph: &graph,
             tables: &cpp_tables,

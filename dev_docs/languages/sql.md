@@ -238,20 +238,14 @@ Body attributes (fixture `sql1`, `sql4`):
 
 ## 16. Known gaps & limitations
 
-1. Bare cross-file calls never bind, even to a single candidate (§04).
-2. A written schema is not checked across files; a mismatched schema
-   binds every same-named procedure at medium (§04).
-3. Calls to overloaded functions are dropped with no audit record (§03).
-4. Trigger actions (`EXECUTE PROCEDURE|FUNCTION f()`) give no edge and a
-   spurious external record named `PROCEDURE`/`FUNCTION` (§03).
-5. Triggers and procedures are not roots; dead-code findings are mostly
+1. Procedures are not roots; dead-code findings are mostly
    withheld for lack of roots (§10, §12).
-6. No tSQLt rule; bracketed test names with spaces are not test roots
+2. No tSQLt rule; bracketed test names with spaces are not test roots
    (§11).
-7. `CALL SYSPROC.ADMIN_CMD` does not mark `admin-command` (§15).
-8. Calls from application code (JDBC, ORMs) are not linked; only
+3. `CALL SYSPROC.ADMIN_CMD` does not mark `admin-command` (§15).
+4. Calls from application code (JDBC, ORMs) are not linked; only
    embedded-SQL `EXEC SQL CALL` is (§09).
-9. Not fuzzed; no size cap for large scripts (§01).
+5. Not fuzzed; no size cap for large scripts (§01).
 
 ## Summary scorecard
 
@@ -259,17 +253,17 @@ Body attributes (fixture `sql1`, `sql4`):
 | --- | --- | --- |
 | 01. Detection & parsing | full | `.sql`/`.db2`/`.sqlsp`; token grammar never fails |
 | 02. Callables extracted | full | procedures, functions, triggers in four dialects; schema kept |
-| 03. Call-site forms | partial | `CALL`/`EXEC`/`PERFORM`/`f()`; trigger actions and overloaded calls lost |
-| 04. Imports & module resolution | minimal | in-file and case-settled qualified calls; bare cross-file calls unresolved; schema unchecked |
+| 03. Call-site forms | partial | `CALL`/`EXEC`/`PERFORM`/`f()`; trigger actions |
+| 04. Imports & module resolution | partial | bare and qualified calls across files; a written schema is respected |
 | 05. Type inference & receiver typing | n/a | no receivers |
-| 06. Inheritance, dispatch & overloading | none | overloads extracted but calls to them dropped |
+| 06. Inheritance, dispatch & overloading | partial | overloads narrow by argument count; the rest are medium |
 | 07. Scoping & shadowing | n/a | variables are sigiled and never callees |
 | 08. Macros, preprocessor & codegen | n/a | none read |
 | 09. FFI & cross-language links | partial | embedded SQL hosts only |
-| 10. Frameworks & entry points | none | no rules; triggers not entries |
+| 10. Frameworks & entry points | none | no rules |
 | 11. Test harness entries | none | only the generic `test_*` name rule |
-| 12. Dead-code analysis | minimal | analyzable but no roots; most findings withheld |
+| 12. Dead-code analysis | minimal | analyzable; triggers are the only roots; most findings withheld |
 | 13. Builtins & stdlib tables | full | 302-name table, system schemas dropped |
-| 14. Confidence & certainty | partial | high in-file; schema-mismatch copies at medium |
+| 14. Confidence & certainty | partial | high in-file; bare cross-file calls medium |
 | 15. Dynamic use & reflection | partial | `dynamic-sql`, `:parameter`, `shell-command`; `admin-command` only on the `f()` form |
 | 16. Known gaps & limitations | n/a | see list |

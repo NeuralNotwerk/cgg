@@ -18,13 +18,13 @@ Fixtures used below live in `<scratch>/parity/java/f1` … `f9`. They were run w
 - **Grammar**: one grammar, `tree-sitter-java` 0.23 (Cargo.toml:92, java.rs:31). There is no `ts_language_for` override. Parser smoke test: parser.rs:154 `("java", b"class A { void m() {} }")`.
 - **Re-parse/fallback**: none. A file with parse errors is still extracted. There is no blanking pass like the C# `#if` one (java.rs has no re-parse).
 - **Depth skip**: a tree deeper than `MAX_TREE_DEPTH` = 4000 is skipped as `TooDeep` (cgg/src/lib.rs:157, 454). This applies to every language.
-- **Minified skip**: `MINIFIED_LINE_BYTES` = 2000 (cgg/src/lib.rs:161) gates `locals::collect`. That is moot for Java, which has no locals table (section 07).
+- **Minified skip**: `MINIFIED_LINE_BYTES` = 2000 (cgg/src/lib.rs:161) gates `locals::collect`.
 - **Test-file classification** (`cgg_core::classify_test_file`):
   - A Maven/Gradle `src/test/` path counts (testfile.rs:51).
   - So do the file-name suffixes `*Test.java`, `*Tests.java` and `*IT.java` (testfile.rs:98-102).
   - Test: `app/src/test/java/com/x/FooTest.java` is a test file and `app/src/main/java/com/x/Foo.java` is not (testfile.rs:188-191).
 - **Not handled**:
-  - `module-info.java` is parsed as an ordinary Java file. `module`/`requires`/`provides … with …` directives produce no facts. The `java-serviceloader` gap text says so explicitly (rules.rs:7138).
+  - `module-info.java` is parsed as an ordinary Java file. `module`/`requires`/`provides … with …` directives produce no facts. The `java-serviceloader` gap text says so explicitly.
   - `package-info.java` yields only a package record.
 
 ## 02. Callables extracted
@@ -76,7 +76,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
   - Integration test `shaped_java_receivers_resolve_as_their_typed_form` (crates/cgg/tests/resolve.rs).
 - **Constructor call** `new Foo(a, b)` records a RefRecord named after the type text, with arity (java.rs:172-188).
   - Works for non-generic types. Fixture f1: `Main.main -> Service.Service` high.
-  - **Bug/gap**: the type text is used verbatim, so `new Box<String>()`, `new Box<>()` and `new p.Box<String>("x")` are named `Box<String>`, `Box<>` and `p.Box<String>`. They never match the constructor and fall into the external bucket. Fixture f7: three `<external>::Box<…>` exit nodes and no constructor edges. Still reproduced on 0.13.3 (`<scratch>/lang-docs/java/f1`: external records named `Box<String>` and `Box<>`).
+  - `new Box<String>()` and `new Box<>()` reach `Box`'s constructor after 0.21.0.
 - **Explicit constructor invocation** `this(…)` / `super(…)` (WS21): recorded by the `explicit_constructor_invocation` arm (`record_constructor_delegation`, java.rs:156, 234) with receiver `super` or the class's own name and `not_def` on the calling constructor, and resolved through the base chain or to a sibling constructor, never the one it is written in. A base outside the tree is `super-base-out-of-graph`. 0.13.3 fixture `<scratch>/lang-docs/java/f1`: `Box() { this(null); }` → `q.Box.Box@4` high; `Sub() { super("x"); }` → `q.Box.Box@4` high cross-file.
 - **Explicit type arguments** `this.<String>generic("g")`: recorded under the bare name, because the grammar's `name` field excludes the type arguments. Fixture f1: `Main.go -> Main.generic` high.
 - **Method references** `this::m`, `Type::m`, `h::c`, `super::m` and `Type::new`:
@@ -88,7 +88,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
 - **Registrar-argument capture** runs on every call (`registrar::capture`, java.rs:370-373). Of the built-in Java rules only `socket-io` (0.15.1) declares registrars (`on`, `once`, `addEventListener`), so capture is live only in files with its evidence.
 - **Arity**: calls and constructions carry `arity` from `arg_count` (java.rs:182-184, 367; plugins.rs:68). Test `calls_record_their_argument_count`. Method references carry no arity.
 - **Switch-expression arms, try-with-resources, enhanced-for bodies**: their calls are recorded normally. Fixture f1: `switch (n) { case 1 -> sw(); … }` gave two high edges.
-- **Not recorded**: operator use (Java has no operator overloading), string concatenation's implicit `toString`, auto-unboxing, enhanced-for's implicit `iterator()`, try-with-resources' implicit `close()`. The `java-closeable` rule roots `close` instead (rules.rs:7155).
+- **Not recorded**: operator use (Java has no operator overloading), string concatenation's implicit `toString`, auto-unboxing, enhanced-for's implicit `iterator()`, try-with-resources' implicit `close()`. The `java-closeable` rule roots `close` instead.
 
 ## 04. Imports & module resolution
 
@@ -111,6 +111,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
   - Tests: `java_type_imported_from_a_dependency_is_not_the_local_class`, `java_package_qualified_receiver_outside_the_tree_is_external` (cross_file.rs:14715, 12658), `chained_calls_are_refused_only_off_a_module_binding` (heads.rs:1395), `jvm_package_parts` (heads.rs:1285).
   - Fixture f1: `Strings.isNullOrEmpty` (imported `com.google.common.base.Strings`) became `<external>::Strings::isNullOrEmpty`.
 - **Same-package visibility without import**: a bare type name resolves to the caller's package's class. Fixture f2: `Dup d; d.m()` in package `c` bound `c.Dup.m`, not `b.Dup.m` (medium).
+  - The same holds for `new C(1)` and `C.make()` (`cross_file::ClassCall`; tests in `crates/cgg/tests/jvm_construct.rs`): member types, then a single import, the same package, a star import. Until 0.21.0 `new C(1)` needed some import line in the file, and was then `medium`.
 - **Owner-path narrowing** (`narrow_owner_paths`, cross_file.rs:6639): `Response.Builder` matches owners whose path ends with the qualifier as written, and a bare name prefers the type nested in the caller's scope. Covers java, kotlin, scala and groovy.
 - **Copies of one class**: copies across directories narrow to the nearest (`nearest_class_copies`; CHANGELOG lines 544-548). There is a unit test at cross_file.rs:9673-9687 (`has("java","Svc")`, `!has("java","Dup")`).
 - **Not applicable**:
@@ -129,9 +130,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
   - Fixture f1: `void go(Service p, …) { p.run(); }` was high.
 - **Explicitly typed locals** `Service s = …;` and `Gen<String> one = …;` (outer type) are recorded as `LocalType` with `scope_byte` = the declaration (java.rs:443-479). Fixture f4: `Gen<String> one = gens.get(0); one.map(null)` was high.
 - **`var x = new Foo()`** is typed from the construction (java.rs:481-494).
-- **File-wide locals, last write wins**: Java is not in the "look up in the calling function first" set (C#/Kotlin only, per CLAUDE.md).
-  - Fixture f5: `one() { A x = new A(); x.go(); }` and `two() { B x = new B(); x.go(); }` led `one`'s `x.go()` to bind **`p.B.go`** (wrong edge, medium). Still reproduced on 0.13.3 (`<scratch>/lang-docs/java/f1`: `one`'s `x.work()` → `q.Other.work` medium).
-  - Confidence is downgraded when the declaration is not in scope. Test `java_declared_receiver_through_import_is_high_file_wide_guess_is_medium` (crates/cgg/tests/resolve.rs).
+- **Locals are read per method** after 0.21.0.
 - **Return types** (WS23, supported since 0.11.1). Java is in `TYPE_FIRST_RETURN_LANGS` (type_hints.rs:4539): the declared type in front of the name (`public static Tool make()`) types a bare-call receiver (`make().work()`) and a local assigned from a bare call (`var t = make()`), looked up where that declaration is in scope. The type is the one every definition of the name declares (the calling file's own first; never a name the file imports); `void`, `Object`, `CompletableFuture`/`CompletionStage`/`Future` (`AWAITABLE_TYPES`, stdlib.rs:658) and one-letter types type nothing, and the receiver-name heuristic does not run for Java. 0.13.3 fixture `<scratch>/lang-docs/java/f1`: `var t = makeTool(); t.work()` and `makeTool().work()` → `q.Tool.work` high, where 0.11.0 fanned both out over `q.Tool.work` and `q.Other.work`.
 - **Field types** (0.15.1): `field_declaration` is read like a local, so `tool.work()` binds the field's class (high) when that class declares `work`; a field whose class lacks the member keeps the untyped reading. `this.tool.work()` still fans out (0.15.1 fixture: `zq.m()` → `A.m` high; `this.zq.m()` → `A.m` + `B.m` medium). On 0.13.3 both forms fanned out.
 - **Assignment from a typed local** `Tool local = tool;` is typed by its declaration. Fixture f4: `local.work()` was high.
@@ -141,7 +140,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
   - Catch parameters: fixture f4 `e.printStackTrace()` went to the external bucket.
   - Try-with-resources resources `try (Gen<String> r = make())`: fixture f4 `r.map` went external.
   - Array elements: `arr[0].map` went external.
-  - Pattern variables (`o instanceof Foo f`, record patterns): no plugin code; 0.13.3 `o instanceof Tool tt` then `tt.work()` fans out by name at medium (`<scratch>/lang-docs/java/f1`).
+  - Pattern variables (`o instanceof Foo f`), `catch` and `try` variables are typed after 0.21.0.
   - Lambda parameters: `closure_types.rs` covers Dart, C# and Scala only.
 - **Nullability/wrappers** (`declared_type`): Java has no `MAYBE_TYPE_WRAPPERS` entry. `Optional<Foo>` stays the container `Optional<Foo>` (annotation.rs:230 test; stdlib.rs:100-123 comment "Java's `Optional<T>`" is deliberately absent). `@Nullable` annotations on parameters are stripped.
 - **Implicit receivers / weak receiver types**: `implicit_receiver` is Kotlin only; `weak_receiver_type` is set by type propagation for out-of-scope or guessed types (any language), never by java.rs.
@@ -169,9 +168,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
 
 ## 07. Scoping & shadowing
 
-- **`FileFacts::locals`: not supported**. `locals::collect` has no Java arm. So:
-  - There is no `shadowed-by-local` refusal for Java.
-  - No receiver is recognised as a local rather than an import head. heads.rs only checks `locals.shadows_receiver_head`, which is empty for Java. A local variable named like an imported class would read as the class (unverified by fixture).
+- **`FileFacts::locals`**: `JAVA_SPEC` (`locals.rs`) records parameters and locals.
 - **Lexical narrowing of nested definitions**: Java is not in the list. Java has no nested functions, so this is mostly not applicable. Local and anonymous classes are flattened into the enclosing class's scope (section 02).
 - **Positional shadowing**: not applicable.
 - **Conditional definitions**: not applicable. Java has none.
@@ -180,7 +177,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
 ## 08. Macros, preprocessor & codegen
 
 - Not applicable: Java has no macros or preprocessor. No `macro:<name>` tagging and no `name_mentions` are recorded (java.rs never writes `name_mentions`).
-- **Generics** are not expanded. Generic arguments are stripped from parameter and local types (outer type kept). They are **not** stripped from `new` constructions (section 03 bug).
+- **Generics** are not expanded. Generic arguments are stripped from parameter and local types and, after 0.21.0, from `new` constructions (outer type kept).
 - **Lombok and records** (0.15.0): `@Getter`/`@Setter`/`@Data`/`@Value`/`@Builder`/… members (defaults from `lombok.config`, `@Delegate` expanded) and record accessors/constructors are `derive:`-tagged synthetic targets (`java_lombok.rs`). Dagger/AutoValue/MapStruct output and protoc stubs remain invisible.
 
 ## 09. FFI & cross-language links
@@ -191,86 +188,86 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
   - A Java `native` method is not a dead-code root either. Fixture f3: `public native void jni()` was reported dead at medium (public).
 - **JNI, C side**: the `jniexport` attribute maps to `("jni", Export)` (ffi.rs:674), but the C plugin does not record `JNIEXPORT` as an attribute (0.15.1 fixture: `Java_p_Use_compute` has no `attributes`), so there is still no Java↔C edge and `Java_p_Use_compute` is a medium finding.
 - **Protobuf rpc → Java implementation**: the descriptor linker lower-cases the first letter. Fixture f3: `rpc SayHello` gave `Greeter.SayHello -> w.GreeterImpl.sayHello` (low `descriptor`). Test `java_lowercases_the_first_letter_and_still_links` (descriptor.rs:464).
-- **Not applicable**: PyO3, wasm-bindgen, napi, P/Invoke, asm and markup code-behind (`markup_kinds_for` is C# only, rules.rs:27977).
+- **Not applicable**: PyO3, wasm-bindgen, napi, P/Invoke, asm and markup code-behind (`markup_kinds_for` is C# only).
 - **Client/server links** (0.15.1): HTTP, gRPC stub, queue (Kafka/JMS/RabbitMQ), STOMP, event-bus (Spring `publishEvent`, Guava `post`), GWT RPC, React Native (`@ReactMethod`) and Flutter channel calls link to their Java handlers as `dispatch` edges (`low`, resolver `channel`). Fixtures: a Dart `http.get` → `s.Ctl.users` (class `@RequestMapping` prefix joined), `s.Cli.run -> Greeter.SayHello` (`dispatch:grpc`).
 
 ## 10. Frameworks & entry points
 
 The 60 rules with `language: "java"` of the 0.11.0 audit are listed below, extracted from `crates/cgg-core/src/frameworks/rules.rs` (line = start of `RuleSpec` at that time; every line has drifted). At 0.15.1 there are **91**: the rows added since are `socket-io`, `react-native` (kind `ffi`), `spring-di`, `bukkit`, `mixin`, `forge-events`, `libgdx`, `jda`, `netty`, `quartz`, `bpmn-delegates`, `rocketmq`, `xxl-job`, `log4j-plugins`, `spring-websocket`, `spring-message-mapping`, `dgs`, `spring-graphql`, `temporal`, `fault-tolerance`, `spring-ai` (kind `tool`), `spring-ai-hooks`, `langchain4j` (`tool`), `langchain4j-agentic`, `langchain4j-hooks`, `intellij-platform`, `androidx-paging` and `room`. Kind is the `TrustKind`. "node" means an entry node is minted; otherwise the rule only marks roots. Base-type matching follows the transitive chain: in fixture f9, `MainAct extends BaseAct extends AppCompatActivity` rooted `MainAct.onResume` through `android-activity:base-type`, even though `MainAct.java` imports nothing. It also accepts generic interfaces: fixture f9's `implements RequestHandler<String,String>` minted an `aws-lambda` entry.
 
-| rule id | line | kind | node | trigger |
-| --- | --- | --- | --- | --- |
-| spring | 601 | network | yes | attrs RequestMapping, Get/Post/Put/Delete/PatchMapping, ExceptionHandler, InitBinder, ModelAttribute (`MessageMapping` moved to `spring-message-mapping`); detect `org.springframework.web/boot`. Fixture f3: `<framework-entry>::network::spring::GetMapping("/users")`; test `shape_a_java_spring_mapping_keeps_its_route` |
-| spring-message-mapping | — | network | yes | attrs MessageMapping, SubscribeMapping; reached by STOMP clients (0.15.1). Fixture: `spring-message-mapping::MessageMapping("/chat")` |
-| spring-jobs | 629 | schedule | yes | attrs Scheduled, Async (f3: `spring-jobs::w.Web.tick`) |
-| spring-messaging | 646 | queue | yes | attrs KafkaListener, RabbitListener, JmsListener, StreamListener, RabbitHandler, KafkaHandler |
-| jakarta-rs | 679 | network | yes | attrs GET/POST/PUT/DELETE/PATCH/HEAD/OPTIONS/Path |
-| micronaut | 700 | network | yes | attrs Get/Post/Put/Delete/Patch/Head/Options/Controller |
-| akka | 726 | queue | yes | bases AbstractBehavior/AbstractActor/UntypedAbstractActor/AbstractLoggingActor; methods createReceive/onReceive/preStart/postStop |
-| java-concurrent | 750 | lifecycle | no | bases Runnable/Callable/Thread/TimerTask; methods run/call |
-| servlet | 2231 | network | yes | bases HttpServlet/GenericServlet/Filter/HttpFilter/OncePerRequestFilter/listeners; methods doGet…doTrace, service, doFilter, doFilterInternal, context/session/request lifecycle |
-| vertx | 2274 | network | yes | detect only; **gap** (verticles, lambda routes) |
-| dropwizard | 2291 | network | yes | detect only; **gap** |
-| struts | 2308 | network | yes | detect only; **gap** |
-| grpc-java | 2329 | network | yes | bases `*ImplBase`, `AsyncService` (0.14.0); every member of the implementation is an entry, private helpers too. Fixture: `grpc-java::p.Svc.sayHello` and `::p.Svc.helper` |
-| android-activity | 3367 | lifecycle | no | bases Activity/AppCompatActivity/…; methods onCreate…onNewIntent… |
-| android-fragment | 3414 | lifecycle | no | bases Fragment/DialogFragment/…; lifecycle methods |
-| android-service | 3456 | lifecycle | no | bases Service/IntentService/…; onCreate/onDestroy/… |
-| android-service-bind | 3497 | network | yes | same bases; onBind/onUnbind/onRebind |
-| android-service-start | 3531 | network | yes | same bases; onStartCommand/onHandleIntent/onHandleWork/onAccessibilityEvent |
-| android-broadcastreceiver | 3570 | network | yes | bases BroadcastReceiver/AppWidgetProvider/…; onReceive/onUpdate/… |
-| android-contentprovider | 3605 | network | yes | bases ContentProvider/FileProvider/…; query/insert/update/delete/… |
-| android-worker | 3651 | queue | yes | bases Worker/CoroutineWorker/…; doWork/startWork/createWork/onStopped |
-| android-jobservice | 3675 | queue | yes | bases JobService/JobIntentService; onStartJob/onStopJob |
-| android-application | 3692 | lifecycle | no | bases Application/MultiDexApplication; onCreate/onTerminate/… |
-| aws-lambda | 4145 | network | yes | bases RequestHandler/RequestStreamHandler; method handleRequest (test `aws_lambda_java_request_handler_is_a_declared_contract`; gap text: bare-method lambdas invisible) |
-| azure-functions | 4307 | network | yes | attr FunctionName (gap: trigger annotation on a parameter not read) |
-| gcp-functions | 4844 | network | yes | bases HttpFunction/BackgroundFunction/CloudEventsFunction/RawBackgroundFunction/TypedFunction; service/accept/apply (test `gcp_functions_binds_every_runtime_shape`) |
-| junit | 7057 | test | yes | see section 11 |
-| junit-params | 7088 | test | yes | detect only; **gap** (indirect sources, @Nested, extensions) |
-| java-serviceloader | 7110 | lifecycle | no | detect only; providers named in `META-INF/services` are rooted (`frameworks::jvm`) |
-| java-closeable | 7127 | lifecycle | no | bases AutoCloseable/Closeable; method close |
-| java-runtime | 7144 | lifecycle | no | detect only; **gap** (shutdown hooks, finalize, reflection; initializer blocks are read) |
-| jsr250-lifecycle | 7163 | lifecycle | no | attrs PostConstruct/PreDestroy (f3: `w.Web.init` rooted via `jsr250-lifecycle:attribute`; test `lifecycle_annotations_root_only_the_annotated_method`) |
-| spring-context | 7182 | lifecycle | no | attrs Bean, EventListener, TransactionalEventListener |
-| guice | 7203 | lifecycle | no | attrs Provides, ProvidesIntoSet/Map/Optional, Inject |
-| dagger | 7228 | lifecycle | no | attrs Provides, Binds, BindsOptionalOf, Multibinds, ContributesAndroidInjector |
-| jsr330-inject | 7252 | lifecycle | no | attr Inject |
-| gradle-task | 7271 | lifecycle | no | attrs TaskAction, Input*, Output*, … |
-| gradle-services | 7308 | lifecycle | no | attr Provides; base ServiceRegistrationProvider; method configure (test `a_service_provider_contract_roots_configure_only`) |
-| gradle-model-rules | 7326 | lifecycle | no | attrs Model/Mutate/Defaults/Finalize/Validate/Rules/ComponentType/… |
-| jackson | 7357 | lifecycle | no | attrs JsonCreator/JsonValue/JsonAnySetter/JsonAnyGetter/JsonGetter/JsonSetter/JsonProperty |
-| moshi | 7386 | lifecycle | no | attrs FromJson/ToJson |
-| eventbus | 7404 | lifecycle | no | attr Subscribe |
-| java-serialization | 7424 | lifecycle | no | `signature_methods_for` (see below); f3 `readObject(ObjectInputStream)` rooted |
-| junit-sources | 7444 | test | yes | attr Parameters + `member_sources_for` |
-| testng | 7464 | test | yes | attrs Test/DataProvider/Factory/Before*/After*… |
-| jmh | 9428 | test | yes | attrs Benchmark/Setup/TearDown |
-| caliper | 9463 | test | yes | attrs Benchmark/BeforeExperiment/AfterExperiment/BeforeRep/AfterRep/Macrobenchmark |
-| cucumber | 9489 | test | yes | attrs Given/When/Then/And/But/Before/After/BeforeStep/AfterStep/BeforeAll/AfterAll |
-| jpa-mapping | 9686 | lifecycle | no | attrs Column/Id/EmbeddedId/JoinColumn/OneToMany/… |
-| camel | 9777 | network | no | detect only; **gap** |
-| spring-batch | 9794 | queue | yes | attrs BeforeStep/AfterStep/…; bases Tasklet/ItemProcessor/ItemReader/ItemWriter/…; methods execute/process/read/write/… |
-| spring-integration | 10000 | queue | no | detect only; **gap** (@ServiceActivator etc.) |
-| jpa-lifecycle | 10034 | lifecycle | no | attrs PrePersist/PostPersist/PreUpdate/PostUpdate/PreRemove/PostRemove/PostLoad |
-| hibernate-listeners | 10084 | lifecycle | no | bases Pre/Post Insert/Update/Delete/Load EventListener; onPre*/onPost* |
-| kafka-streams | 10184 | queue | no | detect only; **gap** |
-| flink | 10201 | queue | yes | bases MapFunction/RichMapFunction/ProcessFunction/…; methods open/close/map/flatMap/process/… (0.14.0). Fixture: `queue::flink::p.Fl.map` |
-| storm | 10218 | queue | yes | bases BaseRichBolt/BaseBasicBolt/…/spouts; execute/prepare/cleanup/declareOutputFields/nextTuple/open/… |
-| vaadin | 10288 | network | no | detect only; **gap** |
-| jsf | 10305 | network | no | detect only; **gap** (EL strings) |
-| javafx | 11169 | lifecycle | no | attr FXML; bases Application/Preloader/Initializable/EventHandler/ChangeListener/…; start/init/stop/initialize/handle/changed/… |
-| gwt | — | lifecycle | no | bases EntryPoint/AsyncCallback/*Handler/Command; onModuleLoad/onSuccess/onFailure/on*/execute |
-| gwt-uibinder | — | ui | yes | attr UiHandler |
-| gwt-rpc | — | network | yes | base RemoteServiceServlet; every public instance member |
-| swing | 11216 | lifecycle | no | methods actionPerformed/mouseClicked/… (listener methods by name) |
+| rule id | kind | node | trigger |
+| --- | --- | --- | --- |
+| spring | network | yes | attrs RequestMapping, Get/Post/Put/Delete/PatchMapping, ExceptionHandler, InitBinder, ModelAttribute (`MessageMapping` moved to `spring-message-mapping`); detect `org.springframework.web/boot`. Fixture f3: `<framework-entry>::network::spring::GetMapping("/users")`; test `shape_a_java_spring_mapping_keeps_its_route` |
+| spring-message-mapping | network | yes | attrs MessageMapping, SubscribeMapping; reached by STOMP clients (0.15.1). Fixture: `spring-message-mapping::MessageMapping("/chat")` |
+| spring-jobs | schedule | yes | attrs Scheduled, Async (f3: `spring-jobs::w.Web.tick`) |
+| spring-messaging | queue | yes | attrs KafkaListener, RabbitListener, JmsListener, StreamListener, RabbitHandler, KafkaHandler |
+| jakarta-rs | network | yes | attrs GET/POST/PUT/DELETE/PATCH/HEAD/OPTIONS/Path |
+| micronaut | network | yes | attrs Get/Post/Put/Delete/Patch/Head/Options/Controller |
+| akka | queue | yes | bases AbstractBehavior/AbstractActor/UntypedAbstractActor/AbstractLoggingActor; methods createReceive/onReceive/preStart/postStop |
+| java-concurrent | lifecycle | no | bases Runnable/Callable/Thread/TimerTask; methods run/call |
+| servlet | network | yes | bases HttpServlet/GenericServlet/Filter/HttpFilter/OncePerRequestFilter/listeners; methods doGet…doTrace, service, doFilter, doFilterInternal, context/session/request lifecycle |
+| vertx | network | yes | detect only; **gap** (verticles, lambda routes) |
+| dropwizard | network | yes | detect only; **gap** |
+| struts | network | yes | detect only; **gap** |
+| grpc-java | network | yes | bases `*ImplBase`, `AsyncService` (0.14.0); every member of the implementation is an entry, private helpers too. Fixture: `grpc-java::p.Svc.sayHello` and `::p.Svc.helper` |
+| android-activity | lifecycle | no | bases Activity/AppCompatActivity/…; methods onCreate…onNewIntent… |
+| android-fragment | lifecycle | no | bases Fragment/DialogFragment/…; lifecycle methods |
+| android-service | lifecycle | no | bases Service/IntentService/…; onCreate/onDestroy/… |
+| android-service-bind | network | yes | same bases; onBind/onUnbind/onRebind |
+| android-service-start | network | yes | same bases; onStartCommand/onHandleIntent/onHandleWork/onAccessibilityEvent |
+| android-broadcastreceiver | network | yes | bases BroadcastReceiver/AppWidgetProvider/…; onReceive/onUpdate/… |
+| android-contentprovider | network | yes | bases ContentProvider/FileProvider/…; query/insert/update/delete/… |
+| android-worker | queue | yes | bases Worker/CoroutineWorker/…; doWork/startWork/createWork/onStopped |
+| android-jobservice | queue | yes | bases JobService/JobIntentService; onStartJob/onStopJob |
+| android-application | lifecycle | no | bases Application/MultiDexApplication; onCreate/onTerminate/… |
+| aws-lambda | network | yes | bases RequestHandler/RequestStreamHandler; method handleRequest (test `aws_lambda_java_request_handler_is_a_declared_contract`; gap text: bare-method lambdas invisible) |
+| azure-functions | network | yes | attr FunctionName (gap: trigger annotation on a parameter not read) |
+| gcp-functions | network | yes | bases HttpFunction/BackgroundFunction/CloudEventsFunction/RawBackgroundFunction/TypedFunction; service/accept/apply (test `gcp_functions_binds_every_runtime_shape`) |
+| junit | test | yes | see section 11 |
+| junit-params | test | yes | detect only; **gap** (indirect sources, @Nested, extensions) |
+| java-serviceloader | lifecycle | no | detect only; providers named in `META-INF/services` are rooted (`frameworks::jvm`) |
+| java-closeable | lifecycle | no | bases AutoCloseable/Closeable; method close |
+| java-runtime | lifecycle | no | detect only; **gap** (shutdown hooks, finalize, reflection; initializer blocks are read) |
+| jsr250-lifecycle | lifecycle | no | attrs PostConstruct/PreDestroy (f3: `w.Web.init` rooted via `jsr250-lifecycle:attribute`; test `lifecycle_annotations_root_only_the_annotated_method`) |
+| spring-context | lifecycle | no | attrs Bean, EventListener, TransactionalEventListener |
+| guice | lifecycle | no | attrs Provides, ProvidesIntoSet/Map/Optional, Inject |
+| dagger | lifecycle | no | attrs Provides, Binds, BindsOptionalOf, Multibinds, ContributesAndroidInjector |
+| jsr330-inject | lifecycle | no | attr Inject |
+| gradle-task | lifecycle | no | attrs TaskAction, Input*, Output*, … |
+| gradle-services | lifecycle | no | attr Provides; base ServiceRegistrationProvider; method configure (test `a_service_provider_contract_roots_configure_only`) |
+| gradle-model-rules | lifecycle | no | attrs Model/Mutate/Defaults/Finalize/Validate/Rules/ComponentType/… |
+| jackson | lifecycle | no | attrs JsonCreator/JsonValue/JsonAnySetter/JsonAnyGetter/JsonGetter/JsonSetter/JsonProperty |
+| moshi | lifecycle | no | attrs FromJson/ToJson |
+| eventbus | lifecycle | no | attr Subscribe |
+| java-serialization | lifecycle | no | `signature_methods_for` (see below); f3 `readObject(ObjectInputStream)` rooted |
+| junit-sources | test | yes | attr Parameters + `member_sources_for` |
+| testng | test | yes | attrs Test/DataProvider/Factory/Before*/After*… |
+| jmh | test | yes | attrs Benchmark/Setup/TearDown |
+| caliper | test | yes | attrs Benchmark/BeforeExperiment/AfterExperiment/BeforeRep/AfterRep/Macrobenchmark |
+| cucumber | test | yes | attrs Given/When/Then/And/But/Before/After/BeforeStep/AfterStep/BeforeAll/AfterAll |
+| jpa-mapping | lifecycle | no | attrs Column/Id/EmbeddedId/JoinColumn/OneToMany/… |
+| camel | network | no | detect only; **gap** |
+| spring-batch | queue | yes | attrs BeforeStep/AfterStep/…; bases Tasklet/ItemProcessor/ItemReader/ItemWriter/…; methods execute/process/read/write/… |
+| spring-integration | queue | no | detect only; **gap** (@ServiceActivator etc.) |
+| jpa-lifecycle | lifecycle | no | attrs PrePersist/PostPersist/PreUpdate/PostUpdate/PreRemove/PostRemove/PostLoad |
+| hibernate-listeners | lifecycle | no | bases Pre/Post Insert/Update/Delete/Load EventListener; onPre*/onPost* |
+| kafka-streams | queue | no | detect only; **gap** |
+| flink | queue | yes | bases MapFunction/RichMapFunction/ProcessFunction/…; methods open/close/map/flatMap/process/… (0.14.0). Fixture: `queue::flink::p.Fl.map` |
+| storm | queue | yes | bases BaseRichBolt/BaseBasicBolt/…/spouts; execute/prepare/cleanup/declareOutputFields/nextTuple/open/… |
+| vaadin | network | no | detect only; **gap** |
+| jsf | network | no | detect only; **gap** (EL strings) |
+| javafx | lifecycle | no | attr FXML; bases Application/Preloader/Initializable/EventHandler/ChangeListener/…; start/init/stop/initialize/handle/changed/… |
+| gwt | lifecycle | no | bases EntryPoint/AsyncCallback/*Handler/Command; onModuleLoad/onSuccess/onFailure/on*/execute |
+| gwt-uibinder | ui | yes | attr UiHandler |
+| gwt-rpc | network | yes | base RemoteServiceServlet; every public instance member |
+| swing | lifecycle | no | methods actionPerformed/mouseClicked/… (listener methods by name) |
 
-- **member_sources_for** (rules.rs:11747-11761): `("junit-sources","java")` handles `MethodSource` (`default_self: true`) and `ArgumentsSource` (`type_members: ["provideArguments"]`). Fixture f3: `@MethodSource("cases")` rooted `WebTest.cases` via `<framework-entry>::test::junit-sources`. Tests `method_source_roots_the_named_member_and_not_its_neighbours` and `member_sources_need_the_framework_detected`.
+- **member_sources_for**: `("junit-sources","java")` handles `MethodSource` (`default_self: true`) and `ArgumentsSource` (`type_members: ["provideArguments"]`). Fixture f3: `@MethodSource("cases")` rooted `WebTest.cases` via `<framework-entry>::test::junit-sources`. Tests `method_source_roots_the_named_member_and_not_its_neighbours` and `member_sources_need_the_framework_detected`.
 - **member_sources_for `("fault-tolerance", "java" | "kotlin")`** (0.14.0): fallbacks named in `@CircuitBreaker`/`@Retry`/`@RateLimiter`/`@Bulkhead`/`@TimeLimiter` `fallbackMethod`, `@HystrixCommand`, MicroProfile `@Fallback`, `@SentinelResource` `blockHandler`/`fallback`/`defaultFallback` and Spring Retry `@Retryable(recover=)` are rooted (`MemberSource::named`).
-- **signature_methods_for** (rules.rs:11863-11887): `("java-serialization","java")` covers `readObject(ObjectInputStream)`, `writeObject(ObjectOutputStream)`, `readObjectNoData()`, `readResolve()` and `writeReplace()`. Test `serialization_hooks_match_by_name_and_parameter_list`.
-- **container_attributes_for**: none for Java (Rust only, rules.rs:11798-11822).
+- **signature_methods_for**: `("java-serialization","java")` covers `readObject(ObjectInputStream)`, `writeObject(ObjectOutputStream)`, `readObjectNoData()`, `readResolve()` and `writeReplace()`. Test `serialization_hooks_match_by_name_and_parameter_list`.
+- **container_attributes_for**: none for Java (Rust only).
 - **markup_kinds_for**: none for Java (C# only).
-- **visibility_entries_for**: none for Java (Solidity only, rules.rs:11714-11718).
+- **visibility_entries_for**: none for Java (Solidity only).
 - **Registrar verbs**: only `socket-io` (`on`, `once`, `addEventListener`, gated on the rule's file evidence). `string_targets` is false on every Java rule.
 - **Built-in non-rule roots** (deadcode/roots.rs), in addition to the framework rules:
   - `main` (`UNIVERSAL_ENTRY`, roots.rs:20).
@@ -281,7 +278,7 @@ The 60 rules with `language: "java"` of the 0.11.0 audit are listed below, extra
 
 ## 11. Test harness entries
 
-- **junit** (rules.rs:7085, kind test, one node `<framework-entry>::test::junit`):
+- **junit** (kind test, one node `<framework-entry>::test::junit`):
   - Attributes: Test, ParameterizedTest, RepeatedTest, TestFactory, TestTemplate, BeforeEach/AfterEach/BeforeAll/AfterAll, Before/After/BeforeClass/AfterClass.
   - Bases: `TestCase` and `junit.framework.TestCase`, with methods `test*`, `setUp` and `tearDown` (JUnit 3).
   - Fixture f3: setup, works and param were entries. Fixture f6: JUnit 3 `LegacyTest extends TestCase` rooted `setUp` and `testA`, but not `helper` or `notATest`.
@@ -293,7 +290,7 @@ The 60 rules with `language: "java"` of the 0.11.0 audit are listed below, extra
 - **junit-params** (7088) is a gap-only rule: `@Nested`, `@RunWith(Parameterized.class)` constructors and `@ExtendWith` extensions are not enumerated.
 - **Name-based tests** (`is_test_name`, roots.rs:1278): Java uses the default arm, `test_*` or `Test*` names. These root anywhere, not only in test files. Fixture f6: `test_snake` and `TestPascal` were rooted `builtin:test-name`.
 - **TEST_ATTRS** (roots.rs:211-226) includes `Test`, so `@Test` is a test root even without the junit rule.
-- **TEST_CLASS_MEMBERS_ARE_ROOTS** is `["python","php","ruby"]` (rules.rs:11834). Java test-class helpers are **not** roots. Test `test_class_helpers_are_test_roots_only_in_dynamic_languages` (frameworks/mod.rs:4959). Fixture f6: `LegacyTest.helper` was reported medium dead under `--include-tests`.
+- **TEST_CLASS_MEMBERS_ARE_ROOTS** is `["python","php","ruby"]`. Java test-class helpers are **not** roots. Test `test_class_helpers_are_test_roots_only_in_dynamic_languages` (frameworks/mod.rs:4959). Fixture f6: `LegacyTest.helper` was reported medium dead under `--include-tests`.
 - **Test-file gating**: `src/test/` or the `*Test.java`/`*Tests.java`/`*IT.java` names (section 01). The dead-code capability row reports `test_tagging: none` for Java (fixture f3 capabilities). Java has no in-file test signal.
 - `--no-test-entries` turns harness nodes into root marks, as for every language.
 
@@ -373,26 +370,14 @@ The 60 rules with `language: "java"` of the 0.11.0 audit are listed below, extra
 
 ## 16. Known gaps & limitations
 
-1. ~~No return-type extraction for Java~~: fixed in WS23 for bare calls (section 05).
-2. **Field types (partly fixed in 0.15.1)**: a bare `field.m()` is typed from the field's declaration; `this.field.m()` still fans out (0.15.1 fixture `this.zq.m()` → `A.m` + `B.m` medium).
-3. **File-wide last-write-wins locals**: the same variable name in two methods types the wrong class (fixture f5: `one()`'s `x.go()` bound `B.go`). Java is not in the C#/Kotlin "calling function first" set.
-4. **Generic constructions never resolve**: `new Box<>()` and `new Box<String>()` keep their type arguments in the RefRecord name (java.rs:174-187). Fixture f7: three external exit nodes.
-5. ~~`this(…)`/`super(…)` constructor chaining is not recorded~~: fixed in WS21 (section 03).
-6. **Field initializers are not callables**: `int v = compute();` gives `no-enclosing-callable` (its callee is rooted `toplevel:invocation`). Static and instance initializer blocks are callables (`<clinit>`, `<instance-init>`) since 0.15.0.
-7. **Anonymous classes and enum-constant bodies flatten into the enclosing class's QN**, which causes collisions (fixture f1: `Main.run`; fixture f4: duplicate `p.E.f`).
-8. **Annotation-type elements are not extracted** (fixture f4: `Ann`; still at 0.15.1). Record accessors, canonical constructor and `equals`/`hashCode`/`toString` are synthetic `derive:` members since 0.15.0.
-9. **Untyped binding sites**: enhanced-for variables, catch parameters, try-with-resources resources, pattern variables, lambda parameters, array elements, `Outer.this` and enum constants as receivers (fixture f4).
-10. ~~Cross-file overloads cut to one by arity stay `medium`~~: `high` on 0.13.3 (section 06).
-11. **No locals table**: no `shadowed-by-local`, and no local-versus-import disambiguation of receiver heads (`locals::collect` has no Java arm).
-12. **JNI is one-way**: `native` methods are FFI imports with no peer edge to the C `Java_pkg_Cls_m` implementation. Both sides read as dead (fixture f5).
-13. **No JVM-family cross-language resolution**: Kotlin, Scala or Groovy calling Java and the reverse are unresolved (lang_family.rs:32 commented out; fixture f8).
-14. **No build-manifest reading** (`pom.xml`, Gradle) and no `module-info.java` directives.
-15. **Framework gaps declared by `gap_for`**: vertx, dropwizard, struts, junit-params (its text points at `junit-sources`), java-serviceloader, java-runtime, camel, spring-integration, kafka-streams, vaadin, jsf (the table in section 10). grpc-java and flink enumerate since 0.14.0.
-16. ~~Harness attribution quirk~~: fixed in WS24 (section 11).
-17. **Reflection coverage is narrow**: a handful of callee names plus `getDeclaredMethods()`/`getMethods()` enumeration (section 15).
-18. **Non-static wildcard import** `import a.b.*;` is not marked as a wildcard by the plugin (java.rs:322-331). Behaviour in `cross_file` depends on suffix handling (cross_file.rs:2182-2202), and its impact is unverified.
-
-- Ignored tests: none for Java; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).
+1. **Anonymous classes and enum-constant bodies flatten into the enclosing class's QN**, which causes collisions (fixture f1: `Main.run`; fixture f4: duplicate `p.E.f`).
+2. **Annotation-type elements are not extracted** (fixture f4: `Ann`; still at 0.15.1).
+3. **Untyped receivers**: `for (var x : xs)`, untyped lambda parameters, array elements, `Outer.this`, enum constants, and results of member calls (`u.mk().go()`).
+4. **JNI is one-way**: `native` methods are FFI imports with no peer edge to the C `Java_pkg_Cls_m` implementation. Both sides read as dead (fixture f5).
+5. **Calls into Scala** do not follow members its class inherits.
+6. **No build-manifest reading** (`pom.xml`, Gradle) and no `module-info.java` directives.
+7. **Framework gaps declared by `gap_for`**: vertx, dropwizard, struts, junit-params, java-runtime, camel, spring-integration, kafka-streams, vaadin, jsf (the table in section 10).
+8. **Reflection coverage is narrow**: a handful of callee names plus `getDeclaredMethods()`/`getMethods()` enumeration (section 15).
 
 ## Summary scorecard
 
@@ -400,17 +385,17 @@ The 60 rules with `language: "java"` of the 0.11.0 audit are listed below, extra
 | --- | --- | --- |
 | 01 Detection & parsing | full | `.java` plus JSP/tag files (0.15.0), one grammar, no shebang or fallback; Maven test layout recognised |
 | 02 Callables extracted | partial | methods, constructors, overloads, interface/enum/record members; initializer blocks and record/Lombok members since 0.15.0; no lambdas, field initializers or annotation elements; anonymous bodies flattened |
-| 03 Call-site forms | partial | bare, method, qualified, casts, method refs, arity, `this()`/`super()`; generic `new` broken |
-| 04 Imports & module resolution | full | single, static, static-wildcard and wildcard imports; packages; external refusal; no manifests or JVM interop |
-| 05 Type inference & receiver typing | partial | params, typed locals, `new`, declared return types of bare calls, bare-name field types (0.15.1); file-wide locals |
+| 03 Call-site forms | partial | bare, method, qualified, casts, method refs, arity, `this()`/`super()` |
+| 04 Imports & module resolution | full | single, static, static-wildcard and wildcard imports; packages; external refusal; calls into Kotlin, Groovy and Scala classes; no manifests |
+| 05 Type inference & receiver typing | partial | params, typed locals, `new`, declared return types of bare calls, field types, `catch`, `try` and pattern variables; no loop `var` or member-call results |
 | 06 Inheritance, dispatch & overloading | full | class records, base chains, super, overrides_below, inheritance fan-out (package-resolved bases, erasure pruning since 0.16.1), arity narrowing |
-| 07 Scoping & shadowing | none | no locals table; not much needed for Java, but no shadowing at all |
+| 07 Scoping & shadowing | full | locals table; a receiver has the type of the binding in scope |
 | 08 Macros, preprocessor & codegen | n/a | Java has none; Lombok and record members synthesised; other codegen invisible |
 | 09 FFI & cross-language links | partial | JNI `native` not linked; proto rpc → impl; HTTP/gRPC/queue/STOMP/RN/GWT client-server links (0.15.1) |
-| 10 Frameworks & entry points | full | 91 rules (second to Python's 98), member-source and signature hooks, web.xml/Spring XML/JSP views; 11 gap-only rules |
+| 10 Frameworks & entry points | full | member-source and signature hooks, web.xml/Spring XML/JSP views |
 | 11 Test harness entries | full | JUnit 3/4/5, TestNG, JMH, Caliper, Cucumber; test-class helpers not rooted |
 | 12 Dead-code analysis | full | Java visibility/package model, external-contract cap, reflection cap; extraction gaps cause false findings |
 | 13 Builtins & stdlib tables | partial | 399-name java.txt; no wrapper, top-type or implicit-package tables |
 | 14 Confidence & certainty | full | CertainCtx paths reach high, cross-file arity-to-one included |
 | 15 Dynamic use & reflection | partial | forName/getMethod/getDeclaredMethod/getField/getDeclaredField/loadClass/`find…` plus member enumeration |
-| 16 Known gaps & limitations | n/a | 18 listed, 5 fixed since 0.11.0 and 3 partly fixed since 0.15.0; file-wide locals, generic `new`, `this.field` most impactful |
+| 16 Known gaps & limitations | n/a | listed above |

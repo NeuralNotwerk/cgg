@@ -142,7 +142,8 @@ pub fn peel<'t>(lang: &str, node: Node<'t>, src: &'t [u8]) -> Peeled<'t> {
 /// The type of the value a declaration without a written type is given
 /// (`val x = …`), as a [`cgg_core::LocalType`] writes it: a class
 /// constructed or cast to (`Foo`), a bare call's result (`make()`), or a
-/// member of a type (`Foo.make()`, `Foo.shared`), whose declared type the
+/// chain of members of a type (`Foo.make()`, `Foo.shared.store`,
+/// [`member_chain`]), whose declared type the
 /// resolver looks up (`cgg_resolve::type_hints::settle_type_members`).
 /// A Scala `Foo(…)` is `Foo.apply()`: the companion object may declare it.
 pub fn value_type(lang: &str, value: Node<'_>, src: &[u8]) -> Option<String> {
@@ -156,49 +157,82 @@ pub fn value_type(lang: &str, value: Node<'_>, src: &[u8]) -> Option<String> {
         let applied = lang == "scala" && p.node.kind() == "call_expression";
         return Some(if applied { format!("{ty}.apply()") } else { ty });
     }
-    let member = |n: Node| -> Option<String> {
-        let (owner, name) = match n.kind() {
-            "member_expression" => (
-                n.child_by_field_name("object")?,
-                n.child_by_field_name("property")?,
-            ),
-            "field_expression" => (
-                n.child_by_field_name("value")?,
-                n.child_by_field_name("field")?,
-            ),
-            "navigation_expression" => (
-                n.child_by_field_name("target")?,
-                n.child_by_field_name("suffix")?
-                    .child_by_field_name("suffix")?,
-            ),
-            _ => return None,
-        };
-        let (owner, name) = (text(owner), text(name));
-        (plain(&owner)
-            && owner.starts_with(char::is_uppercase)
-            && plain(&name)
-            && name.starts_with(char::is_lowercase))
-        .then(|| format!("{owner}.{name}"))
+    let chain = |written: &str| {
+        member_chain(written)
+            .filter(|c| c.contains('.') && c.starts_with(char::is_uppercase))
     };
-    if p.node.kind() != "call_expression" {
-        return member(p.node);
+    if p.node.kind() == "call_expression" {
+        let callee = p
+            .node
+            .child_by_field_name("function")
+            .or_else(|| p.node.child(0))?;
+        let callee = text(callee);
+        // `self.make()`: the calling class's own `make`.
+        let this = if lang == "swift" { "self." } else { "this." };
+        let name = callee.strip_prefix(this).unwrap_or(&callee);
+        if plain(name) {
+            return Some(format!("{name}()"));
+        }
+        // The arguments may be a block.
+        return chain(&callee).map(|c| format!("{c}()"));
     }
-    let callee = p
-        .node
-        .child_by_field_name("function")
-        .or_else(|| p.node.child(0))?;
-    if matches!(callee.kind(), "identifier" | "simple_identifier") {
-        let name = text(callee);
-        return plain(&name).then(|| format!("{name}()"));
+    chain(p.node.utf8_text(src).ok()?)
+}
+
+/// `written`, a chain of names and calls (`Db.shared`, `App.main.store()`),
+/// without its arguments, whitespace and optional marks: `App.shared
+/// .opt?.find(x)!` is `App.shared.opt.find()`. `None` for any other
+/// expression, and where a call has a trailing closure or type arguments.
+pub fn member_chain(written: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = written.trim();
+    loop {
+        let end = rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        if end == 0 {
+            return None;
+        }
+        out.push_str(&rest[..end]);
+        rest = rest[end..].trim_start();
+        if rest.starts_with('(') {
+            rest = rest[closing_paren(rest)? + 1..].trim_start();
+            out.push_str("()");
+        }
+        rest = rest.trim_start_matches(['?', '!']).trim_start();
+        if rest.is_empty() {
+            return Some(out);
+        }
+        rest = rest.strip_prefix('.')?.trim_start();
+        out.push('.');
     }
-    // `self.make()`: the calling class's own `make`.
-    let this = if lang == "swift" { "self." } else { "this." };
-    if let Some(name) = text(callee).strip_prefix(this)
-        && plain(name)
-    {
-        return Some(format!("{name}()"));
+}
+
+/// The byte of the `)` closing the `(` that `s` starts with, strings read
+/// over.
+fn closing_paren(s: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match (quote, c) {
+            (Some(_), '\\') => {
+                chars.next();
+            }
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')') => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
     }
-    member(callee).map(|m| format!("{m}()"))
+    None
 }
 
 /// The type a construction node builds (`new Foo(…)`, `new pkg.Foo<T>()`,

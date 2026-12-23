@@ -186,7 +186,7 @@ Not applicable. The Elixir plugin records no `local_types`, parameter types, `sc
 
 ## 10. Frameworks & entry points
 
-Every rule whose `language` is `elixir` (rules.rs:8085-8388 at 0.15.1; 14 rules). No multi-language rule names Elixir. The Phoenix and Plug rows match each rule's `detect` prefixes against the file's import records (`use`/`import`/`alias`/`require`). Since 0.14.0 the contract rules (`otp`, `otp-application`, `mix-task`, `oban`, `ecto-migration`, `ecto-type`, `broadway`, `genstage`) also carry `base_types` equal to their contract and match only a module that `use`s it or declares its `@behaviour` (§04). Benchmark coverage: `scripts/benchmark.sh:84,174,216,426` (line numbers not re-checked).
+Every rule whose `language` is `elixir` (0.15.1; 14 rules). No multi-language rule names Elixir. The Phoenix and Plug rows match each rule's `detect` prefixes against the file's import records (`use`/`import`/`alias`/`require`). Since 0.14.0 the contract rules (`otp`, `otp-application`, `mix-task`, `oban`, `ecto-migration`, `ecto-type`, `broadway`, `genstage`) also carry `base_types` equal to their contract and match only a module that `use`s it or declares its `@behaviour` (§04). Benchmark coverage: `scripts/benchmark.sh:84,174,216,426` (line numbers not re-checked).
 
 | rule id | kind | node | trigger | evidence |
 | --- | --- | --- | --- | --- |
@@ -198,12 +198,12 @@ Every rule whose `language` is `elixir` (rules.rs:8085-8388 at 0.15.1; 14 rules)
 | `ecto-type` | lifecycle | `false` | `Ecto.Type`/`Ecto.ParameterizedType` contract; methods `type cast load dump embed_as equal? autogenerate` | 0.14.0 |
 | `broadway` | queue | `true` | `Broadway` contract; methods `handle_message handle_batch prepare_messages handle_failed` | 0.14.0 (row read, not fixture-run) |
 | `genstage` | lifecycle | `false` | `GenStage` contract; methods `handle_demand handle_events handle_subscribe handle_cancel` | 0.14.0 (row read, not fixture-run) |
-| `phoenix-channel` | network | `true` | detect `Phoenix.Channel`; methods `join handle_in handle_out` | rules.rs:3007-3023; fixture f2: `join`, `handle_in` |
-| `phoenix-socket` | network | `true` | detect `Phoenix.Socket`; method `connect` | rules.rs:3024-3040; fixture f2: `connect` (but `id/1` is not, and is flagged dead) |
-| `phoenix-liveview` | network | `true` | detect `Phoenix.LiveView`, `Phoenix.LiveComponent`; methods `mount handle_event handle_params handle_async` | rules.rs:3041-3057; fixture f2: `mount`, `handle_event`; `render/1` is **not** listed and is flagged dead |
+| `phoenix-channel` | network | `true` | detect `Phoenix.Channel`; methods `join handle_in handle_out` | fixture f2: `join`, `handle_in` |
+| `phoenix-socket` | network | `true` | detect `Phoenix.Socket`; method `connect` | fixture f2: `connect` (but `id/1` is not, and is flagged dead) |
+| `phoenix-liveview` | network | `true` | detect `Phoenix.LiveView`, `Phoenix.LiveComponent`; methods `mount handle_event handle_params handle_async` | fixture f2: `mount`, `handle_event`; `render/1` is **not** listed and is flagged dead |
 | `plug` | network | `true` | detect `Plug.Conn`, `Plug.Builder`, `Plug.ErrorHandler`; methods `call handle_errors` (`handle_errors` since 0.14.0) | fixture f2: `MyApp.AuthPlug::call` (`init` is rooted by `LANG_ENTRY` instead) |
-| `phoenix` | network | `true` | detect `Phoenix.Router`, `Phoenix.Controller`, `Phoenix.VerifiedRoutes`; registrars `get post put patch delete options head live resources forward` | rules.rs:3075-3106; fixture f2: `get("/")` → `PageController::home`, `post("/x")` → `create` |
-| `plug-router` | network | `true` | detect `Plug.Router`; registrars `get post put patch delete options match` | rules.rs:3107-3123; fixture f2: `get("/health")` → `handler_at_5` |
+| `phoenix` | network | `true` | detect `Phoenix.Router`, `Phoenix.Controller`, `Phoenix.VerifiedRoutes`; registrars `get post put patch delete options head live resources forward` | fixture f2: `get("/")` → `PageController::home`, `post("/x")` → `create` |
+| `plug-router` | network | `true` | detect `Plug.Router`; registrars `get post put patch delete options match` | fixture f2: `get("/health")` → `handler_at_5` |
 
 How the registrar pass reads route macros (elixir.rs:459-715):
 
@@ -218,11 +218,11 @@ How the registrar pass reads route macros (elixir.rs:459-715):
 
   Tests: `phoenix_route_macro_names_its_controller_and_action` and `keyword_and_captured_targets_are_read`.
 - **Inline handler**: `get "/x" do … end` with the path as the only argument gives `handler_at_<line>` (§02).
-- **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`, `self_module_markers_for`, `detect_calls_for`**: none has an Elixir arm (rules.rs:11694-11908 match only other ids). The `gap` string is empty for all 14 rules.
+- **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`, `self_module_markers_for`, `detect_calls_for`**: none has an Elixir arm (rules.rs match only other ids). The `gap` string is empty for all 14 rules.
 
 Not supported or only partial:
 
-- **`resources "/users", UserController`**: no action atoms are written, so `index`/`show`/… get no entry. Fixture f2: `UserController::index`/`show` are reported dead.
+- **Phoenix routers** are read in full (`plugins/phoenix_routes.rs`, `frameworks/routes.rs`): `resources` with `only:`, `except:` and nesting, `scope` with its alias, `forward`, and verbs, with the controller and action both written, so an action name many controllers share is entered in the right one.
 - **`live "/dash", DashLive`** and **`forward "/api", MyApp.ApiRouter`** produce only a module value-ref, which has no callable. Fixture f2: unresolved `value-ref-no-enclosing` for `DashLive`/`ApiRouter`. LiveView callbacks are covered by the method rule.
 - **`match _ do … end`** (Plug.Router catch-all) has no string first and gets no handler (fixture f2).
 - **Function plugs** `plug :authenticate` and `pipe_through` are not registrar verbs, so module plug functions are not entered.
@@ -236,7 +236,7 @@ Not supported or only partial:
 - **ExUnit blocks are not callables** (`test "…" do … end`, `describe`, `setup`), so:
   - a bare call inside one (`tested_helper()`) is a `no-enclosing-callable` site. It roots *every* Elixir callable of that simple name through `toplevel:invocation` (§12). Fixture f1: `MyApp.AccountsTest::tested_helper`, detail "called from module top level at ./test/accounts_test.exs:7".
   - a module-qualified call inside one (`MyApp.Accounts.get(1)`) is recorded as `no-candidate-in-file` and makes nothing live. Fixture f1: `--why-live 'MyApp.Accounts::get$'` gives "NOT REACHED".
-- `TEST_CLASS_MEMBERS_ARE_ROOTS` is `["python","php","ruby"]` (rules.rs:27971). Elixir is not in it.
+- `TEST_CLASS_MEMBERS_ARE_ROOTS` is `["python","php","ruby"]`. Elixir is not in it.
 - `doctest MyMod` is not read.
 
 ## 12. Dead-code analysis
@@ -304,23 +304,21 @@ What forces **medium**:
 The gaps below are ordered by how much they change the graph.
 
 1. **Imported bare calls ignore arity.** `import B` + `h2(1)` binds `h2/2`, at **high** on 0.15.1 when `B` has one other arity (fixtures f5, fx-16/C/ex and f1 `fmt`; cross_file.rs step 1b has no clause narrowing).
-2. ~~**Imports are file-scoped.**~~ Fixed in 0.16.1: an `import` applies only in the module or function it is written in (fixture 0.17.0 `b/elixir/f5`, §04).
-3. **Same-file modules sharing a function name are `ambiguous-in-file`**, with no edge; only a module in another file is told apart (fixture `fx/s07c`, 0.15.1; §07).
-4. **No visibility (`def` vs `defp`), attributes (`@impl`, `@doc false`) or protocols.** `@behaviour`/`use` contracts are recorded as bases since 0.14.0. Dead code caps at medium for the whole language (fixture f1 capabilities).
-5. **Later clauses of a called function are flagged dead** (fixture f1 `transform` line 32).
-6. **ExUnit has no harness rule and test blocks are not callables.** Calls from tests either root by bare name across the tree or are lost (fixture f1 `--why-live`).
-7. **`toplevel:invocation` roots by simple name across the language.** `@callback f()`, route atoms and test bodies root every same-named Elixir function (roots.rs:555-613; fixture f1 `other_callback`).
-8. **`defprotocol`/`defimpl` have no owner, and protocol calls are external** (fixture f3).
-9. **`use`/`__using__`-injected functions are not modelled.** Quote-template defs are mis-owned to the macro's module (fixture f3; CHANGELOG.md:1539-1542).
-10. **Special forms and module attributes are recorded as calls** (`case`, `with`, `raise`, `@impl`, `@callback`; `@behaviour` is an import since 0.14.0). They add external/unresolved noise because the stdlib list lacks them (§13).
-11. **Variable-receiver calls never bind** (`conn.assigns()`, `m.s()`, which go external). There is no type inference at all (§05).
-12. **No reflection handling** (`apply/3`) (§15).
-13. **Phoenix gaps**: `resources`, `live`/`forward` targets, function plugs, `render/1` and `Socket.id/1`. There is no Absinthe rule, and `phoenix` and `plug-router` double-mint the same route (fixture f2). Oban, Ecto migration/type, Broadway and GenStage rules exist since 0.14.0, and Phoenix channel and LiveView handlers are reached from their clients since 0.15.1 (§09).
-14. **Erlang → Elixir calls are not linked**, Rustler NIFs are not modelled, and gRPC descriptor links never reach Elixir handlers (`use GRPC.Server, service: X` records only `GRPC.Server`; fixtures f5 and f7).
-15. **HEEx `~H` sigils in `.ex` files are not parsed** (only their `phx-click`/… bindings are read). ~~`.eex`/`.heex` files are not parsed~~: read since 0.15.0 as a module `Eex_<stem>` (§01).
-16. **Default arguments (`\\`) are not expanded into extra arities**, and operator definitions are misnamed (`def a + b` gives `a`).
-17. **No unreachable-after-`raise` signal and no `locals` table.**
-18. No `#[ignore]`d Elixir tests were found (grep of `crates/*/tests` finds only `detect_prefixes.rs:45`, which builds a `use` import form). Elixir rule coverage in Rust tests is limited to the plugin's 13 inline tests and the 2 cross_file tests.
+2. **Same-file modules sharing a function name are `ambiguous-in-file`**, with no edge; only a module in another file is told apart (fixture `fx/s07c`, 0.15.1; §07).
+3. **No visibility (`def` vs `defp`), attributes (`@impl`, `@doc false`) or protocols.** `@behaviour`/`use` contracts are recorded as bases since 0.14.0. Dead code caps at medium for the whole language (fixture f1 capabilities).
+4. **Later clauses of a called function are flagged dead** (fixture f1 `transform` line 32).
+5. **ExUnit has no harness rule and test blocks are not callables.** Calls from tests either root by bare name across the tree or are lost (fixture f1 `--why-live`).
+6. **`toplevel:invocation` roots by simple name across the language.** `@callback f()`, route atoms and test bodies root every same-named Elixir function (roots.rs:555-613; fixture f1 `other_callback`).
+7. **`defprotocol`/`defimpl` have no owner, and protocol calls are external** (fixture f3).
+8. **`use`/`__using__`-injected functions are not modelled.** Quote-template defs are mis-owned to the macro's module (fixture f3; CHANGELOG.md:1539-1542).
+9. **Special forms and module attributes are recorded as calls** (`case`, `with`, `raise`, `@impl`, `@callback`; `@behaviour` is an import since 0.14.0). They add external/unresolved noise because the stdlib list lacks them (§13).
+10. **Variable-receiver calls never bind** (`conn.assigns()`, `m.s()`, which go external). There is no type inference at all (§05).
+11. **No reflection handling** (`apply/3`) (§15).
+12. **Phoenix gaps**: function plugs, `render/1` and `Socket.id/1`. There is no Absinthe rule. Oban, Ecto migration/type, Broadway and GenStage rules exist.
+13. **Erlang → Elixir calls are not linked**, Rustler NIFs are not modelled, and gRPC descriptor links never reach Elixir handlers (`use GRPC.Server, service: X` records only `GRPC.Server`; fixtures f5 and f7).
+14. **HEEx `~H` sigils in `.ex` files are not parsed** (only their `phx-click`/… bindings are read).
+15. **Default arguments (`\\`) are not expanded into extra arities**, and operator definitions are misnamed (`def a + b` gives `a`).
+16. **No unreachable-after-`raise` signal and no `locals` table.**
 
 ## Summary scorecard
 
@@ -335,10 +333,10 @@ The gaps below are ordered by how much they change the graph.
 | 07 Scoping & shadowing | minimal | WS14 module-scoped bare calls; no locals; same-file modules sharing a name are ambiguous |
 | 08 Macros & codegen | minimal | `unquote` names skipped; no `use`/`__using__` expansion, no `macro:` tagging |
 | 09 FFI & cross-language | partial | Elixir→Erlang `:m.f` high; Phoenix channel/LiveView/HTTP client `dispatch` links (0.15.1); Erlang→Elixir, NIFs and gRPC descriptors not linked |
-| 10 Frameworks & entry points | partial | 14 rules (OTP, Application, Mix, Phoenix router/channel/socket/LiveView, Plug, Plug.Router, Oban, Ecto migrations/types, Broadway, GenStage); missing resources/live/forward/plugs |
+| 10 Frameworks & entry points | partial | 14 rules (OTP, Application, Mix, Phoenix router/channel/socket/LiveView, Plug, Plug.Router, Oban, Ecto migrations/types, Broadway, GenStage); missing function plugs |
 | 11 Test harness entries | none | no ExUnit rule; only `_test.exs` file gating; test blocks are not callables |
 | 12 Dead-code analysis | partial | name-based OTP and framework roots, `child_spec`, EEx template bodies; no visibility, so max confidence is medium; later-clause false positives; by-name toplevel roots |
 | 13 Builtins & stdlib | partial | 255-line list; misses `case`/`with`/`if`/`raise`/`receive`/`super`/`:erlang` |
 | 14 Confidence & certainty | partial | high for single clause-function or module-qualified match; medium on multi-arity |
 | 15 Dynamic use & reflection | none | no `apply/3` or `Code.*` handling, no reflection cap |
-| 16 Known gaps | n/a | 17 open gaps listed above (item 2 fixed in 0.16.1) |
+| 16 Known gaps | n/a | listed above |

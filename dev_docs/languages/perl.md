@@ -132,7 +132,7 @@ The walker records a `RefRecord` for four node kinds:
   - `\&handler`, `$handler` or a bareword not followed by `=>` → `VALUE_REF_HINT` refs (`value_ref_name`, perl.rs:618-652).
   - An inline `sub {…}` → a `handler_at_N` closure.
 
-  The verb gate is `ExtractCtx::is_registrar_verb`, scoped to the file's language (crates/cgg-lang/src/lib.rs:532). Perl's built-in verbs are the union of the mojolicious and dancer2 `registrars` (rules.rs:3164-3175, 3194): `get post put patch delete options any websocket under route`.
+  The verb gate is `ExtractCtx::is_registrar_verb`, scoped to the file's language (crates/cgg-lang/src/lib.rs:532). Perl's built-in verbs are the union of the mojolicious and dancer2 `registrars`: `get post put patch delete options any websocket under route`.
 
   The route comes from the call's first string, or for a Mojolicious chain from up to two upstream links (`registrar_route`, perl.rs:540). The context is `"$r.get"` when the receiver is simple (`is_simple_receiver`, perl.rs:806), else the bare verb.
 
@@ -144,7 +144,7 @@ The walker records a `RefRecord` for four node kinds:
 
 **Not supported or partial:**
 
-- **Fully qualified function call** `Pkg::f()` / `My::Util::util_fn(4)` / `A::same_file_target()`: **never binds**, even when the target is in the same file. The ref name is the whole path `Pkg::f`, and it lands in the external bucket as `no-candidate-in-file` (f1 L13; f2 L18, L20; f7 L6 same-file; f7 L11). `intra_file.rs:339` explicitly skips names containing `::`, and no other step splits them. The intra_file comment (329-333) says another package's sub "is reached as `Repo::zlist(…)`", but in practice that call reaches nothing.
+- **Fully qualified function call** `Pkg::f()` binds after 0.21.0, in the same file and across files.
 - **Spurious package ref**: for `Pkg::f(…)` the inner `call_expression_with_bareword` is walked again (perl.rs:179), and its first child is the `package_name`. A second ref named `Pkg` is therefore recorded:
   - `My::Util` (f1 L13) and `Repo` (f2 L18, L20) are unresolved `no-candidate-in-file`;
   - `<external>::Data::Dumper` is an exit node under `--include-external` (f8 L16).
@@ -174,7 +174,7 @@ The walker records a `RefRecord` for four node kinds:
 - **`use M`** → the `"use"` arm pushes `M` onto `unqualified_prefixes` (cross_file.rs:2102-2157). A bare call may then reach any sub of package `M`, because `via_import` satisfies the Perl branch of `bare_call_reaches` (cross_file.rs:5005-5008). Examples:
   - `use My::Util qw(util_fn); util_fn(3)` → `My::Util::util_fn` high `cross-file:imports` (f1 L12).
   - **Exporter lists are not read**: `use A; not_exported();` binds `A::not_exported` high, though A has no `@EXPORT` at all (f7 L9).
-- **`require M`**: the `"require"` arm tries file paths `M`, `M.rb`, `M.lua`, `M.clj` and dotted `.lua`/`.clj` variants (cross_file.rs:2000-2019). It never tries `M.pm` or `M → M/…pm`, so for Perl a `require` contributes nothing to bare-name scope. `require B; B->dup_m()` still bound high (f7 L12), because the class-method lookup is by package name, not by import.
+- **`require M`** reaches `M.pm` after 0.21.0.
 - **The generic `"import"` arm lists `"perl"`** (cross_file.rs:1833-1844), but the Perl plugin never emits kind `"import"`. That entry is dead.
 - **Package membership** is per QN (`perl_package`, cross_file.rs:6958). A bare call reaches only subs of the caller's own package (`main` ≡ no package) or of a `use`d package (§07).
 - **Framework detection** reads every import path regardless of kind, including `perl-isa` (frameworks/mod.rs:263-270). For example, `use base 'Catalyst::Controller'` made catalyst "seen" (f5 `Cat.pm`).
@@ -280,18 +280,18 @@ CHANGELOG.md:681-686 describes the same behaviour.
 
 ## 10. Frameworks & entry points
 
-Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "perl"` (8 at 0.15.1; line numbers below are from 0.11.0, now `rules.rs:8663-8858`); no multi-language rule includes Perl. `detect` prefixes are matched against every import path of a Perl file. Activation is tree-wide once any file matches (frameworks/mod.rs:58-110, 250-330).
+Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "perl"` (8 at 0.15.1); no multi-language rule includes Perl. `detect` prefixes are matched against every import path of a Perl file. Activation is tree-wide once any file matches (frameworks/mod.rs:58-110, 250-330).
 
 | rule id | kind | trigger | enumerates? | evidence |
 | --- | --- | --- | --- | --- |
-| `mojolicious` | network | detect `Mojolicious`, `Mojo::Base`; registrars `get post put patch delete options any websocket under route` | yes: registrar calls (bare `get '/x' => …` and `$r->get(…)`) | rules.rs:3158-3184; f5, f9 |
-| `dancer2` | network | detect `Dancer2`, `Dancer`; registrars `get post put patch delete options any` | yes: registrar calls | rules.rs:3185-3201; f5 |
-| `catalyst` | network | detect `Catalyst`; bases `Catalyst::Controller` | `begin`, `auto`, `end` only; the rest a declared gap (`gap` text at rules.rs:3216) | rules.rs:3202-3218; f5 "seen, no rules" |
-| `plack` | network | detect `Plack`; bases `Plack::Middleware`, `Plack::Component` | `call`, `prepare_app` only; the rest a declared gap (rules.rs:3233) | rules.rs:3219-3235 |
-| `test-more` | test | detect `Test::More`, `Test::Mojo` | **no**: declared gap (rules.rs:3250) | rules.rs:3236-3252; f5 "seen, no rules" |
-| `moose-lifecycle` | lifecycle | detect `Moose Moo Mouse Moose::Role Moo::Role Mouse::Role Role::Tiny Object::Pad Mojo::Base`; methods `BUILD BUILDARGS DEMOLISH FOREIGNBUILDARGS _build_*` (case-sensitive) | root marks only | rules.rs:8765 (0.14.0); `matrix-audit/fx-E/perl`: `Shape::_build_radius` live |
-| `irssi` | public | detect `Irssi`; registrars `command_bind* signal_add* timeout_add* input_add` | yes: registrar calls | rules.rs:8802 (0.14.0; not fixture-run) |
-| `minion` | queue | registrar `add_task`; `$app->plugin(Minion => …)` is its `perl-plugin` import | yes | rules.rs:8833 (0.14.0); fixture: `queue::minion::add_task("resize") -> MyApp::handler_at_8` |
+| `mojolicious` | network | detect `Mojolicious`, `Mojo::Base`; registrars `get post put patch delete options any websocket under route` | yes: registrar calls (bare `get '/x' => …` and `$r->get(…)`) | f5, f9 |
+| `dancer2` | network | detect `Dancer2`, `Dancer`; registrars `get post put patch delete options any` | yes: registrar calls | f5 |
+| `catalyst` | network | detect `Catalyst`; bases `Catalyst::Controller` | `begin`, `auto`, `end` only; the rest a declared gap (`gap` text at rules.rs) | f5 "seen, no rules" |
+| `plack` | network | detect `Plack`; bases `Plack::Middleware`, `Plack::Component` | `call`, `prepare_app` only; the rest a declared gap | rules.rs |
+| `test-more` | test | detect `Test::More`, `Test::Mojo` | **no**: declared gap | f5 "seen, no rules" |
+| `moose-lifecycle` | lifecycle | detect `Moose Moo Mouse Moose::Role Moo::Role Mouse::Role Role::Tiny Object::Pad Mojo::Base`; methods `BUILD BUILDARGS DEMOLISH FOREIGNBUILDARGS _build_*` (case-sensitive) | root marks only | rules.rs (0.14.0); `matrix-audit/fx-E/perl`: `Shape::_build_radius` live |
+| `irssi` | public | detect `Irssi`; registrars `command_bind* signal_add* timeout_add* input_add` | yes: registrar calls | rules.rs (0.14.0; not fixture-run) |
+| `minion` | queue | registrar `add_task`; `$app->plugin(Minion => …)` is its `perl-plugin` import | yes | rules.rs (0.14.0); fixture: `queue::minion::add_task("resize") -> MyApp::handler_at_8` |
 
 **What enumeration produces** (f5, f9):
 
@@ -308,14 +308,14 @@ Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "perl"` 
 - **Route without a leading string**: `under sub {…}` (f9) and Dancer2 `any ['get','post'] => '/both' => sub {…}` (f5) mint no entry. The second has an array as its first argument, so `first_string` is the array.
 - **Lifecycle methods**: `sub startup` of a Mojolicious app, Catalyst's named actions, `Plack` `to_app`, and `app->start` are not rooted. In f5 `MyApp::startup` is a dead finding (still so at 0.15.1). Moose `BUILD`/`DEMOLISH`/`_build_*` are rooted by `moose-lifecycle`.
 - **Mojolicious hooks/helpers** `$app->hook(before_dispatch => sub {…})`, `$app->helper(name => sub {…})`: deliberately mint nothing (test `an_ordinary_callback_mints_no_handler`).
-- **Catalyst subroutine attributes** (`:Path`, `:Local`, `:Chained`, `:Args`): the plugin records no attributes (perl.rs:320), and the attribute syntax can fail to parse (f3 `l4.pl`). The `catalyst` gap prose claims `use parent -norequire, 'Catalyst::Controller'` records no import, so the controller is not seen. That claim is **stale**: the `perl-isa` record carries the path, and f5's `use base 'Catalyst::Controller'` was detected.
+- **Catalyst subroutine attributes** (`:Path`, `:Local`, `:Chained`, `:Args`): the plugin records no attributes (perl.rs:320), and the attribute syntax can fail to parse (f3 `l4.pl`).
 - **PSGI**: `app.psgi` is not even parsed (unknown extension, f5/f6).
 - **No `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for` or `self_module_markers_for` entries for Perl** (rules.rs helper tables after line 11627 contain no `perl`/rule-id match: `sed -n 11627,12100p rules.rs | grep -i 'perl\|mojolicious\|dancer\|catalyst\|plack\|test-more'` is empty).
 - **Other Perl frameworks with no rule at all**: Mojolicious::Plugin, Dancer (v1, detected only via the `Dancer` prefix of dancer2), CGI.pm, Web::Simple, Kelp, Poet/Mason, Template Toolkit, AnyEvent/IO::Async/POE event loops, App::Cmd/MooseX::Getopt CLIs. Their imports are not even "seen" (no rule ids; code read of rules.rs perl entries).
 
 ## 11. Test harness entries
 
-- **`test-more` (kind test) is a declared gap rule**: detected by `use Test::More` / `use Test::Mojo` and reported "seen, no rules", but no harness node is minted (rules.rs:3236-3252; f5).
+- **`test-more` (kind test) is a declared gap rule**: detected by `use Test::More` / `use Test::Mojo` and reported "seen, no rules", but no harness node is minted (f5).
   - `ok(…)`, `is(…)`, `subtest 'x' => sub {…}` and `$t->get_ok('/users')` produce no test case.
   - `subtest` bodies are anonymous (§02).
   - Top-level `.t` code has no callable.
@@ -407,35 +407,29 @@ No `weak_receiver_type`, `OwnerFacts` or typed-receiver certainty paths apply.
 
 ## 16. Known gaps & limitations
 
-From code comments, CHANGELOG and rule `gap` text:
+From rule `gap` text and earlier notes:
 
-- **Catalyst** (rules.rs:3216), **Plack/PSGI** (rules.rs:3233) and **Test::More/Test::Mojo** (rules.rs:3250) are declared gap rules (§10-§11). Part of the Catalyst gap prose is stale (§10).
-- CHANGELOG.md:705-706 (WS14b "Not covered"): Perl Moose/Moo `has` accessors.
-- CHANGELOG.md:1394-1397: of 291 Perl regressions, 28 were recovered. The rest are `key => $obj->m` on untyped objects, or Moose accessors.
-- README.md:509 lists Perl as "use, require | — | Subs and packages". README.md:1335 has a benchmark row for `mojolicious` (1,127 callables, 1,711 edges, 50%).
+- **Test::More/Test::Mojo** is a declared gap rule (§11).
+- Moose/Moo `has` accessors are not callables.
 
 Found while cataloguing (fixtures):
 
-1. **`Pkg::func()` qualified calls never bind**, even in the same file (f1 L13, f2 L18/L20, f7 L6/L11). Each one also emits a spurious ref named after the package (`Repo`, `My::Util`, `<external>::Data::Dumper`).
-2. **Untyped method calls `$x->m()` never bind**, except on the sub's invocant (`$self->m`, `shift->m`, `SUPER::m`), which walks the package's `@ISA`/`parent`/`extends` chain (fixture `matrix-audit/fx-16/C/pl`: `$self->greet()` under `use parent -norequire, 'Base'` gives `Repo::run -> Base::greet` high). Step 5's lowercase-first-char gate (cross_file.rs:8041) excludes every other `$`-prefixed receiver, and there is no local type inference from `Pkg->new` (`my $o = Repo->new; $o->find()` is `candidates-in-other-files`; f1 L11, f7 L7/L8/L14).
-3. **`require Foo::Bar` resolves no file**: the `require` arm tries `.rb/.lua/.clj` only (cross_file.rs:2012-2019). There is no `Foo::Bar` → `Foo/Bar.pm` mapping, and the `"import"` arm's `"perl"` entry is dead (cross_file.rs:1843).
-4. **Exporter is not modelled**: `use A;` makes every sub of `A` reachable by bare name at high, exported or not (f7 L9).
-5. **No subroutine attributes and no visibility**:
+1. **Untyped method calls `$x->m()` never bind**, except on the sub's invocant (`$self->m`, `shift->m`, `SUPER::m`), which walks the package's base chain. `my $o = Repo->new; $o->find()` is not typed.
+2. **Exporter is not modelled**: `use A;` makes every sub of `A` reachable by bare name at high, exported or not (f7 L9).
+3. **No subroutine attributes and no visibility**:
    - attributes are hardcoded empty (perl.rs:319-320);
    - attribute-heavy subs can fail to parse (f3 `l4.pl`);
    - so no Catalyst actions, no `Test::Class` `: Test`, no `:lvalue`.
-6. **Package-block scope leaks** past `package X { … }`, and fully qualified `sub A::B::c {…}` is mis-named (f10).
-7. **Anonymous subs are not callables**, except registrar handlers. This covers `$cb = sub {…}`, dispatch tables `{ key => sub {…} }`, `subtest`, Moose `around`/`before`/`after`, hooks and helpers. Since 0.14.0 a sub registered under a bareword (`add_task(name => sub {…})`) is a handler too. Code-ref invocations (`$cr->()`, `&$cr`, `$self->$m`) record nothing (f1, f4).
-8. **Method::Signatures / Function::Parameters `method`/`func` and Perl 5.38 `class`/`method`/`field`** are not extracted (f4).
-9. **`.psgi`, `.cgi`, `.plx`, `.xs` and the `bin/` directory are skipped** (re-checked on 0.13.3: `app.psgi` `unknown-extension`, `bin/x.pl` `builtin` deny). The `#!…/shared/…/perl` → bash misdetection of 0.11.0 is fixed (§01).
-10. **`t/` is not a test directory** (only `.t` files are test files since 0.11.1, testfile.rs:132). There are no test harness entries (§11).
-11. **Cross-framework bleed** between mojolicious and dancer2 registrar rules (f5).
-12. **No `--dynamic-dispatch`/inheritance fan-out** (not in `INHERITANCE_LANGS`). No dynuse, no FFI/XS, no `name_mentions`.
-13. **Double-recorded bare calls** (inner `call_expression_with_bareword` walked again, perl.rs:178-179) inflate audit bucket counts.
-14. **Phantom callables** from forward declarations `sub f;` (f2).
-15. **`$class->SUPER::new` with Moose/Moo** (no recorded `Moose::Object` base) goes to the external bucket (f4).
-
-No Perl test is marked `#[ignore]` (`grep -n ignore crates/cgg-lang/src/plugins/perl.rs` is empty). There is no `gap_for` text for mojolicious/dancer2: their `gap` fields are `""`, rules.rs:3180, 3197.
+4. **Package-block scope leaks** past `package X { … }`, and fully qualified `sub A::B::c {…}` is mis-named (f10).
+5. **Anonymous subs are not callables**, except registrar handlers. This covers `$cb = sub {…}`, dispatch tables `{ key => sub {…} }`, `subtest`, Moose `around`/`before`/`after`, hooks and helpers. Since 0.14.0 a sub registered under a bareword (`add_task(name => sub {…})`) is a handler too. Code-ref invocations (`$cr->()`, `&$cr`, `$self->$m`) record nothing (f1, f4).
+6. **Method::Signatures / Function::Parameters `method`/`func` and Perl 5.38 `class`/`method`/`field`** are not extracted (f4).
+7. **`.psgi`, `.cgi`, `.plx`, `.xs` and the `bin/` directory are skipped** (re-checked on 0.13.3: `app.psgi` `unknown-extension`, `bin/x.pl` `builtin` deny). The `#!…/shared/…/perl` → bash misdetection of 0.11.0 is fixed (§01).
+8. **`t/` is not a test directory** (only `.t` files are test files since 0.11.1, testfile.rs:132). There are no test harness entries (§11).
+9. **Cross-framework bleed** between mojolicious and dancer2 registrar rules (f5).
+10. **No `--dynamic-dispatch`/inheritance fan-out** (not in `INHERITANCE_LANGS`). No dynuse, no FFI/XS, no `name_mentions`.
+11. **Double-recorded bare calls** (inner `call_expression_with_bareword` walked again, perl.rs:178-179) inflate audit bucket counts.
+12. **Phantom callables** from forward declarations `sub f;` (f2).
+13. **`$class->SUPER::new` with Moose/Moo** (no recorded `Moose::Object` base) goes to the external bucket (f4).
 
 ## Summary scorecard
 
@@ -444,16 +438,16 @@ No Perl test is marked `#[ignore]` (`grep -n ignore crates/cgg-lang/src/plugins/
 | 01 Detection & parsing | partial | `.pl/.pm/.t` + `perl` shebang. `.psgi/.cgi/.xs` unknown, `bin/` denied, attribute/qualified-sub parse errors |
 | 02 Callables extracted | partial | Named subs with package QNs. No anonymous subs (except route handlers), Moose accessors, `method`/`func`, Corinna, glob/eval subs. Block-package scope leaks |
 | 03 Call-site forms | partial | Bare, `$obj->m`, `Pkg->m`, invocant/SUPER, registrar args. `Pkg::f()` never binds; code-ref/dynamic-method calls unrecorded; no arity |
-| 04 Imports & module resolution | partial | `use` opens a package to bare calls; `perl-plugin` imports (detection only). `require` maps to no file; no Exporter lists, `@INC`, packages/heads refusal |
+| 04 Imports & module resolution | partial | `use` opens a package to bare calls; `perl-plugin` imports (detection only). No Exporter lists, `@INC`, packages/heads refusal |
 | 05 Type inference & receiver typing | none | No local/return typing. `$`-receivers excluded from fan-out, so untyped method calls never bind |
 | 06 Inheritance, dispatch & overloading | partial | `use parent/base`, `@ISA`, `Mojo::Base`, `extends`/`with` feed a DFS invocant/SUPER walk. No inheritance fan-out, no Moose::Object base |
 | 07 Scoping & shadowing | minimal | Package-scoped bare calls only. No locals, no `my sub` scope, no conditional defs |
 | 08 Macros, preprocessor & codegen | none | Source filters, string-eval subs, AUTOLOAD, generated accessors unmodelled; no `name_mentions` |
 | 09 FFI & cross-language links | minimal | No XS/Inline/FFI::Platypus; `.xs` not detected. Proto rpc → Perl sub descriptor links; other languages' HTTP clients reach Perl routes (0.15.1) |
-| 10 Frameworks & entry points | partial | mojolicious + dancer2 enumerate routes (low); `minion` tasks and `irssi` handlers enumerate; `moose-lifecycle` roots `BUILD`/`DEMOLISH`/`_build_*`. catalyst/plack are gap rules. No string targets; cross-framework bleed |
+| 10 Frameworks & entry points | partial | mojolicious + dancer2 enumerate routes (low); `minion` tasks and `irssi` handlers enumerate; `moose-lifecycle` roots `BUILD`/`DEMOLISH`/`_build_*`. catalyst and plack are partial. No string targets; cross-framework bleed |
 | 11 Test harness entries | none | `test-more` is a gap rule. `.t` files are test files (0.11.1), `t/` is not a test dir; only the `test_*` name rule |
 | 12 Dead-code analysis | minimal | Script-driven class. Findings capped/suppressed, roots = framework entries + top-level invocations + lifecycle special subs (`DESTROY`, `AUTOLOAD`, `import`, tie methods); no visibility/exports |
 | 13 Builtins & stdlib tables | full | 167-name `perl.txt` plus base pragma/keyword tables; in-file defs win over stdlib names |
 | 14 Confidence & certainty | partial | High for single-candidate intra-file, invocant and `use`d-package hits. Medium on same-name copies. Redefinitions refused |
 | 15 Dynamic use & reflection | none | Not in dynuse `REFLECTIVE`. `can`, `$obj->$m`, symbolic refs, `require $mod` unscreened |
-| 16 Known gaps & limitations | n/a | 15 catalogued gaps; key: qualified calls, untyped receivers, `require` mapping, attributes, test files |
+| 16 Known gaps & limitations | n/a | listed above; key: untyped receivers, attributes, test files |

@@ -1,5 +1,7 @@
 # 02. Callables extracted
 
+> **After 0.21.0 (2026-12-22).** Only the **Parity gaps** items that changed since 0.21.0 were re-run on fixtures; closed gaps keep their number. The cells and the notes under the matrix are the snapshots dated below.
+>
 > **0.17.1 (`integrate/0171`, 2026-12-08).** QL: signature predicates and signature classes are types, not callables (ql row). Only the cells and notes named were re-checked, against the 0.17.1 commits, their tests and fixtures under `target/scratch/fx0171docs/`.
 >
 > **Re-checked against 0.17.0 on 2026-12-08.** The QL (CodeQL) row is new, checked against `crates/cgg-lang/src/plugins/ql.rs` and with fixtures under `target/scratch/docs-fx2/m0105/` run through the 0.17.0 binary (cited as **fx17:…**): `ql02/K.qll` (newtype branches, abstract, `external`, `signature` and alias predicates, a parameterised module, `private`, `pragma`, `cached`) and `ql/` (classless, member and characteristic predicates, arity overloads, nested `module`, `select`). The Lean row changed in 0.16.1: a definition under `open X in` is extracted (fx17:`lean2/Main.lean`). The column totals were recomputed over 49 languages. Earlier notes follow.
@@ -167,7 +169,7 @@ In this section, "doc" means `dev_docs/languages/<lang>.md` §02. Plugin paths a
   - `StaticMethod` from the keyword token (java.rs:236-247).
   - Ovl ✅: java is in `binds_same_name_set`.
   - Abstract and interface members are untagged (not in the grep).
-  - Lambdas and initializers are not callables (doc; `java-runtime` gap rules.rs:7144-7158).
+  - Lambdas and initializers are not callables (doc; `java-runtime` gap rules.rs).
   - Annotation elements are not extracted (java.rs:108-111).
 - **kotlin**:
   - Top-level functions in a package: **fx-a** gives `p.top` with kind `method` (kotlin.rs:327-333).
@@ -189,7 +191,7 @@ In this section, "doc" means `dev_docs/languages/<lang>.md` §02. Plugin paths a
   - **fx-a** (`namespace Acme.App;`) gives `Svc.Helper` with no namespace, and has no node for `operator +` or `implicit operator int`.
   - The accessor node is named `Svc.get` (csharp.rs:230-240).
   - Static ⬜: there is no `StaticMethod` in csharp.rs.
-  - Minimal-API lambdas: **fx-e** `app.MapGet("/", () => Helper())` produced only `Helper`, even though the `aspnet-minimal` rule lists `MapGet` as a registrar (rules-part-1.md, rules.rs:1178).
+  - Minimal-API lambdas: **fx-e** `app.MapGet("/", () => Helper())` produced only `Helper`, even though the `aspnet-minimal` rule lists `MapGet` as a registrar (rules-part-1.md).
 - **bash**: every node is a flat `FreeFunction` (bash.rs:87-112). Neither `eval`-defined functions nor the top level produce a node (doc).
 - **ruby**:
   - Fn: **fx-c** gives `top_helper` with kind `method`.
@@ -205,7 +207,7 @@ In this section, "doc" means `dev_docs/languages/<lang>.md` §02. Plugin paths a
 - **lua**: no scope is ever pushed (lua.rs:37, 54-60), so nested QNs are flat; `visibility` and `attributes` are empty (lua.rs:226-227, 247-248); metamethods are ordinary members (doc).
 - **php**:
   - Ctor ⬜: **fx-c** gives `Ctor::__construct` with kind `method`.
-  - Closures: **fx-c** `$f = function(){}` has no node. php.rs has no `anonymous_function` arm (doc), and the `laravel` rule registers `get/post/…` (rules.rs:1035).
+  - Closures: **fx-c** `$f = function(){}` has no node. php.rs has no `anonymous_function` arm (doc), and the `laravel` rule registers `get/post/…`.
   - ModQN ⬜: the namespace lives only in `PhpIndex` (libscope.rs:2010-2050).
   - Vis ⬜: empty (php.rs:239).
   - Decl 🟡: interface and abstract members are extracted untagged.
@@ -257,7 +259,7 @@ In this section, "doc" means `dev_docs/languages/<lang>.md` §02. Plugin paths a
 - **erlang**: one node per clause, grouped (erlang.rs:104-107, 191-217; `is_clause_language`). The doc reports that `-callback`, `-spec`, funs and `?MKFUN` produce no node (fixtures f6, f8).
 - **fortran**:
   - Module-prefix leak: **fx-d** gives `m1::after_mod` (fortran.rs:99-110; nothing resets it).
-  - Kind 🟡: PROGRAM, SUBROUTINE and FUNCTION are indistinguishable (rules.rs:6763 gap).
+  - Kind 🟡: PROGRAM, SUBROUTINE and FUNCTION are indistinguishable.
 - **clojure**:
   - **fx-d** gives `app.util/^:private hidden`, from `named_child(1)` taken verbatim (clojure.rs:216-217).
   - **fx-d** gives `app.util/Speaker` only; its member `speak` is not a node.
@@ -284,7 +286,7 @@ In this section, "doc" means `dev_docs/languages/<lang>.md` §02. Plugin paths a
   - Ovl ✅: in `binds_same_name_set`.
 - **starlark**: def only, bare QN (starlark.rs:82-108); lambdas and `rule()` results are not callables (doc).
 - **cmake**: `function` and `macro` both become `FreeFunction` with no tag (cmake.rs:58-67, 111-123).
-- **nix**: only a `binding` whose value is a `function_expression` counts (nix.rs:73-76), so the file lambda is not a node (`nix` gap, rules.rs:6692).
+- **nix**: only a `binding` whose value is a `function_expression` counts (nix.rs:73-76), so the file lambda is not a node (`nix` gap).
 - **verilog**: **fx-d** gives the owner-less `run` from an SV `class Base` (verilog.rs:58-64; only `module_declaration` pushes scope). Attr 🟡: only the `module`/`task`/`function` tags (verilog.rs:88-157).
 - **vhdl**:
   - Operator designators return early (vhdl.rs:220-226).
@@ -315,20 +317,10 @@ In this section, "doc" means `dev_docs/languages/<lang>.md` §02. Plugin paths a
 
 The gaps are ranked by impact: how many call edges or dead-code verdicts they cost, and how common the shape is in that language's ecosystem. Effort is a rough guess: S = one plugin arm plus tests; M = a new extraction path or a QN change confined to one plugin; L = a cross-cutting change in QN or id formation, or new resolver support.
 
-1. *Fixed in 0.11.1: JS/TS class fields holding a function are methods (fx m02/js: `A.field`, with its own edges).* **Class-field / property-held functions are not callables in JS/TS, while named `const` arrows and Rust named closures are.**
-   - Gap: `handler = () => { this.go() }` in a class body (the dominant React and Angular handler idiom) has no node, and its calls are `no-enclosing-callable`.
-   - Compare: `try_record_named_fn` already names `const f = () =>` (javascript.rs:472-517), and Python's `named_lambda` does the same.
-   - Evidence: **fx-b** (`B.go` only, no `B.handler`); typescript doc §02 "Class fields holding functions"; javascript doc fixture f1.
-   - Effort: S–M (add a `field_definition`/`public_field_definition` arm that reuses `try_record_named_fn`).
-2. *Fixed for PHP, Lua, Julia and Bash (0.14.0) and Kotlin trailing lambdas (0.15.1); Swift has had `Lambda.run` since 0.11.1. Still missing at 0.15.1: C# minimal APIs (fx15:m02b `p.cs`: `app.MapGet("/", () => Helper())` gives no node, `Helper` is `no-enclosing-callable`), Swift Vapor route closures and Dart shelf (fx15:m02b `s.dart`: the call binds to the enclosing `main`). The 0.11.0 finding follows.* **Inline route-handler synthesis exists only in JS/TS, Go, Ruby, Perl, Elixir and Clojure.**
-   - Gap: PHP (Laravel `Route::get('/x', function(){})`), C# minimal APIs (`app.MapGet("/", () => …)`), Kotlin (Ktor `get("/x") { }`), Swift (Vapor), Dart (shelf) and Lua all have a registrar-style rule, or a documented gap, but get no `handler_at_` node.
-   - Evidence (0.11.0): `grep -ln handler_at_ plugins/*.rs` returned six files (twelve at 0.15.1); **fx-e** (C# `MapGet` lambda gives no node); php doc §02 fixture p2; the `aspnet-minimal` registrars at rules.rs:1178 and `laravel` at rules.rs:1035 (rules-part-1.md); the `ktor` gap at rules.rs:2346 ("no named callable for a route to attach to").
-   - Effort: M per language (port `extract_inline_handler` from javascript.rs:1268-1340 / go.rs:234-271).
-3. *Fixed in 0.11.1 for Java, Kotlin, C#, Go, PHP, Groovy, Solidity, Objective-C, C++, Fortran and Rust (fixtures m02/{java,kt,cs,go,php,cpp,rs,abs2}); Elixir `@callback` is still not a node at 0.15.1 (fx15:m02 `e.ex`).* **Abstract and interface members are not tagged `abstract` in Java, Kotlin, C#, Go, PHP, Groovy, Solidity, Objective-C, C++, Fortran and Elixir, while TS, Swift, Scala and Dart are tagged.**
-   - Gap: the duck-typed fan-out narrowing ("drop declarations when a concrete candidate survives") therefore never fires for them.
-   - Evidence: `grep '"abstract"' plugins/*.rs` finds only scala.rs:196, dart.rs:119, swift.rs:209 and javascript.rs:370; `cross_file.rs:1152-1190`; go doc §02 fixture f6 (`s.Area()` fans out to `lib.Shape.Area` as well); kotlin doc fixture f2; solidity doc fixture f2.
-   - Effort: S each. Bodiless detection already exists for most of them, e.g. `has_body` in java, the interface body in go.rs:405-456 and the pure-virtual check in cpp.rs.
-4. **The module, package or namespace is missing from the QN in TS/JS, Scala, C# (file-scoped), PHP, F#, OCaml, Swift, Dart, Zig, Lua, VHDL, Verilog and Starlark, while Java, Kotlin, Groovy, Python, Rust, Go, Erlang, Elixir, Haskell, Julia, Lean, Proto and Smithy have it.**
+1. **Class-field / property-held functions are not callables in JS/TS, while named `const` arrows and Rust named closures are.** Fixed in 0.11.1: JS/TS class fields holding a function are methods (fx m02/js: `A.field`, with its own edges).
+2. **Inline route-handler synthesis exists only in JS/TS, Go, Ruby, Perl, Elixir and Clojure.** Fixed for PHP, Lua, Julia and Bash (0.14.0) and Kotlin trailing lambdas (0.15.1); Swift has had `Lambda.run` since 0.11.1. Still missing at 0.15.1: C# minimal APIs (fx15:m02b `p.cs`: `app.MapGet("/", () => Helper())` gives no node, `Helper` is `no-enclosing-callable`), Swift Vapor route closures and Dart shelf (fx15:m02b `s.dart`: the call binds to the enclosing `main`).
+3. **Abstract and interface members are not tagged `abstract` in Java, Kotlin, C#, Go, PHP, Groovy, Solidity, Objective-C, C++, Fortran and Elixir, while TS, Swift, Scala and Dart are tagged.** Fixed in 0.11.1 for Java, Kotlin, C#, Go, PHP, Groovy, Solidity, Objective-C, C++, Fortran and Rust (fixtures m02/{java,kt,cs,go,php,cpp,rs,abs2}); Elixir `@callback` is still not a node at 0.15.1 (fx15:m02 `e.ex`).
+4. **The module, package or namespace is missing from the QN in TS/JS (a TypeScript `namespace` is kept), Scala, C# (file-scoped), PHP, OCaml (submodules are kept), Swift, Dart, Zig (container paths are kept), Lua, Verilog and Starlark, while Java, VHDL, Kotlin, Groovy, Python, Rust, Go, Erlang, Elixir, Haskell, Julia, Lean, Proto and Smithy have it.**
    - Gap: same-named members of different modules share one QN, which drives `ambiguous-in-file` and fan-out, and makes mermaid labels indistinguishable.
    - The worst cases are bugs, not design:
      - OCaml never sets the module (ocaml.rs:127-137; **fx-a** `mfun`). Still bare at 0.13.3 (fx m02/ml).
@@ -358,7 +350,7 @@ The gaps are ranked by impact: how many call edges or dead-code verdicts they co
    - Groovy extracts none, while Java does (**fx-a**; no `constructor_declaration` arm). *Fixed in 0.11.1.*
    - Dart drops the bodiless `Square(this.side);` and its constructors carry kind `method` (dart.rs:109-111, 151).
    - PHP `__construct` is kind `method` (**fx-c**), while Python `__init__` is `Constructor`.
-   - F#, the Scala primary constructor, the SV `new`, Haskell data constructors and Solidity `fallback`/`receive` produce no node.
+   - F#, the Scala primary constructor, the SV `new`, and Haskell data constructors produce no node.
    - Kotlin interfaces get a spurious constructor (**fx-a**).
    - Re-confirmed at 0.15.1: Dart `Square(this.side);` has no node (fx15:m02b), PHP `__construct` is kind `method`. Apex constructors are `Constructor` nodes (fx15:apexsql).
    - Effort: S each (Groovy and PHP S; Dart S–M).
@@ -380,11 +372,7 @@ The gaps are ranked by impact: how many call edges or dead-code verdicts they co
 12. **Static/class method variant: C#, C++, PHP, Dart, F#, Swift `class func` and Ruby `class << self` lack it, while Java, Python, JS/TS, Groovy, PowerShell and Objective-C have it.**
     - Evidence: the `StaticMethod` grep counts (none in csharp.rs, cpp.rs, php.rs, dart.rs or fsharp.rs); **fx-b** `Sq.klass`; **fx-e** `Sq::build`.
     - Effort: S.
-13. *Fixed in 0.15.0 for Java Lombok/records, Kotlin data classes, Scala case classes, C# positional records and Groovy properties (`derive:` synthetic nodes). Still absent at 0.15.1: Ruby `define_method`, Erlang `-define` generators, Julia `macro`, ObjC fn-like `#define`.* **Macro and generated definitions:**
-    - Objective-C does not extract fn-like `#define`, while C and C++ do through `c_macro.rs` (objc doc §02, fixture f2; objc.rs has no `preproc_function_def` arm).
-    - Erlang `-define` function generators and Julia `macro` definitions are absent, while Rust, C, C++, Elixir and Clojure macros are nodes.
-    - Ruby `define_method`, Kotlin data-class members and Java Lombok/record accessors are absent.
-    - Effort: S (ObjC: reuse `c_macro`), S (Julia: read the `signature` child), L (Ruby/Kotlin/Java synthesis).
+13. **Macro and generated definitions:** Fixed in 0.15.0 for Java Lombok/records, Kotlin data classes, Scala case classes, C# positional records and Groovy properties (`derive:` synthetic nodes). Still absent at 0.15.1: Ruby `define_method`, Erlang `-define` generators, Julia `macro`, ObjC fn-like `#define`.
 14. **Overload grouping: VHDL, PowerShell and Python `@overload` produce separate same-QN nodes but are not in `binds_same_name_set`, while Java, C++, C#, Kotlin, Scala, Swift, Groovy, F#, Solidity, TS and Julia are (`intra_file.rs:835-850`).**
     - Clojure multi-arity `defn` is a single node, and `defmethod` shares the `defmulti` QN.
     - Effort: S.
@@ -394,10 +382,7 @@ The gaps are ranked by impact: how many call edges or dead-code verdicts they co
     - OCaml `.mli`/`module type` `val`s, F# `abstract member` and Erlang `-callback`.
     - Compare: Java, Swift and TS extract them.
     - Effort: M.
-16. *Partly fixed in 0.15.0: Java/Groovy `static {}` and instance initializers are `<clinit>`/`<instance-init>` callables, and view-template bodies (JSP, Razor, HAML, ERB, EEx, Jinja) and SSM steps are callables; bats `@test` blocks since 0.14.0. Still affected at 0.15.1: C# top-level statements, Swift `main.swift`, Zig `test`, Lean `example`, Groovy/Gradle scripts, PowerShell, Bash, R, CMake, OCaml `let () =`.* **Top-level and initializer code is a callable in no language.**
-    - Kotlin is the only partial case, because `init {}` is covered by the class-as-constructor span.
-    - Affected: Java `static {}`, C# top-level statements, Swift `main.swift`, Zig `test`, Lean `example`, Groovy/Gradle scripts, PowerShell, Bash, R, CMake and OCaml `let () =`. Their calls are `no-enclosing-callable` (per-language docs).
-    - Effort: L (needs a synthetic `<module>`/`<init>` node and a dead-code rooting change).
+16. **Top-level and initializer code is a callable in no language.** Partly fixed in 0.15.0: Java/Groovy `static {}` and instance initializers are `<clinit>`/`<instance-init>` callables, and view-template bodies (JSP, Razor, HAML, ERB, EEx, Jinja) and SSM steps are callables; bats `@test` blocks since 0.14.0. C# top-level statements are `Program.<Main>` after 0.21.0. Still affected: Swift `main.swift`, Zig `test`, Lean `example`, Groovy/Gradle scripts, PowerShell, Bash, R, CMake, OCaml `let () =`.
 17. **Descriptor languages:**
     - Proto nested `message`/`enum` declarations are dropped (proto.rs:89-96), while Smithy has no nesting concept and OpenAPI drops `callbacks` operations.
     - GraphQL `extend type` and fields produce no node, while Smithy/Proto members are at least reference sources.

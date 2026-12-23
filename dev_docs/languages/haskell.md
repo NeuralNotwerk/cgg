@@ -184,20 +184,20 @@ Verification: the fixtures cited below are under `<scratch>/parity/haskell/` (f1
 
 ## 10. Frameworks & entry points
 
-Every rule whose `language` is `haskell` (`crates/cgg-core/src/frameworks/rules.rs:12508-12704` at 0.15.1; the per-row citations below are from 0.11.0 unless marked). Detection uses `detect` module prefixes matched against the file's imports (fixture f6 detected `servant`, `yesod`, `scotty` and `wai` from `import` lines). No multi-language rule lists Haskell (grep for `haskell` in rules.rs gives only these ten rows).
+Every rule whose `language` is `haskell` (`crates/cgg-core/src/frameworks/rules.rs` at 0.15.1). Detection uses `detect` module prefixes matched against the file's imports (fixture f6 detected `servant`, `yesod`, `scotty` and `wai` from `import` lines). No multi-language rule lists Haskell (grep for `haskell` in rules.rs gives only these ten rows).
 
 | rule id | kind | trigger | enumerates? |
 | --- | --- | --- | --- |
-| `servant` | Network | import `Servant` | no — `methods`/`attributes`/`registrars` empty; gap: handlers are positional in a `:<\|>`chain (`rules.rs:5933-5948`) |
-| `yesod` | Network | import `Yesod`, methods `get*R`, `post*R`, `put*R`, `delete*R`, `patch*R`, `head*R`, `options*R`, `handle*R` (infix patterns, 0.14.0) | yes — one entry per handler (`rules.rs:12528`); fixture `fx-E/haskell`: `<framework-entry>::network::yesod::App.getHomeR` and `::App.postItemR` |
-| `scotty` | Network | import `Web.Scotty` | no — gap: no registrar capture (`rules.rs:5967-5982`); the gap text's "no value refs" claim predates WS26b |
-| `wai` | Network | import `Network.Wai` | no — gap: `Application` is an untyped binding (`rules.rs:5984-5999`) |
-| `tasty` | Test | import `Test.Tasty`, method name `tests` | yes — `<framework-entry>::test::tasty` (§11) (`rules.rs:6001-6016`) |
-| `hspec` | Test | import `Test.Hspec`, method name `spec` | yes — `<framework-entry>::test::hspec` (§11) (`rules.rs:6018-6033`) |
-| `quickcheck` | Test | import `Test.QuickCheck`, methods `prop_*` | yes — `<framework-entry>::test::quickcheck` (§11) (`rules.rs:12624`, 0.14.0) |
-| `hedgehog` | Test | import `Hedgehog`, methods `prop_*`, `hprop_*` | yes — `<framework-entry>::test::hedgehog` (§11) (`rules.rs:12642`, 0.14.0) |
-| `ihp` | Network | import `IHP`, methods `action beforeAction html perform controllers initContext workers` | yes (`rules.rs:12663`, 0.14.0) |
-| `haskell-main` | Cli | import `System.Environment`, `System.Exit`, `Options.Applicative` or `System.Console.GetOpt` | no — gap: `main` too common (`rules.rs:6035-6054`); reported under "seen, no rules" (fixture f1, f3) |
+| `servant` | Network | import `Servant` | no — `methods`/`attributes`/`registrars` empty; gap: handlers are positional in a `:<\|>`chain |
+| `yesod` | Network | import `Yesod`, methods `get*R`, `post*R`, `put*R`, `delete*R`, `patch*R`, `head*R`, `options*R`, `handle*R` (infix patterns, 0.14.0) | yes — one entry per handler; fixture `fx-E/haskell`: `<framework-entry>::network::yesod::App.getHomeR` and `::App.postItemR` |
+| `scotty` | Network | import `Web.Scotty` | no — gap: no registrar capture; the gap text's "no value refs" claim predates WS26b |
+| `wai` | Network | import `Network.Wai` | no — gap: `Application` is an untyped binding |
+| `tasty` | Test | import `Test.Tasty`, method name `tests` | yes — `<framework-entry>::test::tasty` (§11) |
+| `hspec` | Test | import `Test.Hspec`, method name `spec` | yes — `<framework-entry>::test::hspec` (§11) |
+| `quickcheck` | Test | import `Test.QuickCheck`, methods `prop_*` | yes — `<framework-entry>::test::quickcheck` (§11) (0.14.0) |
+| `hedgehog` | Test | import `Hedgehog`, methods `prop_*`, `hprop_*` | yes — `<framework-entry>::test::hedgehog` (§11) (0.14.0) |
+| `ihp` | Network | import `IHP`, methods `action beforeAction html perform controllers initContext workers` | yes (0.14.0) |
+| `haskell-main` | Cli | import `System.Environment`, `System.Exit`, `Options.Applicative` or `System.Console.GetOpt` | no — gap: `main` too common; reported under "seen, no rules" (fixture f1, f3) |
 
 - **member_sources / signature_methods / container_attributes / markup_kinds / registrar verbs:** none for Haskell. The plugin records no attributes, containers or markup, and no rule declares registrars.
 - **Visibility-based entries:** none (no visibility signal).
@@ -284,7 +284,7 @@ Every rule whose `language` is `haskell` (`crates/cgg-core/src/frameworks/rules.
 12. FFI: `foreign import`/`foreign export` are not linked or rooted (f2).
 13. Data constructors, record fields, pattern synonyms, class-method declarations without defaults, and lambdas are not callables. `where`/`let` locals are qualified at module level, with no owner (f1/f2/f3).
 14. No arity is recorded. The clause logic hardcodes 0 (`intra_file.rs:929-932`).
-15. Frameworks: `servant`, `scotty`, `wai` and `haskell-main` are detection-only, with gap text (`rules.rs:12509-12708`). `yesod` enumerates, and `tasty`, `hspec`, `quickcheck` (`prop_*`), `hedgehog` and `ihp` rows exist (`yesod`, `quickcheck`, `hedgehog`, `ihp` since 0.14.0). No HUnit rule exists.
+15. Frameworks: `servant`, `scotty`, `wai` and `haskell-main` are detection-only, with gap text. `yesod` enumerates, and `tasty`, `hspec`, `quickcheck` (`prop_*`), `hedgehog` and `ihp` rows exist (`yesod`, `quickcheck`, `hedgehog`, `ihp` since 0.14.0). No HUnit rule exists.
 16. No ignored tests mention Haskell. The plugin's inline tests at 0.13.3 are `definitions_are_qualified_by_their_module`, `plugin_loads`, `free_functions_and_call`, `import_is_recorded`, `function_values_are_reference_sites`, `patterns_and_types_are_not_values` and `do_binds_are_not_definitions`.
 17. README describes Haskell as "import | — | Top-level bindings" (`README.md:545`). The README benchmark row shows pandoc at 45% (`README.md:2194`).
 

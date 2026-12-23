@@ -1,5 +1,7 @@
 # 12. Dead-code analysis
 
+> **After 0.21.0 (2026-12-22).** Only the **Parity gaps** items that changed since 0.21.0 were re-run on fixtures; closed gaps keep their number. The cells and the notes under the matrix are the snapshots dated below.
+>
 > **Re-checked against 0.17.0 (2026-12-08).** New `ql` row (0.17.0, the 49th language), from `--dead-code --dead-code-format json` on fixtures under `target/scratch/docs-fx2/m12-17/{ql,qld}`: capability `degraded`, every signal `none`, `max_confidence: medium`; only `builtin:lifecycle` roots fire (`toString`, `describe`), and a query's `select` callable is **not** a root (`q::select` is a `never-referenced` finding). Inheritance fan-out (`ql` is in `INHERITANCE_LANGS`, dispatch.rs:157) keeps an override live (`Flow::Node::isSink -> Flow::Sink::isSink`, `dispatch:inheritance`). The 0.16.1 change that resolves an inheritance base by package, namespace or module instead of simple name was checked on a Java fixture (`m12-17/inh`: `p2.Base.m()` called from `app.Main` no longer reaches `p1.Impl.m`, which is now `incoming-only-from-dead-code` behind the uncalled `p1.Base.m`). 0.16.0 (`synthetic_kind`, NestJS pipeline entries) changes no cell here. Every other cell is the 0.15.1 reading.
 >
 > **Earlier: re-checked against 0.15.1 (2026-12-04).** Changes since 0.13.3, by fixture (`target/scratch/matrix-audit/m12/{a,b,c,j,cl}`, `m09/d1`, `target/scratch/matrix-apply/apx`): Java initializer blocks and C# static constructors are lifecycle roots (0.15.0); Go carries `implements-external-contract` for standard-library interfaces and has interface dispatch edges; Perl lifecycle subs, Julia value references and external generics, Elixir `child_spec`, Clojure `^:export` (`cljs-export`), Solidity inheritance dispatch, asm visibility and local labels, Lean `lean-ffi`/`lean-attributes`, and proto/OpenAPI `descriptor:operation` roots (0.14.0); new apex and sql rows (0.15.0). Re-confirmed unchanged: lua, php, fortran, kotlin, verilog `task`, and Scala/Dart/Ruby visibility. Still unverified at 0.15.1: Perl `BEGIN`, Elixir later clauses, in-tree Clojure protocols under `--dynamic-dispatch`, the Apex/SQL ExtContract/Reflect/Doubt/VisDoubt cells, and every cell and per-cell evidence entry not named here (still the 0.11.0 or 0.13.3 reading).
@@ -173,7 +175,7 @@ A finding reaches `high` only when the class is `analyzable` (`signals_complete`
   - inheritance fan-out runs but the `language-lacks-dispatch-model` cap still applies, because `impls` is undeclared (kotlin, scala, groovy, swift, dart, and ql since 0.17.0: `INHERITANCE_LANGS` is at dispatch.rs:143-158 at 0.17.0);
   - `impls` is declared but never produced (ruby);
   - only C++ `virtual` edges reach overrides, with no `implemented-trait-surface` evidence because cpp is not in `INHERITANCE_LANGS` (cpp.md §12);
-  - Julia, where `julia-base-dispatch` (rules.rs:6421) roots methods extending `Base` by rule.
+  - Julia, where `julia-base-dispatch` roots methods extending `Base` by rule.
 - Since 0.16.1 the fan-out resolves a base by its package, namespace or module (enclosing and inherited member types, imports, the file's own package or namespace, wildcards, fully qualified names), falling back to the simple name only when nothing resolves, in Java, Kotlin, Groovy, C#, Scala, PHP, Ruby, TypeScript, JavaScript, Python, Dart and Solidity; overrides are pruned by parameter count in Kotlin, C#, Scala, Groovy, Swift and Solidity, and by parameter erasure in Java (CHANGELOG 0.16.1). A same-named class in another package no longer keeps an override live: fixture `docs-fx2/m12-17/inh` (Java `p1.Base`, `p2.Base`, `p1.Impl extends Base`; `app.Main` calls `p2.Base.m()`) gives `p1.Impl.m` `incoming-only-from-dead-code` and no `p2.Base.m -> p1.Impl.m` edge under `--dynamic-dispatch`. The corpus effect was three new `high` findings and two fewer (CHANGELOG 0.16.1 Compatibility).
 
 **Export**
@@ -181,7 +183,7 @@ A finding reaches `high` only when the class is `analyzable` (`signals_complete`
 - Python: `__all__` (python.rs:1208-1247).
 - Rust: `pub use` (rust.rs:136, roots.rs:917-938).
 - These are the only `ExportRecord` writers (grep of `crates/cgg-lang/src`).
-- Solidity is ✅ through the `solidity-public` framework rule (rules.rs:1419).
+- Solidity is ✅ through the `solidity-public` framework rule.
 - 🟡 means public symbols are only capped through `public-visibility`: go, java, kotlin, csharp.
 
 **Entry**
@@ -211,7 +213,7 @@ A finding reaches `high` only when the class is `analyzable` (`signals_complete`
   - C `__attribute__((constructor))`;
   - JS/TS getters (capped only);
   - PowerShell DSC through a framework rule;
-  - R `.onLoad` through `r-package-hooks` (rules.rs:6210).
+  - R `.onLoad` through `r-package-hooks`.
 - ⬜ PHP magic methods and Lua metamethods: `is_dunder` needs `__x__` (roots.rs:967-969). Verified: f1 `C::__construct` is a finding.
 
 **FFI**
@@ -285,7 +287,6 @@ Ranked by how much wrong output they cause, weighted by how common the language 
    - Elixir `def`;
    - Julia `export`;
    - R `NAMESPACE`;
-   - PowerShell `Export-ModuleMember`;
    - Perl `@EXPORT`;
    - Fortran `public ::`;
    - Swift `public`/`open`;
@@ -294,16 +295,9 @@ Ranked by how much wrong output they cause, weighted by how common the language 
 
    The JS/TS plugin already parses `export` statements for import resolution (`ModuleIndex` re-exports, CLAUDE.md step 3). Evidence: typescript.md §12 (`exportedButUnused`), erlang.md §12 (fixture f1), haskell.md §12 (fixture f3), and this matrix's fixture f1 `exported`.
 
-2. *Fixed in 0.11.1 (fixtures `m12/un/{py,go}`: `incoming-only-from-unreachable-code`).* **Unreachable regions are extracted for 8 languages and consumed by none** (S–M). A call after `return`/`throw` still keeps its target live.
-   - Plugin call sites: rust.rs:120, python.rs:119, go.rs:111, java.rs:53, javascript.rs:76, typescript.rs:84, c.rs:59, cpp.rs:71.
-   - No reader exists outside `crates/cgg/src/lib.rs:1935`.
-   - The effort is a filter in `Adj::build`, or a resolver pass that drops sites inside `FileFacts::unreachable`.
-   - The other statement languages (C#, Kotlin, Swift, Dart, Scala, PHP, Ruby) do not even extract the regions (no `unreachable` in csharp.rs/kotlin.rs signals, signals listed above).
+2. **Unreachable regions are extracted for 8 languages and consumed by none** Closed in 0.11.1.
 
-3. *Fixed in 0.11.1 (fixtures `m12/ov/*`: Kotlin, Swift, Scala, TS, Dart, C++ and PHP overrides of an outside base carry `implements-external-contract`).* **`override` markers are captured for Java, C# and Groovy only** (S each). Kotlin, Swift, Scala and TS write an `override` modifier, Dart writes `@override`, and PHP writes `#[\Override]`, yet `implements-external-contract` never fires for any of them. An override of an Android, Flutter, UIKit or React base is therefore reported like ordinary dead code.
-   - Verified: fixtures f1 and f2.
-   - Code: `OVERRIDE_MARKERS` (mod.rs:409) already lists `@override`. The fix is in each plugin: put the modifier into `attributes`, as csharp.rs:332-342 does.
-   - The same gap covers C++ `override` (cpp.md §12, `Ext::paintEvent`).
+3. **`override` markers are captured for Java, C# and Groovy only** Closed in 0.11.1.
 
 4. *Still true at 0.15.1 (fixture `m12/b`: `language-signals-complete` plus `language-lacks-dispatch-model`, `max_confidence: high`); Solidity, named below, declares only `visibility` but has inheritance dispatch since 0.14.0. Earlier: still true at 0.13.3 (fixture `m12/kh`); Kotlin now declares `value_refs` (0.11.1), but not `impls`, so `language-lacks-dispatch-model` still caps it.* **Kotlin is "analyzable" but can never produce `high`** (S–M). Java can.
    - Kotlin declares visibility and attributes (kotlin.rs:18-24) but not `value_refs` or `impls`. Inheritance fan-out runs for it anyway (dispatch.rs:114).
@@ -331,9 +325,9 @@ Ranked by how much wrong output they cause, weighted by how common the language 
 
    Assembly, not listed here, has visibility from `.globl` since 0.14.0. Without it the language cannot be `analyzable`, and private dead code (the most certain kind) is capped at medium. C# and Java show that the model handles it.
 
-7. *Fixed in 0.11.1 (fixture `m12/ov/python`).* **The Python `async def` external-contract miss** (S). The check `nd.kind != CallableKind::Function` (mod.rs:505) excludes async methods, which the plugin records with kind `function`. Verified: fixture f1 `a.P._ahook` is `high`, while its sync sibling `_shook` is `medium` with `implements-external-contract`. This is a false `high`, which is the band the tool promises is safe.
+7. **The Python `async def` external-contract miss** Closed in 0.11.1.
 
-8. **Magic-method and metamethod roots** (S). `DUNDER_LANGS` includes PHP and Lua (roots.rs:160-161), but `is_dunder` needs a trailing `__` (roots.rs:967-969). PHP `__construct`/`__invoke`/`__call` and Lua `__index`/`__gc` are therefore never rooted. Python's equivalents are. Verified: f1 `C::__construct`.
+8. **Magic-method and metamethod roots** PHP magic methods are roots after 0.21.0. Lua metamethods (`__index`, `__gc`) are not.
 
 9. *Still true at 0.15.1 for C/C++/Zig/Fortran and asm `.globl` (now `public-visibility` only). New Ffi rules root Lean, ClojureScript, Kotlin/JS, Scala.js, React Native, Redis/SQLite modules and JUCE (0.14.0).* **FFI export roots for C-family and native languages** (S–M). `classify_ffi` matches `extern:c`, `dllexport` and `jniexport` (ffi.rs:660-665), but no plugin emits those keys. Rust `#[no_mangle]` and C# `[UnmanagedCallersOnly]` are roots, while C/C++ `extern "C"` and `__declspec(dllexport)`, Zig `export fn`, Fortran `bind(c)`, Haskell `foreign export` and asm `.globl` are not. Verified: f3 `c_export` vs `N.E.Exp`.
 

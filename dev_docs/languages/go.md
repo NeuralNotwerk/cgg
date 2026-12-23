@@ -71,7 +71,7 @@ Not supported or partial:
 - **Package-level `var F = func(){…}`** is not extracted; only `short_var_declaration` mints a literal node. Fixture f1: `var Hook = func(){}` has no node, and `jobs.Hook()` is unresolved (audit external bucket).
 - **Local `var v = func(){}`** inside a function is not extracted. Fixture f13: there is no node `v`.
 - **Multi-assigned literals** `a, b := func(){}, func(){}` mint **one bogus node named `a, b`**. The var name is the left side's full text (go.rs:519, 587). Fixture f13: node `w.a, b`.
-- **Anonymous func literals** passed to non-registrar calls (`go func(){}()`, `defer func(){}()`, `sort.Slice(x, func…)`, `t.Run("x", func…)`) get **no node**. Their calls are attributed to the enclosing function (go.rs:165-169 only records parameter shadows). This is also disclosed in the `go-runtime` rule gap (rules.rs:7702). Fixture f1: `defer func() { local() }()` gives the edge `main.main -> main.local`.
+- **Anonymous func literals** passed to non-registrar calls (`go func(){}()`, `defer func(){}()`, `sort.Slice(x, func…)`, `t.Run("x", func…)`) get **no node**. Their calls are attributed to the enclosing function (go.rs:165-169 only records parameter shadows). This is also disclosed in the `go-runtime` rule gap. Fixture f1: `defer func() { local() }()` gives the edge `main.main -> main.local`.
 - **Nested `:=` literals get package-level QNs**. `inner := func(){}` inside `outer` is `pkg.inner`, not `pkg.outer.inner`. A local literal named like a package function produces two nodes with the same QN. Fixture f10: two `t.handler` nodes.
   - Since WS27 a call through the local binds the closure its own declaration defines: 0.13.3 fixture `lang-docs/go/f3` has two `a.check` nodes (`t1`, `t2` each declare `check := func(){}`), and each `check()` binds only its own at high.
 - **Embedded interfaces** (`type ReadWriter interface { Reader; Write(…) }`) record only the explicit `Write` as a callable; since WS23 the embedded `Reader` is recorded as a `ClassDecl` base (go.rs:711-767). 0.13.3 fixture `lang-docs/go/f2`: `r.Fetch()` on `r lib.RW` (RW embeds `Reader`) binds `lib.Reader.Fetch` at medium.
@@ -199,7 +199,7 @@ Not supported or partial:
 
 ## 06. Inheritance, dispatch & overloading
 
-- **Base records** (WS23): embedded struct fields and embedded interfaces are recorded as `ClassDecl` bases (go.rs:711-767). The plugin header comment (go.rs:19-21) still says embedding is not modeled; it is stale.
+- **Base records** (WS23): embedded struct fields and embedded interfaces are recorded as `ClassDecl` bases (go.rs:711-767).
 - **Promoted methods via embedding** bind to the shallowest declaration at high (`go_fields::GoTypes::member`), medium when an embedded type outside the tree sits nearer and may declare the name.
 - **Interface → implementation** (WS31, `cgg_resolve::go_iface`): Go is still **not** in `INHERITANCE_LANGS`; instead `go_iface` reads Go method sets (an interface's declared methods plus those of embedded interfaces; a named type's value- and pointer-receiver methods plus those promoted through embedded fields), keyed by package directory, with qualified embeds found through the file's imports and standard-library interfaces in `cgg_core::stdlib::GO_STDLIB_INTERFACES` (stdlib.rs:808).
   - Under `--dynamic-dispatch` (and `--dead-code`), `go_interface_fanout` (go_iface.rs:381) adds a `low` `dyn` edge, resolver `dispatch:go-interface`, from each interface method declaration to the same-named method of every satisfying type (by name and, where both signatures show it, parameter count). 0.13.3 fixture `lang-docs/go/f1`: `lib.Shape.Area -> lib.Sq.Area` and `-> lib.Circ.Area`; fixture `lang-docs/go/f2`: `RW.Store -> T.Store` and the embedded `Reader.Fetch -> T.Fetch`.
@@ -253,59 +253,59 @@ Not supported or partial:
 
 Rules with `language: "go"` in `crates/cgg-core/src/frameworks/rules.rs` (51; line numbers at 0.15.1). Registrar verbs match case-insensitively (rules.rs HTTP_VERBS comment, test `shape_b_go_router_verb_matches_case_insensitively`, crates/cgg/tests/frameworks.rs). Since 0.14.0 Go rule `methods` compare with their case (`methods_case_sensitive`): a lowercase `serveHTTP`/`init`/`read` is never an entry.
 
-| rule id | line | kind | node | detect (import prefix) | trigger |
-|---|---|---|---|---|---|
-| gin | 5255 | network | yes | github.com/gin-gonic/gin | registrars GET POST PUT DELETE PATCH HEAD OPTIONS Any Handle Use |
-| echo | 5275 | network | yes | github.com/labstack/echo | registrars GET…OPTIONS Any Add Use; fields `Echo.HTTPErrorHandler`, `IPExtractor`, `OnAddRouteHandler` |
-| fiber | 5295 | network | yes | github.com/gofiber/fiber | registrars Get…Options All Add Use |
-| macaron | 5320 | network | yes | gopkg.in/macaron.v1, gitea.com/macaron/macaron, github.com/go-macaron/macaron | registrars Get…Options Any Route Combo Group NotFound Use (chained routes inherit the receiver's route; `builder_verbs`, `routeless_in_framework_files`) |
-| chi | 5344 | network | yes | github.com/go-chi/chi | registrars Get…Options Handle HandleFunc Method Use |
-| net-http | 5373 | network | yes | net/http | registrars HandleFunc Handle; methods ServeHTTP |
-| temporal | 5396 | queue | yes | go.temporal.io/sdk | registrars RegisterWorkflow RegisterActivity ExecuteWorkflow ExecuteActivity |
-| cobra | 7453 | cli | yes | github.com/spf13/cobra | fields `Command.Run`, `RunE`, `PreRun*`, `PostRun*`, `Persistent*`, `Args`, `ValidArgsFunction` naming a function; function literals stay the builder's |
-| urfave-cli | 7470 | cli | — | github.com/urfave/cli | **gap only** (Action field) |
-| grpc-go | 7487 | network | — | google.golang.org/grpc | **gap only** (implicit service interfaces) |
-| beego | 7504 | network | — | github.com/beego/beego, github.com/astaxie/beego | **gap only** (reflection-dispatched controllers) |
-| iris | 7521 | network | — | github.com/kataras/iris | **gap only** |
-| buffalo | 7538 | network | — | github.com/gobuffalo/buffalo | **gap only** |
-| aws-lambda-go | 7555 | network | yes | github.com/aws/aws-lambda-go | registrars Start StartWithContext StartWithOptions StartHandler StartHandlerFunc StartHandlerWithContext (+gap: trust kind always network) |
-| gcp-functions | 10599 | network | yes | github.com/GoogleCloudPlatform/functions-framework-go | registrars HTTP CloudEvent Typed (+gap) |
-| go-testing | 16445 | **test** | yes | testing | methods Test*Benchmark* Fuzz*Example* TestMain (+gap, see §11) |
-| go-encoding | 16462 | lifecycle | **no** (root mark) | encoding, encoding/json, encoding/xml, encoding/gob, gopkg.in/yaml.v2, gopkg.in/yaml.v3 | methods MarshalJSON UnmarshalJSON MarshalText UnmarshalText MarshalBinary UnmarshalBinary MarshalXML UnmarshalXML GobEncode GobDecode MarshalYAML UnmarshalYAML |
-| go-signal | 16499 | lifecycle | no | os/signal | **gap only** (channel delivery) |
-| go-runtime | 16516 | lifecycle | no | fmt, os, context, sync, errors | **gap only** (func literals, implicit interfaces) |
-| gorilla-mux | 18215 | network | yes | github.com/gorilla/mux, …/handlers, …/websocket | registrars HandleFunc Handle |
-| grpc-gateway | 18236 | network | — | github.com/grpc-ecosystem/grpc-gateway | **gap only** |
-| kratos | 18253 | network | — | github.com/go-kratos/kratos | **gap only** |
-| go-kit | 18270 | network | — | github.com/go-kit/kit, github.com/go-kit/log | **gap only** |
-| goa | 18287 | network | — | goa.design/goa, goa.design/plugins | **gap only** |
-| revel | 18304 | network | — | github.com/revel/revel, github.com/revel/modules | **gap only** |
-| martini | 18321 | network | yes | github.com/go-martini/martini, github.com/martini-contrib | registrars Get Post Put Patch Delete Head Options Any NotFound Group |
-| hertz | 18344 | network | yes | github.com/cloudwego/hertz | registrars GET…OPTIONS Any Handle Group NoRoute NoMethod |
-| asynq | 18364 | queue | yes | github.com/hibiken/asynq | registrars HandleFunc Handle; methods ProcessTask |
-| machinery | 18381 | queue | — | github.com/RichardKnop/machinery | **gap only** (map-literal registration) |
-| robfig-cron | 18398 | schedule | yes | github.com/robfig/cron | registrars AddFunc AddJob Schedule |
-| terraform-plugin-framework | 18419 | public | yes | github.com/hashicorp/terraform-plugin-framework | methods Metadata Schema Configure Create Read Update Delete ImportState ModifyPlan ValidateConfig … |
-| controller-runtime | 18466 | queue | yes | sigs.k8s.io/controller-runtime | methods Reconcile |
-| prometheus-collector | 18485 | lifecycle | no | github.com/prometheus/client_golang/prometheus | methods Describe Collect |
-| gorm | 18503 | lifecycle | no | gorm.io/gorm, github.com/jinzhu/gorm | methods BeforeCreate AfterCreate BeforeSave AfterSave … AfterFind TableName GormDataType GormDBDataType |
-| ent-schema | 18535 | lifecycle | no | entgo.io/ent | methods Fields Edges Indexes Mixin Annotations Policy |
-| testify-suite | 18561 | **test** | yes | github.com/stretchr/testify/suite | methods SetupSuite TearDownSuite SetupTest TearDownTest BeforeTest AfterTest SetupSubTest TearDownSubTest HandleStats (§11) |
-| bubbletea | 18590 | lifecycle | yes | github.com/charmbracelet/bubbletea, charm.land/bubbletea | methods Init Update View |
-| watermill | 18609 | queue | yes | github.com/ThreeDotsLabs/watermill | registrars AddHandler AddNoPublisherHandler AddConsumerHandler NewEventHandler NewCommandHandler NewGroupEventHandler |
-| nats | 18635 | queue | yes | github.com/nats-io/nats.go | registrars Subscribe QueueSubscribe Consume AddEndpoint HandlerFunc |
-| sarama | 18660 | queue | yes | github.com/IBM/sarama, github.com/Shopify/sarama | methods ConsumeClaim |
-| discordgo | 18678 | network | yes | github.com/bwmarrin/discordgo | registrars AddHandler AddHandlerOnce |
-| httprouter | 18695 | network | yes | github.com/julienschmidt/httprouter | registrars GET…OPTIONS Handle HandlerFunc Handler |
-| go-restful | 18725 | network | yes | github.com/emicklei/go-restful | registrars To Filter |
-| mcp-go-sdk | 18744 | tool | yes | github.com/modelcontextprotocol/go-sdk | registrars AddTool AddPrompt AddResource AddResourceTemplate |
-| mcp-go-sdk-middleware | 18761 | lifecycle | no | github.com/modelcontextprotocol/go-sdk | registrars AddReceivingMiddleware AddSendingMiddleware |
-| mcp-go | 18779 | tool | yes | github.com/mark3labs/mcp-go | registrars AddTool AddTaskTool AddSessionTool AddPrompt AddResource AddResourceTemplate AddNotificationHandler AddTools … |
-| mcp-go-hooks | 18811 | lifecycle | no | github.com/mark3labs/mcp-go | registrars AddBeforeAny AddOnSuccess AddOnError … WithToolHandlerMiddleware … |
-| eino | 18849 | tool | yes | github.com/cloudwego/eino | registrars InferTool InferOptionableTool … NewStreamTool; methods InvokableRun StreamableRun |
-| eino-graph | 18876 | lifecycle | yes | github.com/cloudwego/eino | registrars InvokableLambda … NewGraphBranch NewStreamGraphBranch … |
-| eino-hooks | 18906 | lifecycle | no | github.com/cloudwego/eino | registrars WithStatePreHandler WithStatePostHandler … ProcessState |
-| gqlgen | 19288 | network | yes | github.com/99designs/gqlgen | no rule fields; resolvers are routed by `frameworks::graphql::entries` (§09) |
+| rule id | kind | node | detect (import prefix) | trigger |
+|---|---|---|---|---|
+| gin | network | yes | github.com/gin-gonic/gin | registrars GET POST PUT DELETE PATCH HEAD OPTIONS Any Handle Use |
+| echo | network | yes | github.com/labstack/echo | registrars GET…OPTIONS Any Add Use; fields `Echo.HTTPErrorHandler`, `IPExtractor`, `OnAddRouteHandler` |
+| fiber | network | yes | github.com/gofiber/fiber | registrars Get…Options All Add Use |
+| macaron | network | yes | gopkg.in/macaron.v1, gitea.com/macaron/macaron, github.com/go-macaron/macaron | registrars Get…Options Any Route Combo Group NotFound Use (chained routes inherit the receiver's route; `builder_verbs`, `routeless_in_framework_files`) |
+| chi | network | yes | github.com/go-chi/chi | registrars Get…Options Handle HandleFunc Method Use |
+| net-http | network | yes | net/http | registrars HandleFunc Handle; methods ServeHTTP |
+| temporal | queue | yes | go.temporal.io/sdk | registrars RegisterWorkflow RegisterActivity ExecuteWorkflow ExecuteActivity |
+| cobra | cli | yes | github.com/spf13/cobra | fields `Command.Run`, `RunE`, `PreRun*`, `PostRun*`, `Persistent*`, `Args`, `ValidArgsFunction` naming a function; function literals stay the builder's |
+| urfave-cli | cli | — | github.com/urfave/cli | **gap only** (Action field) |
+| grpc-go | network | — | google.golang.org/grpc | **gap only** (implicit service interfaces) |
+| beego | network | — | github.com/beego/beego, github.com/astaxie/beego | **gap only** (reflection-dispatched controllers) |
+| iris | network | — | github.com/kataras/iris | **gap only** |
+| buffalo | network | — | github.com/gobuffalo/buffalo | **gap only** |
+| aws-lambda-go | network | yes | github.com/aws/aws-lambda-go | registrars Start StartWithContext StartWithOptions StartHandler StartHandlerFunc StartHandlerWithContext (+gap: trust kind always network) |
+| gcp-functions | network | yes | github.com/GoogleCloudPlatform/functions-framework-go | registrars HTTP CloudEvent Typed (+gap) |
+| go-testing | **test** | yes | testing | methods Test*Benchmark* Fuzz*Example* TestMain (+gap, see §11) |
+| go-encoding | lifecycle | **no** (root mark) | encoding, encoding/json, encoding/xml, encoding/gob, gopkg.in/yaml.v2, gopkg.in/yaml.v3 | methods MarshalJSON UnmarshalJSON MarshalText UnmarshalText MarshalBinary UnmarshalBinary MarshalXML UnmarshalXML GobEncode GobDecode MarshalYAML UnmarshalYAML |
+| go-signal | lifecycle | no | os/signal | **gap only** (channel delivery) |
+| go-runtime | lifecycle | no | fmt, os, context, sync, errors | **gap only** (func literals, implicit interfaces) |
+| gorilla-mux | network | yes | github.com/gorilla/mux, …/handlers, …/websocket | registrars HandleFunc Handle |
+| grpc-gateway | network | — | github.com/grpc-ecosystem/grpc-gateway | **gap only** |
+| kratos | network | — | github.com/go-kratos/kratos | **gap only** |
+| go-kit | network | — | github.com/go-kit/kit, github.com/go-kit/log | **gap only** |
+| goa | network | — | goa.design/goa, goa.design/plugins | **gap only** |
+| revel | network | — | github.com/revel/revel, github.com/revel/modules | **gap only** |
+| martini | network | yes | github.com/go-martini/martini, github.com/martini-contrib | registrars Get Post Put Patch Delete Head Options Any NotFound Group |
+| hertz | network | yes | github.com/cloudwego/hertz | registrars GET…OPTIONS Any Handle Group NoRoute NoMethod |
+| asynq | queue | yes | github.com/hibiken/asynq | registrars HandleFunc Handle; methods ProcessTask |
+| machinery | queue | — | github.com/RichardKnop/machinery | **gap only** (map-literal registration) |
+| robfig-cron | schedule | yes | github.com/robfig/cron | registrars AddFunc AddJob Schedule |
+| terraform-plugin-framework | public | yes | github.com/hashicorp/terraform-plugin-framework | methods Metadata Schema Configure Create Read Update Delete ImportState ModifyPlan ValidateConfig … |
+| controller-runtime | queue | yes | sigs.k8s.io/controller-runtime | methods Reconcile |
+| prometheus-collector | lifecycle | no | github.com/prometheus/client_golang/prometheus | methods Describe Collect |
+| gorm | lifecycle | no | gorm.io/gorm, github.com/jinzhu/gorm | methods BeforeCreate AfterCreate BeforeSave AfterSave … AfterFind TableName GormDataType GormDBDataType |
+| ent-schema | lifecycle | no | entgo.io/ent | methods Fields Edges Indexes Mixin Annotations Policy |
+| testify-suite | **test** | yes | github.com/stretchr/testify/suite | methods SetupSuite TearDownSuite SetupTest TearDownTest BeforeTest AfterTest SetupSubTest TearDownSubTest HandleStats (§11) |
+| bubbletea | lifecycle | yes | github.com/charmbracelet/bubbletea, charm.land/bubbletea | methods Init Update View |
+| watermill | queue | yes | github.com/ThreeDotsLabs/watermill | registrars AddHandler AddNoPublisherHandler AddConsumerHandler NewEventHandler NewCommandHandler NewGroupEventHandler |
+| nats | queue | yes | github.com/nats-io/nats.go | registrars Subscribe QueueSubscribe Consume AddEndpoint HandlerFunc |
+| sarama | queue | yes | github.com/IBM/sarama, github.com/Shopify/sarama | methods ConsumeClaim |
+| discordgo | network | yes | github.com/bwmarrin/discordgo | registrars AddHandler AddHandlerOnce |
+| httprouter | network | yes | github.com/julienschmidt/httprouter | registrars GET…OPTIONS Handle HandlerFunc Handler |
+| go-restful | network | yes | github.com/emicklei/go-restful | registrars To Filter |
+| mcp-go-sdk | tool | yes | github.com/modelcontextprotocol/go-sdk | registrars AddTool AddPrompt AddResource AddResourceTemplate |
+| mcp-go-sdk-middleware | lifecycle | no | github.com/modelcontextprotocol/go-sdk | registrars AddReceivingMiddleware AddSendingMiddleware |
+| mcp-go | tool | yes | github.com/mark3labs/mcp-go | registrars AddTool AddTaskTool AddSessionTool AddPrompt AddResource AddResourceTemplate AddNotificationHandler AddTools … |
+| mcp-go-hooks | lifecycle | no | github.com/mark3labs/mcp-go | registrars AddBeforeAny AddOnSuccess AddOnError … WithToolHandlerMiddleware … |
+| eino | tool | yes | github.com/cloudwego/eino | registrars InferTool InferOptionableTool … NewStreamTool; methods InvokableRun StreamableRun |
+| eino-graph | lifecycle | yes | github.com/cloudwego/eino | registrars InvokableLambda … NewGraphBranch NewStreamGraphBranch … |
+| eino-hooks | lifecycle | no | github.com/cloudwego/eino | registrars WithStatePreHandler WithStatePostHandler … ProcessState |
+| gqlgen | network | yes | github.com/99designs/gqlgen | no rule fields; resolvers are routed by `frameworks::graphql::entries` (§09) |
 
 None of these rules sets `attributes`, `base_types` or `string_targets` (all `false`/`NONE` in the extracted specs).
 
@@ -323,13 +323,13 @@ None of these rules sets `attributes`, `base_types` or `string_targets` (all `fa
   - `go-encoding` root-marked `T.MarshalJSON` without a node.
 - **Helper tables** (rules.rs after line 27600): **no Go entries** in `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for` or `self_module_markers_for`. No Go rule has `detect_paths` or `detect_calls`.
 - **Go-specific switches**: Go is in `FILE_SCOPED_EVIDENCE` (a bare registrar counts only in a file carrying the framework's evidence); `registrars_need_file_evidence` covers the Go MCP rows; Macaron uses `builder_verbs` and `routeless_in_framework_files`; a handler factory (`bindIgnErr(Form{})`, `makeHandler(db)`) is an entry only when it is in the tree and returns a closure (`cgg_resolve::factories`).
-- **Registrar verbs for Go** are the union of the Go rules' `registrars` (`registrar_verbs_for`, rules.rs). They also gate value-ref capture (§03).
+- **Registrar verbs for Go** are the union of the Go rules' `registrars` (`registrar_verbs_for`). They also gate value-ref capture (§03).
 - **Embedded types, interfaces, fields** (`frameworks::go_types`): a rule's `base_types` match the types a receiver embeds, `interfaces` a method set (no built-in row uses either yet), `fields` a function written into a struct field (cobra, echo).
 - **Implicit interfaces**: method rules cover `ServeHTTP` (net-http), `ProcessTask` (asynq), the encoding family, terraform-plugin-framework (`Metadata`/`Schema`/`Create`/`Read`/…), controller-runtime `Reconcile`, prometheus `Describe`/`Collect`, gorm hooks, ent `Fields`/`Edges`, bubbletea `Init`/`Update`/`View`, sarama `ConsumeClaim`, testify-suite hooks and eino `InvokableRun`/`StreamableRun`. `String`, `Error`, `Read`, `Write`, `Close`, `Len`/`Less`/`Swap`, `Scan`, `Value` … are not rooted (stated in the `go-runtime` gap), but carry `implements-external-contract` (fixture 0.15.1: `main.T.String` medium).
 
 ## 11. Test harness entries
 
-- **`go-testing` rule** (rules.rs:16445, kind `test`, node true): mints **one** node, `<framework-entry>::test::go-testing`, with an `entry` edge to each function matching `Test*`, `Benchmark*`, `Fuzz*`, `Example*` or `TestMain` (case-sensitive prefix patterns). The match is gated to a `_test.go` file or a file importing `testing` (frameworks/mod.rs:1007-1019; test `a_harness_name_counts_only_in_a_test_file_or_one_importing_the_harness`).
+- **`go-testing` rule** (kind `test`, node true): mints **one** node, `<framework-entry>::test::go-testing`, with an `entry` edge to each function matching `Test*`, `Benchmark*`, `Fuzz*`, `Example*` or `TestMain` (case-sensitive prefix patterns). The match is gated to a `_test.go` file or a file importing `testing` (frameworks/mod.rs:1007-1019; test `a_harness_name_counts_only_in_a_test_file_or_one_importing_the_harness`).
   - Fixture f5: entries for `TestA`, `Test_under`, `BenchmarkB`, `FuzzF`, `ExampleE` and `TestMain`. **`Example` (bare) and `Testing` are not entered.**
   - Fixture f11: a `_test.go` file **not** importing `testing` got no harness node. Its `TestOther` was rooted only by `builtin:test-name`.
 - **Test file classification**: `*_test.go` (testfile.rs:110).
@@ -338,10 +338,9 @@ None of these rules sets `attributes`, `base_types` or `string_targets` (all `fa
 - **Dead-code name roots** (`is_test_name`, roots.rs:1278-1297): Go follows `go test`'s rule: `Test`, `Benchmark`, `Fuzz` or `Example` followed by anything but a lowercase letter, or a bare `Example`. There is **no file gating**.
   - 0.13.3 fixture `lang-docs/go/f2`: `Example` is a `builtin:test-name` root; `Testing` and `Fuzzy` are not roots; `Test_under` is entered by the harness.
   - `init` and `TestMain` are program-entry names (`LANG_ENTRY`).
-- **Testify suites**: methods `func (s *Suite) TestX()` match `Test*` by simple name (match_methods reads `simple_name` regardless of receiver); fixture 0.15.1 gives a `go-testing` entry for `TestX`. The `testify-suite` rule (rules.rs:18561) enters `SetupSuite`/`TearDownSuite`/`SetupTest`/`TearDownTest`/`BeforeTest`/`AfterTest`/`SetupSubTest`/`TearDownSubTest`/`HandleStats` (fixture: `<framework-entry>::test::testify-suite -> main.S.SetupTest`).
+- **Testify suites**: methods `func (s *Suite) TestX()` match `Test*` by simple name (match_methods reads `simple_name` regardless of receiver); fixture 0.15.1 gives a `go-testing` entry for `TestX`. The `testify-suite` rule enters `SetupSuite`/`TearDownSuite`/`SetupTest`/`TearDownTest`/`BeforeTest`/`AfterTest`/`SetupSubTest`/`TearDownSubTest`/`HandleStats` (fixture: `<framework-entry>::test::testify-suite -> main.S.SetupTest`).
 - **Sub-tests and closures**: `t.Run("x", func(t *testing.T){…})`, `f.Fuzz(func…)` and `b.RunParallel(func…)` get no node. Their calls are attributed to the enclosing test (fixture f5: `TestA -> helperT`, high).
-- **Stale gap text**: the `go-testing` gap (rules.rs:16445) still says `is_test_name` "only recognises `Test*`" and that Benchmark/Fuzz/Example "are not root-marked". The code (roots.rs:1278-1297) contradicts this.
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: Go is not listed (rules.rs; `["python","php","ruby"]`), which is not applicable anyway.
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: Go is not listed (`["python","php","ruby"]`), which is not applicable anyway.
 - **`--no-test-entries`**: generic; it turns the harness node into root marks.
 
 ## 12. Dead-code analysis
@@ -449,37 +448,25 @@ Framework entry edges are `low`; descriptor edges are `low`. The mermaid `?` mar
 
 From code comments and rule gaps:
 
-- `go-runtime` gap (rules.rs:7702): no nodes for anonymous func literals outside registrars, func values in fields/maps/slices, and implicit interfaces.
+- `go-runtime` gap: no nodes for anonymous func literals outside registrars, func values in fields/maps/slices, and implicit interfaces.
 - Gap-only frameworks:
   - CLI: `urfave-cli`;
   - RPC and code-generated: `grpc-go`, `grpc-gateway`, `kratos`, `go-kit`, `goa`;
   - web: `beego`, `iris`, `buffalo`, `revel`;
   - other: `machinery`, `go-signal`.
 - `aws-lambda-go` and `gcp-functions` gaps: the trust kind is always `network`; parameter (event) types are not read.
-- `go-testing` gap text is **stale** relative to roots.rs (§11).
-
-From the CHANGELOG:
-
-- Package-variable function aliases (`var New = sdk.New`) are refused rather than followed (CHANGELOG.md:1320-1321; still so in 0.13.3, §03).
 
 Found while cataloguing (fixtures; status as of 0.13.3):
 
-1. Same-package composite literals / `new(T)` in `:=`, package-qualified and grouped `var`s, multi-name `var`s past the first, type-switch and range bindings are untyped (struct fields are typed) (f2, f15; `lang-docs/go/f1`, `f2`). Receivers and same-package parameters are typed since WS23.
-2. A file-wide last-write-wins `var` typing produces a **wrong** edge, now at medium (f9; `lang-docs/go/f1`).
-3. Fixed (WS27): parameters and range variables shadow package functions through the locals table.
-4. The stdlib name screen (986 names incl. `Run`, `Do`, `Handle`, `New`) silently blocks fan-out for untyped receivers. Workspace methods with those names are unresolved (f2, f3; `lang-docs/go/f1`).
-5. Fixed (WS22, WS31): interface members are tagged abstract, and `--dynamic-dispatch` adds interface→impl edges through Go method sets.
-6. Fixed (WS26): functions passed as values are value references.
-7. `a, b := func(){}, func(){}` mints a node named `a, b` (f13; still so in `lang-docs/go/f1`). Package-level and `var`-declared func literals are not extracted (f1, f13; `lang-docs/go/f1` `vlit`).
-8. An external dot import lets bare calls reach any workspace directory (f14; `lang-docs/go/f2`).
-9. cgo is not linked in either direction (f7; not re-checked).
-10. Build-tag twins are both bound (f12; not re-checked).
-11. `--include-external` labels workspace misses as `<external>` (f1; not re-checked).
-12. `FileFacts::unreachable` is consumed under `--dead-code` since 0.11.1; `panic` is still not a terminator (`lang-docs/go/f2`).
-13. Fixed: `is_test_name` follows `go test`'s rule (`Testing`, `Fuzzy` are not roots). It still has no file gating.
-14. Fixed (0.14.0): a lowercase `server` impl links to its proto rpc when it embeds `Unimplemented<Svc>Server`, which names the service (0.15.1 fixture).
-
-- **Ignored tests**: none found for Go. A grep of `#[ignore]` near Go tests in go.rs, modules.rs and cross_file.rs found none.
+1. `new(T)` in `:=`, type assertions, type-switch and range bindings and elements (`l[0]`) are untyped and fan out by name.
+2. `var New = sdk.New` is not followed as a function alias (§03).
+3. The stdlib name screen (986 names incl. `Run`, `Do`, `Handle`, `New`) silently blocks fan-out for untyped receivers. Workspace methods with those names are unresolved (f2, f3; `lang-docs/go/f1`).
+4. `a, b := func(){}, func(){}` mints a node named `a, b` (f13; still so in `lang-docs/go/f1`). Package-level and `var`-declared func literals are not extracted (f1, f13; `lang-docs/go/f1` `vlit`).
+5. An external dot import lets bare calls reach any workspace directory (f14; `lang-docs/go/f2`).
+6. cgo is not linked in either direction (f7; not re-checked).
+7. Build-tag twins are both bound (f12; not re-checked).
+8. `--include-external` labels workspace misses as `<external>` (f1; not re-checked).
+9. `FileFacts::unreachable` is consumed under `--dead-code` since 0.11.1; `panic` is still not a terminator (`lang-docs/go/f2`).
 
 ## Summary scorecard
 
@@ -489,15 +476,15 @@ Found while cataloguing (fixtures; status as of 0.13.3):
 | 02 Callables extracted | partial | funcs, methods (generic owners), `abstract` interface specs, `:=` literals, inline handlers; no package-level/`var` literals, bogus multi-assign node, no nested QNs |
 | 03 Call-site forms | full | bare/selector/peeled shapes/generic instantiation/method expressions/same-package chains; value refs in every value position; member-read aliases; package-var aliases not followed |
 | 04 Imports & module resolution | full | go.mod + GOPATH, aliases, dot/blank, `_test` exclusion, external + not-in-imported-module refusals; dot-import of external leaks |
-| 05 Type inference & receiver typing | partial | receivers, all params and call results typed, struct fields and promoted members too; type switches, range vars and elements untyped; file-wide `var` gives wrong medium edges |
+| 05 Type inference & receiver typing | partial | receivers, all params and call results typed, struct fields and promoted members too; type switches, range vars and elements untyped |
 | 06 Inheritance, dispatch & overloading | partial | embedded fields/interfaces as bases; `go_iface` method-set dispatch under `--dynamic-dispatch`/`--dead-code`; not in INHERITANCE_LANGS |
 | 07 Scoping & shadowing | full | locals table (params, receivers, `:=`, `var`, range, switch/select bindings) plus import-name shadowing; closures bind their own declaration |
 | 08 Macros, preprocessor & codegen | n/a | Go has no macros; directives ignored |
 | 09 FFI & cross-language links | minimal | proto rpc → service-named owner or embedded base; gRPC stub, Wails, HTTP/queue/Temporal client links (dispatch, low); no cgo / `//export` |
-| 10 Frameworks & entry points | partial | 51 rules: 38 enumerate (web routers, queues, cron, lambda/gcp, testing/testify, encoding, terraform, controller-runtime, gorm/ent, bubbletea, MCP, eino, gqlgen, …), 13 gap-only (urfave-cli, grpc-go, …) |
-| 11 Test harness entries | full | go-testing harness node for Test/Benchmark/Fuzz/Example/TestMain; testify-suite hooks; name roots follow `go test` but are not file-gated; gap text stale |
+| 10 Frameworks & entry points | partial | web routers, queues, cron, lambda/gcp, testing/testify, encoding, terraform, controller-runtime, gorm/ent, bubbletea, MCP, eino, gqlgen, … enumerate; urfave-cli, grpc-go and others are gap-only |
+| 11 Test harness entries | full | go-testing harness node for Test/Benchmark/Fuzz/Example/TestMain; testify-suite hooks; name roots follow `go test` but are not file-gated |
 | 12 Dead-code analysis | partial | class degraded, max medium; exported not rooted; reflection screen, value refs, interface implementers and unreachable regions work; `panic` not a terminator |
 | 13 Builtins & stdlib tables | partial | 986-name go.txt; broad screen blocks fan-out of common method names; no cast/wrapper tables |
-| 14 Confidence & certainty | partial | many high paths; file-wide `var` wrong edges now medium; `New*` heuristic still firm |
+| 14 Confidence & certainty | partial | many high paths; `New*` heuristic still firm |
 | 15 Dynamic use & reflection | minimal | MethodByName/FieldByName only; signal under-declared |
-| 16 Known gaps & limitations | n/a | 14 fixture-confirmed gaps (5 fixed since 0.11.0) plus rule/CHANGELOG gaps listed |
+| 16 Known gaps & limitations | n/a | listed above |

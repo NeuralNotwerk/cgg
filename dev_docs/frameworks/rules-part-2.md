@@ -2,7 +2,7 @@
 
 > **Re-checked against 0.13.3 (2026-11-25).** This part was extracted from `rules.rs` as it stood on 2026-10-17 (0.11.0). The slice boundaries, the line numbers and the counts in the prose refer to that snapshot; at 0.13.3 `rules.rs` is 13,527 lines and `SPECS` holds 507 `RuleSpec`s with 390 distinct ids. Re-checked mechanically at 0.13.3: every `(id, language)` pair in `SPECS` has a row in one of the four parts; kind, node and the detection-only/enumerating split match the code (helper-table matchers counted); every trigger string in the code appears in its row; the benchmark-app column is regenerated from the `APPS` array in `scripts/benchmark.sh`. A row whose triggers changed says "updated for 0.13.3" and gives its current line; a row added since says "added in 0.11.1". A Java rule whose Kotlin twin (identical fields) was added in 0.11.1 lists both languages. The fixture-based observations were not re-run unless a note says otherwise.
 >
-> **0.14.0:** the rows added in 0.14.0 (345 `(id, language)` pairs, including the new `tool` kind) and the 18 rows whose triggers or kind changed are listed in [`rules-part-5.md`](rules-part-5.md); the matching semantics described here gained per-file framework evidence and new pattern forms, summarised at the top of that part. Line numbers here still refer to the snapshot.
+> **0.14.0:** the rows added in 0.14.0 (345 `(id, language)` pairs, including the new `tool` kind) and the 18 rows whose triggers or kind changed are listed in [`rules-part-5.md`](rules-part-5.md); the matching semantics described here gained per-file framework evidence and new pattern forms, summarised at the top of that part. Line numbers and quoted gap texts are the snapshot's; `rules.rs` has the current text.
 >
 > **0.15.0 and since:** the rows added or changed in 0.15.0 and on `main` after it are listed in [`rules-part-6.md`](rules-part-6.md), with version notes for version-split frameworks; the app, commit and framework version each rule id was verified against are in [`verified-versions.md`](verified-versions.md). Rows here that said "no entry rules" for a rule that has them now were rewritten in place and point to part 6.
 
@@ -24,27 +24,27 @@ is **empty**, so no rule in this slice is exempted by it.
 | column | meaning | evidence |
 |---|---|---|
 | imports (`detect`) | import-path prefixes that activate the rule; nothing in the rule matches until one is seen | rules.rs:8–15 (module doc), mod.rs:101–104 (`evidence.is_active`) |
-| files (`detect_paths`) | path names that activate the rule | rules.rs:32 |
-| calls (`detect_calls`) | call names that alone prove the framework (no rule in this slice uses it) | rules.rs:33–35, rules.rs:11867 |
+| files (`detect_paths`) | path names that activate the rule | rules.rs |
+| calls (`detect_calls`) | call names that alone prove the framework (no rule in this slice uses it) | rules.rs, rules.rs |
 | attributes | Shape A: a decorator/annotation/attribute on the definition | mod.rs:591 `match_attributes` |
 | registrars (calls) | `receiver.VERB(…, handler)` calls whose argument names the handler | mod.rs:1394 `match_registrars` |
 | bases (`base_types`) | the callable's class (or an ancestor, up to 8 levels) must extend/implement one of these; when non-empty, `methods` is matched **only** on members of such classes (empty `methods` = every member) | mod.rs:869–924 `match_base_types`, mod.rs:893 `find_in_base_chain` |
 | methods | when `base_types` is empty, methods are matched **by name alone** across every callable of the language once detection fires (structural typing escape hatch). Patterns `prefix*` / `*suffix` are case-sensitive; plain names compare case-insensitively | mod.rs:1002 in `match_methods` (mod.rs:996; `if rule.methods.is_empty() \|\| !rule.base_types.is_empty() { return; }`), mod.rs:571–585 `name_pattern_matches` |
 | kind `test` + methods | a name-only test rule applies only in a test file or a file that itself carries the harness import | mod.rs:1014–1022 |
 | node | `true` mints `<framework-entry>` nodes; `false` only root-marks for dead code | CLAUDE.md §6; fixture output "0 node(s) minted, N root-marked only" |
-| detection-only / enumerating | "enumerating" = any of attributes/registrars/base_types/methods non-empty (the docs-check definition, scripts/docs-check.py:524–534). A detection-only rule must carry a `gap` (rules.rs:11995–12019, test `a_rule_with_no_matchers_must_declare_why`) | |
+| detection-only / enumerating | "enumerating" = any of attributes/registrars/base_types/methods non-empty (the docs-check definition, scripts/docs-check.py:524–534). A detection-only rule must carry a `gap` (test `a_rule_with_no_matchers_must_declare_why`) | |
 | benchmark APPS | each APPS row that names the id. `~app` = "detected on this app but enumerates no entry points" (benchmark.sh:120–134). **Claims are per id, not per language**: an APPS claim of `aws-lambda` satisfies all twelve `aws-lambda` language rows at once (docs-check.py:543–553 builds a set of ids only) | |
-| gap text | the `gap:` string. It is read only through `gap_for` (rules.rs:11876), whose only consumer is mod.rs:403, inside the `else` branch of `if rule.has_matchers()` (mod.rs:395). **A gap on an enumerating rule is never shown to anyone**; a recognised rule with zero entries is reported with the fixed text "detected, but no entry point matched its rules" (mod.rs:432) instead | |
+| gap text | the `gap:` string. It is read only through `gap_for`, whose only consumer is mod.rs:403, inside the `else` branch of `if rule.has_matchers()` (mod.rs:395). **A gap on an enumerating rule is never shown to anyone**; a recognised rule with zero entries is reported with the fixed text "detected, but no entry point matched its rules" (mod.rs:432) instead | |
 
 None of the 116 rules in this slice appears in the out-of-struct helper tables
 (`self_module_markers_for`, `visibility_entries_for`, `member_sources_for`,
-`container_attributes_for`, `markup_kinds_for`, `signature_methods_for`; rules.rs:11666–11866),
+`container_attributes_for`, `markup_kinds_for`, `signature_methods_for`; rules.rs),
 and none sets `detect_calls`, `observer_types` or `handler_on_enclosing_owner`.
 Three set `string_targets: true`: `aws-cdk`/python, `aws-cdk`/typescript, `gcp-functions`/php.
 
 ## Summary
 
-- **116 rules** (71 distinct ids) in rules.rs:2990–5860.
+- **116 rules** (71 distinct ids) in rules.rs.
 - **73 enumerating, 43 detection-only.** 39 of the 73 enumerating rules also carry a gap text that is never displayed (see above).
 - node: 89 `true`, 27 `false`.
 - kind: network 69, lifecycle 25, test 9, queue 7, cli 6.
@@ -139,7 +139,7 @@ Three set `string_targets: true`: `aws-cdk`/python, `aws-cdk`/typescript, `gcp-f
 | 82 | `cocoa-delegate` | swift | lifecycle | false | **imports (`detect`):** `Foundation`, `UIKit`, `AppKit`, `Cocoa`, `WatchKit`, `WebKit`<br>**methods:** `urlSession`, `tableView`, `collectionView`, `numberOfSections`, `scrollViewDidScroll`, `scrollViewDidEndDecelerating`, `scrollViewWillBeginDragging`, `textFieldShouldReturn`, `textFieldDidBeginEditing`, `textFieldDidEndEditing`, `textViewDidChange`, `pickerView`, `searchBar`, `webView`, `splitViewController`, `navigationController`, `tabBarController`, `gestureRecognizer`, `imagePickerController`, `locationManager`, `centralManager`, `observeValue` | enumerating | app-immich-nestjs (benchmark.sh:144); ~kivy-carvera (benchmark.sh:101); ~app-orleans-samples (benchmark.sh:209); ~app-rn-expensify (benchmark.sh:210); app-codeedit-combine (benchmark.sh:246); ~app-darkness-flame (benchmark.sh:256); ~app-arduinoagent-goa (benchmark.sh:260); ~app-kori-ktorclient (benchmark.sh:279); ~app-dartpad-shelf (benchmark.sh:301); app-ora-swifttesting (benchmark.sh:309); ~app-alarik-vapor (benchmark.sh:315); ~app-ghostty-zig (benchmark.sh:318); ~app-kythe-bazel (benchmark.sh:325); cmake-kitware (benchmark.sh:95); dart-flutter (benchmark.sh:361); objc-afnetworking (benchmark.sh:73); ~rust-bat (benchmark.sh:394); swift-alamofire (benchmark.sh:75); ~zig-zig (benchmark.sh:406) | — | 5058–5104 |
 | 83 | `swiftui` | swift | lifecycle | false | **imports (`detect`):** `SwiftUI` | detection-only | ~app-rn-expensify (benchmark.sh:210) | yes — see G83 (displayed under "seen, no rules") | 5105–5121 |
 | 84 | `xctest` | swift | test | true | **imports (`detect`):** `XCTest`<br>**bases (`base_types`):** `XCTestCase`<br>**methods:** `test*`, `setUp`, `tearDown`, `setUpWithError`, `tearDownWithError` | enumerating | groovy-gradle (benchmark.sh:81) | yes — see G84 (NOT displayed: rule has matchers, `gap_for` is read only for matcher-less rules) | 5122–5144 |
-| 85 | `swift-testing` | swift | test | true | **imports (`detect`):** `Testing` | detection-only | ~app-ora-swifttesting (benchmark.sh:309) | yes — see G85 (displayed under "seen, no rules") | 5145–5161 |
+| 85 | `swift-testing` | swift | test | true | **imports (`detect`):** `Testing`<br>**attributes:** `Test`, `Suite` | enumerating | ~app-ora-swifttesting (benchmark.sh:309) | yes — see G85 | 5145–5161 |
 | 86 | `combine` | swift | lifecycle | false | **imports (`detect`):** `Combine` | detection-only | ~app-codeedit-combine (benchmark.sh:246) | yes — see G86 (displayed under "seen, no rules") | 5162–5178 |
 | 87 | `vapor` | swift | network | true | **imports (`detect`):** `Vapor` | detection-only | ~app-alarik-vapor (benchmark.sh:315) | yes — see G87 (displayed under "seen, no rules") | 5179–5195 |
 | 88 | `uikit-lifecycle` | objc | lifecycle | false | **imports (`detect`):** `<UIKit`, `UIKit`, `<AppKit`, `AppKit`, `<Cocoa`, `Cocoa`, `<WatchKit`, `WatchKit`<br>**methods:** `viewDidLoad`, `loadView`, `viewWillAppear`, `viewDidAppear`, `viewWillDisappear`, `viewDidDisappear`, `viewWillLayoutSubviews`, `viewDidLayoutSubviews`, `viewDidLayout`, `viewWillTransitionToSize`, `updateViewConstraints`, `didReceiveMemoryWarning`, `viewDidUnload`, `awakeFromNib`, `prepareForSegue`, `layoutSubviews`, `drawRect`, `didMoveToSuperview`, `willMoveToSuperview`, `traitCollectionDidChange`, `touchesBegan`, `touchesMoved`, `touchesEnded`, `touchesCancelled`, `prepareForReuse`, `willActivate`, `didDeactivate`, `awakeWithContext`, `dealloc` | enumerating | ~app-immich-nestjs (benchmark.sh:144); kivy-carvera (benchmark.sh:101); app-orleans-samples (benchmark.sh:209); app-rn-expensify (benchmark.sh:210); app-codeedit-combine (benchmark.sh:246); app-darkness-flame (benchmark.sh:256); ~app-arduinoagent-goa (benchmark.sh:260); ~app-kori-ktorclient (benchmark.sh:279); app-dartpad-shelf (benchmark.sh:301); app-ora-swifttesting (benchmark.sh:309); app-ghostty-zig (benchmark.sh:318); cmake-kitware (benchmark.sh:95); dart-flutter (benchmark.sh:361); objc-afnetworking (benchmark.sh:73); rust-bat (benchmark.sh:394); swift-alamofire (benchmark.sh:75); ~zig-zig (benchmark.sh:406) | — | 5196–5251 |
@@ -148,8 +148,8 @@ Three set `string_targets: true`: `aws-cdk`/python, `aws-cdk`/typescript, `gcp-f
 | 91 | `objc-main` | objc | cli | false | **imports (`detect`):** `<UIKit`, `UIKit`, `<Foundation`, `Foundation`, `<Cocoa`, `Cocoa` | detection-only | ~app-orleans-samples (benchmark.sh:209); ~app-rn-expensify (benchmark.sh:210) | yes — see G91 (displayed under "seen, no rules") | 5344–5367 |
 | 92 | `xctest` | objc | test | true | **imports (`detect`):** `<XCTest`, `XCTest`<br>**methods:** `test*`, `setUp`, `tearDown` | enumerating | groovy-gradle (benchmark.sh:81) | yes — see G92 (NOT displayed: rule has matchers, `gap_for` is read only for matcher-less rules) | 5368–5384 |
 | 93 | `objc-selector` | objc | lifecycle | false | **imports (`detect`):** `<Foundation`, `Foundation`, `<UIKit`, `UIKit` | detection-only | ~app-orleans-samples (benchmark.sh:209); ~app-rn-expensify (benchmark.sh:210) | yes — see G93 (displayed under "seen, no rules") | 5385–5401 |
-| 94 | `flutter` | dart | lifecycle | false | **imports (`detect`):** `package:flutter` | detection-only | unverified (no APPS entry names this id) | yes — see G94 (displayed under "seen, no rules") | 5402–5418 |
-| 95 | `flame` | dart | lifecycle | false | **imports (`detect`):** `package:flame` | detection-only | ~app-darkness-flame (benchmark.sh:256) | yes — see G95 (displayed under "seen, no rules") | 5419–5435 |
+| 94 | `flutter` | dart | lifecycle | false | **imports (`detect`):** `package:flutter`<br>**bases and methods:** `Widget`/`State` callbacks | enumerating | unverified (no APPS entry names this id) | yes — see G94 | 5402–5418 |
+| 95 | `flame` | dart | lifecycle | false | **imports (`detect`):** `package:flame`<br>**bases and methods:** component callbacks | enumerating | ~app-darkness-flame (benchmark.sh:256) | yes — see G95 | 5419–5435 |
 | 96 | `dart-main` | dart | cli | false | **imports (`detect`):** `dart`, `package:flutter`, `package:flame` | detection-only | unverified (no APPS entry names this id) | yes — see G96 (displayed under "seen, no rules") | 5436–5452 |
 | 97 | `flutter-test` | dart | test | true | **imports (`detect`):** `package:flutter_test`, `package:test`, `package:test_api`, `package:flame_test`, `package:integration_test` | detection-only | unverified (no APPS entry names this id) | yes — see G97 (displayed under "seen, no rules") | 5453–5475 |
 | 98 | `shelf` | dart | network | true | **imports (`detect`):** `package:shelf`, `package:shelf_router`, `package:shelf_static`, `package:shelf_io` | detection-only | ~app-dartpad-shelf (benchmark.sh:301) | yes — see G98 (displayed under "seen, no rules") | 5476–5497 |
@@ -174,331 +174,331 @@ Three set `string_targets: true`: `aws-cdk`/python, `aws-cdk`/typescript, `gcp-f
 
 ## Gap texts (verbatim `gap:` field)
 
-**G8 — `kong` / lua** (rules.rs:3124):
+**G8 — `kong` / lua**:
 
 > cgg has no entry rules for Kong plugins. A plugin's entry points are the phase methods on its handler table in kong/plugins/<name>/handler.lua - `function XHandler:init_worker/configure/certificate/rewrite/access/header_filter/body_filter/log/preread(conf)` - which the Kong runtime calls and which no Lua code in the tree calls. cgg's Lua plugin records each of these as ONE callable whose simple name is the whole `XHandler:access`, and the method matcher compares the whole simple name, so a `methods = ["access", ...]` rule cannot fire. The Admin API is invisible for a different reason: kong/api/routes/*.lua returns a table of `["/path"] = { GET = function(self, db, helpers) ... end }`, and anonymous functions in table fields are not recorded as callables at all. Read handler.lua and kong/api/routes/ by hand - every phase method and every HTTP-verb field in those route tables is an entry point.
 
-**G9 — `openresty` / lua** (rules.rs:3141):
+**G9 — `openresty` / lua**:
 
 > cgg has no entry rules for OpenResty. Its entry points are declared in nginx configuration rather than in Lua: init_by_lua*, init_worker_by_lua_block, rewrite_by_lua_block, access_by_lua_block, content_by_lua_block/content_by_lua_file, header_filter_by_lua*, body_filter_by_lua*, log_by_lua* and ssl_certificate_by_lua*. cgg does not parse nginx.conf, so every Lua function those directives invoke has no visible caller and reads as unreferenced. Grep your nginx templates for `_by_lua` - in Kong they are kong/templates/nginx_kong.lua and nginx_kong_stream.lua, e.g. `init_worker_by_lua_block { Kong.init_worker() }` - and treat every function named inside those blocks as a root.
 
-**G12 — `catalyst` / perl** (rules.rs:3203):
+**G12 — `catalyst` / perl**:
 
 > cgg has no entry rules for Catalyst. Actions are ordinary named subs in `lib/MyApp/Controller/*.pm` distinguished only by Perl subroutine attributes -- `:Local`, `:Global`, `:Path('/x')`, `:Chained('/')`, `:PathPart`, `:Args(0)`, `:Private`, `:Regex`, `:ActionClass` -- and cgg's Perl plugin does not extract subroutine attributes at all (it hardcodes an empty attribute list), so those subs sit in the graph as ordinary callables with nothing marking them reachable from the web. Detection is also thin: only the app class that writes `use Catalyst` or `use Catalyst::Runtime` is seen, because a controller's `use base 'Catalyst::Controller'` records the import as `base` and `use parent -norequire, 'Catalyst::Controller'` records no import at all. Read every `sub` in lib/*/Controller/ together with its attribute list by hand.
 
-**G13 — `plack` / perl** (rules.rs:3220):
+**G13 — `plack` / perl**:
 
 > cgg has no entry rules for PSGI/Plack. The application is the anonymous `sub { my $env = shift; ... }` that an `app.psgi` file evaluates to as its last expression -- it has no name, so cgg mints no callable and the whole request path is rootless. `Plack::Builder` wraps it in `builder { ... }` with `enable 'Middleware::Name'` and `mount '/path' => $app` blocks, none of which is a named callable either. Read `app.psgi` end to end, and every `mount '/path' => ...` line, to see which app serves which prefix.
 
-**G14 — `test-more` / perl** (rules.rs:3237):
+**G14 — `test-more` / perl**:
 
 > cgg has no entry rules for Perl's Test::More / Test::Mojo. A `.t` file's entry point is its top-level statement sequence, which belongs to no `sub` and therefore to no callable -- so the functions the test exercises receive no incoming edge, and the test file itself is invisible as a root. `subtest 'name' => sub {...}` bodies are anonymous subs cgg mints no callable for either. Treat every `.t` file as a root and read its top-level body to see what it drives.
 
-**G16 — `ring` / clojure** (rules.rs:3282):
+**G16 — `ring` / clojure**:
 
 > cgg has no entry rules for Ring. A Ring handler is an ordinary `(defn handler [request] {:status 200 ...})` with nothing on the definition marking it as an entry -- it becomes one only by being handed to an adapter, `(run-jetty app {:port 3000})` from ring.adapter.jetty, usually after being threaded through a stack of `wrap-*` middleware from ring.middleware.*. cgg records that `run-jetty` call as a bare reference with no argument capture, so the handler is never linked to it and reads as unreachable. Find the `run-jetty` (or `run-undertow`/`run-server`) call and follow its first argument back through the `wrap-*` chain to the real handler.
 
-**G17 — `http-kit` / clojure** (rules.rs:3299):
+**G17 — `http-kit` / clojure**:
 
 > cgg has no entry rules for http-kit. The server entry is a plain Ring-style `(defn app [req] ...)` handed to `(run-server app {:port 8080})` from org.httpkit.server; WebSocket and long-poll entries are the `on-receive`/`on-close`/`on-ping` callbacks registered against a channel inside that handler, all anonymous fns. cgg records `run-server` as a bare reference with no argument capture, so nothing links the handler to it. Read the `run-server` call's first argument and every `on-receive`/`on-close` callback by hand.
 
-**G18 — `pedestal` / clojure** (rules.rs:3316):
+**G18 — `pedestal` / clojure**:
 
 > cgg has no entry rules for Pedestal: its routes are data, not calls. The terse form is a set of route vectors like ["/todo" :get list-todos :route-name ::todo-list], expanded by io.pedestal.http.route/expand-routes; the table and map forms are the same idea in different literals. Interceptors name their handlers as :enter/:leave/:error values inside map literals such as {:name ::db-inject :enter (fn [ctx] ...)}. Every handler is therefore a symbol or fn sitting inside a literal, unreachable by any registrar or attribute matcher. Read the ::http/routes value in the service map and each interceptor map by hand.
 
-**G19 — `reitit` / clojure** (rules.rs:3333):
+**G19 — `reitit` / clojure**:
 
 > cgg has no entry rules for reitit: routes are nested data literals -- ["/api" ["/users" {:get {:handler list-users}}]] -- handed to reitit.ring/router (or reitit.http/router). Each handler is a value under a :handler key inside a vector-of-maps, never an argument of a call cgg can name, and coercion/middleware entries under :parameters and :middleware are literals too. Read the route data passed to the router and collect every :handler value by hand; those are the entry points.
 
-**G20 — `clojure-test` / clojure** (rules.rs:3350):
+**G20 — `clojure-test` / clojure**:
 
 > cgg has no entry rules for clojure.test. `(deftest name ...)` forms are the test entry points, and the Clojure plugin does not treat `deftest` as a definition at all -- it recognises only defn/defn-/def/defmacro/defmacro-/defonce/defprotocol/definterface/deftype/defrecord/defstruct/defmulti/defmethod -- so a test body belongs to no callable, the functions it exercises get no incoming edge, and the tests are invisible as roots. `(testing "..." ...)` blocks and `defspec` are equally invisible. Grep for `deftest` and `defspec` to enumerate test roots by hand.
 
-**G36 — `android-activity` / kotlin** (rules.rs:3822):
+**G36 — `android-activity` / kotlin**:
 
 > *Removed in 0.11.1: the Kotlin rule now matches by supertype like its Java twin and carries no gap text. The 0.11.0 text was:* cgg's Kotlin plugin does not record class supertypes, so Activity subclasses cannot be matched by base type, and the lifecycle method names are shared with Service, Fragment and Application so they cannot be matched by name either. Inspect by hand every `class X : AppCompatActivity()`, `ComponentActivity()`, `FragmentActivity()` or `FlutterActivity()` and treat its onCreate/onStart/onResume/onNewIntent/onActivityResult/onRequestPermissionsResult overrides as entry points; onCreate and onNewIntent receive the launching Intent, which comes from outside the process whenever the activity is android:exported in AndroidManifest.xml.
 
-**G37 — `android-fragment` / kotlin** (rules.rs:3845):
+**G37 — `android-fragment` / kotlin**:
 
 > *Removed in 0.11.1: the Kotlin rule now matches by supertype like its Java twin and carries no gap text. The 0.11.0 text was:* cgg's Kotlin plugin does not record class supertypes, so Fragment subclasses cannot be matched by base type. Inspect by hand every `class X : Fragment()`, `DialogFragment()`, `BottomSheetDialogFragment()` or `PreferenceFragmentCompat()`: onAttach/onCreate/onCreateView/onViewCreated/onResume/onDestroyView are invoked by the FragmentManager and have no caller anywhere in source, so they will otherwise read as unreferenced.
 
-**G38 — `android-service` / kotlin** (rules.rs:3866):
+**G38 — `android-service` / kotlin**:
 
 > *Removed in 0.11.1: the Kotlin rule now matches by supertype like its Java twin and carries no gap text. The 0.11.0 text was:* cgg's Kotlin plugin does not record class supertypes, so the lifetime callbacks of a `class X : Service()` - onCreate, onDestroy, onTaskRemoved, onTrimMemory - are NOT enumerated; their names are shared with Activity and Application so they cannot be matched by name either. The externally reachable methods of the same classes ARE enumerated by name under android-service-bind (onBind) and android-service-start (onStartCommand/onHandleIntent/onHandleWork), so read this row as 'the service's private lifetime is missing, its remote surface is not'. Cross-check AndroidManifest.xml `<service>` entries for android:exported.
 
-**G39 — `android-contentprovider` / kotlin** (rules.rs:3891):
+**G39 — `android-contentprovider` / kotlin**:
 
 > *Removed in 0.11.1: the Kotlin rule now matches by supertype like its Java twin and carries no gap text. The 0.11.0 text was:* cgg's Kotlin plugin does not record class supertypes, and a ContentProvider's entry methods are named query/insert/update/delete/call/getType/openFile - far too common to match by name alone in Kotlin, so nothing is enumerated here. Inspect by hand every `class X : ContentProvider()`, `FileProvider()` or `DocumentsProvider()`: each of those overrides is reachable over Binder from any app that can resolve the provider's content:// authority, the selection string and Uri are remote input, and openFile/openAssetFile are the classic file-disclosure surface. Cross-check the AndroidManifest `<provider>` android:exported and android:grantUriPermissions.
 
-**G40 — `android-application` / kotlin** (rules.rs:3913):
+**G40 — `android-application` / kotlin**:
 
 > *Removed in 0.11.1: the Kotlin rule now matches by supertype like its Java twin and carries no gap text. The 0.11.0 text was:* cgg's Kotlin plugin does not record class supertypes, so `class X : Application()` cannot be matched by base type, and onCreate is shared with Activity, Service and ContentProvider so it cannot be matched by name. Inspect the single class named by AndroidManifest.xml `<application android:name>`: its onCreate and attachBaseContext run before any other application code in the process and are the true program start of an Android app, so everything they touch is live.
 
-**G42 — `pydantic` / python** (rules.rs:4043):
+**G42 — `pydantic` / python**:
 
 > cgg roots Pydantic's decorated validators, serializers and `model_post_init`. It does not model validation *order*, nor `__get_validators__`/`__get_pydantic_core_schema__` custom types, whose callables are invoked by the core schema rather than by any decorator.
 
-**G43 — `aws-lambda` / python** (rules.rs:4078):
+**G43 — `aws-lambda` / python**:
 
 > cgg binds handlers named by the `lambda_handler` convention. A handler under any other name is invisible: the real name lives in configuration cgg does not read - the `handler:` key in serverless.yml, `Handler:`/`ImageConfig` in a SAM or CloudFormation template, or the console setting - as a path like `src/handlers/user.create`. If your handlers are named otherwise, read the deployment config and treat each named path as an entry point, or declare them in cgg-deadcode.toml. A CDK stack in the same tree IS read - see the aws-cdk rule.
 
-**G44 — `aws-lambda` / typescript** (rules.rs:4100):
+**G44 — `aws-lambda` / typescript**:
 
 > cgg binds handlers named `handler`/`lambdaHandler`, middy-wrapped handlers, and Powertools-decorated methods. Two limits. A handler under any other name is invisible - the real name lives in the `handler:` key of serverless.yml, `Handler:` in a SAM template, or the CDK stack (see the aws-cdk rule, which cgg does read). And detection is per-language across the whole run, not per-file: in a mixed repository where one file imports aws-lambda, any function named `handler` anywhere - an event handler in a React component, for instance - is claimed as an entry. Check the file each entry points at before trusting it.
 
-**G45 — `aws-lambda` / javascript** (rules.rs:4128):
+**G45 — `aws-lambda` / javascript**:
 
 > cgg binds handlers named `handler`/`lambdaHandler` and middy-wrapped handlers. Two limits. A handler under any other name is invisible - the real name lives in the `handler:` key of serverless.yml, `Handler:` in a SAM template, or the CDK stack (see the aws-cdk rule, which cgg does read). And detection is per-language across the whole run, not per-file: in a mixed repository where one file imports aws-lambda, any function named `handler` anywhere is claimed as an entry. Check the file each entry points at before trusting it.
 
-**G46 — `aws-lambda` / java** (rules.rs:4145):
+**G46 — `aws-lambda` / java**:
 
 > cgg binds `handleRequest` on RequestHandler/RequestStreamHandler implementations. A Lambda written as a bare method with no interface - legal, and named as `pkg.Class::method` in the deployment config - is invisible, as is the trust boundary, which depends on the event type parameter rather than anything cgg reads.
 
-**G47 — `aws-lambda` / kotlin** (rules.rs:4166):
+**G47 — `aws-lambda` / kotlin**:
 
 > cgg binds `handleRequest` on RequestHandler/RequestStreamHandler implementations. A Lambda written as a bare method with no interface - legal, and named as `pkg.Class::method` in the deployment config - is invisible, as is the trust boundary, which depends on the event type parameter rather than anything cgg reads.
 
-**G48 — `aws-lambda` / scala** (rules.rs:4188):
+**G48 — `aws-lambda` / scala**:
 
 > cgg binds `handleRequest` on RequestHandler/RequestStreamHandler implementations. A Lambda written as a bare method with no interface - legal, and named as `pkg.Class::method` in the deployment config - is invisible, as is the trust boundary, which depends on the event type parameter rather than anything cgg reads.
 
-**G49 — `aws-lambda` / groovy** (rules.rs:4210):
+**G49 — `aws-lambda` / groovy**:
 
 > cgg binds `handleRequest` on RequestHandler/RequestStreamHandler implementations. A Lambda written as a bare method with no interface - legal, and named as `pkg.Class::method` in the deployment config - is invisible, as is the trust boundary, which depends on the event type parameter rather than anything cgg reads.
 
-**G50 — `aws-lambda` / csharp** (rules.rs:4232):
+**G50 — `aws-lambda` / csharp**:
 
 > cgg binds [LambdaFunction]-annotated methods and the `FunctionHandler` convention. A handler under any other name is named only in the `Handler` field of aws-lambda-tools-defaults.json or the SAM template, as `Assembly::Namespace.Class::Method`, which cgg does not read.
 
-**G51 — `aws-cdk` / python** (rules.rs:4260):
+**G51 — `aws-cdk` / python**:
 
 > cgg binds the `handler="module.function"` string on a CDK Function construct to that function when both live in the analyzed tree. Three things it cannot do: resolve a handler built by string concatenation or held in a variable, follow `Code.from_asset` into a directory that was not analyzed, or name the trust boundary — the event source is wired by a separate `add_event_source`/API-Gateway construct, so an entry reported as `network` may in fact be queue- or timer-driven.
 
-**G52 — `aws-cdk` / typescript** (rules.rs:4284):
+**G52 — `aws-cdk` / typescript**:
 
 > cgg binds the `handler: "module.function"` property on a CDK Function construct to that function when both live in the analyzed tree. It cannot resolve a handler built by concatenation or held in a variable, follow `Code.fromAsset` into an unanalyzed directory, or name the trust boundary, which a separate event-source construct decides. NodejsFunction with only an `entry` path and no `handler` defaults to `index.handler`, which cgg does not infer.
 
-**G53 — `azure-functions` / java** (rules.rs:4307):
+**G53 — `azure-functions` / java**:
 
 > cgg binds every method carrying @FunctionName. The trigger is a separate annotation on a *parameter* (@HttpTrigger, @QueueTrigger, @TimerTrigger, @BlobTrigger), which cgg does not read, so every entry is reported `network`.
 
-**G54 — `azure-functions` / kotlin** (rules.rs:4324):
+**G54 — `azure-functions` / kotlin**:
 
 > cgg binds every method carrying @FunctionName. The trigger is a separate annotation on a *parameter* (@HttpTrigger, @QueueTrigger, @TimerTrigger, @BlobTrigger), which cgg does not read, so every entry is reported `network`.
 
-**G55 — `azure-functions` / scala** (rules.rs:4342):
+**G55 — `azure-functions` / scala**:
 
 > cgg binds every method carrying @FunctionName. The trigger is a separate annotation on a *parameter* (@HttpTrigger, @QueueTrigger, @TimerTrigger, @BlobTrigger), which cgg does not read, so every entry is reported `network`.
 
-**G56 — `azure-functions` / groovy** (rules.rs:4360):
+**G56 — `azure-functions` / groovy**:
 
 > cgg binds every method carrying @FunctionName. The trigger is a separate annotation on a *parameter* (@HttpTrigger, @QueueTrigger, @TimerTrigger, @BlobTrigger), which cgg does not read, so every entry is reported `network`.
 
-**G57 — `azure-functions` / python** (rules.rs:4378):
+**G57 — `azure-functions` / python**:
 
 > cgg binds the v2 programming model's decorated handlers on a FunctionApp. Every entry reports `network`, but the decorator names the real trigger: only `@app.route` is internet-facing; `timer_trigger` is a schedule and the queue/blob/event ones are queue-driven. The v1 model — a bare `main(req)` with a sibling function.json — carries no decorator and is invisible; declare those in cgg-deadcode.toml.
 
-**G58 — `azure-functions` / javascript** (rules.rs:4411):
+**G58 — `azure-functions` / javascript**:
 
 > cgg binds the `handler` property passed to the v4 model's app.http/app.timer/etc. Every entry reports `network`, though the registrar names the real trigger. The v3 model — `module.exports = async function (context, req)` with a sibling function.json — carries no registration call and is invisible.
 
-**G59 — `azure-functions` / typescript** (rules.rs:4441):
+**G59 — `azure-functions` / typescript**:
 
 > cgg binds the `handler` property passed to the v4 model's app.http/app.timer/etc. Every entry reports `network`, though the registrar names the real trigger. The v3 model, with a sibling function.json, is invisible.
 
-**G60 — `firebase-functions` / javascript** (rules.rs:4472):
+**G60 — `firebase-functions` / javascript**:
 
 > cgg binds the handler passed to a Firebase trigger. Every entry reports `network`, and only `https.onRequest` is: `onCall` is authenticated callable, and the Firestore/Realtime-Database/Storage/Pub-Sub triggers are event-driven. Inline handlers bind as well as named ones. Two things remain: the trigger path (`document("users/{id}")`) sits on an earlier link of the builder chain and is not carried into the entry name, and the deprecated v1 vocabulary (onCreate/onUpdate/onDelete/onWrite/onRun) is deliberately not registered — those names collide with ORM lifecycle hooks across the whole language and cost a measured 5.3% on Ghost. A named v1 handler still binds by value reference; only its entry label is lost.
 
-**G61 — `firebase-functions` / typescript** (rules.rs:4512):
+**G61 — `firebase-functions` / typescript**:
 
 > cgg binds the handler passed to a Firebase trigger. Every entry reports `network`, though only `https.onRequest` is internet-facing; the rest are callable or event-driven. Inline handlers bind as well as named ones. The trigger path from the builder chain is not carried into the entry name, and the deprecated v1 vocabulary is not registered — those names collide with ORM lifecycle hooks language-wide. A named v1 handler still binds by value reference.
 
-**G62 — `firebase-functions` / python** (rules.rs:4549):
+**G62 — `firebase-functions` / python**:
 
 > cgg binds the decorated handler. Every entry reports `network`, but the decorator names the real trigger: only `@https_fn.on_request` is internet-facing, `on_call` is authenticated, `on_schedule` is a timer and the rest are event-driven.
 
-**G63 — `aws-lambda` / swift** (rules.rs:4579):
+**G63 — `aws-lambda` / swift**:
 
 > *Text as of 0.13.3 (rewritten in 0.11.1):* cgg binds the `handle` method of a LambdaHandler conformer and the closure or function handed to `Lambda.run`. Conformance is matched by method name, not by the protocol, because a conformance declared in an extension is not on the type's own methods. Every entry reports `network` regardless of event source.
 
-**G64 — `aws-lambda` / cpp** (rules.rs:4598):
+**G64 — `aws-lambda` / cpp**:
 
 > cgg binds the handler value passed to run_handler. Every entry reports `network`; the event source is decided by the deploy configuration, which cgg does not read.
 
-**G65 — `azure-functions` / powershell** (rules.rs:4616):
+**G65 — `azure-functions` / powershell**:
 
 > cgg detects an Azure Functions PowerShell app by its `run.ps1` files but enumerates no entry from them: the script has no handler *function* — its top level IS the handler, invoked with a `param($Request, $TriggerMetadata)` block, and cgg has no callable to point at. Treat the top level of every run.ps1 as an entry point, and read the sibling function.json for the trigger.
 
-**G66 — `cloudflare-workers` / rust** (rules.rs:4637):
+**G66 — `cloudflare-workers` / rust**:
 
 > cgg binds functions carrying #[event(...)]. The event kind — fetch, scheduled, queue — sits inside the attribute's arguments and is not carried into the entry name, so every entry reports `network` even when it is a cron or queue consumer.
 
-**G67 — `aws-lambda` / ruby** (rules.rs:4659):
+**G67 — `aws-lambda` / ruby**:
 
 > cgg binds handlers named by the `lambda_handler` convention. Detection keys on an AWS SDK require, so a handler in a file that requires nothing AWS-related is invisible, as is one under any other name — that name lives in the deploy config, not the source. Declare those in cgg-deadcode.toml.
 
-**G68 — `gcp-functions` / ruby** (rules.rs:4694):
+**G68 — `gcp-functions` / ruby**:
 
 > cgg binds the block passed to FunctionsFramework.http/cloud_event. Every entry reports `network`; the cloud_event form is Eventarc-driven and its trigger is named in the deploy command.
 
-**G69 — `aws-lambda` / php** (rules.rs:4714):
+**G69 — `aws-lambda` / php**:
 
 > cgg binds the interface method on a Bref handler. Which trust boundary it is depends on the interface — HttpHandler and PsrRequestHandler are internet-facing, SqsHandler/SnsHandler/DynamoDbHandler/KinesisHandler are queue-driven — and cgg reports all of them `network`. A handler written as a bare function and named in serverless.yml carries no interface and is invisible.
 
-**G70 — `gcp-functions` / php** (rules.rs:4750):
+**G70 — `gcp-functions` / php**:
 
 > cgg binds the function named by FunctionsFramework::http, including the string form. A handler passed as a closure with no name binds as a synthesized node instead. Every entry reports `network` regardless of trigger.
 
-**G71 — `gcp-functions` / python** (rules.rs:4774):
+**G71 — `gcp-functions` / python**:
 
 > cgg reports every Functions Framework entry as `network`. `@functions_framework.http` really is internet-facing, but `@cloud_event` is invoked by Eventarc — Pub/Sub, Cloud Storage, Firestore — and the trigger is named in the deploy command (`gcloud functions deploy --trigger-topic`), not in the source. Check the decorator before treating an entry as reachable from the internet.
 
-**G72 — `gcp-functions` / javascript** (rules.rs:4791):
+**G72 — `gcp-functions` / javascript**:
 
 > cgg binds the handler passed to functions.http/cloudEvent. The legacy signature — a bare `exports.helloWorld = (req, res) => …` deployed with `--entry-point helloWorld` — is named only in the deploy command, so it is invisible; declare those in cgg-deadcode.toml. Every entry reports `network` regardless of trigger.
 
-**G73 — `gcp-functions` / typescript** (rules.rs:4810):
+**G73 — `gcp-functions` / typescript**:
 
 > cgg binds the handler passed to functions.http/cloudEvent. A bare `export const helloWorld` deployed with `--entry-point` is named only in the deploy command and is invisible. Every entry reports `network` regardless of trigger.
 
-**G74 — `gcp-functions` / go** (rules.rs:4827):
+**G74 — `gcp-functions` / go**:
 
 > cgg binds the handler value passed to functions.HTTP/CloudEvent inside init(). Every entry reports `network`; the CloudEvent form is Eventarc-driven and its trigger is named in the deploy command.
 
-**G75 — `gcp-functions` / java** (rules.rs:4844):
+**G75 — `gcp-functions` / java**:
 
 > cgg binds the interface method on a Functions Framework implementation. `service` on an HttpFunction is internet-facing; `accept` on a BackgroundFunction or CloudEventsFunction is Eventarc-driven, and cgg reports both as `network` because the trigger lives in the deploy command.
 
-**G76 — `gcp-functions` / kotlin** (rules.rs:4870):
+**G76 — `gcp-functions` / kotlin**:
 
 > cgg binds the interface method on a Functions Framework implementation. `service` on an HttpFunction is internet-facing; `accept` on a BackgroundFunction or CloudEventsFunction is Eventarc-driven, and cgg reports both as `network` because the trigger lives in the deploy command.
 
-**G77 — `gcp-functions` / scala** (rules.rs:4897):
+**G77 — `gcp-functions` / scala**:
 
 > cgg binds the interface method on a Functions Framework implementation. `service` on an HttpFunction is internet-facing; `accept` on a BackgroundFunction or CloudEventsFunction is Eventarc-driven, and cgg reports both as `network` because the trigger lives in the deploy command.
 
-**G78 — `gcp-functions` / groovy** (rules.rs:4924):
+**G78 — `gcp-functions` / groovy**:
 
 > cgg binds the interface method on a Functions Framework implementation. `service` on an HttpFunction is internet-facing; `accept` on a BackgroundFunction or CloudEventsFunction is Eventarc-driven, and cgg reports both as `network` because the trigger lives in the deploy command.
 
-**G79 — `gcp-functions` / csharp** (rules.rs:4951):
+**G79 — `gcp-functions` / csharp**:
 
 > cgg binds HandleAsync on a Functions Framework implementation. ICloudEventFunction is Eventarc-driven rather than internet-facing, and cgg reports both as `network` because the trigger is named in the deploy command.
 
-**G83 — `swiftui` / swift** (rules.rs:5105):
+**G83 — `swiftui` / swift**:
 
 > cgg has no entry rules for SwiftUI, and cannot get one without a plugin change. The runtime entry of every View, App and Scene is the computed property `var body: some View` — a PROPERTY, not a func — and cgg's Swift plugin records only `function_declaration` and `init_declaration`, so no callable exists for a body at all and nothing it calls is reachable. Read every `struct X: View`, `: App` and `: Scene` and treat its `body`, its `@ViewBuilder` helper properties, `PreviewProvider.previews`, and the closures passed to `.onAppear`, `.task`, `.onChange`, `.onReceive`, `.refreshable` and `Button(action:)` as entry points. The `@main` attribute on the App struct is also invisible to cgg.
 
-**G84 — `xctest` / swift** (rules.rs:5122):
+**G84 — `xctest` / swift**:
 
 > cgg has no entry rules for XCTest. The runner discovers tests by NAME at runtime and invokes every `func test…()` on an XCTestCase subclass with no call site anywhere in the tree; cgg matches method names by exact equality and has no prefix matcher, so those cannot be enumerated without flooding on the word `test`. Treat as roots: every `func test…()` in an `XCTestCase` subclass, plus the harness the runner drives around them — `setUp`, `setUpWithError`, `setUp() async throws`, `tearDown`, `tearDownWithError`, the class-level `override class func setUp/tearDown`, `invokeTest`, `record(_:)`, and the closures passed to `measure { }`.
 
-**G85 — `swift-testing` / swift** (rules.rs:5145):
+**G85 — `swift-testing` / swift**:
 
-> cgg has no entry rules for swift-testing (the `Testing` module, Xcode 16+). Its entries are marked by the `@Test` and `@Suite` ATTRIBUTES, and cgg's Swift plugin records no attributes at all (DefRecord::attributes is always empty for Swift), so the marker is invisible; the functions also carry arbitrary names, so no name rule can stand in either. Grep for `@Test` and `@Suite` and treat each annotated function, the `init` of each annotated suite type, and any static member named by `@Test(arguments:)` as a root.
+> cgg enters each `@Test` function and the `init` of the suite types holding them.
 
-**G86 — `combine` / swift** (rules.rs:5162):
+**G86 — `combine` / swift**:
 
 > cgg has no entry rules for Combine. A subscriber's work lives in the CLOSURES handed to `.sink(receiveCompletion:receiveValue:)`, `.handleEvents(...)` and the operator chain, and in `.assign(to:on:)` which names a KEY PATH rather than a function; cgg's Swift plugin records no closure arguments and no key paths, so anything reached only from one of them has no caller. Also treat a custom `Publisher`'s `receive<S: Subscriber>(subscriber:)` and a custom `Subscription`'s `request(_:)` / `cancel()` as runtime-invoked, and follow every `store(in: &cancellables)` chain back to its `.sink`.
 
-**G87 — `vapor` / swift** (rules.rs:5179):
+**G87 — `vapor` / swift**:
 
 > cgg has no entry rules for Vapor, and this is the whole HTTP attack surface of the app. Routes are registered by passing a trailing CLOSURE to `app.get("path") { req in … }` / `routes.post(...)`, or by a `RouteCollection`'s `func boot(routes: RoutesBuilder) throws`; cgg's Swift plugin records no value- or closure-argument references, so the registrar matcher — which only reads arguments of calls — cannot see any of them and every route body reads as unreferenced. Enumerate the surface by reading `configure(_ app: Application)`, every `app.register(collection:)` / `try app.routes.register(collection:)`, each `boot(routes:)`, every `.grouped(...)` chain, and every `Middleware.respond(to:chainingTo:)`.
 
-**G91 — `objc-main` / objc** (rules.rs:5344):
+**G91 — `objc-main` / objc**:
 
 > cgg has no entry rules for objc-main. Its runtime-invoked methods (main) are named too commonly to match on name alone: cgg would have to claim every callable with those names in the whole tree, and objc carries no base type cgg can constrain them with. Inspect those methods by hand.
 
-**G92 — `xctest` / objc** (rules.rs:5368):
+**G92 — `xctest` / objc**:
 
 > cgg has no entry rules for XCTest in Objective-C. The runner discovers tests by NAME and invokes every `- (void)test…` on an XCTestCase subclass with no call site in the tree; cgg matches method names by exact equality and has no prefix matcher, so they cannot be enumerated. Treat as roots: every `- (void)test…` method in an `@interface X : XCTestCase`, plus `- (void)setUp`, `- (void)tearDown`, `+ (void)setUp`, `+ (void)tearDown`, `-invokeTest`, and the blocks passed to `measureBlock:` and `waitForExpectationsWithTimeout:handler:`.
 
-**G93 — `objc-selector` / objc** (rules.rs:5385):
+**G93 — `objc-selector` / objc**:
 
 > *Text as of 0.13.3 (rewritten in 0.11.1):* Under `--dead-code` and `--reference-edges` cgg records `@selector(name:…)` and `NSSelectorFromString(@"name:")` with a literal as references to every class's method of that selector (`addTarget:action:`, `addObserver:selector:`, `performSelector:`, `NSTimer … selector:`). It cannot see a selector built at run time (`NSSelectorFromString(variable)`, `NSInvocation`) or an `IBAction` wired only in a .xib/.storyboard: grep for `IBAction` and for non-literal selector construction and treat each method named there as a root.
 
-**G94 — `flutter` / dart** (rules.rs:5402):
+**G94 — `flutter` / dart**:
 
-> cgg has no entry rules for flutter. Its runtime-invoked methods (build, createState, initState, didChangeDependencies, didUpdateWidget, deactivate, dispose, reassemble) are named too commonly to match on name alone: cgg would have to claim every callable with those names in the whole tree, and dart carries no base type cgg can constrain them with. Inspect those methods by hand.
+> cgg enters the methods the widgets library calls on a class whose bases reach one of its types by name in the tree.
 
-**G95 — `flame` / dart** (rules.rs:5419):
+**G95 — `flame` / dart**:
 
-> cgg has no entry rules for flame. Its runtime-invoked methods (onLoad, onMount, onRemove, onGameResize, onParentResize, onChildrenChanged, update, render) are named too commonly to match on name alone: cgg would have to claim every callable with those names in the whole tree, and dart carries no base type cgg can constrain them with. Inspect those methods by hand.
+> cgg enters the methods Flame calls on a class whose bases reach one of its types by name in the tree.
 
-**G96 — `dart-main` / dart** (rules.rs:5436):
+**G96 — `dart-main` / dart**:
 
 > cgg has no entry rules for dart-main. Its runtime-invoked methods (main) are named too commonly to match on name alone: cgg would have to claim every callable with those names in the whole tree, and dart carries no base type cgg can constrain them with. Inspect those methods by hand.
 
-**G97 — `flutter-test` / dart** (rules.rs:5453):
+**G97 — `flutter-test` / dart**:
 
 > cgg has no entry rules for Dart's test harness. Every test body is a CLOSURE passed as an argument — `test('name', () { … })`, `testWidgets('name', (tester) async { … })`, `group('…', () { … })`, `setUp`/`setUpAll`/`tearDown`/`tearDownAll`, and `testWithGame`/`testGolden` from flame_test — and cgg's Dart plugin records no value or closure arguments (no VALUE_REF_HINT references), so the registrar matcher cannot see them and nothing reached only from a test body is linked. The file's own `main()` is the runner entry; read the `test(...)` / `testWidgets(...)` calls inside it to enumerate the cases, and remember that a helper called only from a test closure will be reported as dead.
 
-**G98 — `shelf` / dart** (rules.rs:5476):
+**G98 — `shelf` / dart**:
 
 > cgg has no entry rules for shelf, and this is the whole HTTP surface of the server. A shelf handler is a `Response Function(Request)` VALUE — passed to `Router()..get('/path', handler)`, `Cascade().add(handler)`, `Pipeline().addMiddleware(mw).addHandler(handler)`, or `shelf_io.serve(handler, address, port)` — and cgg's Dart plugin records no value-argument references, so no registrar match is possible and every handler reads as unreferenced. Enumerate the routes by reading each `Router()` construction and its `..get/..post/..put/..delete/..mount` cascade, then the `Pipeline()` chain handed to `serve(...)`; `shelf_router`'s `@Route.get('/x')` generated router is in a `.g.dart` part file that may not even be in the tree.
 
-**G99 — `play-mvc` / scala** (rules.rs:5498):
+**G99 — `play-mvc` / scala**:
 
 > cgg has no entry rules for Play controllers. Routes live in `conf/routes`, a non-Scala DSL of lines like `GET  /  controllers.HomeController.index`, which the sbt routes-compiler turns into generated Scala at build time -- so the only reference to an action sits in a file cgg never parses plus generated sources that are not in the tree. In Scala source an action is just `def index = Action { ... }` (or `Action.async`, `cc.actionBuilder`) on a class extending AbstractController / BaseController / InjectedController / ControllerHelpers, and it is indistinguishable from a private helper because the Scala plugin records no base types and no annotations. Actions written `val index = Action {...}` rather than `def` are not recorded as callables at all -- the plugin mints callables only from `function_definition`. Read `conf/routes` end to end, including every `->` sub-router include, and treat each controller method it names as a root; add `EssentialFilter`/`Filter.apply` implementations and `HttpErrorHandler.onClientError`/`onServerError` to that list.
 
-**G100 — `play-module` / scala** (rules.rs:5515):
+**G100 — `play-module` / scala**:
 
 > cgg has no entry rules for Play's dependency-injection and startup surface. `play.api.inject.Module.bindings(environment, configuration)` is called by the runtime, never by project code, and every `bind[X].to[Y]` it returns wires a type the container instantiates. Eager singletons -- `bind(classOf[X]).asEagerSingleton()`, or an `@Singleton` class constructed at boot -- run their CONSTRUCTOR as the entry point, and cgg mints no callable for a Scala class or constructor at all, so the constructor body and everything it calls are invisible. `ApplicationLoader.load(context)`, `BuiltInComponentsFromContext` wirings, `GuiceApplicationBuilder.overrides(...)` in tests, and `CoordinatedShutdown.addTask(...)` hooks are the remaining startup entries. Grep for `extends Module`, `asEagerSingleton`, and `extends ApplicationLoader` and treat each as a root.
 
-**G101 — `akka-http` / scala** (rules.rs:5536):
+**G101 — `akka-http` / scala**:
 
 > cgg has no entry rules for Akka HTTP / Pekko HTTP. A `Route` is a value assembled from nested directives -- `path("orders" / Segment) { id => get { complete(lookup(id)) } }` -- so the request handler is an anonymous block buried inside directive calls, never an argument cgg can name, and the Scala plugin skips anonymous function bodies entirely, leaving everything the handler calls unreachable. `Http().newServerAt(host, port).bind(routes)` names only the root of the tree. Start at every `bind`, `bindAndHandle`, `bindAndHandleSync` and `bindAndHandleAsync` call, follow the `Route` value it receives through each `~` alternative and `pathPrefix`, and read the body of each innermost `complete(...)` / `onSuccess(...)`; route sets are conventionally split across `trait XRoutes { val routes: Route = ... }` files, so one endpoint spans several vals -- and a `val`-defined route is not recorded as a callable either. WebSocket entries are the `Flow`s handed to `handleWebSocketMessages`.
 
-**G102 — `akka-scala` / scala** (rules.rs:5558):
+**G102 — `akka-scala` / scala**:
 
 > cgg has no entry rules for akka-scala. Its runtime-invoked methods (receive, createReceive, preStart, postStop, preRestart, postRestart, receiveRecover, receiveCommand) are named too commonly to match on name alone: cgg would have to claim every callable with those names in the whole tree, and scala carries no base type cgg can constrain them with. Inspect those methods by hand.
 
-**G103 — `akka-typed` / scala** (rules.rs:5575):
+**G103 — `akka-typed` / scala**:
 
 > cgg has no entry rules for Akka/Pekko Typed behaviors. A typed actor is a `Behavior[T]` value built by a factory -- `Behaviors.setup { ctx => ... }`, `Behaviors.receive { (ctx, msg) => ... }`, `Behaviors.receiveMessage { msg => ... }` -- so the message handler is an anonymous lambda passed as an argument; cgg mints no callable for it, and the enclosing `def apply(): Behavior[T]` therefore looks like a one-line function with its real body missing. `EventSourcedBehavior(persistenceId, emptyState, commandHandler, eventHandler)` names its two handlers as VALUES, usually `private def handleCommand(...)` / `private def handleEvent(...)`, which then read as dead code with no caller. `Behaviors.supervise(...).onFailure`, `receiveSignal { case PostStop => ... }` and `ClusterSharding.init(Entity(TypeKey)(ctx => ...))` are the same shape. Read each `def apply(): Behavior[...]` and treat every function its factory arguments name as a message entry point.
 
-**G104 — `http4s` / scala** (rules.rs:5597):
+**G104 — `http4s` / scala**:
 
 > cgg has no entry rules for http4s. Routes are a `PartialFunction` literal -- `HttpRoutes.of[IO] { case GET -> Root / "users" / id => getUser(id) }` -- so every endpoint is a `case` clause inside an anonymous partial function, with no named handler and no registration call whose argument cgg could read. Path extractors (`object UserIdVar { def unapply(s: String) = ... }`) are invoked by the pattern matcher itself, so `unapply` has no caller, and middleware (`Logger.httpApps`, `CORS`, `AuthMiddleware`, `GZip`) is applied to the route value rather than calling into it. Read every `HttpRoutes.of` / `AuthedRoutes.of` block and treat the right-hand side of each `case` as a root, then follow `.orNotFound` / `.combineK` into the `EmberServerBuilder` or `BlazeServerBuilder` to see which route set is actually mounted at which prefix.
 
-**G105 — `spark` / scala** (rules.rs:5614):
+**G105 — `spark` / scala**:
 
 > cgg has no entry rules for Spark jobs. The driver entry is `def main(args: Array[String])` on an `object`, which cgg's dead-code pass already root-marks via its UNIVERSAL_ENTRY list but never labels as a Spark job. Everything below it that actually runs on executors is anonymous: the closures handed to `rdd.map` / `filter` / `mapPartitions` / `foreachPartition` and to `Dataset.map` / `flatMap` are lambdas cgg mints no callable for, so the transformation logic belongs to no node. UDFs are worse -- `spark.udf.register("scoreRow", scoreRow _)` binds a function to a STRING name that is thereafter referenced only from inside opaque SQL text, so the registered function has no caller at all; `functions.udf(...)` assigned to a `val` is invisible for the same reason vals are not recorded as callables. `SparkListener` / `StreamingQueryListener` / `QueryExecutionListener` subclasses have their `onJobEnd`-style methods called by the scheduler, and `Aggregator` / `Encoder` implementations by the SQL engine. Grep for `udf.register`, `udf(`, `extends SparkListener` and `extends Aggregator` and treat each as a root.
 
-**G106 — `scalatest` / scala** (rules.rs:5631):
+**G106 — `scalatest` / scala**:
 
 > cgg has no entry rules for ScalaTest. A test body is an anonymous block registered by a string-named call evaluated in the CLASS BODY -- `test("parses empty input") { ... }` in AnyFunSuite, `"a Stack" should "pop values" in { ... }` in AnyFlatSpec, `it should ... in { ... }`, `describe(...) { it(...) { ... } }` in AnyFunSpec. The Scala plugin mints no callable for a class or object and none for a closure, so those statements belong to no callable whatsoever: cgg drops the call sites, the production functions the suite exercises lose their only incoming edge, and genuinely covered code reads as dead. The fixture hooks `beforeAll` / `afterAll` / `beforeEach` / `afterEach` (BeforeAndAfterAll, BeforeAndAfterEach) and `withFixture(test)` are runner-invoked, and shared-behaviour traits mixed in with `with` contribute tests defined in another file entirely. Treat every `*Suite` / `*Spec` class as a root and read its class body -- that is where the tests live.
 
-**G107 — `specs2` / scala** (rules.rs:5648):
+**G107 — `specs2` / scala**:
 
 > cgg has no entry rules for specs2. In a `mutable.Specification` the tests are `"description" >> { ... }` / `"description" in { ... }` fragments evaluated directly in the class body; in an acceptance `Specification` they are a `def is = s2"""..."""` interpolated string that names `def e1 = ok` methods by INTERPOLATION, which is not a call cgg can read, so those methods have no caller. Because the Scala plugin mints no callable for a class or object, a fragment written in the class body belongs to no callable at all, and every production function the spec drives loses its only incoming edge. `WithApplication { ... }`, `WithServer`, `WithBrowser`, the `AfterAll` / `BeforeAll` hooks, and `override def map(fs: => Fragments)` are all runner-invoked. Treat every `*Spec` class as a root and read its body.
 
-**G108 — `gradle-task` / groovy** (rules.rs:5665):
+**G108 — `gradle-task` / groovy**:
 
 > cgg cannot enumerate Gradle task actions. The work a task performs is either a method annotated `@TaskAction` on a `DefaultTask` subclass -- and the Groovy plugin records neither annotations nor base types, so neither the marker nor `extends DefaultTask` is visible to any matcher -- or a closure: `doFirst { }`, `doLast { }`, `task hello { }`, `tasks.register("hello") { }`, `tasks.named("test") { }`. The plugin deliberately skips `closure_expression`, so those bodies belong to no callable and everything they call reads as dead. Detection is also weak on the files that matter most: `build.gradle` and `settings.gradle` are top-level statement sequences with no enclosing method and normally carry no `import org.gradle...` line, so this rule usually fires only on plugin sources under `buildSrc/` or `build-logic/`, not on the build scripts themselves. Grep for `@TaskAction`, `doLast`, `doFirst`, `task` and `tasks.register` to enumerate by hand.
 
-**G110 — `spock` / groovy** (rules.rs:5699):
+**G110 — `spock` / groovy**:
 
 > *Text as of 0.13.3 (rewritten in 0.11.1):* A Spock feature method (`def "…"()`) is a test case, as are the fixture methods `setup`, `cleanup`, `setupSpec` and `cleanupSpec` of a `Specification`. Not covered: a feature method whose name interpolates (`def "#a + #b"()` with `$`) or escapes a quote, and the `where:` block's data-provider expressions, which Spock's AST transform evaluates rather than any call site.
 
-**G111 — `grails` / groovy** (rules.rs:5716):
+**G111 — `grails` / groovy**:
 
 > cgg has no entry rules for Grails. Controller actions are pure convention: any public method -- or `def action = { ... }` closure -- on a class whose NAME ends in `Controller` under `grails-app/controllers/` is an HTTP entry point, with no annotation and no base type to key on, and the Groovy plugin records neither anyway. The URL map lives in `grails-app/conf/UrlMappings.groovy` as `static mappings = { "/$controller/$action?/$id?" { } }`, a DSL of closures binding URLs to methods by string interpolation, so nothing links a request to a method statically. Interceptors (`*Interceptor` with `before()` / `after()`), TagLibs (closures under a `static namespace`), services injected by name (`def fooService`) and GORM lifecycle hooks (`beforeInsert`, `afterUpdate`, `beforeValidate`) are all convention-invoked as well. Enumerate `grails-app/controllers/**/*Controller.groovy` and `grails-app/conf/UrlMappings.groovy` by hand.
 
-**G112 — `jenkins-pipeline` / groovy** (rules.rs:5741):
+**G112 — `jenkins-pipeline` / groovy**:
 
 > cgg has no entry rules for Jenkins pipelines. A declarative `Jenkinsfile` is `pipeline { agent any; stages { stage('build') { steps { sh 'make' } } } }` -- a tree of anonymous closures with no enclosing method -- and a scripted pipeline is bare top-level statements; either way the body belongs to no callable, so nothing it invokes is reachable. A shared-library step is `vars/<name>.groovy` defining `def call(...)`, invoked as `<name>(...)` purely by filename convention from a Jenkinsfile, and `call` is far too common a name to match on safely. Detection is doubly blunted: a bare `Jenkinsfile` has no extension and no shebang, so cgg skips it outright as an unknown extension, and Jenkinsfiles that ARE analyzed almost never carry an import line, so this rule fires mainly on Jenkins plugin sources or on scripts that explicitly `import hudson.model.*`. Enumerate `Jenkinsfile*`, `vars/*.groovy` and `src/**/*.groovy` in the shared library by hand.
 
-**G114 — `erlang-otp-lifecycle` / erlang** (rules.rs:5794):
+**G114 — `erlang-otp-lifecycle` / erlang**:
 
 > cgg has no entry rules for erlang-otp-lifecycle. Its runtime-invoked methods (init, terminate, code_change, callback_mode, format_status) are named too commonly to match on name alone: cgg would have to claim every callable with those names in the whole tree, and erlang carries no base type cgg can constrain them with. Inspect those methods by hand.
 
-**G115 — `erlang-application` / erlang** (rules.rs:5820):
+**G115 — `erlang-application` / erlang**:
 
 > `-behaviour(application)` makes `start/2` and `stop/1` the OTP application entry points, but cgg does not enumerate them: `start` and `stop` are two of the most common function names in Erlang (744 and 365 definitions in the OTP corpus), and the erlang plugin populates no base_types, so there is no way to pair the names with the behaviour and matching them alone would flood the graph. Inspect the `start/2` clause of every module carrying `-behaviour(application)`, together with the `{mod, {Module, StartArgs}}` tuple of the matching `.app.src`/`.app` file, which names the module the runtime actually boots.
 
-**G116 — `cowboy` / erlang** (rules.rs:5837):
+**G116 — `cowboy` / erlang**:
 
 > Cowboy dispatches through a routing table built by `cowboy_router:compile([{HostMatch, [{PathMatch, HandlerModule, InitialState}]}])` — the handler is a bare module atom buried in a nested list of tuples, which cgg does not decode, and the handler's own `init/2` is an ordinary two-argument function indistinguishable by name from any other `init`. Read the argument of `cowboy_router:compile/1` (usually in the application's `start/2`) to recover the path-to-module map, then read `init/2` in each named module, plus the `cowboy_rest` callbacks `allowed_methods/2`, `content_types_provided/2`, `content_types_accepted/2`, and `websocket_init/1`, `websocket_handle/2`, `websocket_info/2` for websocket handlers.
 
@@ -517,11 +517,11 @@ limitation that has since been fixed, so they tell the reader something false ab
 | rule(s) | claim in gap | current code | status |
 |---|---|---|---|
 | `android-activity`, `android-fragment`, `android-service`, `android-contentprovider`, `android-application` / kotlin (G36–G40) | "cgg's Kotlin plugin does not record class supertypes" — **gap removed and the rules enumerate since 0.11.1** | `crates/cgg-lang/src/plugins/kotlin.rs:55–60`: "Kotlin recorded none until 0.6.8 …"; `kotlin_bases` (kotlin.rs:580–592) and `base_types: bases` (kotlin.rs:295, 342) | **stale** — confirmed by fixture F1: the rule still prints this text on a Kotlin `class MainActivity : AppCompatActivity()` |
-| `gradle-task` / groovy (G108) | "the Groovy plugin records neither annotations nor base types" | groovy.rs:48–50 ("Recorded from 0.6.8"), groovy.rs:89 (`attrs::base_types`), groovy.rs:192 (`attrs::collect_with_preceding`) | **stale** — fixture F4: `@TaskAction void run()` on `class MyTask extends DefaultTask` is enumerated by the separate rule `gradle-task-annotations`/groovy (rules.rs:9650) while `gradle-task`/groovy still prints this gap in the same run |
+| `gradle-task` / groovy (G108) | "the Groovy plugin records neither annotations nor base types" | groovy.rs:48–50 ("Recorded from 0.6.8"), groovy.rs:89 (`attrs::base_types`), groovy.rs:192 (`attrs::collect_with_preceding`) | **stale** — fixture F4: `@TaskAction void run()` on `class MyTask extends DefaultTask` is enumerated by the separate rule `gradle-task-annotations`/groovy while `gradle-task`/groovy still prints this gap in the same run |
 | `gradle-task` / groovy (G108) | closures: "those bodies belong to no callable and everything they call reads as dead" | groovy.rs:129–132 walks into `closure_expression`; test `a_closure_body_still_yields_its_calls` (groovy.rs:367) asserts calls inside a closure are kept (attributed to the enclosing callable) | **partly stale** (true that closures are not callables; false that their calls are lost when they sit inside a method) |
 | `spock` / groovy (G110; **enumerating since 0.11.1**), `grails` / groovy (G111) | "the Groovy plugin records no base types … and no annotations" / "the Groovy plugin records neither anyway" | as above | **stale** — `extends Specification` and `setup`/`cleanup`/`setupSpec`/`cleanupSpec` are now expressible as `base_types` + `methods` |
 | `play-mvc` / scala (G99) | "the Scala plugin records no base types and no annotations" | scala.rs:52–54 ("Recorded from 0.6.8"), scala.rs:139 (`base_types_with_ctor_args`), scala.rs:360 (`attributes: collect_with_preceding`) | **stale** (the `conf/routes` part of the gap remains true) |
-| `akka-scala` / scala (G102) | "scala carries no base type cgg can constrain them with" | same as above; `akka`/java (rules.rs:727) already uses `base_types` for the same contract | **stale** — fixture F6: `class MyActor extends Actor { def receive …; override def preStart() }` yields nothing |
+| `akka-scala` / scala (G102) | "scala carries no base type cgg can constrain them with" | same as above; `akka`/java already uses `base_types` for the same contract | **stale** — fixture F6: `class MyActor extends Actor { def receive …; override def preStart() }` yields nothing |
 | `flutter` (G94), `flame` (G95), `dart-main` (G96) / dart | "dart carries no base type cgg can constrain them with" | dart.rs:89 (`attrs::base_types`), dart.rs:268 (`base_types: self.bases.last()…`), test at dart.rs:758 asserts `["Shape","M","I"]` | **stale** for flutter/flame (`extends StatelessWidget`/`State<T>`/`FlameGame`/`Component` are recordable). For dart-main the point is moot: `main` is already a universal dead-code root (`crates/cgg-resolve/src/deadcode/roots.rs:20`, `UNIVERSAL_ENTRY = ["main"]`) |
 | `aws-lambda` / swift (G63) | "Swift also records no supertypes" — **text rewritten in 0.11.1** | swift.rs:180, 210 (`base_types: self.bases.last()…`), test swift.rs:432 asserts `["Shape"]` | **stale**, and hidden (rule has matchers, so never displayed) |
 | `xctest` / swift (G84), `xctest` / objc (G92) | "cgg has no entry rules for XCTest … has no prefix matcher" | both rules carry `methods: ["test*", …]`; prefix patterns exist (mod.rs:571–585) | **stale and contradictory**; hidden because the rules have matchers. Fixture F3 shows `xctest`/swift enumerating `FooTests.testA` and `FooTests.setUp` |
@@ -530,7 +530,7 @@ limitation that has since been fixed, so they tell the reader something false ab
 Gap claims checked and found **still accurate**:
 
 - `clojure-test` (G20): `deftest` is not a definition form — clojure.rs:100–121 (`is_defn_form` list has no `deftest`/`defspec`); fixture F8 shows only `helper` as a callable and `clojure-test` under "seen, no rules".
-- `swift-testing` (G85): Swift records no attributes — swift.rs:114, 179 (`attributes: Vec::new()`), only `"abstract"` at swift.rs:209.
+- `swift-testing` (G85): fixed; Swift attributes are recorded.
 - `catalyst` (G12): Perl records no sub attributes — perl.rs:318 (`attributes: Vec::new()`).
 - `kong` (G8): fixture F9 (`function XHandler:access(conf)` in `handler.lua`) produced a callable whose name prints as `XHandler:access`, consistent with the gap. (kong itself was not detected in F9 because the fixture has no `require "kong…"`; detection not re-tested.)
 - *Fixed in 0.11.1 (the Swift rule now names `Lambda.run` and the Swift plugin captures registrar arguments):* `aws-lambda` / swift (G63) `Lambda.run` claim: fixture F10 — `Lambda.run(myHandler)` with a *named* function value did **not** bind `myHandler` despite `registrars: ["run"]`; only `handle` methods were enumerated. The registrar is effectively inert for Swift (unverified whether it ever fires on any Swift shape).
@@ -539,16 +539,16 @@ Gap claims checked and found **still accurate**:
 ### O2. Trigger sets that are incomplete or over-broad
 
 1. **Kotlin Android rows dropped `base_types` that Kotlin can now match.** *Partly fixed in 0.11.1: the five detection-only Kotlin rows (activity, fragment, service, content-provider, application) now carry the Java twin's `base_types` and methods. The five name-only rows below are unchanged as of 0.13.3 (no `base_types`; `android-broadcastreceiver`/kotlin still has only `onReceive`).* The Java rows carry base types and full method lists; the Kotlin rows have none (computed diff of the two rows' fields):
-   - `android-activity`, `android-fragment`, `android-service`, `android-contentprovider`, `android-application` / kotlin: detection-only (no matchers at all) although the Java twin enumerates (rules.rs:3367, 3414, 3456, 3605, 3692 vs 3822, 3845, 3866, 3891, 3913). Fixture F1 vs F2: the identical `MainActivity : AppCompatActivity` / `extends AppCompatActivity` enumerates `onCreate` in Java (`recognised android-activity (lifecycle, 1 entry)`) and nothing in Kotlin.
+   - `android-activity`, `android-fragment`, `android-service`, `android-contentprovider`, `android-application` / kotlin: detection-only (no matchers at all) although the Java twin enumerates . Fixture F1 vs F2: the identical `MainActivity : AppCompatActivity` / `extends AppCompatActivity` enumerates `onCreate` in Java (`recognised android-activity (lifecycle, 1 entry)`) and nothing in Kotlin.
    - `android-worker`, `android-broadcastreceiver`, `android-jobservice`, `android-service-bind`, `android-service-start` / kotlin: **methods by name only** (no `base_types`), so any Kotlin function named `doWork`/`onReceive`/`onBind`/`onStartJob`… anywhere in a run that imports the framework is claimed. Fixture F1: a non-Android `class NotAndroid { fun onReceive() {} fun doWork() {} }` produced two extra entry nodes (`android-worker (queue, 2 entries)`, `android-broadcastreceiver (network, 2 entries)`).
    - Method-list shrinkage: `android-broadcastreceiver`/kotlin has only `onReceive` (Java also has `onUpdate`, `onEnabled`, `onDisabled`, `onDeleted`, `onAppWidgetOptionsChanged`, `onRestored`); `android-service-start`/kotlin lacks `onAccessibilityEvent`.
 2. **Swift lifecycle rows are name-only even though Swift records supertypes.** `uikit-lifecycle`, `uikit-appdelegate`, `cocoa-delegate` / swift and `aws-lambda` / swift have `methods` and no `base_types`. Fixture F3: `class NotVC { func viewDidLoad() {} }` (no superclass) is enumerated by `uikit-lifecycle` (2 entries for 1 real view controller). Fixture F10: `class Other { func handle() {} }` minted `<framework-entry>::network::aws-lambda::Other.handle`, a false *network* trust boundary. Candidate bases: `UIViewController`/`NSViewController`/`UIView`/`UIResponder`, `UIApplicationDelegate`/`UIWindowSceneDelegate`, `LambdaHandler`/`SimpleLambdaHandler`/`EventLoopLambdaHandler`.
 3. **Erlang `erlang-gen-server` is not gated on `-behaviour`.** Methods-only, so once any file declares `gen_server`, every Erlang `handle_call`/`handle_cast`/`handle_info`… is claimed. Fixture F5: module `t` with no `-behaviour` line and a `handle_call/3` was counted (`erlang-gen-server (queue, 3 entries)` — the only 3 callables with listed names are `s:handle_call`, `s:handle_cast`, `t:handle_call`). Meanwhile `init/1` in the real gen_server is not enumerated because `init` belongs to `erlang-otp-lifecycle`, which is detection-only.
-4. **Inconsistent "too common to match" policy across Elixir and Erlang OTP.** Elixir `otp` (rules.rs:2947, part 1) enumerates `init`, `terminate`, `code_change`, `format_status` by name alone, and `otp-application` (rules.rs:2973) enumerates `start`; the Erlang rows `erlang-otp-lifecycle` and `erlang-application` decline exactly those names as "too common". Fixture F12 (Elixir `use GenServer` + `def init`) is reported `recognised otp (lifecycle, 2 entries)`.
-5. **`pydantic` / python** lists `model_post_init` under both `attributes` and `methods` (rules.rs:4043–4077). It has no `base_types`, so the method arm matches any Python `model_post_init` by name once pydantic is imported anywhere in the run (mod.rs:1002). Low collision risk, but `BaseModel` as a base type would scope it.
+4. **Inconsistent "too common to match" policy across Elixir and Erlang OTP.** Elixir `otp` (part 1) enumerates `init`, `terminate`, `code_change`, `format_status` by name alone, and `otp-application` enumerates `start`; the Erlang rows `erlang-otp-lifecycle` and `erlang-application` decline exactly those names as "too common". Fixture F12 (Elixir `use GenServer` + `def init`) is reported `recognised otp (lifecycle, 2 entries)`.
+5. **`pydantic` / python** lists `model_post_init` under both `attributes` and `methods`. It has no `base_types`, so the method arm matches any Python `model_post_init` by name once pydantic is imported anywhere in the run (mod.rs:1002). Low collision risk, but `BaseModel` as a base type would scope it.
 6. **Per-language (not per-file) detection floods generic handler names** — stated by the rules themselves for `aws-lambda` / typescript and javascript (G44, G45: "any function named `handler` anywhere … is claimed"). The same mechanism applies, undisclosed, to `aws-lambda` / python and ruby (`lambda_handler`), swift (`handle`, see F10), `phoenix-channel`/`phoenix-liveview`/`plug` (`join`, `mount`, `call`), and `gcp-functions` / csharp is safe only because it has `base_types`.
 7. **`azure-functions`, `firebase-functions`, `gcp-functions`, `cloudflare-workers`** report every entry as `network` even where the trigger (`timer_trigger`, `onSchedule`, `cloud_event`, `#[event(scheduled)]`) names a queue/timer source; the gap texts say so (G53–G79). The trigger name is already the matched attribute/registrar, so a per-trigger `kind` is a rule-table change, not a plugin change (unverified whether `FrameworkEntry.kind` can vary per matcher — `kind: rule.kind` is copied from the rule in every matcher, e.g. mod.rs:1026).
-8. **`cloudflare-workers` / rust** detects on the import prefix `worker` (rules.rs:4637–4658). The rule notes elsewhere that the prefix index splits on `::` (comment at rules.rs:4661–4664 for Ruby), so any `use worker::…` — including a workspace module named `worker` — activates it; the `#[event]` attribute requirement limits the blast radius. Unverified on a real tree.
+8. **`cloudflare-workers` / rust** detects on the import prefix `worker`. The rule notes elsewhere that the prefix index splits on `::` (comment at rules.rs for Ruby), so any `use worker::…` — including a workspace module named `worker` — activates it; the `#[event]` attribute requirement limits the blast radius. Unverified on a real tree.
 9. **`aws-cdk`**: the TypeScript row lacks `PythonFunction` (Python row has it; the construct is usable from TS via `@aws-cdk/aws-lambda-python-alpha`). Neither row covers `NodejsFunction`'s `entry`-only default `index.handler` (stated in G52).
 10. **`objc-main`, `dart-main`** decline `main` as "too common", but `main` is already a dead-code root everywhere (roots.rs:20, 746); these rows only lose the *label*, not reachability.
 11. **Rules whose gaps describe a plugin limit, not a rule limit** (cannot be fixed in rules.rs): Clojure `deftest` (G20), Swift attributes/closures/`var body` (G83, G85, G86, G87), Perl sub attributes and anonymous subs (G12–G14), Scala closures/`val`s/classes (G99–G107), Dart value-argument references (G97, G98), Groovy closures (G108–G112), ObjC `@selector` (G93 — `objc-selector`), Lua table-field functions (G8). These are the plugin parity items the language catalogue should pick up.
@@ -559,25 +559,25 @@ Computed from every `(id, language)` pair in rules.rs (475 `RuleSpec`s total), n
 
 | framework family | covered | obvious sibling missing / weaker | evidence |
 |---|---|---|---|
-| Android (`android-*`) | Java: 10 enumerating rows with bases | Kotlin (0.11.0): 5 rows detection-only, 5 rows name-only — since 0.11.1 the 5 detection-only rows carry bases, the 5 name-only rows are unchanged; Kotlin is the primary Android language | rules.rs:3367–3929; O2.1 |
-| `aws-lambda` | python, typescript, javascript, java, kotlin, scala, groovy, csharp, swift, cpp, ruby, php (+ `aws-lambda-go`/go rules.rs:2467, `lambda-runtime`/rust rules.rs:9111) | **fsharp** (`Amazon.Lambda` is .NET; `azure-functions` has an fsharp row at rules.rs:2520) | |
-| `gcp-functions` | ruby, php, python, javascript, typescript, go, java, kotlin, scala, groovy, csharp | **fsharp** (Functions Framework for .NET supports F#) | rules.rs:4694–4976 |
-| `aws-cdk` | python, typescript | **javascript, java, csharp, go** (all official CDK languages) | rules.rs:4260–4306 |
+| Android (`android-*`) | Java: 10 enumerating rows with bases | Kotlin (0.11.0): 5 rows detection-only, 5 rows name-only — since 0.11.1 the 5 detection-only rows carry bases, the 5 name-only rows are unchanged; Kotlin is the primary Android language | O2.1 |
+| `aws-lambda` | python, typescript, javascript, java, kotlin, scala, groovy, csharp, swift, cpp, ruby, php (+ `aws-lambda-go`/go, `lambda-runtime`/rust) | **fsharp** (`Amazon.Lambda` is .NET; `azure-functions` has an fsharp row) | |
+| `gcp-functions` | ruby, php, python, javascript, typescript, go, java, kotlin, scala, groovy, csharp | **fsharp** (Functions Framework for .NET supports F#) | rules.rs |
+| `aws-cdk` | python, typescript | **javascript, java, csharp, go** (all official CDK languages) | rules.rs |
 | `firebase-functions` | javascript, typescript, python | none obvious (those are the supported runtimes) | |
-| `xctest` | swift (base `XCTestCase` + methods incl. `setUpWithError`/`tearDownWithError`) | objc: no `base_types`, methods `test*`/`setUp`/`tearDown` only; objc.rs records no base types (no `base_types` in objc.rs) | rules.rs:5122, 5368 |
-| `uikit-lifecycle` | swift ↔ objc | swift lacks the Swift spellings of objc's `prepareForSegue` (`prepare`), `drawRect` (`draw`), `dealloc` (`deinit`); objc lacks `viewSafeAreaInsetsDidChange` | rules.rs:4977, 5196 |
-| `uikit-appdelegate` | swift has `scene*`/`didDiscardSceneSessions` | objc lacks all UIScene delegate methods | rules.rs:5021, 5252 |
-| `cocoa-delegate` | swift ↔ objc | swift lacks NSCoding/NSCopying (`encode`, `init(coder:)`, `copy(with:)`) that objc lists; objc lacks `scrollViewDidEndDecelerating`, `scrollViewWillBeginDragging`, `textFieldDidBeginEditing`, `textFieldDidEndEditing` | rules.rs:5058, 5292 |
-| Akka actors | java `akka` enumerates with `base_types` (rules.rs:727) | scala `akka-scala`, `akka-typed`, `akka-http` all detection-only; no Kotlin row; no `akka` row for Pekko in Java (scala rows detect `org.apache.pekko`, java row detects only `akka.actor`) | rules.rs:5536–5596 |
+| `xctest` | swift (base `XCTestCase` + methods incl. `setUpWithError`/`tearDownWithError`) | objc: no `base_types`, methods `test*`/`setUp`/`tearDown` only; objc.rs records no base types (no `base_types` in objc.rs) | rules.rs |
+| `uikit-lifecycle` | swift ↔ objc | swift lacks the Swift spellings of objc's `prepareForSegue` (`prepare`), `drawRect` (`draw`), `dealloc` (`deinit`); objc lacks `viewSafeAreaInsetsDidChange` | rules.rs |
+| `uikit-appdelegate` | swift has `scene*`/`didDiscardSceneSessions` | objc lacks all UIScene delegate methods | rules.rs |
+| `cocoa-delegate` | swift ↔ objc | swift lacks NSCoding/NSCopying (`encode`, `init(coder:)`, `copy(with:)`) that objc lists; objc lacks `scrollViewDidEndDecelerating`, `scrollViewWillBeginDragging`, `textFieldDidBeginEditing`, `textFieldDidEndEditing` | rules.rs |
+| Akka actors | java `akka` enumerates with `base_types` | scala `akka-scala`, `akka-typed`, `akka-http` all detection-only; no Kotlin row; no `akka` row for Pekko in Java (scala rows detect `org.apache.pekko`, java row detects only `akka.actor`) | rules.rs |
 | OTP | elixir `otp`, `otp-application` enumerate | erlang `erlang-otp-lifecycle`, `erlang-application` detection-only | O2.4 |
-| Gradle | `gradle-task` java/kotlin with attributes (rules.rs:7272, 9620); `gradle-task-annotations` groovy (9650) | `gradle-plugin` (Plugin<Project>.apply) exists only for **groovy**; Java/Kotlin plugin implementations (buildSrc / build-logic in Kotlin are the common case) have no row | rules.rs:5682 |
-| JUnit / test harness on JVM | junit java+kotlin (7059, 7497) | Groovy has `spock` detection-only; Scala `scalatest`/`specs2` detection-only — no enumerating JVM test rule for Scala or Groovy | rules.rs:5631–5715 |
-| JVM HTTP on Scala | — | `play-mvc`, `akka-http`, `http4s` all detection-only; Scala has **no enumerating HTTP rule** in this slice | rules.rs:5498–5613 |
-| Clojure HTTP | `compojure` enumerates | `ring`, `http-kit`, `pedestal`, `reitit` detection-only | rules.rs:3254–3349 |
-| Perl HTTP | `mojolicious`, `dancer2` enumerate | `catalyst`, `plack` detection-only (plugin limits) | rules.rs:3158–3236 |
-| Dart | — | every Dart rule (5) is detection-only: `flutter`, `flame`, `dart-main`, `flutter-test`, `shelf` | rules.rs:5402–5497 |
-| Swift HTTP/UI | — | `vapor`, `swiftui`, `combine`, `swift-testing` detection-only | rules.rs:5105–5195 |
-| Lua | — | both rows (`kong`, `openresty`) detection-only | rules.rs:3124–3157 |
+| Gradle | `gradle-task` java/kotlin with attributes; `gradle-task-annotations` groovy | `gradle-plugin` (Plugin<Project>.apply) exists only for **groovy**; Java/Kotlin plugin implementations (buildSrc / build-logic in Kotlin are the common case) have no row | rules.rs |
+| JUnit / test harness on JVM | junit java+kotlin (7059, 7497) | Groovy has `spock` detection-only; Scala `scalatest`/`specs2` detection-only — no enumerating JVM test rule for Scala or Groovy | rules.rs |
+| JVM HTTP on Scala | — | `play-mvc`, `akka-http`, `http4s` all detection-only; Scala has **no enumerating HTTP rule** in this slice | rules.rs |
+| Clojure HTTP | `compojure` enumerates | `ring`, `http-kit`, `pedestal`, `reitit` detection-only | rules.rs |
+| Perl HTTP | `mojolicious`, `dancer2` enumerate | `catalyst`, `plack` detection-only (plugin limits) | rules.rs |
+| Dart | — | `dart-main`, `flutter-test` and `shelf` are detection-only | rules.rs |
+| Swift HTTP/UI | — | `swiftui`, `combine` detection-only | rules.rs |
+| Lua | — | both rows (`kong`, `openresty`) detection-only | rules.rs |
 
 ### O4. Benchmark-claim caveats
 

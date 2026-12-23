@@ -82,7 +82,7 @@ Recorded (f1 unless noted):
 
 Recorded but with an unusable name:
 
-- **Backtick substitution** `` `plain` `` is recorded as one name including the backticks, `` `plain` ``. It is classified `external`, so the edge is lost (f1 L41, audit `external_calls`).
+- **Backtick substitution** `` `f` `` is recorded as `f` after 0.21.0.
 - **Dynamic command names** are recorded verbatim as the name and classified `external` (f1 L26-27):
   - `"$CMD" arg` → name `"$CMD"`;
   - `$CMD arg` → name `$CMD`.
@@ -92,13 +92,7 @@ After 0.21.0 the arguments of a command and the value of a declaration are walke
 
 Not recorded (lost edges):
 
-- **Calls inside a command's arguments.** Children of a `command` node are never walked (bash.rs:60-64).
-  - `echo "$(plain)"` loses `plain` (f1 L23).
-  - The same holds for any `cmd "$(f)"` and any process substitution passed as an argument (`diff <(f) <(g)`), by the same code path. The process-substitution case was not run (unverified).
-- **Calls inside a declaration's value.** `declaration_command` is not walked (bash.rs:65-69).
-  - `local y=$(dot.fn)` loses `dot.fn` (f1 L21).
-  - `export Z=$(dup)` loses `dup` (f1 L22).
-  - `declare`, `readonly` and `typeset` follow the same node kind (unverified per keyword).
+- **Calls inside a command's arguments or a declaration's value** (`echo "$(f)"`, `diff <(f) x`, `local v=$(f)`) are recorded after 0.21.0.
 - **Builtin skip list.** These names are dropped before any record is made, so they appear in no audit bucket (bash.rs:164-198): `echo printf cd exit return export local readonly unset set shift test [ [[ true false : eval exec trap wait kill read declare typeset let pushd popd dirs`. f8's `--include-stdlib` graph has no `<stdlib>::echo`.
 - **Function names passed as arguments.** Command wrappers are recorded as the wrapper only; the wrapped function name is an argument and is lost. Examples: `sudo plain`, `command kwparen`, `xargs -n1 plain`, `time plain`. The wrappers land in `stdlib_calls` (f1 L29, L30, L42, L43).
 - **`trap 'handler' EXIT` / `trap handler EXIT`.** `trap` is in the skip list, so the handler is never referenced (f1 L31, f11 `on_exit`).
@@ -125,7 +119,7 @@ Not recorded (lost edges):
   - f10: `source ./lib/l.sh` plus `shared` → edge to **`zz/decoy.sh`**, high.
   - f12: `source b.sh`, which resolves exactly to `lib/b.sh`, still binds `x/b.sh` at high. `source ../lib/c.sh` likewise binds `x/c.sh` at high.
   - f8/f9: two sourced copies bind to one (`lib/l2.sh`) at high regardless of `source` order.
-- **Variable paths** (resolved after 0.21.0 by `plugins/include_path.rs`; a file with no resolved `source` also binds a unique name holding `_` or `:` at medium). Before that, paths such as `source "$HOME/lib/x.sh"`, `source "${DIR}/lib/dup1.sh"` and `source "$(dirname "$0")/a.sh"` keep their `$…` text, so neither the exact nor the suffix match fires (f2, f3, f12). The `bash-dispatch` gap text (rules.rs:6585) notes this is the common real-world form.
+- **Variable paths** (resolved after 0.21.0 by `plugins/include_path.rs`; a file with no resolved `source` also binds a unique name holding `_` or `:` at medium). Before that, paths such as `source "$HOME/lib/x.sh"`, `source "${DIR}/lib/dup1.sh"` and `source "$(dirname "$0")/a.sh"` keep their `$…` text, so neither the exact nor the suffix match fires (f2, f3, f12). The `bash-dispatch` gap text notes this is the common real-world form.
 - **Gate for global by-name fallback.** Step 1d (cross_file.rs:7103-7166) binds a bare name to every same-named callable in any file, at medium, but only when all of these hold:
   - the calling file has at least one *resolved* import (`has_imports = !direct_imports.is_empty() || …`, cross_file.rs:7106);
   - there are ≤3 candidates;
@@ -188,7 +182,7 @@ Five rules name Bash (since 0.14.0). No multi-language rule includes it.
 
 Fixture 0.15.1 (`sh1`): `<framework-entry>::test::shunit2 -> testAdd`, `<framework-entry>::test::bats -> setup`, `-> handler_at_5`; PKGBUILD `build`/`package` rooted `framework:rule`.
 
-- **`bash-dispatch`** (rules.rs:13509)
+- **`bash-dispatch`**
   - Kind: `TrustKind::Cli`, `node: true`.
   - Trigger: a `source` import whose path is one of `/etc/os-release`, `/etc/profile`, `/etc/bashrc`, `/etc/init.d/functions`, `/etc/rc.d/init.d/functions`, `/lib/lsb/init-functions` or `/usr/share/bash-completion/bash_completion`.
   - Empty fields: `detect_paths`, `detect_calls`, `attributes`, `registrars`, `base_types` and `methods` are all `NONE`.
@@ -274,20 +268,15 @@ None. Bash is not covered by dynuse (Python, Java, C#, Ruby, PHP and Go, plus JS
 
 ## 16. Known gaps & limitations
 
-1. ~~False-high binding of sourced functions to an arbitrary same-named copy~~ — fixed in 0.11.1 (§04).
-2. ~~Shebang detection misroutes other languages to Bash~~ — fixed by WS25 in 0.11.1 (§01).
-3. **Calls inside command arguments and declaration values are lost**: `echo "$(f)"`, `local x=$(f)`, `export X=$(f)`, `sudo f`, `xargs f`, `time f`, `trap f EXIT` (bash.rs:60-69; f1 L21-23, L29-31, L42-43).
-4. **`source` is not transitive** (cross_file.rs:3900-3914 follows only `include`/`system-include`; f3). Variable paths (`"$DIR/x.sh"`, `"$(dirname "$0")/x.sh"`) never resolve (f2, f12).
-5. **A file with no resolved `source` gets zero cross-file edges**, even to a unique name (f4, f5b, f5c). ~~A file with one resolved `source` gets by-name edges to anything with ≤3 copies~~: since 0.11.1 a sourced file's names bind only within the include closure (fixture 0.15.1: `fc`, defined only in an unsourced file, is `candidates-in-other-files`).
-6. **Backtick substitution** is recorded with the backticks in the name, so the edge is lost (f1 L41).
-7. **No `.zsh` or `.ksh` extensions** and no dotfile (`.bashrc`) detection (f7). `.bats`, the `bats` shebang and `PKGBUILD` are read since 0.14.0, with bats, shUnit2, makepkg and mkinitcpio rules (§10, §11).
-8. **Entry mechanisms are invisible** (rules.rs:6585 gap text): argv `case` dispatch (partly covered only when at top level, via the `toplevel:invocation` root), `trap` handlers, `eval`/dynamic names, and script-to-script invocation.
-9. **Dead code is suppressed wholesale**: script-driven, so every finding is low and withheld (deadcode.rs:314-316, mod.rs:811-812). There is no Bash `BLIND_SPOTS` entry.
-10. **Redefinition and conditional definition** bind every copy at medium. There is no last-definition-wins rule (f2, f8).
-11. **Nested functions are flat** and globally visible (f1).
-12. **Two separate builtin lists drift independently**: the plugin skip list (bash.rs:164-198) and `stdlib/bash.txt`.
-13. **`check_source`** is a dead stub (bash.rs:348). It is called for every `declaration_command`, which causes the early return that loses `$(…)` values.
-14. **Test coverage is thin**: 6 inline tests in bash.rs, 1 integration test (`bash_source_resolves`, resolve.rs:1635) and 1 prefix-detection row (detect_prefixes.rs:73). There are no tests for shebang collisions, nested definitions, argument-position calls or decoy copies. No ignored tests.
+1. **A function named as the argument of `sudo`, `xargs`, `time` or `trap` gets no edge**; `trap` handlers count as used in the dead-code report.
+2. **`source` is not transitive** (f3).
+3. **A file with no resolved `source` gets no cross-file edge**, except to a unique name holding `_` or `:`, at medium.
+4. **No `.zsh` or `.ksh` extensions** and no dotfile (`.bashrc`) detection (f7). `.bats`, the `bats` shebang and `PKGBUILD` are read since 0.14.0, with bats, shUnit2, makepkg and mkinitcpio rules (§10, §11).
+5. **Entry mechanisms are invisible**: argv `case` dispatch (partly covered only when at top level, via the `toplevel:invocation` root), `eval`/dynamic names, and script-to-script invocation.
+6. **Dead code is suppressed wholesale**: script-driven, so every finding is low and withheld (deadcode.rs:314-316, mod.rs:811-812). There is no Bash `BLIND_SPOTS` entry.
+7. **Redefinition and conditional definition** bind every copy at medium. There is no last-definition-wins rule (f2, f8).
+8. **Nested functions are flat** and globally visible (f1).
+9. **Two separate builtin lists drift independently**: the plugin skip list (bash.rs:164-198) and `stdlib/bash.txt`.
 
 ## Summary scorecard
 
@@ -295,8 +284,8 @@ None. Bash is not covered by dynuse (Python, Java, C#, Ruby, PHP and Go, plus JS
 | --- | --- | --- |
 | 01. Detection & parsing | partial | `.sh`/`.bash` and exact-interpreter shebangs (bash/sh/zsh/dash/ksh/mksh/ash); `.bats`/`bats` shebang/`PKGBUILD` since 0.14.0; SSM shell steps (0.15.0); no `.zsh`/`.ksh`/dotfiles |
 | 02. Callables extracted | partial | Every function form is captured; names are bare and flat (no owner, nesting or file), aliases are ignored |
-| 03. Call-site forms | partial | Bare commands everywhere except inside command arguments/declarations; backticks are mangled; wrappers lose their target |
-| 04. Imports & module resolution | partial | `source`/`.` with literal paths binds the sourced file's copy; non-transitive, variable paths fail |
+| 03. Call-site forms | partial | Bare commands and substitutions; wrappers (`sudo f`) lose their target |
+| 04. Imports & module resolution | partial | `source`/`.` binds the sourced file's copy, variable paths included; non-transitive |
 | 05. Type inference & receiver typing | n/a | Untyped language; nothing recorded |
 | 06. Inheritance, dispatch & overloading | n/a | No classes or overloads; redefinitions bind all copies at medium |
 | 07. Scoping & shadowing | minimal | No locals or lexical narrowing; same-file definitions win over sourced ones |
@@ -308,4 +297,4 @@ None. Bash is not covered by dynuse (Python, Java, C#, Ruby, PHP and Go, plus JS
 | 13. Builtins & stdlib tables | full | 170-name `bash.txt` plus a 29-name plugin skip list; `--include-stdlib` works |
 | 14. Confidence & certainty | partial | High for intra-file and sourced names (the sourced file's own copy); medium for copies and by-name fallback |
 | 15. Dynamic use & reflection | none | `eval`, `"$fn"` and `${!x}` are not modelled; dynamic names become literal externals |
-| 16. Known gaps & limitations | n/a | 14 gaps listed (2 fixed in 0.11.1); lost argument-position calls and non-transitive `source` are now the most severe |
+| 16. Known gaps & limitations | n/a | listed above; non-transitive `source` is the most severe |

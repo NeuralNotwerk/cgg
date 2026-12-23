@@ -57,10 +57,7 @@ Supported:
 
 Not supported / partial:
 
-- **The module prefix leaks past `end module`.** `self.module` is never reset (`fortran.rs:99-110` sets it, and nothing clears it).
-  - Fixture `b/m1.f90`: top-level `subroutine after_mod` after `end module m1` → `m1::after_mod`.
-  - Fixture `f`: `program main` after `end module fmod` → `fmod::main`.
-  - Fixture `g/nest.f90`: `program pr` after `module mb` → `mb::pr`.
+- A program unit after `end module` carries no module prefix (after 0.21.0).
 - **Submodules**: `submodule (parent_m) child_s` is not recognised. Its procedures inherit whatever module was last set (`parent_m::sm_helper` in fixture `a/sub.f90`), and the submodule name is never used.
 - **Separate module procedures** `module procedure foo_mp … end procedure`: not extracted (fixture `a/sub.f90`: no `foo_mp`).
 - **`entry alt_entry(x)`**: an alternate entry point, not extracted. `call alt_entry(1.0)` → external, `no-candidate-in-file` (fixture `b/caller.f90:24`).
@@ -69,7 +66,7 @@ Not supported / partial:
 - **Derived types** (`type :: shape_t`): no class or owner record. Type-bound procedures (`procedure :: get_area => shape_area`) are not linked to their binding name or owner. The implementing function is a plain module function (`geom::shape_area`).
 - **Generic interfaces** (`interface make; module procedure make_real, make_int`) and **operator interfaces** (`interface operator(+)`): no generic node is created. The specifics appear only as their own module functions.
 - **Procedure pointers** and `procedure(cb_t) :: f` dummy procedures: no record.
-- **Variant**: PROGRAM, SUBROUTINE and FUNCTION are indistinguishable. This is acknowledged in the `fortran-program` rule's `gap` text (`crates/cgg-core/src/frameworks/rules.rs:6791`).
+- **Variant**: PROGRAM, SUBROUTINE and FUNCTION are indistinguishable. This is acknowledged in the `fortran-program` rule's `gap` text.
 
 ## 03. Call-site forms
 
@@ -156,11 +153,7 @@ None / minimal:
 - **Locals table (WS27, 0.11.1).** `locals::collect_fortran` (`crates/cgg-lang/src/locals.rs:3280`) records, over the whole program, function or subroutine (its `contains` included): dummy arguments, the result variable (`result(r)`, else the function's name), every variable the specification part declares (type declarations, `dimension`/`allocatable`/`pointer`/`target` statements, `common` members, procedure pointers) and any name assigned through an argument list (an array element or a statement function); plus `block` declarations, `associate` names and `do concurrent`/`forall` indices over their construct. A non-pointer `procedure`/`external` declaration (unless a dummy), interface bodies, derived-type components and module variables are not locals. Names are recorded lowercased, and `CASE_INSENSITIVE_LANGS` (`crates/cgg-resolve/src/scope.rs:52`) folds a Fortran call's name when matching them. A call through one is `shadowed-by-local` (fixture `lang-docs/fortran/a`, see §03). Names with no same-named callable still go to the external bucket.
 - **No lexical narrowing of nested definitions.** Fortran is not in the narrowing list in CLAUDE.md, and fixture `g/nest.f90` shows host-contained procedures are not preferred.
 - **No positional shadowing** and no `DefRecord::conditional`.
-- **Intra-file linking is name-exact and case-sensitive**, even though Fortran is case-insensitive (only the locals lookup folds case). Re-checked 2026-11-25 (`lang-docs/fortran/a`): `call WORK()` against `subroutine work` in the same module → external `WORK`.
-  - Fixture `h/a.f90`: `subroutine work` + `call WORK()` in the same file → `WORK` external.
-  - Fixture `b`: `call WORK()` against `m2::work` → external.
-  - Intra-file binds only when one same-file callable carries the exact name (fixtures `a`/`b`: unique names → intra-file high).
-- **The module-prefix leak** (§02) also leaks scope: in fixture `g`, `program pr` (`mb::pr`) calling `area()` binds intra-file high to `mb::area` even though its `use mb, only: ar => area` makes only `ar` visible.
+- **Matching ignores case** after 0.21.0; names keep the spelling of the definition.
 
 ## 08. Macros, preprocessor & codegen
 
@@ -188,9 +181,9 @@ None:
 
 Rules that apply to `fortran` (grep `language: "fortran"` in `crates/cgg-core/src/frameworks/rules.rs`, five hits):
 
-- **`abaqus-user-subroutine`** (`rules.rs:14943`; `UMAT`, `VUMAT`, `UEL`, …), **`ansys-user-material`** (`rules.rs:14996`; `USERMAT`, `USERHYPER`, `USERCREEP`, `USERFRIC`) and **`lsdyna-user-material`** (`rules.rs:15014`; `UMAT41`–`UMAT50`), all kind `Ffi`, methods by name, `node: true`, no detect (0.14.0). Fixture 0.15.1: `<framework-entry>::ffi::abaqus-user-subroutine::mymod::UMAT -> UMAT`. Test: `frameworks_native.rs::solver_called_fortran_subroutines`.
-- **`esmf-nuopc`** (`rules.rs:15036`, 0.14.0), kind `Lifecycle`: detect `ESMF`/`NUOPC`/`MAPL`…; methods `SetServices`, `SetVM`; registrars `ESMF_GridCompSetEntryPoint`, `ESMF_CplCompSetEntryPoint`, `ESMF_*SetServices`, `ESMF_MethodAdd`, `NUOPC_CompSpecialize`, `NUOPC_CompSetEntryPoint`, `NUOPC_DriverAddComp`, `MAPL_GridCompSetEntryPoint`. Fixture 0.15.1: `<framework-entry>::lifecycle::esmf-nuopc::mymod::my_run` "registered by `ESMF_GridCompSetEntryPoint`" (`userRoutine=my_run`) and `…::SetServices`. Test: `frameworks_native.rs::esmf_set_services_is_a_component_entry`.
-- **`fortran-program`** (`rules.rs:15267`), kind `TrustKind::Cli`, `node: true`.
+- **`abaqus-user-subroutine`** (`UMAT`, `VUMAT`, `UEL`, …), **`ansys-user-material`** (`USERMAT`, `USERHYPER`, `USERCREEP`, `USERFRIC`) and **`lsdyna-user-material`** (`UMAT41`–`UMAT50`), all kind `Ffi`, methods by name, `node: true`, no detect (0.14.0). Fixture 0.15.1: `<framework-entry>::ffi::abaqus-user-subroutine::mymod::UMAT -> UMAT`. Test: `frameworks_native.rs::solver_called_fortran_subroutines`.
+- **`esmf-nuopc`** (0.14.0), kind `Lifecycle`: detect `ESMF`/`NUOPC`/`MAPL`…; methods `SetServices`, `SetVM`; registrars `ESMF_GridCompSetEntryPoint`, `ESMF_CplCompSetEntryPoint`, `ESMF_*SetServices`, `ESMF_MethodAdd`, `NUOPC_CompSpecialize`, `NUOPC_CompSetEntryPoint`, `NUOPC_DriverAddComp`, `MAPL_GridCompSetEntryPoint`. Fixture 0.15.1: `<framework-entry>::lifecycle::esmf-nuopc::mymod::my_run` "registered by `ESMF_GridCompSetEntryPoint`" (`userRoutine=my_run`) and `…::SetServices`. Test: `frameworks_native.rs::esmf_set_services_is_a_component_entry`.
+- **`fortran-program`**, kind `TrustKind::Cli`, `node: true`.
   - **Trigger**: detect-only. Its `detect` list holds the import prefixes `iso_fortran_env`, `ISO_FORTRAN_ENV`, `iso_c_binding`, `ISO_C_BINDING`, `ieee_arithmetic`, `IEEE_ARITHMETIC`, `omp_lib`, `OMP_LIB`, `mpi`, `MPI`, `mpi_f08`, `netcdf`, `hdf5`.
   - **Empty fields**: `detect_paths`, `detect_calls`, `attributes`, `registrars`, `base_types`, `methods` and `observer_types` are all `NONE`.
   - **Effect**: when a file `use`s one of the prefixes, `--framework-coverage`/stderr lists it under "seen, no rules … entries NOT enumerated" and prints the `gap` text. That text explains that PROGRAM units, `bind(c)` procedures and callback actuals are the real entry points and cgg cannot see them. Fixture `f`: `seen, no rules fortran-program — found in 1 file(s)`.
@@ -225,7 +218,7 @@ Minimal:
 - **`bind(c)` procedures are not FFI-export roots**: attributes are empty, so `classify_ffi`/`FFI_EXPORT_ATTRS` (`roots.rs:760-777`) cannot see them. Fixture `a`: `geom::c_entry` is reported never-referenced.
 - **`public`/`private` statements and attributes are not read**, so there are no `ExportedApi` roots (`exports` empty). Fixture `a`: module `public :: area` does not root `geom::area`.
 - **No reflection, macro-generated or implements-external-contract caps** (no signals feed them).
-- **Unresolved-doubt handling**: generic only. A finding with an unresolved same-name site would be marked, but case mismatches (`WORK` vs `work`) are not matched as the same name (§07).
+- **Unresolved-doubt handling**: generic only. A finding with an unresolved same-name site would be marked.
 - **False-dead sources**: procedures passed as actual arguments (`area_cb`), type-bound implementations reached only through `obj%binding` (`shape_area`), generic-interface specifics (`make_int`, `add_shapes`), and `UTIL_SUB` called as `util_sub` from another file (fixture `a`, all in the findings list).
 
 ## 13. Builtins & stdlib tables
@@ -238,8 +231,8 @@ Partial:
   - Statement keywords: `allocate`, `backspace`, `open`, `print`, `read`, `write`.
 - The table is registered at `crates/cgg-core/src/stdlib.rs:210`, `:251`. CHANGELOG (`CHANGELOG.md:5975`) records it as "seeded from language references only", never tuned against corpus noise.
 - **Screening** (`crates/cgg-core/src/external.rs` rule (c), ~line 255): a bare call whose name is in the table, with no project callable of that name, goes to the stdlib bucket (fixture `c`: `sqrt` → `stdlib_calls`; fixture `a`: `real`). `--include-stdlib` mints `<stdlib>::sqrt` with a `std` label (fixture `c` mermaid: `N2 -->|std| N4`).
-- **Every other unmatched bare name goes to the external bucket**, not "unresolved". That covers array references, dummy procedures, unknown library routines and case mismatches (`external.rs` "Rule 1" ~line 296). `--include-external` mints `<external>::ext_thing` (fixture `c`).
-- **Case-sensitive matching**: `SQRT(2.0)` and `Abs(y)` are classified external, not stdlib (fixture `h`). That misfiles every uppercase intrinsic in fixed-form code.
+- **Every other unmatched bare name goes to the external bucket**, not "unresolved". That covers array references, dummy procedures, unknown library routines (`external.rs` "Rule 1" ~line 296). `--include-external` mints `<external>::ext_thing` (fixture `c`).
+- `SQRT(2.0)` and `ABS(y)` are stdlib in any case (after 0.21.0).
 - **No MPI / OpenMP / BLAS / LAPACK names** in the table (grep `^mpi`, `^omp` → none). `call mpi_init(ierr)` would be external.
 - **`--externals` (0.12.0)** attributes `use` imports: row `fortran` in `crates/cgg/tests/externals.rs` attributes `use mpi` to `third-party` `mpi`; `execute_command_line`/`system` are process-spawn APIs (`crates/cgg-core/src/stdlib.rs`). It never changes an edge.
 - `CAST_INTRINSICS` / `CONSTRUCTING_METHODS` / implicit packages / `rust_types`-style wrapper tables: no Fortran entries (not applicable; no receivers are recorded).
@@ -253,7 +246,7 @@ Partial:
 - **low**: never. `--guess-unique-names` is Rust-only per CLAUDE.md.
 - **`uncertain` cause**: since 0.17.0 a `medium`/`low` edge in `-t json` carries an `uncertain` cause (`Uncertainty`, `cgg-core/src/graph.rs:68`). For Fortran, the step-1d fallback gives `candidates` over several copies (fixtures 0.17.0 `b/fortran/scoped`, `b/fortran/fb`) and `name-only` for a single one (`cross_file::cause_of`).
 - **Mermaid `?` marker**: shown on medium arrows (fixture `b` mermaid: `N0 -->|?| N12`).
-- **False highs** come from the module-prefix leak (`mb::pr -> mb::area` despite a renaming `only:`), and interface prototypes standing in for C or submodule bodies (`fmod::f_side -> fmod::c_side`).
+- **False highs** come from interface prototypes standing in for C or submodule bodies (`fmod::f_side -> fmod::c_side`).
 
 ## 15. Dynamic use & reflection
 
@@ -265,15 +258,13 @@ Not applicable:
 
 ## 16. Known gaps & limitations
 
-- **The rule `gap` text** (`rules.rs:15267`, `fortran-program`) itself states the main ones:
+- **The rule `gap` text** (`fortran-program`) itself states the main ones:
   - PROGRAM, SUBROUTINE and FUNCTION are recorded identically;
   - `bind(c)` is read only by the `--externals` inventory (a `native` `<c-abi>` foreign declaration; not an attribute, root or link);
   - `public`/`private` is not read;
   - callback actuals are referenced only as arguments of rule registrars (ESMF/NUOPC); solver user subroutines are entries by name.
 - **README** language table: `| Fortran | use module | — | Subroutines and functions |` (`README.md:512`). Benchmark: `stdlib | fortran | 335 | 181 | 4%` cross-file (`README.md:1338`).
-- **Case-insensitivity is not modelled** in intra-file, cross-file or stdlib matching (only the locals lookup folds case). Fixtures `b`, `h`; `lang-docs/fortran/a` (`WORK`, `SQRT` external).
 - **No cross-file resolution without a `use`**, which covers all F77-style code. Fixtures `c`, `d`.
-- **The module prefix leaks** past `end module`, so later top-level units are misqualified and bind intra-file to that module's procedures. Fixtures `b`, `f`, `g`.
 - **Type-bound / `%` calls are silently dropped**, with no audit record (fixture `a`). This invisibly loses every OO Fortran edge.
 - **Array references read as calls**; since 0.11.1 the locals table stops them binding a same-named function, but with no such function they still land in the external bucket (fixture `a`, `lang-docs/fortran/a`).
 - Further gaps, covered in their sections:
@@ -292,18 +283,18 @@ Not applicable:
 | section | support | note |
 | --- | --- | --- |
 | 01 Detection & parsing | partial | 9 extensions incl. `.f77`/`.ftn`, case-folded; free-form grammar with a fixed-form comment rewrite (continuation lines still unhandled); no `.f18`/`.inc` |
-| 02 Callables extracted | partial | subroutine/function/program/module/internal procs; module prefix leaks past `end module`; no submodule/entry/stmt-fn/generic/type-bound |
+| 02 Callables extracted | partial | subroutine/function/program/module/internal procs; no submodule/entry/stmt-fn/generic/type-bound |
 | 03 Call-site forms | minimal | bare `call x()` and `f(x)` only; `obj%m()` silently dropped; arrays read as calls; no value refs; registrar capture for ESMF/NUOPC only |
 | 04 Imports & module resolution | partial | `use m` → unqualified prefix (high when unique); no rename/only, no include, no resolution without any `use` |
 | 05 Type inference & receiver typing | none | no type facts emitted |
 | 06 Inheritance, dispatch & overloading | none | no type extension, generic interfaces, or dispatch membership; interface bodies tagged `abstract` but still compete with bodies |
-| 07 Scoping & shadowing | partial | lowercased locals table (arrays, dummies, statement functions shadow); no nested narrowing; case-sensitive call matching |
+| 07 Scoping & shadowing | partial | lowercased locals table (arrays, dummies, statement functions shadow); no nested narrowing |
 | 08 Macros, preprocessor & codegen | none | #ifdef branches both extracted; no include/define handling |
 | 09 FFI & cross-language links | none | bind(c) unread; C↔Fortran calls bind to prototypes; user subroutines entered as `ffi` entries |
 | 10 Frameworks & entry points | minimal | Abaqus/ANSYS/LS-DYNA user subroutines (ffi) and ESMF/NUOPC entry points; `fortran-program` detect-only (PROGRAM units not entered) |
 | 11 Test harness entries | none | no pFUnit/test-drive/veggies rules |
 | 12 Dead-code analysis | minimal | degraded class, max medium; PROGRAM not a root (only `main`), bind(c)/public not roots; solver/ESMF framework roots |
-| 13 Builtins & stdlib tables | partial | 163 lowercase intrinsics, untuned; case-sensitive so uppercase intrinsics go external; no MPI/OpenMP |
+| 13 Builtins & stdlib tables | partial | 163 lowercase intrinsics, untuned; no MPI/OpenMP |
 | 14 Confidence & certainty | partial | high via intra-file/unique use-prefix, medium via ≤3 fallback; several false highs |
 | 15 Dynamic use & reflection | n/a | no reflection in language; procedure pointers unmodelled |
-| 16 Known gaps & limitations | n/a | documented gaps: case, no-use resolution, prefix leak, `%` calls |
+| 16 Known gaps & limitations | n/a | documented gaps: no-use resolution, `%` calls |

@@ -1,6 +1,6 @@
 # swift
 
-> Changed after 0.21.0, against the notes below. A local or field takes the type of a call's result or a type's member (`let y = Engine.shared()`, `Engine.inst`, `mk()`, `try await mk()`), `if let`/`guard let` and copies keep the type of what they read, a file-level `let`/`var` types its readers in every file unless it is `private`, and `typealias G = F` is `F` (§05). A named function inside a function is a node called only from its own block (§02). Not done: `G()` on an alias makes no edge to `F.init`. Tests: `crates/cgg/tests/value_types.rs`.
+> Changed after 0.21.0, against the notes below. A local or field takes the type of a call's result or a type's member (`let y = Engine.shared()`, `Engine.inst`, `mk()`, `try await mk()`), `if let`/`guard let` and copies keep the type of what they read, a file-level `let`/`var` types its readers in every file unless it is `private`, and `typealias G = F` is `F` (§05). A named function inside a function is a node called only from its own block (§02). Not done: `G()` on an alias makes no edge to `F.init`. A chain of members of a type (`App.shared.store.save()`) is typed by its last member (§05). Tests: `crates/cgg/tests/value_types.rs`.
 >
 > 0.17.1 (`integrate/0171`, 2026-12-08): the plugin records `let x: T`, `let x = T(…)` and `T.init(…)` locals, read from the calling function's scope, so annotated and constructed locals type their receiver (`high`), and `let engine = Motor(); engine.start()` binds `Motor.start` instead of following a guess from the variable's name (§05, §14, §16). A local from a call's result (`let y = Engine.shared()`, `let x = mk()`) is still untyped. Fixture `target/scratch/fx0171docs/swift`; test `swift_constructed_and_annotated_locals_type_their_receiver` (`crates/cgg/tests/resolve.rs`).
 >
@@ -28,7 +28,7 @@ What the plugin does not do:
 
 - It overrides only `id`, `extensions`, `ts_language` and `extract`. There is no `signals()`, `shebangs()`, `max_line_bytes()` or `ts_language_for()`, so every `PluginSignals` bit is false, although the plugin now records value references (the dead-code capability table measures them from the data and shows `value_references: full`, §12).
 - Since WS24/WS26 it reads its `ExtractCtx`: `reference_sites` gates value-position capture (swift.rs:67), and `is_registrar_context` gates registrar closures (swift.rs:397).
-- The `LanguagePlugin` trait has no `resolver_kind` method at this head: `grep resolver_kind` finds nothing in `crates/`, so the CLAUDE.md wording is stale. Resolution runs the generic pipeline.
+- The `LanguagePlugin` trait has no `resolver_kind` method at this head: `grep resolver_kind` finds nothing in `crates/`. Resolution runs the generic pipeline.
 
 Swift appears in these shared resolver lists:
 
@@ -52,7 +52,7 @@ Swift is **absent** from these:
 - `libscope.rs`;
 - `call_operator_names` (cross_file.rs:438);
 - `CAST_INTRINSICS`, `CONSTRUCTING_METHODS`, `NULL_TYPE_MEMBERS`, `CALLBACK_TYPE_CONSTRUCTORS`, `TOP_TYPES` (stdlib.rs:35-155);
-- `TEST_CLASS_MEMBERS_ARE_ROOTS` (rules.rs:27971);
+- `TEST_CLASS_MEMBERS_ARE_ROOTS`;
 - every dynuse, FFI and descriptor table.
 
 The fixtures cited below live under `<scratch>/parity/swift/` (f1 … f14):
@@ -110,7 +110,7 @@ Supported shapes:
   - Recorded on `init` defs since WS21.
   - A type with no methods records no bases anywhere (§06).
 - **Visibility**: never recorded. `visibility: String::new()` (swift.rs:113, 178, 206). JSON `vis=None` for `public`, `private` and `internal` alike (f3: `publicApi`, `privateDead`).
-- **Attributes**: not recorded. The only tags written are `abstract` on protocol requirements, `synthetic` on registrar closures and, since WS20, `override` (`attrs::with_override_marker`, swift.rs:120, 270; test `override_modifier_is_recorded`, swift.rs:607). `@objc`, `@IBAction`, `@main`, `@Test`, `@MainActor`, `@_cdecl` are all invisible (f3: `VC.tapped`, `VC.pressed`, `MainApp.main` all `attrs=`; 0.13.3 fixture `lang-docs/swift/f2`: `Ext.customHook[override]`, `VC.tapped` with no `@objc`).
+- **Attributes**: recorded as written on functions and initializers (`@Test`, `@IBAction`, `@_cdecl("x")`; `swift.rs::swift_attributes`), and on types as `AttributedContainer`s. Tags added are `abstract` on protocol requirements, `synthetic` on registrar closures and `override` (`attrs::with_override_marker`). Attributes on properties are not recorded.
 - **Signature hint**: `extract_signature` of the node text (swift.rs:112, 177, 205). This is the text the resolver reads for parameter types and return types.
 
 Not supported:
@@ -213,9 +213,9 @@ Not supported (fixture evidence; each re-checked in 0.13.3 fixture `lang-docs/sw
 
 - ~~Local annotations~~ and ~~local constructions~~: typed since 0.17.1 (`let x: T`, `let x = T(…)`, `let x = T.init(…)`, read from the calling function's scope). fixture `target/scratch/fx0171docs/swift`: `let e: Engine = …; e.start()`, `var x = Engine(); x.stop()` and `let w = Engine.init(); w.stop()` bind `Engine`'s member `high` with a competing `Motor`. Through 0.17.0 they fanned out at medium (f4 L34, L36).
 - **Local from a static or instance return type** `let y = Engine.shared(); y.start()` and `let z = y.clone()`: untyped, medium fan-out (f4 L38, L40; still so in 0.17.1, fixture `target/scratch/fx0171docs/swift`: `y.start()` → `Engine.start` + `Motor.start` medium, `candidates`). f5: `let x = make()` (returns `Int`), then `x.go()` → `fanout-cap-exceeded` 6.
-- **`if let` / `guard let` bindings** `if let o = Optional(m) { o.start() }`: untyped (f4 L41, L43).
+- **`if let` / `guard let` bindings** are typed after 0.21.0.
 - **Closure parameters** `arr.forEach { (e: Engine) in e.stop() }`: untyped, medium fan-out (f4 L50). `$0.start()` → unresolved `candidates-in-other-files` (f4 L49). Swift is not in `closure_types.rs` and is not in `CALLBACK_TYPE_CONSTRUCTORS` (stdlib.rs:728).
-- **Aliases** `let k = m; k.stop()`: untyped (f4 L53). `typealias W = Widget` with `x: W` → `x.render()` unresolved (f8 L28).
+- **Aliases** `let k = m; k.stop()`: untyped (f4 L53).
 - **Top types**: `x: AnyObject` → the receiver is typed `AnyObject`, and the call is booked as **stdlib** `<stdlib>::AnyObject::go` (f5 with `--include-stdlib`). Swift has no `TOP_TYPES` entry (stdlib.rs:903).
 - **Implicit receivers or weak types**: never set (`implicit_receiver` / `weak_receiver_type` are not written by swift.rs).
 - **Member-read aliases** are typed like any receiver (§03).
@@ -225,7 +225,6 @@ Not supported (fixture evidence; each re-checked in 0.13.3 fixture `lang-docs/sw
 - **Supertypes and conformances** are recorded per method in `DefRecord::base_types` (swift.rs:73, 180, 333-350), for classes, structs, enums, protocols and extensions (`extension Foo: P`).
   - `FileFacts::classes` is **not** written.
   - The CHANGELOG notes "Swift and Dart record supertypes" (CHANGELOG.md:656).
-  - The comment in cross_file.rs:4926-4928 ("Swift, Objective-C, whose plugins record no base types") and the `aws-lambda` swift gap text ("Swift also records no supertypes", rules.rs:4622) are **stale** on this point.
 - **Inherited member through a typed receiver** works through `resolve_via_bases`:
   - `m: Mid` (with `Mid: Base`), then `m.inherited()` → `Base.inherited` high.
   - `l: Leaf` (`Leaf: Mid: Base`), then `l.inherited()` → high (f7).
@@ -307,36 +306,37 @@ Client↔server links (0.15.1, `Via::Dispatch`, low):
 
 ## 10. Frameworks & entry points
 
-All 22 framework rules whose `language` is `"swift"` (rules.rs; line numbers at 0.15.1). There are no multi-language rules: each `RuleSpec` has a single `language`.
+All 22 framework rules whose `language` is `"swift"` (line numbers at 0.15.1). There are no multi-language rules: each `RuleSpec` has a single `language`.
 
-| rule id | kind | detect (imports) | trigger | line | status |
-| --- | --- | --- | --- | --- | --- |
-| `aws-lambda` | network | `AWSLambdaRuntime`, `AWSLambdaEvents` | `methods: ["handle"]`; `registrars: ["Lambda.run"]`; `node: true` | rules.rs:10377 | **works**: f9 minted `<framework-entry>::network::aws-lambda::H.handle`, and integration test `aws-lambda/swift`. Since WS24 a closure handed to `Lambda.run` is bound too (0.13.3 fixture `lang-docs/swift/f3`, §03); `MainActor.run { … }` mints nothing. The gap text no longer claims Swift records no supertypes. |
-| `uikit-lifecycle` | lifecycle | `UIKit`, `AppKit`, `Cocoa`, `WatchKit` | `methods`: 26 names (`viewDidLoad`, `loadView`, `viewWillAppear`, …, `layoutSubviews`, `touchesBegan`, `awakeWithContext`); `node: false` (root marks only) | rules.rs:10864 | works. The match is by method name in any type of a file importing UIKit/…, so f9 `class NotAVC` with no base still had `viewDidLoad` and `layoutSubviews` rooted (`uikit-lifecycle:base-type`). |
-| `uikit-appdelegate` | lifecycle | same | `methods`: `application`, `applicationDidFinishLaunching`, … `didDiscardSceneSessions` (19 names); `node: false` | rules.rs:10908 | works (f9: `AppDelegate.application`, `AppDelegate.applicationWillTerminate` rooted). |
-| `cocoa-delegate` | lifecycle | `Foundation`, `UIKit`, `AppKit`, `Cocoa`, `WatchKit`, `WebKit` | `methods`: `urlSession`, `tableView`, `collectionView`, …, `observeValue` (22 names); `node: false` | rules.rs:10945 | works (f3: `VC.tableView` rooted). Because it detects on `Foundation`, almost every Swift file triggers its "seen, no rules" coverage line (f1). |
-| `swiftui` | lifecycle | `SwiftUI` | none, disclosed gap | rules.rs:10992 | gap: `var body` is a property, which is not extracted, and `@main` is invisible. Calls inside `body` are `no-enclosing-callable` and root their targets by name (f9: `greet` rooted as `toplevel:invocation`). |
-| `xctest` | test | `XCTest` | `base_types: ["XCTestCase"]`, `methods: ["test*", "setUp", "tearDown", "setUpWithError", "tearDownWithError"]`; `node: true` | rules.rs:11009 | works (§11). Its `gap` text ("cgg has no entry rules for XCTest … no prefix matcher") is **stale**: the rule enumerates entries. |
-| `swift-testing` | test | `Testing` | none, disclosed gap | rules.rs:11032 | gap: `@Test`/`@Suite` are attributes, which are not recorded (f3: `addition`, `S.t` reported). |
-| `combine` | lifecycle | `Combine` | none, disclosed gap | rules.rs:11049 | gap: closure arguments and key paths are not recorded. |
-| `vapor` | network | `Vapor` | `base_types`: `RouteCollection`, `AsyncMiddleware`, `Middleware`, `LifecycleHandler`; `methods`: `boot`, `respond`, `willBoot`, `didBoot`, …, `shutdown`; `node: true` | rules.rs:11066 | enumerates since 0.14.0 `RouteCollection.boot`, middleware `respond` and lifecycle handlers (fixture 0.15.1: `<framework-entry>::network::vapor::Ctl.boot -> Ctl.boot`; `Ctl.hello`, passed as `use: hello`, is live). Route closures and `app.get(…)` paths are not entries (gap; CHANGELOG 0.14.0 known gaps). |
-| `socket-io` | network | `SocketIO` | `registrars`: `on`, `once` (need file evidence, `registrars_need_file_evidence`); `node: true` | rules.rs:6906 | works (0.15.1): a trailing closure becomes `handler_at_<line>` (§03). |
-| `swift-nio` | lifecycle | `NIO`, `NIOCore`, `NIOPosix`, `NIOHTTP1`, … | `base_types`: `ChannelHandler`, `ChannelInboundHandler`, `ChannelOutboundHandler`, …; `methods`: `channelRead`, `channelActive`, …; `node: false` | rules.rs:10782 | works (0.15.1, #22): handler callbacks of conformers are root marks (fixture: `Echo.channelRead` rooted `swift-nio:base-type`; test `frameworks.rs::swift_nio_handler_callbacks_are_lifecycle_roots`). The pipeline's existential dispatch stays unresolved. |
-| `swift-nio-defaults` | lifecycle | `NIO`, `NIOCore` | `methods`: `ChannelHandler.handlerAdded`, …; `node: false` | rules.rs:10844 | NIO's own `extension ChannelHandler` defaults, method-gated to `Sources/NIOCore/` (`method_paths_for`). |
-| `swift-argument-parser` | cli | `ArgumentParser` | `base_types`: `ParsableCommand`, `AsyncParsableCommand`; `methods`: `run`, `validate`; `node: true` | rules.rs:11099 | works (fixture 0.15.1: `<framework-entry>::cli::swift-argument-parser::Cmd.run`). |
-| `fluent` | lifecycle | `Fluent`, `FluentKit` | `base_types`: `Migration`, `AsyncMigration`, `ModelMiddleware`, …; `methods`: `prepare`, `revert`, `create`, …; `node: false` | rules.rs:11118 | root marks (0.14.0). |
-| `vapor-commands` | cli | `Vapor`, `ConsoleKit` | `base_types`: `Command`, `AsyncCommand`, …; `methods`: `run`; `node: true` | rules.rs:11148 | 0.14.0. |
-| `vapor-queues` | queue | `Queues`, … | `base_types`: `Job`, `AsyncJob`, `ScheduledJob`, …; `methods`: `dequeue`, `error`, `nextRetryIn`, `run`; `node: true` | rules.rs:11165 | 0.14.0. |
-| `widgetkit` | lifecycle | `WidgetKit` | `base_types`: `TimelineProvider`, …; `methods`: `placeholder`, `getSnapshot`, `getTimeline`, …; `node: false` | rules.rs:11184 | root marks (0.14.0). |
-| `appintents` | lifecycle | `AppIntents` | `base_types`: `AppIntent`, …; `methods`: `perform`, `entities`, …; `node: false` | rules.rs:11217 | root marks (0.14.0). |
-| `apple-app-extension` | lifecycle | `UserNotifications`, `Social`, `SafariServices`, `Intents`, … | `base_types`: `UNNotificationServiceExtension`, …; `methods`: `didReceive`, …; `node: false` | rules.rs:11254 | root marks (0.14.0). |
-| `appkit` | lifecycle | `AppKit`, `Cocoa` | `base_types`: `NSResponder`, `NSView`, …; `methods`: `mouseDown`, …; `node: false` | rules.rs:11300 | root marks (0.14.0). |
-| `core-data` | lifecycle | `CoreData` | `base_types`: `NSManagedObject`, …; `methods`: `awakeFromInsert`, `willSave`, …; `node: false` | rules.rs:11395 | root marks (0.14.0). |
-| `foundation-models` | tool | `FoundationModels`, `AnyLanguageModel`, `SwiftAgent` | `base_types`: `Tool`; `methods`: `call`; `node: true` | rules.rs:11437 | works (fixture 0.15.1: `<framework-entry>::tool::foundation-models::Weather -> Weather.call`). |
+| rule id | kind | detect (imports) | trigger | status |
+| --- | --- | --- | --- | --- |
+| `aws-lambda` | network | `AWSLambdaRuntime`, `AWSLambdaEvents` | `handle` of a type conforming to a runtime handler protocol; registrars `Lambda.run`, `LambdaRuntime`, `LambdaManagedRuntime`; `node: true` | **works** for runtime 1.x and 2.x (`frameworks_mobile.rs`). |
+| `uikit-lifecycle` | lifecycle | `UIKit`, `AppKit`, `Cocoa`, `WatchKit` | `methods`: 26 names (`viewDidLoad`, `loadView`, `viewWillAppear`, …, `layoutSubviews`, `touchesBegan`, `awakeWithContext`); `node: false` (root marks only) | works. The match is by method name in any type of a file importing UIKit/…, so f9 `class NotAVC` with no base still had `viewDidLoad` and `layoutSubviews` rooted (`uikit-lifecycle:base-type`). |
+| `uikit-appdelegate` | lifecycle | same | `methods`: `application`, `applicationDidFinishLaunching`, … `didDiscardSceneSessions` (19 names); `node: false` | works (f9: `AppDelegate.application`, `AppDelegate.applicationWillTerminate` rooted). |
+| `cocoa-delegate` | lifecycle | `Foundation`, `UIKit`, `AppKit`, `Cocoa`, `WatchKit`, `WebKit` | `methods`: `urlSession`, `tableView`, `collectionView`, …, `observeValue` (22 names); `node: false` | works (f3: `VC.tableView` rooted). Because it detects on `Foundation`, almost every Swift file triggers its "seen, no rules" coverage line (f1). |
+| `swiftui` | lifecycle | `SwiftUI` | none, disclosed gap | gap: `var body` is a property, which is not extracted, and `@main` is invisible. Calls inside `body` are `no-enclosing-callable` and root their targets by name (f9: `greet` rooted as `toplevel:invocation`). |
+| `xctest` | test | `XCTest` | `base_types: ["XCTestCase"]`, `methods: ["test*", "setUp", "tearDown", "setUpWithError", "tearDownWithError"]`; `node: true` | works (§11). |
+| `swift-testing` | test | `Testing` | attributes `Test`; the `init` of a suite type | **works** (`frameworks_mobile.rs`). A test named by a raw identifier with spaces is not parsed. |
+| `interface-builder`, `swift-main`, `swift-ffi-export` | ui, cli, ffi | the attribute alone | `@IBAction`/`@IBSegueAction`; the `main` of a `@main` type; `@_cdecl` | **works**. |
+| `combine` | lifecycle | `Combine` | none, disclosed gap | gap: closure arguments and key paths are not recorded. |
+| `vapor` | network | `Vapor` | `base_types`: `RouteCollection`, `AsyncMiddleware`, `Middleware`, `LifecycleHandler`; `methods`: `boot`, `respond`, `willBoot`, `didBoot`, …, `shutdown`; `node: true` | enumerates since 0.14.0 `RouteCollection.boot`, middleware `respond` and lifecycle handlers (fixture 0.15.1: `<framework-entry>::network::vapor::Ctl.boot -> Ctl.boot`; `Ctl.hello`, passed as `use: hello`, is live). Route closures and `app.get(…)` paths are not entries (gap; CHANGELOG 0.14.0 known gaps). |
+| `socket-io` | network | `SocketIO` | `registrars`: `on`, `once` (need file evidence, `registrars_need_file_evidence`); `node: true` | works (0.15.1): a trailing closure becomes `handler_at_<line>` (§03). |
+| `swift-nio` | lifecycle | `NIO`, `NIOCore`, `NIOPosix`, `NIOHTTP1`, … | `base_types`: `ChannelHandler`, `ChannelInboundHandler`, `ChannelOutboundHandler`, …; `methods`: `channelRead`, `channelActive`, …; `node: false` | works (0.15.1, #22): handler callbacks of conformers are root marks (fixture: `Echo.channelRead` rooted `swift-nio:base-type`; test `frameworks.rs::swift_nio_handler_callbacks_are_lifecycle_roots`). The pipeline's existential dispatch stays unresolved. |
+| `swift-nio-defaults` | lifecycle | `NIO`, `NIOCore` | `methods`: `ChannelHandler.handlerAdded`, …; `node: false` | NIO's own `extension ChannelHandler` defaults, method-gated to `Sources/NIOCore/` (`method_paths_for`). |
+| `swift-argument-parser` | cli | `ArgumentParser` | `base_types`: `ParsableCommand`, `AsyncParsableCommand`; `methods`: `run`, `validate`; `node: true` | works (fixture 0.15.1: `<framework-entry>::cli::swift-argument-parser::Cmd.run`). |
+| `fluent` | lifecycle | `Fluent`, `FluentKit` | `base_types`: `Migration`, `AsyncMigration`, `ModelMiddleware`, …; `methods`: `prepare`, `revert`, `create`, …; `node: false` | root marks (0.14.0). |
+| `vapor-commands` | cli | `Vapor`, `ConsoleKit` | `base_types`: `Command`, `AsyncCommand`, …; `methods`: `run`; `node: true` | 0.14.0. |
+| `vapor-queues` | queue | `Queues`, … | `base_types`: `Job`, `AsyncJob`, `ScheduledJob`, …; `methods`: `dequeue`, `error`, `nextRetryIn`, `run`; `node: true` | 0.14.0. |
+| `widgetkit` | lifecycle | `WidgetKit` | `base_types`: `TimelineProvider`, …; `methods`: `placeholder`, `getSnapshot`, `getTimeline`, …; `node: false` | root marks (0.14.0). |
+| `appintents` | lifecycle | `AppIntents` | `base_types`: `AppIntent`, …; `methods`: `perform`, `entities`, …; `node: false` | root marks (0.14.0). |
+| `apple-app-extension` | lifecycle | `UserNotifications`, `Social`, `SafariServices`, `Intents`, … | `base_types`: `UNNotificationServiceExtension`, …; `methods`: `didReceive`, …; `node: false` | root marks (0.14.0). |
+| `appkit` | lifecycle | `AppKit`, `Cocoa` | `base_types`: `NSResponder`, `NSView`, …; `methods`: `mouseDown`, …; `node: false` | root marks (0.14.0). |
+| `core-data` | lifecycle | `CoreData` | `base_types`: `NSManagedObject`, …; `methods`: `awakeFromInsert`, `willSave`, …; `node: false` | root marks (0.14.0). |
+| `foundation-models` | tool | `FoundationModels`, `AnyLanguageModel`, `SwiftAgent` | `base_types`: `Tool`; `methods`: `call`; `node: true` | works (fixture 0.15.1: `<framework-entry>::tool::foundation-models::Weather -> Weather.call`). |
 
 Helper tables:
 
-- `member_sources_for`: none (rules.rs:27736).
+- `member_sources_for`: none.
 - `signature_methods_for`: none (11835-11861; Java serialization only).
 - `container_attributes_for`: none (11770-11795; Rust only).
 - `markup_kinds_for`: none (11812-11819).
@@ -355,7 +355,7 @@ Entry nodes:
 
 ## 11. Test harness entries
 
-- **XCTest** (`xctest` rule, kind test, rules.rs:11009):
+- **XCTest** (`xctest` rule, kind test):
   - **Base-type plus naming pattern**: a class whose bases include `XCTestCase` has its `test*` methods and the setup/teardown hooks entered from one harness node, `<framework-entry>::test::xctest` (f3: `AppTests.testGreet`, `AppTests.setUp`).
   - Works transitively: `class Deep: Checks` (`Checks: XCTestCase`) → `Deep.testTwo` entered (f14).
   - Works in a file not named `*Tests.swift` (f14 `Checks.swift`).
@@ -364,9 +364,9 @@ Entry nodes:
   - Not listed:
     - `override class func setUp/tearDown` is matched only by the name `setUp`/`tearDown`, so class-level and instance-level are not told apart;
     - `invokeTest`, `setUp() async throws` (matched by name), `measure { }` closures.
-- **swift-testing** (`@Test`, `@Suite`): not enumerated, a disclosed gap (rules.rs:11032). In f3, `addition` and `S.t` appeared as medium dead-code findings under `--include-tests`.
+- **swift-testing**: `@Test` functions and the `init` of the suites holding them are entered (§10).
 - **Quick/Nimble** (`QuickSpec.spec()`, `describe`/`it` closures): no rule. Closure bodies are attributed to `spec()` (by §02/§03 mechanics); `spec` itself is unrooted. Unverified by fixture.
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: Swift is deliberately excluded (rules.rs:27971: "Statically typed languages (Java, Swift) bind such calls and keep their unused helpers reportable"). f3: `AppTests.localHelper` (called) is reported only as `D004`; `AppTests.notATest` is reported.
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: Swift is deliberately excluded ("Statically typed languages (Java, Swift) bind such calls and keep their unused helpers reportable"). f3: `AppTests.localHelper` (called) is reported only as `D004`; `AppTests.notATest` is reported.
 - **Test-file gating**: test files are those named `*Tests.swift` / `*Test.swift` or under a test directory (§01). `PluginSignals::test_defs` is false, so there is no in-file `TestRole` tagging: `test_tagging: none` in the f3 capabilities.
 
 ## 12. Dead-code analysis
@@ -457,45 +457,24 @@ Mermaid marks arrows with no `high` site with a leading `?` (f1: `N6 -->|?| N2` 
 
 ## 16. Known gaps & limitations
 
-From code comments, `gap_for()` and the CHANGELOG:
+From the rules:
 
-- `gap_for("swiftui", "swift")`: no `body` callable, and `@main` is invisible (rules.rs:10992).
-- `gap_for("swift-testing")`: no attributes, so `@Test`/`@Suite` are invisible (rules.rs:11032).
-- `gap_for("combine")`: closures and key paths are not recorded (rules.rs:11049).
-- `gap_for("vapor")`: trailing-closure and `use:` routes are not seen; `RouteCollection.boot`, middleware `respond` and lifecycle handlers are entries since 0.14.0 (rules.rs:11066; partly closed).
-- `gap_for("aws-lambda","swift")`: the 0.13.3 text says cgg binds `handle` and the `Lambda.run` closure (rules.rs:10377); the stale "records no supertypes" clause is gone.
-- `gap_for("xctest")`: the text says there are no entry rules, but the rule matches `XCTestCase` + `test*` (rules.rs:11009). The text is still stale in 0.15.1.
-- CHANGELOG.md:455-460: bare-name scope is unchanged for Swift ("unrecorded base types make their bare-name scope a matter of types cgg does not have").
-- CHANGELOG.md:1349-1352: "Swift module/target visibility" is not covered (WS14).
-- CHANGELOG.md:751-754: "Kotlin/Scala/Swift/Dart function references (`::f`, `f _`)" were not covered (WS6); Swift function values are references since WS26.
-- cross_file.rs:5750-5756 lists Swift among plugins that "record no base types". This is stale, but the behaviour it describes (no `member_of_calling_class`) is current.
+- `gap_for("swiftui", "swift")`: no `body` callable, and `@main` is invisible.
+- `gap_for("swift-testing")`: traits' `prepare`/`provideScope` are not entered.
+- `gap_for("combine")`: `receive`, `request` and `cancel` are not entered, and key paths are not read.
 
 Found while cataloguing (fixture evidence):
 
-1. Fixed (WS21): `Foo(...)` binds `Foo.init` at medium; a type with no `init` is `class-without-explicit-init`.
-2. **Cross-file bare calls fail in files without an `import`**, and for names with more than 3 definitions. They resolve only through the step 1d fallback. (f2, f1; 0.15.1: `helperInB()` with no `import` is `candidates-in-other-files`)
-3. **No return-type, `if let`/`guard let` or closure-parameter typing.** Parameters, casts, constructions, stored properties (0.15.1) and annotated or constructed locals (0.17.1) type a receiver; a return-type local (`let x = mk()`) and `if let`/`guard let` bindings still fan out at medium. (f4, f10; fixture `target/scratch/fx0171docs/swift`)
-4. ~~Wrong edge: a local whose name equals another type's lowercased name is typed as that type~~ (f10; `high` in 0.11.0, `medium` in 0.13.3; at 0.17.0 both `Engine.start` and `Motor.start` at `medium`, fixture `docs-fx/c/swift/g`): since 0.17.1 a constructed local is typed by its construction (`Motor.start` high, fixture `target/scratch/fx0171docs/swift`). The name heuristic still applies to a local with no recorded type.
-5. Fixed (WS28): overloads narrow by arity and labels, and typed lookups read the whole set.
-6. **Properties, accessors, observers, subscripts, `deinit`, closures and top-level code are not callables.** Their calls are `no-enclosing-callable` (computed properties are getter callables under `--property-edges`). (f1, f8)
-7. **Not recorded**: implicit member calls (`.shared()`), operator and subscript uses, key paths, optional-chained casts (`(x as? T)?.m()` → receiver `(`). (f4, f8) Function values and `#selector` are references since WS26.
-8. **No visibility and no attributes** (the `override` marker is recorded since WS20). Every dead-code finding is capped at medium. `@objc`/`@IBAction`/`@main`/`@Test` are invisible. (f3)
-9. **Bases are carried only on method records.** A conformer or subclass with no methods (`class Empty: Base {}`, `struct R1: Runner {}`) loses its inheritance. (f4, f7)
-10. **A bare call to a method overridden in the same file is `ambiguous-in-file`**, with no nearest-override rule (f7).
-11. **`static func` requirements are not fanned out by `--dynamic-dispatch`** (f12). `class func` is not detected as static (f1).
-12. **Module-qualified calls** `Module.f()` never bind: QNs carry no module (f13). `Package.swift` targets are not read.
-13. **No external-module refusal (heads.rs)**, no `FileFacts::packages`, and no FFI (`@_cdecl`, C interop) (f5, f11).
-14. **Literal receivers** (`3.doubled()`, `"abc".uppercased()`) are not typed and are misfiled as external (f1, f5).
-15. **`#if` branches are all extracted** and bound as an overload set (f8).
-
-Ignored tests: `grep -n '#\[ignore' crates/cgg-lang/src/plugins/swift.rs` finds none, and there are no Swift fixtures under `crates/cgg-lang/tests`. Swift coverage is limited to:
-
-- the 7 inline tests in swift.rs;
-- one `locals.rs` case;
-- one intra_file test;
-- 2 type_hints tests and 2 annotation tests;
-- the `aws-lambda/swift` integration case;
-- the `detect_prefixes.rs` import form.
+1. **Cross-file bare calls fail in files without an `import`** (f2).
+2. **Loop variables, closure parameters and results of member calls** (`a.nx().go()`) are untyped and fan out by name.
+3. **Extension methods on literals** (`3.doubled()`) do not bind.
+4. **Properties, accessors, observers, subscripts, `deinit`, closures and top-level code are not callables.** Their calls are `no-enclosing-callable` (computed properties are getter callables under `--property-edges`). (f1, f8)
+5. **Not recorded**: implicit member calls (`.shared()`), operator and subscript uses, key paths. (f4, f8)
+6. **No visibility and no attributes** (the `override` marker is recorded since WS20). Every dead-code finding is capped at medium. `@objc`/`@IBAction`/`@main`/`@Test` are invisible. (f3)
+7. **`static func` requirements are not fanned out by `--dynamic-dispatch`** (f12). `class func` is not detected as static (f1).
+8. **Module-qualified calls** `Module.f()` never bind: QNs carry no module (f13). `Package.swift` targets are not read.
+9. **No external-module refusal (heads.rs)**, no `FileFacts::packages`, and no FFI (`@_cdecl`, C interop) (f5, f11).
+10. **`#if` branches are all extracted** and bound as an overload set (f8).
 
 ## Summary scorecard
 
@@ -505,15 +484,15 @@ Ignored tests: `grep -n '#\[ignore' crates/cgg-lang/src/plugins/swift.rs` finds 
 | 02. Callables extracted | partial | funcs, methods, inits, operators, protocol requirements, extensions; no properties, accessors, subscripts, deinit, closures or top-level; no visibility or attributes |
 | 03. Call-site forms | partial | bare, member, chained and trailing-closure calls; casts and parens peeled; constructions bind `init`; arity, labels, value refs, `#selector`, registrar closures (`Lambda.run`, Socket.IO `on`); implicit members, operators and subscripts not recorded |
 | 04. Imports & module resolution | minimal | `import X` recorded; cross-file bare calls only by the ≤3-candidate fallback and only in files with an import; no packages, manifests or heads.rs refusal |
-| 05. Type inference & receiver typing | partial | parameter annotations (with `?`/`!`/`Optional`), cast/construction receivers, stored properties (0.15.1), annotated and constructed locals (0.17.1); return-type locals and closures untyped |
-| 06. Inheritance, dispatch & overloading | partial | bases on methods and inits; inherited and `super` through typed receivers; protocol dispatch fan-out (arity-pruned since 0.16.1, still keyed by bare name); arity and label narrowing; method-less types lose bases |
+| 05. Type inference & receiver typing | partial | parameter annotations (with `?`/`!`/`Optional`), cast/construction receivers, stored properties (0.15.1), annotated and constructed locals (0.17.1); closure parameters and member-call results untyped |
+| 06. Inheritance, dispatch & overloading | partial | bases on methods and inits; inherited and `super` through typed receivers; protocol dispatch fan-out (arity-pruned since 0.16.1, still keyed by bare name); arity and label narrowing |
 | 07. Scoping & shadowing | full | `SWIFT_SPEC` locals, shadowed-by-local and lexical nesting work; no positional shadowing (by design) |
 | 08. Macros, preprocessor & codegen | none | `#if` branches all extracted; Swift macros and property wrappers invisible |
 | 09. FFI & cross-language links | minimal | no `@_cdecl` or direct C/ObjC interop; protobuf rpc → provider (low); React Native, Flutter, Socket.IO, HTTP and gRPC client links (dispatch, low) |
-| 10. Frameworks & entry points | partial | 22 rules: UIKit/AppKit/Cocoa lifecycles, XCTest, aws-lambda, Vapor (boot/middleware/commands/queues), Fluent, ArgumentParser, SwiftNIO, WidgetKit, App Intents, app extensions, Core Data, Foundation Models tools, Socket.IO; swiftui, swift-testing and combine are disclosed gaps |
-| 11. Test harness entries | partial | XCTest by base type + `test*` (transitive); swift-testing and Quick not enumerated; no in-file test tagging |
+| 10. Frameworks & entry points | partial | 22 rules: UIKit/AppKit/Cocoa lifecycles, XCTest, aws-lambda, Vapor (boot/middleware/commands/queues), Fluent, ArgumentParser, SwiftNIO, WidgetKit, App Intents, app extensions, Core Data, Foundation Models tools, Socket.IO; swift-testing, IBAction, `@main`, `@_cdecl`; swiftui and combine are disclosed gaps |
+| 11. Test harness entries | partial | XCTest by base type + `test*` (transitive); swift-testing by attribute; Quick not enumerated; no in-file test tagging |
 | 12. Dead-code analysis | partial | max confidence medium; value refs full and `override` gives external-contract evidence; no visibility or attributes; `toplevel:invocation` covers property bodies |
 | 13. Builtins & stdlib tables | partial | `swift.txt` (249 names) plus Optional wrappers; no cast, top-type or implicit-package tables; literals misfiled as external |
 | 14. Confidence & certainty | partial | high for parameter/cast/self/intra-file/inherited, stored-property and narrowed overloads, and one-file types cross-file; types spread by `extension` medium; name heuristic gives a wrong medium edge |
 | 15. Dynamic use & reflection | none | no dynuse for `NSSelectorFromString`, KVC or `NSClassFromString`; `#selector` is a value reference |
-| 16. Known gaps & limitations | n/a | 15 cataloged gaps (3 fixed since 0.11.0, item 3 partly closed in 0.15.1); stale xctest gap text |
+| 16. Known gaps & limitations | n/a | listed above |
