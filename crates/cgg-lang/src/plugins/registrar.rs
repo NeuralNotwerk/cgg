@@ -1606,6 +1606,16 @@ pub(crate) fn capture(
     let Some(args) = arguments_of(call) else {
         return captured;
     };
+    if let Some(slots) = cgg_core::frameworks::rules::callback_slots(
+        ctx.language,
+        last_segment(context.trim()),
+    ) {
+        // A method of that name is the program's own.
+        if call.kind() == "function_call_expression" {
+            capture_callback_slots(ctx, args, source, context, slots, &mut captured);
+        }
+        return captured;
+    }
     if let Some(target) = through_wrapper(ctx, call, source, context) {
         let whole = curried_outer(call).unwrap_or(call);
         captured.view_refs.push(wrapper_site(target, whole));
@@ -2403,6 +2413,109 @@ pub(crate) fn capture_value_position(
 // process-globals, and bundling the walk state into a struct to satisfy a
 // count would put the state back behind an indirection.
 #[allow(clippy::too_many_arguments)]
+/// The callbacks of a PHP function that takes them in fixed places
+/// ([`cgg_core::frameworks::rules::PHP_CALLBACK_SLOTS`]): by position, by
+/// a parameter name ending in `callback`, or under a named key of an
+/// array it is passed.
+fn capture_callback_slots(
+    ctx: &crate::ExtractCtx<'_>,
+    args: Node,
+    source: &[u8],
+    context: &str,
+    slots: &cgg_core::frameworks::rules::CallbackSlots,
+    captured: &mut Captured,
+) {
+    let mut cursor = args.walk();
+    let list: Vec<Node> = args
+        .named_children(&mut cursor)
+        .filter(|a| a.kind() == "argument")
+        .collect();
+    let route = slots
+        .route
+        .and_then(|i| list.get(i))
+        .filter(|a| a.child_by_field_name("name").is_none())
+        .and_then(|a| string_within(*a, source))
+        .unwrap_or_default();
+    let mut callbacks: Vec<Node> = Vec::new();
+    for (i, arg) in list.iter().enumerate() {
+        let takes = match arg.child_by_field_name("name") {
+            Some(n) => n.utf8_text(source).is_ok_and(|t| t.ends_with("callback")),
+            None => slots.args.contains(&i),
+        };
+        let Some(value) = arg.named_child((arg.named_child_count().max(1) - 1) as u32)
+        else {
+            continue;
+        };
+        if value.kind() == "array_creation_expression" {
+            callbacks_under_keys(value, source, slots.keys, 0, &mut callbacks);
+        }
+        if takes && !is_keyed_array(value) {
+            callbacks.push(value);
+        }
+    }
+    for value in callbacks {
+        let line = (value.start_position().row as u32) + 1;
+        if let Some(name) = string_within(value, source) {
+            captured.refs.push(RefRecord {
+                receiver_hint: STRING_REF_HINT.to_string(),
+                ..value_record(&name, line, value.start_byte() as u32, context, &route)
+            });
+        } else {
+            collect_value_refs(
+                ctx,
+                value,
+                source,
+                context,
+                &route,
+                line,
+                &mut captured.refs,
+                &mut captured.factories,
+                0,
+            );
+        }
+    }
+}
+
+/// Whether a PHP array literal holds `key => value` elements.
+fn is_keyed_array(value: Node) -> bool {
+    let mut c = value.walk();
+    value.kind() == "array_creation_expression"
+        && value
+            .named_children(&mut c)
+            .any(|e| e.named_child_count() >= 2)
+}
+
+/// The values a PHP array literal, or one nested in it, holds under one of
+/// `keys`.
+fn callbacks_under_keys<'t>(
+    array: Node<'t>,
+    source: &[u8],
+    keys: &[&str],
+    depth: u8,
+    out: &mut Vec<Node<'t>>,
+) {
+    if keys.is_empty() || depth > 6 {
+        return;
+    }
+    let mut c = array.walk();
+    for element in array.named_children(&mut c) {
+        let n = element.named_child_count();
+        if element.kind() != "array_element_initializer" || n < 2 {
+            continue;
+        }
+        let (Some(key), Some(value)) =
+            (element.named_child(0), element.named_child((n - 1) as u32))
+        else {
+            continue;
+        };
+        if string_within(key, source).is_some_and(|k| keys.contains(&k.as_str())) {
+            out.push(value);
+        } else if value.kind() == "array_creation_expression" {
+            callbacks_under_keys(value, source, keys, depth + 1, out);
+        }
+    }
+}
+
 /// A `VALUE_REF_HINT` record of `name` handed to a registration.
 fn value_record(
     name: &str,
