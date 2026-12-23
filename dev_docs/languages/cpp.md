@@ -240,7 +240,6 @@ Its `base_types` are the enclosing class's bases (cpp.rs:340-355). `visibility` 
 - **Explicit base call.** `Base::draw()` and `this->Mid::draw()` reach exactly that class (fixture f5, L10/L15: high).
 - **Virtual dispatch** (`cpp_virtual_dispatch`, cross_file.rs:3779, resolver `cross-file:cpp-virtual`). For each resolved edge whose target slot is virtual (declared `virtual` anywhere up the base chain, depth 8), the pass adds a `Via::Dynamic` low edge to every same-named override below the owner, uncapped. Destructors and constructors are excluded.
   - It runs **only under `--dynamic-dispatch`**, which `--dead-code` forces on (cross_file.rs:3179-3185).
-  - Note: the function's doc comment (now cross_file.rs:3768-3778) still says the edges "stay in the default graph". That is stale against the gate at 3366-3368.
   - Tests: `cpp_virtual_call_reaches_overrides` (resolve.rs:1172), `cpp_virtual_overrides_are_not_capped` (1089), `cpp_non_virtual_call_does_not_fan_out_to_overrides` (1139), `cpp_typed_derived_pointer_does_not_reach_sibling_overrides` (1194) and `cpp_virtual_dyn_edges_are_opt_in_behind_dynamic_dispatch` (1244).
   - Fixture f5 with `--dynamic-dispatch`: `use -> Mid::draw/Leaf::draw` and `use -> Mid::tick/Leaf::tick` are low dynamic.
 - **Member-pointer tables.** `(m->*table[i])()` reaches every `&Type::m` in `table`, plus their overrides (same pass). Test: `cpp_member_pointer_table_reaches_overrides`.
@@ -549,7 +548,6 @@ The CHANGELOG reports precision of 30/30 on sampled C++ high-promotion edges, an
 - **Dispatch:**
   - the virtual fan-out also fans out an explicitly qualified (non-virtual) call (fixture f5: `Mid::draw -> Leaf::draw`);
   - cpp is not in `INHERITANCE_LANGS`;
-  - the stale doc comment at cross_file.rs:3768-3778 says the virtual edges are in the default graph, but they are gated at 3366-3368.
 - **FFI:** no `extern "C"`/`JNIEXPORT`/`dllexport` attributes, so there are no export roots and no JNI, ctypes or pybind11 links (fixtures f9 and f10).
 - **Frameworks and tests:**
   - Qt `connect(...)` slots and `Q_INVOKABLE` (the `qt-widgets` rule roots `on_*` slots and Qt event overrides since 0.14.0), `__attribute__((constructor))`, `std::thread` and the other shapes in the `cpp-runtime` gap are not covered;
@@ -566,16 +564,16 @@ The CHANGELOG reports precision of 30/30 on sampled C++ high-promotion edges, an
 | 01 Detection & parsing | partial | 9 extensions (incl. `.sqC`/`.sqx`) plus `.h` content and sibling sniffing; export/calling-convention/class-body macro rewrite; `.cu`/`.cuh`/`.inl`/`.tpp`/`.ino` are not detected; no `#if` evaluation |
 | 02 Callables extracted | partial | functions, methods, ctors/dtors, operators, templates, out-of-line bodies and prototype unification are good; Catch2/doctest `TEST_CASE` bodies are callables; Unreal/Qt member macros are attributes; no lambdas or conversion operators; namespace functions have kind `method`; friends get the wrong owner |
 | 03 Call-site forms | partial | bare, qualified, template, arrow/dot, casts, `new`, base initializers, function values and member-pointer calls work; operators, call operator, constructions by declaration are missing; `::ns::f` is recorded but unbound |
-| 04 Imports & module resolution | partial | transitive `#include` closure, external-namespace refusal and namespace aliases (narrowing since 0.13.2) work; `using` declarations and directives apply in their scope; out-of-closure by-name binds |
-| 05 Type inference & receiver typing | partial | params, locals, fields, chains, aliases, macros, casts, template pointee and bare-call return types work; no other `auto`, chained method returns, containers or CRTP |
+| 04 Imports & module resolution | partial | transitive `#include` closure, external-namespace refusal and namespace aliases (narrowing since 0.13.2) work; `using` declarations and directives apply in their scope |
+| 05 Type inference & receiver typing | partial | params, locals, fields, chains, aliases, macros, casts, template pointee and bare-call return types work; no `auto x = T(…)`, chained method returns, containers or CRTP |
 | 06 Inheritance, dispatch & overloading | partial | base chains, class-first lookup, arity overloads, `override`/`abstract` markers and virtual/member-pointer fan-out (opt-in) work; qualified calls are fanned out |
 | 07 Scoping & shadowing | partial | locals table (params, lambdas, block declarations) gives `shadowed-by-local`; no lexical narrowing |
 | 08 Macros, preprocessor & codegen | partial | one-level function-macro expansion with `macro:` tags and object-macro typing; function-defining macros (`TEST_CASE`) name their function; `Q_OBJECT`/`GENERATED_BODY()` rewrite; no `#if` evaluation; reduced misparse risk |
 | 09 FFI & cross-language links | minimal | asm↔C/C++, protobuf rpc, gRPC stub clients → rpc, embedded SQL (`.sqC`/`.sqx`), Flutter channels; no `extern "C"`/JNI/ctypes/pybind11 |
-| 10 Frameworks & entry points | partial | 27 rules: Qt Widgets, QtTest, Boost.Test, gRPC C++, ROS 2, BehaviorTree.CPP, JUCE, Arduino, GLib, Zephyr, ESP-IDF, FreeRTOS, CMSIS, STM32 HAL, Redis/SQLite modules, plus the original eight; doctest/cpp-runtime are disclosure-only; no Unreal or web frameworks |
-| 11 Test harness entries | partial | gtest, fixtures, libFuzzer, Boost.Test, QtTest, ztest via harness nodes; Catch2/doctest bodies are callables but not entered; `test_`/`Test` name rule (ungated) |
+| 10 Frameworks & entry points | partial | Qt Widgets, QtTest, Boost.Test, gRPC C++, ROS 2, BehaviorTree.CPP, JUCE, Arduino, GLib, Zephyr, ESP-IDF, FreeRTOS, CMSIS, STM32 HAL, Redis/SQLite modules, CUDA, gtest; `cpp-runtime` is disclosure-only; no Unreal or web frameworks |
+| 11 Test harness entries | partial | gtest, Catch2/doctest, Unity, fixtures, libFuzzer, Boost.Test, QtTest, ztest via harness nodes; `test_`/`Test` name rule (ungated) |
 | 12 Dead-code analysis | partial | class `degraded`, max confidence medium; macro, top-level and harness roots, external-contract evidence, unreachable regions; no visibility, exports or FFI roots |
 | 13 Builtins & stdlib tables | full | 553-name `cpp.txt`, cast intrinsics, stdlib header list, platform-header guard, include-stdlib/external nodes |
 | 14 Confidence & certainty | partial | high for typed, include-anchored and arity-narrowed calls; the 0.11.0 function-pointer-parameter false high is fixed |
 | 15 Dynamic use & reflection | none | no dynuse; only member-pointer tables are modelled |
-| 16 Known gaps & limitations | n/a | listed above (Qt `slots:`, Catch2/doctest bodies and the README note closed or mostly closed in 0.14.0) |
+| 16 Known gaps & limitations | n/a | listed above |

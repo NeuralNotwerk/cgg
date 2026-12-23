@@ -220,16 +220,10 @@ Helper tables: groovy appears in **none** of them. A grep for `groovy` in rules.
 
 Visibility entries and registrar verbs: none. The plugin records no visibility and no registrar arguments.
 
-**Stale gap prose** (still present in 0.13.3):
-
-- The `gradle-task` and `grails` gap strings say the Groovy plugin records neither annotations nor base types. Both are recorded (groovy.rs:162, 295), and `@TaskAction` and `Plugin<Project>` match.
-- The `gradle-task` gap also says the plugin "deliberately skips `closure_expression`". No such kind exists; `closure` nodes are walked but never made callables.
-- The `spock` gap is current.
-
 Not supported:
 
 - Grails controllers, interceptors, TagLibs and GORM hooks (Grails Quartz jobs are covered, `grails-quartz`);
-- Jenkins declarative and scripted pipelines and shared-library `vars/*.groovy` `call`;
+- Jenkins declarative and scripted pipelines;
 - Gradle closures (`doLast`, `doFirst`, `task x {}`, `tasks.register`);
 - Spring Boot (`@RestController`, `@Component`), Micronaut and Ratpack in Groovy files (no groovy rules);
 - `static void main`. It is rooted only by the generic `builtin:main` dead-code root (§12). It is not a framework entry.
@@ -354,16 +348,16 @@ What forces **medium**:
 | 01 Detection & parsing | partial | `.groovy`/`.gradle` only; no shebang, `.gvy`/`.gsh` or Jenkinsfile; dekobon grammar parses idiomatic Groovy, explicit type arguments included |
 | 02 Callables extracted | good | methods, constructors, traits, records, annotation types, string-named and script methods; no closures or script body; anonymous classes mis-scoped |
 | 03 Call-site forms | good | parenthesised and command calls, constructions, `this(…)`/`super(…)`, `?.`/`*.`, quoted names, method pointers, arity, explicit type arguments; no operators or closure-variable calls |
-| 04 Imports & module resolution | partial | single and static imports work; `as` aliases and wildcards broken; no packages, external-module refusal or JVM family |
-| 05 Type inference & receiver typing | partial | parameters, `new`, `(T)`/`as` casts, declared return types, weak call-result locals, fields (0.15.1); no typed locals or closure parameters |
+| 04 Imports & module resolution | partial | single, static, wildcard and aliased imports, external refusal, Java and Kotlin classes; default imports not modelled |
+| 05 Type inference & receiver typing | partial | parameters, `new`, `(T)`/`as` casts, declared return types, weak call-result locals, fields, typed locals; no closure parameters |
 | 06 Inheritance, dispatch & overloading | partial | bases recorded; arity narrowing; inheritance fan-out (package-resolved bases, arity pruning since 0.16.1); `super` always medium; bare calls unscoped; no `overrides_below` |
 | 07 Scoping & shadowing | good | `locals::collect_groovy` parameters, closures, locals; `shadowed-by-local`; no class scoping of bare calls |
 | 08 Macros, preprocessor & codegen | partial | no macros; properties and common `groovy.transform` members synthesised (0.15.0); GORM codegen not modelled |
-| 09 FFI & cross-language links | minimal | proto rpc → Groovy impl only; no FFI; no HTTP/gRPC-stub/channel collectors; Groovy↔Java family disabled |
-| 10 Frameworks & entry points | partial | 11 groovy rules; 8 enumerate (aws-lambda, azure-functions, gcp-functions, gradle-plugin, gradle-task-annotations, spock, grails-quartz, hubitat); grails, jenkins and gradle-task are detection only |
+| 09 FFI & cross-language links | minimal | proto rpc → Groovy impl only; no FFI; no HTTP/gRPC-stub/channel collectors; Groovy ↔ Java/Kotlin calls bind by typed receiver |
+| 10 Frameworks & entry points | partial | aws-lambda, azure-functions, gcp-functions, gradle-plugin, gradle-task-annotations, spock, grails-quartz, hubitat, jenkins-shared-library enumerate; grails, jenkins-pipeline and gradle-task are detection only |
 | 11 Test harness entries | partial | Spock features and fixtures enumerate; `@Test` via generic root only; no `testFoo` convention |
 | 12 Dead-code analysis | minimal | class degraded, max medium; value references and attributes full; no visibility or reflection screen |
 | 13 Builtins & stdlib tables | partial | `groovy.txt` with 339 names; `TOP_TYPES` `Object`; default imports not modelled |
-| 14 Confidence & certainty | partial | high for typed parameters, casts, `new`, imports, return types and arity; false highs for bare same-file names across classes |
+| 14 Confidence & certainty | partial | high for typed parameters, casts, `new`, imports, return types and arity |
 | 15 Dynamic use & reflection | none | no dynuse; `invokeMethod` and `methodMissing` invisible |
-| 16 Known gaps & limitations | n/a | 11 items above; biggest are closures/script bodies, import aliases/wildcards, typed locals and bare-call class scope |
+| 16 Known gaps & limitations | n/a | listed above; the biggest are closures and script bodies |

@@ -1,5 +1,7 @@
 # 13. Builtins & stdlib tables
 
+> **After 0.21.0 (2026-12-22).** Only the **Parity gaps** items that changed since 0.21.0 were re-run on fixtures; closed gaps keep their number. The cells and the notes under the matrix are the snapshots dated below.
+>
 > **0.17.1 (`integrate/0171`, 2026-12-08).** QL gained `stdlib/ql.txt` (primitive types; library `ql-builtins`). Only the cells and notes named were re-checked, against the 0.17.1 commits, their tests and fixtures under `target/scratch/fx0171docs/`.
 >
 > **Re-checked against 0.17.0 on 2026-12-08.** No manifest or table changed since 0.15.1 (`git log v0.15.1..HEAD -- crates/cgg-core/src/stdlib/ crates/cgg-core/src/stdlib.rs crates/cgg-core/src/external.rs` is empty; still 32 `stdlib/*.txt`, none for QL). QL (0.17.0, the 49th plugin) gained row 49 from fixture `target/scratch/docs-fx2/m12-17/ql13` (`--include-external --include-stdlib -t json -o`, read from the audit buckets): `0 stdlib`, every built-in call external. Every other row is the 0.15.1 reading.

@@ -320,8 +320,8 @@ Rules are keyed `(id, language)` and matched against `rule.language == "kotlin"`
 | `azure-functions` | network | yes | detect `com.microsoft.azure.functions`; attribute `FunctionName`. Test `azure-functions/kotlin` (frameworks.rs:1307). |
 | `gcp-functions` | network | yes | detect `com.google.cloud.functions`; bases `HttpFunction`, `BackgroundFunction`, `CloudEventsFunction`, `RawBackgroundFunction`, `TypedFunction`; methods `service`, `accept`, `apply`. Test `gcp-functions/kotlin` (frameworks.rs:1325). |
 | `junit` | **test** | yes | see §11. |
-| `kotlinx-coroutines` | lifecycle | no | **gap only**: coroutine bodies are lambdas. (The gap prose "records neither value references…" is stale: `::name` is a value reference since WS26.) |
-| `kotlin-runtime` | lifecycle | no | detect `kotlin`, `kotlinx`, `java` (fires on almost every file); **gap only**: `init {}`, accessors, `operator fun`, `toString`/`equals`/`hashCode`, delegates, `::` refs. Fixture f1 lists it under "seen, no rules". The gap prose is partly stale: `init {}` bodies belong to the class callable (fixture: `i.I -> i.I.setup` from `init { setup() }`), and `::` refs are value references since WS26. |
+| `kotlinx-coroutines` | lifecycle | no | **gap only**: coroutine bodies are lambdas. |
+| `kotlin-runtime` | lifecycle | no | detect `kotlin`, `kotlinx`, `java` (fires on almost every file); **gap only**: `init {}`, accessors, `operator fun`, `toString`/`equals`/`hashCode`, delegates, `::` refs. Fixture f1 lists it under "seen, no rules". |
 | `jmh` | **test** | yes | detect `org.openjdk.jmh`, `kotlinx.benchmark`; attributes `Benchmark`, `Setup`, `TearDown`. |
 | `cucumber` | **test** | yes | detect `io.cucumber`, `cucumber.api`; attributes `Given`, `When`, `Then`, `And`, `But`, `Before`, `After`, `BeforeStep`, `AfterStep`, `BeforeAll`, `AfterAll`, `ParameterType`, `DataTableType`, `DocStringType`…. |
 | `dagger` | lifecycle | no (root mark) | detect `dagger`; attributes `Provides`, `Binds`, `BindsOptionalOf`, `Multibinds`, `ContributesAndroidInjector`. Fixture f5: `w.M.prov` root `dagger:attribute`. |
@@ -468,15 +468,15 @@ Found while cataloguing (fixtures):
 | section | support | note |
 | --- | --- | --- |
 | 01. Detection & parsing | partial | `.kt`/`.kts` only; no shebang or content detection; the one-line top-level object misparse is repaired, but other grammar quirks remain |
-| 02. Callables extracted | partial | functions, members, class-as-constructor, extensions; data-class members synthetic since 0.15.0; no accessors, lambdas (except registrar trailing lambdas), init blocks or script bodies; local and anonymous-object functions lose their owner |
-| 03. Call-site forms | partial | bare, chained, cast and constructed receivers, generics, scope-function receivers, arity and `::` value refs; no operators, infix calls or registrar args |
-| 04. Imports & module resolution | partial | JVM imports, star imports, external-head refusal, extension imports; aliases of objects fail; no Java↔Kotlin linking |
+| 02. Callables extracted | partial | functions, members, class-as-constructor, extensions; data-class members synthetic since 0.15.0; no accessors, lambdas (except registrar trailing lambdas) or script bodies; local and anonymous-object functions lose their owner |
+| 03. Call-site forms | partial | bare, chained, cast and constructed receivers, generics, scope-function receivers, arity and `::` value refs; operators and infix calls on typed receivers; no registrar args |
+| 04. Imports & module resolution | partial | JVM imports, star imports, external-head refusal, extension imports; Java, Groovy and Scala classes |
 | 05. Type inference & receiver typing | partial | params, declared and constructed locals, class-scoped and constructor properties, call results by declared return type, casts, enclosing params in lambdas; no lambda params or smart casts |
-| 06. Inheritance, dispatch & overloading | partial | bases recorded, super, inherited members, extensions, inheritance fan-out (package-resolved bases, arity pruning since 0.16.1), arity narrowing; same-file member ambiguity |
+| 06. Inheritance, dispatch & overloading | partial | bases recorded, super, inherited members, extensions, inheritance fan-out (package-resolved bases, arity pruning since 0.16.1), arity narrowing |
 | 07. Scoping & shadowing | full | locals table, shadowed-by-local, lexical narrowing; positional and conditional shadowing n/a |
 | 08. Macros, preprocessor & codegen | n/a | no macros; data-class members synthesised; kapt/KSP codegen not modelled |
-| 09. FFI & cross-language links | partial | descriptor, JS export, React Native, Flutter channel and client-server links; `external fun` (JNI) not classified; no Java interop |
-| 10. Frameworks & entry points | partial | 84 rules (Spring family, Android incl. lifecycles by supertype, Lambda, Azure, GCP, Micronaut, JAX-RS, Compose and Dagger roots); Ktor routes enumerate (trailing lambdas); coroutines, Compose `setContent`, Ktor client gap-only |
+| 09. FFI & cross-language links | partial | descriptor, JS export, React Native, Flutter channel and client-server links; `external fun` (JNI) not classified |
+| 10. Frameworks & entry points | partial | Spring family, Android incl. lifecycles by supertype, Lambda, Azure, GCP, Micronaut, JAX-RS, Compose and Dagger roots; Ktor routes enumerate (trailing lambdas); coroutines and Ktor client gap-only |
 | 11. Test harness entries | partial | JUnit (incl. JUnit 3 base), kotlin.test, TestNG, JMH, Caliper and Cucumber; Kotest and Spek 2 specs by constructor; no TestRole tagging |
 | 12. Dead-code analysis | partial | visibility, attributes and value refs full; findings capped medium (no dispatch model); `override` gives external-contract evidence |
 | 13. Builtins & stdlib tables | partial | 304-name stdlib list; run/apply/with tables; no implicit packages or wrapper tables |

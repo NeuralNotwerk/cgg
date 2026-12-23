@@ -256,7 +256,7 @@ None. The Julia plugin does not call `dynuse::extract` (only java, ruby, go, jav
 | 07 Scoping & shadowing | partial | lexical narrowing of nested defs; locals table with `shadowed-by-local`; module boundaries kept |
 | 08 Macros, preprocessor & codegen | none | macros neither extracted nor expanded; macro head recorded as a call |
 | 09 FFI & cross-language links | none | `ccall`/PyCall not linked |
-| 10 Frameworks & entry points | partial | 8 rules: `julia-module-init` (node), `julia-base-dispatch` (root mark), `genie`, `oxygen`, `http-jl`, `franklin` enumerate; `julia-test`/`flux` detect-only |
+| 10 Frameworks & entry points | partial | `julia-module-init` (node), `julia-base-dispatch` (root mark), `genie`, `oxygen`, `http-jl`, `franklin` enumerate; `julia-test`/`flux` detect-only |
 | 11 Test harness entries | minimal | `julia-test` detect-only; generic `test_`/`Test` name roots only |
 | 12 Dead-code analysis | minimal | degraded class, max medium; no exports or visibility; value refs and external-generic methods credited |
 | 13 Builtins & stdlib tables | partial | 248-name `julia.txt`, reference-seeded; no type or cast tables |

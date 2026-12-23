@@ -487,16 +487,16 @@ From code and rule gaps:
 | 01 Detection & parsing | full | .py/.pyi/.ipynb + shebangs; Jinja templates and SSM documents (0.15.0). Notebook magic stripping is line-prefix only |
 | 02 Callables extracted | partial | functions/methods/ctors/props/named lambdas/nested defs. No setter/alias/anonymous lambda callables. Async methods have kind `function` |
 | 03 Call-site forms | partial | bare/attribute/ctor/`__call__`/kwargs/value refs. No arity, subscript callees or operator dunders |
-| 04 Imports & module resolution | full | absolute/relative/aliased/star/re-export via ModuleIndex, external refusal, function-level imports scoped (0.16.1). Comma imports break framework detection |
-| 05 Type inference & receiver typing | partial | params, ctor assignment, self-field and annotations. Return types and local annotations mostly unused. Name-heuristic guesses are medium |
-| 06 Inheritance, dispatch & overloading | partial | class records, super, typed inherited lookup, inheritance fan-out (base resolved by module, 0.16.1). Cross-file inherited `self.m()` fails. No overload narrowing |
-| 07 Scoping & shadowing | partial | locals table + lexical nesting. Comprehension/loop-leak scoping wrong. No conditional-def handling |
+| 04 Imports & module resolution | full | absolute/relative/aliased/star/re-export via ModuleIndex, external refusal, function-level imports scoped (0.16.1) |
+| 05 Type inference & receiver typing | partial | params, ctor assignment, self-field and annotations. Return types of chained calls unused. Name-heuristic guesses are medium |
+| 06 Inheritance, dispatch & overloading | partial | class records, super, typed inherited lookup, inheritance fan-out (base resolved by module, 0.16.1). No overload narrowing |
+| 07 Scoping & shadowing | partial | locals table + lexical nesting. No conditional-def handling |
 | 08 Macros, preprocessor & codegen | n/a | no macros. Decorator/dataclass-generated members not synthesised |
 | 09 FFI & cross-language links | partial | PyO3 (via same-named Python def), Kivy KV, protobuf servicers, OpenAPI `operationId` (0.14.0), client/server channels incl. gRPC stubs (0.15.1). No ctypes/cffi/Cython |
-| 10 Frameworks & entry points | full | 98 rules (0.15.1), 13 gap-only; `tool` kind for agent/MCP SDKs (0.14.0) |
+| 10 Frameworks & entry points | full | `tool` kind for agent/MCP SDKs (0.14.0) |
 | 11 Test harness entries | full | unittest + pytest harness nodes, behave/pytest-bdd/cocotb, test-class members rooted. conftest hooks are a declared gap |
 | 12 Dead-code analysis | full | visibility/exports/dunders/external-contract/reflection caps, unreachable regions, `getmembers` enumeration |
 | 13 Builtins & stdlib tables | partial | 1,180-name stdlib list + typing wrapper tables. No cast/callback/top-type entries |
 | 14 Confidence & certainty | full | anchored high paths well defined; weak (name-heuristic) types capped at medium |
 | 15 Dynamic use & reflection | partial | getattr/setattr/hasattr/delattr/import_module literals. No eval/**import**/attrgetter |
-| 16 Known gaps & limitations | n/a | 14 open gaps listed above (items 14 and 16 record fixes) |
+| 16 Known gaps & limitations | n/a | listed above |

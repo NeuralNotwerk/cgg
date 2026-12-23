@@ -172,10 +172,10 @@ Six rules apply to OCaml, all single-language. Five are **detect-only** (dream, 
 
 | rule id | kind | trigger | gap (abridged) |
 | --- | --- | --- | --- |
-| `dream` | network | module `Dream` | handlers only in argument position; `let () =` has no callable; `@@` pipeline is infix |
-| `opium` | network | module `Opium` | `App.get "/p" h` threaded with `\|>`; argument position + infix |
-| `alcotest` | test | module `Alcotest` | `test_case "n" \`Quick f` argument position; `let () = Alcotest.run` no callable |
-| `cmdliner` | cli | module `Cmdliner` | `Term.const f $ …` argument position; `let () = exit (Cmd.eval cmd)` no callable; `let main` too weak by name |
+| `dream` | network | module `Dream` | routes are not entries; `let () =` has no callable |
+| `opium` | network | module `Opium` | routes are not entries; `let () =` has no callable |
+| `alcotest` | test | module `Alcotest` | test functions are not entries; `let () =` has no callable |
+| `cmdliner` | cli | module `Cmdliner` | commands are not entries; `let () =` has no callable |
 | `mirage` | lifecycle | module `Mirage`, method `start` | none: enumerates `start` |
 | `jane-street-command` | cli | module `Command_unix` | subcommands are values in `Command.group` lists; `Command_unix.run` argument not followed |
 

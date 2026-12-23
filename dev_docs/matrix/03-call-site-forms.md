@@ -1,5 +1,7 @@
 # 03. Call-site forms
 
+> **After 0.21.0 (2026-12-22).** Only the **Parity gaps** items that changed since 0.21.0 were re-run on fixtures; closed gaps keep their number. The cells and the notes under the matrix are the snapshots dated below.
+>
 > **Re-checked against 0.17.0 on 2026-12-08.** The QL (CodeQL) row is new, checked against `crates/cgg-lang/src/plugins/ql.rs`, the `ql_*` tests in `crates/cgg/tests/resolve.rs`, and fixtures under `target/scratch/docs-fx2/m0105/{ql,ql02,ql03,ql05}` run through the 0.17.0 binary (cited as **fx17:…**). The column totals were recomputed over 49 languages. No other row changed in 0.16.0–0.17.0 in this category. Earlier notes follow.
 >
 > **Earlier: re-checked against 0.15.1 on 2026-12-04.** Changes in 0.14.0–0.15.1 were checked against the code and with fixtures under `target/scratch/matrix-audit/fx-m0104-mx/{m03,asm2,apexsql}` run through the 0.15.1 binary with `--reference-edges` (cited as **fx15:m03/…**): JSX component calls, Rust value references beyond arguments, Dart arrow-closure calls, Groovy explicit type arguments, the 0.14.0 assembly branch and operand recording, Julia value references and registrar capture, Lua/Fortran/Kotlin/Swift registrar capture; the Apex and SQL rows are new. Re-confirmed open at 0.15.1: Haskell `Q.foo`, OCaml `B.foo`, Julia `A.fa` (one dotted name), Perl `P::f()`, Fortran `s%m()`, R `lapply(x, f)`, Solidity modifier invocations, Dart cascades, Java generic construction. The **Columns** table's greps still describe the 0.11.0 code. Cells marked ❔ (including most Apex cells) remain unverified, and the column totals below are recomputed over 48 languages from the cells as they now stand.
@@ -131,36 +133,22 @@ Ranked by how many edges or dead-code verdicts the gap costs, weighted by how cl
 1. **Functions passed as values outside registrar verbs (ValRef).** *Largely fixed in 0.11.1 (WS26/WS26b): JS/TS, Go, Kotlin, C, C++, Ruby, PHP, Swift, Dart, Scala, Lua, Erlang, ObjC, Groovy, Zig, Clojure, OCaml, Haskell and F# now record value references (0.13.3 fixtures `scratchpad/matrix-docs/m03/*`, run with `--reference-edges`). Julia records them since 0.14.0, and Rust beyond argument position. R (`lapply(x, f)`) still records nothing at 0.15.1 (fx15:m03 `a.R`); Solidity, Fortran, CMake, Starlark, Bash, PowerShell and Nix record no value references either, and Perl only inside registrar arguments (fixture `target/scratch/matrix-apply/vr/`, 0.15.1). The 0.11.0 finding follows.* Python, Java, C# and Elixir capture them, and Rust captures any bare argument. JavaScript, TypeScript, Go, Kotlin, C, C++, Ruby, PHP, Swift, Dart, Scala, Lua, Zig, Groovy, Julia, R, Haskell, OCaml, F#, Clojure, Erlang, Solidity, Starlark, Nix and Lean do not. This is the largest dead-code false-positive class across the corpus.
    - Evidence: `capture_value_refs`/`capture_value_position` are called only from python.rs (python.rs:316, 486). Fixture `js/a.js`: `[1].map(mapper)` and `setTimeout(cb, 1)` give 0 edges with `--reference-edges`. Fixture `go/a.go`: `sortSlice(nil, less)` gives no `less` reference. Fixture `kt/a.kt`: `listOf(1).map(::topHelper)` gives no edge. Rule gap texts name it: Swift `vapor`, Dart, Haskell `scotty`, OCaml, F# `giraffe`, R `shiny`, Julia, Kotlin, C.
    - Effort: **M** per plugin. The shared helpers exist (registrar.rs:517, 563), and Python's scoping filter `retain_scoped_value_refs` (python.rs:861-897) is the model for keeping precision.
-2. **Objective-C records no C function calls (Bare).** *Fixed in 0.11.1 (fx m03/objc).* C records them; ObjC records only message sends.
-   - Evidence: objc.rs:59-160 has no `call_expression` arm; objc §03 fixtures f1 and f4. Every C helper, `NSLog`, `dispatch_async` and block invocation in a `.m` file is invisible, and C functions in `.m` files read as dead.
-   - Effort: **S**. Reuse the C plugin's `record_call` shape (c.rs:354-383).
-3. **Constructions do not reach constructors (Ctor).** *Fixed in 0.11.1 (WS21) for C#, Swift (`medium`), Ruby, PHP, Solidity, PowerShell, ObjC, Scala, Groovy and F#; fixtures m03/{cs,swift,rb,php,sol,ps,scala}.* This works in Python, JS/TS, Kotlin and C++, and in Java for non-generic types. C#, Swift, Ruby, PHP, Scala, Groovy, Solidity, F#, PowerShell, Objective-C, OCaml and Clojure produce no constructor edge, and Dart binds only within the same file.
-   - Evidence: `constructor_names` covers only python, javascript/typescript, php and ruby (cross_file.rs:383-391). PHP and Ruby never emit the bare `Foo(…)` form that table maps: PHP has no `object_creation_expression` arm (php §03), and Ruby's `Foo.new` is a method named `new`. C# `object_creation_expression` is not recorded (fixture `cs/a.cs`: no `Configure -> P.P`). Swift `Engine()` does not bind `Engine.init` (fixture `sw/a.swift`). Ruby `Coll.new(1)` gives no edge to `initialize` (fixture `rb/a.rb`).
-   - Effort: **S–M** per language: emit the construction as a call, then add a `constructor_names` entry (Swift `init`, C# the type name, Ruby `new` → `initialize`).
-4. **Constructor delegation and `super()` (Ctor/Super).** *Fixed in 0.11.1 (WS21): Java, JS/TS, C#, C++, Solidity and Ruby delegation binds (fixtures m03/{java,js,cs,cpp,rb}).* Java `this(…)`/`super(…)`, JS/TS `super(…)`, C# `: this()`/`: base()`, C++ base and member initializers, Solidity base-constructor calls and Ruby bare `super` are not recorded. Python's `super().__init__()` and Kotlin's base-chain calls do work.
-   - Evidence: fixture `jv/Box.java` (no `Box() -> Box(T)` edge); fixture `sup/a.js` (`super()` gives no edge even though `P.constructor` exists); csharp §03 fixture f9; cpp §03 fixture f13; solidity §03 fixture f8; ruby §03 fixture p3.
-   - Effort: **S** each: one walker arm per node kind.
-5. **Qualified calls that never bind (Qual).** Rust, Go, Elixir, Clojure, Zig and Lean split qualified calls and bind them. These do not:
-   - Haskell drops `qualified`-headed applications entirely (haskell §03).
-   - OCaml (`B.foo`) and Julia (`Mod.f`) record the dotted text with no split (ocaml §03, julia §03).
-   - Perl `Pkg::f()` is skipped by intra_file.rs:336, and no other step splits it.
-   - F# drops receivers of two or more segments with no audit record (fsharp §03).
-   - C++ leaves `::ns::f()` unresolved (cpp §03 fixture f2 L27).
-   - R `pkg:::f` keeps a stray colon (r.rs:186).
-   - Effort: **M**. Split into receiver + name with `path_receiver`, as `remote_target` (elixir.rs:98-128) does, then route through a module index.
+2. **Objective-C records no C function calls (Bare).** Closed in 0.11.1.
+3. **Constructions do not reach constructors (Ctor).** Closed in 0.11.1.
+4. **Constructor delegation and `super()` (Ctor/Super).** Closed in 0.11.1.
+5. **Qualified calls that never bind (Qual).** Closed for OCaml, Julia, Perl, F#, C++ and R, and for Haskell `M.f` through `import qualified`. Swift `Module.f()` does not bind.
 6. **Arity in overloading languages (Arity).** *Partly fixed in 0.11.1 (WS28): C#, Kotlin, TypeScript, Swift and Groovy now record argument counts.* Java, Scala and C++ (and the clause languages Erlang and Elixir) record arity. Kotlin, C#, Swift, Groovy, Solidity, F#, Clojure (multi-arity `defn`), Julia, PowerShell and Fortran overload but do not.
    - Evidence: grep, where `arity` is assigned only in cpp, elixir, erlang, java and scala; `OVERLOAD_ARITY_LANGS` (type_hints.rs:1583); kotlin §03 ("no overload narrowing"); csharp §03.
    - Effort: **S** per plugin (the `arg_count` helper is in plugins.rs:67), plus adding the language to `OVERLOAD_ARITY_LANGS` after a corpus check.
-7. **Pipes and operators (Ops).** Elixir pipes are recorded with arity + 1. F#, OCaml, Haskell, Julia, Lean, Nix and Clojure (threading macros) drop pipe and composition operands. Their docs call this the dominant call style (fsharp §03, ocaml §03). No language records operator overloads (`operator+`, `__add__`, `plus`, `def +`).
+7. **Pipes and operators (Ops).** Elixir pipes are recorded with arity + 1. F#, OCaml, Haskell, Julia, Lean, Nix and Clojure (threading macros) drop pipe and composition operands. Their docs call this the dominant call style (fsharp §03, ocaml §03). Only Kotlin records operator calls (`a + b` → `plus`, after 0.21.0).
    - Effort: **M** for pipes, mirroring elixir.rs:790-806 for each grammar's infix node; **L** for operator overloads, which need operand types.
 8. **Registrar capture not wired, or partly wired (Registrar).** *Swift `Lambda.run` and C# method-group capture fixed in 0.11.1 (CHANGELOG WS24); Lua, Julia and Fortran capture since 0.14.0; Kotlin trailing lambdas only since 0.15.1; registrar slots (`verb:slot`) recorded for Python, JS/TS, Swift and C# since 0.14.0. Java's capture runs for the rules that declare registrars (`socket-io` Java, 0.15.1). Still no capture at 0.15.1: Dart, R, Haskell, OCaml, F#, Kotlin non-lambda arguments.* Swift's `aws-lambda` rule declares the verb `run`, but swift.rs:24 ignores `ExtractCtx`, so it can never match. C#'s `registrar.rs` `IDENT_KINDS` (registrar.rs:38-63) lacks `member_access_expression`. Fixture `cs/a.cs`: `app.MapGet("/b", Local)` mints an `aspnet-minimal` entry, while `app.MapGet("/a", Handlers.List)` mints none (only the method-group `ref` edge). Java's capture runs but is inert, because no Java rule declares `registrars`. Kotlin, Dart, Julia, R, Haskell, OCaml and F# have rules whose gap text names the missing capture.
    - Effort: **S** for C# (one `IDENT_KINDS` entry) and for Swift (thread `ctx` through and call `registrar::capture`); **M** for each of the others.
-9. **Call operator and function-valued variables (CallOp).** Only Python maps `obj()` to `__call__`. The PHP (`__invoke`) and Ruby (`call`) entries in cross_file.rs:394-401 are unreachable, because neither plugin records `local_types` (php §03, ruby §03). Kotlin `invoke`, Scala `apply`, Dart `call`, C++ `operator()`, C `(*fp)()` and Elixir `f.()` have no handling. C# delegate invocation can bind a **false high** to a same-named method (csharp §03 fixture f11b).
+9. **Call operator and function-valued variables (CallOp).** Only Python maps `obj()` to `__call__`. The PHP (`__invoke`) and Ruby (`call`) entries in cross_file.rs:394-401 are unreachable, because neither plugin records `local_types` (php §03, ruby §03). Kotlin `invoke` on a typed receiver and a Scala companion `apply` bind after 0.21.0. Scala instance `apply`, Dart `call`, C++ `operator()`, C `(*fp)()` and Elixir `f.()` have no handling. C# delegate invocation can bind a **false high** to a same-named method (csharp §03 fixture f11b).
    - Effort: **M**. Add per-language `call_operator_names` entries and record `local_types` for PHP and Ruby.
 10. **Verilog and VHDL subprogram calls (Bare).** Verilog records only instantiations and `$system` calls. VHDL records only `architecture … of`, which gives UVVM 1,036 callables and 0 edges (README.md:1350). Task enables, function and procedure calls, and VHDL entity/component instantiation are absent, although the grammars have the nodes (vhdl §03, verilog.rs:6-8).
     - Effort: **M**.
-11. **Groovy paren-less command calls (ParenLess).** *Fixed in 0.13.1 by the dekobon grammar (fx m03/groovy: `helper 1` binds).* Ruby, Scala and Perl record paren-less calls. Groovy drops `println "y"` and the whole Gradle and Spock DSL silently: there is no `juxt_function_call` arm, and the `function_call` arm is dead (groovy.rs:124-128).
-    - Effort: **M**, because the grammar misparses some statements.
+11. **Groovy paren-less command calls (ParenLess).** Closed in 0.13.1.
 12. **Receiver peeling missing (Peel).** These languages have casts and parenthesised receivers that are not peeled:
     - Objective-C: `[(A *)o ping]` (objc §03 fixture f2).
     - Solidity: `IVault(addr).f()`; the plugin never calls `receiver::peel` (solidity §03).
@@ -169,31 +157,25 @@ Ranked by how many edges or dead-code verdicts the gap costs, weighted by how cl
     - Effort: **S**. Add `receiver.rs` table entries.
 13. **Fortran type-bound calls `s%m()` (Member).** They are silently dropped, with no audit record (fortran.rs:176-202 takes only an `identifier` child).
     - Effort: **S**.
-14. **Case-insensitive command names (Bare).** PHP lowercases names in `PhpIndex` (libscope.rs:1916-1923). CMake (cmake.rs:134) and PowerShell (powershell §03 f12) match case-sensitively, although both languages are case-insensitive.
-    - Effort: **S**.
-15. **Bash command arguments and declarations not walked (Bare/Embedded).** `echo "$(f)"`, `local y=$(f)` and `export Z=$(f)` lose `f` (bash.rs:60-69). Wrapped targets (`sudo f`, `xargs f`, `trap h EXIT`) are lost too.
-    - Effort: **S**.
+14. **Case-insensitive command names (Bare).** PHP and PowerShell ignore case. CMake (`cmake.rs`) matches as written.
+15. **Bash command arguments and declarations not walked (Bare/Embedded).** Substitutions in arguments and declarations are walked after 0.21.0. Wrapped targets (`sudo f`, `xargs f`) are lost; a `trap` handler is a value reference.
 16. **Keyword or named arguments (Kwargs).** Only Python records them. Kotlin, C#, Swift (argument labels decide the overload), Scala, Dart, Ruby, PHP 8, Groovy, Julia, OCaml, F#, Starlark, R, PowerShell, Solidity and Lean do not.
     - Evidence: grep, where only python.rs fills `kwargs`; swift §03 ("argument labels not recorded").
     - Effort: **M**.
 17. **Accessor calls (Accessor).** Scala paren-less sites bind `a.p` to `def p`. Python `@property`, JS/TS getters, C# properties, Swift computed properties, Kotlin `get()`, Dart getters and setters, Ruby setters (`self.x = 1` is recorded as `x`, not `x=`), PHP `__get` and Objective-C dot syntax produce no call.
     - Evidence: fixture `acc` (python, csharp, js, swift and php give no edge; scala gives `U::u --> A::p`).
     - Effort: **M**.
-18. **Java generic construction (Ctor/Gen).** *Still open at 0.15.1: fx15:m03 `Box.java` `new Box<String>("a")` and `new Box<>("b")` make no edge; only `this(null)` binds.* C#, Scala and Kotlin strip type arguments at construction; Java keeps `Box<String>` as the callee name (java.rs:172-188).
-    - Evidence: fixture `jv/Box.java` (raw `new Box()` binds; both generic forms bind nothing).
-    - Effort: **S**.
+18. **Java generic construction (Ctor/Gen).** Closed after 0.21.0.
 19. **Implicit receivers beyond Kotlin (ImplRecv).** Kotlin types bare calls inside `run`/`apply`/`with`. These do not:
     - Groovy `with {}` and closure delegates (cross_file.rs:4084 comment).
     - Dart cascades `p..run()..shout()`, which record nothing (fixture `dt/a.dart`).
     - Swift implicit members `.shared()`, which are dropped (swift.rs:269-273).
     - Lean `.red`, which is never bound (lean §03).
     - Effort: **M**.
-20. **Duplicate sites for curried applications.** Nix (nix.rs:155-163), F# (fsharp.rs:115-118) and Perl (perl.rs:177-178) record the same callee twice at one byte. Edges dedupe, but the audit buckets double-count. Haskell and OCaml record only the innermost application, so they do not duplicate.
-    - Effort: **S**.
+20. **Duplicate sites for curried applications.** Closed after 0.21.0.
 21. **Calls embedded in strings (Embedded).** They are recorded in most languages that have such syntax (Embedded column). Groovy GStrings (`"${h()}"`, fixture `emb/a.groovy`) and the Perl `@{[ h() ]}` idiom (fixture `emb/a.pl`) give 0 edges. Verilog and asm macro invocations are not expanded.
     - Effort: **S–M**.
-22. *Fixed in 0.14.0 (fx15:m03 `a.S`: `f -> g` via `j` and `tail`, `g -> h` via `cbz` and `b.eq`; fx15:asm2: no `rax` site).* **Assembly branch coverage.** `.L` targets, ARM `b.cond`/`bl.w` (the `b.eq` entries in asm.rs:71-86 can never match the grammar's `word`), RISC-V `beq`/`tail`, and AArch64 `cbz`/`tbz`/`blr` are not recorded. `call *%rax` records a bogus `rax` (asm.rs:175).
-    - Effort: **S**.
+22. **Assembly branch coverage.** Closed in 0.14.0.
 
 ## Doc corrections
 

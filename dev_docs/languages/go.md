@@ -199,7 +199,7 @@ Not supported or partial:
 
 ## 06. Inheritance, dispatch & overloading
 
-- **Base records** (WS23): embedded struct fields and embedded interfaces are recorded as `ClassDecl` bases (go.rs:711-767). The plugin header comment (go.rs:19-21) still says embedding is not modeled; it is stale.
+- **Base records** (WS23): embedded struct fields and embedded interfaces are recorded as `ClassDecl` bases (go.rs:711-767).
 - **Promoted methods via embedding** bind to the shallowest declaration at high (`go_fields::GoTypes::member`), medium when an embedded type outside the tree sits nearer and may declare the name.
 - **Interface → implementation** (WS31, `cgg_resolve::go_iface`): Go is still **not** in `INHERITANCE_LANGS`; instead `go_iface` reads Go method sets (an interface's declared methods plus those of embedded interfaces; a named type's value- and pointer-receiver methods plus those promoted through embedded fields), keyed by package directory, with qualified embeds found through the file's imports and standard-library interfaces in `cgg_core::stdlib::GO_STDLIB_INTERFACES` (stdlib.rs:808).
   - Under `--dynamic-dispatch` (and `--dead-code`), `go_interface_fanout` (go_iface.rs:381) adds a `low` `dyn` edge, resolver `dispatch:go-interface`, from each interface method declaration to the same-named method of every satisfying type (by name and, where both signatures show it, parameter count). 0.13.3 fixture `lang-docs/go/f1`: `lib.Shape.Area -> lib.Sq.Area` and `-> lib.Circ.Area`; fixture `lang-docs/go/f2`: `RW.Store -> T.Store` and the embedded `Reader.Fetch -> T.Fetch`.
@@ -340,7 +340,6 @@ None of these rules sets `attributes`, `base_types` or `string_targets` (all `fa
   - `init` and `TestMain` are program-entry names (`LANG_ENTRY`).
 - **Testify suites**: methods `func (s *Suite) TestX()` match `Test*` by simple name (match_methods reads `simple_name` regardless of receiver); fixture 0.15.1 gives a `go-testing` entry for `TestX`. The `testify-suite` rule enters `SetupSuite`/`TearDownSuite`/`SetupTest`/`TearDownTest`/`BeforeTest`/`AfterTest`/`SetupSubTest`/`TearDownSubTest`/`HandleStats` (fixture: `<framework-entry>::test::testify-suite -> main.S.SetupTest`).
 - **Sub-tests and closures**: `t.Run("x", func(t *testing.T){…})`, `f.Fuzz(func…)` and `b.RunParallel(func…)` get no node. Their calls are attributed to the enclosing test (fixture f5: `TestA -> helperT`, high).
-- **Stale gap text**: the `go-testing` gap still says `is_test_name` "only recognises `Test*`" and that Benchmark/Fuzz/Example "are not root-marked". The code (roots.rs:1278-1297) contradicts this.
 - **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: Go is not listed (`["python","php","ruby"]`), which is not applicable anyway.
 - **`--no-test-entries`**: generic; it turns the harness node into root marks.
 
@@ -477,15 +476,15 @@ Found while cataloguing (fixtures; status as of 0.13.3):
 | 02 Callables extracted | partial | funcs, methods (generic owners), `abstract` interface specs, `:=` literals, inline handlers; no package-level/`var` literals, bogus multi-assign node, no nested QNs |
 | 03 Call-site forms | full | bare/selector/peeled shapes/generic instantiation/method expressions/same-package chains; value refs in every value position; member-read aliases; package-var aliases not followed |
 | 04 Imports & module resolution | full | go.mod + GOPATH, aliases, dot/blank, `_test` exclusion, external + not-in-imported-module refusals; dot-import of external leaks |
-| 05 Type inference & receiver typing | partial | receivers, all params and call results typed, struct fields and promoted members too; type switches, range vars and elements untyped; file-wide `var` gives wrong medium edges |
+| 05 Type inference & receiver typing | partial | receivers, all params and call results typed, struct fields and promoted members too; type switches, range vars and elements untyped |
 | 06 Inheritance, dispatch & overloading | partial | embedded fields/interfaces as bases; `go_iface` method-set dispatch under `--dynamic-dispatch`/`--dead-code`; not in INHERITANCE_LANGS |
 | 07 Scoping & shadowing | full | locals table (params, receivers, `:=`, `var`, range, switch/select bindings) plus import-name shadowing; closures bind their own declaration |
 | 08 Macros, preprocessor & codegen | n/a | Go has no macros; directives ignored |
 | 09 FFI & cross-language links | minimal | proto rpc → service-named owner or embedded base; gRPC stub, Wails, HTTP/queue/Temporal client links (dispatch, low); no cgo / `//export` |
-| 10 Frameworks & entry points | partial | 51 rules: 38 enumerate (web routers, queues, cron, lambda/gcp, testing/testify, encoding, terraform, controller-runtime, gorm/ent, bubbletea, MCP, eino, gqlgen, …), 13 gap-only (urfave-cli, grpc-go, …) |
-| 11 Test harness entries | full | go-testing harness node for Test/Benchmark/Fuzz/Example/TestMain; testify-suite hooks; name roots follow `go test` but are not file-gated; gap text stale |
+| 10 Frameworks & entry points | partial | web routers, queues, cron, lambda/gcp, testing/testify, encoding, terraform, controller-runtime, gorm/ent, bubbletea, MCP, eino, gqlgen, … enumerate; urfave-cli, grpc-go and others are gap-only |
+| 11 Test harness entries | full | go-testing harness node for Test/Benchmark/Fuzz/Example/TestMain; testify-suite hooks; name roots follow `go test` but are not file-gated |
 | 12 Dead-code analysis | partial | class degraded, max medium; exported not rooted; reflection screen, value refs, interface implementers and unreachable regions work; `panic` not a terminator |
 | 13 Builtins & stdlib tables | partial | 986-name go.txt; broad screen blocks fan-out of common method names; no cast/wrapper tables |
-| 14 Confidence & certainty | partial | many high paths; file-wide `var` wrong edges now medium; `New*` heuristic still firm |
+| 14 Confidence & certainty | partial | many high paths; `New*` heuristic still firm |
 | 15 Dynamic use & reflection | minimal | MethodByName/FieldByName only; signal under-declared |
-| 16 Known gaps & limitations | n/a | 14 fixture-confirmed gaps (5 fixed since 0.11.0) plus rule/CHANGELOG gaps listed |
+| 16 Known gaps & limitations | n/a | listed above |

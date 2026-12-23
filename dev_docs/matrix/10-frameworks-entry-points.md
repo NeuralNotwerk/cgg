@@ -1,5 +1,7 @@
 # 10. Frameworks & entry points
 
+> **After 0.21.0 (2026-12-22).** Only the **Parity gaps** items that changed since 0.21.0 were re-run on fixtures; closed gaps keep their number. The cells and the notes under the matrix are the snapshots dated below.
+>
 > **Re-checked against 0.17.0 (2026-12-08).** `git diff v0.15.1 3f20d070 -- crates/cgg-core/src/frameworks/rules.rs` adds one rule, `nestjs-middleware` (TypeScript, `network`, 0.16.0); `rules.py summary` (`target/scratch/matrix-audit/m10/rules.py`, run against the 0.17.0 tree) now gives 901 `RuleSpec` rows, 686 distinct ids, 39 rule languages, and TypeScript 72/87. Fixture `target/scratch/docs-fx2/m06-11/nest` (cgg 0.17.0): `LoggerMiddleware.use` (`NestMiddleware`), `AuthGuard.canActivate` (`CanActivate`) and `plainLogger`, handed to `consumer.apply(…)`, are `<framework-entry>::network::nestjs-middleware::…` entries. QL (49th language, 0.17.0) row added: no rule names `ql`. No other row was re-run at 0.17.0.
 >
 > **Re-checked against 0.15.1 (2026-12-04).** This file had no earlier re-check note and was the 0.11.0 reading; 0.14.0 alone added about 345 rule rows. The Rules column, row notes, the cells the audit could tie to a rule (Reg, Inline, Markup, Web, CLI, Test, Life/DI, FFI), the new Tool column and the Apex/SQL rows were updated from `target/scratch/matrix-audit/m10/rules.py` (900 `RuleSpec` rows, 685 distinct ids, 39 rule languages) and fixtures `m10/g6`, `m11/t1`, `m12/*` and `target/scratch/matrix-apply/apx`. Not re-derived at 0.15.1: the other mechanism cells (Imp, Path/Call, Str, Base, Name, MemSrc, Sig, Cont, Vis, Obs, SelfMod), the Cloud/Queue/Sched cells except where a row note names a new rule, the per-language "Evidence for each column" counts below (still the 475-rule base), and claims the gaps mark as not re-checked (Javalin/Spark, Python inline lambdas, `import a, b`, picocli/System.CommandLine, JS/Ruby/PHP schedule). Most `mod.rs`/`rules.rs` line citations have drifted (rules.rs is now about 28,700 lines).
@@ -171,32 +173,15 @@ Attribute recording (Attr column). At 0.11.0 these plugins wrote no source attri
 
 Ranked by how much entry surface is lost compared with a comparable language that has the support, and how often the language appears in real trees. Effort: S = add or copy `RuleSpec`/helper rows, M = plugin extraction work plus rules, L = a new input format or a new matcher shape.
 
-1. *Fixed in 0.11.1 (CHANGELOG WS24; rules.rs now has the 23 Kotlin twins and the five Kotlin Android rules carry base types).* **Kotlin lacks 23 enumerating Java rules, and its Android lifecycle rules are gap-only.**
-   - `rules.py diff java kotlin` lists the missing ids: akka, caliper, gradle-model-rules, gradle-services, hibernate-listeners, jackson, jakarta-rs, java-closeable, java-concurrent, javafx, jpa-mapping, jsr250-lifecycle, jsr330-inject, junit-sources, micronaut, moshi, servlet, spring-context, spring-jobs, spring-messaging, storm, swing, testng.
-   - So `@Scheduled`, `@KafkaListener`, `@Bean`, `@EventListener`, `@PostConstruct`, JAX-RS and Micronaut controllers enter nothing in Kotlin.
-   - `android-activity`, `android-fragment`, `android-service`, `android-contentprovider` and `android-application` have no matchers. Their gap text says the plugin does not record supertypes, but kotlin.rs:174 (`kotlin_bases`) does. Fixture `kt`: `class MainAct : AppCompatActivity()` gives "seen, no rules android-activity" with that stale text, and `onCreate` gets no framework root.
-   - The Kotlin `spring` rule also lacks the Java `MessageMapping`/`ExceptionHandler`/`InitBinder`/`ModelAttribute` attributes (kotlin.md §10).
-   - Effort **S** (copy rows; the plugin already records attributes and bases).
-2. *Fixed in 0.11.1 (matrix 11, fixtures `js`, `jsg`).* **JavaScript/TypeScript have no working test harness.**
-   - `vitest`, `jest` and `playwright` are gap-only in both languages (`rules.py tests`; javascript.md §10, typescript.md §10).
-   - By contrast, Python (`py-unittest`, `pytest`), Go (`go-testing`), Rust (`cargo-test`), Java (`junit`, …) and C# (`xunit`, `mstest`, …) mint harness nodes.
-   - The JS plugin already synthesizes inline closures for registrars (javascript.rs:1296). `it`/`test`/`describe` are kept out of the verb gate on purpose (registrar.rs:191-205 comment; registrar_verbs doc rules.rs).
-   - Effort **M** (a test-harness shape that names the closure by its description string without enabling it for ordinary callbacks).
+1. **Kotlin lacks 23 enumerating Java rules, and its Android lifecycle rules are gap-only.** Closed in 0.11.1.
+2. **JavaScript/TypeScript have no working test harness.** Closed in 0.11.1.
 3. *Still open at 0.15.1 for ExUnit; Oban, Ecto migrations/types, Broadway and GenStage have rules since 0.14.0.* **Elixir has no ExUnit rule at all, while Erlang has `eunit` and `common-test`.**
    - `grep -c ExUnit rules.rs` = 0. `rules.py diff erlang elixir` gives common-test, eunit and erlang-gen-server; Elixir's `otp` stands in for the last one.
    - The Elixir plugin already synthesizes `handler_at_<line>` for `get "/x" do … end` (elixir.rs:658), so `test "name" do … end` is reachable with the same machinery.
    - Oban (`perform/1`) and Ecto have no rule either (elixir.md §10, fixture f2).
    - Effort **M**.
-4. *Mostly fixed in 0.14.0 (21 enumerating F# rules, including aws-lambda, grpc-dotnet and orleans). Still missing: a `member_sources_for` F# arm, aspnet-mvc/minimal, benchmarkdotnet.* **F# lacks the C# .NET rules.**
-   - `rules.py diff csharp fsharp`: aws-lambda, gcp-functions, aspnet-mvc, aspnet-minimal, dotnet-hosting, masstransit, quartz, mediatr, ef-core, signalr, orleans, dotnet-ffi-export, dotnet-serialization, mstest, benchmarkdotnet and others (27 ids). `fsharp-nunit` stands in for xunit/nunit-runner.
-   - F# records attributes (fsharp.rs:168-173 per fsharp.md) and runs on the same SDKs. Only `azure-functions` is shared.
-   - F# also has no `member_sources_for` row (`TestCaseSource` not rooted).
-   - Effort **S** for attribute/base rows, **M** for Giraffe/Saturn routing (operator/CE position, which needs plugin work).
-5. *Partly fixed in 0.11.1: Groovy `spock` enumerates; Scala gained zio-test, flink, slick and langchain4j (0.14.0); Scala and Groovy still have no JUnit/Spring rows at 0.15.1.* **Scala and Groovy lack the JVM rules Java has.**
-   - Scala: 43 ids missing, Groovy: 42 (`rules.py diff java scala|groovy`), including `spring`, `junit`, `jakarta-rs`, `jsr250-lifecycle`, `spring-context` and `akka`.
-   - Scala `akka-scala`/`akka-typed`/`play-mvc` are gap-only, although the plugin records bases and annotations (scala.md §10; stale gap prose at rules.rs).
-   - Groovy records annotations and bases (fixture f9 in groovy.md: `@TaskAction` and `Plugin<Project>` matched), but Spock/Grails are gap-only.
-   - Effort **S** (rows) for Spring/JUnit/Akka-classic; **M** for Spock feature methods.
+4. **F# lacks the C# .NET rules.** Mostly fixed in 0.14.0 (21 enumerating F# rules, including aws-lambda, grpc-dotnet and orleans). Still missing: a `member_sources_for` F# arm, aspnet-mvc/minimal, benchmarkdotnet.
+5. **Scala and Groovy lack the JVM rules Java has.** Partly fixed in 0.11.1: Groovy `spock` enumerates; Scala gained zio-test, flink, slick and langchain4j (0.14.0); Scala and Groovy still have no JUnit/Spring rows at 0.15.1.
 6. *Swift `Lambda.run { … }` (0.11.1), PHP closures (0.14.0; fixture `m10/g6`: `laravel::get("/closure") -> php handler_at_3`), Lua and Julia (0.14.0) and Kotlin/Ktor trailing lambdas (0.15.1) mint `handler_at_<line>` entries. Rust `get(|| …)` and C# `MapPost(…, () => …)` still do not (0.15.1 fixture `m10/g6`); Python and Java were not re-run.* **Inline route closures are entries in JS/TS, Go, Ruby, Perl, Elixir and Clojure, but not in Rust, C#, PHP, Python, Java or Kotlin.**
    - Fixture `rs`: `.route("/b", get(|| async { helper() }))` mints only `axum::get('/a')`.
    - Fixture `csl`: `app.MapPost("/b", () => Helper())` mints only `mapget('/a')`.
@@ -207,13 +192,8 @@ Ranked by how much entry surface is lost compared with a comparable language tha
    - `aws-lambda`'s `registrars: ["run"]` is dead because swift.rs never calls `registrar::` (swift.md §10, fixture f9: `legacy`/`work` dead).
    - ObjC is similar: name-only rules with no base types, and imports seen only in `.h` are ignored (objc.md §10, fixture f1).
    - Effort **M**.
-8. *Partly fixed: Kotlin `ktor`, Swift `vapor`, Haskell `yesod`, Julia `genie`, Lua `kong` and Dart `dart-frog` enumerate (0.14.0–0.15.1), and infix `prefix*suffix` patterns exist (0.14.0), so `get*R` matches. Still detect-only: Scala play/akka-http/http4s, Haskell servant/scotty, OCaml dream/opium, F# giraffe/saturn/suave, Lua openresty, R plumber/shiny, Erlang cowboy, Dart shelf.* **Web frameworks are detect-only in nine languages whose peers enumerate routes.**
-   - Kotlin `ktor`, Swift `vapor`, Scala `play-mvc`/`akka-http`/`http4s`, Haskell `servant`/`scotty`/`yesod`, OCaml `dream`/`opium`, F# `giraffe`/`saturn`/`suave`, Lua `openresty`/`kong`, Julia `genie`, R `plumber`/`shiny`, Erlang `cowboy`, Dart `shelf`.
-   - Compare JS (express, hono), Go (gin, chi, …), Ruby (sinatra) and Clojure (compojure).
-   - The common blocker is gap 6 or the missing registrar capture listed under "Registrar argument capture" above.
-   - The Yesod gap needs a `get*R` pattern. `name_pattern_matches` supports only one of prefix or suffix (mod.rs:570-584), so `get*R` compares as an exact string.
-   - Effort **M-L**.
-9. *Partly fixed: five Dart rules enumerate (equatable, getx, riverpod, dart-frog, dart-args). Flutter `State`/`StatelessWidget` lifecycle is still not rooted (`flutter` gap row).* **Dart has zero enumerating rules.** flutter, flame, dart-main, flutter-test and shelf are all detect-only. The plugin records no annotations and captures no registrar arguments, so even `State.initState`/`build` overrides are unrooted. Kotlin's `compose` and Swift's `uikit-lifecycle` root the equivalents. Effort **M** (a base-type rule on `State`/`StatelessWidget`/`FlameGame` needs only bases, which is unverified for dart.rs; the closure-based tests need gap 2's mechanism).
+8. **Web frameworks are detect-only in nine languages whose peers enumerate routes.** Partly fixed: Kotlin `ktor`, Swift `vapor`, Haskell `yesod`, Julia `genie`, Lua `kong` and Dart `dart-frog` enumerate (0.14.0–0.15.1), and infix `prefix*suffix` patterns exist (0.14.0), so `get*R` matches. Still detect-only: Scala play/akka-http/http4s, Haskell servant/scotty, OCaml dream/opium, F# giraffe/saturn/suave, Lua openresty, R plumber/shiny, Erlang cowboy, Dart shelf.
+9. **Dart has zero enumerating rules.** Partly fixed: five Dart rules enumerate (equatable, getx, riverpod, dart-frog, dart-args). Flutter `State`/`StatelessWidget` lifecycle is still not rooted (`flutter` gap row).
 10. *Kotlin `junit-sources` added in 0.11.1 (matrix 11 fixture `kt`); `fault-tolerance` (java, kotlin) added since. F# `TestCaseSource` and PHPUnit `DataProvider` are still missing at 0.15.1.* **Member sources exist only for Java and C#.** `member_sources_for` has rows only for (`junit-sources`, java), (`nunit-runner`, csharp) and (`xunit-data`, csharp). These are missing:
     - Kotlin JUnit 5 `@MethodSource`;
     - F# `TestCaseSource`;
@@ -243,10 +223,7 @@ Ranked by how much entry surface is lost compared with a comparable language tha
     - `polka` exists only for JavaScript (`rules.py diff`). CDK stacks written in JS are common.
     - JS also has no Schedule rule (no node-cron). It has a CLI rule since 0.14.0 (`oclif`), but none for commander/yargs.
     - Effort **S**.
-15. *Partly fixed: CLI rules now enumerate in JS/TS (oclif), Swift (swift-argument-parser, vapor-commands), Dart (dart-args), C#/F# (mcmaster-cli, spectre-cli), Erlang (rebar3-provider) and Scala (scala-main). Rust clap, Go cobra/urfave-cli, Ruby rake, OCaml cmdliner, Zig, Fortran, Bash and PowerShell are still gaps.* **CLI dispatch enumerates only in Python (click/typer, django-admin, argparse) and Elixir (mix-task), plus PHP symfony/laravel commands.**
-    - Rust `clap`, Go `cobra`/`urfave-cli`, Ruby `rake`, Haskell `haskell-main`, OCaml `cmdliner`, F# `fsharp-entrypoint`, Zig `zig-main`/`zig-build`, Fortran, Bash and PowerShell modules are all gap-only (`rules.py bykind Cli`).
-    - There is no Java picocli, no JS commander/yargs and no C# System.CommandLine rule (grep: none).
-    - Effort **M** (most dispatch through struct fields or closures).
+15. **CLI dispatch enumerates only in Python (click/typer, django-admin, argparse) and Elixir (mix-task), plus PHP symfony/laravel commands.** Partly fixed: CLI rules now enumerate in JS/TS (oclif), Swift (swift-argument-parser, vapor-commands), Dart (dart-args), C#/F# (mcmaster-cli, spectre-cli), Erlang (rebar3-provider) and Scala (scala-main). Rust clap, Go cobra/urfave-cli, Ruby rake, OCaml cmdliner, Zig, Fortran, Bash and PowerShell are still gaps.
 16. *Kotlin has 3 Schedule rules at 0.15.1; JS/Ruby/PHP not re-checked.* **Schedule coverage is uneven.**
     - Java has `spring-jobs`, C# `quartz`, Go `robfig-cron`, Python `apscheduler` and TS `nestjs-schedule`.
     - Kotlin has no `spring-jobs` row (gap 1). Rust `tokio-cron` is a gap. JS, Ruby (sidekiq-cron/whenever) and PHP (Laravel scheduler) have no rule.
@@ -256,25 +233,10 @@ Ranked by how much entry surface is lost compared with a comparable language tha
     - Ruby (rails `'c#a'`), PHP (`'C@m'`, `[C::class,'m']`) and Python (rq, apscheduler) decode string targets.
     - Perl Mojolicious `->to('users#logout')` / `->to(controller => …)` does not (perl.md §10, fixture f5), and neither does Elixir `resources "/u", UserController` (no action atoms written) or Rails `resources :users`.
     - Effort **S** for Perl (set `string_targets` and teach `decode_string_target` the `#` form for perl), **M** for resource expansion.
-19. *Mostly fixed in 0.14.0: Qt Widgets, libFuzzer, Arduino, GLib, Zephyr, ESP-IDF, FreeRTOS, CMSIS, STM32 HAL and gtest. Unverified at 0.15.1: `__attribute__((constructor))`, `module_init`/`EXPORT_SYMBOL`.* **Lifecycle rules for C, C++ and the systems languages.**
-    - Root marks exist only for `c-callbacks`/`cpp-callbacks` and `cuda`.
-    - These have no rule: `__attribute__((constructor))` (fixture f9 in cpp.md: `init_ctor` dead), Qt `connect`/slots (cpp.md fixture f8: `onClick` lost), Linux `module_init`/`EXPORT_SYMBOL`, libFuzzer `LLVMFuzzerTestOneInput`, Arduino `setup`/`loop`, Google Test `TEST_F` bodies.
-    - The C `cuda` rule can never fire, because the C plugin records no attributes (c.md §10). The C++ one works through `cuda_qualifiers` (cpp.rs:2713).
-    - Effort **M**.
-20. *Partly fixed: 19 `TrustKind::Ffi` rows at 0.15.1 (matrix 09, FFI root column), adding React Native, JUCE, Redis/SQLite modules, Fortran user subroutines, Lean, Scala.js, Kotlin/JS and ClojureScript. Still missing: C/C++ dllexport, Go `//export`, Swift `@_cdecl`, Fortran `bind(c)`, Haskell `foreign export`, F# `UnmanagedCallersOnly`; `zig-export` is still gap-only.* **FFI export rules exist for Rust and C# only.**
-    - Zig `export fn`/`callconv(.c)` is gap-only (`zig-export`, rules.rs; the Zig plugin writes no visibility).
-    - These have no rule at all: C/C++ `__declspec(dllexport)`, Go cgo `//export`, Swift `@_cdecl`, Fortran `bind(c)`, Haskell `foreign export`, F# `UnmanagedCallersOnly` (which C# has in `dotnet-ffi-export`).
-    - JNI/PyO3/napi edges are linked by `ffi::link_ffi`, not by these rules.
-    - Effort **S-M**.
-21. *Partly fixed: proto rpcs and OpenAPI operations are `descriptor:operation` roots and connexion links (0.14.0); grpc-java/dotnet/kotlin/python/cpp enumerate; GraphQL resolvers are routed by coordinate (0.15.1). Still open: AsyncAPI, Smithy `@http`, grpc-go, graphql-yoga/apollo.* **The interface languages root nothing.**
-    - OpenAPI `operationId`, AsyncAPI operations, proto rpcs, GraphQL root fields and Smithy `@http` operations are never entries.
-    - No host rule reads the spec to root its handler. Examples: Connexion, grpc-go/grpc-java/grpc-dotnet/tonic (all gap-only), graphql-yoga/apollo (gap-only).
-    - Effort **L** (a cross-language descriptor→handler rule shape).
-22. *Fixed for Python, JS/TS, Java, Kotlin, Go, Rust and Swift by per-file evidence (0.14.0, `rules::FILE_SCOPED_EVIDENCE`, `IMPORT_SCOPED_ATTRIBUTES`); Elixir contract rules match only modules that `use` the contract or declare its `@behaviour`. Still tree-wide: Ruby (sinatra/grape), Perl (mojolicious/dancer2), Elixir phoenix/plug-router route nodes and PowerShell.* **Detection is tree-wide per (rule, language), so frameworks bleed into each other.**
-    - `Detection::is_active` is keyed only by `(id, language)` (mod.rs:362-365), and every matcher except Test-kind method rules (which also require a test file or a harness import, mod.rs:1010-1021) runs over every callable of the language.
-    - This causes the documented duplicate entries: Ruby sinatra+grape (ruby.md fixture `fw`), Perl mojolicious+dancer2 (perl.md f5), Elixir phoenix+plug-router (elixir.md f2), and PowerShell DSC in an unimported file (powershell.md f7).
-    - The same per-tree activation is what lets Java's base-chain matching root a class that imports nothing (java.md f9). Per-file gating would break that, so the fix needs care.
-    - Affects every language with ≥2 registrar rules. Effort **M**.
+19. **Lifecycle rules for C, C++ and the systems languages.** Mostly fixed in 0.14.0: Qt Widgets, libFuzzer, Arduino, GLib, Zephyr, ESP-IDF, FreeRTOS, CMSIS, STM32 HAL and gtest. Unverified at 0.15.1: `__attribute__((constructor))`, `module_init`/`EXPORT_SYMBOL`.
+20. **FFI export rules exist for Rust and C# only.** Partly fixed: 19 `TrustKind::Ffi` rows at 0.15.1 (matrix 09, FFI root column), adding React Native, JUCE, Redis/SQLite modules, Fortran user subroutines, Lean, Scala.js, Kotlin/JS and ClojureScript. Still missing: C/C++ dllexport, Go `//export`, Swift `@_cdecl`, Fortran `bind(c)`, Haskell `foreign export`, F# `UnmanagedCallersOnly`; `zig-export` is still gap-only.
+21. **The interface languages root nothing.** Partly fixed: proto rpcs and OpenAPI operations are `descriptor:operation` roots and connexion links (0.14.0); grpc-java/dotnet/kotlin/python/cpp enumerate; GraphQL resolvers are routed by coordinate (0.15.1). Still open: AsyncAPI, Smithy `@http`, grpc-go, graphql-yoga/apollo.
+22. **Detection is tree-wide per (rule, language), so frameworks bleed into each other.** Fixed for Python, JS/TS, Java, Kotlin, Go, Rust and Swift by per-file evidence (0.14.0, `rules::FILE_SCOPED_EVIDENCE`, `IMPORT_SCOPED_ATTRIBUTES`); Elixir contract rules match only modules that `use` the contract or declare its `@behaviour`. Still tree-wide: Ruby (sinatra/grape), Perl (mojolicious/dancer2), Elixir phoenix/plug-router route nodes and PowerShell.
 23. **Base types go unused where they are recorded.**
     - ObjC rules have `base_types: NONE` (objc.md §10), so any `tableView`/`application` method in a UIKit-importing file is rooted, whatever its class.
     - Swift `uikit-lifecycle` is the same (fixture f9 `NotAVC.viewDidLoad` rooted).

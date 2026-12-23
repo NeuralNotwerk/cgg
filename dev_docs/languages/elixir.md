@@ -339,4 +339,4 @@ The gaps below are ordered by how much they change the graph.
 | 13 Builtins & stdlib | partial | 255-line list; misses `case`/`with`/`if`/`raise`/`receive`/`super`/`:erlang` |
 | 14 Confidence & certainty | partial | high for single clause-function or module-qualified match; medium on multi-arity |
 | 15 Dynamic use & reflection | none | no `apply/3` or `Code.*` handling, no reflection cap |
-| 16 Known gaps | n/a | 17 open gaps listed above (item 2 fixed in 0.16.1) |
+| 16 Known gaps | n/a | listed above |

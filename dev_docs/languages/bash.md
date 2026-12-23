@@ -290,8 +290,8 @@ None. Bash is not covered by dynuse (Python, Java, C#, Ruby, PHP and Go, plus JS
 | --- | --- | --- |
 | 01. Detection & parsing | partial | `.sh`/`.bash` and exact-interpreter shebangs (bash/sh/zsh/dash/ksh/mksh/ash); `.bats`/`bats` shebang/`PKGBUILD` since 0.14.0; SSM shell steps (0.15.0); no `.zsh`/`.ksh`/dotfiles |
 | 02. Callables extracted | partial | Every function form is captured; names are bare and flat (no owner, nesting or file), aliases are ignored |
-| 03. Call-site forms | partial | Bare commands everywhere except inside command arguments/declarations; backticks are mangled; wrappers lose their target |
-| 04. Imports & module resolution | partial | `source`/`.` with literal paths binds the sourced file's copy; non-transitive, variable paths fail |
+| 03. Call-site forms | partial | Bare commands and substitutions; wrappers (`sudo f`) lose their target |
+| 04. Imports & module resolution | partial | `source`/`.` binds the sourced file's copy, variable paths included; non-transitive |
 | 05. Type inference & receiver typing | n/a | Untyped language; nothing recorded |
 | 06. Inheritance, dispatch & overloading | n/a | No classes or overloads; redefinitions bind all copies at medium |
 | 07. Scoping & shadowing | minimal | No locals or lexical narrowing; same-file definitions win over sourced ones |
@@ -303,4 +303,4 @@ None. Bash is not covered by dynuse (Python, Java, C#, Ruby, PHP and Go, plus JS
 | 13. Builtins & stdlib tables | full | 170-name `bash.txt` plus a 29-name plugin skip list; `--include-stdlib` works |
 | 14. Confidence & certainty | partial | High for intra-file and sourced names (the sourced file's own copy); medium for copies and by-name fallback |
 | 15. Dynamic use & reflection | none | `eval`, `"$fn"` and `${!x}` are not modelled; dynamic names become literal externals |
-| 16. Known gaps & limitations | n/a | 14 gaps listed (2 fixed in 0.11.1); lost argument-position calls and non-transitive `source` are now the most severe |
+| 16. Known gaps & limitations | n/a | listed above; non-transitive `source` is the most severe |

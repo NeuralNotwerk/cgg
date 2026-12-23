@@ -1,5 +1,7 @@
 # 09. FFI & cross-language links
 
+> **After 0.21.0 (2026-12-22).** Only the **Parity gaps** items that changed since 0.21.0 were re-run on fixtures; closed gaps keep their number. The cells and the notes under the matrix are the snapshots dated below.
+>
 > **Re-checked against 0.17.0 (2026-12-08).** Added row 49, QL (new in 0.17.0, `dev_docs/languages/ql.md` §09; QL is not in `DESCRIPTOR_LANGUAGES`, `descriptor.rs:60`, and no rule has `language: "ql"`). `git diff v0.15.1 3f20d070 -- crates/cgg-resolve/src/ffi.rs` changes no link: FFI edges below `high` now carry `uncertain` (`name-only`, or `candidates` when several targets bind; `ffi.rs:126`, `179`, `276`, `368`, `472`, `655`, `cross_file::cause_of`). The `TrustKind::Ffi` rule rows are still 19 (`grep -c 'kind: TrustKind::Ffi' rules.rs`). No other row was re-run at 0.17.0.
 >
 > **Re-checked against 0.15.1 (2026-12-04).** Changes since 0.13.3: Salesforce `aura-apex`/`lwc-apex` and C/C++ `embedded-sql` FFI passes (0.15.0); gRPC descriptor linking narrowed to implementations whose class or declared base names the service, with names compared ignoring `_` (0.14.0); OpenAPI joined `DESCRIPTOR_LANGUAGES` (0.14.0); new `TrustKind::Ffi` rules `lean-ffi`, `cljs-export`, `kotlin-js-export`, `scalajs-export`, `react-native`, `redis-module`, `sqlite-ext`, `juce-plugin` and three Fortran user-subroutine rules (0.14.0); and cross-language client↔server `dispatch` edges (0.15.1). Fixtures `target/scratch/matrix-audit/m09/{d1..d5}` and `target/scratch/matrix-apply/{apx,fl}`. Still unverified at 0.15.1: the Wails, GWT, Workers and Godot bridges (read from source only), the Pass-A duplicate-edge claim (asm row), `#[pymethods]` members (gap 9), the Apex Desc host cell, and the PowerShell cells marked unverified. Most `rules.rs` and `ffi.rs` line citations below have drifted (rules.rs is now about 28,700 lines; `classify_ffi` is at ffi.rs:859, `markup_kinds_for` at rules.rs).
@@ -123,9 +125,7 @@ The list is ranked by impact × how close a sibling language already is.
    - Rust `#[napi] fn sum_values` is exposed to JS/TS as `sumValues`, and UniFFI exposes `add_nums` to Kotlin/Swift as `addNums`. Pass B indexes by the exact simple name (ffi.rs:188-200), so the default binding name never links.
    - Evidence: JS doc f7, TS doc f12, fixture d4 (`addNums` unlinked while `greet` linked). `grep camel ffi.rs` finds nothing.
    - Rust's own pyo3 and wasm-bindgen names are identity-mapped, so the gap is only in the renaming families.
-2. *Partly fixed in 0.14.0: `_` is folded (descriptor.rs:79-86), so Rust, Ruby and Elixir `say_hello` link (0.15.1 fixture `m09/d1`). Still open: Clojure kebab-case `say-hello` (`-` is not folded) and Erlang (no owner).* **Descriptor matching does not normalise `_`, `-` or casing styles.** Effort **S**.
-   - Idiomatic gRPC handlers in Rust (tonic `say_hello`), Ruby (`say_hello`), Elixir (`say_hello`), Erlang and Clojure (`say-hello`) can never match `SayHello`. Python, Java, Go, C#, Kotlin, Swift, Dart, Scala and PHP all link (d1).
-   - Evidence: `by_method` is keyed on `simple_name.to_ascii_lowercase()` (descriptor.rs:85-89); fixture d1 (Ruby `say_hello` and Rust `say_hello` unlinked, CamelCase twins linked).
+2. **Descriptor matching does not normalise `_`, `-` or casing styles.** Partly fixed in 0.14.0: `_` is folded (descriptor.rs:79-86), so Rust, Ruby and Elixir `say_hello` link (0.15.1 fixture `m09/d1`). Still open: Clojure kebab-case `say-hello` (`-` is not folded) and Erlang (no owner).
 3. **JNI is classified on the Java side but never linked.** Effort **M**.
    - Kotlin `external` has no classification at all.
    - No plugin (C, C++ or Rust) records `JNIEXPORT` or `extern "system"`, so the `jniexport` arm of classify_ffi (ffi.rs:664) is dead code.
@@ -168,18 +168,12 @@ The list is ranked by impact × how close a sibling language already is.
 14. **The asm bridge reaches only the C family.** Effort **M**.
     - The asm doc lists the duplicate-edge and underscore-asymmetry defects inside Pass A.
     - Rust `extern "C"`, Zig, Go (Plan 9 `TEXT ·f` asm) and Fortran callers never reach asm labels (`same_family` with `language_family("c")`, lang_family.rs:26-37).
-15. *Partly superseded: `markup_kinds_for` is still C#-only (xaml/razor/godot-signal), but separate readers now exist for AngularJS templates (JS/TS), Salesforce Visualforce/Aura/LWC, Phoenix `phx-*` bindings, and JSP/Razor/HAML/ERB/EEx/Jinja templates read as host code (0.15.0–0.15.1).* **Markup code-behind is C#-only and produces roots, not edges.** Effort **L** per format.
-    - Kivy kv produces real edges with confidence. C# XAML, Razor and tscn produce only `ui` framework entries (markup.rs:1-12).
-    - Android XML (`android:onClick`) for Java/Kotlin, XIB/storyboard `IBAction` for Obj-C/Swift, Angular 2+/Vue/Svelte templates for TS/JS and Avalonia F# are still not read (`markup_kinds_for`).
-16. *Fixed in 0.11.1 (fixture `m09/oc`: objc → C, objc → asm and objc → Rust c-abi through the prototype all link).* **Obj-C records no plain C calls.** Effort **M**.
-    - Obj-C has the C family's inbound links (C → objc, asm → objc), but none outbound: objc → C, objc → asm, and objc → Rust c-abi (objc doc f4).
+15. **Markup code-behind is C#-only and produces roots, not edges.** Partly superseded: `markup_kinds_for` is still C#-only (xaml/razor/godot-signal), but separate readers now exist for AngularJS templates (JS/TS), Salesforce Visualforce/Aura/LWC, Phoenix `phx-*` bindings, and JSP/Razor/HAML/ERB/EEx/Jinja templates read as host code (0.15.0–0.15.1).
+16. **Obj-C records no plain C calls.** Closed in 0.11.1.
 17. *Still open at 0.15.1 (fixture `m09/d3`: `zig_exported` and `fsub` are medium findings). Fortran gained three name-based Ffi rules (Abaqus/ANSYS/LS-DYNA user subroutines), which do not read `bind(c)`.* **Zig and Fortran exports are neither linked nor rooted, though the `zig-export` rule exists.** Effort **M**.
     - `zig-export` has `attributes: NONE`, and the Fortran plugin writes `attributes: Vec::new()` (fortran.rs:171). Both languages have first-class C-export syntax (`export fn`, `bind(c)`), comparable to Rust `#[no_mangle]`.
-18. **The JVM and .NET sibling families are disabled.** Effort **L**.
-    - Java ↔ Kotlin ↔ Scala ↔ Groovy ↔ Clojure and C# ↔ F# are commented out (lang_family.rs:32, 34). The C/C++/Obj-C family, by contrast, resolves across languages through includes.
-19. *Partly addressed: Lean `@[export]`/`@[extern]` are rooted (not linked) since 0.14.0, and Dart platform channels link since 0.15.1.* **Native FFI for scripting and functional languages: none.** Effort **L** per language.
-    - The missing forms: cgo, ctypes/cffi, `dart:ffi`, LuaJIT `ffi.C`/`luaopen_*`, PHP `FFI::cdef`, Perl XS, Ruby `rb_define_method`, R `.Call`/Rcpp, Rustler/NIF, Haskell `foreign`, OCaml `external`, Julia `ccall`, Lean `@[extern]`, DPI-C, VHPI.
-    - Every one of them names its C counterpart by a string literal, which the asm bridge shows is linkable.
+18. **The JVM and .NET sibling families are disabled.** JVM classes call each other after 0.21.0 (matrix 04, gap 5). C# ↔ F# do not link.
+19. **Native FFI for scripting and functional languages: none.** Partly addressed: Lean `@[export]`/`@[extern]` are rooted (not linked) since 0.14.0, and Dart platform channels link since 0.15.1.
 20. **The build-language → source link is missing.** Effort **M**.
     - Starlark `srcs`, CMake `add_library` sources, Nix `builder`, Bash/PowerShell script invocation and Terraform → provider are not linked. None of the build languages has it.
 21. **Cross-language client↔server edges exist only for protocols with a channel table.** Effort **M** per protocol.

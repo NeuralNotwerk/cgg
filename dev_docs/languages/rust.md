@@ -253,7 +253,7 @@ There are 44 rules with `language: "rust"` in `crates/cgg-core/src/frameworks/ru
 | rust-std-traits | lifecycle | import `std/core/alloc`. Base types `Drop, Display, Debug, Default, From, TryFrom, Into, TryInto, Deref(Mut), Index(Mut), Iterator, IntoIterator, PartialEq, PartialOrd, Ord, Hash, arithmetic/bit ops, FromStr, AsRef, AsMut, Borrow, FromIterator, Extend, Error` with matching methods | no (root mark) |
 | embedded-rt | lifecycle | import `cortex_m_rt, riscv_rt, msp430_rt, avr_device, esp_riscv_rt, xtensa_lx_rt, embassy_executor`. Attrs `entry, interrupt, exception, pre_init, task, main` | yes |
 | serde | lifecycle | import `serde*`. **Gap** (attribute-string helpers become `name_mentions` only) | no |
-| rust-runtime | lifecycle | import `std/core/alloc`. **Gap** (closures to `set_hook`, `ctrlc`, `atexit`, `Box<dyn Fn>`). This rule's gap text says spawn closures have no node, but the plugin *does* mint nodes for `spawn`/`spawn_blocking`/`spawn_local` closures (rust.rs:1351), so the text is partly stale | no |
+| rust-runtime | lifecycle | import `std/core/alloc`. **Gap** (closures to `set_hook`, `ctrlc`, `atexit`, `Box<dyn Fn>`). | no |
 | salvo | network | import `salvo*`. Attrs `handler, endpoint, craft`. Registrars `get..options, goal, handle` | yes |
 | ntex | network | import `ntex*`. Attrs `get..trace, route`. Registrars `route, service, to, default_service` | yes |
 | gotham | network | **Gap** (router-builder closure) | gap |
@@ -409,15 +409,15 @@ There are 44 rules with `language: "rust"` in `crates/cgg-core/src/frameworks/ru
 | 02. Callables extracted | partial | Fns, methods, trait decls and impls, spawned closures, macro-generated items. Nested fns and named closures get wrong or colliding QNs |
 | 03. Call-site forms | full | Bare, path, method, UFCS, turbofish, macro token trees, fn values (args, tuples, struct fields, initialisers, returns). No operators, closure-field calls or arity |
 | 04. Imports & module resolution | full | `use` trees, `pub use` chains, globs, Cargo renames, `crate`/`self`/`super`, external-head refusal, privacy filter |
-| 05. Type inference & receiver typing | partial | Strong for params, lets, fields, guards and Deref. Function generic bounds, destructured params and `if let` from calls are unresolved |
+| 05. Type inference & receiver typing | partial | Strong for params, lets, fields, guards and Deref. Several bounds on one parameter, destructured params and `if let` from calls are unresolved |
 | 06. Inheritance, dispatch & overloading | full | Trait impls, `--dynamic-dispatch` fan-out, homogeneous-trait and arg-type narrowing; arity and class inheritance n/a |
 | 07. Scoping & shadowing | partial | Scoped locals and lexical narrowing work. No positional shadowing for named closures; `#[cfg]` twins both bind |
 | 08. Macros, preprocessor & codegen | partial | Same-file non-repetition `macro_rules!` only. No proc or derive macros, no `#[cfg]` evaluation |
 | 09. FFI & cross-language links | partial | c-abi, pyo3, napi and wasm-bindgen with bare attributes; protobuf rpc → `<X as Svc>::m` (low); gRPC stub and Tauri `invoke` client links. Path-qualified attributes are unlinked; no JNI; wasm and uniffi are unrestricted |
-| 10. Frameworks & entry points | partial | 44 rules (33 enumerate, 11 declared gaps); file-scoped evidence. Container attributes for pyo3, graphql, rmcp and zbus |
+| 10. Frameworks & entry points | partial | File-scoped evidence. Container attributes for pyo3, graphql, rmcp and zbus |
 | 11. Test harness entries | partial | cargo-test and cargo-bench by attribute; `#[cfg(test)]` items are test support. Macro tests and criterion are gaps |
 | 12. Dead-code analysis | full | Every signal is extracted, with rich Rust root rules. Known false-positive class: trait-shaped code |
 | 13. Builtins & stdlib tables | full | 346-line `rust.txt` plus the `rust_types` wrapper tables; no cast or construct entries (none needed) |
 | 14. Confidence & certainty | full | Crate-anchored `rust_owner_certain`; opt-in low `--guess-unique-names` (Rust only) |
 | 15. Dynamic use & reflection | none | No dynuse allowlist for Rust; trait objects are handled through dispatch instead |
-| 16. Known gaps & limitations | n/a | 23 items listed above, none closed at 0.15.1 |
+| 16. Known gaps & limitations | n/a | listed above |

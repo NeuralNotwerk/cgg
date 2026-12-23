@@ -308,7 +308,7 @@ Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "perl"` 
 - **Route without a leading string**: `under sub {…}` (f9) and Dancer2 `any ['get','post'] => '/both' => sub {…}` (f5) mint no entry. The second has an array as its first argument, so `first_string` is the array.
 - **Lifecycle methods**: `sub startup` of a Mojolicious app, Catalyst's named actions, `Plack` `to_app`, and `app->start` are not rooted. In f5 `MyApp::startup` is a dead finding (still so at 0.15.1). Moose `BUILD`/`DEMOLISH`/`_build_*` are rooted by `moose-lifecycle`.
 - **Mojolicious hooks/helpers** `$app->hook(before_dispatch => sub {…})`, `$app->helper(name => sub {…})`: deliberately mint nothing (test `an_ordinary_callback_mints_no_handler`).
-- **Catalyst subroutine attributes** (`:Path`, `:Local`, `:Chained`, `:Args`): the plugin records no attributes (perl.rs:320), and the attribute syntax can fail to parse (f3 `l4.pl`). The `catalyst` gap prose claims `use parent -norequire, 'Catalyst::Controller'` records no import, so the controller is not seen. That claim is **stale**: the `perl-isa` record carries the path, and f5's `use base 'Catalyst::Controller'` was detected.
+- **Catalyst subroutine attributes** (`:Path`, `:Local`, `:Chained`, `:Args`): the plugin records no attributes (perl.rs:320), and the attribute syntax can fail to parse (f3 `l4.pl`).
 - **PSGI**: `app.psgi` is not even parsed (unknown extension, f5/f6).
 - **No `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for` or `self_module_markers_for` entries for Perl** (rules.rs helper tables after line 11627 contain no `perl`/rule-id match: `sed -n 11627,12100p rules.rs | grep -i 'perl\|mojolicious\|dancer\|catalyst\|plack\|test-more'` is empty).
 - **Other Perl frameworks with no rule at all**: Mojolicious::Plugin, Dancer (v1, detected only via the `Dancer` prefix of dancer2), CGI.pm, Web::Simple, Kelp, Poet/Mason, Template Toolkit, AnyEvent/IO::Async/POE event loops, App::Cmd/MooseX::Getopt CLIs. Their imports are not even "seen" (no rule ids; code read of rules.rs perl entries).
@@ -438,16 +438,16 @@ Found while cataloguing (fixtures):
 | 01 Detection & parsing | partial | `.pl/.pm/.t` + `perl` shebang. `.psgi/.cgi/.xs` unknown, `bin/` denied, attribute/qualified-sub parse errors |
 | 02 Callables extracted | partial | Named subs with package QNs. No anonymous subs (except route handlers), Moose accessors, `method`/`func`, Corinna, glob/eval subs. Block-package scope leaks |
 | 03 Call-site forms | partial | Bare, `$obj->m`, `Pkg->m`, invocant/SUPER, registrar args. `Pkg::f()` never binds; code-ref/dynamic-method calls unrecorded; no arity |
-| 04 Imports & module resolution | partial | `use` opens a package to bare calls; `perl-plugin` imports (detection only). `require` maps to no file; no Exporter lists, `@INC`, packages/heads refusal |
+| 04 Imports & module resolution | partial | `use` opens a package to bare calls; `perl-plugin` imports (detection only). No Exporter lists, `@INC`, packages/heads refusal |
 | 05 Type inference & receiver typing | none | No local/return typing. `$`-receivers excluded from fan-out, so untyped method calls never bind |
 | 06 Inheritance, dispatch & overloading | partial | `use parent/base`, `@ISA`, `Mojo::Base`, `extends`/`with` feed a DFS invocant/SUPER walk. No inheritance fan-out, no Moose::Object base |
 | 07 Scoping & shadowing | minimal | Package-scoped bare calls only. No locals, no `my sub` scope, no conditional defs |
 | 08 Macros, preprocessor & codegen | none | Source filters, string-eval subs, AUTOLOAD, generated accessors unmodelled; no `name_mentions` |
 | 09 FFI & cross-language links | minimal | No XS/Inline/FFI::Platypus; `.xs` not detected. Proto rpc → Perl sub descriptor links; other languages' HTTP clients reach Perl routes (0.15.1) |
-| 10 Frameworks & entry points | partial | mojolicious + dancer2 enumerate routes (low); `minion` tasks and `irssi` handlers enumerate; `moose-lifecycle` roots `BUILD`/`DEMOLISH`/`_build_*`. catalyst/plack are gap rules. No string targets; cross-framework bleed |
+| 10 Frameworks & entry points | partial | mojolicious + dancer2 enumerate routes (low); `minion` tasks and `irssi` handlers enumerate; `moose-lifecycle` roots `BUILD`/`DEMOLISH`/`_build_*`. catalyst and plack are partial. No string targets; cross-framework bleed |
 | 11 Test harness entries | none | `test-more` is a gap rule. `.t` files are test files (0.11.1), `t/` is not a test dir; only the `test_*` name rule |
 | 12 Dead-code analysis | minimal | Script-driven class. Findings capped/suppressed, roots = framework entries + top-level invocations + lifecycle special subs (`DESTROY`, `AUTOLOAD`, `import`, tie methods); no visibility/exports |
 | 13 Builtins & stdlib tables | full | 167-name `perl.txt` plus base pragma/keyword tables; in-file defs win over stdlib names |
 | 14 Confidence & certainty | partial | High for single-candidate intra-file, invocant and `use`d-package hits. Medium on same-name copies. Redefinitions refused |
 | 15 Dynamic use & reflection | none | Not in dynuse `REFLECTIVE`. `can`, `$obj->$m`, symbolic refs, `require $mod` unscreened |
-| 16 Known gaps & limitations | n/a | 15 catalogued gaps; key: qualified calls, untyped receivers, `require` mapping, attributes, test files |
+| 16 Known gaps & limitations | n/a | listed above; key: untyped receivers, attributes, test files |

@@ -18,7 +18,7 @@ Fixtures used below live in `<scratch>/parity/java/f1` … `f9`. They were run w
 - **Grammar**: one grammar, `tree-sitter-java` 0.23 (Cargo.toml:92, java.rs:31). There is no `ts_language_for` override. Parser smoke test: parser.rs:154 `("java", b"class A { void m() {} }")`.
 - **Re-parse/fallback**: none. A file with parse errors is still extracted. There is no blanking pass like the C# `#if` one (java.rs has no re-parse).
 - **Depth skip**: a tree deeper than `MAX_TREE_DEPTH` = 4000 is skipped as `TooDeep` (cgg/src/lib.rs:157, 454). This applies to every language.
-- **Minified skip**: `MINIFIED_LINE_BYTES` = 2000 (cgg/src/lib.rs:161) gates `locals::collect`. That is moot for Java, which has no locals table (section 07).
+- **Minified skip**: `MINIFIED_LINE_BYTES` = 2000 (cgg/src/lib.rs:161) gates `locals::collect`.
 - **Test-file classification** (`cgg_core::classify_test_file`):
   - A Maven/Gradle `src/test/` path counts (testfile.rs:51).
   - So do the file-name suffixes `*Test.java`, `*Tests.java` and `*IT.java` (testfile.rs:98-102).
@@ -376,12 +376,11 @@ The 60 rules with `language: "java"` of the 0.11.0 audit are listed below, extra
 1. **Anonymous classes and enum-constant bodies flatten into the enclosing class's QN**, which causes collisions (fixture f1: `Main.run`; fixture f4: duplicate `p.E.f`).
 2. **Annotation-type elements are not extracted** (fixture f4: `Ann`; still at 0.15.1).
 3. **Untyped receivers**: `for (var x : xs)`, untyped lambda parameters, array elements, `Outer.this`, enum constants, and results of member calls (`u.mk().go()`).
-4. **No locals table**: no `shadowed-by-local`, and no local-versus-import disambiguation of receiver heads (`locals::collect` has no Java arm).
-5. **JNI is one-way**: `native` methods are FFI imports with no peer edge to the C `Java_pkg_Cls_m` implementation. Both sides read as dead (fixture f5).
-6. **Calls into Scala** do not follow members its class inherits.
-7. **No build-manifest reading** (`pom.xml`, Gradle) and no `module-info.java` directives.
-8. **Framework gaps declared by `gap_for`**: vertx, dropwizard, struts, junit-params, java-runtime, camel, spring-integration, kafka-streams, vaadin, jsf (the table in section 10).
-9. **Reflection coverage is narrow**: a handful of callee names plus `getDeclaredMethods()`/`getMethods()` enumeration (section 15).
+4. **JNI is one-way**: `native` methods are FFI imports with no peer edge to the C `Java_pkg_Cls_m` implementation. Both sides read as dead (fixture f5).
+5. **Calls into Scala** do not follow members its class inherits.
+6. **No build-manifest reading** (`pom.xml`, Gradle) and no `module-info.java` directives.
+7. **Framework gaps declared by `gap_for`**: vertx, dropwizard, struts, junit-params, java-runtime, camel, spring-integration, kafka-streams, vaadin, jsf (the table in section 10).
+8. **Reflection coverage is narrow**: a handful of callee names plus `getDeclaredMethods()`/`getMethods()` enumeration (section 15).
 
 ## Summary scorecard
 
@@ -389,17 +388,17 @@ The 60 rules with `language: "java"` of the 0.11.0 audit are listed below, extra
 | --- | --- | --- |
 | 01 Detection & parsing | full | `.java` plus JSP/tag files (0.15.0), one grammar, no shebang or fallback; Maven test layout recognised |
 | 02 Callables extracted | partial | methods, constructors, overloads, interface/enum/record members; initializer blocks and record/Lombok members since 0.15.0; no lambdas, field initializers or annotation elements; anonymous bodies flattened |
-| 03 Call-site forms | partial | bare, method, qualified, casts, method refs, arity, `this()`/`super()`; generic `new` broken |
-| 04 Imports & module resolution | full | single, static, static-wildcard and wildcard imports; packages; external refusal; no manifests or JVM interop |
-| 05 Type inference & receiver typing | partial | params, typed locals, `new`, declared return types of bare calls, bare-name field types (0.15.1); file-wide locals |
+| 03 Call-site forms | partial | bare, method, qualified, casts, method refs, arity, `this()`/`super()` |
+| 04 Imports & module resolution | full | single, static, static-wildcard and wildcard imports; packages; external refusal; calls into Kotlin, Groovy and Scala classes; no manifests |
+| 05 Type inference & receiver typing | partial | params, typed locals, `new`, declared return types of bare calls, field types, `catch`, `try` and pattern variables; no loop `var` or member-call results |
 | 06 Inheritance, dispatch & overloading | full | class records, base chains, super, overrides_below, inheritance fan-out (package-resolved bases, erasure pruning since 0.16.1), arity narrowing |
-| 07 Scoping & shadowing | none | no locals table; not much needed for Java, but no shadowing at all |
+| 07 Scoping & shadowing | full | locals table; a receiver has the type of the binding in scope |
 | 08 Macros, preprocessor & codegen | n/a | Java has none; Lombok and record members synthesised; other codegen invisible |
 | 09 FFI & cross-language links | partial | JNI `native` not linked; proto rpc → impl; HTTP/gRPC/queue/STOMP/RN/GWT client-server links (0.15.1) |
-| 10 Frameworks & entry points | full | 91 rules (second to Python's 98), member-source and signature hooks, web.xml/Spring XML/JSP views; 11 gap-only rules |
+| 10 Frameworks & entry points | full | member-source and signature hooks, web.xml/Spring XML/JSP views |
 | 11 Test harness entries | full | JUnit 3/4/5, TestNG, JMH, Caliper, Cucumber; test-class helpers not rooted |
 | 12 Dead-code analysis | full | Java visibility/package model, external-contract cap, reflection cap; extraction gaps cause false findings |
 | 13 Builtins & stdlib tables | partial | 399-name java.txt; no wrapper, top-type or implicit-package tables |
 | 14 Confidence & certainty | full | CertainCtx paths reach high, cross-file arity-to-one included |
 | 15 Dynamic use & reflection | partial | forName/getMethod/getDeclaredMethod/getField/getDeclaredField/loadClass/`find…` plus member enumeration |
-| 16 Known gaps & limitations | n/a | 18 listed, 5 fixed since 0.11.0 and 3 partly fixed since 0.15.0; file-wide locals, generic `new`, `this.field` most impactful |
+| 16 Known gaps & limitations | n/a | listed above |

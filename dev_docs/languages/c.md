@@ -363,17 +363,17 @@ Found while cataloguing (fixtures):
 | --- | --- | --- |
 | 01. Detection & parsing | full | `.c`/`.h` (+ `.sqc`/`.pgc` embedded SQL) with content and sibling `.h` disambiguation; export/calling-convention macro rewrite; no `.cu`, no Obj-C header sniff, no shebang |
 | 02. Callables extracted | partial | functions, K&R, prototypes, fn-macros, macro-generated fns; function-defining macros (`PHP_METHOD`, `ZTEST`) name their function; no visibility or `__attribute__`s; flat QNs; mismatched prototypes duplicate |
-| 03. Call-site forms | partial | bare, field/arrow, macro calls, registrar and general value refs (`c_values`), `EXEC SQL CALL`; drops `(*fp)()`, `f()()`, calls in `#define` bodies |
+| 03. Call-site forms | partial | bare, field/arrow, macro calls, registrar and general value refs (`c_values`), `EXEC SQL CALL`; drops `(*fp)()`, `f()()` |
 | 04. Imports & module resolution | partial | `#include` "…" and <…> closure to depth 8 with copy narrowing; no packages/heads refusal; fallback needs a resolvable include |
 | 05. Type inference & receiver typing | none | declared return types read but unused for C; no fields, params or casts; member calls bind by name |
 | 06. Inheritance, dispatch & overloading | n/a | language has none; function-pointer vtables not modelled |
 | 07. Scoping & shadowing | partial | locals table (params, block declarators) gives `shadowed-by-local`; same-file preprocessor alternatives bind at medium; `static` not modelled |
 | 08. Macros, preprocessor & codegen | partial | one-level item-position expansion, `macro:` tagging, name_mentions; no nested expansion, no `#if` evaluation, no object-like aliases |
 | 09. FFI & cross-language links | partial | asm↔C both ways, Rust/C# c-abi exports ← C prototypes, embedded SQL (`.sqc`/`.pgc`) → SQL procedures; C never an export side |
-| 10. Frameworks & entry points | partial | 14 rules: callbacks, GLib signals, Zephyr, ESP-IDF, FreeRTOS, CMSIS vectors, STM32 HAL, Arduino, Redis/SQLite module hooks; `c-runtime` gap-only; `cuda` dead for C |
-| 11. Test harness entries | minimal | `libfuzzer`, `ztest`; Criterion `Test` via test-attr; Unity Fixture `TEST` unrooted; `test_`/`Test` names and test-file names |
+| 10. Frameworks & entry points | partial | callbacks, GLib signals, Zephyr, ESP-IDF, FreeRTOS, CMSIS vectors, STM32 HAL, Arduino, Redis/SQLite module hooks; `c-runtime` gap-only |
+| 11. Test harness entries | minimal | `libfuzzer`, `ztest`, Criterion, Unity; `test_`/`Test` names and test-file names |
 | 12. Dead-code analysis | partial | degraded class (medium max); main/_start/WinMain/DllMain/Reset_Handler, macro-invocation, test-attr, libfuzzer/ztest roots; value refs credit; unreachable regions consumed |
 | 13. Builtins & stdlib tables | partial | `stdlib/c.txt` (278 names) and platform-header table; no cast/type tables |
 | 14. Confidence & certainty | partial | high for include-closure singles; included-file alternatives still one at high; same-file alternatives medium |
 | 15. Dynamic use & reflection | none | no dynuse entry (`dlsym`, `GetProcAddress` unseen) |
-| 16. Known gaps & limitations | n/a | 16 items listed (1, 6, 13 since fixed; 14 and the `c-runtime` list partly closed in 0.14.0) |
+| 16. Known gaps & limitations | n/a | listed above |

@@ -28,7 +28,7 @@ What the plugin does not do:
 
 - It overrides only `id`, `extensions`, `ts_language` and `extract`. There is no `signals()`, `shebangs()`, `max_line_bytes()` or `ts_language_for()`, so every `PluginSignals` bit is false, although the plugin now records value references (the dead-code capability table measures them from the data and shows `value_references: full`, §12).
 - Since WS24/WS26 it reads its `ExtractCtx`: `reference_sites` gates value-position capture (swift.rs:67), and `is_registrar_context` gates registrar closures (swift.rs:397).
-- The `LanguagePlugin` trait has no `resolver_kind` method at this head: `grep resolver_kind` finds nothing in `crates/`, so the CLAUDE.md wording is stale. Resolution runs the generic pipeline.
+- The `LanguagePlugin` trait has no `resolver_kind` method at this head: `grep resolver_kind` finds nothing in `crates/`. Resolution runs the generic pipeline.
 
 Swift appears in these shared resolver lists:
 
@@ -225,7 +225,6 @@ Not supported (fixture evidence; each re-checked in 0.13.3 fixture `lang-docs/sw
 - **Supertypes and conformances** are recorded per method in `DefRecord::base_types` (swift.rs:73, 180, 333-350), for classes, structs, enums, protocols and extensions (`extension Foo: P`).
   - `FileFacts::classes` is **not** written.
   - The CHANGELOG notes "Swift and Dart record supertypes" (CHANGELOG.md:656).
-  - The comment in cross_file.rs:4926-4928 ("Swift, Objective-C, whose plugins record no base types") and the `aws-lambda` swift gap text ("Swift also records no supertypes") are **stale** on this point.
 - **Inherited member through a typed receiver** works through `resolve_via_bases`:
   - `m: Mid` (with `Mid: Base`), then `m.inherited()` → `Base.inherited` high.
   - `l: Leaf` (`Leaf: Mid: Base`), then `l.inherited()` → high (f7).
@@ -316,7 +315,7 @@ All 22 framework rules whose `language` is `"swift"` (line numbers at 0.15.1). T
 | `uikit-appdelegate` | lifecycle | same | `methods`: `application`, `applicationDidFinishLaunching`, … `didDiscardSceneSessions` (19 names); `node: false` | works (f9: `AppDelegate.application`, `AppDelegate.applicationWillTerminate` rooted). |
 | `cocoa-delegate` | lifecycle | `Foundation`, `UIKit`, `AppKit`, `Cocoa`, `WatchKit`, `WebKit` | `methods`: `urlSession`, `tableView`, `collectionView`, …, `observeValue` (22 names); `node: false` | works (f3: `VC.tableView` rooted). Because it detects on `Foundation`, almost every Swift file triggers its "seen, no rules" coverage line (f1). |
 | `swiftui` | lifecycle | `SwiftUI` | none, disclosed gap | gap: `var body` is a property, which is not extracted, and `@main` is invisible. Calls inside `body` are `no-enclosing-callable` and root their targets by name (f9: `greet` rooted as `toplevel:invocation`). |
-| `xctest` | test | `XCTest` | `base_types: ["XCTestCase"]`, `methods: ["test*", "setUp", "tearDown", "setUpWithError", "tearDownWithError"]`; `node: true` | works (§11). Its `gap` text ("cgg has no entry rules for XCTest … no prefix matcher") is **stale**: the rule enumerates entries. |
+| `xctest` | test | `XCTest` | `base_types: ["XCTestCase"]`, `methods: ["test*", "setUp", "tearDown", "setUpWithError", "tearDownWithError"]`; `node: true` | works (§11). |
 | `swift-testing` | test | `Testing` | none, disclosed gap | gap: `@Test`/`@Suite` are attributes, which are not recorded (f3: `addition`, `S.t` reported). |
 | `combine` | lifecycle | `Combine` | none, disclosed gap | gap: closure arguments and key paths are not recorded. |
 | `vapor` | network | `Vapor` | `base_types`: `RouteCollection`, `AsyncMiddleware`, `Middleware`, `LifecycleHandler`; `methods`: `boot`, `respond`, `willBoot`, `didBoot`, …, `shutdown`; `node: true` | enumerates since 0.14.0 `RouteCollection.boot`, middleware `respond` and lifecycle handlers (fixture 0.15.1: `<framework-entry>::network::vapor::Ctl.boot -> Ctl.boot`; `Ctl.hello`, passed as `use: hello`, is live). Route closures and `app.get(…)` paths are not entries (gap; CHANGELOG 0.14.0 known gaps). |
@@ -484,8 +483,8 @@ Found while cataloguing (fixture evidence):
 | 02. Callables extracted | partial | funcs, methods, inits, operators, protocol requirements, extensions; no properties, accessors, subscripts, deinit, closures or top-level; no visibility or attributes |
 | 03. Call-site forms | partial | bare, member, chained and trailing-closure calls; casts and parens peeled; constructions bind `init`; arity, labels, value refs, `#selector`, registrar closures (`Lambda.run`, Socket.IO `on`); implicit members, operators and subscripts not recorded |
 | 04. Imports & module resolution | minimal | `import X` recorded; cross-file bare calls only by the ≤3-candidate fallback and only in files with an import; no packages, manifests or heads.rs refusal |
-| 05. Type inference & receiver typing | partial | parameter annotations (with `?`/`!`/`Optional`), cast/construction receivers, stored properties (0.15.1), annotated and constructed locals (0.17.1); return-type locals and closures untyped |
-| 06. Inheritance, dispatch & overloading | partial | bases on methods and inits; inherited and `super` through typed receivers; protocol dispatch fan-out (arity-pruned since 0.16.1, still keyed by bare name); arity and label narrowing; method-less types lose bases |
+| 05. Type inference & receiver typing | partial | parameter annotations (with `?`/`!`/`Optional`), cast/construction receivers, stored properties (0.15.1), annotated and constructed locals (0.17.1); closure parameters and member-call results untyped |
+| 06. Inheritance, dispatch & overloading | partial | bases on methods and inits; inherited and `super` through typed receivers; protocol dispatch fan-out (arity-pruned since 0.16.1, still keyed by bare name); arity and label narrowing |
 | 07. Scoping & shadowing | full | `SWIFT_SPEC` locals, shadowed-by-local and lexical nesting work; no positional shadowing (by design) |
 | 08. Macros, preprocessor & codegen | none | `#if` branches all extracted; Swift macros and property wrappers invisible |
 | 09. FFI & cross-language links | minimal | no `@_cdecl` or direct C/ObjC interop; protobuf rpc → provider (low); React Native, Flutter, Socket.IO, HTTP and gRPC client links (dispatch, low) |
@@ -495,4 +494,4 @@ Found while cataloguing (fixture evidence):
 | 13. Builtins & stdlib tables | partial | `swift.txt` (249 names) plus Optional wrappers; no cast, top-type or implicit-package tables; literals misfiled as external |
 | 14. Confidence & certainty | partial | high for parameter/cast/self/intra-file/inherited, stored-property and narrowed overloads, and one-file types cross-file; types spread by `extension` medium; name heuristic gives a wrong medium edge |
 | 15. Dynamic use & reflection | none | no dynuse for `NSSelectorFromString`, KVC or `NSClassFromString`; `#selector` is a value reference |
-| 16. Known gaps & limitations | n/a | 15 cataloged gaps (3 fixed since 0.11.0, item 3 partly closed in 0.15.1); stale xctest gap text |
+| 16. Known gaps & limitations | n/a | listed above |

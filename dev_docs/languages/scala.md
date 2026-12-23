@@ -321,7 +321,6 @@ Eighteen rules have `language: "scala"` in `crates/cgg-core/src/frameworks/rules
 - **Helper tables**: `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for` and `self_module_markers_for` have no Scala entries. Grep of rules.rs shows only `java` keys.
 - **Registrar verbs**: none (section 03).
 - **Not covered**: Spring for Scala, JUnit for Scala, Finatra, ZIO apps (`ZIOAppDefault`), Cats Effect `IOApp`, Scalatra, Lift, Lagom. There is no Scala rule for any of them, and `junit` exists only for `java` and `kotlin`.
-- **Stale gap prose.** The `play-mvc` gap says "the Scala plugin records no base types and no annotations". Both have been recorded since 0.6.8 (scala.rs:52-55, 357-361), and fixtures f2/f3 show them. The `akka-scala` gap ("scala carries no base type cgg can constrain them with") is stale for the same reason. The claims about classes, vals and closures in those texts are still accurate.
 
 ## 11. Test harness entries
 
@@ -438,13 +437,13 @@ Found while cataloguing (fixtures):
 | 01 Detection & parsing | full | `.scala`/`.sc`, `scala` shebang, one grammar handles Scala 2 and 3; `.sbt` not detected |
 | 02 Callables extracted | partial | defs, abstract decls, primary and aux ctors, operators, overloads, `override`; no class, `val`-function or lambda callables; Scala 3 enum/given/extension members ownerless; no visibility |
 | 03 Call-site forms | partial | bare, member, generic, cast/new receivers, constructions, `this(…)`/`extends Base(x)`, arity, paren-less, method values; curried calls mangled, infix/prefix ops and `apply` sugar missing |
-| 04 Imports & module resolution | partial | selectors, wildcards, renames, implicit packages, external refusal, block/template-scoped imports (0.16.1), explicit-import and renamed receivers narrowed to the imported package (0.17.1); Scala 3 top-level defs and Scala→Java unresolved |
-| 05 Type inference & receiver typing | partial | params, `T \| Null`, typed lambdas/patterns, callback settling, field typing (0.15.1); no local typing; no implicit conversions |
+| 04 Imports & module resolution | partial | selectors, wildcards, renames, implicit packages, external refusal, block/template-scoped imports (0.16.1), explicit-import and renamed receivers narrowed to the imported package (0.17.1); Java, Kotlin and Groovy classes |
+| 05 Type inference & receiver typing | partial | params, `T \| Null`, typed lambdas/patterns, callback settling, fields and locals; no implicit conversions |
 | 06 Inheritance, dispatch & overloading | partial | bases via imports, inherited bare calls, super, inheritance fan-out (package-resolved bases, arity pruning since 0.16.1), arity overloads; no linearization, no extension methods |
-| 07 Scoping & shadowing | partial | locals table, shadowed-by-local, lexical nesting; same-file cross-object bare calls bind falsely at high |
+| 07 Scoping & shadowing | partial | locals table, shadowed-by-local, lexical nesting |
 | 08 Macros, preprocessor & codegen | partial | case-class members synthesised (0.15.0); no macro/inline/quote handling, no name_mentions |
 | 09 FFI & cross-language links | partial | protobuf rpc → Scala method; Scala.js exports; gRPC stub and HTTP client links; JNI imports unlinked; no Java interop |
-| 10 Frameworks & entry points | partial | 18 rules; 9 enumerate (Lambda, Azure, GCP, `@main`, ZIO Test, Slick, Flink, Scala.js, LangChain4j); 9 gap-only |
+| 10 Frameworks & entry points | partial | Lambda, Azure, GCP, `@main`, ZIO Test, Slick, Flink, Scala.js, LangChain4j enumerate; the rest gap-only |
 | 11 Test harness entries | minimal | ZIO Test enumerates; scalatest/specs2 gap-only; `@Test` attr and file gating |
 | 12 Dead-code analysis | minimal | degraded class, max medium; main / toplevel / conventional-name roots and the 0.14.0 rule roots |
 | 13 Builtins & stdlib tables | full | scala.txt (248), implicit packages, cast, null and top types |

@@ -362,6 +362,6 @@ Gaps found while cataloguing:
 | 11. Test harness entries | minimal | testthat detect-only; test files by `test-*`/`test_*` name or `tests/` directory |
 | 12. Dead-code analysis | minimal | script-driven (max medium, observed low); top-level cross-file calls not roots; no export roots |
 | 13. Builtins & stdlib tables | partial | `stdlib/r.txt` 321 names + plugin skip list; base-package `pkg::` calls screened stdlib |
-| 14. Confidence & certainty | partial | high from same-file/source closure; unverified `pkg::` binds at medium; false highs from missing lexical scoping |
+| 14. Confidence & certainty | partial | high from same-file/source closure; unverified `pkg::` binds at medium; missing lexical scoping is medium |
 | 15. Dynamic use & reflection | none | no dynuse; get/match.fun/do.call/eval are plain calls |
-| 16. Known gaps & limitations | n/a | documented above; 7 unit tests, no R fixtures |
+| 16. Known gaps & limitations | n/a | listed above |

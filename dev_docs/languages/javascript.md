@@ -417,13 +417,13 @@ Every `RuleSpec` with `language: "javascript"` at the 0.11.0 audit (37 rules, ex
 | 01 Detection & parsing | full | `.js/.mjs/.cjs/.jsx` and the `node` shebang; JSX via the JS grammar; minified handling; no error-recovery re-parse |
 | 02 Callables extracted | partial | functions, arrows, classes, class-field functions, accessors, CJS assignments, test callbacks; anonymous object values and IIFEs missing; owner-less prototype and object members |
 | 03 Call-site forms | partial | bare, member, `new`, optional, tagged, chained, value refs (incl. `bind`, JSX attributes), member-read aliases, JSX component elements (0.15.0); computed access, call/apply, dynamic import missing |
-| 04 Imports & module resolution | full | ESM, CJS (block/function-scoped `require` since 0.16.1), re-export barrels, default/instance exports, package.json/deno/jsconfig/tsconfig names and exports; dynamic import missing |
-| 05 Type inference & receiver typing | partial | `new X().m()`, constructed locals in scope, member-read aliases, same-file lowercase-name convention (weak, medium); no field typing |
+| 04 Imports & module resolution | full | ESM, CJS (block/function-scoped `require` since 0.16.1), re-export barrels, default/instance exports, package.json/deno/jsconfig/tsconfig names and exports |
+| 05 Type inference & receiver typing | partial | `new X().m()`, constructed locals in scope, member-read aliases, same-file lowercase-name convention (weak, medium); no `this.x = new T()` field typing |
 | 06 Inheritance, dispatch & overloading | partial | `extends` bases, `super`, inherited members, inheritance fan-out (base resolved through imports since 0.16.1, except under a `./` root); prototype/mixin inheritance not modelled; no overloads |
 | 07 Scoping & shadowing | full | locals, shadowed-by-local, lexical nesting (not in minified files) |
 | 08 Macros, preprocessor & codegen | n/a | no macro system; only synthetic `handler_at_*` closures; JSX component elements are calls |
 | 09 FFI & cross-language links | partial | napi/wasm-bindgen callable-to-callable by exact name only; descriptor links work; client/server channels (HTTP, Socket.IO, IPC, events, …; 0.15.1) |
-| 10 Frameworks & entry points | partial | 70 rules (0.15.1); most enumerate (express incl. route-less `use`, koa, socket-io, nextjs file routes, hono, electron, lambda, cloud functions, event emitter, agent/MCP SDKs, …); hapi, fastify, remix, sveltekit, nuxt, astro, feathers, express-gateway, meteor, sails, vue, svelte are detect-only gaps |
+| 10 Frameworks & entry points | partial | most enumerate (express incl. route-less `use`, koa, socket-io, nextjs file routes, hono, electron, lambda, cloud functions, event emitter, agent/MCP SDKs, …); express-gateway and sails are detect-only |
 | 11 Test harness entries | full | jest/vitest/mocha/node-test/playwright/js-test-globals harness nodes over `handler_at_*` test callbacks |
 | 12 Dead-code analysis | partial | capped at medium (degraded: no visibility/exports signal); exports not roots; unreachable regions consumed |
 | 13 Builtins & stdlib tables | full | 569-name stdlib list including Node core modules; no cast/construct tables (none needed) |

@@ -398,9 +398,9 @@ Mermaid marks a medium edge with a leading `?` (f3: `N13 -->|?2x| N2`, `N13 -->|
 | 02 Callables extracted | partial | methods/getters/operators/body-ctors ok; bodiless ctors, enum/extension owners, top-level accessors, local fns missing |
 | 03 Call-site forms | partial | bare/member/`?.`/`!`/generic/static ok; tear-offs as value refs, member aliases, getters under `--property-edges`; cascades, `new`/`const`, operators, call operator missing |
 | 04 Imports & module resolution | full | library scope with parts, exports, show/hide, prefixes, `package:` via pubspec; minor external-label quirk |
-| 05 Type inference & receiver typing | partial | params, casts, constructions, closure params, bare-call result locals, field typing (0.15.1); no annotated-local or chained-return typing |
+| 05 Type inference & receiver typing | partial | params, casts, constructions, closure params, bare-call result locals, field typing (0.15.1); loop variables and named constructors with a body untyped |
 | 06 Inheritance, dispatch & overloading | partial | bases incl. mixins and `on` clauses, super, inherited bare calls, INHERITANCE_LANGS (file/import-resolved bases since 0.16.1); no extension-method index |
-| 07 Scoping & shadowing | partial | DART_SPEC locals and shadowed-by-local; local fns/closure vars go external |
+| 07 Scoping & shadowing | partial | DART_SPEC locals and shadowed-by-local; closure variables go external |
 | 08 Macros, preprocessor & codegen | n/a | no macros; `.g.dart` parts resolve but are untagged |
 | 09 FFI & cross-language links | partial | Flutter method channels, HTTP/gRPC/Socket.IO/STOMP client links, proto → Dart impl (0.15.1); no dart:ffi |
 | 10 Frameworks & entry points | partial | 10 rules; dart_frog, package:args, GetX, Riverpod, Equatable enumerate or root; flutter, flame, dart-main, flutter-test, shelf detection-only |
@@ -409,4 +409,4 @@ Mermaid marks a medium edge with a leading `?` (f3: `N13 -->|?2x| N2`, `N13 -->|
 | 13 Builtins & stdlib tables | partial | dart.txt 394 names, Function callback, TOP_TYPES; no wrapper tables |
 | 14 Confidence & certainty | partial | high via libscope/params/casts/typed fields; local receivers stuck at medium |
 | 15 Dynamic use & reflection | none | no dynuse, mirrors or noSuchMethod handling |
-| 16 Known gaps & limitations | n/a | see list: bin/ skip, ctors, locals typing, cascades, value refs |
+| 16 Known gaps & limitations | n/a | see list: bin/ skip, ctors, cascades |

@@ -353,13 +353,13 @@ There are 63 rules with `language: "csharp"` (rules.rs, 0.15.1). The table lists
 | `hangfire` | queue | R | `Hangfire` | no matchers. Gap: jobs captured in `Expression<Action>` |
 | `mediatr` | lifecycle | R | `MediatR` | bases `IRequestHandler/INotificationHandler/IPipelineBehavior/…` (14); methods `Handle/HandleAsync/Process/Execute` |
 | `ef-core` | lifecycle | R | `Microsoft.EntityFrameworkCore` | bases `DbContext/IEntityTypeConfiguration/Migration/…interceptors…` (20); methods `OnModelCreating/OnConfiguring/Configure/SaveChanges/…` |
-| `maui` | lifecycle | R | `Microsoft.Maui` | no matchers. Gap text says `.xaml` is not parsed, which is stale now that the `xaml` rule reads sibling markup |
-| `wpf-winforms` | lifecycle | R | `System.Windows.Forms`, `System.Windows.Controls`, … | no matchers. Gap: `.Designer.cs` `+=` wiring and converters; the same stale `.xaml` statement |
+| `maui` | lifecycle | R | `Microsoft.Maui` | no matchers. |
+| `wpf-winforms` | lifecycle | R | `System.Windows.Forms`, `System.Windows.Controls`, … | no matchers. Gap: `.Designer.cs` `+=` wiring and converters |
 | `godot` | lifecycle | R | `Godot` | bases `Node`, `Node2D`, `Control`, … (about 50); Godot virtual methods (`_Ready`, `_Process`, …) |
 | `godot-signal` | lifecycle | N | `Godot` | markup kind `tscn`. Gap: only the same-stem scene is read |
 | `monogame` | lifecycle | R | `Microsoft.Xna.Framework` | bases `Game/GameComponent/DrawableGameComponent/GameWindow`; methods `Initialize/LoadContent/Update/Draw/…` |
 | `avalonia` | lifecycle | R | `Avalonia` | bases `Application/Window/UserControl/Control/…/IValueConverter`; about 30 lifecycle overrides |
-| `avalonia-xaml` | lifecycle | N | `Avalonia.Markup`, `Avalonia.Controls` | no matchers. Gap text says `.axaml` is not parsed, which is stale for `Click=` (the `xaml` rule reads `.axaml`), but `Command=`/`{Binding}` remain invisible |
+| `avalonia-xaml` | lifecycle | N | `Avalonia.Markup`, `Avalonia.Controls` | no matchers. `Command=` and `{Binding}` are not read |
 | `mvvm-toolkit` | lifecycle | R | `CommunityToolkit.Mvvm` | attribute `RelayCommand` |
 | `blazor-lifecycle` | lifecycle | R | `Microsoft.AspNetCore.Components` | bases `ComponentBase/OwningComponentBase/LayoutComponentBase/InputBase/ErrorBoundaryBase`; methods `OnInitialized(Async)/OnParametersSet(Async)/OnAfterRender(Async)/SetParametersAsync/ShouldRender/BuildRenderTree/…` |
 | `blazor-jsinterop` | ffi | N | `Microsoft.JSInterop` | attribute `JSInvokable` |
@@ -526,7 +526,6 @@ Each item below has evidence above.
 13. **No static/instance distinction**: no `StaticMethod` variant, so the "static members never override" rule in dispatch.rs:416 never fires for C#.
 14. **`[LibraryImport]` is not FFI, and P/Invoke never links to an in-tree C body** (`classify_ffi`, ffi.rs:869-903; fixture f6).
 15. **`dynuse` misses `Assembly.Load` and `Expression.Call`** (`InvokeMember`/`GetField` are screened since 0.11.1; `Assembly.Load` appears only in the `--externals` `LIBRARY_LOAD_APIS`).
-16. **Stale gap texts**: `maui`, `wpf-winforms` and `avalonia-xaml` say `.xaml` is not parsed, although `plugins/markup.rs` reads sibling `.xaml`/`.axaml` and a `xaml` rule exists; `csharp-runtime` still lists static constructors, rooted since 0.15.0.
 17. **No .NET project model**: no `.csproj` `RootNamespace` or project references (its `<Using>` items and `ImplicitUsings` are read: `cgg_lang::cs_project`).
 18. Rule gaps listed by `gap_for`: `blazor` (routes), `azure-functions` (trigger kinds), `wcf`, `xunit` (fixtures/constructors), `nunit` (`ValueSource`, `SetUpFixture`), `aws-lambda` (handlers named only in JSON outside SAM/CloudFormation), `gcp-functions`, `csharp-runtime`, `hangfire`, `maui`, `wpf-winforms`, `godot-signal` (other scenes), `avalonia-xaml`.
 
@@ -538,15 +537,15 @@ Each item below has evidence above.
 | 02. Callables extracted | partial | methods, ctors, dtors, accessors, local functions; positional-record members synthetic (`derive:csharp.record`); no operators/delegates/events; accessors named `get`/`set` |
 | 03. Call-site forms | partial | bare/member/generic/`?.`/`base`/casts/method groups, `new T()` and `: this`/`: base` constructor edges, arity; no operator sites |
 | 04. Imports & module resolution | partial | using/alias/static/global using + namespace visibility + external refusal, per-project `global using`/`<Using>`; no `RootNamespace` |
-| 05. Type inference & receiver typing | partial | locals, `var = new`, params, nullable, typed/settled lambdas, bare-call return types, fields (0.14.0); no properties, patterns, await |
+| 05. Type inference & receiver typing | partial | locals, `var = new`, params, nullable, typed/settled lambdas, bare-call return types, fields (0.14.0); no casts, `await` or member-call results |
 | 06. Inheritance, dispatch & overloading | partial | base records, `base.`, member_of_calling_class, overrides_below, extensions, inheritance fan-out (namespace-resolved bases, arity pruning since 0.16.1), arity narrowing |
 | 07. Scoping & shadowing | partial | `CSHARP_SPEC` locals table and `shadowed-by-local`; no lexical narrowing of local functions |
 | 08. Macros, preprocessor & codegen | partial | `#if` repair only; no symbol evaluation; generated code only if on disk |
 | 09. FFI & cross-language links | partial | `UnmanagedCallersOnly` export links, protobuf rpc links, gRPC stub→rpc and SignalR client→hub links, `csharp-di`/`aspnet-view` dispatch, markup bindings; DllImport/LibraryImport never link to C |
-| 10. Frameworks & entry points | full | 63 rules incl. ASP.NET, Unity, Godot, Blazor, EF Core, MediatR, XAML/Razor markup, MCP/Semantic Kernel tools, Reqnroll; public-only MVC actions |
+| 10. Frameworks & entry points | full | ASP.NET, Unity, Godot, Blazor, EF Core, MediatR, XAML/Razor markup, MCP/Semantic Kernel tools, Reqnroll; public-only MVC actions |
 | 11. Test harness entries | full | xUnit/NUnit/MSTest/BenchmarkDotNet/Reqnroll + member sources; `Test*` name rule overbroad, `.Tests` dirs untagged |
 | 12. Dead-code analysis | partial | vis, override/partial contract caps, reflection cap; static ctors and Razor views rooted; implicit interface impls uncapped |
 | 13. Builtins & stdlib tables | partial | 380-name csharp.txt, Nullable/Action/Func/TOP_TYPES; `CSHARP_TYPE_KEYWORDS` (externals only); no Task/Lazy wrapper table |
 | 14. Confidence & certainty | full | high via typed/exact/static-using paths; medium for overloads/extensions/by-name; `?` marker works |
 | 15. Dynamic use & reflection | partial | GetMethod/GetType/CreateInstance/GetProperty/GetField/GetMember/GetEvent/InvokeMember/CreateDelegate literals and `typeof(T)` member enumeration; DI registrations read (0.15.0); no module-load coverage |
-| 16. Known gaps & limitations | n/a | 26 items listed above (2 closed by 0.15.1, 4 partly), all with fixture or code evidence |
+| 16. Known gaps & limitations | n/a | listed above |

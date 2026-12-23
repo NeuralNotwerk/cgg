@@ -324,8 +324,8 @@ Rules whose `language` is `powershell` in `crates/cgg-core/src/frameworks/rules.
 | --- | --- | --- |
 | 01. Detection & parsing | partial | `.ps1/.psm1/.psd1` work case-insensitively; `pwsh`/`powershell` shebangs detected; SSM documents content-detected; several constructs break the parse and lose calls |
 | 02. Callables extracted | partial | functions, filters, workflows, class methods/ctors/statics; no top level, script blocks, enums, properties or DSC configs; flat nested names |
-| 03. Call-site forms | partial | commands, `&` with a bare name, `$x.M()`, `[T]::M()`, `[T]::new()` → constructor; no quoted/variable `&`, script paths, `${function:}`, aliases; case-sensitive matching |
-| 04. Imports & module resolution | partial | Import-Module / dot-source / using recorded (function-scoped dot-source since 0.16.1); forward-slash paths resolve high; backslash paths fail; non-transitive; exports ignored; any import enables a medium global fallback |
+| 03. Call-site forms | partial | commands, `&` with a bare name, `$x.M()`, `[T]::M()`, `[T]::new()` → constructor; no variable `&`, script paths, `${function:}`, aliases |
+| 04. Imports & module resolution | partial | Import-Module / dot-source / using recorded (function-scoped dot-source since 0.16.1); paths with either slash resolve high; non-transitive; any import enables a medium global fallback |
 | 05. Type inference & receiver typing | minimal | only type-literal receivers; variables, params, casts and `[T]::new()` untyped |
 | 06. Inheritance, dispatch & overloading | none | no bases, no override linking, not in INHERITANCE_LANGS or OVERLOAD_ARITY_LANGS |
 | 07. Scoping & shadowing | none | no locals, no lexical narrowing; redefinitions and conditional defs ambiguous |
@@ -333,8 +333,8 @@ Rules whose `language` is `powershell` in `crates/cgg-core/src/frameworks/rules.
 | 09. FFI & cross-language links | none | no Add-Type/C# cmdlet bridge; script invocation not linked |
 | 10. Frameworks & entry points | minimal | 5 rules; powershell-dsc mints entries (tree-wide activation), chocolatey-au root-marks `au_*` in `update.ps1`, SSM steps are `aws-ssm` entries; module/pester/azure-functions detect-only |
 | 11. Test harness entries | none | Pester detect-only; `*.Tests.ps1` test files; no name-based tests |
-| 12. Dead-code analysis | minimal | script-driven: all findings low and withheld; only toplevel:invocation and DSC roots; exports not roots |
+| 12. Dead-code analysis | minimal | script-driven: all findings low and withheld; only toplevel:invocation and DSC roots; module exports are roots |
 | 13. Builtins & stdlib tables | minimal | no stdlib/powershell.txt (cmdlets land in external); `--externals` attributes Verb-Noun commands to `Microsoft.PowerShell` |
 | 14. Confidence & certainty | partial | high for intra-file and include-anchored bindings; false highs from chained receivers and non-exported module functions |
 | 15. Dynamic use & reflection | none | no dynuse; Invoke-Expression, `& $fn`, `$x.$m()` unmodelled |
-| 16. Known gaps & limitations | n/a | 17 gaps listed (3 fixed in 0.11.1); top-level/script-block blindness and silent call loss are the most severe |
+| 16. Known gaps & limitations | n/a | listed above; top-level/script-block blindness and silent call loss are the most severe |

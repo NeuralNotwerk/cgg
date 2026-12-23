@@ -350,8 +350,8 @@ Bugs and gaps found while cataloguing (fixtures in the scratch directory):
 | 02 Callables extracted | partial | defs, singleton defs, initialize and operators work; no attr_*/define_method/alias/visibility; doubled qn for `Shop::X` inside `module Shop` |
 | 03 Call-site forms | partial | calls with and without parens, `Foo.new.m` typed, `new`→`initialize`, `super`, `method(:m)` value refs; setters, operators, `.()` and `&:sym` missing |
 | 04 Imports & module resolution | partial | literal `require`/`require_relative`, anchored to the required file's copy (WS19); no heads/modules/packages |
-| 05 Type inference | minimal | only `Foo.new` construction receivers; no local, ivar or return typing |
-| 06 Inheritance & dispatch | partial | superclass and include bases, WS8 bare-call scope, `super` through the base chain, inheritance fan-out resolved by lexical path (0.16.1); class records (0.14.0) feed framework matching and the fan-out only, so an empty intermediate class breaks call resolution |
+| 05 Type inference | minimal | constructions and locals holding one; no ivar or return typing |
+| 06 Inheritance & dispatch | partial | superclass and include bases, WS8 bare-call scope, `super` through the base chain, inheritance fan-out resolved by lexical path (0.16.1), through method-less classes |
 | 07 Scoping & shadowing | partial | plugin-side local tracking per Ruby's rule; no `FileFacts::locals` or lexical narrowing |
 | 08 Macros & codegen | none | metaprogramming (define_method, attr_*, Struct.new) not modelled |
 | 09 FFI & cross-language | partial | proto rpc → Ruby service links; gRPC/HTTP/ActiveJob/ActionCable client→server `dispatch` links; ERB/HAML helper and partial links; no C-ext/ffi-gem/magnus links |
@@ -359,6 +359,6 @@ Bugs and gaps found while cataloguing (fixtures in the scratch directory):
 | 11 Test harness | partial | minitest by base type plus `test_` names and class-member roots; RSpec and the `test "x" do` DSL are not enumerated |
 | 12 Dead-code | minimal | degraded class (medium max), no visibility or exports; view bodies rooted (0.15.0); top-level paren-less calls don't root |
 | 13 Builtins & stdlib | full | 792-name `ruby.txt` plus `CONSTRUCTING_METHODS` `new` |
-| 14 Confidence | partial | high paths exist; the same-file reopened-class case binds correctly at 0.15.1 (the cross-file `p3` shape was not re-run); the require-copy wrong high was fixed in WS19 |
+| 14 Confidence | partial | high paths exist |
 | 15 Dynamic use | partial | send/public_send/method/respond_to?/ivar_get captured, `T.instance_methods` screened; no `__send__`/const_get/eval/module-load |
-| 16 Known gaps | n/a | 15 itemised gaps above |
+| 16 Known gaps | n/a | listed above |

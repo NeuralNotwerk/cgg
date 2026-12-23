@@ -321,16 +321,16 @@ Found while cataloguing, each with a fixture:
 | 01 Detection & parsing | partial | `.php`/`.phtml`/shebang only; no `.inc`/`.module`/content detection; depth skip works |
 | 02 Callables extracted | partial | functions, methods, interface/trait/enum members (bodiless ones `abstract`), conditional defs; closures/arrow fns only as registrar handlers (`handler_at_<line>`); anon-class methods mis-owned |
 | 03 Call-site forms | partial | bare/member/nullsafe/static/FQ calls; `new Foo()` → `__construct`; callables at core-function callback positions are value refs; variable/dynamic calls unmodelled |
-| 04 Imports & module resolution | partial | namespaces, `use` (grouped, function, alias), require chain via PhpIndex; braced namespaces broken; no composer/PSR-4 |
-| 05 Type inference & receiver typing | minimal | typed params (nullable/union/promoted), typed and promoted properties (0.15.1) and `(new X)->m()`; no locals, docblocks or return-type chains |
-| 06 Inheritance, dispatch & overloading | partial | parent/self/static/$this through bases and traits, external bases, inheritance fan-out resolved by namespace (0.16.1); class records carry bases (0.14.0) but the resolver chain still breaks at a method-less class |
-| 07 Scoping & shadowing | partial | conditional defs and include-chain copy narrowing; no locals; nested functions correctly global |
+| 04 Imports & module resolution | partial | namespaces, `use` (grouped, function, alias), require chain via PhpIndex; no composer/PSR-4 |
+| 05 Type inference & receiver typing | partial | typed params (nullable/union/promoted), typed and promoted properties, constructed locals, `(new X)->m()`; no docblocks or call results |
+| 06 Inheritance, dispatch & overloading | partial | parent/self/static/$this through bases and traits, external bases, inheritance fan-out resolved by namespace (0.16.1), through method-less classes |
+| 07 Scoping & shadowing | partial | conditional defs and include-chain copy narrowing; nested functions correctly global |
 | 08 Macros, preprocessor & codegen | n/a | PHP has no macros; no generated-code detection |
 | 09 FFI & cross-language links | partial | proto→host descriptor link; HTTP/AMQP/MCP/gRPC client→server `dispatch` links (0.15.1); no PHP FFI/extension links |
-| 10 Frameworks & entry points | partial | 31 rules (23 enumerate or root-mark, 8 gap-only), incl. 5 `tool` rows; comma-grouped and docblock attributes missed |
-| 11 Test harness entries | partial | PHPUnit base+`test*` and `#[Test]`, class members as test roots; Pest via `pest`; indirect bases and FQ `#[Test]` matched; no DataProvider, Behat, Codeception |
+| 10 Frameworks & entry points | partial | most rows enumerate or root-mark, 8 are gap-only; comma-grouped attributes missed |
+| 11 Test harness entries | partial | PHPUnit base+`test*` and `#[Test]`, class members as test roots; Pest via `pest`; indirect bases and FQ `#[Test]` matched; Behat, Codeception and Drupal bases |
 | 12 Dead-code analysis | minimal | no visibility so everything is capped at medium; magic methods other than constructed `__construct` never reached; `#[\Override]` → `implements-external-contract` |
 | 13 Builtins & stdlib tables | partial | 324-name php.txt; `\`-prefixed calls handled; case-sensitive lookups miss |
 | 14 Confidence & certainty | partial | PhpIndex certainty is sound for own-class lookups; typed properties high (0.15.1); no duck fan-out; the intra-file wrong-owner high is fixed |
 | 15 Dynamic use & reflection | minimal | `call_user_func`/`call_user_func_array`/`method_exists` with plain-identifier strings, plus `get_class_methods`/`ReflectionClass` member enumeration |
-| 16 Known gaps & limitations | n/a | 15 fixture-backed gaps listed above (4 closed) |
+| 16 Known gaps & limitations | n/a | listed above |

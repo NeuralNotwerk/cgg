@@ -250,7 +250,6 @@ Every rule whose `language` is `objc`:
 | `core-data` | Lifecycle | `CoreData` | methods `awakeFromInsert`, `willSave`, … | false | rules.rs (0.14.0); fixture (0.15.1): `Service::awakeFromInsert` rooted `core-data:base-type` |
 
 - **Rules listing several languages**: none include objc. Each `RuleSpec` has a single `language` field, and there are nine objc rows (above). The Swift namesakes (`uikit-lifecycle` 10836, `uikit-appdelegate` 10880, `cocoa-delegate` 10917, `xctest` 10981, `appkit` 11272, `core-data` 11367) are `language: "swift"` and do not apply to `.m`.
-- **Stale gap text**: `xctest`'s `gap` string says cgg "has no prefix matcher", but the rule has `methods: ["test*", …]` and works (fixture f3). Since `has_matchers()` is true, the gap is not printed (mod.rs:395-404).
 - **Detection blind spot**: only imports recorded by an objc file count. A UIKit/Foundation import that appears only in a `.h` (parsed as C) or a prefix header (`.pch`, not claimed by any plugin) does not activate any objc rule. Fixture f1: `Foundation` imported only in `Service.h` → `recognised: []`, `seen_no_rules: []`.
 - **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`**: no objc entries (rules.rs contains no other objc lines).
 - **Registrar verbs**: none (the objc plugin captures no registrar arguments; selectors passed to `addTarget:action:` and similar are read as selector values instead, §03). `RCT_EXPORT_METHOD`-defined methods carry the macro as an attribute, which the `react-native` rule matches.
@@ -374,14 +373,14 @@ Typed-receiver certainty comes only from constructions and declared return types
 | 03. Call-site forms | partial | message sends, C calls, `alloc`/`init` constructions, `@selector` and C function values; no dot-syntax, no arity, casts not peeled |
 | 04. Imports & module resolution | partial | `#import`/`#include` closure + family retry + prototype unification; no external-module refusal, no `@import`, sends not import-scoped |
 | 05. Type inference & receiver typing | minimal | `self`, class-name receivers, constructions, a send's declared return type and the same-file lowercase-name heuristic |
-| 06. Inheritance, dispatch & overloading | none | no bases, no conformance (protocol members only tagged `abstract`), `super` fans out by name, no dynamic dispatch |
+| 06. Inheritance, dispatch & overloading | partial | superclasses, protocols and categories; `self` sends reach overrides at medium; `--dynamic-dispatch`; `super` is medium |
 | 07. Scoping & shadowing | minimal | no locals table; same-file preprocessor alternatives bind at medium |
 | 08. Macros, preprocessor & codegen | none | no `#define` callables, excluded from `c_macro::expand` |
 | 09. FFI & cross-language links | partial | C/C++/asm ↔ objc C functions work both ways through the include closure; React Native JS → `RCT_EXPORT_METHOD`, Flutter method channels |
 | 10. Frameworks & entry points | partial | 7 matching rules (UIKit/AppKit lifecycle, app delegate, Cocoa delegates, XCTest, React Native, AppKit, Core Data) + 2 gap rules; name-only, header imports ignored |
-| 11. Test harness entries | partial | XCTest `test*`/`setUp`/`tearDown` via harness node; no base check, no Kiwi/Specta |
+| 11. Test harness entries | partial | XCTest `test*`/`setUp`/`tearDown` via harness node; no Kiwi/Specta |
 | 12. Dead-code analysis | minimal | degraded class, no declared signals, max medium; C calls and selectors now credit |
 | 13. Builtins & stdlib tables | partial | 408-name `objc.txt` screen; no cast/constructor/nullability tables |
 | 14. Confidence & certainty | partial | high for `self`/unique class receivers, constructions, C calls and selectors; lowercase-heuristic and fan-out medium |
 | 15. Dynamic use & reflection | none | no dynuse; literal selectors are references; KVC/`NSClassFromString` invisible |
-| 16. Known gaps & limitations | n/a | selector truncation, no inheritance, headers-as-C are the headline gaps |
+| 16. Known gaps & limitations | n/a | selector truncation and headers-as-C are the headline gaps |

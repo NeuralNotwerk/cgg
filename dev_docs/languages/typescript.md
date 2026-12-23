@@ -185,7 +185,6 @@ Calls are recorded by `record_call` (javascript.rs:1911) for `call_expression` a
 **Not supported / partial**
 
 - **A missing member of an in-tree module.** Fixture f9: `import * as lib from './svc'; lib.missing()` landed only in the audit's `external_calls` bucket with `no-candidate-in-file`. No `not-in-imported-module` record appeared in the graph's unresolved list. The cause was not traced (unverified).
-- **Stale audit entries and phantom exit edges for aliased imports.** Fixtures f2 and f3: `aliasHelper()` and `h2()` (an `import { helper as h2 }`) are bound at `high`, yet also stay in the audit `external_calls` bucket. With `--include-external` they additionally get a spurious `<external>::aliasHelper` exit edge (fixture f2 `out2.json`).
 - **tsconfig `paths` targets** are read since 0.11.1 (0.15.1 fixture: `@app/core` binds `there` high through `paths`).
 - **Dynamic `import()`** creates no module binding (fixture f8).
 - **TypeScript `namespace`/`module` blocks and `declare module 'x'`** are not module scopes.
@@ -487,18 +486,18 @@ These were found while cataloguing. Each is cross-referenced to the section with
 | section | support | note |
 | --- | --- | --- |
 | 01 Detection & parsing | full | 4 extensions, TS/TSX grammar split; `ts-node`/`tsx`/`deno`/`bun` shebangs |
-| 02 Callables extracted | partial | functions, methods, class-field functions, accessors, interface/abstract members, test callbacks; no namespace scoping, overload signatures or `declare` |
-| 03 Call-site forms | partial | bare/member/new/`super()`/casts/generics/optional chaining, arity, value refs, member-read aliases; no `obj['m']()`, `import()` |
-| 04 Imports & module resolution | full | ESM/CJS/`import =` (block/function-scoped `require` since 0.16.1), barrels, tsconfig/package/deno manifests, external refusal; audit residue for aliased imports |
-| 05 Type inference & receiver typing | partial | parameter annotations, casts, annotated and constructed locals, `this.` fields (0.15.0); return-typed locals and inline closures untyped |
+| 02 Callables extracted | partial | functions, methods, class-field functions, accessors, interface/abstract members, test callbacks; no overload signatures or `declare` |
+| 03 Call-site forms | partial | bare/member/new/`super()`/casts/generics/optional chaining, arity, value refs, member-read aliases; no `obj['m']()` |
+| 04 Imports & module resolution | full | ESM/CJS/`import =` (block/function-scoped `require` since 0.16.1), barrels, tsconfig/package/deno manifests, external refusal |
+| 05 Type inference & receiver typing | partial | parameter annotations, casts, annotated and constructed locals, `this.` fields (0.15.0); chained call results untyped |
 | 06 Inheritance, dispatch & overloading | partial | bases, super, interface dispatch, inheritance fan-out (base resolved through imports since 0.16.1, except under a `./` root), `override` attribute, arity narrowing |
-| 07 Scoping & shadowing | partial | locals and lexical narrowing; a parameter does not shadow an import (wrong `high` edge) |
+| 07 Scoping & shadowing | partial | locals, parameters and lexical narrowing |
 | 08 Macros, preprocessor & codegen | n/a | no macros; decorators recorded as attributes and calls |
 | 09 FFI & cross-language links | partial | napi/wasm-bindgen name twins (no camelCase), protobuf rpc links, client/server channels (tRPC, GraphQL, HTTP, …; 0.15.1); no Angular 2+ markup |
-| 10 Frameworks & entry points | partial | 87 rules (0.17.0; `nestjs-middleware` since 0.16.0); most enumerate (Express, NestJS, Angular, Next.js, Koa, tRPC, GraphQL, cloud functions, …); 13 framework rows are gaps |
+| 10 Frameworks & entry points | partial | most enumerate (Express, NestJS, Angular, Next.js, Koa, tRPC, GraphQL, cloud functions, …) |
 | 11 Test harness entries | full | vitest/jest/mocha/node-test/playwright/js-test-globals harness nodes over `handler_at_*` callbacks |
 | 12 Dead-code analysis | partial | capped at `medium`; no export roots; override contract cap and unreachable regions work |
 | 13 Builtins & stdlib tables | partial | 594-name stdlib list plus null/maybe tables; no top types or cast tables |
-| 14 Confidence & certainty | partial | `high` for import-anchored and typed-receiver calls (incl. `this.` fields); one wrong-`high` class remains (function-typed parameter vs import) |
+| 14 Confidence & certainty | partial | `high` for import-anchored and typed-receiver calls (incl. `this.` fields) |
 | 15 Dynamic use & reflection | minimal | only the `require` literal (module-load); no bracket/Reflect/import() screens |
-| 16 Known gaps & limitations | n/a | 14 items listed above |
+| 16 Known gaps & limitations | n/a | listed above |
