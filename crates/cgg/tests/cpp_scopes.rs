@@ -562,3 +562,26 @@ void go(Outside* o) { static_cast<N::D*>(o)->f(); }
         ["go:2 -> N::D::f high"]
     );
 }
+
+/// The grammar reads its body as a function.
+#[test]
+fn a_loop_macro_in_a_method_is_no_class_of_its_own() {
+    assert_eq!(
+        edges(&[(
+            "a.cpp",
+            r#"
+#include <list.h>
+struct K { static int str(int); void go(int* all); };
+int K::str(int x) { return x; }
+void K::go(int* all) {
+  int* h = 0;
+  each_Item(h, all)
+  {
+    int a = str(1);
+  }
+}
+"#
+        )]),
+        ["each_Item:9 -> K::str high"]
+    );
+}

@@ -295,7 +295,10 @@ fn macro_arguments(n: &CallableNode) -> Option<&str> {
     let (name, rest) = n.signature_hint.trim().split_once('(')?;
     let made = n.kind == CallableKind::Function
         && !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        // `list_for_each(x, all) { … }` is a loop, whatever it is read as.
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
         && n.simple_name
             .strip_prefix(name)
             .is_some_and(|r| r.is_empty() || r.starts_with("_at_"));
