@@ -485,3 +485,22 @@ fn main() {}
         &["own::not_an_isr"],
     );
 }
+
+/// An expansion's `use` once indexed the file's inline modules from a list
+/// of its own and panicked.
+#[test]
+fn a_macro_expanding_to_a_use_inside_an_inline_module_is_read() {
+    check(
+        &[(
+            "src/main.rs",
+            r#"mod a {
+    macro_rules! gen { () => { use std::fmt::Debug; pub fn made() {} }; }
+    gen!();
+}
+fn main() { a::made(); }
+"#,
+        )],
+        &[],
+        &[],
+    );
+}

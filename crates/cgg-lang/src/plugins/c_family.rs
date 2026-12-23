@@ -437,7 +437,7 @@ fn test_macro_args(
     let name = std::str::from_utf8(&src[toks[i].start..toks[i].end]).unwrap_or("");
     let naming = fn_defining_macro(name, cpp);
     let params_first = naming == Some(FnMacroNaming::ParamsSuiteCase);
-    if !params_first && !(cpp && naming == Some(FnMacroNaming::Described)) {
+    if !(params_first || cpp && naming == Some(FnMacroNaming::Described)) {
         return;
     }
     // The macro's closing parenthesis, and the end of its first argument.
