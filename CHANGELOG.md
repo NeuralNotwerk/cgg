@@ -18,9 +18,10 @@ on an unrelated in-tree class. Go struct fields, C++ constructors, Kotlin
 operators, TypeScript namespaces, C# top-level statements, VHDL and calls
 between JVM languages gain edges they never had. cgg reads new kinds of
 file for this: C# project files, `META-INF/services`, Ktor's
-`application.conf`. New framework rows cover C and C++ test macros, CDI,
-Kotest, Jenkins shared libraries, ASP.NET pipelines, Unity, Electron, Vue
-Router, WordPress, Behat, Rocket and others. Three Java issues reported by
+`application.conf`, `Gemfile`s. New framework rows cover C and C++ test
+macros, CDI, Kotest, Jenkins shared libraries, ASP.NET pipelines, Unity,
+Electron, Vue Router, WordPress, Rocket, Rails and Phoenix resource routes,
+RSpec, swift-testing, Flutter and others. Three Java issues reported by
 @agnello-noronha are fixed (#44, #45, #46). **Default graphs change in most
 languages, and some callables and entry nodes have new names** (see
 Compatibility).
@@ -237,6 +238,31 @@ Compatibility).
   entered; rstest `#[fixture]` is a test root, no longer a production one.
 - **Python.** Sphinx extensions (`setup`, `app.connect`, `app.add_role`) are
   framework entries.
+- **Ruby and Elixir.**
+  - Rails routes are expanded. `config/routes.rb` and `config/routes/*` are
+    read scope by scope: `resources`/`resource` with `only:`, `except:`,
+    nesting, `concerns`, `member` and `collection`, `namespace`, `scope`,
+    `to:` and `=>`. An entry is made only for an action the controller, or an
+    in-tree base of it, defines. `update` is entered as both `patch(…)` and
+    `put(…)`.
+  - Phoenix and Plug routers are expanded: `resources`, `scope` aliases,
+    `forward` and `to: Mod`. A plug is entered at `init/1` and `call/2`. A
+    `forward` carries its scope: `forward("/api/f")`.
+  - Hanami, Roda, Padrino, Rake, RSpec and Minitest blocks are entries:
+    action `handle` methods, route blocks with their full path,
+    `task("db:seed")`, and the examples, hooks and `let`/`subject` blocks of
+    spec files.
+  - A `Gemfile`, `gems.rb` or gemspec is evidence of a framework, so Grape,
+    Padrino, Sidekiq or Rake counts where no file requires it.
+  - `project`, `application` and `cli` of a Mix project are roots.
+- **Swift.** Attributes are recorded, with rows for `@Test` and suite `init`s
+  (`swift-testing`), `@IBAction`/`@IBSegueAction` (`interface-builder`),
+  `@main` (`swift-main`) and `@_cdecl` (`swift-ffi-export`). `aws-lambda`
+  knows runtime 2.x: closures given to `LambdaRuntime` and
+  `LambdaManagedRuntime`.
+- **Dart.** Flutter, Flame and Bonfire callbacks are roots in classes whose
+  bases reach one of the library's types, and so is a parameterless
+  `toJson()` where `dart:convert` is imported.
 
 ### Changed
 
@@ -271,6 +297,10 @@ Compatibility).
 - **Ruby: a local holding a library's object no longer matches by name.**
   `page = Nokogiri::HTML::Document.new; page.title` used to link to any
   in-tree `title`.
+- **Calls inside spec blocks belong to the block (Ruby).** A call that only
+  its name ties to a method of the app (`status.mentions`) draws no edge and
+  is recorded as `candidates-in-other-files`. The dead-code report still
+  counts it as a use.
 - **JSON metrics describe the document.** After `--filter`, `-n`, a path
   query or an exclusion, `metrics` counts the callables and edges emitted
   (also by language and by confidence); the whole run's are under
@@ -511,6 +541,9 @@ Compatibility).
   - Python: a class written in a package's `__init__.py` is found by the
     import that names it when bases are read. A dead-code hook of an outside
     base is `medium`, not `high`, when the tree has a namesake of the base.
+  - Ruby: a hash key typed a local. In a `def` without parentheses,
+    `k = K.new(k: 1)` read `k:` as a typed parameter, and calls on `k` were
+    lost.
   - A Sphinx `app.connect("event", f)` was labelled `django-hooks`.
   - PHP: several `namespace` blocks in one file each resolve their own names
     and `use` imports, `namespace { … }` is the global one, and
@@ -649,6 +682,12 @@ Compatibility).
     A JAX-RS client proxy interface is no longer taken for a server.
   - A route mounted only under a prefix the tree does not state is no longer
     linked by the path its file writes.
+  - Phoenix routes to an action name several controllers share enter the
+    controller the route names, and a REST-named Rails action that `only:` or
+    `except:` leaves out no longer gets an entry, unless another route
+    reaches it.
+  - Swift `aws-lambda` entered the `handle` of any type in the file; the type
+    must now conform to one of the runtime's handler protocols.
 - **`--externals`.**
   - A leaf keeps its name when the tree has an unrelated method of the same
     name (#45). With any `isEmpty` in the tree, `CollectionUtils.isEmpty`
@@ -761,6 +800,8 @@ Compatibility).
   - A route under one of the prefixes now read, a router's own included, is
     named by its full mount path: `get("/api/v1/users")` where it was
     `get("/users")`.
+  - Rails and Phoenix entries carry the full route:
+    `rails::get("/photos/:id")`, `phoenix::get("/api/items")`.
   - hapi and Fastify object routes are `route("GET /x")`, were
     `route("/x")`.
   - Electron `app.on(…)` entries are under `lifecycle::electron-lifecycle`,
@@ -792,10 +833,10 @@ Compatibility).
     library.
   - An `http` link that is one of several possible handlers carries
     `uncertain: "candidates"`. New `http` links are all `low`.
-  - `attributes` can hold a PHP docblock annotation (`@…`), `#if 0` or
-    Groovy's `block-labelled`. The audit log lists fewer duplicate
-    unresolved records for Perl, and a top-level SQL script call that binds
-    leaves a `no-enclosing-callable` record.
+  - `attributes` can hold a Swift attribute as written, a PHP docblock
+    annotation (`@…`), `#if 0` or Groovy's `block-labelled`. The audit log
+    lists fewer duplicate unresolved records for Perl, and a top-level SQL
+    script call that binds leaves a `no-enclosing-callable` record.
   - cgg-taint-trace: `stats.sliced_callables` and `stats.iterations` are
     smaller for the same input, and which of several origins a finding names
     can differ from 0.21.0.
@@ -838,8 +879,11 @@ Compatibility).
     outside the tree, constructors replaced by a companion's `apply`, and
     calls that another function's local function answered. Some inherited
     Scala calls drop from `high` to `medium`.
-  - VHDL graphs grow most, from 896 to 41,138 edges on UVVM, where most
-    calls are of overloaded procedures and so are `medium`.
+  - Ruby trees with specs grow, because each spec block is now a callable:
+    Mastodon goes from 13,529 to 30,308 callables and from 23,280 to 42,058
+    edges.
+  - VHDL graphs grow too, from 896 to 41,138 edges on UVVM, where most calls
+    are of overloaded procedures and so are `medium`.
   - Julia: a call whose definition is settled by module reaches all its
     methods at `medium`, also when there are more than `--fanout-cap`
     (`--fanout-cap 0` still draws none), and a call of a type's name, or of a
@@ -855,14 +899,16 @@ Compatibility).
   `low` framework-entry edges, many of them tests; `--no-test-entries` drops
   the test ones. Inline handlers of the new registrars (JS/TS, Go routers,
   WordPress, Java user rules) are `handler_at_<line>` nodes, and the calls
-  written in them move from the enclosing function to the closure. The calls
-  in a Dart local function move to its node.
+  written in them move from the enclosing function to the closure. Ruby test,
+  Rake, Roda and Padrino blocks are such nodes too. The calls in a Dart local
+  function move to its node.
 - **`--dead-code`** reports fewer false findings, PHP, C# and VHDL
-  especially. More C# roots can lift a project over the coverage gate that
-  withholds "reachable only from dead code" findings, which then appear. The
-  `phpunit-vendor` and Behat tests are live but do not count toward that
-  gate. The framework coverage table counts the newly rooted JVM
-  constructors as entries of their rule, and shows a rule's own explanation,
+  especially. More roots can lift a project (seen in C# and Dart)
+  over the coverage gate that withholds "reachable only from dead code"
+  findings, which then appear. The `phpunit-vendor` and Behat tests are live
+  but do not count toward that gate. The framework coverage table counts the
+  newly rooted JVM constructors as entries of their rule, and shows a rule's
+  own explanation,
   where it has one, when the rule matched nothing.
 - **Scans outside a git repository.** A subdirectory or single file scanned
   outside any git repository no longer takes names from manifests or
