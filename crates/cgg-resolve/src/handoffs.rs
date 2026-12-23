@@ -16,7 +16,8 @@
 //! * a bare name the file defines is the file's one callable of that
 //!   name (several are not guessed at); a member of the object itself
 //!   (`self.m`, `this::m`) is the one callable of that name owned by a
-//!   class enclosing the site;
+//!   class enclosing the site, or an inherited member, never a free
+//!   function of that name;
 //! * anything else — a name an import binds, a path through a module,
 //!   package or type — is bound only where the resolver binds it to
 //!   exactly one callable with certainty: the module-scoped lookup
