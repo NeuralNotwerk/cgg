@@ -27,7 +27,7 @@ use cgg_core::externals::ExternalEvidence;
 use cgg_core::graph::Graph;
 use cgg_core::ids::FileId;
 
-use super::receivers::{Origin, Receivers};
+use super::receivers::{Origin, Receivers, Value};
 use super::{FileCtx, Pass};
 use crate::modules::{FileModules, JsExportHop, JsImportOf, ModuleIndex};
 
@@ -53,12 +53,77 @@ pub(super) trait CrossFile {
         members: &[String],
         bind: Option<&str>,
     ) -> Option<(Origin, usize)>;
+
+    /// Whether `lang`'s in-tree classes are followed (the methods below
+    /// answer `None` for any other).
+    fn reads(&self, lang: &str) -> bool;
+
+    /// The in-tree class `name` means in `file`: its own, or one an
+    /// import binds.
+    fn class(&self, file: &FileFacts, name: &str) -> Option<(FileId, String)>;
+
+    /// What a member of an in-tree class holds: a field's value, or what
+    /// a method (`called`) or a property declares it returns, the class's
+    /// own or an in-tree base's. The class is `class` of `at`, or the one
+    /// that name means in `file`.
+    fn member(
+        &self,
+        file: &FileFacts,
+        class: &str,
+        at: Option<FileId>,
+        name: &str,
+        called: bool,
+    ) -> Option<Value>;
+
+    /// Whether a class attribute of the Python class `class` made by
+    /// `library` may declare a field rather than hold the value: the class
+    /// extends that library, or something unknown.
+    fn declares_fields(&self, file: &FileFacts, class: &str, library: &str) -> bool;
+
+    /// What the in-tree function `name` means in `file` declares it
+    /// returns.
+    fn function_result(&self, file: &FileFacts, name: &str) -> Option<Value>;
+
+    /// The library class a method called on an in-tree class is inherited
+    /// from (`inherited-member`); `bases_only`: called through `super`.
+    fn inherited(
+        &self,
+        file: &FileFacts,
+        class: &str,
+        at: Option<FileId>,
+        method: &str,
+        bases_only: bool,
+    ) -> Option<Origin>;
+
+    /// Where the one method `name` of the in-tree class `class` (as in
+    /// [`Self::member`]), its own or an in-tree base's, is declared: file
+    /// and first byte. `name` the class's own: its constructor.
+    fn method_at(
+        &self,
+        file: &FileFacts,
+        class: &str,
+        at: Option<FileId>,
+        name: &str,
+    ) -> Option<(FileId, u32)>;
+
+    /// Python: where the function `name` a file takes through `from m
+    /// import *`, and no other way, is declared.
+    fn star_function(&self, file: &FileFacts, name: &str) -> Option<(FileId, u32)>;
+
+    /// [`Self::inherited`] for a Java call written bare in `class`, which
+    /// a class around `class` could supply too.
+    fn inherited_bare(
+        &self,
+        file: &FileFacts,
+        class: &str,
+        method: &str,
+    ) -> Option<Origin>;
 }
 
 /// A declaring file, as the receiver follower reads it.
-struct View<'a> {
-    ctx: FileCtx<'a>,
-    rv: Receivers<'a>,
+pub(super) struct View<'a> {
+    pub(super) ctx: FileCtx<'a>,
+    pub(super) rv: Receivers<'a>,
 }
 
 /// The run-wide lookup, built lazily: nothing is indexed until a
@@ -66,8 +131,8 @@ struct View<'a> {
 pub(super) struct Imported<'a> {
     pass: &'a Pass,
     graph: &'a Graph,
-    facts: &'a [FileFacts],
-    by_file: HashMap<FileId, &'a FileFacts>,
+    pub(super) facts: &'a [FileFacts],
+    pub(super) by_file: HashMap<FileId, &'a FileFacts>,
     records: HashMap<FileId, &'a AuditFileRecord>,
     modix: OnceCell<ModuleIndex<'a>>,
     file_mods: RefCell<HashMap<FileId, Rc<FileModules>>>,
@@ -83,6 +148,12 @@ pub(super) struct Imported<'a> {
     /// Lookups under way, for cycles (`a` re-exports `b`'s, `b` `a`'s).
     active: RefCell<HashSet<(FileId, String)>>,
     hops: Cell<u32>,
+    /// The tree's classes, for the methods they inherit.
+    pub(super) classes: OnceCell<super::classes::Classes>,
+    /// The library class each method called on an in-tree class is
+    /// inherited from; the flag: called through `super`.
+    pub(super) inherited:
+        RefCell<HashMap<(super::classes::ClassKey, String, bool), Option<Origin>>>,
 }
 
 impl<'a> Imported<'a> {
@@ -107,17 +178,19 @@ impl<'a> Imported<'a> {
             packages: OnceCell::new(),
             active: RefCell::new(HashSet::new()),
             hops: Cell::new(0),
+            classes: OnceCell::new(),
+            inherited: RefCell::new(HashMap::new()),
         }
     }
 
-    fn modix(&self) -> &ModuleIndex<'a> {
+    pub(super) fn modix(&self) -> &ModuleIndex<'a> {
         self.modix.get_or_init(|| {
             let _s = cgg_core::profile::span("post::externals::imported-index");
             ModuleIndex::build(self.graph, self.facts, &self.pass.vocab)
         })
     }
 
-    fn file_mods(&self, f: &FileFacts) -> Rc<FileModules> {
+    pub(super) fn file_mods(&self, f: &FileFacts) -> Rc<FileModules> {
         if let Some(m) = self.file_mods.borrow().get(&f.file) {
             return m.clone();
         }
@@ -126,7 +199,7 @@ impl<'a> Imported<'a> {
         m
     }
 
-    fn view(&self, file: FileId) -> Option<Rc<View<'a>>> {
+    pub(super) fn view(&self, file: FileId) -> Option<Rc<View<'a>>> {
         if let Some(v) = self.views.borrow().get(&file) {
             return v.clone();
         }
@@ -149,7 +222,11 @@ impl<'a> Imported<'a> {
 
     /// Run `f` one hop deeper, refusing past [`MAX_HOPS`] or a lookup
     /// already under way.
-    fn hop<T>(&self, key: (FileId, String), f: impl FnOnce() -> Option<T>) -> Option<T> {
+    pub(super) fn hop<T>(
+        &self,
+        key: (FileId, String),
+        f: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
         if self.hops.get() >= MAX_HOPS || !self.active.borrow_mut().insert(key.clone()) {
             return None;
         }
@@ -512,5 +589,68 @@ impl CrossFile for Imported<'_> {
             o.evidence = ExternalEvidence::ImportedReceiver;
             (o, used)
         })
+    }
+
+    fn reads(&self, lang: &str) -> bool {
+        super::classes::reads(lang)
+    }
+
+    fn class(&self, file: &FileFacts, name: &str) -> Option<(FileId, String)> {
+        self.class_named(file, name)
+    }
+
+    fn member(
+        &self,
+        file: &FileFacts,
+        class: &str,
+        at: Option<FileId>,
+        name: &str,
+        called: bool,
+    ) -> Option<Value> {
+        self.class_member(self.class_at(file, class, at)?, name, called)
+    }
+
+    fn declares_fields(&self, file: &FileFacts, class: &str, library: &str) -> bool {
+        self.class_named(file, class)
+            .and_then(|k| self.outside_bases(&k, None, false))
+            .is_none_or(|bases| bases.iter().any(|o| o.library == library))
+    }
+
+    fn function_result(&self, file: &FileFacts, name: &str) -> Option<Value> {
+        self.function_value(file, name)
+    }
+
+    fn inherited(
+        &self,
+        file: &FileFacts,
+        class: &str,
+        at: Option<FileId>,
+        method: &str,
+        bases_only: bool,
+    ) -> Option<Origin> {
+        self.inherited_from(&self.class_at(file, class, at)?, method, bases_only)
+    }
+
+    fn method_at(
+        &self,
+        file: &FileFacts,
+        class: &str,
+        at: Option<FileId>,
+        name: &str,
+    ) -> Option<(FileId, u32)> {
+        self.declared_method(self.class_at(file, class, at)?, name)
+    }
+
+    fn star_function(&self, file: &FileFacts, name: &str) -> Option<(FileId, u32)> {
+        self.star_named(file, name)
+    }
+
+    fn inherited_bare(
+        &self,
+        file: &FileFacts,
+        class: &str,
+        method: &str,
+    ) -> Option<Origin> {
+        self.inherited_in_scope(file, class, method)
     }
 }

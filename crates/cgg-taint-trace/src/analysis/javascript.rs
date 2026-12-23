@@ -39,7 +39,7 @@ pub(super) fn lower(node: Node<'_>) -> Kind {
         "try_statement" => Kind::Try,
         "switch_statement" => Kind::Match,
         "empty_statement" | "import_statement" | "debugger_statement" => Kind::Noop,
-        "identifier" | "shorthand_property_identifier" => Kind::Name,
+        "identifier" | "shorthand_property_identifier" | "this" => Kind::Name,
         "member_expression" => Kind::Field,
         "subscript_expression" => Kind::Index,
         "call_expression" | "new_expression" => Kind::Call,
@@ -294,15 +294,7 @@ pub(super) fn collect_functions(
             let method = node.kind() == "method_definition";
             let name =
                 function_name(node, source).unwrap_or_else(|| "<anonymous>".to_string());
-            let mut specs = node
-                .child_by_field_name("parameters")
-                .map(|parameters| param_specs(parameters, source))
-                .or_else(|| {
-                    node.child_by_field_name("parameter").and_then(|parameter| {
-                        param_spec(parameter, source).map(|spec| vec![spec])
-                    })
-                })
-                .unwrap_or_default();
+            let mut specs = function_specs(node, source);
             if method && class.is_some() {
                 specs.insert(
                     0,
@@ -312,6 +304,7 @@ pub(super) fn collect_functions(
                         default: None,
                         annotation: class.map(str::to_string),
                         pattern: None,
+                        property: false,
                     },
                 );
             }
@@ -370,7 +363,20 @@ fn function_name(node: Node<'_>, source: &[u8]) -> Option<String> {
     }
 }
 
-pub(super) fn param_specs(parameters: Node<'_>, source: &[u8]) -> Vec<ParamSpec> {
+/// A function's parameters; an arrow function may have one without
+/// parentheses (`v => …`).
+pub(super) fn function_specs(function: Node<'_>, source: &[u8]) -> Vec<ParamSpec> {
+    match function.child_by_field_name("parameters") {
+        Some(parameters) => param_specs(parameters, source),
+        None => function
+            .child_by_field_name("parameter")
+            .and_then(|parameter| param_spec(parameter, source))
+            .into_iter()
+            .collect(),
+    }
+}
+
+fn param_specs(parameters: Node<'_>, source: &[u8]) -> Vec<ParamSpec> {
     let mut cursor = parameters.walk();
     parameters
         .named_children(&mut cursor)
@@ -386,6 +392,7 @@ fn param_spec(node: Node<'_>, source: &[u8]) -> Option<ParamSpec> {
         default: None,
         annotation: None,
         pattern: None,
+        property: false,
     };
     match node.kind() {
         "identifier" | "shorthand_property_identifier_pattern" => {
@@ -398,6 +405,13 @@ fn param_spec(node: Node<'_>, source: &[u8]) -> Option<ParamSpec> {
                 .or_else(|| node.named_child(0))
                 .and_then(|inner| param_spec(inner, source))?;
             parameter.annotation = node.child_by_field_name("type").and_then(text);
+            let mut cursor = node.walk();
+            parameter.property = node.children(&mut cursor).any(|child| {
+                matches!(
+                    child.kind(),
+                    "accessibility_modifier" | "override_modifier" | "readonly"
+                )
+            });
             Some(parameter)
         }
         "assignment_pattern" => {
@@ -435,6 +449,7 @@ fn pattern_param(node: Node<'_>) -> ParamSpec {
         default: None,
         annotation: None,
         pattern: Some((node.start_byte(), node.end_byte())),
+        property: false,
     }
 }
 

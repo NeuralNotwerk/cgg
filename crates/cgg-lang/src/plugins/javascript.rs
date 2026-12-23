@@ -652,8 +652,8 @@ impl<'a> JsWalker<'a> {
     /// `http = inject(HttpClient)`, as `this.<field>`
     /// local types of each of the class's own methods, so
     /// `this.repo.find()` is a call typed `Repo`. A field whose type is a
-    /// union of several types, an array, a function or a literal type is
-    /// not recorded.
+    /// union of several types, a function or a literal type is not
+    /// recorded; one of `T[]` is an `Array`.
     fn record_this_fields(&mut self, class: Node, first_def: usize) {
         let Some(body) = class.child_by_field_name("body") else {
             return;
@@ -668,6 +668,10 @@ impl<'a> JsWalker<'a> {
             let raw = std::str::from_utf8(&src[ann.byte_range()]).ok()?;
             let raw = raw.trim_start_matches(':').trim();
             let mut t = cgg_core::declared_type(lang, raw)?.trim();
+            let array = |t: &str| cgg_core::js_array_type(lang, t).map(String::from);
+            if let Some(t) = array(t) {
+                return Some(t);
+            }
             // `Partial<T>`, `Readonly<T>`, `Pick<T, 'a'>`: T's members.
             for _ in 0..4 {
                 let Some((outer, rest)) = t.split_once('<') else {
@@ -678,6 +682,9 @@ impl<'a> JsWalker<'a> {
                 }
                 let inner = rest.strip_suffix('>').unwrap_or(rest);
                 t = inner.split(',').next().unwrap_or(inner).trim();
+            }
+            if let Some(t) = array(t) {
+                return Some(t);
             }
             let t = t.split('<').next().unwrap_or(t).trim();
             let ok = !t.is_empty()

@@ -27,9 +27,10 @@ use super::{
     AnalysisLanguage, CallLiterals, Decorator, EdgeEntry, EdgeRole, Function,
     MAX_DYNAMIC_TARGETS, MAX_TRACE_STEPS, ParamKind, ParamSpec, ParsedFile, Port,
     SanitizerSelector, Selector, TaintFinding, TaintModel, TaintSanitizedFlow, TaintStep,
-    TaintStepSite, access_key, access_root_and_suffix, call_targets, edge_matches,
-    exact_node, first_named, flow::Kind as FlowKind, javascript, param_specs, receivers,
-    reference_targets, response_targets, signature_specs, site_claimed, site_silent,
+    TaintStepSite, access_key, access_root_and_suffix, call_targets, callee_node,
+    callee_span, edge_matches, exact_node, first_named, flow::Kind as FlowKind,
+    javascript, param_specs, receivers, reference_targets, response_targets,
+    signature_specs, site_claimed, site_handed_off, site_silent,
 };
 
 const PYTHON_LANGUAGE: u8 = 1 << 0;
@@ -60,6 +61,12 @@ const MAX_LABELS: usize = 96;
 /// dropping them. It projects to every label of the argument, flattened,
 /// and absorbs any suffix appended to it.
 const ALL_PATH: u32 = u32::MAX;
+/// The bit of a path id that says the label is not the value at the path but
+/// something made of it, or found somewhere below it: it projects as the path
+/// does, but without the `held` labels of the fields there.
+const CUT: u32 = 1;
+/// The id of what is made of the whole parameter.
+const MADE_PATH: u32 = CUT;
 const MAX_FIELDS: usize = 48;
 const MAX_CALLABLES: usize = 8;
 const MAX_TYPES: usize = 4;
@@ -73,6 +80,9 @@ const MAX_MUTATIONS: usize = 256;
 const MAX_PATH_SEGMENTS: usize = 4;
 const MAX_UNIT_PASSES: usize = 12;
 const MAX_OVERRIDES: usize = 16;
+/// Fields an argument a callee stores keeps apart; with more, the object
+/// stored is tainted as a whole.
+const MAX_STORED_FIELDS: usize = 16;
 const MAX_INDEXED: usize = 16;
 const RECEIVER: usize = usize::MAX;
 /// Position of a `**mapping` argument, whose keys are not known statically.
@@ -857,6 +867,12 @@ enum Label {
         /// none did. Nonzero only in the `--report-sanitized` pass, where a
         /// sanitizer marks a label instead of dropping it.
         cut: u16,
+        /// Whether the label came through state one function left for another
+        /// or an object under construction. Such a label stays at its own
+        /// access path: it is dropped where an object is taken as a whole
+        /// ([`Value::all`]), so one tainted option does not taint what an
+        /// application object holding it later gives.
+        held: bool,
     },
     Param {
         index: u16,
@@ -866,6 +882,19 @@ enum Label {
 }
 
 impl Label {
+    fn is_held(&self) -> bool {
+        matches!(self, Self::Real { held: true, .. })
+    }
+
+    /// The label with its `held` mark set to `mark`; a parameter's label has
+    /// none.
+    fn marked(mut self, mark: bool) -> Self {
+        if let Self::Real { held, .. } = &mut self {
+            *held = mark;
+        }
+        self
+    }
+
     /// Integer key with the same order as the derived enum/field order.
     #[inline]
     fn sort_key(self) -> u128 {
@@ -876,12 +905,14 @@ impl Label {
                 state,
                 partner,
                 cut,
+                held,
             } => {
                 (u128::from(rule) << 48)
                     | (u128::from(source) << 32)
                     | (u128::from(cut) << 16)
                     | (u128::from(state) << 8)
-                    | u128::from(partner)
+                    | (u128::from(partner) << 1)
+                    | u128::from(held)
             }
             Self::Param { index, path, ops } => {
                 (1 << 127)
@@ -973,7 +1004,9 @@ pub(super) enum StepKind {
     CallReturn,
     /// A request/response channel handed the handler's reply back.
     Response,
-    /// A callee wrote the value into an argument or the receiver.
+    /// A callee wrote the value into an argument or the receiver, or code
+    /// with no call here did: another method of the class into a field, or
+    /// the module or another function into a global.
     Mutation,
     /// A declared taint-in-taint-out model carried the value.
     Model,
@@ -1059,6 +1092,40 @@ fn witness_root(witness: &Witness) -> Option<Site> {
         }
     }
     fallback
+}
+
+/// Whether the call `step` makes, if any, is one cgg is certain of.
+fn is_certain_step(step: &StepData) -> bool {
+    !matches!(
+        step.binding,
+        Some(Binding::Graph(_, Some(_)) | Binding::Name)
+    )
+}
+
+/// Whether every call hop of `witness` is one [`materialize`] judges certain;
+/// false when it is too large to walk.
+fn is_certain(witness: &Witness) -> bool {
+    let mut stack: Vec<&WitnessNode> = witness.as_deref().into_iter().collect();
+    let mut budget = 4096usize;
+    while let Some(node) = stack.pop() {
+        budget -= 1;
+        if budget == 0 {
+            return false;
+        }
+        match node {
+            WitnessNode::Step(parent, step) => {
+                if !is_certain_step(step) {
+                    return false;
+                }
+                stack.extend(parent.as_deref());
+            }
+            WitnessNode::Concat(prefix, suffix) => {
+                stack.extend(prefix.as_deref());
+                stack.extend(suffix.as_deref());
+            }
+        }
+    }
+    true
 }
 
 /// The trace a witness spells, and whether every call hop on it is
@@ -1174,6 +1241,16 @@ fn is_anywhere(label: &Label) -> bool {
     matches!(label, Label::Param { path: ALL_PATH, .. })
 }
 
+/// Whether the path `id` names no exact place in the parameter.
+fn is_cut(id: u32) -> bool {
+    id != ALL_PATH && id & CUT != 0
+}
+
+/// The path `id` as one that was cut.
+fn cut(id: u32) -> u32 {
+    id | CUT
+}
+
 /// Drops the labels an `ALL_PATH` label in `labels` covers.
 fn drop_covered(labels: &mut Vec<(Label, Witness)>) {
     let groups: Vec<(u16, u32)> = labels
@@ -1217,6 +1294,21 @@ impl Taint {
     }
 
     fn covers(&self, label: &Label) -> bool {
+        if label.is_held() && self.position(&label.marked(false)).is_ok() {
+            return true;
+        }
+        if let Label::Param { index, path, ops } = *label
+            && is_cut(path)
+            && self
+                .position(&Label::Param {
+                    index,
+                    path: path & !CUT,
+                    ops,
+                })
+                .is_ok()
+        {
+            return true;
+        }
         self.1
             && widenable(label)
                 .is_some_and(|(index, ops)| self.position(&anywhere(index, ops)).is_ok())
@@ -1245,6 +1337,16 @@ impl Taint {
             },
         };
         self.0.insert(at, (label, witness()));
+        // The unmarked label, sorted just before, says everything the held
+        // one does.
+        if matches!(label, Label::Real { held: false, .. })
+            && self
+                .0
+                .get(at + 1)
+                .is_some_and(|(next, _)| *next == label.marked(true))
+        {
+            self.0.remove(at + 1);
+        }
         if let Label::Param {
             index,
             path: ALL_PATH,
@@ -1346,7 +1448,11 @@ impl Taint {
                     continue;
                 }
                 fresh += 1;
-                slow |= is_anywhere(label);
+                slow |= is_anywhere(label)
+                    || (matches!(label, Label::Real { .. })
+                        && mine
+                            .peek()
+                            .is_some_and(|(next, _)| *next == label.marked(true)));
             }
         }
         if fresh == 0 {
@@ -1372,6 +1478,31 @@ impl Taint {
         merged.extend(mine);
         self.0 = merged;
         true
+    }
+
+    /// Turns the labels of places in the parameters into labels of what is
+    /// made of them.
+    fn made(&mut self) {
+        let exact = |label: &Label| matches!(label, Label::Param { path, .. } if *path != cut(*path));
+        if !self.0.iter().any(|(label, _)| exact(label)) {
+            return;
+        }
+        for (label, _) in &mut self.0 {
+            if let Label::Param { path, .. } = label {
+                *path = cut(*path);
+            }
+        }
+        self.0.sort_by_key(|(label, _)| label.sort_key());
+        self.0.dedup_by(|later, first| later.0 == first.0);
+        drop_covered(&mut self.0);
+    }
+
+    /// Marks every source's label `held`.
+    fn hold(&mut self) {
+        for (label, _) in &mut self.0 {
+            *label = label.marked(true);
+        }
+        self.0.dedup_by(|later, first| later.0 == first.0);
     }
 
     fn same_labels(&self, other: &Taint) -> bool {
@@ -1405,6 +1536,12 @@ enum Target {
     /// A callable cgg has no body for, known only by its qualified name so
     /// selectors can still match it when it is called through a value.
     External(Rc<str>),
+    /// The `resolve` a `new Promise(executor)` at this byte hands its
+    /// executor: its argument is what the promise yields.
+    Resolve {
+        file: FileId,
+        site: usize,
+    },
 }
 
 /// Class evidence carried in `Value::types`: `Name` is an instance of exactly
@@ -1519,17 +1656,56 @@ impl Value {
     /// Every label the value carries, except what a coroutine only yields
     /// once awaited (the coroutine object itself holds no data) and the
     /// exceptions an exception chains (`str(error)` is its own message).
+    ///
+    /// A `held` label of a field is left out: what is made of the whole object
+    /// is not known to hold that field ([`Value::whole`] keeps it).
     fn all(&self) -> Taint {
+        self.gathered(false)
+    }
+
+    /// `all` with the `held` labels of the fields too: what a sink given the
+    /// object is given.
+    fn whole(&self) -> Taint {
+        self.gathered(true)
+    }
+
+    fn gathered(&self, held: bool) -> Taint {
         let mut out = self.taint.clone();
+        if !held {
+            out.made();
+        }
         for (field, taint) in &self.fields {
-            if ![AWAIT, ".__cause__", ".__context__"]
+            if [AWAIT, ".__cause__", ".__context__"]
                 .iter()
                 .any(|detached| field.starts_with(detached))
             {
+                continue;
+            }
+            // The elements of a list are what the list is made of.
+            let element = field
+                .strip_prefix('[')
+                .and_then(|rest| rest.strip_suffix(']'))
+                .is_some_and(|key| {
+                    key == "*" || key.bytes().all(|byte| byte.is_ascii_digit())
+                });
+            if held || element || !taint.0.iter().any(|(label, _)| label.is_held()) {
                 out.union(taint);
+            } else {
+                let mut taint = taint.clone();
+                taint.retain(|label| !label.is_held());
+                out.union(&taint);
             }
         }
         out
+    }
+
+    /// The value with every source's label marked `held`.
+    fn held(mut self) -> Self {
+        let fields = self.fields.iter_mut().map(|(_, taint)| taint);
+        for taint in std::iter::once(&mut self.taint).chain(fields) {
+            taint.hold();
+        }
+        self
     }
 
     /// `all` plus what awaiting the value would produce, for callees that
@@ -2068,7 +2244,7 @@ fn same_env(left: &Env, right: &Env) -> bool {
 /// each argument's projection along a parameter path once it is asked for.
 struct Actuals<'b> {
     bound: &'b [Option<ArgVal>],
-    projections: FxHashMap<(u16, u32), Taint>,
+    projections: FxHashMap<(u16, u32, bool), Taint>,
 }
 
 #[derive(Clone, Default)]
@@ -2175,6 +2351,9 @@ struct Summary {
     /// It calls something a parameter holds, itself or in a function it
     /// calls: only a caller that knows the argument sees what runs.
     invokes: bool,
+    /// Some `return` yields a tainted value itself, not only an object an
+    /// unresolved call made of one (`Frame::made_by`).
+    plain: bool,
 }
 
 impl Summary {
@@ -2342,7 +2521,9 @@ impl Summary {
     fn absorb(&mut self, other: &Summary) -> bool {
         let invokes = other.invokes && !self.invokes;
         self.invokes |= invokes;
-        let mut changed = invokes | self.ret.join(&other.ret);
+        let plain = other.plain && !self.plain;
+        self.plain |= plain;
+        let mut changed = invokes | plain | self.ret.join(&other.ret);
         for param in &other.widened_mutations {
             changed |= self.widen_mutation_param(*param);
         }
@@ -2370,6 +2551,7 @@ struct SuffixPath {
 
 #[derive(Default)]
 struct Interner {
+    /// Each path has two ids, its own and the `CUT` one after it.
     paths: Vec<Rc<str>>,
     path_keys: FxHashMap<PathKey, u32>,
     path_parts: Vec<PathKey>,
@@ -2389,11 +2571,7 @@ struct Interner {
 impl Interner {
     fn new() -> Self {
         let mut interner = Self::default();
-        let empty = PathKey::default();
-        interner.paths.push(Rc::from(""));
-        interner.path_keys.insert(empty, 0);
-        interner.path_parts.push(empty);
-        interner.path_widened.push(false);
+        interner.intern_path(PathKey::default());
         interner.ops_id(&[]);
         interner
     }
@@ -2441,10 +2619,11 @@ impl Interner {
             written.push_str(&self.segments[*segment as usize]);
         }
         let id = self.paths.len() as u32;
-        self.paths.push(Rc::from(written));
+        let written: Rc<str> = Rc::from(written);
         self.path_keys.insert(key, id);
-        self.path_parts.push(key);
-        self.path_widened.push(false);
+        self.paths.extend([written.clone(), written]);
+        self.path_parts.extend([key, key]);
+        self.path_widened.extend([false, false]);
         id
     }
 
@@ -2458,6 +2637,8 @@ impl Interner {
         if base == ALL_PATH {
             return ALL_PATH;
         }
+        // Below an object, what is made of it reads as the object does.
+        let base = if base == MADE_PATH { 0 } else { base };
         let mut key = self.path_parts[base as usize];
         let available = MAX_PATH_SEGMENTS - usize::from(key.len);
         let suffix = self.suffixes[suffix_id as usize];
@@ -2477,9 +2658,9 @@ impl Interner {
                 ..PathKey::default()
             };
             first.segments[0] = key.segments[0];
-            return self.intern_path(first);
+            return cut(self.intern_path(first));
         }
-        self.intern_path(key)
+        self.intern_path(key) | (base & CUT)
     }
 
     fn ops_id(&mut self, ops: &[Op]) -> u32 {
@@ -2598,7 +2779,7 @@ fn ancestors(key: &str) -> Vec<&str> {
 /// unknown key's; the whole value when `field` is `None`.
 fn field_taint(value: &Value, field: Option<&str>) -> Taint {
     let Some(field) = field else {
-        return value.all();
+        return value.whole();
     };
     let mut out = value.taint.clone();
     for (path, taint) in &value.fields {
@@ -2610,6 +2791,13 @@ fn field_taint(value: &Value, field: Option<&str>) -> Taint {
         }
     }
     out
+}
+
+/// Whether an index segment is a literal string key (`["name"]`).
+fn is_named_key(segment: &str) -> bool {
+    segment
+        .strip_prefix('[')
+        .is_some_and(|key| key.starts_with(['"', '\'']))
 }
 
 fn is_boundary(text: &str, at: usize) -> bool {
@@ -2643,7 +2831,7 @@ fn string_literal(node: Node<'_>, source: &[u8]) -> Option<String> {
     for child in children(node) {
         match child.kind() {
             "interpolation" => return None,
-            "string_content" | "escape_sequence" => {
+            "string_content" | "string_fragment" | "escape_sequence" => {
                 text.push_str(child.utf8_text(source).ok()?);
             }
             _ => {}
@@ -2658,6 +2846,39 @@ fn literal_index(node: Node<'_>, source: &[u8]) -> Option<String> {
         "integer" => node.utf8_text(source).ok().map(|text| format!("[{text}]")),
         _ => None,
     }
+}
+
+/// The parameters of a lambda or a JavaScript function.
+fn closure_specs(
+    node: Node<'_>,
+    source: &[u8],
+    language: AnalysisLanguage,
+) -> Vec<ParamSpec> {
+    if language.is_javascript_family() {
+        return javascript::function_specs(node, source);
+    }
+    node.child_by_field_name("parameters")
+        .map(|parameters| param_specs(parameters, source))
+        .unwrap_or_default()
+}
+
+/// Array methods that run a callback on each element.
+fn runs_on_elements(method: &str) -> bool {
+    matches!(
+        method,
+        "forEach"
+            | "map"
+            | "flatMap"
+            | "filter"
+            | "some"
+            | "every"
+            | "find"
+            | "findIndex"
+            | "findLast"
+            | "findLastIndex"
+            | "reduce"
+            | "reduceRight"
+    )
 }
 
 /// Builtin container and string method names. A same-named method found only
@@ -2748,6 +2969,43 @@ fn is_property(function: &Function) -> bool {
         .decorators
         .iter()
         .any(|decorator| decorator.text.ends_with("property"))
+}
+
+/// The `get` accessors of JavaScript classes, by property name. Classes
+/// are not modelled there, so a read is answered by name.
+fn javascript_getters<'a>(
+    graph: &'a Graph,
+    files: &'a HashMap<FileId, ParsedFile>,
+    functions: &HashMap<CallableId, Function>,
+) -> HashMap<&'a str, Vec<CallableId>> {
+    let mut getters: HashMap<&str, Vec<CallableId>> = HashMap::new();
+    let mut written: HashSet<&[u8]> = HashSet::new();
+    let mut methods: Vec<&Function> = functions
+        .values()
+        .filter(|function| is_method(function))
+        .filter(|function| files[&function.file].language.is_javascript_family())
+        .collect();
+    methods.sort_by_key(|function| (function.file, function.start));
+    for function in methods {
+        let file = &files[&function.file];
+        // `get` follows modifiers only, before the name.
+        let text = &file.source[function.start..function.end];
+        let head = text.split(|byte| *byte == b'(').next().unwrap_or(text);
+        // Accessors written alike answer alike.
+        if head
+            .split(|byte| byte.is_ascii_whitespace())
+            .rev()
+            .skip(1)
+            .any(|word| word == b"get")
+            && written.insert(text)
+        {
+            getters
+                .entry(graph.callables[&function.id].simple_name.as_str())
+                .or_default()
+                .push(function.id);
+        }
+    }
+    getters
 }
 
 fn is_method(function: &Function) -> bool {
@@ -3053,9 +3311,100 @@ fn collect_classes(node: Node<'_>, source: &[u8], out: &mut HashMap<String, Clas
 
 struct Module {
     name: Rc<str>,
-    globals: HashSet<String>,
+    globals: BTreeSet<String>,
     functions: HashMap<String, CallableId>,
     imports: HashMap<String, String>,
+    /// Names a plain Python `import` binds, with the module each denotes.
+    modules: HashMap<String, String>,
+}
+
+/// The top-level names of a JavaScript or TypeScript file: its functions
+/// (declared, or held by a declarator), and every other variable.
+fn build_js_module(
+    file_id: FileId,
+    file: &ParsedFile,
+    by_start: &HashMap<(FileId, usize), CallableId>,
+) -> Module {
+    fn names(pattern: Node<'_>, source: &[u8], out: &mut BTreeSet<String>) {
+        match pattern.kind() {
+            "identifier" | "shorthand_property_identifier_pattern" => {
+                out.extend(pattern.utf8_text(source).ok().map(str::to_string));
+            }
+            "pair_pattern" => {
+                if let Some(value) = pattern.child_by_field_name("value") {
+                    names(value, source, out);
+                }
+            }
+            "assignment_pattern" | "object_assignment_pattern" => {
+                if let Some(left) = pattern.child_by_field_name("left") {
+                    names(left, source, out);
+                }
+            }
+            "object_pattern" | "array_pattern" | "rest_pattern" => {
+                for part in children(pattern) {
+                    names(part, source, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let source = &file.source;
+    let mut globals = BTreeSet::new();
+    let mut functions = HashMap::new();
+    for statement in children(file.tree.root_node()) {
+        let statement = statement
+            .child_by_field_name("declaration")
+            .filter(|_| statement.kind() == "export_statement")
+            .unwrap_or(statement);
+        match statement.kind() {
+            "function_declaration" | "generator_function_declaration" => {
+                if let Some(name) = statement
+                    .child_by_field_name("name")
+                    .and_then(|name| name.utf8_text(source).ok())
+                    && let Some(id) = by_start.get(&(file_id, statement.start_byte()))
+                {
+                    functions.insert(name.to_string(), *id);
+                }
+            }
+            "lexical_declaration" | "variable_declaration" => {
+                for declarator in children(statement) {
+                    let Some(name) = declarator.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let held = declarator
+                        .child_by_field_name("value")
+                        .filter(|value| {
+                            matches!(
+                                value.kind(),
+                                "arrow_function"
+                                    | "function_expression"
+                                    | "function"
+                                    | "generator_function"
+                            )
+                        })
+                        .and_then(|value| by_start.get(&(file_id, value.start_byte())));
+                    match (held, name.utf8_text(source)) {
+                        (Some(id), Ok(name)) => {
+                            functions.insert(name.to_string(), *id);
+                        }
+                        _ => names(name, source, &mut globals),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let name = Path::new(&file.path)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("module");
+    Module {
+        name: Rc::from(name),
+        globals,
+        functions,
+        imports: HashMap::new(),
+        modules: HashMap::new(),
+    }
 }
 
 fn build_module(
@@ -3064,11 +3413,15 @@ fn build_module(
     file: &ParsedFile,
     by_start: &HashMap<(FileId, usize), CallableId>,
 ) -> Module {
+    if file.language.is_javascript_family() {
+        return build_js_module(file_id, file, by_start);
+    }
     let source = &file.source;
-    let mut globals = HashSet::new();
+    let mut globals = BTreeSet::new();
     let mut functions = HashMap::new();
     let mut imports = HashMap::new();
-    fn targets(node: Node<'_>, source: &[u8], out: &mut HashSet<String>) {
+    let mut modules = HashMap::new();
+    fn targets(node: Node<'_>, source: &[u8], out: &mut BTreeSet<String>) {
         match node.kind() {
             "identifier" => {
                 if let Ok(name) = node.utf8_text(source) {
@@ -3083,7 +3436,7 @@ fn build_module(
             _ => {}
         }
     }
-    fn assignment(node: Node<'_>, source: &[u8], out: &mut HashSet<String>) {
+    fn assignment(node: Node<'_>, source: &[u8], out: &mut BTreeSet<String>) {
         if let Some(left) = node.child_by_field_name("left") {
             targets(left, source, out);
         }
@@ -3116,6 +3469,26 @@ fn build_module(
                     && let Some(id) = by_start.get(&(file_id, definition.start_byte()))
                 {
                     functions.insert(name.to_string(), *id);
+                }
+            }
+            "import_statement" => {
+                for name in children(child) {
+                    let text = |node: Option<Node<'_>>| {
+                        node.and_then(|node| node.utf8_text(source).ok())
+                    };
+                    let (dotted, bound) = if name.kind() == "aliased_import" {
+                        (
+                            text(name.child_by_field_name("name")),
+                            text(name.child_by_field_name("alias")),
+                        )
+                    } else {
+                        // `import a.b` binds `a`, through which `a.b.X` reads.
+                        let root = text(Some(name)).and_then(|t| t.split('.').next());
+                        (root, root)
+                    };
+                    if let (Some(dotted), Some(bound)) = (dotted, bound) {
+                        modules.insert(bound.to_string(), dotted.to_string());
+                    }
                 }
             }
             "import_from_statement" => {
@@ -3172,7 +3545,130 @@ fn build_module(
         globals,
         functions,
         imports,
+        modules,
     }
+}
+
+/// Whether a syntax kind is a JavaScript-family function.
+fn is_js_function(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function_declaration"
+            | "generator_function_declaration"
+            | "method_definition"
+            | "function_expression"
+            | "function"
+            | "generator_function"
+            | "arrow_function"
+    )
+}
+
+/// Container methods that store an argument in their receiver
+/// ([`Frame::container_call`]).
+fn stores_argument(method: &str) -> bool {
+    matches!(
+        method,
+        "append"
+            | "add"
+            | "appendleft"
+            | "insert"
+            | "push"
+            | "put"
+            | "extend"
+            | "update"
+            | "setdefault"
+    )
+}
+
+/// Whether `node`, or the longest access path it starts (`node.a[k].b`), is
+/// written: assigned, bound by a pattern, or the receiver of a container
+/// method that stores its argument.
+fn is_written(node: Node<'_>, language: AnalysisLanguage, source: &[u8]) -> bool {
+    let mut top = node;
+    while let Some(parent) = top.parent() {
+        let holds = |field| parent.child_by_field_name(field) == Some(top);
+        match language.lower(parent) {
+            FlowKind::Field if holds("object") => {
+                let method = parent
+                    .child_by_field_name("attribute")
+                    .or_else(|| parent.child_by_field_name("property"))
+                    .and_then(|name| name.utf8_text(source).ok());
+                if method.is_some_and(stores_argument)
+                    && parent.parent().is_some_and(|call| {
+                        language.lower(call) == FlowKind::Call
+                            && callee_node(call) == Some(parent)
+                    })
+                {
+                    return true;
+                }
+                top = parent;
+            }
+            FlowKind::Index if holds("value") || holds("object") => top = parent,
+            FlowKind::Tuple | FlowKind::List | FlowKind::DictPattern => top = parent,
+            FlowKind::Assign | FlowKind::Augment => return holds("left"),
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The name under which the fields of the class starting at byte `start`
+/// are held in `Engine::globals`. Never an identifier.
+fn class_state(start: usize) -> String {
+    format!("\u{2}class@{start}")
+}
+
+/// Whether an unresolved call of `written` yields its argument in another
+/// form, rather than an object made with it.
+fn yields_its_argument(written: &str, javascript: bool) -> bool {
+    if javascript {
+        matches!(
+            written,
+            "String"
+                | "Number"
+                | "Buffer.from"
+                | "JSON.parse"
+                | "JSON.stringify"
+                | "Object.assign"
+                | "decodeURIComponent"
+                | "encodeURIComponent"
+                | "path.join"
+                | "path.resolve"
+                | "structuredClone"
+        )
+    } else {
+        matches!(
+            written,
+            "str"
+                | "bytes"
+                | "int"
+                | "float"
+                | "list"
+                | "tuple"
+                | "set"
+                | "dict"
+                | "sorted"
+                | "re.sub"
+                | "json.loads"
+                | "json.dumps"
+                | "copy.copy"
+                | "copy.deepcopy"
+        ) || written.starts_with("os.path.")
+    }
+}
+
+/// `value` with only the labels a source put there: a parameter's label
+/// means nothing outside the unit it belongs to.
+fn real_only(mut value: Value) -> Value {
+    let real = |label: &Label| matches!(label, Label::Real { .. });
+    value.taint.retain(real);
+    for (_, taint) in &mut value.fields {
+        taint.retain(real);
+    }
+    value.fields.retain(|(_, taint)| !taint.is_empty());
+    value.types.clear();
+    value.callables.clear();
+    value
 }
 
 // ---------------------------------------------------------------------------
@@ -3274,6 +3770,24 @@ struct Engine<'a> {
     temp: Cell<u32>,
     /// Whether an `async def` returns a coroutine (it has no `yield`).
     coroutines: RefCell<HashMap<CallableId, Option<Deferred>>>,
+    /// Python files by the last segment of their dotted path, with that path.
+    module_files: HashMap<String, Vec<(FileId, String)>>,
+    /// Where the class of each method starts: a class is known by its place,
+    /// because names repeat.
+    class_starts: RefCell<HashMap<CallableId, usize>>,
+    /// JavaScript `get` accessors by the property they answer.
+    getters: HashMap<&'a str, Vec<CallableId>>,
+    /// Units that are JavaScript function expressions, arrows included.
+    js_closures: RefCell<HashSet<CallableId>>,
+    /// Callables stored under a key of a module-level mapping, by the
+    /// mapping's file and name, then the key as an access segment.
+    registries: RefCell<HashMap<(FileId, String), BTreeMap<String, Value>>>,
+    /// Units that put a source's label in state others read, and the
+    /// functions each registered in a mapping.
+    state_writers: RefCell<HashSet<Unit>>,
+    registrars: RefCell<HashMap<Unit, Vec<CallableId>>>,
+    /// What the `resolve` of each promise now being constructed was given.
+    promises: RefCell<HashMap<(FileId, usize), Value>>,
 }
 
 /// What receiver sources put on one method's receiver: request data in
@@ -3303,9 +3817,22 @@ struct Slice {
     /// `(module, function)` pairs where the module's own code uses the
     /// function as a value, not only as a call's callee.
     held_by_module: HashSet<(usize, usize)>,
+    /// The units that read a piece of state each unit writes.
+    state_readers: HashMap<usize, Vec<usize>>,
 }
 
 impl Slice {
+    /// The needed units that read state `unit` writes.
+    fn readers(&self, unit: Unit) -> Vec<Unit> {
+        let Some(start) = self.position(unit) else {
+            return Vec::new();
+        };
+        let readers = self.state_readers.get(&start).into_iter().flatten();
+        let mut out = self.kept(readers.copied(), start);
+        out.dedup();
+        out
+    }
+
     fn position(&self, unit: Unit) -> Option<usize> {
         self.units.binary_search(&unit).ok()
     }
@@ -3408,6 +3935,30 @@ impl Slice {
     }
 }
 
+/// A Python file's path as the dotted name it is imported by from the root.
+fn python_module_path(path: &str) -> String {
+    let path = path.strip_suffix(".py").unwrap_or(path);
+    let path = path.strip_suffix("/__init__").unwrap_or(path);
+    path.trim_start_matches("./").replace('/', ".")
+}
+
+fn python_module_files(
+    files: &HashMap<FileId, ParsedFile>,
+) -> HashMap<String, Vec<(FileId, String)>> {
+    let mut out: HashMap<String, Vec<(FileId, String)>> = HashMap::new();
+    for (id, file) in files {
+        if file.language == AnalysisLanguage::Python {
+            let dotted = python_module_path(&file.path);
+            let last = dotted.rsplit('.').next().unwrap_or(&dotted).to_string();
+            out.entry(last).or_default().push((*id, dotted));
+        }
+    }
+    for named in out.values_mut() {
+        named.sort_unstable();
+    }
+    out
+}
+
 /// A method Python calls with no attribute naming it (`C(…)`, `a + b`,
 /// `with x`, `for y in x`).
 fn is_implicit(method: &str) -> bool {
@@ -3491,6 +4042,8 @@ pub(super) fn run(
     let mut carrying: HashSet<Unit> = HashSet::new();
     let mut released: HashSet<Unit> = HashSet::new();
     let mut exposed: HashSet<Unit> = HashSet::new();
+    // Units whose state brought in its readers.
+    let mut published: HashSet<Unit> = HashSet::new();
     // A fixed budget replaces the per-unit one only in tests
     // (`TraceOptions::unit_pass_budget`), to make a run fall short of its
     // fixed point on a small fixture.
@@ -3546,6 +4099,12 @@ pub(super) fn run(
         );
         if carries {
             carrying.insert(unit);
+        }
+        // State a unit left is read by those naming it, not by its callers.
+        let left = engine.state_writers.borrow().contains(&unit)
+            || engine.registers_carrier(unit);
+        if left && published.insert(unit) {
+            found.extend(engine.activate(&slice.readers(unit), &slice));
         }
         // A caller returning the function itself releases the label its call
         // yields, so each release is passed on to callers already analysed.
@@ -3690,6 +4249,20 @@ fn is_public_api(graph: &Graph, function: &Function) -> bool {
             segment.starts_with('_')
                 && !(segment.starts_with("__") && segment.ends_with("__"))
         })
+}
+
+/// The links of `forward`, sorted and deduplicated there, the other way
+/// round.
+fn inverted(forward: &mut [Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut backward: Vec<Vec<usize>> = vec![Vec::new(); forward.len()];
+    for (from, targets) in forward.iter_mut().enumerate() {
+        targets.sort_unstable();
+        targets.dedup();
+        for &to in targets.iter() {
+            backward[to].push(from);
+        }
+    }
+    backward
 }
 
 /// Every node reachable from the `seeds` along `forward`.
@@ -3879,6 +4452,117 @@ impl<'a> Engine<'a> {
             sanitized: RefCell::new(Vec::new()),
             sanitized_keys: RefCell::new(HashSet::new()),
             temp: Cell::new(0),
+            module_files: python_module_files(files),
+            class_starts: RefCell::new(HashMap::new()),
+            getters: javascript_getters(graph, files, functions),
+            js_closures: RefCell::new(HashSet::new()),
+            registries: RefCell::new(HashMap::new()),
+            state_writers: RefCell::new(HashSet::new()),
+            registrars: RefCell::new(HashMap::new()),
+            promises: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// The function a closure at `node` is written in: the nearest one
+    /// around it the graph holds, `None` in the module's own code.
+    fn owner_of(&self, file: FileId, node: Node<'_>) -> Option<CallableId> {
+        let mut current = node.parent();
+        while let Some(node) = current {
+            if (matches!(node.kind(), "function_definition" | "lambda")
+                || is_js_function(node.kind()))
+                && let Some(id) = self.by_start.get(&(file, node.start_byte()))
+            {
+                return Some(*id);
+            }
+            current = node.parent();
+        }
+        None
+    }
+
+    /// The module-level name of another Python file that `key`, an access
+    /// path rooted at a name `file` imports, denotes, and what is left of
+    /// the path below it. `None` unless exactly one file of the tree can be
+    /// the module.
+    fn state_slot(&self, file: FileId, key: &str) -> Option<(FileId, String, String)> {
+        let (root, suffix) = access_root_and_suffix(key);
+        let module = self.modules.get(&file)?;
+        let mut dotted = module
+            .imports
+            .get(root)
+            .or_else(|| module.modules.get(root))?
+            .clone();
+        let mut rest = suffix;
+        loop {
+            if let Some((of, name)) = dotted.rsplit_once('.')
+                && let Some(owner) = self.module_file(file, of)
+                && self.modules[&owner].globals.contains(name)
+            {
+                return Some((owner, name.to_string(), rest.to_string()));
+            }
+            let next = path_segments(rest).first().copied()?;
+            if !next.starts_with('.') || next == ".*" {
+                return None;
+            }
+            dotted.push_str(next);
+            rest = &rest[next.len()..];
+        }
+    }
+
+    /// The one file `dotted` names as seen from `from`: a path ending in it,
+    /// preferring one beside `from` (a relative import's dots are not kept).
+    fn module_file(&self, from: FileId, dotted: &str) -> Option<FileId> {
+        let last = dotted.rsplit('.').next()?;
+        let named: Vec<&(FileId, String)> = self
+            .module_files
+            .get(last)?
+            .iter()
+            .filter(|(_, path)| {
+                path.strip_suffix(dotted)
+                    .is_some_and(|before| before.is_empty() || before.ends_with('.'))
+            })
+            .collect();
+        if let [only] = named.as_slice() {
+            return Some(only.0);
+        }
+        let here = python_module_path(&self.files[&from].path);
+        let package = here.rsplit_once('.').map_or("", |(package, _)| package);
+        let beside = if package.is_empty() {
+            dotted.to_string()
+        } else {
+            format!("{package}.{dotted}")
+        };
+        named
+            .iter()
+            .find(|(_, path)| *path == beside)
+            .map(|(id, _)| *id)
+    }
+
+    /// Holds a source's labels `value` carries under `name` of `file`'s
+    /// state, for the units that read it.
+    ///
+    /// A label that came over a call cgg is not certain of is left out: state
+    /// multiplies what one wrong edge brings by every reader.
+    fn hold_state(&self, unit: Unit, file: FileId, name: &str, value: Value) {
+        let mut value = real_only(value);
+        value.taint.0.retain(|(_, witness)| is_certain(witness));
+        for (_, taint) in &mut value.fields {
+            taint.0.retain(|(_, witness)| is_certain(witness));
+        }
+        value.fields.retain(|(_, taint)| !taint.is_empty());
+        if value.is_clean() {
+            return;
+        }
+        self.state_writers.borrow_mut().insert(unit);
+        let changed = self
+            .globals
+            .borrow_mut()
+            .entry((file, name.to_string()))
+            .or_default()
+            .join(&value);
+        if changed {
+            self.changed_globals
+                .borrow_mut()
+                .push((file, name.to_string()));
         }
     }
 
@@ -3991,6 +4675,15 @@ impl<'a> Engine<'a> {
         })
     }
 
+    /// Whether `unit` stored in a mapping a function a source's label comes
+    /// out of.
+    fn registers_carrier(&self, unit: Unit) -> bool {
+        self.registrars
+            .borrow()
+            .get(&unit)
+            .is_some_and(|held| held.iter().any(|id| self.carriers.borrow().contains(id)))
+    }
+
     /// Whether a label `unit` met can come out of it to its callers.
     fn releases(&self, unit: Unit, carries: bool) -> bool {
         match unit {
@@ -3999,9 +4692,7 @@ impl<'a> Engine<'a> {
             Unit::Function(id)
                 if carries
                     && (self.functions[&id].parent.is_some()
-                        || self.files[&self.functions[&id].file]
-                            .language
-                            .is_javascript_family()) =>
+                        || self.js_closures.borrow().contains(&id)) =>
             {
                 true
             }
@@ -4046,6 +4737,7 @@ impl<'a> Engine<'a> {
             state,
             partner,
             cut,
+            held,
         } = label
         else {
             return Some(label);
@@ -4060,6 +4752,7 @@ impl<'a> Engine<'a> {
                 state: state + 1,
                 partner,
                 cut,
+                held,
             }),
             Op::Sanitize(sanitizer) => {
                 let stops = self.rules.sanitizers[usize::from(sanitizer)]
@@ -4086,6 +4779,7 @@ impl<'a> Engine<'a> {
                         state,
                         partner,
                         cut: sanitizer + 1,
+                        held,
                     })
                 } else {
                     Some(label)
@@ -4254,9 +4948,9 @@ impl<'a> Engine<'a> {
         shared
     }
 
-    /// Records the class and callable evidence of a module-global write. Like
-    /// Pysa, taint does not flow between functions through module state; a
-    /// global write only matters to `global:` sinks at the writing site.
+    /// Records the class and callable evidence of a module-global write. The
+    /// taint a name is left with is recorded once its writer ends
+    /// (`Frame::publish_state`), so a value sanitized in place is not.
     fn write_global(&self, file: FileId, key: &str, value: &Value) {
         let (root, suffix) = access_root_and_suffix(key);
         if !suffix.is_empty() || (value.types.is_empty() && value.callables.is_empty()) {
@@ -4373,6 +5067,9 @@ impl<'a> Engine<'a> {
             );
         }
         let mut attribute_users: HashMap<String, Vec<usize>> = HashMap::new();
+        // Units reading and writing each piece of state: a module's name, or
+        // a field of a class's own object.
+        let mut state_users: HashMap<(FileId, String), [Vec<usize>; 2]> = HashMap::new();
         let mut held_by_module = HashSet::new();
         let mut own_methods: HashMap<&str, HashMap<&str, Vec<CallableId>>> =
             HashMap::new();
@@ -4484,7 +5181,42 @@ impl<'a> Engine<'a> {
                 Unit::Function(id) => is_classmethod(&self.functions[id]),
                 Unit::Module(_) => false,
             };
+            if let Unit::Function(id) = unit
+                && file.language.is_javascript_family()
+                && file.language.lower(node) == FlowKind::Closure
+            {
+                self.js_closures.borrow_mut().insert(*id);
+            }
             let mut writes_globals = false;
+            let mut state: Vec<(FileId, String, bool)> = Vec::new();
+            let mut registry_files: Vec<FileId> = Vec::new();
+            // The receiver's name and the class whose fields it holds.
+            let receiver = match unit {
+                Unit::Function(id) if is_method(&self.functions[id]) => {
+                    let mut around = node.parent();
+                    while let Some(parent) = around
+                        && !matches!(
+                            parent.kind(),
+                            "class_definition"
+                                | "class_declaration"
+                                | "class"
+                                | "abstract_class_declaration"
+                        )
+                    {
+                        around = parent.parent();
+                    }
+                    around.map(|class| {
+                        self.class_starts
+                            .borrow_mut()
+                            .insert(*id, class.start_byte());
+                        (
+                            self.functions[id].specs[0].name.as_str(),
+                            class_state(class.start_byte()),
+                        )
+                    })
+                }
+                _ => None,
+            };
             let mut is_source = false;
             let mut is_sink = false;
             // A closure the graph holds no callable for is this unit's code.
@@ -4493,7 +5225,14 @@ impl<'a> Engine<'a> {
             };
             scan_unit(node, is_module, file.language, &is_unit, &mut |candidate| {
                 match candidate.kind() {
-                    "global_statement" => writes_globals = true,
+                    "global_statement" => {
+                        writes_globals = true;
+                        for name in children(candidate) {
+                            if let Ok(name) = name.utf8_text(&file.source) {
+                                state.push((file_id, name.to_string(), true));
+                            }
+                        }
+                    }
                     // A declared class: a subclass may be the value's.
                     "type" => class_links.extend(
                         candidate
@@ -4507,8 +5246,7 @@ impl<'a> Engine<'a> {
                 }
                 match file.language.lower(candidate) {
                     FlowKind::Call => {
-                        let Some(callee) = candidate.child_by_field_name("function")
-                        else {
+                        let Some(callee) = callee_node(candidate) else {
                             return;
                         };
                         let written = callee
@@ -4563,13 +5301,34 @@ impl<'a> Engine<'a> {
                         if file.language.lower(candidate) == FlowKind::Name
                             && let Ok(name) = candidate.utf8_text(&file.source)
                         {
-                            if !is_module && module.globals.contains(name) {
-                                links.push(Unit::Module(file_id));
+                            if module.globals.contains(name) {
+                                if !is_module {
+                                    links.push(Unit::Module(file_id));
+                                }
+                                let written =
+                                    is_written(candidate, file.language, &file.source);
+                                state.push((file_id, name.to_string(), written));
+                                if written
+                                    && !is_module
+                                    && file.language == AnalysisLanguage::Python
+                                {
+                                    registry_files.push(file_id);
+                                }
+                            } else if (module.imports.contains_key(name)
+                                || module.modules.contains_key(name))
+                                && let Some((owner, name, _)) = self
+                                    .state_slot(file_id, &written_path(candidate, file))
+                            {
+                                let written =
+                                    is_written(candidate, file.language, &file.source);
+                                state.push((owner, name, written));
+                                if written {
+                                    registry_files.push(owner);
+                                }
                             }
                             let called = candidate.parent().is_some_and(|parent| {
                                 file.language.lower(parent) == FlowKind::Call
-                                    && parent.child_by_field_name("function")
-                                        == Some(candidate)
+                                    && callee_node(parent) == Some(candidate)
                             });
                             for target in self.resolve_reference(file_id, name).iter() {
                                 links.push(Unit::Function(*target));
@@ -4636,6 +5395,19 @@ impl<'a> Engine<'a> {
                             && let Ok(name) = attribute.utf8_text(&file.source)
                         {
                             attributes.insert(name);
+                            if let Some((receiver, class)) = &receiver
+                                && candidate.child_by_field_name("object").is_some_and(
+                                    |object| {
+                                        object.utf8_text(&file.source) == Ok(receiver)
+                                    },
+                                )
+                            {
+                                state.push((
+                                    file_id,
+                                    format!("{class}.{name}"),
+                                    is_written(candidate, file.language, &file.source),
+                                ));
+                            }
                             own_class |= name == "__class__";
                             class_links.extend(class_nodes.get(name));
                             let ids = self
@@ -4779,23 +5551,59 @@ impl<'a> Engine<'a> {
                     .or_default()
                     .push(*unit);
             }
+            registry_files.sort_unstable();
+            registry_files.dedup();
+            for owner in registry_files {
+                let mut writers = self.global_writers.borrow_mut();
+                let writers = writers.entry(owner).or_default();
+                if !writers.contains(unit) {
+                    writers.push(*unit);
+                }
+            }
+            if is_module && file.language.is_javascript_family() {
+                // A JavaScript module declares its names.
+                state.extend(
+                    module
+                        .globals
+                        .iter()
+                        .map(|name| (file_id, name.clone(), true)),
+                );
+            }
+            state.sort_unstable();
+            state.dedup();
+            for (owner, name, written) in state {
+                state_users.entry((owner, name)).or_default()[usize::from(written)]
+                    .push(position);
+            }
             forward[position].extend(class_links);
             forward[position]
                 .extend(links.iter().filter_map(|link| index.get(link)).copied());
         }
 
-        let mut backward: Vec<Vec<usize>> = vec![Vec::new(); nodes];
-        for (from, targets) in forward.iter_mut().enumerate() {
-            targets.sort_unstable();
-            targets.dedup();
-            for &to in targets.iter() {
-                backward[to].push(from);
+        // What reads a piece of state depends on what writes it.
+        let mut state_readers: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut linked = forward.clone();
+        for [readers, writers] in state_users.values() {
+            for writer in writers {
+                state_readers
+                    .entry(*writer)
+                    .or_default()
+                    .extend(readers.iter().copied());
+            }
+            for &reader in readers {
+                linked[reader]
+                    .extend(writers.iter().copied().filter(|writer| *writer != reader));
             }
         }
-        let above_source = reachable(&backward, source.clone());
-        let above_sink = reachable(&backward, sink);
+
+        let backward = inverted(&mut forward);
+        // State links decide what is worth analysing, but who reads a unit's
+        // state is not among its callers.
+        let linked_back = inverted(&mut linked);
+        let above_source = reachable(&linked_back, source.clone());
+        let above_sink = reachable(&linked_back, sink);
         let needed = reachable(
-            &forward,
+            &linked,
             above_source
                 .iter()
                 .zip(&above_sink)
@@ -4810,6 +5618,7 @@ impl<'a> Engine<'a> {
             needed,
             attribute_users,
             held_by_module,
+            state_readers,
         }
     }
 
@@ -4857,6 +5666,7 @@ impl<'a> Engine<'a> {
                     widened_mutations: frame.out.widened_mutations,
                     hits: frame.out.hits,
                     invokes: self.invokes.get(),
+                    plain: frame.plain,
                 }
             }
             Unit::Module(file_id) => {
@@ -4876,10 +5686,36 @@ impl<'a> Engine<'a> {
                         frame.exec(child);
                     }
                 }
+                if self.carried.get() {
+                    let javascript = file.language.is_javascript_family();
+                    for name in &module.globals {
+                        // The result of a call only (see `made_by`).
+                        if javascript && frame.given.get(name).is_some_and(|built| *built)
+                        {
+                            continue;
+                        }
+                        if let Some(value) = frame.lookup(name) {
+                            self.hold_state(unit, file_id, name, value);
+                        }
+                    }
+                }
                 Summary::default()
             }
         }
     }
+}
+
+/// The attribute path starting at the name `root` (`reg.TABLE` of
+/// `reg.TABLE["k"]`), no further than its first index.
+fn written_path(root: Node<'_>, file: &ParsedFile) -> String {
+    let mut top = root;
+    while let Some(parent) = top.parent()
+        && file.language.lower(parent) == FlowKind::Field
+        && parent.child_by_field_name("object") == Some(top)
+    {
+        top = parent;
+    }
+    access_key(file.language, top, &file.source).unwrap_or_default()
 }
 
 /// The paths a JavaScript or TypeScript object pattern reads off `value`,
@@ -5071,7 +5907,7 @@ struct Frame<'e, 'a> {
     returns: Value,
     depth: usize,
     stack: Vec<CallableId>,
-    declared_globals: HashSet<String>,
+    declared_globals: BTreeSet<String>,
     nonlocals: HashSet<String>,
     assigned: HashSet<String>,
     written: BTreeSet<String>,
@@ -5105,6 +5941,15 @@ struct Frame<'e, 'a> {
     /// (`TaintStep::binding`); a target not listed was resolved by the
     /// tracer itself.
     bindings: Vec<(CallableId, Binding)>,
+    /// Receiver fields `seed_fields` filled and this frame has not written.
+    seeded: HashSet<String>,
+    /// The paths this frame assigns by name, and whether every assignment
+    /// so far gave one an object some unresolved call built (`made_by`).
+    given: HashMap<String, bool>,
+    /// The last unresolved call whose arguments were tainted.
+    maker: Option<usize>,
+    /// `Summary::plain`.
+    plain: bool,
     /// Names this frame to the cap recorder while it lives.
     _caps: CapGuard,
 }
@@ -5146,7 +5991,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             returns: Value::default(),
             depth,
             stack: Vec::new(),
-            declared_globals: HashSet::new(),
+            declared_globals: BTreeSet::new(),
             nonlocals: HashSet::new(),
             assigned: HashSet::new(),
             written: BTreeSet::new(),
@@ -5162,6 +6007,10 @@ impl<'e, 'a> Frame<'e, 'a> {
             site: None,
             origins: Vec::new(),
             bindings: Vec::new(),
+            seeded: HashSet::new(),
+            given: HashMap::new(),
+            maker: None,
+            plain: false,
             _caps: caps,
         }
     }
@@ -5199,10 +6048,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         let Some(caller) = self.function else {
             return Vec::new();
         };
-        let callee_span = call
-            .child_by_field_name("function")
-            .map(|node| node.start_byte()..node.end_byte())
-            .unwrap_or_else(|| call.start_byte()..call.end_byte());
+        let callee_span = callee_span(call);
         let call_span = call.start_byte()..call.end_byte();
         targets
             .iter()
@@ -5353,6 +6199,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                             state: 0,
                             partner: *partner,
                             cut: 0,
+                            held: false,
                         },
                         witness_step(&None, &step),
                     );
@@ -5364,6 +6211,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             if index == 0
                 && let Some(class) = &function.class
                 && is_method(function)
+                && self.file.language == AnalysisLanguage::Python
             {
                 let kind = if is_classmethod(function) {
                     format!("class:{class}+")
@@ -5396,14 +6244,115 @@ impl<'e, 'a> Frame<'e, 'a> {
                             state: 0,
                             partner: *partner,
                             cut: 0,
+                            held: false,
                         },
                         witness_step(&None, &step),
                     );
                 }
             }
         }
+        self.seed_fields(function, line);
         self.seed_defaults(function, &vec![false; function.specs.len()]);
         self.bind_param_patterns(function.file, &function.specs, line);
+        self.bind_param_properties(&function.specs, line);
+    }
+
+    /// Puts on a method's receiver what a source left in its fields through
+    /// the class's other methods: whoever calls them, in whatever order, is
+    /// not known here. A constructor's object is fresh and has none.
+    fn seed_fields(&mut self, function: &'a Function, line: u32) {
+        let Some(start) = self.e.class_starts.borrow().get(&function.id).copied() else {
+            return;
+        };
+        if matches!(
+            self.e.graph.callables[&function.id].simple_name.as_str(),
+            "__init__" | "__new__" | "constructor"
+        ) {
+            return;
+        }
+        let state = (function.file, class_state(start));
+        self.e
+            .deps
+            .borrow_mut()
+            .entry(Dep::Global(state.0, state.1.clone()))
+            .or_default()
+            .insert(self.unit);
+        let Some(held) = self.e.globals.borrow().get(&state).cloned() else {
+            return;
+        };
+        let receiver = &function.specs[0].name;
+        for (field, taint) in &held.fields {
+            let key = format!("{receiver}{field}");
+            let step = self.call_step(
+                line,
+                StepKind::Mutation,
+                None,
+                format!("{key} set by another method"),
+            );
+            self.e.carried.set(true);
+            let slot = self.env.entry(key.clone()).or_default();
+            let mut taint = taint.with_step(&step);
+            taint.hold();
+            slot.taint.union(&taint);
+            self.seeded.insert(key);
+        }
+    }
+
+    /// Records what a source leaves in state other units read when this one
+    /// ends: the receiver's fields and the names declared `global`.
+    fn publish_state(&mut self) {
+        if !self.owner || !self.e.carried.get() {
+            return;
+        }
+        let Some(function) = self.current_function() else {
+            return;
+        };
+        let start = self.e.class_starts.borrow().get(&function.id).copied();
+        if let Some(start) = start
+            && let receiver = function.specs[0].name.as_str()
+            && !self.assigned.contains(receiver)
+        {
+            let mut held = Value::default();
+            let given = self.given.iter().filter(|(_, built)| !**built);
+            let mut given: Vec<&String> = given.map(|(key, _)| key).collect();
+            given.sort_unstable();
+            for key in given {
+                let Some(field) = key
+                    .strip_prefix(receiver)
+                    .filter(|field| field.starts_with('.'))
+                else {
+                    continue;
+                };
+                let Some(value) = self.lookup(key).map(real_only) else {
+                    continue;
+                };
+                if !value.taint.is_empty() {
+                    held.field_mut(field).union(&value.taint);
+                }
+                for (below, taint) in &value.fields {
+                    held.field_mut(&bound_path(&format!("{field}{below}")))
+                        .union(taint);
+                }
+            }
+            self.e
+                .hold_state(self.unit, self.file_id, &class_state(start), held);
+        }
+        for name in &self.declared_globals {
+            if self.assigned.contains(name)
+                && let Some(value) = self.lookup(name)
+            {
+                self.e.hold_state(self.unit, self.file_id, name, value);
+            }
+        }
+    }
+
+    /// Stores each TypeScript parameter property on the object under
+    /// construction.
+    fn bind_param_properties(&mut self, specs: &[ParamSpec], line: u32) {
+        for spec in specs.iter().filter(|spec| spec.property) {
+            let value = self.lookup(&spec.name).unwrap_or_default();
+            self.bind_key(&format!("this.{}", spec.name), value, line, true);
+        }
     }
 
     fn seed_defaults(&mut self, function: &'a Function, supplied: &[bool]) {
@@ -5438,6 +6387,9 @@ impl<'e, 'a> Frame<'e, 'a> {
             self.on_return(value, line_of(body));
         } else {
             self.exec(body);
+        }
+        if self.live {
+            self.publish_state();
         }
     }
 
@@ -5518,7 +6470,9 @@ impl<'e, 'a> Frame<'e, 'a> {
             return;
         }
         let target = must_target(&self.env, other).unwrap_or_else(|| Rc::from(other));
-        if &*target == name || !self.env_has_root(other) {
+        // `const self = this` names the object before anything is known of it.
+        let own = other == "this" && self.file.language.is_javascript_family();
+        if &*target == name || !(own || self.env_has_root(other)) {
             return;
         }
         for key in root_keys(&self.env, name) {
@@ -5588,7 +6542,13 @@ impl<'e, 'a> Frame<'e, 'a> {
                 && let Some(slot) = self.env.get(&format!("{ancestor}[*]"))
             {
                 found = true;
-                value.taint.union(&slot.taint);
+                // Which key it sits under is lost: a named read of a `held`
+                // label written under any other is not known to see it.
+                let mut taint = slot.taint.clone();
+                if is_named_key(next) {
+                    taint.retain(|label| !label.is_held());
+                }
+                value.taint.union(&taint);
             }
         }
         value.fields = below(&self.env, key)
@@ -5722,7 +6682,10 @@ impl<'e, 'a> Frame<'e, 'a> {
         {
             return slot.types.clone();
         }
-        if node.kind() == "identifier" && self.is_self_name(self.text(node)) {
+        if node.kind() == "identifier"
+            && self.file.language == AnalysisLanguage::Python
+            && self.is_self_name(self.text(node))
+        {
             return self
                 .class
                 .iter()
@@ -5745,17 +6708,125 @@ impl<'e, 'a> Frame<'e, 'a> {
         !plain && !self.env_has_root(root) && !self.assigned.contains(root)
     }
 
-    fn read_global(&mut self, name: &str) -> Option<Value> {
+    fn read_global(&mut self, name: &str, line: u32) -> Option<Value> {
         if !self.is_module_global(name, false) {
             return None;
         }
+        self.read_state(self.file_id, name, line)
+    }
+
+    /// What the module-level `name` of `file` holds, as every unit that
+    /// binds it leaves it.
+    fn read_state(&mut self, file: FileId, name: &str, line: u32) -> Option<Value> {
+        let state = (file, name.to_string());
         self.e
-            .depend(self.unit, Dep::Global(self.file_id, name.to_string()));
+            .depend(self.unit, Dep::Global(state.0, state.1.clone()));
+        let value = self.e.globals.borrow().get(&state).cloned()?;
+        if value.is_clean() {
+            return Some(value);
+        }
+        let step = self.call_step(
+            line,
+            StepKind::Mutation,
+            None,
+            format!("read from module global {name}"),
+        );
+        self.e.carried.set(true);
+        Some(value.with_step(&step).held())
+    }
+
+    /// Whether `root` is not this function's own name, so that it denotes
+    /// the module's.
+    fn is_outer_name(&self, root: &str) -> bool {
+        self.module_level
+            || self.declared_globals.contains(root)
+            || (!self.assigned.contains(root) && !self.env.contains_key(root))
+    }
+
+    /// The module-level mapping an indexed path reads or writes, in this file
+    /// or the one its root is imported from, and the index.
+    fn registry_slot(&self, key: &str) -> Option<((FileId, String), String)> {
+        if self.file.language != AnalysisLanguage::Python {
+            return None;
+        }
+        let (root, suffix) = access_root_and_suffix(key);
+        if !self.is_outer_name(root) {
+            return None;
+        }
+        let own = self.e.modules.get(&self.file_id)?.globals.contains(root);
+        let (state, index) = if own {
+            ((self.file_id, root.to_string()), suffix.to_string())
+        } else {
+            let (file, name, rest) = self.e.state_slot(self.file_id, key)?;
+            ((file, name), rest)
+        };
+        (index.starts_with('[') && path_segments(&index).len() == 1)
+            .then_some((state, index))
+    }
+
+    /// Records functions stored under a key of a module-level mapping.
+    fn register(&self, key: &str, value: &Value) {
+        let mut held = Value::default();
+        for callee in &value.callables {
+            if callee.deferred.is_none()
+                && (self.module_level || callee.captured.is_none())
+            {
+                let mut callee = callee.clone();
+                callee.captured = None;
+                held.add_callable(callee);
+            }
+        }
+        if held.callables.is_empty() {
+            return;
+        }
+        let Some((state, index)) = self.registry_slot(key) else {
+            return;
+        };
         self.e
-            .globals
-            .borrow()
-            .get(&(self.file_id, name.to_string()))
-            .cloned()
+            .registrars
+            .borrow_mut()
+            .entry(self.unit)
+            .or_default()
+            .extend(
+                held.callables
+                    .iter()
+                    .filter_map(|callee| match callee.target {
+                        Target::Function(id) => Some(id),
+                        _ => None,
+                    }),
+            );
+        let changed = self
+            .e
+            .registries
+            .borrow_mut()
+            .entry(state.clone())
+            .or_default()
+            .entry(index)
+            .or_default()
+            .join(&held);
+        if changed {
+            self.e.changed_globals.borrow_mut().push(state);
+        }
+    }
+
+    /// The functions registered under the indexed path `key`: those of its
+    /// literal key and of keys written with an expression, or, when `key` is
+    /// one itself (`TABLE[name]`), every one the mapping holds.
+    fn registered(&self, key: &str) -> Value {
+        let mut out = Value::default();
+        let Some((state, index)) = self.registry_slot(key) else {
+            return out;
+        };
+        self.e
+            .depend(self.unit, Dep::Global(state.0, state.1.clone()));
+        if let Some(entries) = self.e.registries.borrow().get(&state) {
+            for (held, value) in entries {
+                if index == "[*]" || held == "[*]" || *held == index {
+                    out.join(value);
+                }
+            }
+        }
+        out
     }
 
     /// Access paths a `global:` selector may match for `key`: the key, its
@@ -5821,6 +6892,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                         state: 0,
                         partner: *partner,
                         cut: 0,
+                        held: false,
                     },
                     witness_step(&None, &step),
                 );
@@ -5831,7 +6903,7 @@ impl<'e, 'a> Frame<'e, 'a> {
     fn global_sink(&mut self, key: &str, value: &Value, line: u32) {
         let candidates = self.global_candidates(key);
         let mut entries = Vec::new();
-        let taint = value.all();
+        let taint = value.whole();
         for &index in &self.e.global_sinks {
             let selector = &self.e.rules.sinks[usize::from(index)];
             if !candidates
@@ -5962,6 +7034,9 @@ impl<'e, 'a> Frame<'e, 'a> {
                 self.e.write_global(self.file_id, &key, &value);
             }
         }
+        if !value.callables.is_empty() && suffix.ends_with(']') {
+            self.register(&key, &value);
+        }
         if self.owner
             && (!suffix.is_empty() || !strong)
             && !self.assigned.contains(&root)
@@ -5981,6 +7056,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             self.assigned.insert(root.clone());
         }
         if strong {
+            self.seeded.remove(&key);
             let doomed: Vec<String> = below(&self.env, &key)
                 .map(|(candidate, _)| candidate.clone())
                 .collect();
@@ -5997,7 +7073,14 @@ impl<'e, 'a> Frame<'e, 'a> {
             );
         } else {
             let slot = self.env.entry(key.clone()).or_default();
-            slot.taint.union(&value.taint);
+            if self.seeded.remove(&key) {
+                // What this method does to the field explains a label better
+                // than another method's write.
+                let held = std::mem::replace(&mut slot.taint, value.taint);
+                slot.taint.union(&held);
+            } else {
+                slot.taint.union(&value.taint);
+            }
             for kind in value.types {
                 slot.add_type(kind);
             }
@@ -6129,6 +7212,11 @@ impl<'e, 'a> Frame<'e, 'a> {
                     }
                 }
                 if let Some(key) = self.key_of(target) {
+                    // `app.service.provider.template = v` says nothing of
+                    // what else `app` or `app.service` hands out.
+                    let deep = self.file.language.is_javascript_family()
+                        && access_root_and_suffix(&key).1.matches('.').count() > 2;
+                    let value = if deep { value.held() } else { value };
                     self.bind_key(&key, value, line, true);
                 }
             }
@@ -6476,12 +7564,17 @@ impl<'e, 'a> Frame<'e, 'a> {
         out
     }
 
-    fn project(&self, value: &Value, path: u32) -> Taint {
-        if path == 0 || path == ALL_PATH {
-            return value.all();
+    fn project(&self, value: &Value, path: u32, whole: bool) -> Taint {
+        let gather = if whole && !is_cut(path) {
+            Value::whole
+        } else {
+            Value::all
+        };
+        if matches!(path, 0 | ALL_PATH | MADE_PATH) {
+            return gather(value);
         }
         let suffix = self.e.interner.borrow().path_str(path);
-        self.project_value(value, &suffix).all()
+        gather(&self.project_value(value, &suffix))
     }
 
     fn element(&self, value: &Value) -> Value {
@@ -6537,7 +7630,17 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
             FlowKind::FunctionDefinition => self.define_nested(node),
             FlowKind::Sequence => {
-                for child in children(node) {
+                let statements = children(node);
+                if node.kind() == "statement_block" {
+                    // A JavaScript function declaration is bound before the
+                    // block runs.
+                    for child in &statements {
+                        if child.kind() == "function_declaration" {
+                            self.define_nested(*child);
+                        }
+                    }
+                }
+                for child in statements {
                     self.exec(child);
                 }
             }
@@ -6546,10 +7649,12 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
             FlowKind::Augment => self.exec_augmented(node),
             FlowKind::Return => {
-                let value = first_named(node)
-                    .map(|value| self.eval(value))
-                    .unwrap_or_default();
+                let returned = first_named(node);
+                let value = returned.map(|value| self.eval(value)).unwrap_or_default();
+                self.plain |=
+                    !value.is_clean() && !returned.is_some_and(|node| self.made_by(node));
                 self.on_return(value, line_of(node));
+                self.publish_state();
                 self.leave(ExitKind::Return);
             }
             FlowKind::Raise => {
@@ -6737,6 +7842,14 @@ impl<'e, 'a> Frame<'e, 'a> {
     fn assign(&mut self, node: Node<'a>) -> Value {
         let line = line_of(node);
         let Some(right) = self.assignment_right(node) else {
+            if node.kind() == "variable_declarator"
+                && let Some(name) = self.assignment_left(node)
+                && self.lower(name) == FlowKind::Name
+                && !self.env_has_root(self.text(name))
+            {
+                // `let x;` is this function's own name from here on.
+                self.bind_key(self.text(name), Value::default(), line, true);
+            }
             return Value::default();
         };
         if let Some(left) = self.assignment_left(node)
@@ -6746,6 +7859,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             // Python does (`a, b = b, a`).
             let value = parts.value.clone();
             self.bind_destructured(left, parts, line);
+            self.give(left, false);
             return value;
         }
         let mut value = if self.lower(right) == FlowKind::Assign {
@@ -6769,11 +7883,131 @@ impl<'e, 'a> Frame<'e, 'a> {
             } else {
                 self.bind(left, value.clone(), line);
             }
+            if !value.is_clean() {
+                let built = self.made_by(right);
+                self.give(left, built);
+            }
             if self.lower(left) == FlowKind::Name && self.lower(right) == FlowKind::Name {
                 self.alias(self.text(left), self.text(right));
             }
         }
         value
+    }
+
+    /// Records that `target` is assigned a tainted value here, `built` when
+    /// it is an object an unresolved call built.
+    fn give(&mut self, target: Node<'a>, built: bool) {
+        match self.lower(target) {
+            FlowKind::Name | FlowKind::Field | FlowKind::Index => {
+                if let Some(key) = self.key_of(target) {
+                    *self.given.entry(key).or_insert(true) &= built;
+                }
+            }
+            _ => {
+                for child in children(target) {
+                    self.give(child, built);
+                }
+            }
+        }
+    }
+
+    /// Whether what `plans` call in the tree returns tainted values only as
+    /// objects unresolved calls made of them.
+    fn returns_objects(&self, plans: &[Plan]) -> bool {
+        let summaries = self.e.summaries.borrow();
+        let mut tainted = false;
+        for plan in plans {
+            match &plan.callee.target {
+                Target::External(_) => {}
+                Target::Function(id) => {
+                    if let Some(summary) = summaries.get(id) {
+                        if summary.plain {
+                            return false;
+                        }
+                        tainted |= !summary.ret.is_clean();
+                    }
+                }
+                _ => return false,
+            }
+        }
+        tainted
+    }
+
+    /// Whether an unresolved call of `names` had a source's value to make its
+    /// result of: in an argument, or as the function called itself (a
+    /// factory that such a call made).
+    fn makes_object(&self, names: &[String], args: &CallArgs, called: &Value) -> bool {
+        let given = args
+            .positional
+            .iter()
+            .chain(args.keywords.iter().map(|(_, arg)| arg))
+            .chain(&args.dsplat)
+            .any(|arg| !arg.value.is_clean());
+        let javascript = self.file.language.is_javascript_family();
+        (given || !called.is_clean())
+            && !names
+                .iter()
+                .any(|name| yields_its_argument(name, javascript))
+    }
+
+    /// Whether `value`, just evaluated, is an object a constructor or an
+    /// unresolved call made of tainted arguments: a client opened with a tainted address holds the
+    /// address, but what the client later returns is not it. Inside one
+    /// function such a result stays tainted; it is not state other
+    /// functions read.
+    fn made_by(&self, value: Node<'a>) -> bool {
+        let mut node = self.unparenthesized(value);
+        while matches!(
+            node.kind(),
+            "await" | "await_expression" | "as_expression" | "non_null_expression"
+        ) && let Some(inner) = first_named(node)
+        {
+            node = self.unparenthesized(inner);
+        }
+        // `given if given else Client()`, `given or Client()`.
+        if matches!(
+            node.kind(),
+            "conditional_expression"
+                | "ternary_expression"
+                | "boolean_operator"
+                | "binary_expression"
+        ) {
+            return children(node).into_iter().any(|side| self.made_by(side));
+        }
+        // `make(x).member` and `make(x).open()` are the object's too.
+        let mut head = node;
+        while self.maker != Some(head.id()) {
+            let member = match self.lower(head) {
+                FlowKind::Call => callee_node(head)
+                    .filter(|callee| self.lower(*callee) == FlowKind::Field),
+                FlowKind::Field => Some(head),
+                _ => None,
+            };
+            let Some(object) =
+                member.and_then(|member| member.child_by_field_name("object"))
+            else {
+                break;
+            };
+            head = object;
+        }
+        self.maker == Some(head.id())
+            || (self.given.values().any(|built| *built) && self.reads_built(node))
+    }
+
+    /// Whether `node` reads a name or field holding such an object.
+    fn reads_built(&self, node: Node<'a>) -> bool {
+        if matches!(
+            self.lower(node),
+            FlowKind::Name | FlowKind::Field | FlowKind::Index
+        ) && self
+            .key_of(node)
+            .is_some_and(|key| self.given.get(&key).is_some_and(|built| *built))
+        {
+            return true;
+        }
+        children(node)
+            .into_iter()
+            .any(|child| self.reads_built(child))
     }
 
     /// A Python tuple or list target assigned a literal tuple or list of
@@ -6920,17 +8154,10 @@ impl<'e, 'a> Frame<'e, 'a> {
                 if *file != self.file_id {
                     return false;
                 }
-                let mut node = self.node_at(*file, *start, *end).and_then(|n| n.parent());
-                while let Some(current) = node {
-                    if current.kind() == "function_definition" {
-                        return self.e.by_start.get(&(*file, current.start_byte()))
-                            == self.function.as_ref();
-                    }
-                    node = current.parent();
-                }
-                self.function.is_none()
+                self.node_at(*file, *start, *end)
+                    .is_some_and(|node| self.e.owner_of(*file, node) == self.function)
             }
-            Target::External(_) => false,
+            Target::External(_) | Target::Resolve { .. } => false,
         }
     }
 
@@ -7763,15 +8990,37 @@ impl<'e, 'a> Frame<'e, 'a> {
         out
     }
 
+    /// Takes from the receiver `name`'s bare `value`, handed to something
+    /// else, what other methods left in its fields: a method reads that on
+    /// its own account (`seed_fields`).
+    fn drop_seeded(&self, name: &str, value: &mut Value) {
+        if !self.seeded.is_empty() && self.is_self_name(name) {
+            value
+                .fields
+                .retain(|(field, _)| !self.seeded.contains(&format!("{name}{field}")));
+        }
+    }
+
     fn eval_name(&mut self, node: Node<'a>) -> Value {
         let name = self.text(node);
         let line = line_of(node);
-        let mut value = if let Some(value) = self.lookup(name) {
+        let mut value = if let Some(mut value) = self.lookup(name) {
+            self.drop_seeded(name, &mut value);
             value
-        } else if let Some(value) = self.read_global(name) {
+        } else if let Some(value) = self.read_global(name, line) {
             value
         } else {
-            self.name_value(name)
+            let mut value = self.name_value(name);
+            if self.file.language == AnalysisLanguage::Python
+                && let Some((file, state, rest)) = self.e.state_slot(self.file_id, name)
+                && rest.is_empty()
+                && let Some(held) = self.read_state(file, &state, line)
+            {
+                // Another module's name: the labels it holds. Its class and
+                // callables stay what the import alone tells.
+                value.join(&real_only(held));
+            }
+            value
         };
         self.add_global_sources(&mut value, name, line);
         value
@@ -7801,6 +9050,43 @@ impl<'e, 'a> Frame<'e, 'a> {
             ))));
         }
         value
+    }
+
+    /// What the JavaScript `get` accessors named `attribute` return for
+    /// `object`, which holds a tainted value but none under that name.
+    fn read_getter(&mut self, object: Node<'a>, attribute: &str, line: u32) -> Value {
+        let mut out = Value::default();
+        if !self.file.language.is_javascript_family() {
+            return out;
+        }
+        let value = self.eval(object);
+        if value.is_clean() {
+            return out;
+        }
+        let e = self.e;
+        let getters = e.getters.get(attribute).map_or(&[][..], Vec::as_slice);
+        if getters.len() > MAX_OVERRIDES {
+            note(Cap::Overrides);
+            return out;
+        }
+        let receiver = ArgVal {
+            value,
+            key: self.key_of(object),
+            index: None,
+        };
+        let mut entries = Vec::new();
+        for getter in getters {
+            let returned = self.invoke(
+                &Callee::function(*getter),
+                Some(receiver.clone()),
+                &CallArgs::default(),
+                line,
+                &mut entries,
+            );
+            out.join(&returned);
+        }
+        self.resolve_entries(line, entries);
+        out
     }
 
     fn eval_attribute(&mut self, node: Node<'a>) -> Value {
@@ -7917,6 +9203,9 @@ impl<'e, 'a> Frame<'e, 'a> {
                 value
             }
         };
+        if value.is_clean() && self.e.getters.contains_key(attribute) {
+            value = self.read_getter(object, attribute, line);
+        }
         // An attribute the instance does not hold itself is read from its
         // class, nearest in the MRO first.
         let own = key.as_deref().is_some_and(|key| {
@@ -8007,6 +9296,11 @@ impl<'e, 'a> Frame<'e, 'a> {
                 self.any_index(&container_value)
             }
         };
+        if value.callables.is_empty()
+            && let Some(key) = key.as_deref()
+        {
+            value.join(&self.registered(key));
+        }
         if let Some(key) = key {
             self.add_global_sources(&mut value, &key, line);
         }
@@ -8022,15 +9316,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 end: node.end_byte(),
             },
         };
-        let specs = node
-            .child_by_field_name("parameters")
-            .map(|parameters| match self.file.language {
-                AnalysisLanguage::Python => param_specs(parameters, &self.file.source),
-                AnalysisLanguage::JavaScript | AnalysisLanguage::TypeScript => {
-                    javascript::param_specs(parameters, &self.file.source)
-                }
-            })
-            .unwrap_or_default();
+        let specs = closure_specs(node, &self.file.source, self.file.language);
         let mut callee = Callee::with_target(target);
         callee.defaults = self.definition_defaults(self.file_id, &specs);
         callee.captured = Some(Rc::new(self.env.clone()));
@@ -8339,6 +9625,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                         state: 0,
                         partner: *partner,
                         cut: 0,
+                        held: false,
                     },
                     witness_step(&None, &step),
                 );
@@ -8656,7 +9943,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                         },
                     ));
                 }
-                "list_splat" => {
+                "list_splat" | "spread_element" => {
                     let value = first_named(argument)
                         .map(|inner| self.eval(inner))
                         .unwrap_or_default();
@@ -8862,8 +10149,10 @@ impl<'e, 'a> Frame<'e, 'a> {
     fn super_receiver(&self) -> Option<ArgVal> {
         let function = self.current_function()?;
         let name = &function.specs.first()?.name;
+        let mut value = self.lookup(name).unwrap_or_default();
+        self.drop_seeded(name, &mut value);
         Some(ArgVal {
-            value: self.lookup(name).unwrap_or_default(),
+            value,
             key: Some(name.clone()),
             index: None,
         })
@@ -8871,7 +10160,8 @@ impl<'e, 'a> Frame<'e, 'a> {
 
     fn eval_call(&mut self, call: Node<'a>) -> Value {
         let line = line_of(call);
-        let Some(function) = call.child_by_field_name("function") else {
+        let constructs = call.kind() == "new_expression";
+        let Some(function) = callee_node(call) else {
             let mut out = Value::default();
             for child in children(call) {
                 let value = self.eval(child);
@@ -8893,7 +10183,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 .map(|attribute| self.text(attribute));
             if let Some(object) = function.child_by_field_name("object") {
                 receiver_node = Some(object);
-                if is_super_call(object, source) {
+                if object.kind() == "super" || is_super_call(object, source) {
                     is_super = true;
                     receiver = self.super_receiver();
                 } else {
@@ -8905,6 +10195,9 @@ impl<'e, 'a> Frame<'e, 'a> {
                     });
                 }
             }
+        } else if function.kind() == "super" {
+            is_super = true;
+            receiver = self.super_receiver();
         } else {
             callee_value = self.eval(function);
         }
@@ -8915,6 +10208,15 @@ impl<'e, 'a> Frame<'e, 'a> {
         } else {
             self.e.resolve_reference(self.file_id, &written).to_vec()
         };
+        if constructs {
+            // `new K(…)` yields an object, not what `K` returns: only a
+            // constructor whose `this` the tracer reads says what it holds.
+            callee_value.callables.clear();
+            graph_targets.retain(|target| {
+                self.e.functions.get(target).is_some_and(is_method)
+                    && self.e.graph.callables[target].simple_name == "constructor"
+            });
+        }
         // A hand-off or boundary edge at this callee is the call: a
         // same-named imported value is not also invoked.
         let claimed = self.function.is_some()
@@ -8927,8 +10229,14 @@ impl<'e, 'a> Frame<'e, 'a> {
         // call the rules name: its sources, sinks, sanitizers and models
         // apply, and a request/response channel returns its handler's
         // reply.
-        let silent =
-            claimed && site_silent(call, self.edges, self.e.graph, &self.file.source);
+        // A callback registered with a method known to run it
+        // (`p.then(f)`, `xs.forEach(f)`) is run there.
+        let silent = claimed
+            && site_silent(call, self.edges, self.e.graph, &self.file.source)
+            && !(self.file.language.is_javascript_family()
+                && method
+                    .is_some_and(|method| method == "then" || runs_on_elements(method))
+                && !site_handed_off(call, self.edges, self.e.graph, &self.file.source));
         if silent {
             graph_targets.clear();
         }
@@ -9009,7 +10317,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             let name = match &plan.callee.target {
                 Target::Function(id) => self.e.qualified(*id).to_string(),
                 Target::External(name) => name.to_string(),
-                Target::Lambda { .. } => continue,
+                Target::Lambda { .. } | Target::Resolve { .. } => continue,
             };
             if !names.contains(&name) {
                 names.push(name);
@@ -9064,7 +10372,13 @@ impl<'e, 'a> Frame<'e, 'a> {
                 let Some(arg) = args.at(position) else {
                     continue;
                 };
-                let taint = arg.value.all();
+                // The receiver's own value; what a field of it holds is not
+                // handed over.
+                let taint = if position == RECEIVER {
+                    arg.value.all()
+                } else {
+                    arg.value.whole()
+                };
                 if taint.is_empty() {
                     continue;
                 }
@@ -9104,6 +10418,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 && model.selector.matches(name_refs())
                 && model.selector.admits(literals)
         });
+        let mut certain = false;
         let mut result = if let Some(transform) = transform {
             let mut value = Value::from_taint(args.all_taint());
             value.taint.union(&callee_value.all());
@@ -9112,11 +10427,38 @@ impl<'e, 'a> Frame<'e, 'a> {
             self.response_value(call, line)
         } else if plans.is_empty() && modeled {
             Value::default()
+        } else if plans.is_empty()
+            && constructs
+            && written == "Promise"
+            && let Some(settled) = self.new_promise(call, &args, line, &mut entries)
+        {
+            settled
         } else if plans.is_empty() {
             if method == Some("__init__") {
                 self.external_base_constructor(is_super, receiver_node, &args, line);
+            } else if function.kind() == "super" {
+                // The base's constructor is not in the tree, and may store
+                // any argument on the object.
+                let stored =
+                    args.positional
+                        .iter()
+                        .fold(Taint::default(), |mut stored, arg| {
+                            stored.union(&arg.value.all());
+                            stored
+                        });
+                if let Some(key) = args.receiver.as_ref().and_then(|r| r.key.clone())
+                    && !stored.is_empty()
+                {
+                    let step = self.step(
+                        line,
+                        StepKind::ConstructorStore,
+                        "stored by out-of-tree base constructor".into(),
+                    );
+                    let value = Value::from_taint(stored).with_step(&step);
+                    self.bind_key(&key, value, line, false);
+                }
             }
-            if self.seeded_receiver(receiver_node) {
+            let made = if self.seeded_receiver(receiver_node) {
                 // An unknown method of the handler itself (`self.render()`,
                 // `self.get_current_user()`) does not return the request
                 // data its receiver sources put on it; only the calls the
@@ -9134,23 +10476,60 @@ impl<'e, 'a> Frame<'e, 'a> {
                     &mut entries,
                 )
             } else {
+                // `this.getHeader("type")` does not give what every other
+                // field of the object holds.
+                let own = self.file.language.is_javascript_family()
+                    && method.is_some()
+                    && args
+                        .receiver
+                        .as_ref()
+                        .and_then(|receiver| receiver.key.as_deref())
+                        .is_some_and(|key| {
+                            key == "this"
+                                || self.canonical(key).as_deref() == Some("this")
+                        });
+                let stripped;
+                let args = if own {
+                    let mut own = args.clone();
+                    if let Some(receiver) = own.receiver.as_mut() {
+                        receiver.value.fields.clear();
+                    }
+                    stripped = own;
+                    &stripped
+                } else {
+                    &args
+                };
                 self.unknown_call(
                     &written,
                     method,
-                    &args,
+                    args,
                     &callee_value,
                     line,
                     &mut entries,
                 )
+            };
+            if constructs {
+                // An object made of the value: the value is one of its parts.
+                made.held()
+            } else {
+                made
             }
         } else {
             let mut result = Value::default();
             let ambiguous = plans.len() > 1;
-            let site = call
-                .child_by_field_name("function")
-                .map_or(call.start_byte(), |function| function.start_byte())
-                as u32;
+            let site = callee_span(call).start as u32;
             let bindings = self.call_bindings(&graph_bound, call, site, method.is_some());
+            // cgg is certain which method this is, though a JavaScript value
+            // never carries its class here.
+            certain = self.file.language.is_javascript_family()
+                && !bindings.is_empty()
+                // An interface's method says nothing of what it returns.
+                && plans
+                    .iter()
+                    .all(|plan| matches!(plan.callee.target, Target::Function(_)))
+                && bindings.iter().all(|(_, binding)| {
+                    matches!(binding, Binding::Graph(Confidence::High, _))
+                });
             let outer = std::mem::replace(&mut self.bindings, bindings);
             for plan in &plans {
                 let value =
@@ -9160,7 +10539,19 @@ impl<'e, 'a> Frame<'e, 'a> {
             self.bindings = outer;
             result
         };
+        if plans
+            .iter()
+            .any(|plan| matches!(plan.bind, Bind::Constructor(_)))
+            || self.returns_objects(&plans)
+            || plans
+                .iter()
+                .all(|plan| matches!(plan.callee.target, Target::External(_)))
+                && (constructs || self.makes_object(&names, &args, &callee_value))
+        {
+            self.maker = Some(call.id());
+        }
         if untyped_receiver
+            && !certain
             && transform.is_none()
             && !plans.is_empty()
             && plans.iter().all(|plan| matches!(plan.bind, Bind::Receiver))
@@ -9197,6 +10588,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                             state: 0,
                             partner: *partner,
                             cut: 0,
+                            held: false,
                         },
                         witness_step(&None, &step),
                     );
@@ -9224,6 +10616,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                         state: 0,
                         partner: *partner,
                         cut: 0,
+                        held: false,
                     },
                     witness_step(&None, &step),
                 );
@@ -9554,7 +10947,10 @@ impl<'e, 'a> Frame<'e, 'a> {
                 }
                 targets.extend(extra);
             }
-        } else if targets.is_empty() && callee_value.callables.is_empty() {
+        } else if targets.is_empty()
+            && callee_value.callables.is_empty()
+            && self.file.language == AnalysisLanguage::Python
+        {
             // A class name or a class object called as a constructor.
             let leaf = written.rsplit('.').next().unwrap_or(written);
             let mut classes: Vec<&str> = Vec::new();
@@ -9610,6 +11006,16 @@ impl<'e, 'a> Frame<'e, 'a> {
             return Bind::Plain;
         };
         let function = self.e.functions.get(&target);
+        if callable.simple_name == "constructor"
+            && let Some(function) = function.filter(|function| is_method(function))
+            && let Some(class) = &function.class
+        {
+            return if leaf == "super" {
+                Bind::Receiver
+            } else {
+                Bind::Constructor(Rc::from(class.as_str()))
+            };
+        }
         if callable.simple_name == "__init__" && method != Some("__init__") {
             let class = if self.e.classes.contains(leaf) {
                 leaf.to_string()
@@ -9846,7 +11252,9 @@ impl<'e, 'a> Frame<'e, 'a> {
                 self.e.temp.set(temp + 1);
                 let key = format!("$new{temp}");
                 let mut fresh = Value::default();
-                if let Some(new) = self.e.classes.resolve(class, "__new__") {
+                // Classes are indexed by name for Python alone.
+                let python = self.file.language == AnalysisLanguage::Python;
+                if python && let Some(new) = self.e.classes.resolve(class, "__new__") {
                     // `__new__` builds the object `__init__` then receives.
                     let mut class_object = Value::default();
                     class_object.add_type(Rc::from(format!("class:{class}")));
@@ -9871,7 +11279,9 @@ impl<'e, 'a> Frame<'e, 'a> {
                     fresh.types.clear();
                     fresh.callables.clear();
                 }
-                fresh.add_type(class.clone());
+                if python {
+                    fresh.add_type(class.clone());
+                }
                 self.bind_key(&key, fresh.clone(), line, true);
                 let receiver = ArgVal {
                     value: fresh,
@@ -9897,7 +11307,9 @@ impl<'e, 'a> Frame<'e, 'a> {
                     self.env.remove(&candidate);
                     self.written.remove(&candidate);
                 }
-                object.add_type(class.clone());
+                if python {
+                    object.add_type(class.clone());
+                }
                 if let Target::Function(id) = plan.callee.target {
                     // A source modeled on `__init__`'s receiver taints the object.
                     for (param, source) in
@@ -9921,6 +11333,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                                     state: 0,
                                     partner: *partner,
                                     cut: 0,
+                                    held: false,
                                 },
                                 witness_step(&None, &step),
                             );
@@ -10129,6 +11542,15 @@ impl<'e, 'a> Frame<'e, 'a> {
             Target::External(_) => {
                 self.obscure(receiver.as_ref(), &positional, args, line)
             }
+            Target::Resolve { file, site } => {
+                if let Some(first) = positional.first()
+                    && let Some(held) =
+                        self.e.promises.borrow_mut().get_mut(&(*file, *site))
+                {
+                    held.join(&first.value);
+                }
+                Value::default()
+            }
             Target::Lambda { file, start, end } => {
                 if self.depth >= MAX_INLINE_DEPTH {
                     note(Cap::InlineDepth);
@@ -10141,19 +11563,11 @@ impl<'e, 'a> Frame<'e, 'a> {
                 let Some(node) = self.node_at(*file, *start, *end) else {
                     return Value::default();
                 };
-                let specs = node
-                    .child_by_field_name("parameters")
-                    .map(|parameters| {
-                        let source = &self.e.files[file].source;
-                        match self.e.files[file].language {
-                            AnalysisLanguage::Python => param_specs(parameters, source),
-                            AnalysisLanguage::JavaScript
-                            | AnalysisLanguage::TypeScript => {
-                                javascript::param_specs(parameters, source)
-                            }
-                        }
-                    })
-                    .unwrap_or_default();
+                let specs = closure_specs(
+                    node,
+                    &self.e.files[file].source,
+                    self.e.files[file].language,
+                );
                 let mut bound = bind_args(
                     &specs,
                     receiver,
@@ -10163,11 +11577,25 @@ impl<'e, 'a> Frame<'e, 'a> {
                     splat,
                 );
                 self.fill_defaults(&mut bound, &callee.defaults);
-                let name: Rc<str> = Rc::from(format!("{}.<lambda>", self.name));
+                // The closure's code belongs to the function it is written
+                // in, wherever it runs: that one has the edges of its calls.
+                let owner = self.e.owner_of(*file, node);
+                let name: Rc<str> = if owner == self.function && *file == self.file_id {
+                    Rc::from(format!("{}.<lambda>", self.name))
+                } else {
+                    let written_in = match owner {
+                        Some(owner) => self.e.frame_name(owner),
+                        None => {
+                            Rc::from(format!("{}.$toplevel", self.e.modules[file].name))
+                        }
+                    };
+                    Rc::from(format!("{written_in}.<lambda>"))
+                };
                 self.inline_code(
                     *file,
                     node,
                     None,
+                    owner,
                     &specs,
                     name,
                     bound,
@@ -10333,6 +11761,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                     function.file,
                     node,
                     Some(function),
+                    None,
                     &function.specs,
                     name,
                     bound,
@@ -10477,6 +11906,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         file: FileId,
         node: Node<'a>,
         function: Option<&'a Function>,
+        owner: Option<CallableId>,
         specs: &[ParamSpec],
         name: Rc<str>,
         bound: Vec<Option<ArgVal>>,
@@ -10493,9 +11923,15 @@ impl<'e, 'a> Frame<'e, 'a> {
             self.depth + 1,
         );
         if function.is_none() {
-            child.class = self.class.clone();
-            child.function = self.function;
-            child.edges = self.edges;
+            child.function = owner;
+            child.edges = owner
+                .and_then(|id| self.e.edges.get(&id))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            child.class = owner
+                .and_then(|id| self.e.functions.get(&id))
+                .and_then(|function| function.class.as_deref())
+                .map(Rc::from);
         }
         child.stack = self.stack.clone();
         child.site = Some(
@@ -10513,6 +11949,15 @@ impl<'e, 'a> Frame<'e, 'a> {
         } else {
             Env::new()
         };
+        if is_js_function(node.kind())
+            && node.kind() != "arrow_function"
+            && specs.first().is_none_or(|spec| spec.name != "this")
+        {
+            // Only an arrow function sees the `this` around it.
+            for key in root_keys(&child.env, "this") {
+                child.env.remove(&key);
+            }
+        }
         let mut supplied = vec![false; specs.len()];
         for (index, spec) in specs.iter().enumerate() {
             detach_root(&mut child.env, &spec.name);
@@ -10558,6 +12003,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         child.bind_param_patterns(file, specs, line);
         child.written.clear();
         child.assigned.clear();
+        child.bind_param_properties(specs, line);
         child.run_body(node);
 
         for hit in std::mem::take(&mut child.out.hits) {
@@ -10767,20 +12213,48 @@ impl<'e, 'a> Frame<'e, 'a> {
                 continue;
             };
             let step = mutation_step(self, *param);
-            let value = self.substitute(
+            // A field of a JavaScript receiver: state the object keeps.
+            let field = *param == 0
+                && receiver_method
+                && !suffix.is_empty()
+                && self.file.language.is_javascript_family();
+            if field
+                && !is_certain_step(&step)
+                && self.e.graph.callables[&id].simple_name != "constructor"
+            {
+                // The object may be another class's altogether; one just
+                // constructed is not.
+                continue;
+            }
+            // An argument stored whole keeps its fields apart, unless there
+            // are too many to be worth it.
+            let whole = self.file.language.is_javascript_family()
+                && taint.0.iter().all(|(label, _)| match label {
+                    Label::Param {
+                        index,
+                        path: 0 | MADE_PATH,
+                        ..
+                    } => bound
+                        .get(usize::from(*index))
+                        .and_then(Option::as_ref)
+                        .is_none_or(|arg| arg.value.fields.len() <= MAX_STORED_FIELDS),
+                    _ => true,
+                });
+            let mut value = self.substitute(
                 taint,
                 &mut actuals,
                 &mut |frame, index| step_in(frame, index),
                 &step,
-                false,
+                whole,
             );
             if !value.is_clean() {
-                self.bind_key(
-                    &format!("{key}{suffix}"),
-                    Value::from_taint(value.all()),
-                    line,
-                    false,
-                );
+                value.types.clear();
+                value.callables.clear();
+                // A field of an object: it does not taint the whole object.
+                if field {
+                    value = value.held();
+                }
+                self.bind_key(&format!("{key}{suffix}"), value, line, false);
             }
         }
 
@@ -10789,7 +12263,8 @@ impl<'e, 'a> Frame<'e, 'a> {
             let Some(Some(arg)) = bound.get(index) else {
                 continue;
             };
-            let taint = self.projection(&mut actuals, arg, hit.key.param, hit.key.path);
+            let taint =
+                self.projection(&mut actuals, arg, hit.key.param, hit.key.path, true);
             if taint.is_empty() {
                 continue;
             }
@@ -10822,11 +12297,12 @@ impl<'e, 'a> Frame<'e, 'a> {
         arg: &ArgVal,
         index: u16,
         path: u32,
+        whole: bool,
     ) -> &'p Taint {
         actuals
             .projections
-            .entry((index, path))
-            .or_insert_with(|| self.project(&arg.value, path))
+            .entry((index, path, whole))
+            .or_insert_with(|| self.project(&arg.value, path, whole))
     }
 
     fn substitute(
@@ -10857,13 +12333,20 @@ impl<'e, 'a> Frame<'e, 'a> {
                         });
                         witness_concat(&witness_step(w, &step), suffix)
                     };
-                    if path == 0 && ops == 0 && whole {
+                    if matches!(path, 0 | MADE_PATH) && ops == 0 && whole {
+                        let made = path == MADE_PATH;
                         for (inner, inner_witness) in &arg.value.taint.0 {
                             out.taint.insert_with(*inner, || prefix_step(inner_witness));
                         }
                         for (field, field_taint) in &arg.value.fields {
+                            if made && field_taint.0.iter().all(|(l, _)| l.is_held()) {
+                                continue;
+                            }
                             let target = out.field_mut(field);
                             for (inner, inner_witness) in &field_taint.0 {
+                                if made && inner.is_held() {
+                                    continue;
+                                }
                                 target.insert_with(*inner, || prefix_step(inner_witness));
                             }
                         }
@@ -10875,7 +12358,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                         }
                         continue;
                     }
-                    let projected = self.projection(actuals, arg, index, path);
+                    let projected = self.projection(actuals, arg, index, path, false);
                     for (inner, inner_witness) in &projected.0 {
                         let composed = match *inner {
                             Label::Param {
@@ -11048,8 +12531,17 @@ impl<'e, 'a> Frame<'e, 'a> {
                 self.e.exposed.set(true);
             }
         }
+        let javascript = self.file.language.is_javascript_family();
+        if javascript
+            && let Some(value) =
+                self.javascript_call(written, method, args, line, entries)
+        {
+            return value;
+        }
         let leaf = written.rsplit('.').next().unwrap_or(written);
-        let class = if self.e.classes.contains(leaf) {
+        let class = if javascript {
+            None
+        } else if self.e.classes.contains(leaf) {
             Some(leaf)
         } else {
             callee_value
@@ -11175,6 +12667,196 @@ impl<'e, 'a> Frame<'e, 'a> {
         result
     }
 
+    /// A call of the JavaScript runtime that runs a callback on values only
+    /// its receiver holds, or whose result is more exact than all of its
+    /// arguments: promises, array iteration and `Object.assign`. `None`
+    /// leaves the call to the unknown-call policy.
+    fn javascript_call(
+        &mut self,
+        written: &str,
+        method: Option<&'a str>,
+        args: &CallArgs,
+        line: u32,
+        entries: &mut Vec<Entry>,
+    ) -> Option<Value> {
+        let first = args.positional.first()?;
+        match written {
+            "Promise.resolve" | "Promise.all" | "Promise.allSettled" => {
+                return Some(first.value.clone());
+            }
+            "Promise.race" | "Promise.any" => return Some(self.element(&first.value)),
+            "Object.assign" => {
+                let mut out = first.value.clone();
+                for source in &args.positional[1..] {
+                    out.join(&Value {
+                        types: Vec::new(),
+                        callables: Vec::new(),
+                        ..source.value.clone()
+                    });
+                }
+                if let Some(key) = &first.key {
+                    self.bind_key(key, out.clone(), line, false);
+                }
+                return Some(out);
+            }
+            _ => {}
+        }
+        if self.depth >= MAX_INLINE_DEPTH
+            || !first.value.callables.iter().any(|c| c.deferred.is_none())
+        {
+            return None;
+        }
+        let method = method?;
+        let held = args.receiver.as_ref()?;
+        let mut receiver = held.value.clone();
+        // A parameter's label on what a call returned (`Object.entries(p)`)
+        // says the value came of the parameter, not where in it an element
+        // is: read below, it may be anywhere in it. One of a part of the
+        // parameter stays on the result, as an unknown call would leave it.
+        let mut kept = Taint::default();
+        if held.key.is_none() {
+            for (label, witness) in &held.value.taint.0 {
+                match *label {
+                    Label::Param {
+                        index,
+                        path: 0,
+                        ops,
+                    } => {
+                        receiver.taint.insert(anywhere(index, ops), witness.clone());
+                    }
+                    Label::Param { .. } => {
+                        kept.insert(*label, witness.clone());
+                    }
+                    Label::Real { .. } => {}
+                }
+            }
+        }
+        if method == "then" {
+            // The settled value reaches the first callback alone; what the
+            // callbacks return is what the new promise yields.
+            let mut out = self.run_callback(first, vec![receiver], line, entries);
+            if let Some(rejected) = args.positional.get(1) {
+                out.join(&self.run_callback(rejected, Vec::new(), line, entries));
+            }
+            out.taint.union(&kept);
+            return Some(out);
+        }
+        if !runs_on_elements(method) {
+            return None;
+        }
+        let element = self.element(&receiver);
+        if matches!(method, "reduce" | "reduceRight") {
+            let mut carried = match args.positional.get(1) {
+                Some(initial) => initial.value.clone(),
+                None => element.clone(),
+            };
+            // The second round sees what the first one returned.
+            for _ in 0..2 {
+                let returned = self.run_callback(
+                    first,
+                    vec![carried.clone(), element.clone()],
+                    line,
+                    entries,
+                );
+                if !carried.join(&returned) {
+                    break;
+                }
+            }
+            return Some(carried);
+        }
+        let returned = self.run_callback(
+            first,
+            vec![element, Value::default(), receiver.clone()],
+            line,
+            entries,
+        );
+        if !matches!(method, "map" | "flatMap") {
+            let mut out = Value::from_taint(args.all_taint());
+            out.field_mut("[*]").union(&returned.all());
+            return Some(out);
+        }
+        let mut out = Value::default();
+        out.add_type(Rc::from("list"));
+        if method == "flatMap" {
+            let item = self.element(&returned);
+            out.field_mut("[*]").union(&item.all());
+        }
+        out.field_mut("[*]").union(&returned.taint);
+        out.taint.union(&kept);
+        for (field, taint) in &returned.fields {
+            out.field_mut(&bound_path(&format!("x[*]{field}"))[1..])
+                .union(taint);
+        }
+        Some(out)
+    }
+
+    /// Runs the functions `callback` holds with `values` as arguments, and
+    /// joins what they return.
+    fn run_callback(
+        &mut self,
+        callback: &ArgVal,
+        values: Vec<Value>,
+        line: u32,
+        entries: &mut Vec<Entry>,
+    ) -> Value {
+        let call_args = CallArgs {
+            positional: values
+                .into_iter()
+                .map(|value| ArgVal {
+                    value,
+                    key: None,
+                    index: None,
+                })
+                .collect(),
+            ..CallArgs::default()
+        };
+        let mut out = Value::default();
+        for (count, callee) in callback
+            .value
+            .callables
+            .iter()
+            .filter(|callee| callee.deferred.is_none())
+            .enumerate()
+        {
+            if count == 4 {
+                note(Cap::Callables);
+                break;
+            }
+            out.join(&self.invoke(callee, None, &call_args, line, entries));
+        }
+        out
+    }
+
+    /// `new Promise(executor)`: runs the executor and yields what it passes
+    /// to `resolve`. What it rejects with never reaches a `then` callback.
+    fn new_promise(
+        &mut self,
+        call: Node<'a>,
+        args: &CallArgs,
+        line: u32,
+        entries: &mut Vec<Entry>,
+    ) -> Option<Value> {
+        let executor = args.positional.first()?;
+        if self.depth >= MAX_INLINE_DEPTH || executor.value.callables.is_empty() {
+            return None;
+        }
+        let key = (self.file_id, call.start_byte());
+        let mut resolve = Value::default();
+        resolve.add_callable(Callee::with_target(Target::Resolve {
+            file: key.0,
+            site: key.1,
+        }));
+        // One of the same place still running belongs to a caller.
+        let outer = self.e.promises.borrow_mut().insert(key, Value::default());
+        self.run_callback(executor, vec![resolve, Value::default()], line, entries);
+        let mut promises = self.e.promises.borrow_mut();
+        let settled = promises.remove(&key);
+        if let Some(outer) = outer {
+            promises.insert(key, outer);
+        }
+        settled
+    }
+
     fn container_call(
         &mut self,
         method: &str,
@@ -11278,6 +12960,10 @@ impl<'e, 'a> Frame<'e, 'a> {
                 };
                 if let Some(default) = args.positional.get(1) {
                     value.join(&default.value);
+                }
+                if let Some(key) = &receiver.key {
+                    let index = first_index.as_deref().unwrap_or("[*]");
+                    value.join(&self.registered(&format!("{key}{index}")));
                 }
                 if method == "pop"
                     && let (Some(key), Some(field)) = (&receiver.key, &first_index)
@@ -11874,7 +13560,7 @@ mod tests {
     fn label_overflow_widens_parameter_paths() {
         take_cap_events();
         let mut taint = Taint::default();
-        for path in 1..=(MAX_LABELS as u32 + 1) {
+        for path in (1..=(MAX_LABELS as u32 + 1)).map(|path| path * 2) {
             assert!(taint.insert(
                 Label::Param {
                     index: 2,

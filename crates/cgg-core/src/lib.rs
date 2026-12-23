@@ -33,7 +33,7 @@ pub mod stdlib;
 pub mod testfile;
 pub mod version;
 
-pub use annotation::declared_type;
+pub use annotation::{declared_type, js_array_type};
 pub use audit::{
     AuditEvent, AuditFfiRecord, AuditFileRecord, AuditUnresolvedCall, AuditWriter,
     CandidateCounts, FileAuditBuilder, JsonAuditWriter, JsonlAuditWriter,

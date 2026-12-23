@@ -158,6 +158,19 @@ fn split_top(t: &str, sep: char) -> Vec<&str> {
     out
 }
 
+/// `Array` for a TypeScript array or tuple type (`Foo[]`, `readonly
+/// Foo[]`, `[Foo, number]`), whose methods are the array's and never
+/// `Foo`'s: the reading `Array<Foo>` gets. An indexed access (`Foo['a']`)
+/// and a function type returning an array are neither.
+pub fn js_array_type(lang: &str, ty: &str) -> Option<&'static str> {
+    let ty = ty.trim();
+    let ty = ty.strip_prefix("readonly ").unwrap_or(ty).trim_start();
+    (matches!(lang, "typescript" | "javascript")
+        && !ty.contains("=>")
+        && (ty.ends_with("[]") || ty.starts_with('[') && ty.ends_with(']')))
+    .then_some("Array")
+}
+
 #[cfg(test)]
 mod tests {
     use super::declared_type;

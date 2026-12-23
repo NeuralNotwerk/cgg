@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(12968 callables, 45110 edges, 13303 cross-file, 1977ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(13163 callables, 45686 edges, 13449 cross-file, 2223ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1746,7 +1746,13 @@ hub.on(…)` with `hub = fancyfw.Hub()` in `core.py`; Python, JS/TS, Go,
 Lua, Rust statics, JVM static members and Kotlin top-level properties), or
 one holding an operator result its library type defines to return that
 type (`operator-result-receiver`: `d = Path.cwd() / name; d.mkdir()`, Rust
-`Instant::now() + d`, Kotlin `p / "x"` under `kotlin.io.path.div`).
+`Instant::now() + d`, Kotlin `p / "x"` under `kotlin.io.path.div`). In
+Python, JS/TS and Java a method an in-tree class inherits from a library
+is that library's (`inherited-member`, medium: `self.save()` in
+`class Note(models.Model)`), when every base on the way is known, none of
+the tree's classes declares or overrides it and the outside bases are one
+library's; and a field or a method of an in-tree class with a declared
+library type holds that type.
 Receivers are followed through bindings only in Python,
 JS/TS, Go, Java, Groovy, C#, Kotlin, Scala, Swift, Dart, PHP, Ruby, Rust
 and Lua. Also: the head of a call chain (medium), a JS/TS test-harness
@@ -1792,7 +1798,9 @@ values (`hub.register(on_tick)`, `handoffs`; `handed` in the text
 report). A callable is listed only when the resolver binds the name to
 exactly one in-tree callable with certainty. A reference through an
 untyped variable or an outside type (`x::m`, `Map.Entry::getKey`) is not
-listed, so the list can fall short of what the code hands over. A
+listed, so the list can fall short of what the code hands over; one
+through a variable or field whose in-tree class the code declares or
+constructs is, in Python, JS/TS and Java (`svc::run`). A
 library is marked `test_only` when every import and call of it is in
 test code. A third-party decorator on a callable no framework rule
 enters (`@hub.expose(...)`) adds the library to the framework-coverage

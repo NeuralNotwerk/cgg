@@ -16,7 +16,8 @@
 //! * a bare name the file defines is the file's one callable of that
 //!   name (several are not guessed at); a member of the object itself
 //!   (`self.m`, `this::m`) is the one callable of that name owned by a
-//!   class enclosing the site;
+//!   class enclosing the site, or an inherited member, never a free
+//!   function of that name;
 //! * anything else — a name an import binds, a path through a module,
 //!   package or type — is bound only where the resolver binds it to
 //!   exactly one callable with certainty: the module-scoped lookup
@@ -42,6 +43,8 @@ const FORM_BARE: &str = "callback-argument";
 const FORM_OWN: &str = "callback-member";
 const FORM_PATH: &str = "callback-path";
 const FORM_NEW: &str = "callback-constructor";
+/// What opens the class of an own-member record in a class with no name.
+const AT_METHOD: char = '@';
 
 /// Languages whose module-scoped lookup [`crate::modules::FileModules`]
 /// judges: a hand-off through one of their imports is bound there, at
@@ -244,6 +247,17 @@ fn is_member(c: &CallableNode, scope_of: &FileScope) -> bool {
             | CallableKind::Property
     ) || scope_of.classes.contains(k))
         && !scope_of.packages.iter().any(|p| p == k)
+}
+
+/// Whether `this.m` can name `c`: something a class or object holds, never
+/// a free function of the same name (`this.onTick`, a field that a base
+/// class in another file declares).
+fn is_own_member(c: &CallableNode, scope_of: &FileScope) -> bool {
+    is_member(c, scope_of)
+        || (c.language != "python"
+            && container(c).is_some_and(|k| {
+                !k.is_empty() && !scope_of.packages.iter().any(|p| p == k)
+            }))
 }
 
 /// A container's last segment: the class name a qualified container
@@ -468,7 +482,11 @@ pub fn bind(
     // Whether the callable `id` is one the record at `site` can name.
     let fits_at = |site: &(FileId, u32), name: &str, id: &CallableId| {
         forms.get(site).is_some_and(|&form| {
-            graph.callables.get(id).is_some_and(|t| fits(form, name, t))
+            graph.callables.get(id).is_some_and(|t| {
+                fits(form, name, t)
+                    && (form != Form::Own
+                        || is_own_member(t, scopes.get(&t.file).unwrap_or(&no_scope)))
+            })
         })
     };
 
@@ -489,6 +507,21 @@ pub fn bind(
             let named: Vec<&&cgg_core::graph::CallableNode> =
                 own.iter().filter(|c| fits(form, &r.name, c)).collect();
             match form {
+                Form::Own
+                    if class_of
+                        .get(&(f.file, r.site_byte))
+                        .is_some_and(|c| c.starts_with(AT_METHOD)) =>
+                {
+                    // A class with no name: the method is given by where
+                    // it starts.
+                    let at = class_of[&(f.file, r.site_byte)][AT_METHOD.len_utf8()..]
+                        .parse::<u32>();
+                    if let Some(one) =
+                        named.iter().find(|c| at.as_ref() == Ok(&c.start_byte))
+                    {
+                        out.by_site.insert((f.file, r.site_byte), one.id);
+                    }
+                }
                 Form::Own => {
                     // The classes whose bodies hold the site: those of the
                     // members enclosing it, or, outside every callable (a

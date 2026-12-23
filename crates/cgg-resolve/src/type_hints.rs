@@ -6451,7 +6451,8 @@ fn parse_colon_param<'a>(lang: &str, param: &'a str) -> Option<(&'a str, &'a str
         .trim_start_matches('*')
         .trim();
     // Take just the type identifier (before any <, [, etc.)
-    let ty = ty.split(['<', '[', ',', ')']).next().unwrap_or(ty).trim();
+    let ty = cgg_core::js_array_type(lang, ty)
+        .unwrap_or_else(|| ty.split(['<', '[', ',', ')']).next().unwrap_or(ty).trim());
     if name.is_empty() || ty.is_empty() {
         return None;
     }
@@ -7717,10 +7718,13 @@ fn js_module_qualified_class<'a>(facts: &FileFacts, written: &'a str) -> Option<
 }
 
 /// A JS/TS declaration's type when it is one plain class name (`Svc`,
-/// `Svc<T>`, `Svc | null`): not an array, a union of several types, a
-/// function or object type, a qualified name or a primitive.
+/// `Svc<T>`, `Svc | null`): not a union of several types, a function or
+/// object type, a qualified name or a primitive. `Svc[]` is an `Array`.
 fn js_plain_class_type<'a>(facts: &FileFacts, written: &'a str) -> Option<&'a str> {
     let ty = cgg_core::declared_type(&facts.language, written)?;
+    if let Some(array) = cgg_core::js_array_type(&facts.language, ty) {
+        return Some(array);
+    }
     let ty = ty.split('<').next().unwrap_or(ty).trim();
     (is_plain_ident(ty) && ty.starts_with(char::is_uppercase) && !is_primitive(ty))
         .then_some(ty)
@@ -7735,6 +7739,9 @@ pub(crate) fn js_module_class_type<'a>(
     written: &'a str,
 ) -> Option<&'a str> {
     let mut ty = cgg_core::declared_type(&facts.language, written)?.trim();
+    if let Some(array) = cgg_core::js_array_type(&facts.language, ty) {
+        return Some(array);
+    }
     for _ in 0..4 {
         let Some((outer, rest)) = ty.split_once('<') else {
             break;
@@ -8149,6 +8156,42 @@ fn extract_return_type<'a>(lang: &str, sig: &'a str) -> Option<&'a str> {
         }
     }
     None
+}
+
+/// The return type a Python or Java signature declares, as written,
+/// qualifier and type arguments included (`httpx.Client`, `Hub<T>`);
+/// `None` for a type parameter of the callable's own.
+pub(crate) fn written_return_type<'a>(lang: &str, sig: &'a str) -> Option<&'a str> {
+    let ty = if lang == "java" {
+        let sig = sig.trim();
+        let (open, _) = param_list_span(sig)?;
+        let head = sig[..open].trim_end();
+        let before = head
+            .trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'));
+        *param_words(before.trim_end())
+            .iter()
+            .rev()
+            .find(|w| !w.starts_with(['@', '<']))?
+    } else {
+        let (_, end) = param_list_span(sig)?;
+        let rest = sig[end + 1..].trim_start();
+        return_type_text(rest.strip_prefix("->")?)
+    };
+    let stem = ty.split(['<', '[']).next().unwrap_or(ty).trim();
+    if stem.is_empty()
+        || RETURN_TYPE_MODIFIERS.contains(&stem)
+        || def_type_params(sig).contains(&stem)
+    {
+        return None;
+    }
+    // Java `<T> T get(…)`: written once as a parameter, once as the type.
+    let own_param = lang == "java"
+        && sig[..sig.find('(').unwrap_or(0)]
+            .split(['<', '>', ',', ' '])
+            .filter(|w| *w == stem)
+            .count()
+            > 1;
+    (!own_param).then_some(ty)
 }
 
 /// The class a Swift signature declares after its parameter list (`func

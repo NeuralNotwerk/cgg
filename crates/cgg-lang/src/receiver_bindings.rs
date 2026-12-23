@@ -62,6 +62,10 @@ struct Raw<'t> {
     /// A context manager's target (`with E as x`): the value is what
     /// `E.__enter__()` (`__aenter__` for `async with`) returns, written so.
     enter: Option<&'static str>,
+    /// The operator of an augmented assignment (`/` of `p /= "x"`).
+    augmented: Option<String>,
+    /// What calling the member gives, not what it holds: keyed `this.m()`.
+    result: bool,
 }
 
 impl<'t> Raw<'t> {
@@ -75,6 +79,8 @@ impl<'t> Raw<'t> {
             opaque: false,
             owner: None,
             enter: None,
+            augmented: None,
+            result: false,
         }
     }
 }
@@ -102,6 +108,16 @@ pub fn collect(lang: &str, tree: &Tree, src: &[u8]) -> Vec<ReceiverBinding> {
         }
         if cursor.goto_first_child() {
             if let Some(f) = frame_of(lang, node, src) {
+                if let Some(value) = this_scope(lang, node, src, &frames, &f) {
+                    out.push(ReceiverBinding {
+                        target: "this".to_string(),
+                        value: value.to_string(),
+                        line: node.start_position().row as u32 + 1,
+                        byte: node.start_byte() as u32,
+                        end_byte: node.end_byte() as u32,
+                        ..Default::default()
+                    });
+                }
                 frames.push((node, f));
             }
             continue;
@@ -119,6 +135,51 @@ pub fn collect(lang: &str, tree: &Tree, src: &[u8]) -> Vec<ReceiverBinding> {
                 frames.pop();
             }
         }
+    }
+}
+
+/// JS/TS: the frames inside a class whose `this` is not that class's
+/// object: a plain function's (`function`, unless `.bind(this)` follows
+/// it), an object literal's method's, and a class nested in one, which
+/// has its own again (`class`).
+fn this_scope(
+    lang: &str,
+    n: Node<'_>,
+    src: &[u8],
+    frames: &[(Node<'_>, Frame)],
+    frame: &Frame,
+) -> Option<&'static str> {
+    if !matches!(lang, "javascript" | "typescript")
+        || !frames.iter().any(|(_, f)| matches!(f, Frame::Class(_)))
+    {
+        return None;
+    }
+    if matches!(frame, Frame::Class(_)) {
+        return Some("class");
+    }
+    rebinds_this(n, src).then_some("function")
+}
+
+/// JS/TS: whether `n` is a function whose `this` is not the one around it:
+/// a plain function (unless `.bind(this)` follows it), or an object
+/// literal's method.
+pub(crate) fn rebinds_this(n: Node<'_>, src: &[u8]) -> bool {
+    let Some(parent) = n.parent() else {
+        return false;
+    };
+    match n.kind() {
+        "function_declaration"
+        | "function_expression"
+        | "function"
+        | "generator_function_declaration"
+        | "generator_function" => {
+            !(parent.kind() == "member_expression"
+                && parent
+                    .child_by_field_name("property")
+                    .is_some_and(|p| text(p, src) == "bind"))
+        }
+        "method_definition" => parent.kind() == "object",
+        _ => false,
     }
 }
 
@@ -327,8 +388,17 @@ fn statement<'t>(
             }
             out.push(r);
         }
-        ("python", "augmented_assignment")
-        | ("javascript" | "typescript", "augmented_assignment_expression")
+        ("python", "augmented_assignment") => {
+            // `p /= "x"` binds what `p / "x"` gives.
+            let (Some(left), Some(op)) = (field("left"), field("operator")) else {
+                return;
+            };
+            let mut r = Raw::new(left);
+            r.value = field("right");
+            r.augmented = Some(text(op, src).trim_end_matches('=').to_string());
+            out.push(r);
+        }
+        ("javascript" | "typescript", "augmented_assignment_expression")
         | ("php", "augmented_assignment_expression")
         | ("rust", "compound_assignment_expr") => {
             if let Some(left) = field("left") {
@@ -362,6 +432,25 @@ fn statement<'t>(
             r.ty = field("type");
             r.decl = true;
             r.member = true;
+            out.push(r);
+            // `hub = (): Hub => …`: a method in all but form.
+            if let Some(f) = field("value").filter(|v| v.kind() == "arrow_function") {
+                out.extend(ts_result(name, f, src));
+            }
+        }
+        ("typescript", "method_definition" | "abstract_method_signature") => {
+            let Some(name) = field("name") else { return };
+            if !matches!(frames.last(), Some((_, Frame::Class(_)))) {
+                return;
+            }
+            let Some(mut r) = ts_result(name, n, src) else {
+                return;
+            };
+            // A getter's type is what reading the member gives.
+            let mut c = n.walk();
+            if n.children(&mut c).any(|ch| ch.kind() == "get") {
+                r.result = false;
+            }
             out.push(r);
         }
         ("typescript", "required_parameter" | "optional_parameter") => {
@@ -860,6 +949,33 @@ fn statement<'t>(
 }
 
 /// The source text between two siblings (an assignment's operator).
+/// TypeScript: what calling the class member `name`, the function `f`,
+/// gives: its return annotation, unless that names one of the function's
+/// own type parameters.
+fn ts_result<'t>(name: Node<'t>, f: Node<'t>, src: &[u8]) -> Option<Raw<'t>> {
+    let ret = f.child_by_field_name("return_type")?;
+    if let Some(params) = f.child_by_field_name("type_parameters") {
+        let mut c = params.walk();
+        let own: Vec<&str> = params
+            .named_children(&mut c)
+            .filter_map(|p| p.child_by_field_name("name"))
+            .map(|n| text(n, src))
+            .collect();
+        if text(ret, src)
+            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            .any(|w| own.contains(&w))
+        {
+            return None;
+        }
+    }
+    let mut r = Raw::new(name);
+    r.ty = Some(ret);
+    r.decl = true;
+    r.member = true;
+    r.result = true;
+    Some(r)
+}
+
 fn between(
     parent: Node<'_>,
     left: Node<'_>,
@@ -920,8 +1036,11 @@ fn emit(
             .value
             .map(|v| normalize_value(text(v, src)))
             .unwrap_or_default();
-        match raw.enter {
-            Some(m) if !v.is_empty() => format!("{v}.{m}(…)"),
+        match (raw.enter, &raw.augmented) {
+            (Some(m), _) if !v.is_empty() => format!("{v}.{m}(…)"),
+            (_, Some(op)) if !v.is_empty() => {
+                format!("{} {op} {v}", normalize_value(text(raw.target, src)))
+            }
             _ => v,
         }
     };
@@ -933,8 +1052,9 @@ fn emit(
                     raw.owner.clone().or(class_frame).unwrap_or_default(),
                 )
             } else if raw.member || in_class_body {
+                let call = if raw.result { "()" } else { "" };
                 (
-                    format!("this.{key}"),
+                    format!("this.{key}{call}"),
                     raw.owner.clone().or(class_frame).unwrap_or_default(),
                 )
             } else {
@@ -1221,9 +1341,20 @@ mod tests {
                 k("this._c", "httpx.AsyncClient(…)", "", "S"),
                 k("a", "", "", ""),
                 k("b", "", "", ""),
-                k("n", "", "", "S"),
+                k("n", "n + 1", "", "S"),
             ]
         );
+    }
+
+    #[test]
+    fn js_this_scopes_inside_a_class() {
+        let src = "class A extends B {\n  m() {\n    f(function () { this.x(); });\n    f(function () { this.x(); }.bind(this));\n    f(() => this.x());\n    return { n() { this.x(); } };\n  }\n}\nfunction g() { this.x(); }\n";
+        let got: Vec<(u32, String)> = parse("javascript", src)
+            .into_iter()
+            .filter(|b| b.target == "this")
+            .map(|b| (b.line, b.value))
+            .collect();
+        assert_eq!(got, vec![(3, "function".into()), (6, "function".into())]);
     }
 
     #[test]
