@@ -50,7 +50,7 @@ pub(crate) enum Space {
 /// How `language` names a class across the tree (see the module docs).
 pub(crate) fn space(language: &str) -> Space {
     match language {
-        "java" | "kotlin" | "groovy" | "csharp" | "scala" | "php" | "ruby" => {
+        "java" | "apex" | "kotlin" | "groovy" | "csharp" | "scala" | "php" | "ruby" => {
             Space::Dotted
         }
         "typescript" | "javascript" | "python" | "dart" | "solidity" => Space::Module,
@@ -824,7 +824,10 @@ impl Ctx<'_> {
                 // inherits (`new SurfaceProducer() {…}` inside
                 // `new TextureRegistry() {…}`), which is not read here.
                 let simple = !dotted(clean).contains('.');
-                if strict_java && names.language == "java" && simple {
+                if strict_java
+                    && matches!(names.language.as_str(), "java" | "apex")
+                    && simple
+                {
                     return Vec::new();
                 }
                 self.fallback(&names.language, clean)

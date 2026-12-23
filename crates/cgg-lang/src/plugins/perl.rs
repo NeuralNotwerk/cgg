@@ -45,7 +45,35 @@ impl LanguagePlugin for PerlPlugin {
             invocants: Vec::new(),
         };
         w.walk(tree.root_node());
+        stamp_bases(&mut facts);
         facts
+    }
+}
+
+/// Gives every sub the bases of its package (`use parent`, `use base`,
+/// `use Mojo::Base 'B'`, `@ISA`, `extends`, `with`), as a method carries
+/// its class's. A statement anywhere in the file counts: `@ISA` is often
+/// set below the subs.
+fn stamp_bases(facts: &mut FileFacts) {
+    let mut bases: std::collections::HashMap<&str, Vec<String>> =
+        std::collections::HashMap::new();
+    for i in facts.imports.iter().filter(|i| i.kind == "perl-isa") {
+        let slot = bases.entry(i.alias.as_str()).or_default();
+        if !slot.contains(&i.path) {
+            slot.push(i.path.clone());
+        }
+    }
+    if bases.is_empty() {
+        return;
+    }
+    for d in &mut facts.definitions {
+        let package = d
+            .qualified_name
+            .rsplit_once("::")
+            .map_or("main", |(p, _)| p);
+        if let Some(b) = bases.get(package) {
+            d.base_types.clone_from(b);
+        }
     }
 }
 
@@ -1303,6 +1331,23 @@ mod tests {
             "{calls:?}"
         );
         assert!(calls.contains(&("run", "$obj")), "{calls:?}");
+    }
+
+    #[test]
+    fn a_sub_carries_the_bases_of_its_package() {
+        let f = extract(
+            "package A; use parent -norequire, 'Base'; sub a {}\n\
+             package B; sub b {} our @ISA = ('X::Y', 'Z');\n\
+             package C; sub c {}\npackage D; extends 'M'; with 'R'; sub d {}\n",
+        );
+        let bases = |n: &str| {
+            let d = f.definitions.iter().find(|d| d.simple_name == n).unwrap();
+            d.base_types.join(",")
+        };
+        assert_eq!(bases("a"), "Base");
+        assert_eq!(bases("b"), "X::Y,Z");
+        assert_eq!(bases("c"), "");
+        assert_eq!(bases("d"), "M,R");
     }
 
     #[test]

@@ -560,6 +560,12 @@ const ZIG_SPEC: Spec = Spec {
     patterns: &[],
 };
 
+/// Whether a language's parameters and locals are read by its spec: a name
+/// with no binding then has none.
+pub(crate) fn reads(lang: &str) -> bool {
+    spec(lang).is_some()
+}
+
 fn spec(lang: &str) -> Option<&'static Spec> {
     Some(match lang {
         "javascript" | "typescript" => &JS_SPEC,
@@ -574,7 +580,7 @@ fn spec(lang: &str) -> Option<&'static Spec> {
         "zig" => &ZIG_SPEC,
         "go" => &GO_SPEC,
         "csharp" => &CSHARP_SPEC,
-        "java" => &JAVA_SPEC,
+        "java" | "apex" => &JAVA_SPEC,
         _ => return None,
     })
 }
