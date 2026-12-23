@@ -117,7 +117,7 @@ Qualified names join the scope stack with `.`. The stack holds every enclosing b
   - Fixture f1: `Svc.Hook`/`Svc.Abs` attributes `['override']`.
 - **`base_types`**:
   - Each method carries its enclosing type's base list (csharp.rs:345).
-  - Every type, bodiless or not, is also recorded as `ClassDecl` with its exact bases (csharp.rs:170-189). Generic and qualified bases are stripped to bare names on the resolver side (`push_bare_base`, cross_file.rs:457).
+  - Every type, bodiless or not, is also recorded as `ClassDecl` with its exact bases (csharp.rs:170-189). On the resolver side a base is read in its scope and stored by bare name, or as `^Name` when it is outside the tree and has a namesake in it (`push_scoped_base`, cross_file.rs).
 - **Visibility** (`csharp_vis`, csharp.rs:1087) is read from `modifier` token nodes:
   - `public` > `protected` > `private` > `internal`. So `protected internal` and `private protected` both read as Protected.
   - Without a modifier: an accessor inherits its property's visibility, an interface member is Public, and everything else is Private. That includes class, struct and record members, local functions, static constructors, finalizers and explicit interface implementations.

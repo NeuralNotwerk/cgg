@@ -1217,12 +1217,14 @@ impl BaseLinks {
 
     /// The classes the type name `written` can mean at a site in `file`,
     /// inside the class `owner`: the one its scopes name, else every
-    /// class of the bare name.
+    /// class of the bare name. `site` is the qualified name of the callable
+    /// the site is in, whose own local classes come first.
     pub(crate) fn classes_named(
         &self,
         language: &str,
         file: FileId,
         owner: Option<&str>,
+        site: &str,
         written: &str,
     ) -> Vec<String> {
         let Some(table) = self.langs.get(language) else {
@@ -1242,7 +1244,13 @@ impl BaseLinks {
         {
             // A class's body sees its own members: read the name as if
             // written one level further in.
-            let inner = owner.map(|o| format!("{o}.{}", type_stem(w)));
+            let inner = match space(language) {
+                Space::Module => {
+                    owner_key(names, &format!("{site}.{}", type_stem(w)), None)
+                }
+                _ => None,
+            }
+            .or_else(|| owner.map(|o| format!("{o}.{}", type_stem(w))));
             let ns = owner
                 .map(|o| names.namespace_of(o))
                 .unwrap_or_else(|| names.namespaces.first().cloned().unwrap_or_default());

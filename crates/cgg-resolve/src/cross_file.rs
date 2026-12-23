@@ -9326,14 +9326,27 @@ impl InheritedCall<'_> {
         };
         let caller = self.graph.callables.get(&self.caller)?;
         let own = self.class_of(self.caller);
-        let on_self = self.receiver.is_empty()
+        // `Widget(3)` that reached a constructor is on `Widget`, not on the
+        // caller's own class.
+        let receiver = if self.receiver.is_empty()
+            && cgg_core::looks_like_type_name(self.method)
+            && cids.iter().all(|c| {
+                self.graph.callables.get(c).is_some_and(|n| {
+                    n.simple_name != self.method || n.kind == CallableKind::Constructor
+                })
+            }) {
+            self.method
+        } else {
+            self.receiver
+        };
+        let on_self = receiver.is_empty()
             || self.receiver == "this"
             || is_super_receiver(self.lang, self.receiver)
             || crate::intra_file::self_receiver_reaches_bases(self.lang, self.receiver);
         let on = match own {
             Some(own) if on_self => crate::class_scope::key_stem(own),
             None if on_self => return Some(cids),
-            _ => crate::dispatch::type_stem(self.receiver),
+            _ => crate::dispatch::type_stem(receiver),
         };
         let mut classes: Option<Vec<String>> = None;
         let mut kept = Vec::with_capacity(cids.len());
@@ -9359,7 +9372,13 @@ impl InheritedCall<'_> {
             }
             let classes = classes.get_or_insert_with(|| match own {
                 Some(own) if on_self => vec![own.to_string()],
-                _ => links.classes_named(self.lang, caller.file, own, self.receiver),
+                _ => links.classes_named(
+                    self.lang,
+                    caller.file,
+                    own,
+                    &caller.qualified_name,
+                    self.receiver,
+                ),
             });
             let kin: Vec<Kinship> = classes
                 .iter()

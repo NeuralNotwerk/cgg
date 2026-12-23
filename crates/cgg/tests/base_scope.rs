@@ -537,3 +537,25 @@ fn python_base_in_a_package_init() {
         "{got:#?}"
     );
 }
+
+/// Constructing a class local to a test method, with the method's own class
+/// of the same name around it, enters the local class's base.
+#[test]
+fn python_local_class_is_constructed_through_its_own_base() {
+    let got = edges(&[
+        (
+            "item.py",
+            "class Item:\n    def __init__(self, a=None): pass\n",
+        ),
+        (
+            "test_item.py",
+            "from item import Item\n\
+             class TestItem:\n    def test_a(self):\n        class TestItem(Item):\n            n = 1\n        i = TestItem()\n\
+             \x20   def test_b(self):\n        class E(Item):\n            pass\n        E(3)\n",
+        ),
+    ]);
+    for t in ["test_a", "test_b"] {
+        let want = format!("test_item.TestItem.{t} -> item.Item.__init__ medium");
+        assert!(got.contains(&want), "{want}: {got:#?}");
+    }
+}
