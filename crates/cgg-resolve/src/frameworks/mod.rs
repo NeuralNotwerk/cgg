@@ -353,6 +353,7 @@ pub fn detect_with_templates(
     });
 
     let declaration_roots = redirect_abstract_entries(graph, facts, &mut entries);
+    yield_targets(&mut entries, graph);
     most_specific_rule(&mut entries, graph, &all, &evidence);
     // Rules that matched something before dedup: one whose every match
     // went to another rule's entry on the same handler (the `aws-lambda`
@@ -8562,6 +8563,32 @@ fn dedup(entries: &mut Vec<FrameworkEntry>, graph: &Graph) {
             e.framework.clone(),
             e.route.clone(),
         )
+    });
+}
+
+/// Drops the entries of a rule on a target the rule it yields to claims
+/// too ([`rules::yields_targets_to`]). A root mark does not displace an
+/// entry with a node.
+fn yield_targets(entries: &mut Vec<FrameworkEntry>, graph: &Graph) {
+    let winner = |e: &FrameworkEntry| {
+        let language = &graph.callables.get(&e.target)?.language;
+        rules::yields_targets_to(&e.framework, language)
+    };
+    let winners: HashSet<&'static str> = entries.iter().filter_map(winner).collect();
+    if winners.is_empty() {
+        return;
+    }
+    // (rule, target) -> whether that rule enters it through a node.
+    let mut claimed: HashMap<(&str, CallableId), bool> = HashMap::new();
+    for e in entries.iter() {
+        if let Some(w) = winners.get(e.framework.as_str()) {
+            *claimed.entry((w, e.target)).or_default() |= e.node;
+        }
+    }
+    entries.retain(|e| {
+        winner(e)
+            .and_then(|w| claimed.get(&(w, e.target)))
+            .is_none_or(|by_node| e.node && !by_node)
     });
 }
 

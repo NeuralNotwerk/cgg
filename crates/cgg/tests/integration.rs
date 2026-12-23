@@ -84,6 +84,7 @@ pub mod go_entries;
 pub mod go_types;
 pub mod haml;
 pub mod handler_factories;
+pub mod harness_coverage;
 pub mod hierarchy_lookup;
 pub mod inheritance_scope;
 pub mod inversify;

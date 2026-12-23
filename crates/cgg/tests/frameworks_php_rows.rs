@@ -286,8 +286,8 @@ class DTest extends EntityKernelTestBase { public function testD(){} }
             "network::aws-lambda::K::handleKafka -> K::handleKafka",
             "network::gcp-functions::typed(\"fn\") -> typed_fn",
             "queue::laravel-queue::J::handle -> J::handle",
-            "test::phpunit -> ATest::testA",
-            "test::phpunit -> DTest::testD",
+            "test::phpunit-vendor -> ATest::testA",
+            "test::phpunit-vendor -> DTest::testD",
         ],
         &[
             "F::dead_state",

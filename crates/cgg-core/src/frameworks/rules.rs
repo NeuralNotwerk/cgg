@@ -19157,6 +19157,41 @@ pub const SPECS: &[RuleSpec] = &[
         id: "phpunit",
         language: "php",
         kind: TrustKind::Test,
+        detect: &["PHPUnit"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["Test", "Before", "After", "BeforeClass", "AfterClass"],
+        registrars: NONE,
+        base_types: &[
+            "TestCase",
+            "PHPUnit\\Framework\\TestCase",
+            "KernelTestCase",
+            "WebTestCase",
+            "DuskTestCase",
+        ],
+        methods: &[
+            "test*",
+            "setUp",
+            "tearDown",
+            "setUpBeforeClass",
+            "tearDownAfterClass",
+            "assertPreConditions",
+            "assertPostConditions",
+        ],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Test classes `phpunit` does not know: a library's own base class, and
+    // the evidence such a file carries. A rule of its own because its tests
+    // do not count toward root coverage
+    // (`harness_counts_toward_root_coverage`).
+    RuleSpec {
+        id: "phpunit-vendor",
+        language: "php",
+        kind: TrustKind::Test,
         detect: &[
             "PHPUnit",
             "Codeception\\Test",
@@ -19176,11 +19211,6 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         registrars: NONE,
         base_types: &[
-            "TestCase",
-            "PHPUnit\\Framework\\TestCase",
-            "KernelTestCase",
-            "WebTestCase",
-            "DuskTestCase",
             "Codeception\\Test\\Unit",
             // A library's own base class (`ApiTestCase`, `TypeTestCase`,
             // Drupal's `EntityKernelTestBase`), only where the tree
@@ -33482,6 +33512,17 @@ pub const FILE_SCOPED_EVIDENCE: &[&str] = &[
 /// calls and keep their unused helpers reportable.
 pub const TEST_CLASS_MEMBERS_ARE_ROOTS: &[&str] = &["python", "php", "ruby"];
 
+/// Whether the tests harness rule `id` enters count toward `language`'s
+/// root coverage: only where such members were production roots before
+/// harness rules existed ([`TEST_CLASS_MEMBERS_ARE_ROOTS`]), and only for
+/// the rules of that time. A test rule added since must not open the gate
+/// on whole-program categories in a tree whose production entry points cgg
+/// cannot see: list it here.
+pub fn harness_counts_toward_root_coverage(id: &str, language: &str) -> bool {
+    TEST_CLASS_MEMBERS_ARE_ROOTS.contains(&language)
+        && !matches!((id, language), ("phpunit-vendor" | "behat", "php"))
+}
+
 /// Markup kinds whose event bindings (`FileFacts::markup_bindings`) are
 /// this rule's entries: `xaml` (`Click="OnSave"`), `razor`
 /// (`@onclick="Save"`), `tscn` (a Godot scene's `[connection]`). The event
@@ -33910,6 +33951,9 @@ pub fn host_constructed_bases(id: &str, language: &str) -> &'static [&'static st
 pub fn attributes_need_rule_base(id: &str, language: &str) -> &'static [&'static str] {
     match (id, language) {
         ("spock", "groovy") => &["block-labelled"],
+        // `phpunit-vendor` takes `@test` in a test file whose class cgg
+        // does not know.
+        ("phpunit", "php") => PHPUNIT_DOCBLOCK_TAGS,
         _ => NONE,
     }
 }
@@ -35177,7 +35221,7 @@ pub fn attributes_need_test_class(id: &str, language: &str) -> &'static [&'stati
     match (id, language) {
         ("spock", "groovy") => &["string-named", "block-labelled"],
         // The docblock tags; `#[Test]` is PHPUnit's own class.
-        ("phpunit", "php") => PHPUNIT_DOCBLOCK_TAGS,
+        ("phpunit" | "phpunit-vendor", "php") => PHPUNIT_DOCBLOCK_TAGS,
         _ => NONE,
     }
 }
@@ -35185,7 +35229,16 @@ pub fn attributes_need_test_class(id: &str, language: &str) -> &'static [&'stati
 /// Rules whose base-type patterns (`*TestCase`) take only a type the tree
 /// does not declare: an in-tree class is judged by its own bases.
 pub fn base_patterns_need_outside_type(id: &str, language: &str) -> bool {
-    matches!((id, language), ("phpunit", "php"))
+    matches!((id, language), ("phpunit-vendor", "php"))
+}
+
+/// The rule whose claim on a target makes this one stand down: a class
+/// `phpunit` knows is not also `phpunit-vendor`'s.
+pub fn yields_targets_to(id: &str, language: &str) -> Option<&'static str> {
+    match (id, language) {
+        ("phpunit-vendor", "php") => Some("phpunit"),
+        _ => None,
+    }
 }
 
 /// PHPUnit's docblock tags that make a method a test or a hook, as its

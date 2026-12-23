@@ -710,10 +710,14 @@ pub(crate) fn discover_with(
             };
             // Test classes in these languages were production roots
             // before WS18 (every member), so their cases keep counting
-            // toward root coverage exactly as before.
+            // toward root coverage exactly as before; those of a rule
+            // added since do not.
+            let rule = src.qualified_name.split("::").nth(2).unwrap_or("");
             if graph.callables.get(&e.dst).is_some_and(|d| {
-                cgg_core::frameworks::rules::TEST_CLASS_MEMBERS_ARE_ROOTS
-                    .contains(&d.language.as_str())
+                cgg_core::frameworks::rules::harness_counts_toward_root_coverage(
+                    rule,
+                    &d.language,
+                )
             }) && let Some(pos) = graph.callables.get_index_of(&e.dst)
             {
                 set.coverage_test.push(pos as u32);
@@ -737,11 +741,20 @@ pub(crate) fn discover_with(
     // every private helper it calls are reported — the cascade that
     // doubles the cost of each missed entry point.
     for (label, id) in framework_matches {
-        let kind = if label.starts_with(cgg_core::frameworks::TEST_ROOT_LABEL_PREFIX) {
+        let kind = if let Some(rule) =
+            label.strip_prefix(cgg_core::frameworks::TEST_ROOT_LABEL_PREFIX)
+        {
             // A test-class member mark (see `TEST_CLASS_MEMBERS_ARE_ROOTS`):
             // these were production roots before WS18 and still count
-            // toward root coverage.
-            if let Some(pos) = graph.callables.get_index_of(id) {
+            // toward root coverage, unless their rule is newer than that.
+            let rule = rule.split(':').next().unwrap_or(rule);
+            if graph.callables.get(id).is_some_and(|d| {
+                cgg_core::frameworks::rules::harness_counts_toward_root_coverage(
+                    rule,
+                    &d.language,
+                )
+            }) && let Some(pos) = graph.callables.get_index_of(id)
+            {
                 set.coverage_test.push(pos as u32);
             }
             RootKind::TestEntry
@@ -1221,10 +1234,14 @@ pub(crate) fn discover_with(
         }
 
         // rstest's `#[fixture]` builds a test's argument; in Rust no
-        // other framework's marker is spelled so.
+        // other framework's marker is spelled so. It was a production root
+        // before, so it still counts toward root coverage.
         if lang == "rust"
             && let Some(a) = has_path_attr(&node.attributes, &["fixture"], None)
         {
+            if let Some(pos) = graph.callables.get_index_of(id) {
+                set.coverage_test.push(pos as u32);
+            }
             set.push(
                 graph,
                 *id,
@@ -2496,6 +2513,47 @@ mod tests {
         crate::deadcode::testutil::link(&mut g, 0, 1);
         let set = discover(&g, &[], &[], &[]);
         assert_eq!(set.coverage_test, vec![1]);
+    }
+
+    // A harness rule added after WS18 roots its tests without lifting
+    // coverage, whether it enters them through a node or marks them.
+    #[test]
+    fn a_newer_harness_rule_does_not_lift_root_coverage() {
+        for (rule, language, counts) in [
+            ("phpunit", "php", true),
+            ("phpunit-vendor", "php", false),
+            ("behat", "php", false),
+            ("cpp-test-macros", "cpp", false),
+            ("unity", "cpp", false),
+            ("gtest-environment", "cpp", false),
+            ("criterion-c", "c", false),
+            ("cargo-bench", "rust", false),
+        ] {
+            let mut h = node(
+                0,
+                &format!("<framework-entry>::test::{rule}"),
+                rule,
+                language,
+            );
+            h.synthetic = true;
+            h.framework_entry = Some(cgg_core::frameworks::TrustKind::Test);
+            let entered = node(1, "T::a", "a", language);
+            let marked = node(2, "T::b", "b", language);
+            let mark = (format!("test:{rule}:base-type"), CallableId::new(2));
+            let mut g = graph_with(vec![h, entered, marked]);
+            crate::deadcode::testutil::link(&mut g, 0, 1);
+            let set = discover(&g, &[], &[], &[mark]);
+            let want: &[u32] = if counts { &[1, 2] } else { &[] };
+            assert_eq!(set.coverage_test, want, "{rule}");
+            assert!(set.test.contains(&1) && set.test.contains(&2), "{rule}");
+            assert!(set.production.is_empty(), "{rule}");
+        }
+        // rstest's `#[fixture]` counted as a production root before it
+        // became a test root.
+        let mut f = node(0, "c::t::conn", "conn", "rust");
+        f.attributes = vec!["#[fixture]".into()];
+        let set = discover(&graph_with(vec![f]), &[], &[], &[]);
+        assert_eq!((set.coverage_test, set.test), (vec![0], vec![0]));
     }
 
     #[test]
