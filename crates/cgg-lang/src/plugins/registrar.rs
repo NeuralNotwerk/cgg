@@ -1994,7 +1994,11 @@ fn module_path(node: Node, source: &[u8], depth: u8) -> Option<String> {
     let below = |rest: &str| {
         let rest = rest.trim_start_matches('/');
         let rest = rest.strip_prefix("./").unwrap_or(rest);
-        (!rest.is_empty()).then(|| format!("./{rest}"))
+        match rest {
+            "" => None,
+            up if up.starts_with("../") => Some(up.to_string()),
+            _ => Some(format!("./{rest}")),
+        }
     };
     match node.kind() {
         // `new URL("./w.js", import.meta.url)`.

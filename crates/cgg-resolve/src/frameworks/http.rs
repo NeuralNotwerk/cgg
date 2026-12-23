@@ -1460,7 +1460,9 @@ fn outermost<'a>(set: impl Iterator<Item = &'a str> + Clone) -> Vec<&'a str> {
         let (o, i) = (outer.trim_end_matches('/'), inner.trim_end_matches('/'));
         o != i
             && o.ends_with(i)
-            && (i.starts_with('/') || o[..o.len() - i.len()].ends_with('/'))
+            && (i.is_empty()
+                || i.starts_with('/')
+                || o[..o.len() - i.len()].ends_with('/'))
     };
     let top: BTreeSet<&str> = set
         .clone()

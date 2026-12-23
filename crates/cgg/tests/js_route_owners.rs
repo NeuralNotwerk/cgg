@@ -154,6 +154,36 @@ fn every_mount_of_a_routes_file_names_its_routes() {
     );
 }
 
+/// A router mounted at the root of one that is itself under a prefix is at
+/// that prefix only.
+#[test]
+fn a_mount_at_the_root_is_where_its_own_mount_is() {
+    let got = edges(&[
+        (
+            "web.js",
+            "const Koa = require('koa');\nconst mount = require('koa-mount');\n\
+             const api = require('./api');\nconst app = new Koa();\napp.use(mount('/api', api));\n",
+        ),
+        (
+            "api.js",
+            "const Koa = require('koa');\nconst Router = require('@koa/router');\n\
+             const notes = require('./notes');\nconst api = new Koa();\n\
+             const router = new Router();\nrouter.use('/', notes.routes());\n\
+             api.use(router.routes());\nmodule.exports = api;\n",
+        ),
+        (
+            "notes.js",
+            "const Router = require('@koa/router');\nconst router = new Router();\n\
+             router.post('notes.list', list);\nfunction list() {}\nmodule.exports = router;\n",
+        ),
+    ]);
+    assert_eq!(
+        entries(&got, "koa"),
+        ["koa::post(\"/api/notes.list\") -> list"],
+        "{got:#?}"
+    );
+}
+
 #[test]
 fn a_mount_tells_two_routers_of_one_file_apart() {
     let got = edges(&[
