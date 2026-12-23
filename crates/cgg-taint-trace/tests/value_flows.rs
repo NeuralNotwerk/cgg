@@ -541,13 +541,17 @@ class Holder {
     constructor(props) { this.props = props; }
     get value() { return this.props.value; }
     get other() { return this.props.other; }
+    read() { return this.props.value; }
+    kind() { return "k"; }
 }
+function method() { const h = new Holder({ value: source(), other: "k" }); run(h.read()); }
+function otherMethod() { const h = new Holder({ value: source(), other: "k" }); run(h.kind()); }
 function field() { run(new Holder({ value: source(), other: "k" }).props.value); }
 function getter() { const h = new Holder({ value: source(), other: "k" }); run(h.value); }
 function siblingField() { const h = new Holder({ value: source(), other: "k" }); run(h.props.other); }
 function siblingGetter() { const h = new Holder({ value: source(), other: "k" }); run(h.other); }
 "#);
-    assert_eq!(lines, ["field", "getter"]);
+    assert_eq!(lines, ["field", "getter", "method"]);
     let app = r#"
 from base import source, sink
 

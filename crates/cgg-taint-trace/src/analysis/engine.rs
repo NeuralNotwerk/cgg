@@ -10145,6 +10145,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 && model.selector.matches(name_refs())
                 && model.selector.admits(literals)
         });
+        let mut certain = false;
         let mut result = if let Some(transform) = transform {
             let mut value = Value::from_taint(args.all_taint());
             value.taint.union(&callee_value.all());
@@ -10216,6 +10217,13 @@ impl<'e, 'a> Frame<'e, 'a> {
             let ambiguous = plans.len() > 1;
             let site = callee_span(call).start as u32;
             let bindings = self.call_bindings(&graph_bound, call, site, method.is_some());
+            // cgg is certain which method this is, though a JavaScript value
+            // never carries its class here.
+            certain = self.file.language.is_javascript_family()
+                && !bindings.is_empty()
+                && bindings.iter().all(|(_, binding)| {
+                    matches!(binding, Binding::Graph(Confidence::High, _))
+                });
             let outer = std::mem::replace(&mut self.bindings, bindings);
             for plan in &plans {
                 let value =
@@ -10237,6 +10245,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             self.maker = Some(call.id());
         }
         if untyped_receiver
+            && !certain
             && transform.is_none()
             && !plans.is_empty()
             && plans.iter().all(|plan| matches!(plan.bind, Bind::Receiver))
