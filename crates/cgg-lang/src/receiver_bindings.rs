@@ -108,6 +108,16 @@ pub fn collect(lang: &str, tree: &Tree, src: &[u8]) -> Vec<ReceiverBinding> {
         }
         if cursor.goto_first_child() {
             if let Some(f) = frame_of(lang, node, src) {
+                if let Some(value) = this_scope(lang, node, src, &frames, &f) {
+                    out.push(ReceiverBinding {
+                        target: "this".to_string(),
+                        value: value.to_string(),
+                        line: node.start_position().row as u32 + 1,
+                        byte: node.start_byte() as u32,
+                        end_byte: node.end_byte() as u32,
+                        ..Default::default()
+                    });
+                }
                 frames.push((node, f));
             }
             continue;
@@ -125,6 +135,51 @@ pub fn collect(lang: &str, tree: &Tree, src: &[u8]) -> Vec<ReceiverBinding> {
                 frames.pop();
             }
         }
+    }
+}
+
+/// JS/TS: the frames inside a class whose `this` is not that class's
+/// object: a plain function's (`function`, unless `.bind(this)` follows
+/// it), an object literal's method's, and a class nested in one, which
+/// has its own again (`class`).
+fn this_scope(
+    lang: &str,
+    n: Node<'_>,
+    src: &[u8],
+    frames: &[(Node<'_>, Frame)],
+    frame: &Frame,
+) -> Option<&'static str> {
+    if !matches!(lang, "javascript" | "typescript")
+        || !frames.iter().any(|(_, f)| matches!(f, Frame::Class(_)))
+    {
+        return None;
+    }
+    if matches!(frame, Frame::Class(_)) {
+        return Some("class");
+    }
+    rebinds_this(n, src).then_some("function")
+}
+
+/// JS/TS: whether `n` is a function whose `this` is not the one around it:
+/// a plain function (unless `.bind(this)` follows it), or an object
+/// literal's method.
+pub(crate) fn rebinds_this(n: Node<'_>, src: &[u8]) -> bool {
+    let Some(parent) = n.parent() else {
+        return false;
+    };
+    match n.kind() {
+        "function_declaration"
+        | "function_expression"
+        | "function"
+        | "generator_function_declaration"
+        | "generator_function" => {
+            !(parent.kind() == "member_expression"
+                && parent
+                    .child_by_field_name("property")
+                    .is_some_and(|p| text(p, src) == "bind"))
+        }
+        "method_definition" => parent.kind() == "object",
+        _ => false,
     }
 }
 

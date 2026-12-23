@@ -285,6 +285,9 @@ export class App extends Base {
     super.stop();  // = fancyfw Fw.stop inherited-member
     this.#own();  // - #own
     this.hub.emit('a');  // = fancyfw Hub.emit imported-receiver
+    [1].forEach(function () { this.start(); });  // - start
+    [1].forEach(function () { this.start(); }.bind(this));  // = fancyfw Fw.start inherited-member
+    [1].forEach(() => { this.start(); });  // = fancyfw Fw.start inherited-member
     this.mk().emit('a');  // = fancyfw Hub.emit typed-receiver
     this.acc.emit('a');  // = fancyfw Hub.emit imported-receiver
     this.gen().emit('a');  // - emit
@@ -308,7 +311,7 @@ function f(x) {
   p.then(x);  // = bluebird Promise.all(…).then call-result-receiver
   const d = Q.defer();
   d.promise.then(x);  // = q Q.defer(…).promise.then call-result-receiver
-  other.run(1).then(x);  // = ecmascript then stdlib-screen
+  other.run(1).then(x);  // - then
 }
 "#,
         ),

@@ -503,7 +503,9 @@ pub struct ReceiverBinding {
     /// a member of the enclosing type, whichever way it is written
     /// (`self.x`, `this.x`, `@x`, `$this->x`, a field declaration), or
     /// `this.m()` for what calling a TypeScript method declares it returns
-    /// (`declared`).
+    /// (`declared`). `this` itself is no binding but a scope, `byte` to
+    /// `end_byte`, inside a JS/TS class: `value` `function` where `this`
+    /// is another object, `class` where it is a nested class's.
     pub target: String,
     /// The value, whitespace-collapsed, every argument list written
     /// `(…)` and every index `[…]`; empty when the binding has none (a

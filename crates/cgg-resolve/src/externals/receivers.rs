@@ -142,6 +142,9 @@ pub(super) struct Receivers<'a> {
     bucket: HashMap<&'a str, Vec<(u32, u32)>>,
     /// The bases of each class the file declares, by qualified name.
     class_bases: HashMap<&'a str, Vec<&'a [String]>>,
+    /// JS/TS: from each byte on, whether `this` is another object than the
+    /// enclosing class's (`function () { this.x }`), sorted.
+    this_rebound: Vec<(u32, bool)>,
     /// Java: the file has an `import static T.*`.
     static_wildcard: bool,
     /// Values other in-tree files bind (`imported-receiver`), when the
@@ -208,6 +211,7 @@ impl<'a> Receivers<'a> {
                 }
                 out
             },
+            this_rebound: this_scopes(facts),
             static_wildcard: facts
                 .imports
                 .iter()
@@ -582,6 +586,12 @@ impl<'a> Receivers<'a> {
             .contains(name)
     }
 
+    /// Whether `this` at `byte` is not an object of the enclosing class.
+    fn this_is_rebound(&self, byte: u32) -> bool {
+        let i = self.this_rebound.partition_point(|&(from, _)| from <= byte);
+        i > 0 && self.this_rebound[i - 1].1
+    }
+
     /// The simple name of the type whose method holds `byte`.
     fn owner_at(&self, byte: u32) -> Option<String> {
         for i in self.levels(byte) {
@@ -740,6 +750,9 @@ impl Follow<'_, '_> {
         depth: u32,
     ) -> Option<Value> {
         if depth > MAX_DEPTH {
+            return None;
+        }
+        if chain.head == "this" && self.rv.this_is_rebound(at) {
             return None;
         }
         let (value, rest): (Value, &[Link]) = if chain.head == "this" {
@@ -2074,6 +2087,34 @@ pub(super) fn is_library_load(lang: &str, segments: &[&str]) -> bool {
             parts.len() <= segments.len()
                 && segments[segments.len() - parts.len()..] == parts[..]
         })
+}
+
+/// The spans a file's `this` scopes give (see
+/// `cgg_core::ReceiverBinding::target`), as the byte each reading starts
+/// at. Scopes nest and never cross.
+fn this_scopes(facts: &FileFacts) -> Vec<(u32, bool)> {
+    let mut scopes: Vec<(u32, u32, bool)> = facts
+        .receiver_bindings
+        .iter()
+        .filter(|b| b.target == "this")
+        .map(|b| (b.byte, b.end_byte, b.value == "function"))
+        .collect();
+    scopes.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+    let mut out: Vec<(u32, bool)> = Vec::new();
+    let mut open: Vec<(u32, bool)> = Vec::new();
+    let close = |open: &mut Vec<(u32, bool)>, out: &mut Vec<(u32, bool)>, to: u32| {
+        while let Some(&(end, _)) = open.last().filter(|(end, _)| *end <= to) {
+            open.pop();
+            out.push((end, open.last().is_some_and(|o| o.1)));
+        }
+    };
+    for (start, end, rebound) in scopes {
+        close(&mut open, &mut out, start);
+        out.push((start, rebound));
+        open.push((end, rebound));
+    }
+    close(&mut open, &mut out, u32::MAX);
+    out
 }
 
 /// A value that is an import (`require("m")`, `import("m")`).

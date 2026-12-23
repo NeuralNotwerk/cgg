@@ -934,7 +934,13 @@ fn callback_args(
     // carries that class's name where the qualifier would go.
     let class = enclosing_class(call, src).unwrap_or("");
     let js = matches!(language, "javascript" | "typescript");
+    let foreign_this = js
+        && passed.iter().any(|(p, _)| p.through == Through::Own)
+        && this_rebound(call, src);
     for (p, byte) in passed {
+        if foreign_this && p.through == Through::Own {
+            continue;
+        }
         let (form, alias) = match p.through {
             Through::Bare => (HANDOFF_BARE, class),
             Through::Own => (HANDOFF_OWN, class),
@@ -959,6 +965,21 @@ fn callback_args(
     }
 }
 
+/// JS/TS: whether `this` at `n`, inside a class, is another object than
+/// the class's (`function () { … }` within a method).
+fn this_rebound(n: Node, src: &[u8]) -> bool {
+    let mut cur = n.parent();
+    let mut rebound = false;
+    while let Some(p) = cur {
+        if p.kind() == "class_body" {
+            return rebound;
+        }
+        rebound |= crate::receiver_bindings::rebinds_this(p, src);
+        cur = p.parent();
+    }
+    false
+}
+
 /// JS/TS: the first byte of the one method `name` the class expression
 /// around `n` declares (`export default class { … }`, `return class { … }`).
 fn anonymous_method(n: Node, src: &[u8], name: &str) -> Option<usize> {
@@ -974,10 +995,6 @@ fn anonymous_method(n: Node, src: &[u8], name: &str) -> Option<usize> {
                 });
                 let one = found.next()?;
                 return found.next().is_none().then(|| one.start_byte());
-            }
-            // `this` of a plain function is not the class's.
-            "function_declaration" | "function_expression" | "function" | "object" => {
-                return None;
             }
             _ => cur = p.parent(),
         }
