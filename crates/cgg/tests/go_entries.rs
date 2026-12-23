@@ -336,3 +336,274 @@ func Configure(e *echo.Echo) { e.HTTPErrorHandler, e.IPExtractor = byParam, real
         ]
     );
 }
+
+/// The entries whose rule starts with `kind`, without the confidence.
+fn of_kind(files: &[(&str, &str)], kind: &str) -> Vec<String> {
+    entries(files, "")
+        .iter()
+        .filter_map(|e| e.strip_prefix(kind)?.rsplit_once(' '))
+        .map(|(e, _)| e.to_string())
+        .collect()
+}
+
+/// A literal written into a field the framework calls is the framework's
+/// to call, and so is what a wrapper there is handed. The same field of
+/// another type is not.
+#[test]
+fn a_handler_field_enters_its_closures_and_wrapped_functions() {
+    let src = r##"package app
+
+import (
+	"github.com/labstack/echo/v4"
+	"github.com/spf13/cobra"
+)
+
+type opts struct{ n int }
+
+func (o *opts) run() error { return nil }
+
+func serve(o *opts) error { return nil }
+func helper()             {}
+func runNamed(cmd *cobra.Command, args []string) error { return nil }
+func wrapped(cmd *cobra.Command, args []string) error  { return nil }
+func check(cmd *cobra.Command, args []string) error    { return nil }
+
+func wrap(f func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
+	return f
+}
+
+func newCmd() *cobra.Command {
+	o := &opts{}
+	helper()
+	cmd := &cobra.Command{
+		Use: "serve",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return serve(o)
+		},
+		PreRun: func(cmd *cobra.Command, args []string) { helper() },
+		Args:   cobra.MatchAll(cobra.ExactArgs(1), check),
+	}
+	cmd.PostRunE = func(cmd *cobra.Command, args []string) error { return o.run() }
+	return cmd
+}
+
+func newCmd2() *cobra.Command {
+	return &cobra.Command{Use: "w", RunE: wrap(wrapped)}
+}
+func newCmd3() *cobra.Command {
+	return &cobra.Command{Use: "w", RunE: wrap(func(cmd *cobra.Command, args []string) error { helper(); return nil })}
+}
+
+var root = &cobra.Command{Use: "r", RunE: runNamed}
+var root2 = &cobra.Command{Use: "r2", Run: func(cmd *cobra.Command, args []string) { helper() }}
+
+type other struct{ RunE func() }
+
+func notCobra() other { return other{RunE: func() { helper() }} }
+
+func web(e *echo.Echo) {
+	e.GET("/x", func(c echo.Context) error { helper(); return nil })
+	e.HTTPErrorHandler = func(err error, c echo.Context) { helper() }
+}
+"##;
+    let files = [("app/app.go", src)];
+    let line = |what: &str| src.lines().position(|l| l.contains(what)).unwrap() + 1;
+    let at = |what: &str| format!("app.handler_at_{}", line(what));
+    let mut want = vec![
+        "app.check".to_string(),
+        "app.runNamed".into(),
+        "app.wrapped".into(),
+        at("RunE: func(cmd"),
+        at("PreRun: func"),
+        at("PostRunE = func"),
+        at("RunE: wrap(func"),
+        at("var root2"),
+        at("e.GET("),
+        at("e.HTTPErrorHandler"),
+    ];
+    want.sort();
+    assert_eq!(handlers(&files, ""), want);
+}
+
+/// Each of two routers in one file owns what is registered through it.
+#[test]
+fn two_go_routers_of_one_file_keep_their_own_routes() {
+    let src = r##"package app
+
+import (
+	"github.com/gin-gonic/gin"
+	"github.com/labstack/echo/v4"
+	"github.com/go-chi/chi/v5"
+	"net/http"
+)
+
+func ginH(c *gin.Context)          {}
+func ginG(c *gin.Context)          {}
+func echoH(c echo.Context) error   { return nil }
+func echoG(c echo.Context) error   { return nil }
+func chiH(w http.ResponseWriter, r *http.Request) {}
+func stdH(w http.ResponseWriter, r *http.Request) {}
+
+type app struct {
+	e *echo.Echo
+	g *gin.Engine
+}
+
+func setup() {
+	r := gin.Default()
+	r.GET("/gin", ginH)
+	g := r.Group("/g")
+	g.GET("/gg", ginG)
+	e := echo.New()
+	e.GET("/echo", echoH)
+	eg := e.Group("/eg")
+	eg.GET("/x", echoG)
+	c := chi.NewRouter()
+	c.Get("/chi", chiH)
+	m := http.NewServeMux()
+	m.HandleFunc("/std", stdH)
+}
+
+func (a *app) routes() {
+	a.e.GET("/field", echoH)
+	a.g.GET("/gfield", ginH)
+}
+func param(e *echo.Group, g gin.IRouter) {
+	e.POST("/p", echoH)
+	g.POST("/q", ginH)
+	e.POST("/inline", func(c echo.Context) error { return nil })
+}
+"##;
+    assert_eq!(
+        of_kind(&[("app/app.go", src)], "network::"),
+        [
+            r#"chi::get("/chi") -> app.chiH"#,
+            r#"echo::get("/echo") -> app.echoH"#,
+            r#"echo::get("/eg/x") -> app.echoG"#,
+            r#"echo::get("/field") -> app.echoH"#,
+            r#"echo::post("/inline") -> app.handler_at_44"#,
+            r#"echo::post("/p") -> app.echoH"#,
+            r#"gin::get("/g/gg") -> app.ginG"#,
+            r#"gin::get("/gfield") -> app.ginH"#,
+            r#"gin::get("/gin") -> app.ginH"#,
+            r#"gin::post("/q") -> app.ginH"#,
+            r#"net-http::handlefunc("/std") -> app.stdH"#,
+        ]
+    );
+}
+
+/// A group's prefix is for the routes registered through it, whatever
+/// else its line holds.
+#[test]
+fn a_go_group_prefixes_only_its_own_routes() {
+    let src = r##"package app
+
+import "github.com/gin-gonic/gin"
+
+func ha(c *gin.Context) {}
+func hb(c *gin.Context) {}
+func hc(c *gin.Context) {}
+
+func one() {
+	r := gin.New()
+	r.GET("/a", ha); g := r.Group("/v1"); g.GET("/b", hb)
+	g.GET("/c", hc)
+}
+
+func two(r *gin.Engine) { r.GET("/x", ha); v2 := r.Group("/v2"); { v2.GET("/y", hb) } }
+"##;
+    assert_eq!(
+        of_kind(&[("app/app.go", src)], "network::gin::"),
+        [
+            r#"get("/a") -> app.ha"#,
+            r#"get("/v1/b") -> app.hb"#,
+            r#"get("/v1/c") -> app.hc"#,
+            r#"get("/v2/y") -> app.hb"#,
+            r#"get("/x") -> app.ha"#,
+        ]
+    );
+}
+
+/// `r.MethodFunc("GET", "/x", func…)`: the route is the path.
+#[test]
+fn a_leading_method_is_not_an_inline_closures_route() {
+    let src = r##"package app
+
+import (
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+)
+
+func ha(w http.ResponseWriter, r *http.Request) {}
+func hb(w http.ResponseWriter, r *http.Request) {}
+
+func chiRoutes() {
+	r := chi.NewRouter()
+	r.Method("GET", "/named", http.HandlerFunc(ha))
+	r.MethodFunc("POST", "/named2", hb)
+	r.MethodFunc("GET", "/inline", func(w http.ResponseWriter, r *http.Request) {
+		ha(w, r)
+	})
+	r.Get("/plain", func(w http.ResponseWriter, r *http.Request) { hb(w, r) })
+}
+"##;
+    assert_eq!(
+        of_kind(&[("app/app.go", src)], "network::chi::"),
+        [
+            r#"get("/plain") -> app.handler_at_19"#,
+            r#"method("/named") -> app.ha"#,
+            r#"methodfunc("/inline") -> app.handler_at_16"#,
+            r#"methodfunc("/named2") -> app.hb"#,
+        ]
+    );
+}
+
+/// cron calls the `Next` of a schedule handed to it; a job's is its own.
+#[test]
+fn cron_enters_the_next_of_a_custom_schedule() {
+    let src = r##"package app
+
+import (
+	"time"
+
+	"github.com/robfig/cron/v3"
+)
+
+type Sch struct{}
+
+func (Sch) Next(t time.Time) time.Time { return t }
+
+type J struct{}
+
+func (J) Run() {}
+
+type J2 struct{}
+
+func (J2) Run()                       {}
+func (J2) Next(t time.Time) time.Time { return t }
+
+type Sch2 struct{}
+
+func (*Sch2) Next(t time.Time) time.Time { return t }
+
+func other() {}
+
+func setup() {
+	c := cron.New()
+	c.Schedule(Sch{}, J{})
+	c.Schedule(&Sch2{}, cron.FuncJob(other))
+	c.AddJob("@daily", J2{})
+}
+"##;
+    assert_eq!(
+        handlers(&[("app/app.go", src)], ""),
+        [
+            "app.J.Run",
+            "app.J2.Run",
+            "app.Sch.Next",
+            "app.Sch2.Next",
+            "app.other"
+        ]
+    );
+}

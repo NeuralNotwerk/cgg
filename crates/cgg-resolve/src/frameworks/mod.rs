@@ -7796,7 +7796,7 @@ fn match_registrars(
                     rules::registrars_enter_public_members(&rule.id, &rule.language),
                     verb,
                 );
-            let constructed = rules::constructed_methods(&rule.id, &rule.language);
+            let constructed = rules::constructed_methods(&rule.id, &rule.language, verb);
             // A resource registrar names its controller by value or by
             // string (`'PostsController'`, the path before it dropped).
             let actions = rules::registrar_action_methods(&rule.id, &rule.language, verb);

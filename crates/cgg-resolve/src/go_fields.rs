@@ -447,7 +447,10 @@ impl GoTypes {
         };
         let part = match (&*ty, step) {
             (GoType::Struct(fields), GoStep::Field(f)) => {
-                fields.iter().find(|(n, _)| n == f).map(|(_, t)| t)?
+                match fields.iter().find(|(n, _)| n == f) {
+                    Some((_, t)) => t,
+                    None => return self.step(self.promoting(fields, file, f)?, step),
+                }
             }
             (GoType::Func(results), GoStep::Call(i)) => results.get(*i as usize)?,
             // `f[int](x)`: an instantiation.
@@ -459,6 +462,29 @@ impl GoTypes {
             _ => return None,
         };
         self.written(&Arc::new(part.clone()), file)
+    }
+
+    /// The one embedded type of a struct written out that has `name`.
+    fn promoting(
+        &self,
+        fields: &[(String, GoType)],
+        file: FileId,
+        name: &str,
+    ) -> Option<Ty> {
+        let embedded = fields.iter().filter_map(|(field, ty)| {
+            let (GoType::Named(n) | GoType::Inst(n)) = ty else {
+                return None;
+            };
+            (n.rsplit('.').next() == Some(field.as_str()))
+                .then(|| self.named(n, file))
+                .flatten()
+        });
+        let mut has = embedded.filter(|ty| match ty {
+            Ty::Tree(p, t) => self.member(*p, t, name).is_some(),
+            _ => true,
+        });
+        let ty = has.next()?;
+        has.next().is_none().then_some(ty)
     }
 
     /// The member `name` of a type: the shallowest one, through embedded
@@ -1169,20 +1195,7 @@ impl GoTypes {
                     }
                     return;
                 }
-                // A method of the one embedded type that has it.
-                let embedded = fields.iter().filter_map(|(field, ty)| {
-                    let (GoType::Named(n) | GoType::Inst(n)) = ty else {
-                        return None;
-                    };
-                    (n.rsplit('.').next() == Some(field.as_str()))
-                        .then(|| self.named(n, file))
-                        .flatten()
-                });
-                let mut has = embedded.filter(|ty| match ty {
-                    Ty::Tree(p, t) => self.member(*p, t, &r.name).is_some(),
-                    _ => true,
-                });
-                if let (Some(ty), None) = (has.next(), has.next()) {
+                if let Some(ty) = self.promoting(fields, file, &r.name) {
                     self.bind(facts, i, ty);
                 }
                 return;

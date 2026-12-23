@@ -288,18 +288,19 @@ func (s *Server) Func()     { s.hook() }
     assert_eq!(hook["reason"]["stage"], "shadowed-by-local");
 }
 
-/// What cgg cannot follow keeps its by-name reading, never `high`.
+/// What cgg cannot follow keeps its by-name reading, never `high`: a type
+/// parameter's value, what a generic helper gives.
 #[test]
 fn an_unknown_link_leaves_the_receiver_untyped() {
     let es = web(r##"
-type loose struct {
-	m map[string]*client
-	x struct{ c *client }
+type loose[T any] struct {
+	m map[string]T
+	x struct{ v T }
 }
 
-func (l *loose) Anonymous() { l.x.c.Work() }
+func (l *loose[T]) Anonymous() { l.x.v.Work() }
 
-func (l *loose) Untyped() {
+func (l *loose[T]) Untyped() {
 	for _, v := range l.m {
 		v.Work()
 	}
@@ -311,6 +312,28 @@ func (l *loose) Untyped() {
             ["other.T.Work medium", "web.client.Work medium"],
             "{es:#?}"
         );
+    }
+}
+
+/// The element of a map and a member of an anonymous struct are typed.
+#[test]
+fn an_element_and_an_anonymous_field_type_the_call() {
+    let es = web(r##"
+type tight struct {
+	m map[string]*client
+	x struct{ c *client }
+}
+
+func (l *tight) Anonymous() { l.x.c.Work() }
+
+func (l *tight) Element() {
+	for _, v := range l.m {
+		v.Work()
+	}
+}
+"##);
+    for caller in ["web.tight.Anonymous", "web.tight.Element"] {
+        assert_eq!(callees(&es, caller), ["web.client.Work high"], "{es:#?}");
     }
 }
 

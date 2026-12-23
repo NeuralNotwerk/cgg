@@ -10622,7 +10622,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the functions named in a cobra.Command's Run, RunE, PreRun, PreRunE, PostRun, PostRunE, Persistent*, Args and ValidArgsFunction fields, in the literal or by assignment (`cmd.RunE = run`). A function literal written there is read as part of the function that builds the command, and a wrapped one (`RunE: wrap(run)`) is not entered: inspect every `cobra.Command{...}` literal for those, and follow rootCmd.AddCommand(...) to reconstruct the command tree.",
+        gap: "cgg enters the functions named in a cobra.Command's Run, RunE, PreRun, PreRunE, PostRun, PostRunE, Persistent*, Args and ValidArgsFunction fields, in the literal or by assignment (`cmd.RunE = run`), the function literals written there (`handler_at_<line>`) and the functions handed to a wrapper there (`RunE: wrap(run)`). A function that builds and returns the handler (`RunE: newRun(opts)`) is not entered: inspect every `cobra.Command{...}` literal for those, and follow rootCmd.AddCommand(...) to reconstruct the command tree.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -36698,12 +36698,17 @@ pub fn foreign_receivers(id: &str, language: &str) -> ForeignReceivers {
 /// registrars (`r.Handle("/x", &Files{})`, `c.AddJob(spec, job)`), for a
 /// rule whose `methods` cannot name them: those would also be entered on
 /// a base type, or make the rule's detection read every type's members.
-pub fn constructed_methods(id: &str, language: &str) -> &'static [&'static str] {
+pub fn constructed_methods(
+    id: &str,
+    language: &str,
+    verb: &str,
+) -> &'static [&'static str] {
     match (id, language) {
         // An `http.Handler`.
         ("gorilla-mux" | "chi" | "httprouter", "go") => &["ServeHTTP"],
-        // A `cron.Job`, or the `cron.Schedule` of `c.Schedule(s, job)`.
-        ("robfig-cron", "go") => &["Run", "Next"],
+        // `c.Schedule(s, job)`: a `cron.Schedule` and a `cron.Job`.
+        ("robfig-cron", "go") if verb == "Schedule" => &["Run", "Next"],
+        ("robfig-cron", "go") => &["Run"],
         ("aspnet-startup", "csharp") => &[
             "Configure",
             "ConfigureServices",
