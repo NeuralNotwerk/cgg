@@ -60,6 +60,14 @@ impl LanguagePlugin for RubyPlugin {
         w.walk(tree.root_node());
         w.apply_named_vis();
         crate::constructed_locals::record("ruby", tree.root_node(), source, &mut facts);
+        if super::rails_routes::is_routes_file(path) {
+            facts
+                .view_refs
+                .extend(super::rails_routes::read(tree.root_node(), source));
+        }
+        facts
+            .view_refs
+            .extend(super::rails_routes::gems(path, tree.root_node(), source));
         if ctx.deadcode_signals {
             facts.dyn_uses = super::dynuse::extract(tree, source, "ruby");
         }

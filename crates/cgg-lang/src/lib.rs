@@ -405,6 +405,17 @@ pub const WRAPPER_SITE_KIND: &str = "registrar-wrapper-site";
 /// declaring them ([`route_constant_in`]).
 pub const ROUTE_CONSTANT_KIND: &str = "route-constant";
 
+/// [`cgg_core::ViewRef::kind`] of one route a Rails, Phoenix or Plug
+/// router draws: `name` the controller path (`admin/posts`) or module, and
+/// in `detail` the `rule`, `verb`, `path`, `action` and the last line of
+/// the call's arguments (`end`). A route served by nothing the tree names
+/// has an empty `name`.
+pub const ROUTE_KIND: &str = "router-route";
+
+/// [`cgg_core::ViewRef::kind`] of a gem a `Gemfile` or `.gemspec`
+/// declares: Bundler requires it, so no source file has to.
+pub const GEM_KIND: &str = "gem-dependency";
+
 /// `ViewRef::kind` of a method written in a JS/TS object literal under a
 /// key a rule reads (`rules::OBJECT_MEMBERS`): `name` the member,
 /// `site_byte` its definition's first byte, `detail` one line per object

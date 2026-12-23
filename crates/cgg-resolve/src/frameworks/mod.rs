@@ -41,6 +41,7 @@ pub mod jinja;
 pub mod jsp_tags;
 mod jvm;
 pub mod lombok;
+mod routes;
 pub mod salesforce;
 pub mod serverless_plugins;
 pub mod shared_state;
@@ -342,6 +343,9 @@ pub fn detect_with_templates(
         entries.extend(graphql::entries(graph, facts, &active));
     }
     graphql::key_routes(&mut entries, graph, facts);
+    routes::extend(&mut entries, graph, facts, &|id, lang, file| {
+        evidence.file_carries(id, lang, file)
+    });
     // Handlers keyed by `channel-serve` refs no rule enters (Flutter
     // method-call handlers, Wails bound methods).
     entries.extend(channels::serve_entries(graph, facts));

@@ -1,0 +1,304 @@
+//! Rails, Phoenix and Plug routes as entries of the actions they serve.
+//!
+//! `cgg_lang` reads each router file into [`cgg_lang::ROUTE_KIND`]
+//! records: method, path, controller and action, with `resources`,
+//! `namespace` and `scope` expanded. Here the controller is looked up:
+//! the class (or module) of that full name, else the one whose name ends
+//! with it (an engine's controllers, a scope a macro opens), and in it,
+//! or in an in-tree class it derives, the action. An action no class
+//! defines (a template alone, a gem's controller) enters nothing.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use cgg_core::FileFacts;
+use cgg_core::frameworks::{EntryShape, FrameworkEntry, TrustKind};
+use cgg_core::graph::{CallableNode, Graph};
+use cgg_core::ids::{CallableId, FileId};
+use cgg_lang::angularjs::field;
+
+use super::trpc::shared_dirs;
+
+/// Deepest superclass chain followed for an inherited action.
+const MAX_DEPTH: usize = 8;
+
+/// The classes (Ruby) or modules (Elixir) of one language by name.
+#[derive(Default)]
+struct Owners<'g> {
+    /// Normalized full name -> (members, bases as written).
+    by_name: BTreeMap<String, Owner<'g>>,
+    /// Last segment -> full names.
+    by_last: HashMap<String, BTreeSet<String>>,
+}
+
+#[derive(Default)]
+struct Owner<'g> {
+    members: Vec<&'g CallableNode>,
+    bases: Vec<String>,
+}
+
+/// `Admin::ApiKeysController` and `admin/api_keys` + `controller` compare
+/// equal: Zeitwerk's acronyms (`API::`) are configuration cgg cannot see.
+fn ruby_key(name: &str) -> String {
+    name.replace("::", "/").replace('_', "").to_lowercase()
+}
+
+fn elixir_key(name: &str) -> String {
+    name.replace("::", ".")
+}
+
+fn last(key: &str) -> &str {
+    key.rsplit(['/', '.']).next().unwrap_or(key)
+}
+
+impl<'g> Owners<'g> {
+    fn build(graph: &'g Graph, facts: &[FileFacts], language: &str) -> Self {
+        let mut out = Self::default();
+        let key = if language == "ruby" {
+            ruby_key
+        } else {
+            elixir_key
+        };
+        for n in graph.callables.values() {
+            if n.language != language || n.synthetic {
+                continue;
+            }
+            let Some((owner, _)) = n.qualified_name.rsplit_once("::") else {
+                continue;
+            };
+            let k = key(owner);
+            out.by_last
+                .entry(last(&k).to_string())
+                .or_default()
+                .insert(k.clone());
+            out.by_name.entry(k).or_default().members.push(n);
+        }
+        if language == "ruby" {
+            for f in facts.iter().filter(|f| f.language == language) {
+                for d in f.definitions.iter().filter(|d| !d.base_types.is_empty()) {
+                    if let Some((owner, _)) = d.qualified_name.rsplit_once("::")
+                        && let Some(o) = out.by_name.get_mut(&key(owner))
+                    {
+                        for b in &d.base_types {
+                            let b = key(b.trim_start_matches("::"));
+                            if !o.bases.contains(&b) {
+                                o.bases.push(b);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The name `written` refers to: itself, else the only one ending in it.
+    fn find(&self, written: &str, sep: char) -> Option<&str> {
+        if let Some((k, _)) = self.by_name.get_key_value(written) {
+            return Some(k);
+        }
+        let mut hits = self
+            .by_last
+            .get(last(written))?
+            .iter()
+            .filter(|k| k.strip_suffix(written).is_some_and(|p| p.ends_with(sep)));
+        let one = hits.next()?;
+        hits.next().is_none().then_some(one.as_str())
+    }
+
+    /// The members of `owner`, or the nearest in-tree class or concern it
+    /// derives, that `serves` admits.
+    fn serving(
+        &self,
+        owner: &str,
+        serves: &dyn Fn(&CallableNode) -> bool,
+    ) -> Vec<&'g CallableNode> {
+        let mut level = vec![owner.to_string()];
+        let mut seen: HashSet<String> = level.iter().cloned().collect();
+        for _ in 0..MAX_DEPTH {
+            let mut next = Vec::new();
+            for name in &level {
+                let Some(o) = self.by_name.get(name) else {
+                    continue;
+                };
+                let found: Vec<_> =
+                    o.members.iter().copied().filter(|n| serves(n)).collect();
+                if !found.is_empty() {
+                    return found;
+                }
+                for b in &o.bases {
+                    // Ruby reads a constant from the enclosing modules out.
+                    let mut at = name.as_str();
+                    let hit = loop {
+                        let Some((outer, _)) = at.rsplit_once('/') else {
+                            break self.by_name.contains_key(b).then(|| b.clone());
+                        };
+                        at = outer;
+                        let full = format!("{outer}/{b}");
+                        if self.by_name.contains_key(&full) {
+                            break Some(full);
+                        }
+                    };
+                    if let Some(h) = hit
+                        && seen.insert(h.clone())
+                    {
+                        next.push(h);
+                    }
+                }
+            }
+            level = next;
+        }
+        Vec::new()
+    }
+}
+
+/// Of members in several files, those in the app the router is in.
+fn nearest<'g>(
+    nodes: Vec<&'g CallableNode>,
+    router: &str,
+    paths: &HashMap<FileId, String>,
+) -> Vec<&'g CallableNode> {
+    let near = |n: &CallableNode| {
+        paths
+            .get(&n.file)
+            .map_or(0, |p| shared_dirs(p, router))
+    };
+    let best = nodes.iter().map(|n| near(n)).max().unwrap_or(0);
+    nodes.into_iter().filter(|n| near(n) == best).collect()
+}
+
+/// An Elixir public function taking `arity` arguments.
+fn takes(n: &CallableNode, name: &str, arity: u32) -> bool {
+    n.simple_name == name
+        && n.signature_hint
+            .split_whitespace()
+            .next()
+            .is_some_and(|w| w == "def" || w == "defdelegate")
+        && crate::intra_file::arity_admits(&n.signature_hint, name, arity)
+}
+
+/// The entries the tree's routers draw. `carries` says whether a file
+/// holds a rule's evidence. The entries the general matchers read off the
+/// same calls (`resources("/posts")`, an action bound by its bare name)
+/// are dropped from `entries`: these state the same routes in full.
+pub(super) fn extend(
+    entries: &mut Vec<FrameworkEntry>,
+    graph: &Graph,
+    facts: &[FileFacts],
+    carries: &dyn Fn(&str, &str, FileId) -> bool,
+) {
+    let mut owners: HashMap<&str, Owners<'_>> = HashMap::new();
+    let mut paths: HashMap<FileId, String> = HashMap::new();
+    let mut read: HashMap<FileId, Vec<(u32, u32)>> = HashMap::new();
+    let mut out: Vec<FrameworkEntry> = Vec::new();
+    for f in facts {
+        for v in f.view_refs.iter().filter(|v| v.kind == cgg_lang::ROUTE_KIND) {
+            let get = |k: &str| field(&v.detail, k).unwrap_or("");
+            let rule = get("rule");
+            if !carries(rule, &f.language, f.file) {
+                continue;
+            }
+            read.entry(f.file).or_default().push((
+                v.site_line,
+                get("end").parse().unwrap_or(v.site_line),
+            ));
+            if v.name.is_empty() {
+                continue;
+            }
+            if paths.is_empty() {
+                paths = facts
+                    .iter()
+                    .map(|f| (f.file, f.path_in_tree().replace('\\', "/")))
+                    .collect();
+            }
+            let owners = owners
+                .entry(f.language.as_str())
+                .or_insert_with(|| Owners::build(graph, facts, &f.language));
+            let action = get("action");
+            let targets = if f.language == "ruby" {
+                let controller = format!("{}controller", ruby_key(&v.name));
+                let engine = ruby_key(get("engine"));
+                let within = format!("{engine}/{controller}");
+                let owner = if !engine.is_empty() && owners.by_name.contains_key(&within)
+                {
+                    Some(within.as_str())
+                } else {
+                    owners.find(&controller, '/')
+                };
+                // Rails serves an action by name, and only a public
+                // instance method is one.
+                owner.map_or_else(Vec::new, |o| {
+                    owners.serving(o, &|n| {
+                        n.simple_name == action
+                            && !matches!(
+                                n.vis,
+                                cgg_core::Vis::Private | cgg_core::Vis::Protected
+                            )
+                            && !n.signature_hint.starts_with("def self.")
+                    })
+                })
+            } else {
+                // A module nested beside the router is known by its last
+                // name there: innermost enclosing module first.
+                let mut at = get("within");
+                let near = loop {
+                    if at.is_empty() || owners.by_name.contains_key(&v.name) {
+                        break None;
+                    }
+                    let full = format!("{at}.{}", v.name);
+                    if let Some((k, _)) = owners.by_name.get_key_value(&full) {
+                        break Some(k.as_str());
+                    }
+                    at = at.rsplit_once('.').map_or("", |(outer, _)| outer);
+                };
+                near.or_else(|| owners.find(&v.name, '.')).map_or_else(Vec::new, |o| {
+                    let mut hit = Vec::new();
+                    if !action.is_empty() {
+                        hit = owners.serving(o, &|n| takes(n, action, 2));
+                    }
+                    // Any other target is a plug: `init/1` prepares its
+                    // options and `call/2` serves the request.
+                    if hit.is_empty() {
+                        hit = owners.serving(o, &|n| {
+                            takes(n, "call", 2) || takes(n, "init", 1)
+                        });
+                    }
+                    hit
+                })
+            };
+            for n in nearest(targets, &paths[&f.file], &paths) {
+                out.push(FrameworkEntry {
+                    framework: rule.to_string(),
+                    kind: TrustKind::Network,
+                    shape: EntryShape::StringTarget,
+                    route: format!("{}(\"{}\")", get("verb"), get("path")),
+                    target: n.id,
+                    target_name: n.qualified_name.clone(),
+                    evidence: if action.is_empty() {
+                        format!("routes to {}", v.name)
+                    } else {
+                        format!("routes to {}#{action}", v.name)
+                    },
+                    file: f.file,
+                    site_line: v.site_line,
+                    node: true,
+                });
+            }
+        }
+    }
+    if read.is_empty() {
+        return;
+    }
+    // One target of one (route, rule): a clause list repeats it.
+    let mut seen: HashSet<(CallableId, String, u32)> = HashSet::new();
+    out.retain(|e| seen.insert((e.target, e.route.clone(), e.site_line)));
+    entries.retain(|e| {
+        !(matches!(e.framework.as_str(), "rails" | "phoenix" | "plug-router")
+            && matches!(e.shape, EntryShape::StringTarget | EntryShape::Registrar)
+            && read.get(&e.file).is_some_and(|spans| {
+                spans
+                    .iter()
+                    .any(|(s, end)| (*s..=*end).contains(&e.site_line))
+            }))
+    });
+    entries.extend(out);
+}
