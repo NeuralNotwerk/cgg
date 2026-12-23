@@ -83,13 +83,14 @@ struct Rw<'a> {
     methods: usize,
 }
 
-/// The C# the view at `path` stands for (see the module docs).
-pub fn to_csharp(path: &std::path::Path, src: &[u8]) -> Vec<u8> {
-    let class = class_name(path);
-    let mut src = src;
-    if src.starts_with(b"\xEF\xBB\xBF") {
-        src = &src[3..];
-    }
+/// What the `@using` directives of a view open, as written after the
+/// keyword.
+pub fn usings(src: &[u8]) -> Vec<String> {
+    rewrite(src).usings
+}
+
+fn rewrite(src: &[u8]) -> Rw<'_> {
+    let src = src.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(src);
     let mut rw = Rw {
         src,
         out: String::with_capacity(src.len() / 2 + 256),
@@ -100,6 +101,13 @@ pub fn to_csharp(path: &std::path::Path, src: &[u8]) -> Vec<u8> {
         methods: 1,
     };
     rw.markup(0, src.len());
+    rw
+}
+
+/// The C# the view at `path` stands for (see the module docs).
+pub fn to_csharp(path: &std::path::Path, src: &[u8]) -> Vec<u8> {
+    let class = class_name(path);
+    let mut rw = rewrite(src);
     let mut out = String::new();
     for u in &rw.usings {
         out.push_str(&format!("using {u}; "));

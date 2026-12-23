@@ -48,6 +48,7 @@ pub(crate) mod adj;
 pub(crate) mod annotations;
 pub(crate) mod caps;
 pub(crate) mod evidence;
+pub(crate) mod properties;
 pub mod roots;
 pub(crate) mod scc;
 
@@ -925,14 +926,23 @@ pub fn analyze(
         seeds.dedup();
         seeds
     };
-    let live_prod = adjacency.reachable_from(&with_tables(&root_set.production));
+    let accessors = properties::used_accessors(graph, facts);
+    let with_accessors = |mut seeds: Vec<u32>| {
+        seeds.extend(&accessors);
+        seeds.sort_unstable();
+        seeds.dedup();
+        seeds
+    };
+    let live_prod =
+        adjacency.reachable_from(&with_accessors(with_tables(&root_set.production)));
     let mut all_roots = root_set.production.clone();
     all_roots.extend_from_slice(&root_set.test);
     all_roots.sort_unstable();
-    let live_any = adjacency.reachable_from(&with_tables(&all_roots));
+    let live_any = adjacency.reachable_from(&with_accessors(with_tables(&all_roots)));
     // Root coverage is measured from production roots and the tests the
     // built-in rules recognise — not from every test a framework harness
-    // enters (see `RootSet::coverage_test`).
+    // enters (see `RootSet::coverage_test`), nor from accessors a name in
+    // the source may run.
     let live_cov = {
         let mut seeds = root_set.production.clone();
         seeds.extend(&root_set.coverage_test);
@@ -1000,6 +1010,20 @@ pub fn analyze(
         };
     }
 
+    let candidates = category.iter().filter(|c| c.is_some()).count() as u32;
+    let mut withheld: BTreeMap<(String, FindingCategory, SuppressionReason), u32> =
+        BTreeMap::new();
+    for &i in &accessors {
+        // Test-scope code would not have been reported (see below).
+        let in_scope =
+            opts.include_tests || node_at(i).is_some_and(|nd| nd.test_role.is_none());
+        if let Some(cat) = category[i as usize].take().filter(|_| in_scope) {
+            *withheld
+                .entry((lang_at(i), cat, SuppressionReason::PropertyUsedByName))
+                .or_insert(0) += 1;
+        }
+    }
+
     // Dead subgraph: refine "unreachable" into cycles vs. downstream.
     let in_dead: Vec<bool> = category
         .iter()
@@ -1033,8 +1057,6 @@ pub fn analyze(
 
     // --- Build findings ----------------------------------------------------
     let mut findings: Vec<DeadCodeFinding> = Vec::new();
-    let mut withheld: BTreeMap<(String, FindingCategory, SuppressionReason), u32> =
-        BTreeMap::new();
 
     for i in 0..n as u32 {
         let Some(cat) = category[i as usize] else {
@@ -1435,7 +1457,6 @@ pub fn analyze(
         })
         .collect();
 
-    let candidates = category.iter().filter(|c| c.is_some()).count() as u32;
     let root_reachability = if root_set.production.is_empty() {
         "disabled:no-roots-found".to_string()
     } else {
@@ -1554,6 +1575,8 @@ pub fn why_live(
     let tables = table_functions(graph, facts);
     let mut seeds = root_set.production.clone();
     seeds.extend(&tables);
+    let accessors = properties::used_accessors(graph, facts);
+    seeds.extend(&accessors);
     seeds.sort_unstable();
     seeds.dedup();
     let prod = search(&adjacency, graph, &seeds);
@@ -1578,6 +1601,8 @@ pub fn why_live(
             ("live", Some(&prod))
         } else if any.2[ti as usize] {
             ("test-live", Some(&any))
+        } else if accessors.binary_search(&ti).is_ok() {
+            ("used-by-name", None)
         } else {
             ("dead", None)
         };

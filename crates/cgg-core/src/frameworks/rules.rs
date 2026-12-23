@@ -10796,13 +10796,13 @@ pub const SPECS: &[RuleSpec] = &[
         detect: &["System.ServiceModel", "CoreWCF"],
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: NONE,
+        attributes: &["OperationContract"],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for WCF/CoreWCF; the entry points are the [OperationContract] methods of an interface marked [ServiceContract], reached through the class that implements that interface. Nothing in the source calls them — the ServiceHost dispatcher does. Start from every [ServiceContract] interface, find its implementing class, and treat each [OperationContract] method on that class as an entry. Which endpoints are actually exposed lives in Web.config/App.config <system.serviceModel> or in AddServiceEndpoint calls, neither of which cgg parses. Note that a System.ServiceModel import also appears on the CLIENT side — generated proxies deriving from ClientBase<T> — which contributes no entries at all.",
+        gap: "cgg enters the methods that implement an [OperationContract] member of a [ServiceContract] interface (or carry it themselves), and passes over ClientBase<T> proxies and the svcutil contracts that spell the attribute OperationContractAttribute. Which of them an endpoint exposes lives in Web.config/App.config <system.serviceModel> or in AddServiceEndpoint calls, neither of which cgg parses. A contract nothing in the tree implements enters nothing.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -10880,7 +10880,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for NUnit; the runner invokes the members of a [TestFixture] class directly. [Test] is root-marked by cgg's dead-code root pass, and the companion `nunit-runner` rule roots [TestCase], [TestCaseSource], [Theory] and the fixture hooks [SetUp], [TearDown], [OneTimeSetUp], [OneTimeTearDown], the Unity and Avalonia forms ([UnityTest], [AvaloniaTest]), the constructors of the classes holding them, plus the member a [TestCaseSource], [TestFixtureSource] or [DatapointSource] makes a data source. Not covered: [ValueSource] on a parameter (parameter attributes are not recorded) and the whole [SetUpFixture] class. Treat those as roots, not as dead code.",
+        gap: "cgg has no entry rules for NUnit; the runner invokes the members of a [TestFixture] class directly. [Test] is root-marked by cgg's dead-code root pass, and the companion `nunit-runner` rule roots [TestCase], [TestCaseSource], [Theory] and the fixture hooks [SetUp], [TearDown], [OneTimeSetUp], [OneTimeTearDown], the Unity and Avalonia forms ([UnityTest], [AvaloniaTest]), the constructors of the classes holding them, plus the member a [TestCaseSource], [TestFixtureSource], [ValueSource] or [DatapointSource] makes a data source. Not covered: the whole [SetUpFixture] class. Treat those as roots, not as dead code.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -36068,6 +36068,26 @@ pub fn parameter_annotations_for(id: &str, language: &str) -> &'static [&'static
 pub fn class_attributes_read(language: &str) -> &'static [&'static str] {
     match language {
         "csharp" => &["TestFixtureSource"],
+        _ => NONE,
+    }
+}
+
+/// The bases of the classes that call a rule's contract instead of serving
+/// it: WCF's client proxies implement the service's own interface, each
+/// member sending the request.
+pub fn client_proxy_bases(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("wcf", "csharp") => &["ClientBase", "DuplexClientBase"],
+        _ => NONE,
+    }
+}
+
+/// Attributes a plugin reads off a parameter and records for the class
+/// declaring the method, as [`class_attributes_read`] ones are: they name a
+/// member of it (NUnit's `F([ValueSource("Sizes")] int size)`).
+pub fn parameter_attributes_read(language: &str) -> &'static [&'static str] {
+    match language {
+        "csharp" => &["ValueSource"],
         _ => NONE,
     }
 }

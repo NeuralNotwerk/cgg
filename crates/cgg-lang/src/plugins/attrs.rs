@@ -133,6 +133,10 @@ fn collect_inner(
         } else if ATTR_KINDS.contains(&child.kind()) {
             // (b) a direct child.
             push(child);
+        } else if child.kind() == "preproc_if_in_attribute_list" {
+            // (c) C# `#if … [A] #else [B] #endif`: each branch's
+            // attributes are the member's in some build.
+            conditional_attributes(child, &mut push);
         }
     }
 
@@ -140,7 +144,7 @@ fn collect_inner(
         return (out, None);
     }
 
-    // (c) preceding siblings, stopping at the first non-attribute so we
+    // (d) preceding siblings, stopping at the first non-attribute so we
     // never pick up the previous declaration's markers.
     let mut sib = node.prev_named_sibling();
     let mut prefix: Vec<Node> = Vec::new();
@@ -170,6 +174,22 @@ fn collect_inner(
     }
 
     (out, first)
+}
+
+/// The attributes of every branch of a C# conditional attribute list.
+fn conditional_attributes<'t>(node: Node<'t>, push: &mut impl FnMut(Node<'t>)) {
+    for child in node.named_children(&mut node.walk()) {
+        match child.kind() {
+            "attribute_list" => child
+                .named_children(&mut child.walk())
+                .filter(|a| a.kind() == "attribute")
+                .for_each(&mut *push),
+            "preproc_if_in_attribute_list" | "preproc_elif" | "preproc_else" => {
+                conditional_attributes(child, push);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Longest attribute text stored verbatim, in bytes.

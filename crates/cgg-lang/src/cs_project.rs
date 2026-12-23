@@ -19,6 +19,10 @@
 //! `$(Property)` other than the two directory properties is ignored, and
 //! so are `<Using>` items a NuGet package brings, [`PACKAGE_USINGS`]
 //! aside.
+//!
+//! A Razor view has one more source: the `@using`s of the
+//! `_ViewImports.cshtml` files of its directory and those above it, up to
+//! its project's.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -27,6 +31,9 @@ use cgg_core::{FileFacts, ImportRecord};
 
 use crate::TreeFiles;
 use crate::tree_files::lexical_normalize;
+
+/// The file whose `@using`s every Razor view beside and below it has.
+const VIEW_IMPORTS: &str = "_ViewImports.cshtml";
 
 /// A project file larger than this is not read.
 const MAX_PROJECT_BYTES: u64 = 4 << 20;
@@ -223,13 +230,77 @@ const MAUI_USINGS: &[&str] = &[
     "Microsoft.Maui.Storage",
 ];
 
-/// What a referenced package's own build files add, by the prefix of the
-/// package id. No code of a project shows these, and a class whose base
+/// The namespaces a NuGet package's own build files open. No code of a
+/// project shows these, and a class whose base or a method whose attribute
 /// comes through one names no namespace at all.
-const PACKAGE_USINGS: &[(&str, &[&str])] = &[(
-    "Microsoft.Orleans.",
-    &["Orleans", "Orleans.Hosting", "Orleans.Runtime"],
-)];
+struct PackageUsings {
+    /// Package ids, any of which brings them; one ending in `.` is a
+    /// prefix.
+    packages: &'static [&'static str],
+    /// Project SDKs that reference such a package themselves.
+    sdks: &'static [&'static str],
+    namespaces: &'static [&'static str],
+    /// Whether the package ships them as `buildTransitive` assets, in force
+    /// in the projects referencing the one that references it too. `build`
+    /// assets stop at the referencing project.
+    transitive: bool,
+    /// The property that turns them off (`false`), when they do not follow
+    /// `<ImplicitUsings>`.
+    switch: Option<&'static str>,
+}
+
+const PACKAGE_USINGS: &[PackageUsings] = &[
+    PackageUsings {
+        packages: &["Microsoft.Orleans."],
+        sdks: &[],
+        namespaces: &["Orleans", "Orleans.Hosting", "Orleans.Runtime"],
+        transitive: false,
+        switch: None,
+    },
+    PackageUsings {
+        packages: &[
+            "MSTest",
+            "MSTest.TestFramework",
+            "Microsoft.Playwright.MSTest",
+        ],
+        sdks: &["MSTest.Sdk"],
+        namespaces: &["Microsoft.VisualStudio.TestTools.UnitTesting"],
+        transitive: true,
+        switch: None,
+    },
+    PackageUsings {
+        packages: &[
+            "TUnit",
+            "TUnit.AspNetCore",
+            "TUnit.Core",
+            "TUnit.Engine",
+            "TUnit.Playwright",
+        ],
+        sdks: &[],
+        namespaces: &["TUnit.Core"],
+        transitive: true,
+        switch: Some("TUnitImplicitUsings"),
+    },
+    PackageUsings {
+        packages: &[
+            "TUnit",
+            "TUnit.AspNetCore",
+            "TUnit.Assertions",
+            "TUnit.Playwright",
+        ],
+        sdks: &[],
+        namespaces: &["TUnit.Assertions", "TUnit.Assertions.Extensions"],
+        transitive: true,
+        switch: Some("TUnitAssertionsImplicitUsings"),
+    },
+    PackageUsings {
+        packages: &["Aspire.Hosting.AppHost"],
+        sdks: &["Aspire.AppHost.Sdk"],
+        namespaces: &["Aspire.Hosting", "Aspire.Hosting.ApplicationModel"],
+        transitive: false,
+        switch: None,
+    },
+];
 
 /// What one project's build files say.
 #[derive(Default)]
@@ -240,6 +311,13 @@ struct Evaluation {
     wpf: bool,
     maui: bool,
     packages: BTreeSet<String>,
+    /// Of those, the ones kept from referencing projects
+    /// (`PrivateAssets="all"`).
+    private: BTreeSet<String>,
+    /// The project files referenced.
+    references: BTreeSet<PathBuf>,
+    /// The [`PackageUsings::switch`] properties set to `false`.
+    off: BTreeSet<&'static str>,
     usings: BTreeSet<Using>,
     removed: BTreeSet<String>,
     /// C# files compiled from elsewhere (`<Compile Include="..\G.cs"/>`).
@@ -249,12 +327,50 @@ struct Evaluation {
 }
 
 impl Evaluation {
-    /// The namespaces the SDK opens in this project.
-    fn sdk_usings(&self) -> Vec<String> {
-        if !self.implicit {
-            return Vec::new();
+    fn has_sdk(&self, name: &str) -> bool {
+        self.sdks.iter().any(|s| s.eq_ignore_ascii_case(name))
+    }
+
+    /// Whether this project itself references a package bringing `p`; one
+    /// that lets its own referencing projects have it, if `for_others`.
+    fn brings(&self, p: &PackageUsings, for_others: bool) -> bool {
+        p.sdks.iter().any(|s| self.has_sdk(s))
+            || self
+                .packages
+                .iter()
+                .filter(|id| !for_others || !self.private.contains(*id))
+                .any(|id| {
+                    p.packages.iter().any(|w| {
+                        w.eq_ignore_ascii_case(id)
+                            || w.ends_with('.') && id.starts_with(w)
+                    })
+                })
+    }
+
+    /// The namespaces the SDK opens in this project, and those of the
+    /// packages it has (`packages`).
+    fn sdk_usings<'p>(
+        &self,
+        packages: impl Iterator<Item = &'p PackageUsings>,
+    ) -> Vec<String> {
+        let mut out: BTreeSet<&str> = BTreeSet::new();
+        if self.implicit {
+            out.extend(self.implicit_usings());
         }
-        let has = |name: &str| self.sdks.iter().any(|s| s.eq_ignore_ascii_case(name));
+        for p in packages {
+            if p.switch.map_or(self.implicit, |s| !self.off.contains(s)) {
+                out.extend(p.namespaces);
+            }
+        }
+        out.into_iter()
+            .filter(|n| !self.removed.contains(*n))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// What `<ImplicitUsings>` opens.
+    fn implicit_usings(&self) -> BTreeSet<&'static str> {
+        let has = |name: &str| self.has_sdk(name);
         let mut out: BTreeSet<&str> = SDK_USINGS.iter().copied().collect();
         if has("Microsoft.NET.Sdk.Web") {
             out.extend(WEB_SDK_USINGS);
@@ -268,18 +384,10 @@ impl Evaluation {
         if self.maui {
             out.extend(MAUI_USINGS);
         }
-        for (package, namespaces) in PACKAGE_USINGS {
-            if self.packages.iter().any(|p| p.starts_with(package)) {
-                out.extend(*namespaces);
-            }
-        }
         if self.wpf {
             out.retain(|n| !WPF_REMOVED.contains(n));
         }
-        out.into_iter()
-            .filter(|n| !self.removed.contains(*n))
-            .map(str::to_string)
-            .collect()
+        out
     }
 }
 
@@ -356,7 +464,25 @@ impl BuildFiles<'_> {
                 "UseWPF" => ev.wpf |= on(tag.text),
                 "UseMaui" => ev.maui |= on(tag.text),
                 "PackageReference" => {
-                    ev.packages.extend(tag.items("Include").map(str::to_string));
+                    let private = tag
+                        .attr("PrivateAssets")
+                        .is_some_and(|v| v.trim().eq_ignore_ascii_case("all"));
+                    for id in tag.items("Include") {
+                        ev.packages.insert(id.to_string());
+                        if private {
+                            ev.private.insert(id.to_string());
+                        }
+                    }
+                }
+                "ProjectReference"
+                    if !tag
+                        .attr("ReferenceOutputAssembly")
+                        .is_some_and(|v| v.trim().eq_ignore_ascii_case("false")) =>
+                {
+                    ev.references.extend(
+                        tag.items("Include")
+                            .filter_map(|p| file_of(p, here, project)),
+                    );
                 }
                 "Using" => {
                     for n in tag.items("Remove") {
@@ -379,6 +505,14 @@ impl BuildFiles<'_> {
                         .filter(|p| is_source(Path::new(p)))
                         .filter_map(|p| file_of(p, here, project)),
                 ),
+                name if tag.text.trim().eq_ignore_ascii_case("false") => {
+                    ev.off.extend(
+                        PACKAGE_USINGS
+                            .iter()
+                            .filter_map(|p| p.switch)
+                            .filter(|s| *s == name),
+                    );
+                }
                 _ => {}
             }
         }
@@ -511,6 +645,47 @@ pub struct ProjectUsings {
     linked: HashMap<PathBuf, Project>,
     /// The other files under no project directory.
     loose: Project,
+    /// The `@using`s of each `_ViewImports.cshtml`, by its directory.
+    views: HashMap<PathBuf, Vec<Using>>,
+}
+
+/// For each [`PACKAGE_USINGS`] entry, whether each project has it: its own,
+/// or one a referenced project passes on.
+fn packages_in_force(projects: &[(PathBuf, Evaluation)]) -> Vec<Vec<bool>> {
+    let index: HashMap<&Path, usize> = projects
+        .iter()
+        .enumerate()
+        .map(|(i, (file, _))| (file.as_path(), i))
+        .collect();
+    let mut referenced_by: Vec<Vec<usize>> = vec![Vec::new(); projects.len()];
+    for (i, (_, ev)) in projects.iter().enumerate() {
+        for to in ev.references.iter().filter_map(|r| index.get(r.as_path())) {
+            referenced_by[*to].push(i);
+        }
+    }
+    let from = |package: &PackageUsings| {
+        let mut has: Vec<bool> = projects
+            .iter()
+            .map(|(_, ev)| ev.brings(package, false))
+            .collect();
+        if !package.transitive {
+            return has;
+        }
+        let mut passed = vec![false; projects.len()];
+        let mut queue: Vec<usize> = (0..projects.len())
+            .filter(|i| projects[*i].1.brings(package, true))
+            .collect();
+        while let Some(i) = queue.pop() {
+            for &by in &referenced_by[i] {
+                if !std::mem::replace(&mut passed[by], true) {
+                    has[by] = true;
+                    queue.push(by);
+                }
+            }
+        }
+        has
+    };
+    PACKAGE_USINGS.iter().map(from).collect()
 }
 
 impl ProjectUsings {
@@ -522,11 +697,23 @@ impl ProjectUsings {
         tree: &TreeFiles,
     ) -> Self {
         let build = BuildFiles { tree };
-        let mut project_files: Vec<PathBuf> = files
-            .into_iter()
-            .filter(|p| has_extension(p, "csproj"))
-            .map(lexical_normalize)
-            .collect();
+        let mut project_files: Vec<PathBuf> = Vec::new();
+        let mut views = HashMap::new();
+        for p in files {
+            if has_extension(p, "csproj") {
+                project_files.push(lexical_normalize(p));
+            } else if p.file_name().is_some_and(|n| n == VIEW_IMPORTS)
+                && let Some(text) = build.read(p)
+            {
+                let usings: Vec<Using> = crate::razor::usings(text.as_bytes())
+                    .iter()
+                    .filter_map(|u| Using::parse(&format!("using {u}")))
+                    .collect();
+                if let Some(dir) = lexical_normalize(p).parent() {
+                    views.insert(dir.to_path_buf(), usings);
+                }
+            }
+        }
         project_files.sort();
         let mut evaluated: HashMap<PathBuf, (BTreeSet<Using>, BTreeSet<String>)> =
             HashMap::new();
@@ -535,12 +722,13 @@ impl ProjectUsings {
             .iter()
             .map(|(p, u)| (lexical_normalize(p), u))
             .collect();
+        let mut projects: Vec<(PathBuf, Evaluation)> = Vec::new();
         for file in project_files {
             let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
             let mut ev = Evaluation::default();
             for part in [
                 build.above(&dir, "Directory.Build.props"),
-                Some(file),
+                Some(file.clone()),
                 build.above(&dir, "Directory.Build.targets"),
             ]
             .into_iter()
@@ -548,10 +736,19 @@ impl ProjectUsings {
             {
                 build.evaluate(&part, &dir, &mut ev, 0);
             }
+            projects.push((file, ev));
+        }
+        let packages = packages_in_force(&projects);
+        for (i, (file, ev)) in projects.into_iter().enumerate() {
+            let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
+            let mine = PACKAGE_USINGS
+                .iter()
+                .zip(&packages)
+                .filter(|(_, has)| has[i]);
             links.extend(ev.linked.iter().map(|f| (f.clone(), dir.clone())));
             // Two project files of one directory share its sources.
             let (declared, sdk) = evaluated.entry(dir).or_default();
-            sdk.extend(ev.sdk_usings());
+            sdk.extend(ev.sdk_usings(mine.map(|(p, _)| p)));
             for linked in &ev.linked {
                 if let Some(u) = by_path.get(linked) {
                     declared.extend(u.iter().cloned());
@@ -594,6 +791,7 @@ impl ProjectUsings {
                 declared: loose.into_iter().collect(),
                 sdk: Vec::new(),
             },
+            views,
         }
     }
 
@@ -601,18 +799,31 @@ impl ProjectUsings {
     /// project's own as [ambient](ImportRecord::is_ambient) import
     /// records, the SDK's as [`FileFacts::implicit_usings`].
     pub fn apply(&self, path: &Path, facts: &mut FileFacts) {
+        let path = lexical_normalize(path);
         let project = if self.by_dir.is_empty() {
             &self.loose
         } else {
-            let path = lexical_normalize(path);
             path.ancestors()
                 .skip(1)
                 .find_map(|d| self.by_dir.get(d))
                 .or_else(|| self.linked.get(&path))
                 .unwrap_or(&self.loose)
         };
+        let mut views: Vec<&Using> = Vec::new();
+        if !self.views.is_empty() && crate::razor::is_razor(&path) {
+            for dir in path.ancestors().skip(1) {
+                views.extend(self.views.get(dir).into_iter().flatten());
+                if self.by_dir.contains_key(dir) {
+                    break;
+                }
+            }
+        }
         let written = facts.imports.len();
-        for u in &project.declared {
+        let mut seen: BTreeSet<&Using> = BTreeSet::new();
+        for u in project.declared.iter().chain(views) {
+            if !seen.insert(u) {
+                continue;
+            }
             if facts.imports[..written].iter().any(|i| {
                 i.scope.is_none()
                     && i.kind == u.kind()

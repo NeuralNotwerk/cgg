@@ -64,6 +64,7 @@ fn suppression_reason(r: SuppressionReason) -> &'static str {
         SuppressionReason::LowRootCoverage => "root coverage too low",
         SuppressionReason::TestsNotRequested => "test-only; pass --include-tests",
         SuppressionReason::AmbientDeclaration => "ambient declaration, no body",
+        SuppressionReason::PropertyUsedByName => "accessor of a property used by name",
     }
 }
 
@@ -351,6 +352,11 @@ pub fn render_why_live(proofs: &[LivenessProof], out: &mut dyn Write) -> io::Res
                     writeln!(out, "  weakest hop: {w:?}")?;
                 }
             }
+            "used-by-name" => writeln!(
+                out,
+                "  WITHHELD — an accessor of a property C# code uses by name; \
+                 --property-edges draws the reads whose receiver type is declared."
+            )?,
             _ => {
                 writeln!(out, "  NOT REACHED — no path from any known root.")?;
                 writeln!(

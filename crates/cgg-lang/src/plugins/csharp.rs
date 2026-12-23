@@ -146,6 +146,7 @@ impl LanguagePlugin for CSharpPlugin {
         super::generated::csharp(tree.root_node(), source, &mut facts);
         if ctx.deadcode_signals {
             facts.dyn_uses = super::dynuse::extract(tree, source, "csharp");
+            facts.property_uses = super::csharp_properties::collect(tree, source);
         }
         // Handlers this file's sibling markup (`X.xaml`, `X.razor`,
         // `X.tscn`) binds to an event: entries, never edges.
@@ -214,6 +215,31 @@ impl<'a> Walker<'a> {
     /// they name (`rules::class_attributes_read`).
     fn record_class_attributes(&mut self, node: Node, name: &str) {
         let read = cgg_core::frameworks::rules::class_attributes_read("csharp");
+        self.record_attributes_naming_members(node, name, read);
+    }
+
+    /// The attributes of a method's parameters that name a member of its
+    /// class (`rules::parameter_attributes_read`), recorded as the class's.
+    fn record_parameter_attributes(&mut self, node: Node) {
+        let Some(Scope::Type(class)) = self.scope.last() else {
+            return;
+        };
+        let Some(params) = node.child_by_field_name("parameters") else {
+            return;
+        };
+        let class = class.clone();
+        let read = cgg_core::frameworks::rules::parameter_attributes_read("csharp");
+        for p in params.named_children(&mut params.walk()) {
+            self.record_attributes_naming_members(p, &class, read);
+        }
+    }
+
+    fn record_attributes_naming_members(
+        &mut self,
+        node: Node,
+        owner: &str,
+        read: &[&str],
+    ) {
         let attributes: Vec<String> = super::attrs::collect(node, self.source)
             .into_iter()
             .filter(|a| read.iter().any(|r| a.contains(r)))
@@ -225,7 +251,7 @@ impl<'a> Walker<'a> {
                     start_byte: node.start_byte() as u32,
                     end_byte: node.end_byte() as u32,
                     attributes,
-                    owner: name.to_string(),
+                    owner: owner.to_string(),
                 });
         }
     }
@@ -536,6 +562,7 @@ impl<'a> Walker<'a> {
             "method_declaration" | "local_function_statement" => {
                 let from = self.facts.definitions.len();
                 self.record_method(node, DefVariant::InherentMethod);
+                self.record_parameter_attributes(node);
                 // `partial void OnLoaded();` and its implementing part: a
                 // hook whose other half is often generated (designer
                 // files, source generators) or outside the tree; calls to
@@ -2265,6 +2292,25 @@ namespace A.B.C {
         assert_eq!(read("using A;\nnamespace N.M\n{\n").as_deref(), Some("N.M"));
         assert_eq!(read("namespace N;\n").as_deref(), Some("N"));
         assert_eq!(read("// namespace N;\nclass C {}\n"), None);
+    }
+
+    #[test]
+    fn conditional_attributes_are_recorded_from_every_branch() {
+        let src = "class C {\n#if A\n[X(\"1\")]\n#elif B\n[Y]\n#else\n[Z, W]\n#endif\n\
+                   [V]\nvoid M() { }\n\
+                   [V]\n#if A\n#if B\n[X]\n#endif\n[Y]\n#endif\nvoid N() { }\n\
+                   void O() { }\n}";
+        let f = extract(src);
+        let attrs = |name: &str| {
+            f.definitions
+                .iter()
+                .find(|d| d.simple_name == name)
+                .map(|d| d.attributes.join(" "))
+                .unwrap()
+        };
+        assert_eq!(attrs("M"), "X(\"1\") Y Z W V");
+        assert_eq!(attrs("N"), "V X Y");
+        assert_eq!(attrs("O"), "");
     }
 
     #[test]
