@@ -133,6 +133,15 @@ impl<'a> FileView<'a> {
         }
     }
 
+    /// [`Bindings::binding`].
+    pub(crate) fn binding(
+        &self,
+        name: &str,
+        site: u32,
+    ) -> Result<Option<(u32, u32)>, ()> {
+        self.bindings.binding(name, site)
+    }
+
     /// [`Bindings::hidden`].
     pub(crate) fn hidden(&self, name: &str, site: u32, as_type: bool) -> bool {
         self.bindings.hidden(name, site, as_type)
@@ -177,6 +186,29 @@ impl<'a> Bindings<'a> {
             i = v[k].outer;
         }
         None
+    }
+
+    /// The span of the one binding that hides `name` at `site`; `None` when
+    /// none does. Two of one span (a parameter and a `var`) are not told
+    /// apart: `Err`.
+    pub(crate) fn binding(
+        &self,
+        name: &str,
+        site: u32,
+    ) -> Result<Option<(u32, u32)>, ()> {
+        let Some(v) = self.hiding.get(name) else {
+            return Ok(None);
+        };
+        let mut at = v.partition_point(|h| h.start <= site).checked_sub(1);
+        while let Some(i) = at {
+            if site < v[i].end {
+                let span = |j: usize| v.get(j).map(|h| (h.start, h.end));
+                let twin = i > 0 && span(i - 1) == span(i);
+                return if twin { Err(()) } else { Ok(span(i)) };
+            }
+            at = v[i].outer;
+        }
+        Ok(None)
     }
 
     /// Whether a parameter, a local or a nested declaration hides `name` at
@@ -660,8 +692,9 @@ fn alias_target<'k>(kinds: &[&'k TsMemberKind]) -> Option<&'k str> {
 /// a parameter, a local or a nested declaration keeps from them
 /// ([`FileFacts::ns_hidden`]), JavaScript's too.
 pub fn settle(facts: &mut [FileFacts]) {
-    let Some((settled, hidden, members)) = Index::build(facts).map(|ix| {
+    let Some((settled, hidden, members, values)) = Index::build(facts).map(|ix| {
         let (mut settled, mut hidden) = (Vec::new(), Vec::new());
+        let mut values = Vec::new();
         let names: HashSet<&str> = ix.blocks.keys().map(|(_, path)| *path).collect();
         for (fi, f) in facts.iter().enumerate() {
             let typescript = f.language == "typescript";
@@ -669,6 +702,19 @@ pub fn settle(facts: &mut [FileFacts]) {
                 continue;
             }
             let view = ix.view(fi);
+            // `const toMarkdown = Parser.to`: the function it names.
+            for r in f.js_value_reads.iter().filter(|_| typescript) {
+                let call = cgg_core::RefRecord {
+                    value_ref: false,
+                    ..r.clone()
+                };
+                if !head_of(r).is_some_and(|h| view.hidden(h, r.site_byte, false))
+                    && let Some(ns) = ix.settle(&view, &call)
+                    && !ns.defs.is_empty()
+                {
+                    values.push((fi, r.clone(), ns));
+                }
+            }
             for (ri, r) in f.references.iter().enumerate() {
                 let head = head_of(r);
                 if let Some(head) = head.filter(|h| view.hidden(h, r.site_byte, false)) {
@@ -682,7 +728,7 @@ pub fn settle(facts: &mut [FileFacts]) {
                 }
             }
         }
-        (settled, hidden, ix.members_held())
+        (settled, hidden, ix.members_held(), values)
     }) else {
         return;
     };
@@ -691,6 +737,11 @@ pub fn settle(facts: &mut [FileFacts]) {
     }
     for (fi, ri, hides) in hidden {
         facts[fi].ns_hidden.insert(ri, hides);
+    }
+    for (fi, r, ns) in values {
+        let f = &mut facts[fi];
+        f.ns_calls.insert(f.references.len(), ns);
+        f.references.push(r);
     }
     for (fi, start) in members {
         facts[fi].ns_members.insert(start);

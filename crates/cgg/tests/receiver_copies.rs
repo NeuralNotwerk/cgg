@@ -118,14 +118,22 @@ fn a_path_to_copied_classes_binds_the_nearest_copy() {
                 "{lang}: {e:#?}"
             );
         }
-        // Equally far from both: refused, not the last-indexed copy.
+        // Equally far from both: never the last-indexed copy alone. Java
+        // takes both at `medium`, as it does for `new Util()`.
         let u = format!("Util.{ext}");
         let e = edges(&[
             (&format!("x/{u}"), util),
             (&format!("y/{u}"), util),
             (&format!("z/M.{ext}"), call),
         ]);
-        assert_eq!(callees(&e, m), vec![], "{lang} tie: {e:#?}");
+        let copies = [format!("x/{u}"), format!("y/{u}")];
+        let want: Vec<_> = copies
+            .into_iter()
+            .filter(|_| lang == "java")
+            .map(|f| (go.to_string(), f))
+            .collect();
+        assert_eq!(callees(&e, m), want, "{lang} tie: {e:#?}");
+        assert!(e.iter().all(|(.., c)| c == "medium"), "{lang} tie: {e:#?}");
     }
 }
 
@@ -152,7 +160,12 @@ fn an_imported_path_to_copied_classes_binds_the_nearest_copy() {
         ("y/p/Util.java", &util(" ")),
         ("z/q/M.java", call),
     ]);
-    assert_eq!(callees(&e, "q.M.m"), vec![], "tie: {e:#?}");
+    assert_eq!(
+        callees(&e, "q.M.m"),
+        ["x", "y"].map(|d| ("p.Util.go".to_string(), format!("{d}/p/Util.java"))),
+        "tie: {e:#?}"
+    );
+    assert!(e.iter().all(|(.., c)| c == "medium"), "tie: {e:#?}");
 }
 
 #[test]

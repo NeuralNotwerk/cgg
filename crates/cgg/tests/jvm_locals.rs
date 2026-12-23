@@ -356,7 +356,7 @@ class T {
         &[],
     ));
     for t in ["t1", "t2", "t3", "t4"] {
-        only(&es, &format!("a.T.{t}"), "m", &["a.A.B.m medium"]);
+        only(&es, &format!("a.T.{t}"), "m", &["a.A.B.m high"]);
     }
     let es = edges(&graph(
         &[(

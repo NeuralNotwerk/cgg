@@ -64,7 +64,7 @@ pub use facts::{
     FieldValue, FileFacts, FnMacro, FunctionReturn, GENERATED_OWNER_ATTR,
     HASKELL_TYPECLASS_MEMBER_ATTR, HDL_TESTBENCH_ATTR, HELD_OBJECT_ATTR, HandlerFactory,
     ImportList, ImportRecord, InlineModule, JsFunctionForm, JsMember, JsMemberValue,
-    JsObject, JuliaModule, JuliaScopes, KeyedObject, LocalBinding, LocalType,
+    JsObject, JsRead, JuliaModule, JuliaScopes, KeyedObject, LocalBinding, LocalType,
     MODULE_SCOPE_ATTR, MODULE_SCOPE_DEF_INDEX, MacroAlias, MacroInvocation, ManifestDeps,
     ManifestTarget, MarkupBinding, MemberAlias, MemberPtrTake, ModuleType,
     NESTED_FN_ATTR, NameMention, NsCall, NsHidden, OBJC_SELECTOR_RECEIVER,
@@ -74,8 +74,8 @@ pub use facts::{
     STRING_REF_HINT, ScopedType, TestRole, TsHiding, TsMemberKind, TsScope,
     TsScopeMember, TypeSpan, UnifiedDecl, UnreachableRegion, VALUE_REF_HINT,
     VHDL_ARCHITECTURE_ATTR, VHDL_PROCESS_ATTR, ValueCopy, VhdlFacts, VhdlSite, VhdlUse,
-    ViewRef, Vis, first_template_arg, is_declaration_file, last_scope_segment,
-    looks_like_type_name, template_pointee,
+    ViewRef, Vis, VuexCall, VuexFacts, VuexOn, first_template_arg, is_declaration_file,
+    last_scope_segment, looks_like_type_name, template_pointee,
 };
 pub use frameworks::{
     EntryShape, FRAMEWORK_ENTRY_DISCLAIMER, FRAMEWORK_ENTRY_SENTINEL, FrameworkCoverage,

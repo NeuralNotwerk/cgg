@@ -100,11 +100,13 @@ pub mod jinja;
 pub mod js_framework_roots;
 pub mod js_objects;
 pub mod js_receiver_types;
+pub mod js_route_owners;
 pub mod js_server_shapes;
 pub mod jsp;
 pub mod jsx_components;
 pub mod jvm_construct;
 pub mod jvm_locals;
+pub mod jvm_scopes;
 pub mod kivy;
 pub mod known_names;
 pub mod kotlin_core;
@@ -160,6 +162,7 @@ pub mod ts_namespaces;
 pub mod ts_typing;
 pub mod user_rules;
 pub mod value_types;
+pub mod vuex;
 pub mod walker;
 
 /// Every `tests/*.rs` file must be a module above: with `autotests = false`

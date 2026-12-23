@@ -75,7 +75,7 @@ const CASES: &[Case] = &[
             "Main.kt",
             "package demo\nimport org.bukkit.event.EventHandler\nimport org.bukkit.event.Listener\nimport org.bukkit.plugin.java.JavaPlugin\nclass Main : JavaPlugin(), Listener {\n  override fun onEnable() { helper() }\n  @EventHandler fun onJoin(e: Any) { helper() }\n  private fun helper() {}\n}\n",
         )],
-        coverage: "bukkit (lifecycle, 2 entries)",
+        coverage: "bukkit (lifecycle, 3 entries)",
         node: "",
     },
     // ---- SpongePowered Mixin ----
@@ -343,7 +343,7 @@ const CASES: &[Case] = &[
             "Act.kt",
             "package demo\nimport com.intellij.openapi.actionSystem.AnAction\nimport com.intellij.openapi.actionSystem.AnActionEvent\nimport com.intellij.openapi.wm.ToolWindowFactory\nclass Act : AnAction() {\n  override fun actionPerformed(e: AnActionEvent) { helper() }\n  override fun update(e: AnActionEvent) {}\n  private fun helper() {}\n}\nclass Win : ToolWindowFactory {\n  override fun createToolWindowContent(p: Any, w: Any) {}\n}\n",
         )],
-        coverage: "intellij-platform (lifecycle, 3 entries)",
+        coverage: "intellij-platform (lifecycle, 5 entries)",
         node: "",
     },
     Case {

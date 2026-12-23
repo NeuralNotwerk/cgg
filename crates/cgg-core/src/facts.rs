@@ -722,9 +722,9 @@ pub struct RefRecord {
     /// for a parameter `pubsub pubsub.PublishSubscriber`. The new head is
     /// the type's package, never a local of the same name (a parameter is
     /// not in scope in the signature its type is written in) (WS27).
-    /// C#: the type was written in another file (a method's declared
-    /// return type, an inherited field's type), so this file's namespaces
-    /// and `using`s do not say which type of that name it is.
+    /// C#, Java, Groovy: the type was written in another file (a method's
+    /// declared return type, an inherited field's type), so this file's
+    /// scopes and imports do not say which type of that name it is.
     /// In-memory only.
     #[serde(skip)]
     pub retyped_receiver: bool,
@@ -979,11 +979,40 @@ pub struct JsObject {
     /// empty for the object that is a CommonJS module's exports
     /// (`module.exports = { … }`), `default` for `export default { … }`,
     /// and `.api` for an object under a key of the former. Of the objects
-    /// nested in those two only the names and objects are read, not the
-    /// functions.
+    /// nested in those two only the names, the objects and the shorthand
+    /// methods ([`JsFunctionForm::Option`]) are read.
     pub path: String,
+    /// Where the literal starts.
+    pub start_byte: u32,
     /// By key, in source order; of a repeated key, the last.
     pub members: Vec<JsMember>,
+    /// What else carries keys into it, in source order: the path a spread
+    /// names (`...base`, `...ns.base`), or `None` for what cgg cannot read
+    /// (another spread, a computed key, `Object.assign` to the object).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spreads: Vec<Option<String>>,
+    /// Keys something writes later that the literal does not have, where
+    /// it has spreads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub written: Vec<String>,
+}
+
+/// A name a JavaScript/TypeScript file binds to a member of something the
+/// module names: `const { list } = nest.users`, `const save = api.save`,
+/// `const { users: u } = require('./nest').nest`
+/// ([`FileFacts::js_reads`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsRead {
+    pub name: String,
+    /// What the name stands for, by segment; the first is a name, or a
+    /// `require('…')` as written.
+    pub path: Vec<String>,
+    /// Where the declaration is.
+    pub site_byte: u32,
+    /// The span the name is in scope in ([`TsHiding`]); `None` at the
+    /// file's own level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<(u32, u32)>,
 }
 
 /// One key of a [`JsObject`].
@@ -1010,6 +1039,10 @@ pub enum JsFunctionForm {
     Named,
     /// `save: () => {…}`: `this` is not the object.
     Arrow,
+    /// `save() {…}` in an object nested in the module's own export, as
+    /// often a framework's options as a namespace: a callable by the name
+    /// it has as a method anywhere, reached by the whole path too.
+    Option,
 }
 
 /// What a [`JsMember`] holds.
@@ -1021,8 +1054,49 @@ pub enum JsMemberValue {
     Name(String),
     /// Another object literal: the [`JsObject`] of the longer path.
     Object,
+    /// The literal `true`.
+    True,
     /// Anything else.
     Value,
+}
+
+/// What a JavaScript/TypeScript file says to and of a Vuex store
+/// ([`FileFacts::vuex`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VuexFacts {
+    /// The stores made at module level (`new Vuex.Store({…})`): the
+    /// [`JsObject::path`] of the options and the names bound to the store
+    /// (`default` for `export default`, empty for `module.exports`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stores: Vec<(String, Vec<String>)>,
+    /// Names bound to the modules webpack's `require.context` finds in a
+    /// directory, each under its file's name: `(name, directory)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub module_dirs: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<VuexCall>,
+}
+
+/// `dispatch('user/login')` or `commit('SET')`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VuexCall {
+    pub site_line: u32,
+    pub site_byte: u32,
+    /// `commit`, which runs a mutation; else `dispatch`, an action.
+    pub commit: bool,
+    pub name: String,
+    /// `{ root: true }`: the name is the store's, not the module's.
+    pub root: bool,
+    pub on: VuexOn,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VuexOn {
+    /// The context an action is passed; the action's `actions` literal
+    /// starts here.
+    Context(u32),
+    /// A store, as written (`store`, `this.$store`).
+    Store(String),
 }
 
 /// A call whose head or bare name a value hides ([`FileFacts::ns_hidden`]).
@@ -1355,6 +1429,26 @@ pub struct FileFacts {
     /// recorded for a minified file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub js_objects: Vec<JsObject>,
+    /// JavaScript/TypeScript: the names bound to a member of an object
+    /// literal, a namespace or an import of the file. Not recorded for a
+    /// minified file, nor for a name the file assigns again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub js_reads: Vec<JsRead>,
+    /// JavaScript/TypeScript: Vuex stores and the actions and mutations
+    /// called by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vuex: Option<Box<VuexFacts>>,
+    /// JavaScript/TypeScript: the members of the file's object literals and
+    /// namespaces written as values (`const f = api.save`). Only those that
+    /// name a function become [`Self::references`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub js_value_reads: Vec<RefRecord>,
+    /// JavaScript/TypeScript: the calls through a [`Self::js_reads`] name
+    /// or a `require('…')` that another module answers, by index in
+    /// [`Self::references`], as the receiver and name they stand for.
+    /// In-memory only.
+    #[serde(skip)]
+    pub js_through: HashMap<usize, (String, String)>,
     /// The calls whose head or bare name [`Self::ts_hiding`] hides, by
     /// index in [`Self::references`]: none names a member of a namespace. Only filled when the tree has a
     /// namespace. In-memory only.
@@ -1525,8 +1619,9 @@ pub struct FileFacts {
     /// with no `let` of its own falls back to, never takes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rust_pattern_locals: Vec<(String, u32)>,
-    /// Kotlin: the packages imported with `*`, which [`FileFacts::imports`]
-    /// writes like an import of one name. In-memory only.
+    /// Kotlin, Java, Groovy: the packages and types imported with `*` (not
+    /// `import static`), which [`FileFacts::imports`] writes like an import
+    /// of one name. In-memory only.
     #[serde(skip)]
     pub star_imports: Vec<String>,
     /// Rust: the calls (`site_byte`) through a variable declared with a
@@ -2435,6 +2530,10 @@ impl FileFacts {
             ts_hiding: Vec::new(),
             built_fields: Vec::new(),
             js_objects: Vec::new(),
+            js_reads: Vec::new(),
+            js_value_reads: Vec::new(),
+            js_through: HashMap::new(),
+            vuex: None,
             ns_hidden: HashMap::new(),
             ns_members: std::collections::HashSet::new(),
             module_returns: Vec::new(),

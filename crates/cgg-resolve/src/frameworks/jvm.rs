@@ -132,7 +132,10 @@ pub(super) fn match_host_constructed(
     if !rules::host_constructs(&rule.id, &rule.language) {
         return;
     }
-    let mut wanted = rule.base_types.clone();
+    let mut wanted = match rules::host_constructed_of(&rule.id) {
+        Some(bases) => bases.iter().map(|b| b.to_string()).collect(),
+        None => rule.base_types.clone(),
+    };
     wanted.extend(
         rules::host_constructed_bases(&rule.id, &rule.language)
             .iter()
