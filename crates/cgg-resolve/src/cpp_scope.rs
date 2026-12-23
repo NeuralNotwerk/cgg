@@ -289,6 +289,26 @@ pub struct CppScope<'a> {
     pub tables: &'a CppTables,
 }
 
+/// The arguments of the macro a function is made by, when it is one
+/// (`TEST(Suite, Case) { … }`): nothing stands before its name.
+fn macro_arguments(n: &CallableNode) -> Option<&str> {
+    let (name, rest) = n.signature_hint.trim().split_once('(')?;
+    let made = n.kind == CallableKind::Function
+        && !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && n.simple_name
+            .strip_prefix(name)
+            .is_some_and(|r| r.is_empty() || r.starts_with("_at_"));
+    made.then(|| rest.rsplit_once(')').map_or(rest, |(args, _)| args))
+}
+
+/// Whether `s` is a name or a path of names.
+fn is_path(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':'))
+}
+
 /// The call lookup starts from.
 pub(crate) struct NameCall<'a> {
     pub caller: CallableId,
@@ -732,15 +752,28 @@ impl CppScope<'_> {
             let doubt = !self.inherits_settled(path, &hits);
             return found(hits, doubt, true);
         }
-        if !from.simple_name.contains(|c: char| c.is_ascii_lowercase()) {
-            return None;
-        }
-
         let free: Vec<(CallableId, String)> = cids
             .iter()
             .filter(|c| self.member_of(**c).is_none())
             .map(|c| (*c, self.home(*c)))
             .collect();
+        // `TEST_F(Fixture, Case) { … }`: a member of a class the macro
+        // writes, derived from the one it is given.
+        if let Some(args) = macro_arguments(from) {
+            for class in args.split(',').map(str::trim).filter(|a| is_path(a)) {
+                let class = join(&within, class);
+                if let Some(hits) = self.class_hits(&class, cids) {
+                    let doubt = !self.inherits_settled(&class, &hits);
+                    return found(hits, doubt, true);
+                }
+            }
+            if free.is_empty() {
+                return found(cids.to_vec(), true, false);
+            }
+        } else if !from.simple_name.contains(|c: char| c.is_ascii_lowercase()) {
+            return None;
+        }
+
         let caller_is_member = self.member_of(call.caller).is_some();
         if free.is_empty() {
             // Members of other classes alone: with every class around the

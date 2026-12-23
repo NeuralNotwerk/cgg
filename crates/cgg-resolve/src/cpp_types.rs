@@ -464,6 +464,9 @@ struct Settled {
 /// receivers that are a call (`A::instance().run()`). Of the variables only
 /// the parameters stay in the list, by their class ([`params`]).
 pub fn settle(all: &mut [FileFacts]) {
+    for f in all.iter_mut().filter(|f| f.language == "cpp") {
+        read_aliased_bases(f);
+    }
     let settled: Vec<Option<Settled>> = {
         let files: Vec<&FileFacts> =
             all.iter().filter(|f| f.language == "cpp").collect();
@@ -515,6 +518,33 @@ pub fn settle(all: &mut [FileFacts]) {
             let entry = (r.site_byte, r.name.clone(), as_written);
             f.untyped_receivers.push(entry.clone());
             f.written_receivers.push(entry);
+        }
+    }
+}
+
+/// Writes a base named through the file's `namespace n = a::b;` by the path
+/// it stands for.
+fn read_aliased_bases(f: &mut FileFacts) {
+    let aliases: Vec<(&str, &str)> = f
+        .imports
+        .iter()
+        .filter(|i| i.kind == "namespace-alias" && i.scope.is_none())
+        .map(|i| (i.alias.as_str(), i.path.as_str()))
+        .collect();
+    if aliases.is_empty() {
+        return;
+    }
+    let bases = f
+        .classes
+        .iter_mut()
+        .map(|c| &mut c.base_types)
+        .chain(f.definitions.iter_mut().map(|d| &mut d.base_types));
+    for base in bases.flatten() {
+        let Some((head, rest)) = base.split_once("::") else {
+            continue;
+        };
+        if let Some((_, path)) = aliases.iter().find(|(a, _)| *a == head) {
+            *base = format!("{path}::{rest}");
         }
     }
 }

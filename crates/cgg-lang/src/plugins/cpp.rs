@@ -243,7 +243,15 @@ impl<'a> CppWalker<'a> {
                     .child_by_field_name("name")
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
-                let class_bases = super::attrs::base_types(node, self.source);
+                let mut class_bases = super::attrs::base_types(node, self.source);
+                // `template <class Core> struct D : Core`: no class of the
+                // tree called `Core`. Its path leads outside, as
+                // `Traits::Base` does.
+                for b in &mut class_bases {
+                    if self.is_template_parameter(node, b) {
+                        *b = format!("typename::{b}");
+                    }
+                }
                 // A forward declaration (`class X;`) or an elaborated type
                 // (`struct stat st;`) declares no bases.
                 if !name.is_empty() && node.child_by_field_name("body").is_some() {
