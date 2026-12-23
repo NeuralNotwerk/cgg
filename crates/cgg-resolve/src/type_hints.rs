@@ -2497,7 +2497,9 @@ fn propagate_file_types(
         std::cell::OnceCell::new();
     let has_minted = facts.definitions.iter().any(DefRecord::is_minted_closure);
     // C#, Java, Groovy: the receivers whose type another file wrote
-    // (`RefRecord::retyped_receiver`).
+    // (`RefRecord::retyped_receiver`). A Java or Groovy method's return
+    // type is read without its path (`Lib.Result` as `Result`), so it names
+    // no class here either.
     let jvm = matches!(facts.language.as_str(), "java" | "groovy");
     let cs = jvm || facts.language == "csharp";
     let mut foreign: std::collections::HashSet<usize> = std::collections::HashSet::new();
@@ -2617,7 +2619,7 @@ fn propagate_file_types(
         }
         if call_results && let Some(callee) = call_result_callee(&facts.language, rh) {
             if let Some(ty) = call_return(callee) {
-                if cs && !own_returns_of().0.contains_key(callee) {
+                if cs && (jvm || !own_returns_of().0.contains_key(callee)) {
                     foreign.insert(i);
                 }
                 rewrites.push((i, ty.to_string()));
@@ -2639,7 +2641,7 @@ fn propagate_file_types(
             if facts.language == "groovy" {
                 weak.insert(i);
             }
-            if cs && !own_returns_of().0.contains_key(callee) {
+            if cs && (jvm || !own_returns_of().0.contains_key(callee)) {
                 foreign.insert(i);
             }
             rewrites.push((i, ty.to_string()));
