@@ -65,7 +65,7 @@ pub(crate) struct FileLocals {
 /// parameter); one of another type (`fun g(varargType: KType)` calling
 /// `varargType(varargType)`) does not.
 const SEPARATE_CALL_NAMESPACE_LANGS: &[&str] = &[
-    "kotlin", "groovy", "ruby", "elixir", "erlang", "php", "perl", "java",
+    "kotlin", "groovy", "ruby", "elixir", "erlang", "php", "perl", "java", "apex",
 ];
 
 /// Languages whose names are case-insensitive: their locals are recorded
@@ -257,7 +257,7 @@ impl FileLocals {
             fold_case: CASE_INSENSITIVE_LANGS.contains(&facts.language.as_str()),
             imported,
             callable_params,
-            calls_never_values: facts.language == "java",
+            calls_never_values: matches!(facts.language.as_str(), "java" | "apex"),
         }
     }
 

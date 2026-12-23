@@ -46,6 +46,38 @@ fn sibling(path: &Path, tree_files: &TreeFiles) -> Option<(PathBuf, &'static str
     tree_files.contains(&scene).then_some((scene, "tscn"))
 }
 
+/// The component a `.razor.cs` file is the code-behind of, and the bases
+/// its `.razor` file gives the class: `@inherits X`, or what the Razor
+/// compiler derives every other component from. A component is one
+/// whatever `X` is, so the framework's base is always among them.
+pub(crate) fn component_bases(
+    path: &Path,
+    source: &[u8],
+    tree_files: Option<&TreeFiles>,
+) -> Option<(String, Vec<String>)> {
+    let name = path.file_name()?.to_str()?.strip_suffix(".razor.cs")?;
+    if !source.windows(7).any(|w| w == b"partial") {
+        return None;
+    }
+    let (markup, _) = sibling(path, tree_files?)?;
+    let text = tree_files?.read_text(&markup, MAX_MARKUP_BYTES)?;
+    let mut bases: Vec<String> = text
+        .lines()
+        .find_map(|l| {
+            l.trim_start_matches('\u{feff}')
+                .trim()
+                .strip_prefix("@inherits ")
+        })
+        .map(|b| b.trim().to_string())
+        .into_iter()
+        .collect();
+    bases.push(RAZOR_COMPONENT_BASE.to_string());
+    Some((name.to_string(), bases))
+}
+
+/// What a Razor component derives from when nothing says otherwise.
+const RAZOR_COMPONENT_BASE: &str = "Microsoft.AspNetCore.Components.ComponentBase";
+
 /// Bindings in the sibling markup of `path` whose handler is one of
 /// `handlers`. Empty when there is no sibling, the walk did not admit it
 /// (`tree_files`) or it cannot be read.
@@ -98,6 +130,21 @@ pub(crate) fn read(
             continue;
         }
         for (attr, value) in pairs(line) {
+            // `Click="{x:Bind Go}"`, `Text="{x:Bind Format(Name)}"`: the
+            // compiler generates the call, whatever the method's shape.
+            if kind == "xaml"
+                && let Some(target) = compiled_binding_target(value)
+            {
+                if handlers.iter().any(|h| h.name == target) {
+                    out.push(MarkupBinding {
+                        kind: kind.into(),
+                        event: attr.into(),
+                        handler: target.into(),
+                        line: line_no,
+                    });
+                }
+                continue;
+            }
             let value = if kind == "razor" {
                 let v = value.strip_prefix('@').unwrap_or(value);
                 razor_lambda_target(v).unwrap_or(v)
@@ -147,6 +194,21 @@ fn razor_lambda_target(value: &str) -> Option<&str> {
     let open = body.find('(')?;
     let name = body[..open].trim();
     (is_identifier(name) && body.trim_end().ends_with(')')).then_some(name)
+}
+
+/// The method of the page itself an `{x:Bind …}` names: `Go` of
+/// `{x:Bind Go}`, `Format` of `{x:Bind Format(Name), Mode=OneWay}`. A
+/// dotted path (`Vm.Go`, `local:Util.F`) is another type's.
+fn compiled_binding_target(value: &str) -> Option<&str> {
+    let path = value.trim().strip_prefix("{x:Bind")?;
+    let path = path.trim_start();
+    let path = path.strip_prefix("Path=").unwrap_or(path);
+    let end = path
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(path.len());
+    let (name, rest) = path.split_at(end);
+    (is_identifier(name) && rest.trim_start().starts_with(['(', ',', '}']))
+        .then_some(name)
 }
 
 /// `(object sender, RoutedEventArgs e)`: two parameters, the second an
@@ -235,6 +297,18 @@ mod tests {
             (b[0].event.as_str(), b[0].handler.as_str()),
             ("Click", "OnSave")
         );
+    }
+
+    #[test]
+    fn a_compiled_binding_names_a_method_of_the_page() {
+        let t = super::compiled_binding_target;
+        assert_eq!(t("{x:Bind Go}"), Some("Go"));
+        assert_eq!(t("{x:Bind Path=Go, Mode=OneWay}"), Some("Go"));
+        assert_eq!(t("{x:Bind Format(Name, 1), Mode=OneWay}"), Some("Format"));
+        assert_eq!(t("{x:Bind Vm.Go}"), None);
+        assert_eq!(t("{x:Bind local:Util.F(Name)}"), None);
+        assert_eq!(t("{Binding Go}"), None);
+        assert_eq!(t("Go"), None);
     }
 
     #[test]

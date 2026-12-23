@@ -44,8 +44,10 @@ impl LanguagePlugin for JuliaPlugin {
             scope: Vec::new(),
             in_signature: false,
             modules: Vec::new(),
+            scopes: cgg_core::JuliaScopes::default(),
         };
         w.walk(tree.root_node());
+        let scopes = std::mem::take(&mut w.scopes);
         // A module of a file declaring several has its own `using`s: one
         // beside it does not see them. A file's only module is the file.
         let modules = std::mem::take(&mut w.modules);
@@ -57,6 +59,9 @@ impl LanguagePlugin for JuliaPlugin {
                     .min_by_key(|(s, e)| e - s)
                     .copied();
             }
+        }
+        if scopes != cgg_core::JuliaScopes::default() {
+            facts.julia_scopes = Some(Box::new(scopes));
         }
         facts
     }
@@ -71,6 +76,7 @@ struct JuliaWalker<'a> {
     in_signature: bool,
     /// The span of every module declared in the file.
     modules: Vec<(u32, u32)>,
+    scopes: cgg_core::JuliaScopes,
 }
 
 impl<'a> JuliaWalker<'a> {
@@ -97,6 +103,11 @@ impl<'a> JuliaWalker<'a> {
                     if !name.is_empty() {
                         self.modules
                             .push((node.start_byte() as u32, node.end_byte() as u32));
+                        self.scopes.modules.push(cgg_core::JuliaModule {
+                            name: name.clone(),
+                            start_byte: node.start_byte() as u32,
+                            end_byte: node.end_byte() as u32,
+                        });
                         self.scope.push(name);
                         self.walk_children(node);
                         self.scope.pop();
@@ -175,6 +186,16 @@ impl<'a> JuliaWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            "export_statement" => {
+                let mut c = node.walk();
+                for n in node.named_children(&mut c) {
+                    if n.kind() == "identifier" {
+                        let name = self.text(n).to_string();
+                        self.scopes.exports.push((name, n.start_byte() as u32));
+                    }
+                }
+                return;
+            }
             "using_statement" | "import_statement" => {
                 self.record_import(node);
                 return;
@@ -212,6 +233,7 @@ impl<'a> JuliaWalker<'a> {
                 return;
             }
             "call_expression" => {
+                self.record_include(node);
                 self.record_call(node);
                 if let Some(callee) = node.named_child(0) {
                     let context = self.text(callee).to_string();
@@ -639,6 +661,45 @@ impl<'a> JuliaWalker<'a> {
         });
     }
 
+    /// `include("a.jl")`, `include(joinpath(@__DIR__, "d", "a.jl"))`: a
+    /// path written out whole, below the file's own directory.
+    fn record_include(&mut self, node: Node) {
+        let args = node
+            .named_child(0)
+            .filter(|f| self.text(*f) == "include")
+            .and_then(|_| node.named_child(1))
+            .filter(|a| a.kind() == "argument_list" && a.named_child_count() == 1);
+        if let Some(path) = args
+            .and_then(|a| a.named_child(0))
+            .and_then(|p| self.literal_path(p))
+        {
+            let at = node.start_byte() as u32;
+            self.scopes.includes.push((path, at));
+        }
+    }
+
+    fn literal_path(&self, n: Node) -> Option<String> {
+        match n.kind() {
+            "string_literal" => {
+                let text = n.named_child(0).filter(|_| n.named_child_count() == 1)?;
+                (text.kind() == "content").then(|| self.text(text).to_string())
+            }
+            "call_expression" if self.text(n.named_child(0)?) == "joinpath" => {
+                let args = n.named_child(1)?;
+                let mut parts = Vec::new();
+                let mut c = args.walk();
+                for (i, a) in args.named_children(&mut c).enumerate() {
+                    if i == 0 && self.text(a) == "@__DIR__" {
+                        continue;
+                    }
+                    parts.push(self.literal_path(a)?);
+                }
+                (!parts.is_empty()).then(|| parts.join("/"))
+            }
+            _ => None,
+        }
+    }
+
     fn record_call(&mut self, node: Node) {
         if let Some(mut func_node) = node.child(0) {
             // `Foo{Int}(x)`: the callee without its type parameters.
@@ -858,6 +919,23 @@ mod tests {
             "defs: {:?}",
             defs(&f)
         );
+    }
+
+    #[test]
+    fn modules_includes_and_exports_are_recorded() {
+        let f = extract(
+            "module A\nexport f, g\ninclude(\"x.jl\")\nmodule B\n\
+             include(joinpath(@__DIR__, \"d\", \"y.jl\"))\nend\n\
+             include(\"$p.jl\")\ninclude(m, \"z.jl\")\nend\n",
+        );
+        let s = f.julia_scopes.unwrap();
+        let modules: Vec<&str> = s.modules.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(modules, ["A", "B"]);
+        let paths: Vec<&str> = s.includes.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, ["x.jl", "d/y.jl"]);
+        let names: Vec<&str> = s.exports.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["f", "g"]);
+        assert!(extract("f() = 1\n").julia_scopes.is_none());
     }
 
     #[test]

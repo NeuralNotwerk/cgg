@@ -811,13 +811,6 @@ pub fn type_alias_index(all_facts: &[FileFacts]) -> HashMap<String, String> {
     alias_index_of(all_facts, "cpp")
 }
 
-/// Kotlin's `typealias A = B<…>` → `B`, as [`type_alias_index`] reads
-/// C++'s: a local or return value declared `A` is a `B`. Kept apart from
-/// the C++ table, which C and C++ receivers read.
-pub fn kotlin_type_alias_index(all_facts: &[FileFacts]) -> HashMap<String, String> {
-    alias_index_of(all_facts, "kotlin")
-}
-
 /// Swift's `typealias G = F` → `F`, as [`type_alias_index`] reads C++'s.
 pub fn swift_type_alias_index(all_facts: &[FileFacts]) -> HashMap<String, String> {
     alias_index_of(all_facts, "swift")
@@ -825,23 +818,10 @@ pub fn swift_type_alias_index(all_facts: &[FileFacts]) -> HashMap<String, String
 
 fn alias_index_of(all_facts: &[FileFacts], language: &str) -> HashMap<String, String> {
     let mut raw: HashMap<String, String> = HashMap::new();
-    for facts in all_facts {
-        if facts.language != language {
-            continue;
-        }
+
+    for facts in all_facts.iter().filter(|f| f.language == language) {
         for a in &facts.type_aliases {
-            let target = if language == "kotlin" {
-                // `a.b.Foo<T>?`: the dotted path's last segment.
-                let t = a.replacement.split('<').next().unwrap_or("");
-                t.trim_end_matches('?')
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or("")
-                    .to_string()
-            } else {
-                a.replacement.clone()
-            };
-            if let Some(stem) = alias_stem(&target) {
+            if let Some(stem) = alias_stem(&a.replacement) {
                 raw.entry(a.name.clone()).or_insert(stem);
             }
         }
@@ -986,6 +966,9 @@ fn capitalize_type(ty: String) -> Option<String> {
 /// The named type a definition's signature declares it returns, if any
 /// (a primitive or unit is none).
 pub(crate) fn declared_return<'a>(lang: &str, def: &'a DefRecord) -> Option<&'a str> {
+    if let Some(ty) = &def.resolved_return {
+        return Some(ty);
+    }
     let written = if lang == "scala" {
         named_return(lang, &def.signature_hint, &def.declared_return)
     } else {
@@ -1634,7 +1617,7 @@ fn inherit_csharp_fields(all_facts: &mut [FileFacts]) {
 /// and JS/TS (which have their own `self.`/`this.` handling).
 fn member_field_prefix(language: &str) -> Option<&'static str> {
     match language {
-        "dart" | "groovy" | "scala" | "java" | "csharp" => Some("this."),
+        "dart" | "groovy" | "scala" | "java" | "apex" | "csharp" => Some("this."),
         "swift" => Some("self."),
         "php" => Some("$this->"),
         _ => None,
@@ -1649,7 +1632,7 @@ fn member_field_prefix(language: &str) -> Option<&'static str> {
 fn bare_name_reaches_field(language: &str) -> bool {
     matches!(
         language,
-        "dart" | "groovy" | "scala" | "swift" | "cpp" | "csharp" | "java"
+        "dart" | "groovy" | "scala" | "swift" | "cpp" | "csharp" | "java" | "apex"
     )
 }
 
@@ -1885,9 +1868,27 @@ fn propagate_file_types(
     let spans = SpanIndex::build(&facts.definitions);
     if facts.language == "rust" {
         // A pattern over a method-chain `let` (`let x = r.find(); if let
-        // Some(i) = x`) waits for the chain's type.
-        settle_unwrapped_bindings(facts, &spans, true);
-        settle_rust_method_call_locals(facts, &spans, &return_types.rust_methods);
+        // Some(i) = x`) waits for the chain's type, and a chain over what a
+        // pattern binds (`let j = i.next();`) for the pattern's: each round
+        // settles one more level.
+        let markers = |f: &FileFacts| {
+            f.local_types
+                .iter()
+                .filter(|lt| lt.type_name.starts_with(cgg_core::ARG_VAR_PREFIX))
+                .count()
+        };
+        let methods = &return_types.rust_methods;
+        let mut left = usize::MAX;
+        for _ in 0..8 {
+            settle_unwrapped_bindings(facts, &spans, true);
+            settle_rust_method_call_locals(facts, &spans, methods, true);
+            let now = markers(facts);
+            if now == 0 || now == left {
+                break;
+            }
+            left = now;
+        }
+        settle_rust_method_call_locals(facts, &spans, methods, false);
         settle_unwrapped_bindings(facts, &spans, false);
     }
     if facts.language == "go" {
@@ -2664,9 +2665,24 @@ fn propagate_file_types(
         // A path receiver (`config::load()`) names a module or crate,
         // never a variable, even when a local of the same name exists. A
         // capitalised name is one too, unless it is a value that hides a
-        // TypeScript namespace of the name (`function g(N: T) { N.f() }`).
+        // TypeScript namespace of the name (`function g(N: T) { N.f() }`)
+        // or, in Apex, a variable or field in scope (`Svc Tool;`).
+        let apex_variable = || {
+            facts.language == "apex"
+                && (file_locals
+                    .get_or_init(|| crate::scope::FileLocals::build(facts))
+                    .binding_decl_at(rh, rref.site_byte)
+                    .is_some()
+                    || enclosing_def(facts, &spans, rref.site_byte).is_some_and(|enc| {
+                        self_field_map.contains_key(&(
+                            enc.start_byte,
+                            format!("this.{rh}").as_str(),
+                        ))
+                    }))
+        };
         if (rh.starts_with(char::is_uppercase)
-            && !facts.ns_hidden.get(&i).is_some_and(|h| h.names_namespace))
+            && !facts.ns_hidden.get(&i).is_some_and(|h| h.names_namespace)
+            && !apex_variable())
             || rh.contains("::")
             || rh.contains('.')
             || rref.path_receiver
@@ -2853,7 +2869,10 @@ fn propagate_file_types(
                 .binding_decl_at(rh, rref.site_byte)
                 .is_some_and(|b| b.start >= enc.start_byte || b.decl >= enc.start_byte);
             if let Some(ty) = ty {
-                if !bound && (facts.language == "java" || !typed_local()) {
+                if !bound
+                    && (matches!(facts.language.as_str(), "java" | "apex")
+                        || !typed_local())
+                {
                     if cs && !own_field(rh, ty) {
                         foreign.insert(i);
                     }
@@ -3070,6 +3089,24 @@ fn propagate_file_types(
                         })
                         .inspect(|_| scoped_reading = true)
                 })
+                .or_else(|| {
+                    // A top-level property of another file
+                    // (`kotlin_scope::settle_kotlin_names`).
+                    let m = kotlin.then(|| {
+                        module_binding_type(
+                            facts,
+                            local_index_of(),
+                            rref.site_byte,
+                            rh,
+                            enclosing,
+                        )
+                    })??;
+                    scoped_reading = true;
+                    if m.mutable {
+                        weak.insert(i);
+                    }
+                    Some(m.type_name.as_str())
+                })
                 .or_else(scoped_or_file_level)
         } else if matches!(facts.language.as_str(), "java" | "python" | "groovy") {
             scoped_or_file_level()
@@ -3277,22 +3314,17 @@ fn propagate_file_types(
     // receivers above are; a variable none of them types leaves the
     // argument's type unknown.
     let mut arg_rewrites: Vec<(usize, Option<String>)> = Vec::new();
+    let mut builtin_receivers: Vec<(u32, String)> = Vec::new();
     if rust {
-        for (i, rref) in facts.references.iter().enumerate() {
-            let Some(var) = rref
-                .arg_type
-                .as_deref()
-                .and_then(|a| a.strip_prefix(cgg_core::ARG_VAR_PREFIX))
-            else {
-                continue;
-            };
-            let enclosing = enclosing_def(facts, &spans, rref.site_byte);
-            let ty: Option<&str> = if var.starts_with("self.") {
+        // The type a variable is declared with, as a site sees it.
+        let declared = |var: &str, site: u32| -> Option<&str> {
+            let enclosing = enclosing_def(facts, &spans, site);
+            if var.starts_with("self.") {
                 enclosing.and_then(|e| self_field_map.get(&(e.start_byte, var)).copied())
             } else if let Some(ty) = scoped.get(var).and_then(|spans| {
                 spans
                     .iter()
-                    .filter(|(s, e, _)| *s <= rref.site_byte && rref.site_byte < *e)
+                    .filter(|(s, e, _)| *s <= site && site < *e)
                     .min_by_key(|(s, e, _)| (e - s, std::cmp::Reverse(*s)))
                     .map(|(_, _, ty)| *ty)
             }) {
@@ -3301,30 +3333,52 @@ fn propagate_file_types(
                 let bindings = rust_bindings.as_ref();
                 let param = enclosing.and_then(|enc| {
                     rust_param_decl_type(&enc.signature_hint, var).filter(|_| {
-                        !bindings.is_some_and(|b| {
-                            b.shadowed_since(var, enc.start_byte, rref.site_byte)
-                        })
+                        !bindings
+                            .is_some_and(|b| b.shadowed_since(var, enc.start_byte, site))
                     })
                 });
                 param.or_else(|| {
                     rust_lets
                         .visible_at(
                             var,
-                            rref.site_byte,
+                            site,
                             enclosing.map(|d| (d.start_byte, d.end_byte)),
                         )
                         .and_then(|(at, ty)| {
                             (!ty.is_empty()
-                                && !bindings.is_some_and(|b| {
-                                    b.shadowed_since(var, at, rref.site_byte)
-                                }))
+                                && !bindings
+                                    .is_some_and(|b| b.shadowed_since(var, at, site)))
                             .then_some(ty)
                         })
                 })
-            };
-            arg_rewrites.push((i, ty.map(compact_rust_type)));
+            }
+        };
+        for (i, rref) in facts.references.iter().enumerate() {
+            if let Some(var) = rref
+                .arg_type
+                .as_deref()
+                .and_then(|a| a.strip_prefix(cgg_core::ARG_VAR_PREFIX))
+            {
+                let ty = declared(var, rref.site_byte);
+                arg_rewrites.push((i, ty.map(compact_rust_type)));
+            }
+            let rh = rref.receiver_hint.as_str();
+            if !rh.is_empty()
+                && !rref.path_receiver
+                && !rref.typed_receiver
+                && rh.chars().all(|c| c.is_alphanumeric() || c == '_')
+                && let Some(ty) = declared(rh, rref.site_byte).map(compact_rust_type)
+            {
+                let ty = ty.trim_start_matches('&');
+                if ty.starts_with(char::is_lowercase) && is_primitive(ty)
+                    || matches!(ty, "String" | "i128" | "u128")
+                {
+                    builtin_receivers.push((rref.site_byte, ty.to_string()));
+                }
+            }
         }
     }
+    facts.rust_builtin_receivers.extend(builtin_receivers);
     for (i, ty) in arg_rewrites {
         facts.references[i].arg_type = ty;
     }
@@ -3334,7 +3388,8 @@ fn propagate_file_types(
         // `import a.b.Foo as Bar`: a parameter typed `Bar` is an `a.b.Foo`.
         let ty = crate::renames::renamed_type(&renames, &ty).unwrap_or(ty);
         // A local typed `Rect` is a `TRect` when `Rect` is an alias (C++
-        // `using`, Kotlin `typealias`; the caller passes each its own).
+        // `using`, Kotlin and Swift `typealias`; the caller passes each its
+        // own, a Kotlin file the aliases it sees).
         let ty = if matches!(facts.language.as_str(), "cpp" | "kotlin" | "swift") {
             aliases.get(&ty).cloned().unwrap_or(ty)
         } else {
@@ -4731,7 +4786,7 @@ fn strip_java_generics(s: &str) -> String {
 /// trailing closure (`{`) takes any next parameter. Every parameter left
 /// over must have a default. `None` when the list cannot be read or a
 /// parameter's label cannot be.
-pub(crate) fn swift_accepts_labels(sig: &str, labels: &[String]) -> Option<bool> {
+fn swift_accepts_labels(sig: &str, labels: &[String]) -> Option<bool> {
     if labels.is_empty() {
         return None;
     }
@@ -4804,6 +4859,89 @@ pub(crate) fn swift_accepts_labels(sig: &str, labels: &[String]) -> Option<bool>
         }
     }
     Some(params[i..].iter().all(|p| p.optional || p.variadic))
+}
+
+/// Whether a Kotlin function declared with `sig` can take a call writing
+/// these arguments ([`cgg_core::RefRecord::arg_labels`]): a named one
+/// fills the parameter of the name, the others fill in order (a `vararg`
+/// takes any number), and a trailing lambda is the last parameter's,
+/// which a value type cannot be. Every parameter left over must have a
+/// default. `None` for an `override`, which writes neither its defaults
+/// nor necessarily its overridden names, and for a list that cannot be
+/// read.
+fn kotlin_accepts_labels(sig: &str, labels: &[String]) -> Option<bool> {
+    if labels.is_empty() || override_inherits_defaults("kotlin", sig) {
+        return None;
+    }
+    let (open, end) = param_list_span(sig)?;
+    if matching_paren(sig.as_bytes(), open) != Some(end) {
+        return None;
+    }
+    let list = &sig[open + 1..end];
+    if list.contains("//") || list.contains("/*") {
+        return None;
+    }
+    struct P<'a> {
+        name: &'a str,
+        ty: &'a str,
+        optional: bool,
+        vararg: bool,
+        filled: bool,
+    }
+    let mut params: Vec<P> = Vec::new();
+    for p in split_top_level(list, |c| c == ',', false) {
+        let p = p.trim();
+        if p.is_empty() {
+            continue;
+        }
+        let (head, ty) = p.split_once(':')?;
+        params.push(P {
+            name: head.split_whitespace().last()?,
+            ty: ty.split('=').next().unwrap_or(ty).trim(),
+            optional: has_top_level_eq(p),
+            vararg: head.split_whitespace().any(|w| w == "vararg"),
+            filled: false,
+        });
+    }
+    let mut next = 0usize;
+    for l in labels {
+        let slot = match l.as_str() {
+            "{" => {
+                let last = params.len().checked_sub(1);
+                last.filter(|&i| {
+                    !params[i].filled
+                        && !cgg_core::stdlib::kotlin_value_type(
+                            params[i].ty.trim_end_matches('?'),
+                        )
+                })
+            }
+            "_" => {
+                let at = next;
+                if !params.get(at).is_some_and(|p| p.vararg) {
+                    next += 1;
+                }
+                (at < params.len()).then_some(at)
+            }
+            name => params.iter().position(|p| p.name == name && !p.filled),
+        };
+        let Some(i) = slot else { return Some(false) };
+        params[i].filled = true;
+    }
+    Some(params.iter().all(|p| p.filled || p.optional || p.vararg))
+}
+
+/// The languages whose calls record their argument labels, for telling
+/// overloads apart ([`accepts_labels`]).
+pub(crate) const LABEL_LANGS: &[&str] = &["swift", "kotlin"];
+
+/// Whether a function declared with `sig` can take a call writing these
+/// argument labels; `None` when that cannot be told.
+pub(crate) fn accepts_labels(lang: &str, sig: &str, labels: &[String]) -> Option<bool> {
+    match lang {
+        "swift" => swift_accepts_labels(sig, labels),
+        "kotlin" => kotlin_accepts_labels(sig, labels),
+        _ => None,
+    }
 }
 
 /// TypeScript's optional parameter, `x?: T` (its name, before the type's
@@ -5477,11 +5615,13 @@ fn rust_generic_substitute(
 /// local untyped: its entry stays, with no type, so a call through it
 /// never takes another function's reading of the name (the file-wide
 /// fallback of Strategy 3). A settled type holds only where the `let` is
-/// in scope ([`FileFacts::rust_pattern_locals`]).
+/// in scope ([`FileFacts::rust_pattern_locals`]). With `defer`, a chain
+/// over a binding not yet settled itself is left for a later pass.
 fn settle_rust_method_call_locals(
     facts: &mut FileFacts,
     spans: &SpanIndex,
     methods: &RustMethodIndex,
+    defer: bool,
 ) {
     if !facts
         .local_types
@@ -5515,20 +5655,43 @@ fn settle_rust_method_call_locals(
         };
         let mut parts = chain.split('|');
         let base = parts.next().unwrap_or("");
+        if defer
+            && facts.local_types[..i]
+                .iter()
+                .rev()
+                .find(|o| o.var_name == base && o.scope_byte < at)
+                .is_some_and(|o| {
+                    o.type_name.starts_with(cgg_core::ARG_VAR_PREFIX)
+                        && wrapped_chain_type(&o.type_name).is_none()
+                })
+        {
+            continue;
+        }
         let steps: Vec<&str> = parts.collect();
+        let element = steps.last().is_some_and(|s| s.starts_with('#'));
         let ty = rust_chain_type(facts, spans, &bindings, methods, i, at, base, &steps)
-            .unwrap_or_default();
+            .unwrap_or_else(|| if element { UNTYPED_ELEMENT } else { "" }.to_string());
         // Later chains read this one's type through the entry itself.
         facts.local_types[i].type_name = ty;
         settled.push(i);
     }
     for i in settled {
         let lt = &facts.local_types[i];
+        if lt.type_name == UNTYPED_ELEMENT {
+            continue;
+        }
         facts
             .rust_pattern_locals
             .push((lt.var_name.clone(), lt.scope_byte));
     }
+    facts
+        .local_types
+        .retain(|lt| lt.type_name != UNTYPED_ELEMENT);
 }
+
+/// Stands for the type of a tuple's element no chain settled: the name is
+/// as untyped as one a pattern the plugin does not read binds.
+const UNTYPED_ELEMENT: &str = "#";
 
 /// What a `?` or `unwrap()` takes out of `Option<T>`, `Result<T, E>` or
 /// any `…Result<T>` alias: `T`. `None` for any other type.
@@ -5658,6 +5821,18 @@ fn rust_chain_type(
                 }
                 cur = rust_unwrapped(peel_rust_pointers(&cur))?;
             }
+            // An element of the tuple yielded (`let (a, b) = x.split();`).
+            m if m.starts_with('#') => {
+                if pending_async {
+                    return None;
+                }
+                let at: usize = m[1..].parse().ok()?;
+                let tuple = cur.trim().strip_prefix('(')?.strip_suffix(')')?;
+                cur = split_top_level(tuple, |c| c == ',', true)
+                    .get(at)?
+                    .trim()
+                    .to_string();
+            }
             m => {
                 if pending_async {
                     return None;
@@ -5725,6 +5900,16 @@ fn rust_chain_type(
                     let head = rust_owner_key(peeled_ret);
                     // `Self::Output`: an associated type, not one to look up.
                     if peeled_ret.starts_with("Self::") {
+                        return None;
+                    }
+                    // A tuple naming a type parameter or `Self` in an element.
+                    if peeled_ret.starts_with('(')
+                        && peeled_ret
+                            .split(|c: char| !c.is_alphanumeric() && c != '_')
+                            .any(|w| {
+                                w == "Self" || d.generics.iter().any(|(p, _)| p == w)
+                            })
+                    {
                         return None;
                     }
                     let ty = if head == "Self" {
@@ -5961,8 +6146,8 @@ fn parse_colon_param<'a>(lang: &str, param: &'a str) -> Option<(&'a str, &'a str
     if name.is_empty() || ty.is_empty() {
         return None;
     }
-    // Skip primitive types
-    if is_primitive(ty) {
+    // Skip primitive types; Kotlin declares extensions on them.
+    if is_primitive(ty) && lang != "kotlin" {
         return None;
     }
     Some((name, ty))
@@ -6117,7 +6302,7 @@ fn parse_type_first_param<'a>(lang: &str, param: &'a str) -> Option<(&'a str, &'
         return None;
     }
     // A fully qualified type (`com.x.Foo f`) is named by its last segment.
-    let named = if matches!(lang, "java" | "csharp" | "groovy") {
+    let named = if matches!(lang, "java" | "apex" | "csharp" | "groovy") {
         ty.rsplit('.').next().unwrap_or(ty)
     } else {
         ty
@@ -6404,6 +6589,21 @@ pub fn go_result_functions(all_facts: &[FileFacts]) -> std::collections::HashSet
         .collect()
 }
 
+/// The type name a Kotlin function's signature writes after its parameter
+/// list, `?` dropped; `None` for its own type parameter or anything but a
+/// plain, possibly dotted, name.
+pub(crate) fn kotlin_written_return(sig: &str) -> Option<&str> {
+    let (_, end) = param_list_span(sig)?;
+    let rest = sig[end + 1..].trim_start().strip_prefix(':')?;
+    let ret = return_type_text(rest).trim().trim_end_matches('?').trim();
+    let ret = ret.split('<').next()?.trim();
+    let plain = !ret.is_empty()
+        && ret
+            .split('.')
+            .all(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'));
+    (plain && !kotlin_type_params(sig).contains(&ret)).then_some(ret)
+}
+
 /// Kotlin (WS35): for each of `facts.definitions`, whether it is a
 /// top-level function — named directly under the file's package (or with
 /// no package), not an extension (`fun Foo.f()`), and not nested in
@@ -6472,7 +6672,7 @@ fn kotlin_extension(sig: &str) -> bool {
 /// The type parameters a Kotlin declaration names in the first `<…>` in
 /// front of its parameter list or body (`fun <T, Item : Base> f(…)`,
 /// `class Box<out Item>(…)`): their names, variance and bounds dropped.
-fn kotlin_type_params(sig: &str) -> Vec<&str> {
+pub(crate) fn kotlin_type_params(sig: &str) -> Vec<&str> {
     let stop = sig.find(['(', ':', '{', '=']).unwrap_or(sig.len());
     let Some(open) = sig[..stop].find('<') else {
         return Vec::new();
@@ -6965,7 +7165,8 @@ fn aliasing_local_type<'a>(
 
 /// Languages whose untyped locals keep the type the file's other locals of
 /// the name agree on, as a guess.
-const GUESSED_LOCAL_LANGS: &[&str] = &["java", "python", "groovy", "csharp", "kotlin"];
+const GUESSED_LOCAL_LANGS: &[&str] =
+    &["java", "apex", "python", "groovy", "csharp", "kotlin"];
 
 /// The type every declaration of `name` in the file that names a class
 /// gives it, when they agree.
@@ -7212,7 +7413,8 @@ fn visible_binding_span(
 /// WS35): the call as a receiver (`make().work()`) and a local the plugin
 /// recorded as a call's result (`var t = make()`, type `make()`).
 const CALL_RESULT_LANGS: &[&str] = &[
-    "java", "csharp", "dart", "groovy", "c", "cpp", "objc", "kotlin", "scala", "swift",
+    "java", "apex", "csharp", "dart", "groovy", "c", "cpp", "objc", "kotlin", "scala",
+    "swift",
 ];
 
 /// The function a receiver written as a bare call names: `make()`,
@@ -7560,8 +7762,9 @@ fn named_return<'a>(lang: &str, sig: &str, ty: &'a str) -> Option<&'a str> {
 
 /// Languages that write a function's return type in front of its name
 /// (or, ObjC, in the parentheses after `-`/`+`).
-const TYPE_FIRST_RETURN_LANGS: &[&str] =
-    &["java", "csharp", "dart", "groovy", "c", "cpp", "objc"];
+const TYPE_FIRST_RETURN_LANGS: &[&str] = &[
+    "java", "apex", "csharp", "dart", "groovy", "c", "cpp", "objc",
+];
 
 /// Words in front of a type-first function's name that are not its
 /// return type.

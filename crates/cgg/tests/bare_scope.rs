@@ -812,7 +812,8 @@ function Caller { Helper }
         present: &[("Svc.run", "Base.inh", "medium")],
     },
     // A lambda with receiver (Kotlin) or a closure delegate (Groovy) can
-    // supply the receiver: the member is kept, never `high`.
+    // supply the receiver: the member is kept, never `high`. Outside a
+    // lambda Kotlin shows every receiver, and none has it.
     Case {
         lang: "kotlin",
         files: &[(
@@ -823,13 +824,14 @@ open class Base { fun inh() {} }
 class Svc : Base() {
   fun own() {}
   fun run() { helper(); own(); inh(); comp() }
+  fun dsl() { build { helper() } }
   companion object { fun comp() {} }
 }
 ",
         )],
-        absent: &[],
+        absent: &[("p.Svc.run", "p.Other.helper")],
         present: &[
-            ("p.Svc.run", "p.Other.helper", "medium"),
+            ("p.Svc.dsl", "p.Other.helper", "medium"),
             ("p.Svc.run", "p.Svc.own", "high"),
             ("p.Svc.run", "p.Base.inh", "high"),
             ("p.Svc.run", "p.Svc.comp", "high"),

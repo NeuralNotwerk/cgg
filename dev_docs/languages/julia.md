@@ -1,5 +1,7 @@
 # julia
 
+> After 0.21.0 (2026-12-23): `include("file.jl")` is followed, `export` lists are read, and a call through a module path (`Mod.f(x)`, `A.B.f`, relative, aliased, re-exported) binds that module's methods (`cgg_resolve::julia_modules`; see `dev_docs/architecture.md`, Type propagation). Tests: `crates/cgg/tests/language_modules.rs`. This note supersedes what §03, §04 and §07 below say of these; the scorecard is updated.
+>
 > 0.17.1 (`integrate/0171`, 2026-12-08): `using M` and `using .M` now bring M's names into scope, `import M` binds only the module name, and selected (`using M: f`, `import M: f`), aliased (`import M.f as g`, `using M: f as g`) and relative imports are recorded and bound (§04, §16). Fixtures `target/scratch/fx0171docs/jl`, `jl2`; test `julia_using_brings_a_module_into_scope_and_import_does_not` (`crates/cgg/tests/resolve.rs`). Module-qualified calls still do not bind, `export` lists are not read, and a bare call after `import M` still reaches the by-name fallback at `medium`.
 >
 > Re-checked against 0.17.0 (2026-12-08): no Julia-specific change; `-t json` edges below `high` now carry an `uncertain` cause (0.17.0), and `using`/`import` stay module-level for 0.16.1 scoped imports. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
@@ -229,10 +231,10 @@ None. The Julia plugin does not call `dynuse::extract` (only java, ruby, go, jav
 
 ## 16. Known gaps & limitations
 
-- ~~`using M` is inert in cross-file resolution~~ and ~~selected, relative and aliased imports are never recorded~~: fixed in 0.17.1 (§04). `export` lists are still not read, so `using M` reaches every name M declares.
+- ~~`using M` is inert in cross-file resolution~~ and ~~selected, relative and aliased imports are never recorded~~: fixed in 0.17.1 (§04). `export` lists are read after 0.21.0.
 - **`import M` still reaches the by-name fallback.** A bare call after `import M` (which binds only `M`) binds by name at `medium` through step 1d (fixture `fx0171docs/jl`, `m2 -> A.fb`).
-- **Module-qualified calls (`Mod.f(x)`) never bind**, not even within one file (fixtures p1, p2, p4). README benchmark: `Flux.jl | julia | 490 | 1,001 | 0%` cross-file (`README.md:1334`).
-- **`include("file.jl")` is not followed.** That is the main way Julia packages assemble a module from files (fixture p1); the `julia-test` gap (`rules.rs:6410`) says the same.
+- ~~Module-qualified calls (`Mod.f(x)`) never bind~~: fixed after 0.21.0 (see the note at the top).
+- ~~`include("file.jl")` is not followed~~: fixed after 0.21.0 (see the note at the top).
 - **Macro definitions are not extracted** (no `name` field in grammar 0.23.1), and the macro head is recorded as a self-named external call (`julia.rs:116-125`, fixture p1).
 - **`short_function_definition` arm is dead.** That node kind is not in grammar 0.23.1 (`julia.rs:106-115`).
 - **Callable-struct methods `function (m::T)(x)` are not extracted** (`rules.rs:6427`, fixture p1).
@@ -240,7 +242,7 @@ None. The Julia plugin does not call `dynuse::extract` (only java, ruby, go, jav
 - **No zero-method `function f end`, no lambda / anonymous / `do` callables, no struct or abstract-type records.** Closures and `do` blocks handed to a registrar (Genie/Oxygen/HTTP.jl routes) are `handler_at_<line>` callables since 0.14.0.
 - No receiver, argument-type or arity data, so multiple dispatch always fans out to every method.
 - **No broadcast calls (`f.(x)`), infix operator calls or pipes (`x |> f`)** (fixture p1). ~~No value references~~: functions passed as values are reference sites since 0.14.0.
-- **Bare-name lookup ignores module boundaries** (fixture p4 `deep(4)` high).
+- ~~Bare-name lookup ignores module boundaries~~: fixed after 0.21.0 (see the note at the top).
 - **Nested function qualified names omit the enclosing function** (`Geo.inner`), because `scope` only tracks modules (`julia.rs:47,65-77`).
 - **Dead-code class is `degraded`:** no visibility or `export`, no attributes, so `max_confidence` is medium.
 - **Framework rules `julia-test` and `flux` are detect-only** (gap rows); `genie`, `oxygen`, HTTP.jl and Franklin enumerate since 0.14.0. `julia-module-init` and `julia-base-dispatch` need one of the listed `using` imports in the same file (fixture p5).
@@ -254,11 +256,11 @@ None. The Julia plugin does not call `dynuse::extract` (only java, ruby, go, jav
 | --- | --- | --- |
 | 01 Detection & parsing | full | `.jl` + `julia` shebang; single grammar; depth gate, no long-line skip; no content sniffing |
 | 02 Callables extracted | partial | long and short form, `where`/return-typed, dispatch methods, modules; no macros, functors or operator short forms, or types; `M.f(x)=` extracted (0.14.0); lambdas only as registrar handlers |
-| 03 Call-site forms | partial | bare, `Foo{T}()`, do-block and macro-arg calls; qualified calls kept as one dotted name; value refs and registrar arguments since 0.14.0; no broadcast, infix or pipe |
-| 04 Imports & module resolution | partial | `using M`/`using .M` bring M's names into scope, `import M: f` and aliases bind the names listed (0.17.1); `export` and `include` ignored, `M.f()` unbound |
+| 03 Call-site forms | partial | bare, `Foo{T}()`, qualified, do-block and macro-arg calls; value refs and registrar arguments since 0.14.0; no broadcast, infix or pipe |
+| 04 Imports & module resolution | full | `using`, `import`, selected and aliased names, `export` lists, `include`, `M.f()`, packages under `src/` |
 | 05 Type inference & receiver typing | none | no receivers, types or argument types recorded |
 | 06 Inheritance, dispatch & overloading | minimal | same-file dispatch methods bind as one set (medium); no type hierarchy, arity or dispatch narrowing |
-| 07 Scoping & shadowing | partial | lexical narrowing of nested defs; locals table with `shadowed-by-local`; module boundaries ignored |
+| 07 Scoping & shadowing | partial | lexical narrowing of nested defs; locals table with `shadowed-by-local`; module boundaries kept |
 | 08 Macros, preprocessor & codegen | none | macros neither extracted nor expanded; macro head recorded as a call |
 | 09 FFI & cross-language links | none | `ccall`/PyCall not linked |
 | 10 Frameworks & entry points | partial | 8 rules: `julia-module-init` (node), `julia-base-dispatch` (root mark), `genie`, `oxygen`, `http-jl`, `franklin` enumerate; `julia-test`/`flux` detect-only |
@@ -267,4 +269,4 @@ None. The Julia plugin does not call `dynuse::extract` (only java, ruby, go, jav
 | 13 Builtins & stdlib tables | partial | 248-name `julia.txt`, reference-seeded; no type or cast tables |
 | 14 Confidence & certainty | partial | high only from single-candidate intra-file or `import M`; some wrong highs (module boundary) |
 | 15 Dynamic use & reflection | none | no dynuse; `getfield`/`eval` are plain calls |
-| 16 Known gaps & limitations | n/a | see list: `export` unread, qualified calls unbound, macros and functors missing, `include` not followed |
+| 16 Known gaps & limitations | n/a | see list: macros and functors missing, no broadcast or pipe calls, no dispatch by argument type |

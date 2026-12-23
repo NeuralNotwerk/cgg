@@ -574,7 +574,7 @@ fn spec(lang: &str) -> Option<&'static Spec> {
         "zig" => &ZIG_SPEC,
         "go" => &GO_SPEC,
         "csharp" => &CSHARP_SPEC,
-        "java" => &JAVA_SPEC,
+        "java" | "apex" => &JAVA_SPEC,
         _ => return None,
     })
 }
