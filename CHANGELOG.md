@@ -8,6 +8,859 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.22.0] - 2026-12-23
+
+Calls reach the right one of several same-named functions in many more
+languages. Types, imports, namespaces and base classes are now read in the
+scope that wrote them, so a call that fanned out by name to every `get` in
+the tree becomes one `high` edge, and a call into a library no longer lands
+on an unrelated in-tree class. Go struct fields, C++ constructors, Kotlin
+operators, TypeScript namespaces, C# top-level statements, VHDL and calls
+between JVM languages gain edges they never had. cgg reads new kinds of
+file for this: C# project files, `META-INF/services`, Ktor's
+`application.conf`. New framework rows cover C and C++ test macros, CDI,
+Kotest, Jenkins shared libraries, ASP.NET pipelines, Unity, Electron, Vue
+Router, WordPress, Behat, Rocket and others. Three Java issues reported by
+@agnello-noronha are fixed (#44, #45, #46). **Default graphs change in most
+languages, and some callables and entry nodes have new names** (see
+Compatibility).
+
+### Added
+
+- **Call resolution.**
+  - **C++: a declared object calls its constructor.** `T x;`, `T x(1);` and
+    `T x{1};` link to the constructor of `T` that takes the arguments, when
+    the tree declares one (resolver `cross-file:construction`). `T y();`,
+    pointers, references, `extern` declarations and class members make no
+    edge. `new T` picks its class and overload the same way. Class
+    declarations are recorded with their bases, so a base chain holds
+    through a class with no methods of its own and through a macro class
+    head (`class API Base : …`).
+  - **C#: top-level statements are a callable, `Program.<Main>`.** Calls in
+    a `Program.cs` written outside any type had no caller; they are now
+    edges, and what they reach is live for `--dead-code`.
+  - **Kotlin operators and infix calls have edges.** `a + b`, `a[i]`,
+    `x in a`, `for`, destructuring, `by` delegates, `a shows b` and
+    `value(x)` call the `operator` or `infix fun` of the receiver's type,
+    extensions included (resolver `cross-file:operator`). Only a typed
+    receiver binds; a use that binds nothing is not reported as unresolved.
+    Such functions are never dead-code findings.
+  - **Calls between Java, Kotlin, Groovy and Scala classes.** A receiver,
+    field, construction or static import typed as an in-tree class of
+    another JVM language binds its method, inherited ones included. Calls
+    into Scala classes are not covered yet.
+  - **PHP and Ruby: a local built by a construction has that class.**
+    `$m = new Mid(); $m->go()` and `m = Mid.new; m.go` look the method up
+    from `Mid`, through a class with no methods of its own, its bases and
+    its traits. In PHP a closure's typed parameter and a `catch` variable
+    are typed too, and an untyped receiver reaches the one method of the
+    name (`medium`) when the tree has exactly one the caller may call.
+  - **Python: attribute chains and dicts of objects.**
+    `self.agents.writer.run` is followed through the fields the classes
+    declare, and `AGENTS["w"].run()` or `AGENTS[name].run()` through the
+    dict the tree builds, in the same file or imported. A key cgg cannot
+    read links to each class the dict holds, up to `--fanout-cap`. All of
+    these are `medium` at most.
+  - **VHDL calls, instantiations and processes.** Each process is a
+    callable (`top.rtl.p1`, unlabelled `top.rtl.process_at_<line>`). An
+    entity reaches its architectures, and an architecture reaches the
+    entity it instantiates as a component, directly (`entity work.x`) or
+    through a configuration. Procedure and function calls are looked up
+    from the process outward, then in the used packages, and overloads are
+    told apart by argument count and formal names. `f(x)` that indexes an
+    array makes no edge.
+  - **Solidity `fallback()` and `receive()` are functions**, and the unnamed
+    `function () payable` of older sources is `fallback`.
+  - **Dart: a named local function is a node of its own**, as it already was
+    in Scala and Swift. Closures stay part of the function they are written
+    in.
+  - **Starlark functions named as values are references**:
+    `rule(implementation = _impl)`, and functions in lists, dicts and
+    registrar arguments. They count as used in the dead-code report and are
+    edges under `--reference-edges`.
+- **Registrar handlers in more shapes.**
+  - Wrappers are followed further (Python, JS/TS, Go): a wrapper of a
+    wrapper (three deep), a wrapper method (`srv.addRoute("/x", h)`), and a
+    caller that never imports the framework, which is judged by the file the
+    registration is written in.
+  - A route written as a constant of another file is read: Go
+    `r.GET(routes.Users, h)`, JS/TS `app.get(ROUTES.users, h)`, Flask
+    `add_url_rule(paths.USERS, …)`, axum `.route(paths::USERS, get(h))`, C#
+    `MapGet(Paths.Users, h)`, PHP `Route::get(Paths::USERS, …)`.
+  - Handler objects enter their methods under rules that listed none:
+    gorilla/mux, chi and httprouter `ServeHTTP`, robfig/cron `Run`, Lambda
+    for Go `Invoke`, Temporal's `RegisterActivity(&T{})`, Java Socket.IO
+    listeners and Spring AI's `FunctionToolCallback.builder`. C#
+    `MapHub<T>("/x")` and `MapGrpcService<T>()` enter the type argument's
+    public methods; a hub's entries carry its route.
+  - Java lambdas under a user `[[framework]]` registrar are minted as
+    `handler_at_<line>` and entered, as in the other languages.
+- **HTTP clients reach routes under mount prefixes the source computes.**
+  - A prefix built from constants (`app.use(BASE + '/v1', r)`,
+    `url_prefix=f"/{v}"`, `r.Group(apiBase + "/v1")`), of the file or of one
+    it imports, is joined to the routes under it. New mount forms: koa-mount,
+    a router after middleware, a Fastify plugin function of the same file,
+    hapi `{ plugin, routes: { prefix } }`, gorilla
+    `PathPrefix(…).Subrouter()`, axum `.nest`, actix-web `web::scope`, nested
+    Ktor `route("/x") { … }`, and Rails `scope "(:locale)"`, served with and
+    without the segment.
+  - Prefixes carried by a project's own attribute are read: a C# class
+    deriving `RouteAttribute` (`[ApiV1]`), and a Spring annotation carrying
+    `@RequestMapping`.
+  - The constant a client's URL starts with is read
+    (`` fetch(`${BASE}/agent/${id}`) ``, `given().get(ROOT_PATH + "x")`), a
+    default after `||` or `??` included. A base that is another host links
+    nothing.
+  - Rails request specs (`get "/users"`) are HTTP clients, and a Rails route
+    also answers with a format on its last segment (`/users/1.json`).
+  - A Phoenix `channel.push("event")` on a topic computed at run time,
+    through `?.` or a field assigned with a cast, reaches the one channel
+    module handling that event; it links nothing when several do.
+- **C and C++ framework rows.**
+  - Catch2 and doctest cases are entries: `cpp-test-macros` now enters
+    `TEST_CASE`, `SCENARIO`, `TEMPLATE_*` and the other case macros, with or
+    without the `CATCH_`/`DOCTEST_` prefix and inside
+    `TEST_SUITE("…") { }`. `TEMPLATE_TEST_CASE` and
+    `TEMPLATE_PRODUCT_TEST_CASE` bodies are callables.
+  - `criterion-c` (C) and `unity` (C, C++) enter `Test`, `Theory` and
+    `ParameterizedTest`; `RUN_TEST`, `RUN_TEST_CASE`, `setUp`, `tearDown`
+    and the fixture macros. The file must include the library's header.
+  - `linux-export` roots a symbol a Linux kernel file exports with
+    `EXPORT_SYMBOL`, `_GPL`, `_NS` or `_NS_GPL`.
+  - gtest: overrides of `testing::Environment` and `TestEventListener` are
+    roots, and a fixture base written bare after `using ::testing::Test` is
+    recognised.
+- **.NET.**
+  - C# project files' `using`s are read. `<Using Include="…"/>` items
+    (`Static`, `Alias`, `Remove`) of a `*.csproj`, of the nearest
+    `Directory.Build.props`/`.targets` and of the files those import count
+    in every file of the project, and the namespaces the .NET SDK opens
+    under `<ImplicitUsings>` (base, `.Web`, `.Worker`, Windows Forms, WPF),
+    those of `<UseMaui>` and those a package adds (Orleans) are framework
+    evidence. Conditions count as met and MSBuild properties are not
+    evaluated.
+  - ASP.NET pipeline members are entries: MVC filters (`IActionFilter`,
+    `ActionFilterAttribute` and kin), `IMiddleware`, `IEndpointFilter`, view
+    components, middleware named by `UseMiddleware<T>()` or
+    `UseMiddleware(typeof(T))`, and minimal-API `MapFallback` and
+    `Map("/path", h)`. The `Configure*` methods and the constructor of the
+    class `UseStartup<T>()` names are live for `--dead-code`.
+    `aspnet-minimal` and `dotnet-hosting` are also detected by the host a
+    program builds (`WebApplication.CreateBuilder`,
+    `Host.CreateDefaultBuilder`, …), for a scan that holds no project file.
+  - Test harnesses: `[SkippableFact]`, `[AvaloniaFact]`, `[WpfFact]` and the
+    like, Unity's `[UnityTest]`, `[UnitySetUp]` and `[UnityTearDown]`,
+    MSTest's `*TestMethod` attributes, and an in-tree attribute deriving one
+    of the framework's, whatever its name. xUnit `IAsyncLifetime` methods
+    enter; constructors of test classes and of `IClassFixture<T>` types are
+    live, as are the members that NUnit's `[TestFixtureSource]` and
+    `[DatapointSource]` and MSTest's `[DynamicData]` name.
+  - Unity: `AssetPostprocessor` and `EditorWindow` callbacks,
+    `[SettingsProvider]`, `[Shortcut]` and `[InitializeOnEnterPlayMode]`;
+    methods named in a string by `Invoke`, `InvokeRepeating`,
+    `StartCoroutine` and `SendMessage` get a `low` edge (`unity-message`)
+    from the caller.
+  - `--dead-code`: callbacks of `IHostedLifecycleService`, EF Core
+    `ModelSnapshot.BuildModel`, Avalonia's `ReactiveWindow<T>` and
+    `ReactiveUserControl<T>`, WPF, WinForms and MAUI classes,
+    `IValueConverter`, Godot's underscore overrides on any node type, and
+    C# finalizers are live.
+  - A `.razor.cs` file beside its `.razor` is a Blazor component even when
+    it does not write `ComponentBase`.
+- **Go.**
+  - Cobra and Echo handlers written into struct fields are entries:
+    `cobra.Command{RunE: run}` (also `Run`, `PreRun*`, `PostRun*`,
+    `Persistent*`, `Args`, `ValidArgsFunction`), `cmd.RunE = run`, and
+    `e.HTTPErrorHandler = f` (`IPExtractor`, `OnAddRouteHandler`). Function
+    literals written there stay part of the function that builds the
+    command.
+  - Routers and jobs: gin `NoRoute`, `NoMethod`, `Match`; echo
+    `RouteNotFound`, `Match`, `Pre`, `CONNECT`, `TRACE`; chi `NotFound`,
+    `MethodNotAllowed`, `With`, `Connect`, `Trace`; fiber `Connect`,
+    `Trace`; handlers given to `Group`; Temporal's `...WithOptions`
+    registrations, local activities, child workflows, query and update
+    handlers; Functions Framework `funcframework.Register*Function*`; and
+    robfig/cron `Schedule`.
+  - `[[framework]]` rules for Go types: `base_types` match the types a
+    method's receiver embeds, at any depth (`Unimplemented*Server`,
+    `Controller`); `interfaces = ["Update/0 Draw/1 Layout/2"]` enters the
+    methods of every type that has them all; `fields = ["Command.RunE"]`
+    enters functions written into a struct field.
+  - `--dead-code`: `AppendText`/`AppendBinary`, TOML and BSON marshalling
+    methods are live.
+- **JVM.**
+  - CDI observers, producers and disposers (Java, Kotlin): a method with an
+    `@Observes`, `@ObservesAsync` or `@Disposes` parameter, or annotated
+    with CDI's `@Produces`, is rooted by `cdi-observers` and
+    `cdi-producers`. JAX-RS's `@Produces` is told apart by its import. A
+    wildcard import (`jakarta.enterprise.inject.*`) is not read.
+  - Kotest and Spek 2 (Kotlin): a spec is entered through its constructor,
+    which holds its tests, and through its lifecycle hooks (`kotest`). A
+    spec written as an `object` is not.
+  - Jenkins shared libraries (Groovy): `def call(…)` of `vars/<name>.groovy`
+    is the entry `/<name>` (`jenkins-shared-library`).
+  - `META-INF/services` files are read: the no-argument constructor of each
+    in-tree Java, Kotlin or Groovy class one names is a root.
+  - Ktor modules named in `application.conf` or `application.yaml` are
+    `lifecycle` entries (`ktor.application.modules`).
+- **JavaScript and TypeScript.**
+  - Vue Router guards (`beforeEach`, `beforeResolve`, `afterEach`,
+    `onError`, `beforeEnter`) are entries.
+  - React Router: the modules a framework-mode `routes.ts` names are
+    entries; `loader`/`action`/`lazy` methods of route objects are dead-code
+    roots.
+  - Electron: app, window, `webContents`, `autoUpdater` and `powerMonitor`
+    events, `app.whenReady().then(fn)`, `protocol.handle`,
+    `globalShortcut.register`, tray events and menu `click` handlers.
+  - Nuxt plugins and route middleware, Remix root files, SvelteKit form
+    actions, `fallback` and parameter matchers are entries, as are AdonisJS
+    dotted strings (`'UsersController.index'`) and `router.resource`.
+- **PHP.**
+  - Docblock annotations (`@Route(…)`, `@ORM\PrePersist`, `@test`,
+    `@before`, `@Given` and the like) written directly above a method count
+    as its attributes. Class annotations are resolved through the file's
+    `use`.
+  - New rows: `behat`, `laravel-queue`, `laravel-queue-hooks`,
+    `laravel-model`, `laravel-factory`, `laravel-resource`, `symfony-form`,
+    `symfony-security`, `symfony-kernel`, `wordpress-widget`; Bref's
+    websocket and Kafka handlers; `FunctionsFramework::typed`; and
+    `phpunit-vendor`, for test classes on Codeception, Drupal and vendor
+    `*TestCase` bases.
+  - WordPress callbacks in a fixed argument (`add_menu_page`,
+    `register_setting`, `add_meta_box`, `register_block_type`, … 27
+    functions) are entered under the slug or id beside them.
+- **Rust.** New rows `rocket-launch`, `rocket-fairing`, `rocket-guards`,
+  `rustler`, `mlua`, `ctor` and `embedded-interrupt`; tide routes
+  (`app.at("/x").get(list).post(add)`); `ffi-export` covers `#[pymodule]`,
+  `#[pymodule_init]`, neon and `proc_macro*`. test-strategy `#[proptest]`
+  and iai-callgrind `#[library_benchmark]`/`#[binary_benchmark]` are
+  entered; rstest `#[fixture]` is a test root, no longer a production one.
+- **Python.** Sphinx extensions (`setup`, `app.connect`, `app.add_role`) are
+  framework entries.
+
+### Changed
+
+- **A bare call in C++ follows unqualified lookup.** The members of the
+  caller's class come first, then those of its in-tree bases, then the
+  functions of the innermost enclosing namespace; what those hide is no
+  longer a candidate, and the choice is made before the fan-out cap. A
+  member of an unrelated class is no longer a target when the tree declares
+  every class and base around the caller (`time(nullptr)` bound a
+  `DTime::time`). Moving a declaration into a header does not change the
+  edge. `using A::f;`, `using namespace B;` and `inline namespace` apply in
+  their own namespace, class or block; two directives that bring one name
+  leave the call `medium`.
+- **A C++ receiver of a type the tree never names calls nothing in it.**
+  `QString s; s.append(…)` bound any in-tree class's `append` by name
+  (`medium`, `guessed-type`). It now makes no edge, unless a class of the
+  tree derives from that type. Template type parameters, receivers of no
+  known type, and `->` on a smart pointer whose pointee was not read keep
+  their guess.
+- **C and C++ macros and functions defined in several `#if` branches link to
+  each definition**, `medium` with cause `preprocessor`. The last one was
+  bound at `high`. Calls in the bodies of such macros are linked too, up to
+  eight definitions. A prototype that several files define is not `high`
+  either, unless exactly one of the bodies is in the same directory.
+- **PHP copies of a class are told apart by namespace.** A same-named class
+  in a namespace the caller does not see is no longer a target. Such a call
+  used to bind the nearest or the last copy, some of them at `high`.
+- **PHP magic methods are roots of the dead-code report.** `__toString`,
+  `__call`, `__get` and the rest are called by the engine. `__construct` is
+  a root only where a container or `new $class` builds the class (rule
+  `php:container-constructor`).
+- **Ruby: a local holding a library's object no longer matches by name.**
+  `page = Nokogiri::HTML::Document.new; page.title` used to link to any
+  in-tree `title`.
+- **JSON metrics describe the document.** After `--filter`, `-n`, a path
+  query or an exclusion, `metrics` counts the callables and edges emitted
+  (also by language and by confidence); the whole run's are under
+  `metrics.before_query`. The file, unresolved, stdlib and external counters
+  and the timings are the whole run's in both places.
+- **cgg-taint-trace** states in its README and `limitations` how deep a
+  `global:` selector sees: three segments after the root, then `.*`
+  (`cfg.a.b.c.d` is matched as `cfg.a.b.c.*`). The behaviour is unchanged;
+  the texts disagreed.
+- **Framework gap texts and notes match what cgg does.** 42 `gap:` strings
+  in the framework coverage table no longer send you to grep for entry
+  points that a rule finds or that dead-code analysis already keeps, and the
+  README limitations, language notes, parity matrix and skills were
+  re-checked.
+
+### Fixed
+
+- **Types and scopes, several languages.**
+  - A local is no longer typed by another function's local of the same name
+    (#44). In Java, Python, Groovy, C# and Kotlin the file's last
+    declaration of a name typed every use of it, so `context.setTopic()` on
+    a `JobContext context` was read as a call on the
+    `StandardEvaluationContext context` of another method: a false library
+    call and a lost in-tree edge. A receiver now takes the type of the
+    binding in scope at the call, in the graph, `--include-external` and
+    `--externals` (whose file-wide reading was wrong in JS/TS too). Reported
+    by @agnello-noronha.
+  - A base class from outside the tree no longer binds an unrelated in-tree
+    class of its name at `high`. `interface Lazy<T> extends Supplier<T>` with
+    `import java.util.function.Supplier` sent `lazy.get()` to any in-tree
+    `Supplier`. Every base is now read in the scope that wrote it: its
+    import, its package or namespace, then wildcard imports. An edge through
+    a base of unknown origin is at most `medium`. Java, Kotlin, Groovy,
+    Scala, C#, C++, PHP, Ruby, Python, JavaScript, TypeScript and Dart;
+    Swift still reads a module-qualified base by its bare name.
+  - A call on a field of a library's type no longer binds to an unrelated
+    method of the tree. With one `send` in the tree,
+    `this.kafkaTemplate.send()` got a `medium` edge to it, while
+    `kafkaTemplate.send()` was refused. Java, Groovy, Scala, C#, Dart,
+    Swift, TypeScript, JavaScript and Python; Kotlin and PHP were already
+    right.
+  - Nested and package-qualified local types name one class: `A.B x = …`,
+    `Map.Entry<K, V> e` and `com.x.Foo f` type Java locals, fields and
+    parameters, and the variables of an enhanced `for`, a `catch`, a `try`
+    resource, a pattern and a typed lambda parameter. The same for Kotlin,
+    Groovy, Python (`x: A.B = make()`), Go (`var x *a.B`) and C# `foreach`,
+    `catch`, `is`, `out` and `using` variables.
+  - A local copied from a field has the field's type: `var x = this.d;`,
+    Kotlin `val d = d ?: return`, Swift `if let d = self.d`, PHP
+    `$x = $this->d` (when written once), and the like in Groovy, C#,
+    JavaScript (`const`), TypeScript, Python, Rust and Go (a copied
+    parameter), inherited fields and copies under the field's own name
+    included. `load = self.load; load()` calls the method, also in JS/TS; it
+    bound a function `load` of the file at `high`.
+  - A function declared inside another is called only from its own block
+    (Kotlin, Rust, Scala, Swift, Dart). It used to answer calls elsewhere in
+    the file and, in some of them, in other files.
+- **C and C++.**
+  - `::f()` starts at the global scope. It bound the caller's own member or
+    another namespace's function at `high`; `::close(fd)` in `File::close`
+    was a call to itself. An external one now makes no edge.
+  - Lambda parameters are typed, and so are range-`for` variables, `catch`
+    parameters and `T x(a, b);`, each in its own scope. A call could bind
+    the class of the outer variable they hide at `high`. Smart-pointer
+    parameters are read through `->`.
+  - A type alias is read in the scope that declares it, and is `medium`
+    where the arms of an `#if` disagree. A typed receiver whose class name
+    belongs to two classes of the tree is `medium`, not `high`.
+  - A `.h` of plain structs with inline methods is read as C++: member
+    functions, constructors, reference and defaulted parameters, `operator`
+    functions and `class X;` now decide, over the first 256 KiB instead
+    of 8. An inline-assembly `::`, or a `#include <cstdint>` or `using`
+    under `#ifdef __cplusplus`, no longer makes a C header C++.
+  - Macro bodies reached through an include root (`<lib/x.h>`) are read when
+    one file of the tree matches the path, and a call that a macro's body
+    wraps in another macro (`unlikely(f(x))`) is linked when that macro
+    evaluates its arguments.
+  - Function values (`--reference-edges`, `--dead-code`; Objective-C too):
+    `(DL_FUNC) &f`, Objective-C message arguments and the arguments of
+    ALL-CAPS macros (`RUN_TEST(f)`, `medium`) are recorded. Enumerators,
+    object-like macros, constructors, non-static members named bare,
+    parameters and locals handed to a registrar, and a `@selector` naming a
+    `@property` no longer are.
+  - Code under `#if 0` is entered by no framework rule (C, C++,
+    Objective-C). Line numbers after a rewritten C++ macro no longer drift
+    by a line or two, a call under a comment ending in a full stop is no
+    longer read as a member call, and `doctest::skip()` in a case's
+    arguments no longer links to in-tree functions named `skip`.
+- **C#.**
+  - A type name is read in the scopes it is written in: the enclosing types
+    and their bases, then each enclosing namespace with the `using`s in its
+    body, then the file's. A `using` inside a `namespace` body no longer
+    opens its types to the rest of the file, where it could bind another
+    namespace's class at `high`, and a call on a type that only a package
+    declares no longer binds an in-tree class of the same name. A type told
+    apart from its namesakes by those scopes binds at `high`.
+  - `global using` works in every form (`global using static N.T;` was
+    recorded as a namespace of that name), counts as evidence for
+    frameworks, MediatR and test harnesses in the project's other files, and
+    stops at its project: the nearest directory at or above the file with a
+    `*.csproj`. It used to apply to every C# file of the run.
+  - `using static N.T;` reaches a type of a file-scoped `namespace N;`, and
+    a source file that projects compile through a `<Compile Include>` link,
+    and that lies under no project, has those projects' `using`s.
+  - Framework base types and attributes count only in files that can see the
+    framework, and not when the tree declares a type of that name: an
+    in-tree class named `Hub` is no longer a SignalR entry point.
+  - XAML `Click="{x:Bind Go}"` enters `Go` whatever its parameters are.
+  - `--dead-code`: accessors of controllers, ABP services, hubs, gRPC
+    services and grains, and `override`s of members that only a framework's
+    base class declares, are live; ABP's `DbContext`, repository,
+    interceptor and definition-provider bases are recognised. A bare
+    attribute caps the finding at `medium` when a framework is among the
+    file's several outside `using`s.
+- **Go.**
+  - A call through a struct field reaches the field's type. `s.db.Get()`,
+    `x := s.db; x.Get()`, `s.a.b.Get()` and `pkg.Var.field.Get()` used to
+    fan out by name to every `Get`, or stay unresolved. They now bind at
+    `high` to the one method Go selects, across packages and through
+    pointers, embedded structs, generic structs and aliases of the tree; a
+    field of interface type binds the interface's method.
+  - A promoted method binds at `high` to its shallowest declaration
+    (`medium` when an embedded type outside the tree sits nearer).
+  - A receiver of a dependency's type binds nothing in the tree:
+    `s.client.Do(req)` on an `*http.Client` field no longer reaches an
+    unrelated `Do`. Neither does a call of a function held in a field
+    (`s.hook()`), which the audit records as `shadowed-by-local`.
+  - A job wrapped in `cron.FuncJob(f)` is entered in a call with no route
+    string.
+- **Java, Kotlin and Groovy.**
+  - Java `new C(1)` for a class of the same package was silently dropped
+    when the calling file held no import line, and was only `medium` when it
+    held one. This bug is in 0.21.0 and earlier. The class is now found the
+    way Java finds it (a member type of an enclosing class or one it
+    inherits, a single import, the same package, a star import) and the edge
+    is `high`.
+  - `new Outer.C()`, `new p.C()` and constructions of an inherited member
+    class or one brought by `import static p.Outer.C` reach that class's
+    constructor (Java, Groovy). `C.make()` reads the class in the same order
+    in Java, Kotlin and Groovy. A class nested in another class of the same
+    file is no longer constructed, at `high`, from outside it, and Java
+    `new Tuple(a)` beside a static method `Tuple(a)` reaches the
+    constructor.
+  - `import a.b.*` binds like a named import. A class two packages declare
+    gave a `medium` edge to each. `new J()` binds the class in scope across
+    JVM languages, where a same-named class of the caller's own language in
+    another package took the edge at `high`.
+  - A renamed import binds what it imports: Kotlin `import a.b.f as g` gave
+    no edge, and `import a.B as C` could bind another package's `C` at
+    `high`. Groovy `import a.F as G`, `import static a.F.s as t` and
+    `import static a.B.*` resolve too.
+  - Kotlin names of the same package bind by scope: a bare call or an
+    extension on a typed receiver reaches the package's other files without
+    an import, at `high` when one visible candidate is left and nothing
+    could hide it. An import of one name (`import b.dup`) no longer opens
+    the rest of its file, and `import b.*` comes after the package.
+  - A Kotlin extension binds only a receiver it can take: `s.ext()` on a
+    `String` no longer reaches `fun Int.ext()`.
+  - Kotlin top-level values type their uses in other files, `typealias`
+    return types are read as the aliased type, overloads are told apart by
+    named arguments and trailing lambdas, declarations sharing a line are no
+    longer lost or given the wrong owner, and getters on the line after
+    their property, members of an enclosing class, `X.Companion.m()` and
+    `Foo()::m` resolve to their declarations.
+  - Groovy fields typed as Java classes bind the class's method (`j.only()`
+    on a field `J j`), and a call on a type from outside the tree is
+    external instead of a guess by name.
+  - A Java accessor read as a property from Groovy or Kotlin was dead code
+    at `high`. `d.size` now caps `getSize()`, `isSize()` and `setSize(x)` at
+    `medium`.
+  - Constructors of classes the host builds are no longer dead code: an
+    Android component, JAX-RS provider, Spring callback bean, servlet,
+    Quartz job, Lambda handler or Cloud Function.
+  - Spock features named by an identifier are entered when the method holds
+    a `given:`, `when:`, `expect:`, … block in a class deriving
+    `Specification`, and specs deriving an in-tree Spock base are entered,
+    features and `setup`/`cleanup` alike. Geb's `GebSpec` and
+    `GebReportingSpec` count as Spock bases.
+- **JavaScript and TypeScript.**
+  - Calls through a TypeScript `namespace` bind. `A.B.f()`, `P.f()` through
+    `import P = A.B`, `new A.B.C()` and the static call `A.B.C.m()` bind the
+    namespace's own callable at `high`: in the same file, through an ES
+    import or re-export, and between script files of one package that reopen
+    a global namespace. A bare `f()` inside a namespace binds the innermost
+    namespace's `f`; one outside no longer does. A member that is not
+    exported does not bind from outside, and a value named like the
+    namespace hides it. A variable typed by a class a namespace holds
+    reaches that namespace's class.
+  - Constructors only a DI container calls are no longer dead code in
+    NestJS, nest-commander, InversifyJS, TypeDI, tsyringe, Ts.ED and Midway.
+    Only the constructor is rooted; an unused method of the class still
+    reads as dead.
+  - Vue component members are no longer dead code. `methods`, `computed` and
+    `watch` functions of a component object in a `.js`/`.ts` file are
+    rooted, unused ones included, because the `.vue` templates that call
+    them are still not parsed.
+  - hapi and Fastify `route({ method: 'GET', … })` objects carry their
+    method, so a GET and a POST of one path are two nodes.
+  - Angular templates: `store.save()` reaches `Store.save` when the
+    component declares `store` as a `Store` (a field, a constructor property
+    or `inject(Store)`); calls after a pipe or with a `$event` path are
+    read.
+  - Module-CDN specifiers name their package: `https://esm.sh/hono@4`,
+    `https://deno.land/x/oak@v12/mod.ts`, `npm:` and `jsr:` specifiers count
+    as an import of it, as does `require('fastify')()`.
+  - Test harnesses are detected on better evidence: zod's `.describe()` is
+    no `js-test-globals`, `bun:test` no `bun-serve`; `.mocharc.json` and
+    `jest.config.json` count; `Deno.serve` is read; a TypeScript file sees
+    the test harness or router its JavaScript twin proves.
+- **Rust.**
+  - A `use` inside an inline `mod` no longer leaks to the whole file. With
+    `mod tests { use super::other::helper; … }` in a file that defines its
+    own `helper`, every `helper()` of the file bound `other::helper` at
+    `high` and the real one read as dead. An inline module now sees its own
+    items, its own `use`s and what its globs bring, nearest first.
+  - `super::f()`, `self::f()` and `crate::x::f()` are read from the module
+    the call is written in and bind at `high`. A type the file `use`s beats
+    a same-named one its own crate re-exports.
+  - An imported function with `#[cfg]` twins binds all of them at `medium`,
+    not one picked by indexing order at `high`.
+  - A bare name of another module needs a `use`, a bare call to a name
+    imported from a crate outside the tree is external, and a call on a
+    variable declared with a builtin type no longer reaches another type's
+    method of the name. `use a::f as g` no longer binds a `g` of another
+    inline module at `high`.
+  - A dependency renamed in `Cargo.toml` (`foo = { package = "bar" }`) is
+    followed to its crate. Tuple `let` bindings are typed, as are
+    `let Some(x): Option<T>` and patterns over method chains.
+  - tonic services under a bare `#[async_trait]` are entered, not only those
+    under `#[tonic::async_trait]`, and frameworks used only through paths
+    (`#[tauri::command]`, `rocket::build()`) are detected without a `use`.
+- **Python, PHP and Ruby.**
+  - Python: `request.GET.get(…)` with an unannotated `request` is the
+    framework's in a file importing Django, Django REST framework,
+    Starlette, aiohttp, Sanic or Pyramid, and `opts.get(…)` with `opts={}`
+    is the container's. Neither casts dead-code doubt on an in-tree `get`
+    any more.
+  - Python: a class written in a package's `__init__.py` is found by the
+    import that names it when bases are read. A dead-code hook of an outside
+    base is `medium`, not `high`, when the tree has a namesake of the base.
+  - A Sphinx `app.connect("event", f)` was labelled `django-hooks`.
+  - PHP: several `namespace` blocks in one file each resolve their own names
+    and `use` imports, `namespace { … }` is the global one, and
+    `use function` and `use const` inside a group are read by name. A
+    trait's method comes before the inherited one, also for `parent::m()`.
+    Import case is ignored when a framework is detected.
+  - WordPress handler strings and page titles are no longer taken as routes.
+- **Scala, Swift and Dart.**
+  - A variable has the type of what it is declared with. A local, field or
+    file-level variable built in place (`new Db()`, `Db()`, `Db.named()`),
+    from a call (`make()`, `try await make()`) or from a member of a type
+    (`Db.shared()`, `Db.inst`) types the calls made through it at `high`;
+    they fanned out by name.
+  - A call on a chain of members of a type is typed: `Db.shared.get()`,
+    `App.shared.store.save()` and `Config.db.get()` made no edge or fanned
+    out by name. A chain that starts at, or passes through, a type from
+    outside the tree (`URLSession.shared.resume()`) reaches nothing in it.
+  - Scala: imports are read one name at a time, so `import a.F.{s => t}`
+    makes `t()` a call of `s`, and `--externals` no longer names a library
+    `akka.actor.{ActorRef,ActorSystem}`. `Foo(args)` calls the `apply` the
+    companion declares when it takes those arguments, instead of the class's
+    constructor. A class with no members passes on what it inherits.
+  - Swift: a file-level `let` or `var` types its readers in the module's
+    other files unless it is `private`, `if let d` and `guard let d` keep the
+    type of what they unwrap, and a value of `typealias G = F` is an `F`.
+  - Dart: a value of a type from outside the tree calls nothing in it. With
+    `import 'package:http/http.dart'`, `Client().get()` no longer reaches an
+    unrelated `Client.get`. `show`, `hide`, `export` and `part` are
+    followed; where a file that may declare the type is missing, the earlier
+    reading stays.
+- **Shells, R and PowerShell.**
+  - Bash calls inside `$(...)` in arguments, `local`/`declare`/`export`
+    values and redirections are calls. Functions handed to `trap`,
+    `complete -F`, `bind -x` and `compdef` are no longer dead code.
+  - Includes written through a variable resolve: `source "$DIR/x.sh"`,
+    `$(dirname "${BASH_SOURCE[0]}")/x.sh`, R `source(file.path(…))`,
+    PowerShell `. "$PSScriptRoot\x.ps1"`, `. (Join-Path …)` and
+    `Import-Module "$PSScriptRoot\M.psm1"`. A directory only known at run
+    time gives a `medium` guess at the nearest match. A Bash or PowerShell
+    file with no resolved include reaches the tree's one function of an
+    unmistakable name at `medium`.
+  - PowerShell scope prefixes are no part of a name: `function
+    script:Get-X` defines `Get-X`. `FunctionsToExport` in a `.psd1` and
+    `Export-ModuleMember -Function`, patterns included, root the functions
+    under the module's directory. A bare `*` names none.
+  - R: the files of a package bind each other. The files beside a
+    `DESCRIPTION` are one namespace, in `Collate` order, and `pkg::f` and
+    `pkg:::f` bind an in-tree package's function or nothing, not any `f`.
+- **Functional languages.**
+  - OCaml names resolve by scope, module path and `dune` library. `Mod.f`,
+    `include M`, `module X = M`, local opens and submodules reach the
+    function they name; they bound nothing before. A name an `.mli` or a
+    signature leaves out is not visible through its module.
+  - Julia: `Mod.f()` binds the module's function, `include("file.jl")` is
+    followed, `export` lists are read, and nested, relative, aliased and
+    re-exported module paths resolve, as do packages under `src/`. Bare
+    calls follow the module's scope: `using ..Foo` brings only what `Foo`
+    exports, a submodule no longer sees its parent's functions, and `using`
+    and `import` bind only the module they are written in.
+  - F#: a name defined in several modules of one file binds the one its
+    `open` brings into scope, not the last one written (a wrong `high`).
+  - Elixir: `use M` calls `M.__using__/1`, and `use M, :controller` also
+    `M.controller/0`, when the tree declares them. A remote call `MyWeb.f()`
+    inside `MyWeb.Page` no longer reaches `MyWeb.Page.f`, and a module's own
+    function wins over one a `use` brings; both were wrong at `high`.
+- **SQL.**
+  - Calls bind by schema, across files, and by overload. A bare call to the
+    only procedure of that name in another file makes an edge (`medium`). A
+    written schema is respected: `EXEC other.Shared` no longer binds
+    `one.Shared`, also from embedded `EXEC SQL CALL` and from SQL text in
+    host code, while a schema-qualified call to the one definition of that
+    name is `high`. A bare call prefers the caller's own schema, then
+    `dbo`/`public`. Overloads narrow by argument count; what stays ambiguous
+    is `medium`.
+  - Triggers call their function: `EXECUTE FUNCTION|PROCEDURE f()` makes the
+    edge and no longer invents an external named `PROCEDURE` or `FUNCTION`.
+    `CONSTRAINT`, `EVENT` and `TEMP` triggers are callables too, and
+    triggers are roots for `--dead-code`.
+- **Objective-C, Apex, Perl, Solidity, Fortran, CMake and Zig.**
+  - Objective-C `[self m]` was `high` when a subclass overrides `m`. The
+    site is now `medium`, with a `medium` edge to each override. Delegate
+    methods named after a short keyword need the argument Cocoa passes, and
+    `testX` methods need an `XCTestCase` base.
+  - Apex calls ignore case (`UTIL.FMT()` reaches `Util.fmt`) and reach
+    inherited members, the constructors of other classes and the declared
+    type of `this.field`, of a call's result and of a loop variable;
+    `--dynamic-dispatch` links an interface's methods to their
+    implementations. `global` and `webservice` members are public and a
+    member with no modifier is private; both read as `internal`.
+  - Perl subs carry the bases of their package (`use parent`, `use base`,
+    `@ISA`, `extends`, `with`), so the callbacks of a `Plack::Middleware`, a
+    `Mojolicious::Plugin` and a `Catalyst::Controller` are not reported
+    dead.
+  - Solidity modifiers are called: `function f() onlyOwner` reaches
+    `onlyOwner`. A bare call reaches a contract's function or modifier only
+    when the two contracts are related by inheritance.
+  - Fortran, VHDL and CMake command names ignore case: `CALL FOO()` binds
+    `subroutine foo`. Displayed names keep the spelling of the definition. A
+    Fortran program after a module no longer carries the module's name.
+  - Zig members are called through their container, so two containers with a
+    same-named `init` in one file are told apart. `self`, `@This()`, nested
+    containers and structs returned by type functions resolve, and values of
+    a generic's instance are typed: `var l = List(u8){}` binds `l.append()`
+    to `List.append` at `high`. A call chain is typed by its last call, and
+    a call on a value from outside the tree no longer binds a same-named
+    function in it.
+- **Entry points of programs are no longer reported dead**: a Fortran
+  `program`, F# `[<EntryPoint>]`, Clojure `-main`, Julia `julia_main`, Zig
+  `WinMain`/`wWinMain`/`EfiMain`, a Solidity `constructor`, a Verilog module
+  without ports (a testbench), and VHDL processes, architectures and
+  testbenches. An unused VHDL entity gives one finding, without its
+  architecture.
+- **Routes and channels.**
+  - A data helper over an HTTP client is no route registration.
+    `function save(d) { return axios.post(url, d) }` made its callers'
+    arguments handlers of Express, Fastify, Hono or Gin.
+  - A Laravel `Route::group([...])` whose options hold a nested array before
+    `'prefix'` lost its prefix, and an apostrophe in a comment inside a
+    group lost the group.
+  - `from app import users, items` followed neither router to its file.
+  - Two JAX-RS methods of one class on one path no longer count as two
+    routes, which dropped every client reaching them through a base address.
+    A JAX-RS client proxy interface is no longer taken for a server.
+  - A route mounted only under a prefix the tree does not state is no longer
+    linked by the path its file writes.
+- **`--externals`.**
+  - A leaf keeps its name when the tree has an unrelated method of the same
+    name (#45). With any `isEmpty` in the tree, `CollectionUtils.isEmpty`
+    became `isEmpty`, and calls into different classes of one library shared
+    a leaf. The site is now read from its import or receiver first, in every
+    language; `resolver-refusal` is the evidence only when nothing else
+    names the site. Reported by @agnello-noronha.
+  - A call through `this.field` is attributed like the same call through
+    `field` (#46), also when the tree has a method of the called name. New
+    here too: C# fields whose type one outside namespace supplies, JS/TS
+    fields built from a destructured `require`, and PHP fields built in a
+    constructor that promotes a parameter of that type. Reported by
+    @agnello-noronha.
+  - A chain stops at a member of another type.
+    `Path("a").stem.casefold()` is no longer pathlib's: such a site is
+    `unattributed` unless the member is known to hold the library's own type
+    (`p.parent.mkdir()`).
+  - `const { a: b } = require('m')` names `m`'s `a`, not `m.b` (JS/TS).
+    External leaves, under `--include-external` too, hold no receiver
+    expression, literal or argument.
+  - One call is one external site. A curried application (Nix, F#, Scala)
+    and a Perl call (`POSIX::floor(1)`, `system "ls"`, `&log(1)`) were
+    recorded two or three times.
+  - `global::X` and `X` are no longer two C# libraries, and a file's only
+    written `using` is no longer taken for the library behind every call
+    when its project opens others (Moq's `It.IsAny` was reported as EF
+    Core's).
+  - The receiver decides a SQL call's library when a file imports several
+    that share a method (`execute` of sqlite3 and psycopg2). Driver calls
+    behind an error-only import are labelled when the receiver is a driver's
+    own object (`cursor.execute(q)`); SQLAlchemy sessions are still not. An
+    in-tree edge guessed from the called name alone no longer hides a SQL
+    site, `QueryRow("")` is no SQL site, and two Ruby heredocs opened on one
+    line each keep their own text.
+- **Files outside the tree.**
+  - Extraction reads only files the walk admitted. XAML, Razor and Godot
+    markup beside a C# file, package manifests (`package.json`, `go.mod`,
+    `Cargo.toml`, tsconfig, Deno, pubspec), the C++ sibling of a plain `.h`
+    and the files of a Salesforce LWC or Aura bundle were found by asking
+    the file system, so an ignored file, or a symlink to a file outside the
+    tree, was read. Manifests and markup have a 2 MiB cap.
+  - Lookups above the scan root are bounded. A scan of a subdirectory still
+    takes its package name and import aliases from the manifests above it,
+    but only up to the directory holding `.git`, and only from regular
+    files. A tsconfig's relative `extends` stays inside the same repository,
+    and its cycles and fan-out are bounded.
+  - A discovered `cgg-deadcode.toml` that is a symlink out of its
+    repository, or larger than 4 MiB, is refused with a message naming
+    `--roots`. A parse error could print a line of the file it pointed at.
+  - `--rollup-by package` no longer reads the project name from a symlinked
+    manifest.
+- **Node: `analyze()` rejects on a wrongly typed argument** instead of
+  throwing before it returns a promise.
+- **cgg-taint-trace.**
+  - It no longer analyses most of a tree around one source. It took every
+    function connected to a source and a sink in either direction of the
+    call graph. It now analyses the functions holding a source, what they
+    call, and the callers the source's data really reaches while a sink can
+    still be met. Nothing is dropped for size.
+  - A flow of its own is reported for each file when two files hold
+    same-named callbacks at the same line; only one was.
+  - A source and a sink inside a JavaScript or TypeScript callback that has
+    no node in the graph are found, and closures written in module code are
+    followed. The report still says `complete: false` for the missing node.
+  - A TypeScript method declared without a body inside a function is no
+    longer analysed as a second name of that function, and the calls of a
+    chain that start at the same byte (`a.b().c()`) no longer take each
+    other's response and boundary edges.
+
+### Compatibility
+
+- **Callables with new names.** Ids hash the qualified name, so a saved
+  graph or stored id does not match a new run for these, and an anchored
+  `--filter` needs the new name.
+  - **TypeScript namespaces**: callables inside a `namespace` are named by
+    their path, `A.B.f`, `A.B.C.m` and `A.B.C.constructor`, where they were
+    `f`, `C.m` and `C.constructor`. `--filter 'f$'` still matches; `'^f$'`
+    needs `'^A\.B\.f$'`. Methods of an object literal keep their bare name,
+    and `declare module 'lib'` adds nothing.
+  - **Callbacks that start on one line**: two or more minted closures on a
+    line are `handler_at_<line>_<col>` (1-based byte column); they shared
+    one name before. A closure alone on its line keeps `handler_at_<line>`.
+    Rust `async_at_` and `closure_at_` follow the same rule.
+  - **C#**: top-level statements are `Program.<Main>` (the compiler's
+    `<Main>$` without the `$`, which `--filter` reads as an anchor). With
+    `--module-scope-calls` these calls no longer come from
+    `<module>:Program.cs`.
+  - **PowerShell**: a function declared with a scope prefix loses it in
+    every output, so `global:X` is `X`.
+  - **OCaml**: a function in a submodule is `Inner::f`, was `f`.
+  - **Rust**: integration-test modules under `tests/<dir>/` are named by
+    their directory.
+  - **C and C++ tests**: a case with only a description is
+    `<MACRO>_at_<line>`, as `TEST_CASE_at_42` already was, now for the
+    prefixed and `TEMPLATE_*` macros and inside `TEST_SUITE` too. Criterion
+    cases are `suite::case`, its parameters `suite::case_param`. Unity fixture macros
+    use Unity's own names: `TEST_SETUP(Led)` is `TEST_Led_SETUP`, and a
+    group runner once named `Led` is `TEST_Led_GROUP_RUNNER`. gMock
+    `ACTION*` and `MATCHER*` bodies are named by their first argument. Names
+    of C++ callables after a rewritten macro can change with the corrected
+    lines.
+  - **Zig**: members carry their container's path. `free` is
+    `Tree.Node.free`, `append` of `fn List(T) type` is `List.append`, and a
+    function in a struct local to `run` is `run.S.cb`.
+  - **VHDL**: `rtl` is `top.rtl`, `rtl.inc` is `top.rtl.inc`, and `tick` of
+    a package body is `my_pkg.tick`. The edge between them now runs from the
+    entity to the architecture.
+  - **Fortran**: units after an `end module` lose the wrong module prefix.
+- **Entry nodes with new names or rules.**
+  - A route under one of the prefixes now read is named by its full mount
+    path: `get("/api/v1/users")` where it was `get("/users")`.
+  - hapi and Fastify object routes are `route("GET /x")`, were
+    `route("/x")`.
+  - Electron `app.on(…)` entries are under `lifecycle::electron-lifecycle`,
+    were under `queue::electron` (with a duplicate under
+    `lifecycle::node-event-emitter`).
+  - Mislabelled JS/TS tests move from `js-test-globals` to `jest` or
+    `vitest`, and Rust `#[interrupt]`, `#[exception]` and `#[pre_init]` from
+    `embedded-rt` to `embedded-interrupt`. Importing something from
+    `https://deno.land` no longer detects `deno-http` by itself.
+  - Public property accessors of C# classes whose members a host calls are
+    no longer `<framework-entry>` targets; they are only marked live.
+- **JSON and `--externals` consumers.**
+  - `metrics` in a narrowed `-t json` document used to be the whole run's.
+    Read `metrics.before_query` for those numbers (present only when the
+    document was narrowed). `metrics` on the Python, Node and C results is
+    still the whole run's, as is the sidecar audit's. Documents saved by an
+    older cgg replay as before.
+  - A JVM static import's library is its package: `org.junit` with symbol
+    `Assert.fail`, where it was `org.junit.Assert` with `fail`. A Kotlin
+    top-level import with a capital in its name follows
+    (`androidx.lifecycle`, `viewModelScope.launch`). PHP names keep their
+    case. A saved `--filter '^<external>::…$'` on such a leaf needs the new
+    name.
+  - Sites reported as `resolver-refusal` at `high` now carry the evidence of
+    the same call without a namesake, often `typed-receiver` or
+    `call-result-receiver` at `medium`, and a fuller symbol. Many `low`
+    sole-namespace attributions go in C# projects that declare several
+    `<Using>` items. More `sql` sites are reported, and some move to another
+    library.
+  - An `http` link that is one of several possible handlers carries
+    `uncertain: "candidates"`. New `http` links are all `low`.
+  - `attributes` can hold a PHP docblock annotation (`@…`), `#if 0` or
+    Groovy's `block-labelled`. The audit log lists fewer duplicate
+    unresolved records for Perl, and a top-level SQL script call that binds
+    leaves a `no-enclosing-callable` record.
+  - cgg-taint-trace: `stats.sliced_callables` and `stats.iterations` are
+    smaller for the same input, and which of several origins a finding names
+    can differ from 0.21.0.
+  - Library users: `RefRecord` has a new field, `constructs`.
+- **Default graph.** Most of what goes is `medium` by-name guesses, replaced
+  by one `high` edge or none, and `--path` and `-n` queries that went
+  through such an edge end earlier. A call through a base class or a value
+  that leaves the tree is unresolved now. The counts below were taken as
+  each change was made, on named repositories the change reaches.
+  - C#: `global using` and `<Using>` add 9,099 edges over 20 repositories,
+    7,694 of them `medium`. Reading type names by scope removes 4,227 edges
+    over 29 repositories (43 `high`), adds 1,729 (547 `high`) and raises
+    3,048 to `high`.
+  - Kotlin: over 13 repositories, 13,971 edges rise from `medium` to `high`,
+    4,319 are added and 4,366 removed; 580 of those were `high`, 562 of them
+    one function now bound to its `expect` declaration instead of an
+    `actual`.
+  - Rust: reading `use` by module raises 2,124 edges to `high` over 13
+    repositories, lowers 96 to `medium`, adds 518 and removes 139, 19 of
+    them `high` and wrong. An edge certified only by another module's import
+    (a type reached through a crate's `prelude::*`) is `medium`.
+  - Java: many edges rise to `high`, and edges to a same-named class of
+    another package or another class's nested type go. A class with no
+    written constructor still gives no edge. Repositories mixing JVM
+    languages gain the most edges.
+  - Java, Groovy, Scala, C#, Dart, Swift, JS/TS and Python: refusing a
+    library-typed field's by-name match removes 390 `medium` edges over 39
+    repositories, and no `high` one.
+  - PHP graphs grow, in some projects by a third: most new edges are method
+    calls on constructed locals (`high`) and on untyped receivers
+    (`medium`). Ruby and Python projects lose some `medium` edges matched by
+    name alone.
+  - C, C++, Objective-C, CUDA/HIP and GLSL: constructor edges and `high`
+    member calls appear, wrong `medium` fan-out goes, and macros defined in
+    several branches have one `medium` edge per definition in place of one
+    `high` edge.
+  - Go: many `medium` by-name edges become one `high` edge or none, and
+    calls that had no edge gain one.
+  - Scala, Swift and Dart: some `high` edges go too: calls on types from
+    outside the tree, constructors replaced by a companion's `apply`, and
+    calls that another function's local function answered. Some inherited
+    Scala calls drop from `high` to `medium`.
+  - VHDL graphs grow most, from 896 to 41,138 edges on UVVM, where most
+    calls are of overloaded procedures and so are `medium`.
+  - Julia: a call whose definition is settled by module reaches all its
+    methods at `medium`, also when there are more than `--fanout-cap`
+    (`--fanout-cap 0` still draws none), and a call of a type's name, or of a
+    function with several methods, is `medium` where some were `high`.
+  - OCaml: a call past an `open` of a module outside the tree is `medium`,
+    since that module may define the name. Some Zig calls that were `high`
+    are `medium` or absent, because the receiver's container cannot be
+    shown.
+  - Objective-C, Bash, R, PowerShell, Groovy, Elixir, Apex, SQL, Solidity,
+    Fortran and CMake graphs change as described above, and Perl's where a
+    package has bases.
+- **New entry edges and minted closures.** Every new framework row adds
+  `low` framework-entry edges, many of them tests; `--no-test-entries` drops
+  the test ones. Inline handlers of the new registrars (JS/TS, Go routers,
+  WordPress, Java user rules) are `handler_at_<line>` nodes, and the calls
+  written in them move from the enclosing function to the closure. The calls
+  in a Dart local function move to its node.
+- **`--dead-code`** reports fewer false findings, PHP, C# and VHDL
+  especially. More C# roots can lift a project over the coverage gate that
+  withholds "reachable only from dead code" findings, which then appear. The
+  `phpunit-vendor` and Behat tests are live but do not count toward that
+  gate. The framework coverage table counts the newly rooted JVM
+  constructors as entries of their rule, and shows a rule's own explanation,
+  where it has one, when the rule matched nothing.
+- **Scans outside a git repository.** A subdirectory or single file scanned
+  outside any git repository no longer takes names from manifests or
+  `__init__.py` files above it, so its qualified names and ids can change.
+  Manifests, markup and `__init__.py` files that are ignored or symlinks
+  count as absent. A plain `.h` scanned on its own is read as C even with a
+  C++ sibling.
+
+### Performance
+
+PERFORMANCE_TBD
+
 ## [0.21.0] - 2026-12-22
 
 The P0/P1 backlog round: fourteen stages of core-resolution and framework
@@ -177,7 +1030,7 @@ web apps** (see Compatibility).
     (`@Component`, `@Service`, `@Repository`, `@Controller`,
     `@RestController`, `@Configuration`, …) in a file importing Spring has
     its sole constructor rooted, else its no-argument one; in Kotlin, its
-    primary constructor.
+    primary constructor. Thanks to @agnello-noronha (#47).
   - More container, executor, test and messaging callbacks: Servlet
     `init`/`destroy`, `ServletContainerInitializer.onStartup`, attribute,
     binding, session-id and async listeners; JAX-RS `ExceptionMapper`,
