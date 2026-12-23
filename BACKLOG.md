@@ -96,18 +96,14 @@ Nix, Starlark, Fortran, VHDL/Verilog, Apex, QL, Lean, Kivy, Assembly.
 - PHP: Rule rows (PHP), rest; PHP constructors of classes only a container
   finds
 - Kotlin and Java: More host-constructed rows
-- T3 and T4: Gemfile evidence, Detect-only Ruby rules a row can enumerate;
-  Swift attributes are not captured; `aws-lambda` misses Swift runtime 2.x;
-  `flutter` and `flame` enumerate nothing; `toJson()` for `dart:convert`;
-  `resources`, `forward` and `to:` are not expanded; Phoenix routes to
-  non-unique actions get no entry
+- Swift: Swift attributes on properties, and raw identifiers
 
 #### Wrong facts in the opt-in reports
 
 - `--externals`: Member chains that cross libraries; Kotlin lowercase
   top-level imports name their own library
 - cgg-taint-trace misses common JavaScript value flows
-- Channels: Mount prefixes not read; HTTP clients to Rails actions
+- Channels: Mount prefixes not read
 
 ### P2: features, long tail, measurement
 
@@ -256,14 +252,14 @@ first touch.
 - **`bin/` deny dir.** Deny `bin` only when it holds no registered source, so
   Cargo `src/bin`, Dart `bin/`, dune `bin/` (ocaml.org `main.ml`) and script
   dirs are analysed.
-- **Foreign-export markers.** Record cgo `//export`/`//go:wasmexport`, Swift
-  `@_cdecl`, Haskell `foreign export`, Fortran `bind(c)`, Zig `export fn`,
-  Erlang `-on_load`, Lean `@[export]`, Rust `unsafe(export_name=…)`.
+- **Foreign-export markers.** Record cgo `//export`/`//go:wasmexport`,
+  Haskell `foreign export`, Fortran `bind(c)`, Zig `export fn`, Erlang
+  `-on_load`, Lean `@[export]`, Rust `unsafe(export_name=…)`.
 - **Native-extension init rows.** Add a family detected by host header for
   `R_init_*` (ranger), `PyInit_*`, Ruby `Init_*` (puma), `luaopen_*`
   (Hammerspoon: 105 dead), `JNI_OnLoad`, `ERL_NIF_INIT` `load`/`upgrade`.
-- **Attribute capture gaps.** Swift/Dart record only `override`/`abstract`;
-  none for C/ObjC `[[…]]`, `__attribute__((constructor))`, PHP `#[\A\B]` and
+- **Attribute capture gaps.** Dart records only `override`/`abstract`; none
+  for C/ObjC `[[…]]`, `__attribute__((constructor))`, PHP `#[\A\B]` and
   comma-grouped `#[A, B]`, JVM class annotations as containers, C#
   field/param attributes, Perl `:Path`.
 - **Twin rows drift.** Scala lacks 69 and Groovy 70 of 74 Java/Kotlin ids, F#
@@ -1146,17 +1142,12 @@ Left for later releases:
 
 ### Ruby
 
-- **Gemfile evidence.** Treat Gemfile `gem "x"` and `.gemspec` `add_dependency`
-  as detect hits outside the import table (fixes grape/barong, sidekiq, padrino,
-  puma, rake).
-- **Detect-only Ruby rules a row can enumerate.** hanami `Hanami::Action`
-  (terminus 130), rake `task`/`multitask`, rspec `it`/`let`/hooks (rank vs
-  minitest), roda `r.get`/`hash_branch`, padrino blocks.
-- **Rule rows (Ruby).** minitest declarative blocks and `SystemTestCase`,
-  sinatra `before`/`after`/`not_found`/`error`, a padrino row, `helper_method`,
-  an `actionmailer` row; block forms need DSL block callables.
-- **APPS claims (Ruby).** Move grape to barong once Gemfile detection lands;
-  find a Ruby gcp-functions app and claims for rspec, rake, puma, rack.
+- **Rule rows (Ruby).** minitest `SystemTestCase`, sinatra
+  `before`/`after`/`not_found`/`error`, `helper_method`, an `actionmailer`
+  row; block forms need DSL block callables.
+- **APPS claims (Ruby).** Move grape to barong (Gemfile detection has
+  landed); find a Ruby gcp-functions app and claims for rspec, rake, puma,
+  rack.
 - **Queue consumers and schedulers (Ruby).** Shoryuken/SuckerPunch/Faktory
   `perform`, Hutch/Racecar `process`, Que `run`, Resque `self.perform`, Karafka
   `consume`, Sneakers `work`, rufus/clockwork `every` (huginn).
@@ -1176,6 +1167,16 @@ Left for later releases:
 - **Ruby `include` inside a `module` records no bases.** A helper reached
   only through `module A; include B; end` gets no edge (Rails view helpers,
   app-rails-mastodon).
+- **Unrouted Rails actions.** The base-typed row still enters a REST-named
+  action no route reaches, unless a `resources` leaves it out by
+  `only:`/`except:`; a private one too.
+- **Rails routes: two paths.** A gem macro's `api_version path:` prefix is
+  not joined, and a `namespace` inside `resources … do` joins in the wrong
+  order.
+- **Ruby methods only tests used to name.** Names written in a spec at top
+  level credited every method so called. Ten `Stream::*` findings appeared
+  in diaspora (`title`) and one in html2rss (`InFlight#wait`, which is
+  called as `in_flight[key].wait`). They need typed receivers.
 
 ### PHP
 
@@ -1284,16 +1285,19 @@ Left for later releases:
 - **UIKit, AppKit and WatchKit hooks.** Scene/view-controller hooks
   (`scene(_:willConnectTo:)`, `viewIsAppearing`, `prepare(for:sender:)`),
   WatchKit `awake`, delegate names (`windowWillClose`) in base-typed rows.
-- **Swift attributes are not captured.** Record them, then add `swift-testing`
-  (`Test`, `Suite`), `@IBAction`/`@IBSegueAction`, `@main` and `@_cdecl` rows.
+- **Swift attributes on properties, and raw identifiers.** Attributes on
+  functions, initializers and types are recorded; those on properties are
+  not. A test named by a raw identifier with spaces (``@Test func `a b`()``)
+  is not parsed by the grammar, so about 1,280 of vernissage's tests get no
+  entry.
 - **`vapor` route verbs.** `use:` handlers enter since 0.19.2; accept a
   trailing-closure route too (it is minted but not entered), and never a
   capitalised receiver (`Cache.get("k", use: f)` enters `f`; cache
   `put(app:…)` false entries).
-- **`aws-lambda` misses Swift runtime 2.x.** Add bare `LambdaRuntime` (trailing
-  closure or `body:`); move `handle` to a base-typed row (`LambdaHandler`,
-  `StreamingLambdaHandler`…), which extension conformances allow since the P0
-  round. Today any type's `handle` in the file is entered.
+- **`aws-lambda` (Swift) and conformances in an extension.** A handler
+  protocol adopted in an extension that does not hold `handle` is not seen.
+  No corpus repository uses AWSLambdaRuntime: the row is tested on fixtures
+  and checked against the runtime's 3.0.5 source only.
 - **`xctest` and Quick.** Add `invokeTest` and `record(_:)` to Swift and ObjC
   xctest, and a `quick` row (`QuickSpec`, `AsyncSpec`; `spec`).
 - **`combine` and `swiftui` hook rows.** Combine `receive`/`request`/`cancel`
@@ -1304,8 +1308,8 @@ Left for later releases:
 - **swift-openapi-generator, service-lifecycle, Hummingbird.** After extension
   bases: `APIProtocol` handlers (not generated `Client`), `Service.run`,
   `RouterMiddleware.handle`, `ResponseGenerator.response`.
-- **SwiftMCP, Swarm.** Capture Swift attributes and macros (swift.rs records
-  only `override`/`abstract`/`synthetic`), then add SwiftMCP and Swarm rows.
+- **SwiftMCP, Swarm.** Attributes are captured on functions and types: add
+  SwiftMCP and Swarm rows.
 - **APPS claims.** Add a Swift Lambda app; claim `~swiftui` on
   app-codeedit-combine; move UIKit claims off swift-alamofire (a library) and
   rust-bat.
@@ -1482,15 +1486,9 @@ Left for later releases:
 - **Elixir `use MyAppWeb, :live_view`.** Expand through `MyAppWeb.live_view/0`'s
   quoted `use`/`import`s for ordinary modules (only templates do, `eex.rs`
   `settle_views`), so Phoenix rows match by evidence, not by name tree-wide.
-- **`resources`, `forward` and `to:` are not expanded.** Expand `resources "/c",
-  Ctrl` to the seven REST actions (`only:`/`except:`), `forward`/`to: Mod` to
-  plug `init` plus `call`; Rails `resources :users` is the Ruby twin.
 - **Missing callbacks.** Add `render/1`, LiveComponent
   `update/2`/`update_many/1`, `on_mount/4`, Socket `id/1` (with arity), and read
   `plug :name` as a value ref to the module's own `name/2`.
-- **Phoenix routes to non-unique actions get no entry.** After the argument fix,
-  set `string_targets` on `phoenix` so `PostController::index` pairs bind
-  non-unique actions.
 - **`defimpl` bodies of outside protocols are dead.** Scope `defimpl` defs as
   `<Protocol>.<For>` and root defs of protocols the tree does not declare, like
   `clojure:external-contract`.
@@ -1601,12 +1599,6 @@ Left for later releases:
   dart-flutter edges, mostly wrong (`pointer.move()` →
   `ContainerRenderObjectMixin.move`). It needs typed receivers rather
   than a wider exemption.
-- **`flutter` and `flame` enumerate nothing.** Base-typed node-false rows
-  (`State`, `StatelessWidget`, `CustomPainter` lifecycles incl. `activate`;
-  Flame `load`/`onHotReload`), a `bonfire` row; immich: 683.
-- **`toJson()` for `dart:convert`.** A `signature_methods_for` row for
-  parameterless `toJson()`, called by `jsonEncode` (SkyBridge 253, pub-dev 100,
-  lichess 21 findings).
 - **Dart bases declaring no methods.** 393 `medium` findings are capped because
   the class has a base with no methods; walk the base chain so the cap applies
   only when an outside contract could call the member.
@@ -1617,9 +1609,9 @@ Left for later releases:
   and flutter-test `test`, `testWidgets`, `group`, `setUp*`, `tearDown*`.
 - **serverpod.** Add `Endpoint` bases and a `FutureCall.invoke` row; read Dart
   `_private` visibility from the leading `_` (discord_open: 22).
-- **Jaspr, bloc, go_router, shelf_router.** Jaspr components (site-www),
-  bloc/hydrated_bloc overrides, `GoRouteData` `build`/`redirect`/`onExit`,
-  shelf_router `@Route.get` after annotation capture (pub-dev: 69).
+- **bloc, go_router, shelf_router.** bloc/hydrated_bloc overrides,
+  `GoRouteData` `build`/`redirect`/`onExit`, shelf_router `@Route.get` after
+  annotation capture (pub-dev: 69).
 - **mcp_dart (dart_agent_core, dartantic).** Add Dart registrar capture, then a
   `registerTool('name', callback: …)` row.
 - **APPS claims (Dart).** Claim `~flutter`/`~flutter-test` on app-immich-nestjs
@@ -1634,6 +1626,11 @@ Left for later releases:
   when there is one.
 - **Dart: a call through an import prefix (`bb.mk()`) and an awaited
   `Future<T>`** do not type what they are assigned to.
+- **`flutter_hooks` and Jaspr rows.** `HookWidget`/`HookState` and Jaspr's
+  `StatelessComponent`/`State` (site-www) have no row, so their callbacks
+  read as dead.
+- **Dart primary constructors.** `class const X(…)` is misparsed (the owner
+  reads as `const`), so lichess's widgets written that way are not entered.
 
 ### F\#
 
@@ -2169,10 +2166,6 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
 - **Flutter channel handler on one line.** A Kotlin handler written
   `when (call.method) { "m" -> … }` on one line links nothing; `if
   (call.method == "m")` and a multi-line `when` both link.
-- **HTTP clients to Rails actions.** The client side is read (request specs,
-  `.json` paths, optional scopes). `resources`/`resource` and
-  `get 'x' => 'c#a'` in `config/routes.rb` give no action a path, so nothing
-  links to one.
 - **tRPC server-side callers.** `createCaller(…)`/`caller.a.b()` and RSC
   `api.a.b()` with no verb should link to procedures.
 - **GraphQL gaps.** Add Saleor `perform_mutation`, graphql-ruby
@@ -2390,7 +2383,7 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
 ## Docs
 
 - **Stale rule gap text.** Re-check the `gap:` strings of the Rails,
-  Phoenix, Swift, Dart, C/C++ test, PHP and Rust framework rows, once the
-  stages editing them are merged. `fsharp-entrypoint` still says an
-  `[<EntryPoint>]` function not named `main` reads as dead; it no longer
-  does.
+  Phoenix, Swift, Dart, C/C++ test, PHP and Rust framework rows: the 0.22.0
+  round edited them after the others were re-checked. `fsharp-entrypoint`
+  still says an `[<EntryPoint>]` function not named `main` reads as dead; it
+  no longer does.
