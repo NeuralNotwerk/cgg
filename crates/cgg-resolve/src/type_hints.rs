@@ -4401,6 +4401,10 @@ pub(crate) fn collect_param_types(
             // is read as its one trait bound, like `b: &mut impl Backend`.
             let ty = match generics.iter().find(|(p, _)| p == ty) {
                 Some((_, Some(bound))) => bound.as_str(),
+                // Zig's `list: *m.List(u8)` is a call, whole.
+                _ if lang == "zig" && ty.contains('(') => {
+                    param.split_once(':').map_or(ty, |(_, t)| t.trim())
+                }
                 _ => ty,
             };
             if locked {

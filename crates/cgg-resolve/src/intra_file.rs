@@ -117,6 +117,7 @@ const DECLARATION_RECORD_KINDS: &[&str] = &[
     "elixir-module",
     "perl-package",
     "zig-module",
+    "zig-instance",
     "crate-root",
     "library",
     "local-export",

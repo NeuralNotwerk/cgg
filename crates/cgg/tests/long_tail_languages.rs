@@ -519,3 +519,143 @@ fn vhdl_calls_are_looked_up_by_scope() {
     );
     assert_eq!(r.dead, ["pb.hidden", "top.rtl.unused"]);
 }
+
+/// Zig: a value of a type function's instance is typed by the container
+/// that function returns, however the instance is written.
+#[test]
+fn zig_generic_instances_are_typed() {
+    let r = run(&[
+        (
+            "m.zig",
+            "pub fn List(comptime T: type) type {\n\
+             \x20   const Helper = struct { pub fn append(_: *@This()) void {} };\n\
+             \x20   _ = Helper;\n\
+             \x20   return struct {\n\
+             \x20       const Self = @This();\n\
+             \x20       pub fn init() Self { return .{}; }\n\
+             \x20       pub fn append(self: *Self, x: T) void { _ = self; _ = x; }\n\
+             \x20   };\n\
+             }\n\
+             pub fn Fwd(comptime T: type) type { return List(T); }\n\
+             pub fn make() !List(u8) { return .{}; }\n\
+             pub const Op = struct { pub fn only(_: *@This()) void {} };\n\
+             pub fn Two(comptime T: type) type {\n\
+             \x20   if (T == u8) return struct { pub fn go(_: *@This()) void {} };\n\
+             \x20   return struct { pub fn go(_: *@This()) void {} };\n\
+             }\n",
+        ),
+        (
+            "a.zig",
+            "const m = @import(\"m.zig\");\n\
+             const std = @import(\"std\");\n\
+             const Bytes = m.List(u8);\n\
+             fn literal() void { var l = m.List(u8){}; l.append(1); }\n\
+             fn made() void { var l = m.List(u8).init(); l.append(1); }\n\
+             fn alias() void { var l: Bytes = .{}; l.append(1); }\n\
+             fn alias_literal() void { var l = Bytes{}; l.append(1); }\n\
+             fn alias_made() void { var l = Bytes.init(); l.append(1); }\n\
+             fn local() void { const L = m.Fwd(u8); var l: L = .{}; l.append(1); }\n\
+             fn param(x: u8, l: *m.List(u8)) void { l.append(x); }\n\
+             fn returned() void { const l = try m.make(); l.append(1); }\n\
+             fn chain() void { const l = nowhere(m.Fwd(u8)).get(1).last(); l.append(1); }\n\
+             fn created() void { const a = std.heap.init(); const l = a.create(Op); l.only(); }\n\
+             fn two() void { var t = m.Two(u8){}; t.go(); }\n\
+             fn outside() void { var l = std.ArrayList(u8).init(1); l.append(1); }\n\
+             fn unknown() void { var l = nowhere(u8){}; l.append(1); }\n",
+        ),
+    ]);
+    let to = |dst: &str| -> Vec<&str> {
+        r.edges
+            .iter()
+            .filter(|e| e.contains(&format!("-> {dst} ")))
+            .map(String::as_str)
+            .collect()
+    };
+    let mut want: Vec<String> = [
+        "literal",
+        "made",
+        "alias",
+        "alias_literal",
+        "alias_made",
+        "local",
+        "param",
+        "returned",
+    ]
+    .iter()
+    .map(|f| format!("{f} -> List.append high @m"))
+    .collect();
+    want.sort();
+    assert_eq!(to("List.append"), want);
+    assert_eq!(
+        to("Two.go"),
+        ["two -> Two.go medium @m", "two -> Two.go medium @m"]
+    );
+    assert!(to("List.Helper.append").is_empty(), "{:?}", r.edges);
+    // What `create(Op)` returns is not a type of the library's.
+    assert_eq!(to("Op.only"), ["created -> Op.only medium @m"]);
+}
+
+/// The entry point of a program is never dead, whatever the language
+/// calls it; what nothing reaches still is.
+#[test]
+fn program_entries_are_roots() {
+    let files = [
+        (
+            "p.f90",
+            "program prog\ncall s()\nend program prog\nsubroutine q()\nend subroutine\n\
+             subroutine s()\nend subroutine\n",
+        ),
+        (
+            "a.fs",
+            "module App\nlet helper x = x\n[<EntryPoint>]\nlet start argv = helper 0\n",
+        ),
+        (
+            "a.clj",
+            "(ns app.core)\n(defn helper [] 1)\n(defn -main [& args] (helper))\n",
+        ),
+        (
+            "b.jl",
+            "helper2() = 1\nfunction julia_main()::Cint\n    helper2()\n    return 0\nend\n",
+        ),
+        ("w.zig", "pub fn wWinMain(a: usize) c_int { return 0; }\n"),
+        (
+            "c.sol",
+            "contract C { constructor(uint a) { h(a); } function h(uint a) internal {} }\n",
+        ),
+        (
+            "tb.v",
+            "module tb;\n  reg a;\n  sub u0(.a(a));\nendmodule\n\
+             module sub(input a);\nendmodule\n\
+             module unused(a);\n  input a;\nendmodule\n",
+        ),
+    ];
+    let r = run(&files);
+    assert_eq!(r.dead, ["q", "unused"]);
+}
+
+/// Zig: a local made from another local is typed through it, a plain
+/// assignment included, and past a `callconv(…)` before the return type.
+#[test]
+fn zig_locals_chain_through_locals() {
+    let fe = "pub const Fe = struct {\n\
+              \x20   pub fn mul(a: Fe, b: Fe) callconv(.@\"inline\") Fe { _ = b; return a; }\n\
+              \x20   pub fn sq(a: Fe) Fe { return a; }\n\
+              \x20   fn sqn(a: Fe, n: usize) Fe { _ = n; return a; }\n\
+              };\n";
+    let r = run(&[
+        (
+            "a.zig",
+            &format!(
+                "{fe}fn pow(a: Fe) void {{\n\
+                 \x20   var t0 = a.sq();\n\
+                 \x20   var t1 = t0.mul(a).sq();\n\
+                 \x20   t0 = t1.mul(a);\n\
+                 \x20   _ = t0.sqn(5);\n\
+                 }}\n"
+            ),
+        ),
+        ("b.zig", fe),
+    ]);
+    let sqn: Vec<&String> = r.edges.iter().filter(|e| e.contains("sqn")).collect();
+    assert_eq!(sqn, ["pow -> Fe.sqn high @a"]);
+}
