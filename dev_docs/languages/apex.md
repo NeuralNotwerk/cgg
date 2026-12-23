@@ -210,8 +210,8 @@ Fixture `sf/` (`force-app/{classes,pages,aura/HH,lwc/list}`):
 
 ## 10. Frameworks & entry points
 
-Eight Apex rules (`rules.rs:5910-6054`), all with no `detect` inputs and
-admitted marker-only (`rules.rs:28608-28618`). Fixture `apex1` framework
+Eight Apex rules, all with no `detect` inputs and
+admitted marker-only. Fixture `apex1` framework
 coverage lists every one, each entry edge `low`:
 
 | rule | kind | marker | fixture entry |
@@ -229,8 +229,8 @@ coverage lists every one, each entry edge `low`:
   overloads are entered by both `apex-async` and `apex-schedulable`: the
   rules match by name, not by parameter type.
 - Salesforce markup rules (`visualforce`, `aura`, `lwc`, `lwc-wire`)
-  are in §09; the `lwc` rule rows are `rules.rs:3896` (JavaScript) and
-  `rules.rs:3923` (TypeScript).
+  are in §09; the `lwc` rule rows are `rules.rs` (JavaScript) and
+  `rules.rs` (TypeScript).
 - Benchmark: `apex-recipes` (`scripts/benchmark.sh:66`), app
   `app-npsp-apex` (`benchmark.sh:137`).
 

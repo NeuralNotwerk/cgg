@@ -44,11 +44,11 @@ Supported:
 Not supported / partial:
 
 - **Qualified names carry no owner**: two containers in one file each with `helper`, plus a file-level `helper`, are four callables all named `helper` (fixture p4). Mermaid/JSON labels cannot tell them apart; only spans distinguish them.
-- **`test "name" { … }` / `test { … }`** → no callable (`test_declaration` is not walked as a definition). Fixture p1: two test blocks, no nodes; calls inside are `no-enclosing-callable`. Also stated in the `zig-test` rule gap (`rules.rs:6636`).
+- **`test "name" { … }` / `test { … }`** → no callable (`test_declaration` is not walked as a definition). Fixture p1: two test blocks, no nodes; calls inside are `no-enclosing-callable`. Also stated in the `zig-test` rule gap.
 - **`comptime { … }` blocks** → no callable; calls inside have no enclosing callable (fixture p1 `@export(&local, …)` line 74 region).
 - **Function-typed constants / fields** (`const f = local;`, `write: *const fn (*anyopaque) void` vtable fields) → not callables. Fixture p1 `f`, p2 `VTable.write`.
 - **Anonymous functions**: Zig has no lambdas; n/a.
-- **No visibility** (`pub` is not recorded: `visibility: String::new()`, zig.rs:200), **no attributes** (`export`, `extern`, `inline`, `callconv` not recorded, zig.rs:201). Confirmed by the `zig-export` rule gap (`rules.rs:6653`) and fixture p1 (all empty).
+- **No visibility** (`pub` is not recorded: `visibility: String::new()`, zig.rs:200), **no attributes** (`export`, `extern`, `inline`, `callconv` not recorded, zig.rs:201). Confirmed by the `zig-export` rule gap and fixture p1 (all empty).
 - **Error-recovered regions** can lose definitions (fixture `p2/err.zig`, `callMe`).
 
 ## 03. Call-site forms
@@ -173,7 +173,7 @@ Not supported:
 - **`extern fn c_func(...)` called from Zig** → binds the Zig prototype node intra-file at high, never the C definition (fixture p5: `a.zig:run -> a.zig:c_func high`, `b.c:c_func` unreached).
 - `@export(&f, .{ .name = "…" })` → not read (fixture p1, no root or edge).
 - Descriptor links (protobuf rpc → host), markup code-behind: n/a for Zig.
-- The `zig-export` rule documents the gap (rules.rs:6640-6656).
+- The `zig-export` rule documents the gap.
 
 ## 10. Frameworks & entry points
 
@@ -181,12 +181,12 @@ Rules whose `language` is `zig` (6). `zig-main`, `zig-build`, `zig-test` and `zi
 
 | rule id | kind | detect (import spec) | trigger / gap |
 | --- | --- | --- | --- |
-| `zig-main` | `Cli` | `std`, `builtin`, `root` | detect-only; gap text: `main` too common to match by name (rules.rs:15092) |
-| `zig-build` | `Cli` | `std`, `builtin` | detect-only; `build` not rooted (rules.rs:15109) |
-| `zig-test` | `Test` | `std`, `builtin` | detect-only; `test` blocks produce no callable (rules.rs:15126) |
-| `zig-export` | `Ffi` | `std`, `builtin` | detect-only; no visibility/callconv recorded (rules.rs:15143) |
-| `zig-httpz` | `Network` | `httpz` | methods `notFound`, `uncaughtError` (App hooks), node true (rules.rs:14791); route handlers (`router.get(…, h, …)`) are not entries (CHANGELOG 0.14.0 known gaps) |
-| `zig-websocket` | `Network` | `websocket`, `httpz` | methods `clientMessage`, `clientClose`, `clientPing`, `clientPong`, `afterInit`, node true (rules.rs:14809) |
+| `zig-main` | `Cli` | `std`, `builtin`, `root` | detect-only; gap text: `main` too common to match by name |
+| `zig-build` | `Cli` | `std`, `builtin` | detect-only; `build` not rooted |
+| `zig-test` | `Test` | `std`, `builtin` | detect-only; `test` blocks produce no callable |
+| `zig-export` | `Ffi` | `std`, `builtin` | detect-only; no visibility/callconv recorded |
+| `zig-httpz` | `Network` | `httpz` | methods `notFound`, `uncaughtError` (App hooks), node true; route handlers (`router.get(…, h, …)`) are not entries (CHANGELOG 0.14.0 known gaps) |
+| `zig-websocket` | `Network` | `websocket`, `httpz` | methods `clientMessage`, `clientClose`, `clientPing`, `clientPong`, `afterInit`, node true |
 
 - No multi-language rule lists Zig (grep `"zig"` in rules.rs finds only these six).
 - `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`: no Zig entries (no attributes are extracted, so none could fire). Method-name rules (`zig-httpz`, `zig-websocket`) fire without attributes.
@@ -201,7 +201,7 @@ Rules whose `language` is `zig` (6). `zig-main`, `zig-build`, `zig-test` and `zi
 - `test "name" { … }` / `test { … }` blocks are not callables (§02); calls inside them are `no-enclosing-callable`. The dead-code pass then credits each called function as a **production** `toplevel:invocation` root (not a test root): fixture p1 `local` and `cleanup` → `RootKind::TopLevelInvocation` "called from module top level at main.zig:70/74" (roots.rs:570-612).
 - Name-based test roots: Zig falls into the default arm of `is_test_name` (`test_*` or `Test*`, roots.rs:1278): fixture p1 `test_underscore` → `builtin:test-name` test root; `testHelperName` → not rooted.
 - **Test-file classification**: `*_test.zig` is a test file (`testfile.rs:160`, since 0.11.1; fixture `lang-docs/zig/a/util_test.zig` → `test_role: file-name` in the audit), plus the generic test-directory list.
-- `TEST_CLASS_MEMBERS_ARE_ROOTS` is python/php/ruby only (rules.rs:27971).
+- `TEST_CLASS_MEMBERS_ARE_ROOTS` is python/php/ruby only.
 - `std.testing.expect` inside a test block → stdlib bucket (fixture p1 line 71).
 
 ## 12. Dead-code analysis
@@ -242,8 +242,8 @@ Fixture p1 `--dead-code`: signal table row `zig … class degraded, vis no, attr
 
 ## 16. Known gaps & limitations
 
-- **`test` blocks are not callables** (rules.rs:15126 gap text; fixture p1). Calls in them are rooted as production top-level invocations.
-- **No visibility / no attributes** (`pub`, `export`, `extern`, `inline`, `callconv` dropped; zig.rs:200-201; `zig-export` gap text, rules.rs:15143). Consequences: dead-code class `Degraded`, every finding capped at medium, `pub`/`export` functions reported as dead.
+- **`test` blocks are not callables** (fixture p1). Calls in them are rooted as production top-level invocations.
+- **No visibility / no attributes** (`pub`, `export`, `extern`, `inline`, `callconv` dropped; zig.rs:200-201; `zig-export` gap text). Consequences: dead-code class `Degraded`, every finding capped at medium, `pub`/`export` functions reported as dead.
 - **Qualified names have no owner** (zig.rs:192-193): same-named members of several containers in one file are indistinguishable in output and bare calls to them are `ambiguous-in-file` (fixture p4). No lexical narrowing for Zig (intra_file.rs:120-136).
 - **Field-chain receivers** (`self.child.m()`, `self.vtable.write()`, `priv.config orelse …`) are untyped — CHANGELOG.md:705-706 ("Not covered (WS14b)"); CHANGELOG.md:1394-1396 notes Zig recovered only 105 of 437 `candidates-in-other-files` and 86 of 266 `shadowed-by-local` sites ("the rest: field-chain receivers, comptime function parameters").
 - **Payload captures and `anytype`/`comptime` parameters untyped** → duck fan-out (fixture p3).

@@ -143,8 +143,8 @@ Not supported or partial:
 
 - **No `RuleSpec` names `openapi` as its language.** grep for `language: "openapi"` in `crates/cgg-core/src/frameworks/rules.rs` finds nothing. In `scripts/benchmark.sh` (line ~429 at 0.15.1), `openapi-spec` lists no frameworks.
 - Two rules in other languages mention OpenAPI only in their `gap` prose:
-  - `connexion` (python, kind `Network`, detect `["connexion"]`, no attributes, registrars or methods; `rules.rs:8179-8193`). Its gap text (rules.rs:~17032-17044 at 0.15.1) now says an in-tree spec's dotted `operationId` links to the Python function and the operation is a dead-code root, which keeps the handler live (test `a_connexion_operation_id_keeps_its_handler_live`). `x-*InfoFunc` names are not read.
-  - `poem` (rust, `rules.rs:2718-2730`, detect `poem`, `poem_openapi`). Its gap notes that `#[OpenApi] impl` / `#[oai(...)]` routes are not entry rules. That concerns Rust source, not OpenAPI documents.
+  - `connexion` (python, kind `Network`, detect `["connexion"]`, no attributes, registrars or methods; `rules.rs`). Its gap text (at 0.15.1) now says an in-tree spec's dotted `operationId` links to the Python function and the operation is a dead-code root, which keeps the handler live (test `a_connexion_operation_id_keeps_its_handler_live`). `x-*InfoFunc` names are not read.
+  - `poem` (rust, `rules.rs`, detect `poem`, `poem_openapi`). Its gap notes that `#[OpenApi] impl` / `#[oai(...)]` routes are not entry rules. That concerns Rust source, not OpenAPI documents.
 - **No entry nodes are minted for OpenAPI operations**, but every operation is a dead-code root `descriptor:operation` (`descriptor::is_descriptor_operation`; Section 12).
 - **Not applicable:** `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for` and registrar verbs.
 - `crates/cgg/tests/detect_prefixes.rs:94, 179` explicitly exempts `openapi` from the synthesized-import framework detection test ("detected by file type or by structure, which this test cannot express").

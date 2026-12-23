@@ -152,10 +152,10 @@ Proto has no calls. Every "reference" the plugin records is a type reference, bu
 
 - **Rule ids with `language: "proto"`**: none. `grep 'language: "proto"' crates/cgg-core/src/frameworks/rules.rs` is empty, and the per-language rule tally lists no proto.
 - **Host-language gRPC rules** apply to the host language, not proto. Since 0.14.0 some enumerate service implementations by generated base:
-  - enumerating: `grpc-java` (`rules.rs:7426`, base `*ImplBase`/`AsyncService`), `grpc-kotlin` (`:23055`), `grpc-dotnet` (C# `:7654`, F# `:7672`, base `$.$Base`), `grpc-python` (`:20123`, `*Servicer`), `grpc-cpp` (`:14182`, `*::Service`/`*::CallbackService`/`*::AsyncService`);
+  - enumerating: `grpc-java` (base `*ImplBase`/`AsyncService`), `grpc-kotlin`, `grpc-dotnet` (C#, F#; base `$.$Base`), `grpc-python` (`*Servicer`), `grpc-cpp` (`*::Service`/`*::CallbackService`/`*::AsyncService`);
   - gap-only (detect-and-explain): `grpc-go` (`:7487`; audit fixture `proto/a`: "seen, no rules grpc-go"), tonic (`:7846`), `grpc-gateway` (`:18236`), Kratos (`:18253`).
   - The `option (google.api.http)` route annotations in the `.proto` are not read.
-- **Starlark/Bazel detect list** includes `@rules_proto` and `@com_google_protobuf` (`rules.rs:15241,15251`). That is a Starlark rule.
+- **Starlark/Bazel detect list** includes `@rules_proto` and `@com_google_protobuf`. That is a Starlark rule.
 - No member_sources, signature_methods, container_attributes, markup_kinds or registrar verbs for proto.
 - `frameworks::detect` produces no `<framework-entry>` nodes for proto (fixture `a`: `framework_coverage.recognised: []`).
 - **Benchmark coverage**: the benchmark lists `proto-grpc` (grpc/grpc-proto) with no framework apps (`scripts/benchmark.sh`).
@@ -207,7 +207,7 @@ Proto has no calls. Every "reference" the plugin records is a type reference, bu
 - **Proto2 `group` fields fail to parse.** This yields `parse_status: error`, a truncated message span and a spurious `group` reference (fixture `b`).
 - There is no re-parse or fallback on parse errors (fixture `b/broken.proto`).
 - **The `service` node gets no edges.** All request/response edges originate at the rpc nodes, which contradicts the README row wording (`README.md:527`).
-- **`option (google.api.http)` route annotations are not read**, so grpc-gateway/Kratos HTTP routes are not entries (`rules.rs:18276` grpc-gateway and `:18265` kratos gap texts).
+- **`option (google.api.http)` route annotations are not read**, so grpc-gateway/Kratos HTTP routes are not entries (their gap texts say so).
 - *Partly fixed (0.14.0):* **Descriptor linker weaknesses**: it has no fan-out cap (six links in fixture `c`) and its owner check is still a substring match. It links an owner that names the service or declares a base that does (`*Servicer`, `Unimplemented*Server`), comparing names with `_` removed. It never links generated files, stub/client/mock owners or message types, and a class named exactly like the service needs a server base.
 - **No `FileFacts::packages`, no `signals()`, and no visibility**. Proto findings are withheld (12), although rpcs are roots since 0.14.0.
 - *Partly fixed:* **Test coverage**: 3 inline plugin tests (proto.rs), 8 descriptor unit tests, and integration tests for rpc linking, rpc rooting and gRPC client→rpc channels (`frameworks.rs:1520`, `:1547`, `:2709`; `channels.rs`). No ignored tests.

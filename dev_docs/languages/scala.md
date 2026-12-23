@@ -91,9 +91,9 @@ Not supported, or only partly:
 
 - **No callable for a class, object or trait itself.** Since WS22 a primary constructor is a callable (above), but only for a class with a parameter list, and it spans the header only.
   - Code in a class body (field initialisers, `test("…") { … }` registrations, `lazy val`) belongs to no callable (section 03).
-  - The `play-module` gap text says the same (rules.rs:5545-5561).
+  - The `play-module` gap text says the same.
 - **`val` / `var` / `lazy val` function values are not callables.** Examples: `val f = (i: Int) => …`, `val index = Action { … }`, `val routes: Route = …`. Only `class_fields` records them (scala.rs:207-237).
-  - Evidence: fixture f3 `val f: Int => Int` has no node. The `play-mvc` and `akka-http` gap texts say the same (rules.rs:5540, 5583).
+  - Evidence: fixture f3 `val f: Int => Int` has no node. The `play-mvc` and `akka-http` gap texts say the same.
 - **Lambdas and partial functions are not callables.** Their call sites are attributed to the enclosing def by span (fixture f2: a call inside `withAnimal(d => d.bark())` is an edge from `Zoo::main`).
 - **Anonymous-class members are named under the enclosing class.**
   - Fixture f2: `new Runnable { def run() = speak() }` inside `Dog::run` produced a second callable also named `Dog::run`.
@@ -275,7 +275,7 @@ Not supported, or only partly:
   - No `#define` / `#if`.
   - No `macro:<name>` tagging and no `name_mentions` (grep: neither appears in scala.rs).
 - **Code generated at build time is invisible.**
-  - sbt source generators, the Play routes compiler and protobuf `GreeterGrpc` stubs are not in the tree, so they are not seen. The `play-mvc` gap text covers the routes compiler (rules.rs:5540).
+  - sbt source generators, the Play routes compiler and protobuf `GreeterGrpc` stubs are not in the tree, so they are not seen. The `play-mvc` gap text covers the routes compiler.
   - Fixture f4: `extends GreeterGrpc.Greeter` names an out-of-tree generated base.
 
 ## 09. FFI & cross-language links
@@ -293,39 +293,39 @@ Not supported, or only partly:
 
 ## 10. Frameworks & entry points
 
-Eighteen rules have `language: "scala"` in `crates/cgg-core/src/frameworks/rules.rs` at 0.15.1 (line numbers below date from 0.11.0). No rule lists Scala among several languages; every multi-runtime framework has its own per-language row (rules.rs:4231 comment). Detection is by import prefix (`detect`), except `scala-main`, whose marker is the evidence (`marker_is_the_evidence`).
+Eighteen rules have `language: "scala"` in `crates/cgg-core/src/frameworks/rules.rs` at 0.15.1. No rule lists Scala among several languages; every multi-runtime framework has its own per-language row. Detection is by import prefix (`detect`), except `scala-main`, whose marker is the evidence (`marker_is_the_evidence`).
 
-| rule id | line | kind | trigger | binds? |
-| --- | --- | --- | --- | --- |
-| `aws-lambda` | 4189 | network | import `com.amazonaws.services.lambda` / `com.amazonaws.lambda`; `base_types` `RequestHandler`, `RequestStreamHandler`; method `handleRequest` | yes. Fixture f3: `<framework-entry>::network::aws-lambda::H::handleRequest` → `H::handleRequest`. Test `aws-lambda/scala` (crates/cgg/tests/frameworks.rs:1192) |
-| `azure-functions` | 4343 | network | import `com.microsoft.azure.functions`; attribute `FunctionName` | yes. Fixture f3: `@FunctionName("hello")` entry → `App::hello`. Test `azure-functions/scala` (frameworks.rs:1313) |
-| `gcp-functions` | 4898 | network | import `com.google.cloud.functions`; `base_types` `HttpFunction`, `BackgroundFunction`, `CloudEventsFunction`, `RawBackgroundFunction`, `TypedFunction`; methods `service`, `accept`, `apply` | yes. Test `gcp-functions/scala` (frameworks.rs:1331) |
-| `play-mvc` | 5499 | network | import `play.api.mvc`, `play.mvc`, `play.api.routing` | **no**: gap-only (no attributes, bases, methods or registrars) |
-| `play-module` | 5516 | lifecycle | import `play.api.inject`, `play.api.ApplicationLoader`, `play.api.BuiltInComponents` | **no**: gap-only |
-| `akka-http` | 5537 | network | import `akka.http.scaladsl` / `javadsl`, `org.apache.pekko.http.*` | **no**: gap-only |
-| `akka-scala` | 5559 | queue | import `akka.actor`, `org.apache.pekko.actor` | **no**: gap-only (`receive`, `preStart` and the like are "named too commonly") |
-| `akka-typed` | 5576 | queue | import `akka.actor.typed`, `org.apache.pekko.actor.typed`, `akka.persistence.typed`, … | **no**: gap-only |
-| `http4s` | 5598 | network | import `org.http4s` | **no**: gap-only |
-| `spark` | 5615 | cli | import `org.apache.spark` | **no**: gap-only |
-| `scalatest` | 5632 | test | import `org.scalatest`, `org.scalatestplus` | **no**: gap-only. Fixture f3 reported it under `seen_no_rules` with its gap text |
-| `specs2` | 5649 | test | import `org.specs2` | **no**: gap-only |
-| `langchain4j` | — | tool | `@Tool` / `ToolExecutor` | yes (0.14.0) |
-| `flink` | — | queue | base types | yes (0.14.0) |
-| `zio-test` | — | test | bases `ZIOSpecDefault`/`ZIOSpec`/…; methods `spec`/`bootstrap`/`aspects` | yes (0.14.0). Fixture: `<framework-entry>::test::zio-test -> MySpec::spec` |
-| `slick` | — | lifecycle | bases `Table`/`AbstractTable`; method `*` | root marks (0.14.0) |
-| `scalajs-export` | — | ffi | attrs `JSExportTopLevel`/`JSExport`/`JSExportAll`/`JSExportStatic` | yes (0.14.0) |
-| `scala-main` | — | cli | attr `main`, no import needed | yes (0.14.0). Fixture: `<framework-entry>::cli::scala-main::Main::run` |
+| rule id | kind | trigger | binds? |
+| --- | --- | --- | --- |
+| `aws-lambda` | network | import `com.amazonaws.services.lambda` / `com.amazonaws.lambda`; `base_types` `RequestHandler`, `RequestStreamHandler`; method `handleRequest` | yes. Fixture f3: `<framework-entry>::network::aws-lambda::H::handleRequest` → `H::handleRequest`. Test `aws-lambda/scala` (crates/cgg/tests/frameworks.rs:1192) |
+| `azure-functions` | network | import `com.microsoft.azure.functions`; attribute `FunctionName` | yes. Fixture f3: `@FunctionName("hello")` entry → `App::hello`. Test `azure-functions/scala` (frameworks.rs:1313) |
+| `gcp-functions` | network | import `com.google.cloud.functions`; `base_types` `HttpFunction`, `BackgroundFunction`, `CloudEventsFunction`, `RawBackgroundFunction`, `TypedFunction`; methods `service`, `accept`, `apply` | yes. Test `gcp-functions/scala` (frameworks.rs:1331) |
+| `play-mvc` | network | import `play.api.mvc`, `play.mvc`, `play.api.routing` | **no**: gap-only (no attributes, bases, methods or registrars) |
+| `play-module` | lifecycle | import `play.api.inject`, `play.api.ApplicationLoader`, `play.api.BuiltInComponents` | **no**: gap-only |
+| `akka-http` | network | import `akka.http.scaladsl` / `javadsl`, `org.apache.pekko.http.*` | **no**: gap-only |
+| `akka-scala` | queue | import `akka.actor`, `org.apache.pekko.actor` | **no**: gap-only (`receive`, `preStart` and the like are "named too commonly") |
+| `akka-typed` | queue | import `akka.actor.typed`, `org.apache.pekko.actor.typed`, `akka.persistence.typed`, … | **no**: gap-only |
+| `http4s` | network | import `org.http4s` | **no**: gap-only |
+| `spark` | cli | import `org.apache.spark` | **no**: gap-only |
+| `scalatest` | test | import `org.scalatest`, `org.scalatestplus` | **no**: gap-only. Fixture f3 reported it under `seen_no_rules` with its gap text |
+| `specs2` | test | import `org.specs2` | **no**: gap-only |
+| `langchain4j` | tool | `@Tool` / `ToolExecutor` | yes (0.14.0) |
+| `flink` | queue | base types | yes (0.14.0) |
+| `zio-test` | test | bases `ZIOSpecDefault`/`ZIOSpec`/…; methods `spec`/`bootstrap`/`aspects` | yes (0.14.0). Fixture: `<framework-entry>::test::zio-test -> MySpec::spec` |
+| `slick` | lifecycle | bases `Table`/`AbstractTable`; method `*` | root marks (0.14.0) |
+| `scalajs-export` | ffi | attrs `JSExportTopLevel`/`JSExport`/`JSExportAll`/`JSExportStatic` | yes (0.14.0) |
+| `scala-main` | cli | attr `main`, no import needed | yes (0.14.0). Fixture: `<framework-entry>::cli::scala-main::Main::run` |
 
 - A gap-only rule is still detected. It surfaces in `--framework-coverage` / the audit `framework_coverage.seen_no_rules` with its `gap` text (fixture f3).
 - **Entry nodes.** These are `<framework-entry>::<kind>::<id>::…` nodes with `entry` edges at `low` (fixture f3). `--no-entry-nodes` suppresses them (generic).
-- **Helper tables**: `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for` and `self_module_markers_for` have no Scala entries. Grep of rules.rs:11648-12151 shows only `java` keys.
+- **Helper tables**: `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for` and `self_module_markers_for` have no Scala entries. Grep of rules.rs shows only `java` keys.
 - **Registrar verbs**: none (section 03).
-- **Not covered**: Spring for Scala, JUnit for Scala, Finatra, ZIO apps (`ZIOAppDefault`), Cats Effect `IOApp`, Scalatra, Lift, Lagom. There is no Scala rule for any of them, and `junit` exists only for `java` and `kotlin` (rules.rs:7086, 7524).
-- **Stale gap prose.** The `play-mvc` gap says "the Scala plugin records no base types and no annotations" (rules.rs:5540). Both have been recorded since 0.6.8 (scala.rs:52-55, 357-361), and fixtures f2/f3 show them. The `akka-scala` gap ("scala carries no base type cgg can constrain them with", rules.rs:5599) is stale for the same reason. The claims about classes, vals and closures in those texts are still accurate.
+- **Not covered**: Spring for Scala, JUnit for Scala, Finatra, ZIO apps (`ZIOAppDefault`), Cats Effect `IOApp`, Scalatra, Lift, Lagom. There is no Scala rule for any of them, and `junit` exists only for `java` and `kotlin`.
+- **Stale gap prose.** The `play-mvc` gap says "the Scala plugin records no base types and no annotations". Both have been recorded since 0.6.8 (scala.rs:52-55, 357-361), and fixtures f2/f3 show them. The `akka-scala` gap ("scala carries no base type cgg can constrain them with") is stale for the same reason. The claims about classes, vals and closures in those texts are still accurate.
 
 ## 11. Test harness entries
 
-- **Only `zio-test` enumerates** (0.14.0): it mints `<framework-entry>::test::zio-test` and roots `spec` (`framework:test-harness`). `scalatest` and `specs2` are kind `test`, but they have no attributes, methods or registrars (rules.rs:5660-5692), so they mint no node and root nothing (fixture f3: `nodes_minted` 2, both network).
+- **Only `zio-test` enumerates** (0.14.0): it mints `<framework-entry>::test::zio-test` and roots `spec` (`framework:test-harness`). `scalatest` and `specs2` are kind `test`, but they have no attributes, methods or registrars, so they mint no node and root nothing (fixture f3: `nodes_minted` 2, both network).
   - ScalaTest bodies (`test("…") { … }`, `"x" should "y" in { … }`) are class-body statements, which belong to no callable (section 02).
   - Fixture f3: `new Svc().handle(1)` inside `test("handles")` was `no-candidate-in-file`.
   - The curried registration recorded a junk external name `test("handles")` (section 03).
@@ -415,7 +415,7 @@ From code comments, `gap` texts and the CHANGELOG:
 - Scala bare calls bound in-file to another class's same-named member (CHANGELOG.md:708-709). Reproduced as a false `high` in fixture f5.
 - Scala self-types (CHANGELOG.md:1351).
 - Implicit-class extensions and Java interface methods behind typed patterns are unresolved (`candidates-in-other-files`, CHANGELOG.md:1491-1493).
-- The framework gap texts for `play-mvc`, `play-module`, `akka-http`, `akka-scala`, `akka-typed`, `http4s`, `spark`, `scalatest` and `specs2` (rules.rs:5527-5692) list:
+- The framework gap texts for `play-mvc`, `play-module`, `akka-http`, `akka-scala`, `akka-typed`, `http4s`, `spark`, `scalatest` and `specs2` list:
   - no callable for classes, objects, `val`s or closures (constructors are callables since 0.11.1; the gap texts are stale on that point);
   - routes in `conf/routes` are not read;
   - UDFs are registered by string;

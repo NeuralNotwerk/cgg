@@ -181,7 +181,7 @@ Its `base_types` are the enclosing class's bases (cpp.rs:340-355). `visibility` 
 - **Calling through a function-pointer variable** (`f()`, `fn()`, `lam()`) is `shadowed-by-local` when the name is a parameter or local (§07); otherwise it goes to `external`.
 - **Data-member initializers** (`n_(0)`) are not calls and leave no record. (Base and delegating initializers are calls since WS21; see Supported.)
 - **`std::make_unique<T>()`/`make_shared<T>()`** go to the stdlib bucket only, with no constructor edge (fixtures f2 and f4).
-- **CUDA launches** `k<<<a,b>>>(…)` parse as comparisons and produce no edge. This is why `__global__` is a root (cpp.rs:2706-2718; rules.rs:1381-1384).
+- **CUDA launches** `k<<<a,b>>>(…)` parse as comparisons and produce no edge. This is why `__global__` is a root (cpp.rs:2706-2718; rules.rs).
 - **Paren-less calls** do not exist in C++.
 
 ## 04. Imports & module resolution
@@ -335,30 +335,30 @@ Its `base_types` are the enclosing class's bases (cpp.rs:340-355). `visibility` 
 
 ## 10. Frameworks & entry points
 
-Rules with `language: "cpp"` (rules.rs; 27 since 0.14.0). Matching is per exact language, with no family sharing (frameworks/mod.rs:82-111), so the `c-*` rules do not apply to C++ files.
+Rules with `language: "cpp"` (27 since 0.14.0). Matching is per exact language, with no family sharing (frameworks/mod.rs:82-111), so the `c-*` rules do not apply to C++ files.
 
 | rule id | kind | node | trigger | evidence |
 | --- | --- | --- | --- | --- |
-| `cuda` | Lifecycle | true | attribute `__global__`, read from the declaration head by `cuda_qualifiers`; no import gate | rules.rs:6053; fixture f8: `saxpy` in `kern.cpp` gives `<framework-entry>::lifecycle::cuda::saxpy -> saxpy` (low `framework_entry:cuda`); test frameworks/mod.rs:3093 |
-| `aws-lambda` | Network | true | detect `aws/lambda-runtime/runtime.h` (system include); registrar `run_handler` (shape B, identifier argument) | rules.rs:10398; fixture f8: `<framework-entry>::network::aws-lambda::my_handler -> my_handler`; cgg/tests/frameworks.rs:1210 |
-| `gtest` | Test | true | detect `gtest`, `gmock`, `gtest/gtest.h`, `gmock/gmock.h`; methods `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `TYPED_TEST_P` (exact case) | rules.rs:16723; fixture `lang-docs/cpp/f2`: `<framework-entry>::test::gtest → TEST`, `→ TEST_F` |
-| `gtest-fixture` | Test | true | same detect; `SetUp`/`TearDown` and suite hooks of a class deriving from `testing::Test`/`TestWithParam` (`::testing::Test` read as `testing::Test`) | rules.rs:16745; fixture `lang-docs/cpp/f2`: `<framework-entry>::test::gtest-fixture → Fix::SetUp` |
-| `libfuzzer` | Test | true | a file defining `LLVMFuzzerTestOneInput` or its optional hooks (no detect inputs) | rules.rs:16789 |
-| `cpp-test-macros` | Test | true | detect doctest/Catch2 headers; **no matchers**. Bodies are callables `<MACRO>_at_<line>` since 0.14.0, but no entry is minted (gap text, rules.rs:16824) | rules.rs:16806; fixture (0.15.1): `TEST_CASE_at_9 → under_test` high, `TEST_CASE_at_9` a medium finding |
-| `cpp-runtime` | Lifecycle | false | detect `signal.h csignal stdlib.h cstdlib pthread.h setjmp.h stdio.h`; **no matchers**. A disclosure rule that points at `cpp-callbacks` and lists uncovered shapes | rules.rs:16829; fixture f8 `seen_no_rules: cpp-runtime` |
-| `cpp-callbacks` | Lifecycle | false (root marks only) | `detect_calls` and registrars `signal atexit at_quick_exit on_exit pthread_create pthread_once pthread_key_create qsort bsearch call_once`; only identifier arguments that name in-tree functions | rules.rs:8040-8073; fixture f8: `on_sig`, `on_exit_hook`, `thread_main`, `cmp` and `once_fn` are rooted as `framework-callback` with rule `cpp-callbacks:registrar` (5 root marks) |
-| `qt-widgets` | Lifecycle | false | base `QWidget`/`QObject`/… with methods `on_*` (auto-connected slots), `*Event` and model overrides | rules.rs:13822; fixture (0.15.1): `Win::paintEvent`, `Win::on_button_clicked` rooted `qt-widgets:base-type` |
-| `qtest` | Test | true | detect `QTest`/`QtTest`/`QSignalSpy`; base `QObject`; methods `initTestCase`, `test*`, `*_data`, `benchmark*` (`base_types_need_harness_file`) | rules.rs:13922; fixture (0.15.1): `<framework-entry>::test::qtest → TestX::testFoo` |
-| `boost-test` | Test | true | detect `boost/test`; methods `BOOST_*_TEST_CASE*` (exact case) | rules.rs:13949; fixture (0.15.1): `<framework-entry>::test::boost-test → BOOST_AUTO_TEST_CASE` |
-| `ztest` | Test | true | detect `zephyr/ztest.h`; attributes `ZTEST*` | rules.rs:13557 |
-| `ros2-rclcpp` | Lifecycle | false | base `LifecycleNode`/`Node`; methods `on_configure`, `on_activate`, … | rules.rs:13975 |
-| `behaviortree-cpp` | Lifecycle | false | detect `behaviortree_cpp`; node base types and their `tick`/`onStart`/… | rules.rs:14005 |
-| `behaviortree-register` | Lifecycle | false | method `BT_REGISTER_NODES` | rules.rs:14045 |
-| `juce` | Lifecycle | false | JUCE component/processor base types and their callbacks | rules.rs:14064 |
-| `juce-plugin` | Ffi | true | detect `JuceHeader.h`/`juce_audio_processors`; method `createPluginFilter` | rules.rs:14191 |
-| `grpc-cpp` | Network | true | detect `grpcpp`/`grpc++`/`*.grpc.pb.h`; base `*::Service`/`*::CallbackService`/`*::AsyncService` | rules.rs:14210; fixture (0.15.1): `<framework-entry>::network::grpc-cpp::GreeterServiceImpl::SayHello` |
-| `arduino` | Lifecycle | false | detect `Arduino.h`; free functions `setup`, `loop` | rules.rs:14229 |
-| `glib-signals`, `zephyr`, `redis-module` (Ffi), `sqlite-ext` (Ffi), `esp-idf`, `freertos`, `cmsis-vectors`, `stm32-hal` | as for C | as for C | the C twins' triggers (see `c.md` §10) | rules.rs:14514-14742 |
+| `cuda` | Lifecycle | true | attribute `__global__`, read from the declaration head by `cuda_qualifiers`; no import gate | fixture f8: `saxpy` in `kern.cpp` gives `<framework-entry>::lifecycle::cuda::saxpy -> saxpy` (low `framework_entry:cuda`); test frameworks/mod.rs:3093 |
+| `aws-lambda` | Network | true | detect `aws/lambda-runtime/runtime.h` (system include); registrar `run_handler` (shape B, identifier argument) | fixture f8: `<framework-entry>::network::aws-lambda::my_handler -> my_handler`; cgg/tests/frameworks.rs:1210 |
+| `gtest` | Test | true | detect `gtest`, `gmock`, `gtest/gtest.h`, `gmock/gmock.h`; methods `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `TYPED_TEST_P` (exact case) | fixture `lang-docs/cpp/f2`: `<framework-entry>::test::gtest → TEST`, `→ TEST_F` |
+| `gtest-fixture` | Test | true | same detect; `SetUp`/`TearDown` and suite hooks of a class deriving from `testing::Test`/`TestWithParam` (`::testing::Test` read as `testing::Test`) | fixture `lang-docs/cpp/f2`: `<framework-entry>::test::gtest-fixture → Fix::SetUp` |
+| `libfuzzer` | Test | true | a file defining `LLVMFuzzerTestOneInput` or its optional hooks (no detect inputs) | rules.rs |
+| `cpp-test-macros` | Test | true | detect doctest/Catch2 headers; **no matchers**. Bodies are callables `<MACRO>_at_<line>` since 0.14.0, but no entry is minted (gap text) | fixture (0.15.1): `TEST_CASE_at_9 → under_test` high, `TEST_CASE_at_9` a medium finding |
+| `cpp-runtime` | Lifecycle | false | detect `signal.h csignal stdlib.h cstdlib pthread.h setjmp.h stdio.h`; **no matchers**. A disclosure rule that points at `cpp-callbacks` and lists uncovered shapes | fixture f8 `seen_no_rules: cpp-runtime` |
+| `cpp-callbacks` | Lifecycle | false (root marks only) | `detect_calls` and registrars `signal atexit at_quick_exit on_exit pthread_create pthread_once pthread_key_create qsort bsearch call_once`; only identifier arguments that name in-tree functions | fixture f8: `on_sig`, `on_exit_hook`, `thread_main`, `cmp` and `once_fn` are rooted as `framework-callback` with rule `cpp-callbacks:registrar` (5 root marks) |
+| `qt-widgets` | Lifecycle | false | base `QWidget`/`QObject`/… with methods `on_*` (auto-connected slots), `*Event` and model overrides | fixture (0.15.1): `Win::paintEvent`, `Win::on_button_clicked` rooted `qt-widgets:base-type` |
+| `qtest` | Test | true | detect `QTest`/`QtTest`/`QSignalSpy`; base `QObject`; methods `initTestCase`, `test*`, `*_data`, `benchmark*` (`base_types_need_harness_file`) | fixture (0.15.1): `<framework-entry>::test::qtest → TestX::testFoo` |
+| `boost-test` | Test | true | detect `boost/test`; methods `BOOST_*_TEST_CASE*` (exact case) | fixture (0.15.1): `<framework-entry>::test::boost-test → BOOST_AUTO_TEST_CASE` |
+| `ztest` | Test | true | detect `zephyr/ztest.h`; attributes `ZTEST*` | rules.rs |
+| `ros2-rclcpp` | Lifecycle | false | base `LifecycleNode`/`Node`; methods `on_configure`, `on_activate`, … | rules.rs |
+| `behaviortree-cpp` | Lifecycle | false | detect `behaviortree_cpp`; node base types and their `tick`/`onStart`/… | rules.rs |
+| `behaviortree-register` | Lifecycle | false | method `BT_REGISTER_NODES` | rules.rs |
+| `juce` | Lifecycle | false | JUCE component/processor base types and their callbacks | rules.rs |
+| `juce-plugin` | Ffi | true | detect `JuceHeader.h`/`juce_audio_processors`; method `createPluginFilter` | rules.rs |
+| `grpc-cpp` | Network | true | detect `grpcpp`/`grpc++`/`*.grpc.pb.h`; base `*::Service`/`*::CallbackService`/`*::AsyncService` | fixture (0.15.1): `<framework-entry>::network::grpc-cpp::GreeterServiceImpl::SayHello` |
+| `arduino` | Lifecycle | false | detect `Arduino.h`; free functions `setup`, `loop` | rules.rs |
+| `glib-signals`, `zephyr`, `redis-module` (Ffi), `sqlite-ext` (Ffi), `esp-idf`, `freertos`, `cmsis-vectors`, `stm32-hal` | as for C | as for C | the C twins' triggers (see `c.md` §10) | rules.rs |
 
 **Helper tables:**
 
@@ -370,7 +370,7 @@ Rules with `language: "cpp"` (rules.rs; 27 since 0.14.0). Matching is per exact 
 
 **Built-in program entries:** `main`, plus `_start`, `WinMain`, `DllMain` and `Reset_Handler` (roots.rs:32).
 
-**Not covered** (all from the `cpp-runtime` gap text, rules.rs:16829, plus fixtures):
+**Not covered** (all from the `cpp-runtime` gap text, rules.rs, plus fixtures):
 
 - Qt `connect()` targets and `Q_INVOKABLE` methods. `qt-widgets` roots `on_*` auto-connected slots and event overrides (0.14.0), but fixture (0.15.1) `Win::onClick` (incoming only from dead `wire`) and `Win::invokable` are medium findings.
 - `std::thread`/`std::async`.
@@ -559,7 +559,7 @@ The CHANGELOG reports precision of 30/30 on sampled C++ high-promotion edges, an
 - **FFI:** no `extern "C"`/`JNIEXPORT`/`dllexport` attributes, so there are no export roots and no JNI, ctypes or pybind11 links (fixtures f9 and f10).
 - **Frameworks and tests:**
   - doctest/Catch2 are detected but have no matchers (`cpp-test-macros` gap prose): their bodies are callables but not entries;
-  - Qt `connect(...)` slots and `Q_INVOKABLE` (the `qt-widgets` rule roots `on_*` slots and Qt event overrides since 0.14.0), `__attribute__((constructor))`, `std::thread` and the other shapes in the `cpp-runtime` gap (rules.rs:16829) are not covered;
+  - Qt `connect(...)` slots and `Q_INVOKABLE` (the `qt-widgets` rule roots `on_*` slots and Qt event overrides since 0.14.0), `__attribute__((constructor))`, `std::thread` and the other shapes in the `cpp-runtime` gap are not covered;
   - there is no benchmark harness rule.
 - **Dead code:**
   - every finding is capped at medium (no visibility);

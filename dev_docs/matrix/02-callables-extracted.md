@@ -167,7 +167,7 @@ In this section, "doc" means `dev_docs/languages/<lang>.md` §02. Plugin paths a
   - `StaticMethod` from the keyword token (java.rs:236-247).
   - Ovl ✅: java is in `binds_same_name_set`.
   - Abstract and interface members are untagged (not in the grep).
-  - Lambdas and initializers are not callables (doc; `java-runtime` gap rules.rs:7144-7158).
+  - Lambdas and initializers are not callables (doc; `java-runtime` gap rules.rs).
   - Annotation elements are not extracted (java.rs:108-111).
 - **kotlin**:
   - Top-level functions in a package: **fx-a** gives `p.top` with kind `method` (kotlin.rs:327-333).
@@ -189,7 +189,7 @@ In this section, "doc" means `dev_docs/languages/<lang>.md` §02. Plugin paths a
   - **fx-a** (`namespace Acme.App;`) gives `Svc.Helper` with no namespace, and has no node for `operator +` or `implicit operator int`.
   - The accessor node is named `Svc.get` (csharp.rs:230-240).
   - Static ⬜: there is no `StaticMethod` in csharp.rs.
-  - Minimal-API lambdas: **fx-e** `app.MapGet("/", () => Helper())` produced only `Helper`, even though the `aspnet-minimal` rule lists `MapGet` as a registrar (rules-part-1.md, rules.rs:1178).
+  - Minimal-API lambdas: **fx-e** `app.MapGet("/", () => Helper())` produced only `Helper`, even though the `aspnet-minimal` rule lists `MapGet` as a registrar (rules-part-1.md).
 - **bash**: every node is a flat `FreeFunction` (bash.rs:87-112). Neither `eval`-defined functions nor the top level produce a node (doc).
 - **ruby**:
   - Fn: **fx-c** gives `top_helper` with kind `method`.
@@ -205,7 +205,7 @@ In this section, "doc" means `dev_docs/languages/<lang>.md` §02. Plugin paths a
 - **lua**: no scope is ever pushed (lua.rs:37, 54-60), so nested QNs are flat; `visibility` and `attributes` are empty (lua.rs:226-227, 247-248); metamethods are ordinary members (doc).
 - **php**:
   - Ctor ⬜: **fx-c** gives `Ctor::__construct` with kind `method`.
-  - Closures: **fx-c** `$f = function(){}` has no node. php.rs has no `anonymous_function` arm (doc), and the `laravel` rule registers `get/post/…` (rules.rs:1035).
+  - Closures: **fx-c** `$f = function(){}` has no node. php.rs has no `anonymous_function` arm (doc), and the `laravel` rule registers `get/post/…`.
   - ModQN ⬜: the namespace lives only in `PhpIndex` (libscope.rs:2010-2050).
   - Vis ⬜: empty (php.rs:239).
   - Decl 🟡: interface and abstract members are extracted untagged.
@@ -257,7 +257,7 @@ In this section, "doc" means `dev_docs/languages/<lang>.md` §02. Plugin paths a
 - **erlang**: one node per clause, grouped (erlang.rs:104-107, 191-217; `is_clause_language`). The doc reports that `-callback`, `-spec`, funs and `?MKFUN` produce no node (fixtures f6, f8).
 - **fortran**:
   - Module-prefix leak: **fx-d** gives `m1::after_mod` (fortran.rs:99-110; nothing resets it).
-  - Kind 🟡: PROGRAM, SUBROUTINE and FUNCTION are indistinguishable (rules.rs:6763 gap).
+  - Kind 🟡: PROGRAM, SUBROUTINE and FUNCTION are indistinguishable.
 - **clojure**:
   - **fx-d** gives `app.util/^:private hidden`, from `named_child(1)` taken verbatim (clojure.rs:216-217).
   - **fx-d** gives `app.util/Speaker` only; its member `speak` is not a node.
@@ -284,7 +284,7 @@ In this section, "doc" means `dev_docs/languages/<lang>.md` §02. Plugin paths a
   - Ovl ✅: in `binds_same_name_set`.
 - **starlark**: def only, bare QN (starlark.rs:82-108); lambdas and `rule()` results are not callables (doc).
 - **cmake**: `function` and `macro` both become `FreeFunction` with no tag (cmake.rs:58-67, 111-123).
-- **nix**: only a `binding` whose value is a `function_expression` counts (nix.rs:73-76), so the file lambda is not a node (`nix` gap, rules.rs:6692).
+- **nix**: only a `binding` whose value is a `function_expression` counts (nix.rs:73-76), so the file lambda is not a node (`nix` gap).
 - **verilog**: **fx-d** gives the owner-less `run` from an SV `class Base` (verilog.rs:58-64; only `module_declaration` pushes scope). Attr 🟡: only the `module`/`task`/`function` tags (verilog.rs:88-157).
 - **vhdl**:
   - Operator designators return early (vhdl.rs:220-226).
@@ -322,7 +322,7 @@ The gaps are ranked by impact: how many call edges or dead-code verdicts they co
    - Effort: S–M (add a `field_definition`/`public_field_definition` arm that reuses `try_record_named_fn`).
 2. *Fixed for PHP, Lua, Julia and Bash (0.14.0) and Kotlin trailing lambdas (0.15.1); Swift has had `Lambda.run` since 0.11.1. Still missing at 0.15.1: C# minimal APIs (fx15:m02b `p.cs`: `app.MapGet("/", () => Helper())` gives no node, `Helper` is `no-enclosing-callable`), Swift Vapor route closures and Dart shelf (fx15:m02b `s.dart`: the call binds to the enclosing `main`). The 0.11.0 finding follows.* **Inline route-handler synthesis exists only in JS/TS, Go, Ruby, Perl, Elixir and Clojure.**
    - Gap: PHP (Laravel `Route::get('/x', function(){})`), C# minimal APIs (`app.MapGet("/", () => …)`), Kotlin (Ktor `get("/x") { }`), Swift (Vapor), Dart (shelf) and Lua all have a registrar-style rule, or a documented gap, but get no `handler_at_` node.
-   - Evidence (0.11.0): `grep -ln handler_at_ plugins/*.rs` returned six files (twelve at 0.15.1); **fx-e** (C# `MapGet` lambda gives no node); php doc §02 fixture p2; the `aspnet-minimal` registrars at rules.rs:1178 and `laravel` at rules.rs:1035 (rules-part-1.md); the `ktor` gap at rules.rs:2346 ("no named callable for a route to attach to").
+   - Evidence (0.11.0): `grep -ln handler_at_ plugins/*.rs` returned six files (twelve at 0.15.1); **fx-e** (C# `MapGet` lambda gives no node); php doc §02 fixture p2; the `aspnet-minimal` and `laravel` registrars (rules-part-1.md); the `ktor` gap at rules.rs ("no named callable for a route to attach to").
    - Effort: M per language (port `extract_inline_handler` from javascript.rs:1268-1340 / go.rs:234-271).
 3. *Fixed in 0.11.1 for Java, Kotlin, C#, Go, PHP, Groovy, Solidity, Objective-C, C++, Fortran and Rust (fixtures m02/{java,kt,cs,go,php,cpp,rs,abs2}); Elixir `@callback` is still not a node at 0.15.1 (fx15:m02 `e.ex`).* **Abstract and interface members are not tagged `abstract` in Java, Kotlin, C#, Go, PHP, Groovy, Solidity, Objective-C, C++, Fortran and Elixir, while TS, Swift, Scala and Dart are tagged.**
    - Gap: the duck-typed fan-out narrowing ("drop declarations when a concrete candidate survives") therefore never fires for them.

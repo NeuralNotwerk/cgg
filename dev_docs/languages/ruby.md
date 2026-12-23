@@ -105,7 +105,7 @@ Not supported or partial:
 - **`modules.rs` (`ModuleIndex`) has no Ruby support**, so there is no `not-in-imported-module` refusal. CHANGELOG line 1350 lists "Ruby `require`" as not covered by WS14.
 - **`libscope.rs`** has no Ruby support.
 - **`FileFacts::packages`** is never written. There is no Gemfile or gemspec manifest reading: `manifest.rs` is not used by `ruby.rs`.
-- **`load 'x.rb'`, `autoload :X, 'x'`, `Bundler.require` and `require` with a non-literal argument** are not import records. Only the receiver-less literal `require`/`require_relative` is (`ruby.rs:360`). The padrino `gap` text (`rules.rs:2838`) notes the `Bundler.require` consequence.
+- **`load 'x.rb'`, `autoload :X, 'x'`, `Bundler.require` and `require` with a non-literal argument** are not import records. Only the receiver-less literal `require`/`require_relative` is (`ruby.rs:360`). The padrino `gap` text notes the `Bundler.require` consequence.
 - **Zeitwerk constant-to-file mapping** is not modelled.
 - **No aliases or re-exports**: `ImportRecord::alias` is always empty (`ruby.rs:375`).
 
@@ -189,32 +189,32 @@ Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "ruby"` 
 
 | rule id (line) | kind | trigger | node |
 |---|---|---|---|
-| `rails` (5421) | network | detect imports `rails`, `action_controller`, `actionpack`, or paths `config/routes.rb`, `app/controllers/`. Registrars `get post put patch delete root match resources resource namespace scope`, with `string_targets: true` so `'photos#index'` decodes to `PhotosController#index` (`crates/cgg-resolve/src/frameworks/mod.rs:1910-1924`). Base types `ApplicationController`, `ActionController::Base`, `ActionController::API` combined with methods `index show new edit create update destroy`. | yes |
-| `sinatra` (5460) | network | import `sinatra`; registrars `get post put patch delete options head`. The trailing `do … end` block becomes a `handler_at_<line>` closure (`ruby.rs:416-478`, `registrar.rs:238-247`). | yes |
-| `grape` (5477) | network | import `grape`; registrars `get post put patch delete route` | yes |
-| `sidekiq` (5494) | queue | import `sidekiq` or paths `app/workers/`, `app/jobs/`. Base types `Sidekiq::Job`, `Sidekiq::Worker`, `ApplicationJob`, `ActiveJob::Base` (an `include` counts as a base), method `perform`. | yes |
-| `hanami` (7897) | network | import `hanami`; no matchers (gap text only) | yes, but enumerates nothing |
-| `roda` (7914) | network | import `roda`; no matchers (gap) | yes, but enumerates nothing |
-| `padrino` (7931) | network | imports `padrino*`, path `config/apps.rb`; no matchers (gap) | yes, but enumerates nothing |
-| `rake` (7956) | cli | import `rake`; no matchers (gap) | yes, but enumerates nothing |
-| `aws-lambda` (10432) | network | imports `aws_lambda_ric`, `aws-xray-sdk`, `aws-sdk-*` (9 listed); method `lambda_handler`. Since 0.15.0 handlers named in SAM/CloudFormation/`serverless.yml` with a `ruby*` runtime bind `file.method` as `aws-sam`/`aws-cloudformation`/`serverless` entries (`frameworks::deploy`) | yes |
-| `gcp-functions` (10467) | network | import `functions_framework`; registrars `http`, `cloud_event`, `typed` (inline block handler) | yes |
-| `minitest` (15536) | test | see section 11 | yes |
-| `rspec` (15566) | test | gap only | — |
-| `rails-callbacks` (26248) | lifecycle | imports `rails`, `active_record`, `activesupport`, `active_job`, …; 37 registrars (`before_save`, `after_commit`, `before_action`, `around_perform`, `rescue_from`, …), `string_targets: true`, so the symbol arguments name the handler | no (root mark only) |
-| `actioncable` (26313) | network | imports `rails`, `action_cable`, `actioncable`, `actionpack`; base types `ApplicationCable::Channel`, `ActionCable::Channel::Base`, `ApplicationCable::Connection`, `ActionCable::Connection::Base`; no methods, so every member matches | yes |
-| `rack` (26335) | network | import `rack`; no matchers (gap: `call(env)` is too common, and `config.ru` is not parsed) | no |
-| `puma` (26352) | lifecycle | import `puma`, path `config/puma.rb`; no matchers (gap) | no |
-| `sidekiq-lifecycle` (26370) | lifecycle | import `sidekiq`; no matchers (gap) | no |
-| `ar-migration` (26389) | lifecycle | `rails`/`active_record`, path `db/migrate/`; base `ActiveRecord::Migration`, methods `change up down` | no (root mark) |
-| `pundit` (26409) | lifecycle | `pundit`/`action_policy`, path `app/policies/`; bases `ApplicationPolicy`/`ActionPolicy::Base`…, methods `*?`, `resolve` | no (root mark) |
-| `graphql-ruby` (26433) | network | `graphql`, path `app/graphql/`; `GraphQL::Schema::Object`… bases (field coordinates routed since 0.15.1) | yes |
-| `thor` (26459) | cli | `thor`, `rails/generators`; bases `Thor`, `Rails::Generators::Base`… | yes |
-| `active-model-validators` (26483) | lifecycle | `rails`/`active_model`, path `app/validators/`; `ActiveModel::EachValidator`/`Validator`, `validate_each`/`validate` | no (root mark) |
-| `view-component` (26503) | lifecycle | `view_component`/`phlex`, path `app/components/`; ViewComponent/Phlex bases | no (root mark) |
-| `ruby-llm` (26530) | tool | `ruby_llm`; base `RubyLLM::Tool`, method `execute` | yes |
-| `mcp-ruby` (26549) | tool | `mcp`; registrars `define_tool`, `define_prompt`, `resources_read_handler`; bases `MCP::Tool`/`MCP::Prompt`, methods `call`/`template` | yes |
-| `active-model-serializers` (26566) | lifecycle | `active_model_serializers`, path `app/serializers/`; base `ActiveModel::Serializer` | no (root mark) |
+| `rails` | network | detect imports `rails`, `action_controller`, `actionpack`, or paths `config/routes.rb`, `app/controllers/`. Registrars `get post put patch delete root match resources resource namespace scope`, with `string_targets: true` so `'photos#index'` decodes to `PhotosController#index` (`crates/cgg-resolve/src/frameworks/mod.rs:1910-1924`). Base types `ApplicationController`, `ActionController::Base`, `ActionController::API` combined with methods `index show new edit create update destroy`. | yes |
+| `sinatra` | network | import `sinatra`; registrars `get post put patch delete options head`. The trailing `do … end` block becomes a `handler_at_<line>` closure (`ruby.rs:416-478`, `registrar.rs:238-247`). | yes |
+| `grape` | network | import `grape`; registrars `get post put patch delete route` | yes |
+| `sidekiq` | queue | import `sidekiq` or paths `app/workers/`, `app/jobs/`. Base types `Sidekiq::Job`, `Sidekiq::Worker`, `ApplicationJob`, `ActiveJob::Base` (an `include` counts as a base), method `perform`. | yes |
+| `hanami` | network | import `hanami`; no matchers (gap text only) | yes, but enumerates nothing |
+| `roda` | network | import `roda`; no matchers (gap) | yes, but enumerates nothing |
+| `padrino` | network | imports `padrino*`, path `config/apps.rb`; no matchers (gap) | yes, but enumerates nothing |
+| `rake` | cli | import `rake`; no matchers (gap) | yes, but enumerates nothing |
+| `aws-lambda` | network | imports `aws_lambda_ric`, `aws-xray-sdk`, `aws-sdk-*` (9 listed); method `lambda_handler`. Since 0.15.0 handlers named in SAM/CloudFormation/`serverless.yml` with a `ruby*` runtime bind `file.method` as `aws-sam`/`aws-cloudformation`/`serverless` entries (`frameworks::deploy`) | yes |
+| `gcp-functions` | network | import `functions_framework`; registrars `http`, `cloud_event`, `typed` (inline block handler) | yes |
+| `minitest` | test | see section 11 | yes |
+| `rspec` | test | gap only | — |
+| `rails-callbacks` | lifecycle | imports `rails`, `active_record`, `activesupport`, `active_job`, …; 37 registrars (`before_save`, `after_commit`, `before_action`, `around_perform`, `rescue_from`, …), `string_targets: true`, so the symbol arguments name the handler | no (root mark only) |
+| `actioncable` | network | imports `rails`, `action_cable`, `actioncable`, `actionpack`; base types `ApplicationCable::Channel`, `ActionCable::Channel::Base`, `ApplicationCable::Connection`, `ActionCable::Connection::Base`; no methods, so every member matches | yes |
+| `rack` | network | import `rack`; no matchers (gap: `call(env)` is too common, and `config.ru` is not parsed) | no |
+| `puma` | lifecycle | import `puma`, path `config/puma.rb`; no matchers (gap) | no |
+| `sidekiq-lifecycle` | lifecycle | import `sidekiq`; no matchers (gap) | no |
+| `ar-migration` | lifecycle | `rails`/`active_record`, path `db/migrate/`; base `ActiveRecord::Migration`, methods `change up down` | no (root mark) |
+| `pundit` | lifecycle | `pundit`/`action_policy`, path `app/policies/`; bases `ApplicationPolicy`/`ActionPolicy::Base`…, methods `*?`, `resolve` | no (root mark) |
+| `graphql-ruby` | network | `graphql`, path `app/graphql/`; `GraphQL::Schema::Object`… bases (field coordinates routed since 0.15.1) | yes |
+| `thor` | cli | `thor`, `rails/generators`; bases `Thor`, `Rails::Generators::Base`… | yes |
+| `active-model-validators` | lifecycle | `rails`/`active_model`, path `app/validators/`; `ActiveModel::EachValidator`/`Validator`, `validate_each`/`validate` | no (root mark) |
+| `view-component` | lifecycle | `view_component`/`phlex`, path `app/components/`; ViewComponent/Phlex bases | no (root mark) |
+| `ruby-llm` | tool | `ruby_llm`; base `RubyLLM::Tool`, method `execute` | yes |
+| `mcp-ruby` | tool | `mcp`; registrars `define_tool`, `define_prompt`, `resources_read_handler`; bases `MCP::Tool`/`MCP::Prompt`, methods `call`/`template` | yes |
+| `active-model-serializers` | lifecycle | `active_model_serializers`, path `app/serializers/`; base `ActiveModel::Serializer` | no (root mark) |
 
 Confirmed in fixtures:
 
@@ -224,7 +224,7 @@ Confirmed in fixtures:
 - **`sinatra`, `grape`, `aws-lambda` and `minitest`** all fired in fixture `fw`.
 - **`gcp-functions`**: `crates/cgg/tests/frameworks.rs` CLOUD_CASES `gcp-functions/ruby`, with expected `gcp-functions::http('hello')`. **`aws-lambda`**: CLOUD_CASES `aws-lambda/ruby`.
 
-Helper tables: `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`, `self_module_markers_for` and `detect_calls_for` have no Ruby entries (`rules.rs:27660-28468`). Ruby appears in `TEST_CLASS_MEMBERS_ARE_ROOTS`, `LEXICAL_CONSTANT_LANGS` (a bare base resolves through the enclosing modules) and `RUBY_SYMBOL_CALLBACK_VERBS` (`validate`).
+Helper tables: `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`, `self_module_markers_for` and `detect_calls_for` have no Ruby entries. Ruby appears in `TEST_CLASS_MEMBERS_ARE_ROOTS`, `LEXICAL_CONSTANT_LANGS` (a bare base resolves through the enclosing modules) and `RUBY_SYMBOL_CALLBACK_VERBS` (`validate`).
 
 Not supported or partial:
 
@@ -239,15 +239,15 @@ Not supported or partial:
 
 Supported:
 
-- **`minitest`** (kind `test`, `rules.rs:15564`) is triggered by base type, not annotation. The bases are `Minitest::Test`, `Minitest::Spec`, `Test::Unit::TestCase`, `TestCase`, `ActiveSupport::TestCase` and `ActionDispatch::IntegrationTest`, with method patterns `test_*`, `setup`, `teardown`, `before_setup` and `after_teardown`. It mints one node, `<framework-entry>::test::minitest`, with entry edges to each case (fixture `fw`).
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** includes `ruby` (`rules.rs:27971`). The other members of a test class become test root marks without a node (`frameworks/mod.rs:898-906`). Fixture `fw`: `ThingTest::support_helper` and `::not_a_test` were rooted as `test:minitest:base-type`. Fixture `p7`: `AsTest::used_in_dsl` was rooted under `ActiveSupport::TestCase`.
+- **`minitest`** (kind `test`, `rules.rs`) is triggered by base type, not annotation. The bases are `Minitest::Test`, `Minitest::Spec`, `Test::Unit::TestCase`, `TestCase`, `ActiveSupport::TestCase` and `ActionDispatch::IntegrationTest`, with method patterns `test_*`, `setup`, `teardown`, `before_setup` and `after_teardown`. It mints one node, `<framework-entry>::test::minitest`, with entry edges to each case (fixture `fw`).
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** includes `ruby`. The other members of a test class become test root marks without a node (`frameworks/mod.rs:898-906`). Fixture `fw`: `ThingTest::support_helper` and `::not_a_test` were rooted as `test:minitest:base-type`. Fixture `p7`: `AsTest::used_in_dsl` was rooted under `ActiveSupport::TestCase`.
 - **Built-in name rule** `is_test_name("ruby", n) = n.starts_with("test_")` (`crates/cgg-resolve/src/deadcode/roots.rs:985`) applies in any file. Fixture `p7`: `Gen::test_named_outside` in non-test `misc.rb` was a `TestEntry` root.
 - **Test-file classification**: `*_spec.rb` and `*_test.rb` (`crates/cgg-core/src/testfile.rs:105`). Findings in test scope are hidden unless `--include-tests` is passed (fixture `fw`: `spec_util` was not reported).
 - **`--no-test-entries`** applies generically.
 
 Not supported:
 
-- **RSpec**: `it`/`describe`/`let`/`before` blocks are not enumerated. Only the `gap` text is reported (`rules.rs:15594`, fixture `fw`: "seen, no rules").
+- **RSpec**: `it`/`describe`/`let`/`before` blocks are not enumerated. Only the `gap` text is reported (fixture `fw`: "seen, no rules").
 - **ActiveSupport `test "name" do … end` DSL** blocks are anonymous. Their calls are attributed to no callable, and the methods they call are kept live only by the class-member root mark (fixture `p7`).
 - **Cucumber step definitions, Minitest::Spec `it` blocks and benchmark-ips**: no rules.
 
@@ -350,7 +350,7 @@ Bugs and gaps found while cataloguing (fixtures in the scratch directory):
 Documented elsewhere:
 
 - **CHANGELOG** 0.11.0 ("Not covered (WS14): … Ruby `require`"); `require` copies are handled since 0.11.1 WS19.
-- **Rule `gap` strings** for `hanami`, `roda`, `padrino`, `rake`, `rspec`, `rack`, `puma` and `sidekiq-lifecycle` (`rules.rs:7925`, `7914`, `7931`, `7956`, `15566`, `26335`, `26352`, `26370` at 0.15.1).
+- **Rule `gap` strings** for `hanami`, `roda`, `padrino`, `rake`, `rspec`, `rack`, `puma` and `sidekiq-lifecycle`.
 - **No `#[ignore]` tests** for Ruby: `grep -rn "ignore" crates/cgg-lang/src/plugins/ruby.rs` finds none.
 - **Thin test coverage.** The plugin has 8 unit tests. Elsewhere there are 1 receiver test, 1 dynuse test, 1 intra-file test, 1 `resolve.rs` integration test and 3 framework integration tests, and there are no `.rb` fixture files under `crates/`.
 

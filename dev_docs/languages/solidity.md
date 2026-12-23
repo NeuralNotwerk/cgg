@@ -29,7 +29,7 @@ Solidity-specific resolution lives in five places:
   - step 4e, `using … for` (6811-6840).
 - `cgg-resolve/src/intra_file.rs`: `binds_same_name_set` (827-850).
 - `cgg-resolve/src/frameworks/mod.rs`: `match_visibility` (1639-1685).
-- `cgg-core/src/frameworks/rules.rs`: the `solidity-public` rule (6066), the `chainlink` rule (6093) and `visibility_entries_for` (27654).
+- `cgg-core/src/frameworks/rules.rs`: the `solidity-public` rule, the `chainlink` rule and `visibility_entries_for` (27654).
 - `cgg-resolve/src/dispatch.rs`: Solidity in `INHERITANCE_LANGS` (156, since 0.14.0) and `ARITY_OVERRIDE_LANGS` (431, since 0.16.1); `cgg-resolve/src/class_scope.rs` places its bases (module space, since 0.16.1).
 
 Fixtures are under `<scratch>/parity/solidity/` (f1 … f9). Each was run with `target/release/cgg` 0.11.0 as `-t json -o out.json`, and dumped with `show.py` in that directory. Runs that needed exit nodes added `--include-external`.
@@ -201,13 +201,13 @@ Not supported:
 
 Rules that apply to Solidity:
 
-- **`solidity-public`**, kind `TrustKind::Public` (`public` in output), `node: true` (rules.rs:6094).
-  - **Trigger**: a definition whose native `visibility` string is `public` or `external` (`visibility_entries_for`, rules.rs:27682), matched case-insensitively by `match_visibility` (frameworks/mod.rs).
-  - It has no detect gate, no attributes, no registrars, no base types and no methods. It is whitelisted as marker-only in `every_rule_is_either_detectable_or_a_declared_gap` (rules.rs:28558).
+- **`solidity-public`**, kind `TrustKind::Public` (`public` in output), `node: true`.
+  - **Trigger**: a definition whose native `visibility` string is `public` or `external` (`visibility_entries_for`), matched case-insensitively by `match_visibility` (frameworks/mod.rs).
+  - It has no detect gate, no attributes, no registrars, no base types and no methods. It is whitelisted as marker-only in `every_rule_is_either_detectable_or_a_declared_gap`.
   - **Output**: one synthetic node `<framework-entry>::public::solidity-public::<name>` per simple name, with an `entry` edge at `low` to every matching definition. Interface members are included: fixture f1 has `transfer` pointing at both `IToken.transfer` and `Token.transfer`. Evidence string: "`external` visibility".
   - **Test**: `solidity_visibility_is_the_trust_boundary` (cgg/tests/frameworks.rs:1406). `public` and `external` are entries; `internal` and `private` are not.
   - **Benchmark claim**: `solidity-openzeppelin` APPS entry (scripts/benchmark.sh:173). An old CHANGELOG entry records 1,495 entries on OpenZeppelin and a 37% drop in dead-code false positives (not re-measured).
-- **`chainlink`** (since 0.14.0), kind `TrustKind::Network`, `node: true` (rules.rs:6121). Detected by an `@chainlink` import; the oracle/CCIP/Functions callbacks `fulfillRandomWords`, `fulfillRandomness`, `_ccipReceive` and `fulfillRequest` are entries even when `internal`. Test in cgg/tests/frameworks.rs (`expect: "chainlink (network, 1 entry)"`); benchmark app `app-frankencoin-chainlink`. Audit fixture `sol/f8` (0.15.1): `<framework-entry>::network::chainlink::C.fulfillRandomWords` on an `internal override`.
+- **`chainlink`** (since 0.14.0), kind `TrustKind::Network`, `node: true`. Detected by an `@chainlink` import; the oracle/CCIP/Functions callbacks `fulfillRandomWords`, `fulfillRandomness`, `_ccipReceive` and `fulfillRequest` are entries even when `internal`. Test in cgg/tests/frameworks.rs (`expect: "chainlink (network, 1 entry)"`); benchmark app `app-frankencoin-chainlink`. Audit fixture `sol/f8` (0.15.1): `<framework-entry>::network::chainlink::C.fulfillRandomWords` on an `internal override`.
 - **Stale comment**: frameworks/mod.rs:3924-3925 says Solidity "leaves the latter [`vis`] `Unknown`". solidity.rs:212-222 has populated `vis` since that note was written.
 - **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `observer_types` and registrar verbs**: none for Solidity (every `RuleSpec` carries one `language`, and only the two rules above name `solidity`; grep of rules.rs).
 - **Not modelled**:
@@ -221,7 +221,7 @@ Rules that apply to Solidity:
 
 - **No test harness rules** (no `kind: test` rule with a Solidity language; grep of rules.rs for `foundry`, `forge` and `hardhat` finds nothing). Foundry `function test_x() public`, `testFuzz_*`, `invariant_*` and `setUp()` are rooted through `solidity-public`, because they are public; `test_*` names are also `builtin:test-name` roots (the generic `is_test_name` arm, `deadcode/roots.rs:1278`). No harness node. Audit fixture `sol/f7` (0.15.1): `BoxTest.test_set` root `test-entry` / `builtin:test-name`, `root_rules_active: ["builtin:test-name","framework:entry-node"]`; `testFuzz_x`, `invariant_*` and `setUp` match no name rule.
 - **Test-file classification**: since 0.11.1 (WS20) `classify_test_file` has a Solidity arm, `*.t.sol` (`crates/cgg-core/src/testfile.rs:51`). Fixture (2026-11-25, `lang-docs/solidity/a`): `test/Box.t.sol` has `test_role: "file-name"`. Fixture f7: the `internal` `BoxTest.helperT` in `test/Box.t.sol` is reported only with `--include-tests`.
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** is `["python", "php", "ruby"]` (rules.rs:27971); Solidity is not in it.
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** is `["python", "php", "ruby"]`; Solidity is not in it.
 - **`test_defs` signal**: not declared (solidity.rs:21-26).
 
 ## 12. Dead-code analysis

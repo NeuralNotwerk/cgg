@@ -322,47 +322,47 @@ There are 63 rules with `language: "csharp"` (rules.rs, 0.15.1). The table lists
 
 | Rule id (rules.rs line) | Kind | Node | Detect (import prefix) | Trigger |
 | --- | --- | --- | --- | --- |
-| `aspnet-mvc` (1153) | network | N | `Microsoft.AspNetCore.Mvc`, `Microsoft.AspNetCore`, `System.Web.Mvc`, `System.Web.Http` | attributes `HttpGet/HttpPost/HttpPut/HttpDelete/HttpPatch/HttpHead/HttpOptions/Route`; bases `Controller`, `ControllerBase`, `PageModel`, `ApiController`, `AsyncController`; every public instance method of a matched class is an entry except `[NonAction]` and `Dispose` (`public_members_are_entries`, 0.15.0) |
-| `aspnet-minimal` (1179) | network | N | `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore` | registrars `MapGet/MapPost/MapPut/MapDelete/MapPatch/MapMethods/MapGroup/MapHub` (handler in argument position) |
-| `dotnet-hosting` (1205) | lifecycle | R | `Microsoft.Extensions.Hosting` | bases `BackgroundService`, `IHostedService`; methods `ExecuteAsync`, `StartAsync`, `StopAsync` |
-| `quartz` (1222) | schedule | N | `Quartz` | base `IJob`, method `Execute` |
-| `masstransit` (1239) | queue | N | `MassTransit` | base `IConsumer`, method `Consume` |
-| `blazor` (1256) | network | N | `Microsoft.AspNetCore.Components` | no matchers. Gap: the `@page` route is in markup |
-| `azure-functions` (2496) | network | N | `Microsoft.Azure.Functions.Worker`, `Microsoft.Azure.WebJobs` | attributes `Function`, `FunctionName`. Gap: trigger kind is on the first parameter and not read; every entry is `network` |
-| `wcf` (2544) | network | N | `System.ServiceModel`, `CoreWCF` | no matchers. Gap: `[OperationContract]` through `[ServiceContract]` interfaces |
-| `grpc-dotnet` (2561) | network | N | `Grpc.Core`, `Grpc.AspNetCore`, `Grpc.Net.Client` | base `$.$Base` (nested-base pattern, `Greeter.GreeterBase`; 0.14.0). No gap |
-| `xunit` (2578) | test | N | `Xunit` | attributes `Fact`, `Theory` (the gap text says the runner-built class, fixtures and `IAsyncLifetime` are not covered) |
-| `nunit` (2595) | test | N | `NUnit.Framework`, `NUnitLite` | no matchers. Gap: `[ValueSource]`, `[SetUpFixture]` |
-| `nunit-runner` (2614) | test | N | `NUnit.Framework` | attributes `Test/TestCase/TestCaseSource/Theory/SetUp/TearDown/OneTimeSetUp/OneTimeTearDown`; member sources `TestCaseSource`, `ValueSource` (type member `GetEnumerator`) (rules.rs:11766-11777) |
-| `xunit-data` (2643) | test | N | `Xunit` | member sources `MemberData`, `ClassData` (type member `GetEnumerator`) (rules.rs:11778-11789) |
-| `dotnet-serialization` (2661) | lifecycle | R | `System.Runtime.Serialization`, `Newtonsoft.Json` | attributes `OnDeserialized/OnDeserializing/OnSerialized/OnSerializing/OnError` |
-| `unity` (3931) | lifecycle | R | `UnityEngine`, `UnityEditor` | bases `MonoBehaviour/ScriptableObject/NetworkBehaviour/StateMachineBehaviour/EditorWindow/Editor/PropertyDrawer`; about 90 message methods (`Awake`, `Start`, `Update`, `OnTriggerEnter`, `OnGUI`, …) |
-| `aws-lambda` (4233) | network | N | `Amazon.Lambda` | attributes `LambdaFunction`, `LambdaStartup`; method `FunctionHandler`; any method whose last parameter (of at most two) is `ILambdaContext` (`parameter_types_for`). SAM/CloudFormation `Assembly::Ns.Class::Method` handlers are `aws-sam`/`aws-cloudformation` entries (0.15.0). Gap: handlers named only in `aws-lambda-tools-defaults.json` |
-| `gcp-functions` (4952) | network | N | `Google.Cloud.Functions` | bases `IHttpFunction/ICloudEventFunction/ITypedFunction`, method `HandleAsync` |
-| `mstest` (7564) | test | N | `Microsoft.VisualStudio.TestTools.UnitTesting` | attributes `TestMethod/DataTestMethod/TestInitialize/TestCleanup/ClassInitialize/ClassCleanup/AssemblyInitialize/AssemblyCleanup/DataRow/DynamicData/TestProperty` |
-| `csharp-disposable` (7596) | lifecycle | R | `System` | bases `IDisposable`, `IAsyncDisposable`; methods `Dispose`, `DisposeAsync` |
-| `csharp-runtime` (7613) | lifecycle | R | `System` | no matchers. Gap: event `+=`, finalizers, static constructors (rooted as `builtin:lifecycle` since 0.15.0; the gap text still lists them), serialization constructors, `Task.Run` lambdas, `Activator`/`GetMethod`/DI |
-| `unity-editor` (9328) | ui | N | `UnityEditor`, `UnityEngine` | attributes `MenuItem/ContextMenu/ContextMenuItem/DrawGizmo/InitializeOnLoadMethod/RuntimeInitializeOnLoadMethod/DidReloadScripts/PostProcessBuild/PostProcessScene/OnOpenAsset` |
-| `godot-rpc` (9358) | network | N | `Godot` | attribute `Rpc` |
-| `dotnet-ffi-export` (9379) | ffi | N | none (always on) | attributes `JSExport/UnmanagedCallersOnly/DllExport/ComRegisterFunction/ComUnregisterFunction` |
-| `benchmarkdotnet` (9403) | test | N | `BenchmarkDotNet` | attributes `Benchmark/GlobalSetup/GlobalCleanup/IterationSetup/IterationCleanup/ArgumentsSource/ParamsSource` |
-| `xaml` (9725) | ui | N | none | markup kind `xaml` (rules.rs:11843) |
-| `razor` (9744) | ui | N | none | markup kind `razor` (rules.rs:11844) |
-| `signalr` (10340) | network | N | `Microsoft.AspNetCore.SignalR` | bases `Hub`, `DynamicHub`, `HubWithPresence` |
-| `orleans` (10357) | network | N | `Orleans` | bases `Grain`, `IGrainWith*Key`, `IGrainObserver`, `GrainService`, call filters, `IRemindable`, … (15 bases) |
-| `hangfire` (10390) | queue | R | `Hangfire` | no matchers. Gap: jobs captured in `Expression<Action>` |
-| `mediatr` (10407) | lifecycle | R | `MediatR` | bases `IRequestHandler/INotificationHandler/IPipelineBehavior/…` (14); methods `Handle/HandleAsync/Process/Execute` |
-| `ef-core` (10439) | lifecycle | R | `Microsoft.EntityFrameworkCore` | bases `DbContext/IEntityTypeConfiguration/Migration/…interceptors…` (20); methods `OnModelCreating/OnConfiguring/Configure/SaveChanges/…` |
-| `maui` (10515) | lifecycle | R | `Microsoft.Maui` | no matchers. Gap text says `.xaml` is not parsed, which is stale now that the `xaml` rule reads sibling markup |
-| `wpf-winforms` (10532) | lifecycle | R | `System.Windows.Forms`, `System.Windows.Controls`, … | no matchers. Gap: `.Designer.cs` `+=` wiring and converters; the same stale `.xaml` statement |
-| `godot` (10864) | lifecycle | R | `Godot` | bases `Node`, `Node2D`, `Control`, … (about 50); Godot virtual methods (`_Ready`, `_Process`, …) |
-| `godot-signal` (10964) | lifecycle | N | `Godot` | markup kind `tscn` (rules.rs:11845). Gap: only the same-stem scene is read |
-| `monogame` (10981) | lifecycle | R | `Microsoft.Xna.Framework` | bases `Game/GameComponent/DrawableGameComponent/GameWindow`; methods `Initialize/LoadContent/Update/Draw/…` |
-| `avalonia` (11016) | lifecycle | R | `Avalonia` | bases `Application/Window/UserControl/Control/…/IValueConverter`; about 30 lifecycle overrides |
-| `avalonia-xaml` (11083) | lifecycle | N | `Avalonia.Markup`, `Avalonia.Controls` | no matchers. Gap text says `.axaml` is not parsed, which is stale for `Click=` (the `xaml` rule reads `.axaml`), but `Command=`/`{Binding}` remain invisible |
-| `mvvm-toolkit` (11100) | lifecycle | R | `CommunityToolkit.Mvvm` | attribute `RelayCommand` |
-| `blazor-lifecycle` (11117) | lifecycle | R | `Microsoft.AspNetCore.Components` | bases `ComponentBase/OwningComponentBase/LayoutComponentBase/InputBase/ErrorBoundaryBase`; methods `OnInitialized(Async)/OnParametersSet(Async)/OnAfterRender(Async)/SetParametersAsync/ShouldRender/BuildRenderTree/…` |
-| `blazor-jsinterop` (11153) | ffi | N | `Microsoft.JSInterop` | attribute `JSInvokable` |
+| `aspnet-mvc` | network | N | `Microsoft.AspNetCore.Mvc`, `Microsoft.AspNetCore`, `System.Web.Mvc`, `System.Web.Http` | attributes `HttpGet/HttpPost/HttpPut/HttpDelete/HttpPatch/HttpHead/HttpOptions/Route`; bases `Controller`, `ControllerBase`, `PageModel`, `ApiController`, `AsyncController`; every public instance method of a matched class is an entry except `[NonAction]` and `Dispose` (`public_members_are_entries`, 0.15.0) |
+| `aspnet-minimal` | network | N | `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore` | registrars `MapGet/MapPost/MapPut/MapDelete/MapPatch/MapMethods/MapGroup/MapHub` (handler in argument position) |
+| `dotnet-hosting` | lifecycle | R | `Microsoft.Extensions.Hosting` | bases `BackgroundService`, `IHostedService`; methods `ExecuteAsync`, `StartAsync`, `StopAsync` |
+| `quartz` | schedule | N | `Quartz` | base `IJob`, method `Execute` |
+| `masstransit` | queue | N | `MassTransit` | base `IConsumer`, method `Consume` |
+| `blazor` | network | N | `Microsoft.AspNetCore.Components` | no matchers. Gap: the `@page` route is in markup |
+| `azure-functions` | network | N | `Microsoft.Azure.Functions.Worker`, `Microsoft.Azure.WebJobs` | attributes `Function`, `FunctionName`. Gap: trigger kind is on the first parameter and not read; every entry is `network` |
+| `wcf` | network | N | `System.ServiceModel`, `CoreWCF` | no matchers. Gap: `[OperationContract]` through `[ServiceContract]` interfaces |
+| `grpc-dotnet` | network | N | `Grpc.Core`, `Grpc.AspNetCore`, `Grpc.Net.Client` | base `$.$Base` (nested-base pattern, `Greeter.GreeterBase`; 0.14.0). No gap |
+| `xunit` | test | N | `Xunit` | attributes `Fact`, `Theory` (the gap text says the runner-built class, fixtures and `IAsyncLifetime` are not covered) |
+| `nunit` | test | N | `NUnit.Framework`, `NUnitLite` | no matchers. Gap: `[ValueSource]`, `[SetUpFixture]` |
+| `nunit-runner` | test | N | `NUnit.Framework` | attributes `Test/TestCase/TestCaseSource/Theory/SetUp/TearDown/OneTimeSetUp/OneTimeTearDown`; member sources `TestCaseSource`, `ValueSource` (type member `GetEnumerator`) |
+| `xunit-data` | test | N | `Xunit` | member sources `MemberData`, `ClassData` (type member `GetEnumerator`) |
+| `dotnet-serialization` | lifecycle | R | `System.Runtime.Serialization`, `Newtonsoft.Json` | attributes `OnDeserialized/OnDeserializing/OnSerialized/OnSerializing/OnError` |
+| `unity` | lifecycle | R | `UnityEngine`, `UnityEditor` | bases `MonoBehaviour/ScriptableObject/NetworkBehaviour/StateMachineBehaviour/EditorWindow/Editor/PropertyDrawer`; about 90 message methods (`Awake`, `Start`, `Update`, `OnTriggerEnter`, `OnGUI`, …) |
+| `aws-lambda` | network | N | `Amazon.Lambda` | attributes `LambdaFunction`, `LambdaStartup`; method `FunctionHandler`; any method whose last parameter (of at most two) is `ILambdaContext` (`parameter_types_for`). SAM/CloudFormation `Assembly::Ns.Class::Method` handlers are `aws-sam`/`aws-cloudformation` entries (0.15.0). Gap: handlers named only in `aws-lambda-tools-defaults.json` |
+| `gcp-functions` | network | N | `Google.Cloud.Functions` | bases `IHttpFunction/ICloudEventFunction/ITypedFunction`, method `HandleAsync` |
+| `mstest` | test | N | `Microsoft.VisualStudio.TestTools.UnitTesting` | attributes `TestMethod/DataTestMethod/TestInitialize/TestCleanup/ClassInitialize/ClassCleanup/AssemblyInitialize/AssemblyCleanup/DataRow/DynamicData/TestProperty` |
+| `csharp-disposable` | lifecycle | R | `System` | bases `IDisposable`, `IAsyncDisposable`; methods `Dispose`, `DisposeAsync` |
+| `csharp-runtime` | lifecycle | R | `System` | no matchers. Gap: event `+=`, finalizers, static constructors (rooted as `builtin:lifecycle` since 0.15.0; the gap text still lists them), serialization constructors, `Task.Run` lambdas, `Activator`/`GetMethod`/DI |
+| `unity-editor` | ui | N | `UnityEditor`, `UnityEngine` | attributes `MenuItem/ContextMenu/ContextMenuItem/DrawGizmo/InitializeOnLoadMethod/RuntimeInitializeOnLoadMethod/DidReloadScripts/PostProcessBuild/PostProcessScene/OnOpenAsset` |
+| `godot-rpc` | network | N | `Godot` | attribute `Rpc` |
+| `dotnet-ffi-export` | ffi | N | none (always on) | attributes `JSExport/UnmanagedCallersOnly/DllExport/ComRegisterFunction/ComUnregisterFunction` |
+| `benchmarkdotnet` | test | N | `BenchmarkDotNet` | attributes `Benchmark/GlobalSetup/GlobalCleanup/IterationSetup/IterationCleanup/ArgumentsSource/ParamsSource` |
+| `xaml` | ui | N | none | markup kind `xaml` |
+| `razor` | ui | N | none | markup kind `razor` |
+| `signalr` | network | N | `Microsoft.AspNetCore.SignalR` | bases `Hub`, `DynamicHub`, `HubWithPresence` |
+| `orleans` | network | N | `Orleans` | bases `Grain`, `IGrainWith*Key`, `IGrainObserver`, `GrainService`, call filters, `IRemindable`, … (15 bases) |
+| `hangfire` | queue | R | `Hangfire` | no matchers. Gap: jobs captured in `Expression<Action>` |
+| `mediatr` | lifecycle | R | `MediatR` | bases `IRequestHandler/INotificationHandler/IPipelineBehavior/…` (14); methods `Handle/HandleAsync/Process/Execute` |
+| `ef-core` | lifecycle | R | `Microsoft.EntityFrameworkCore` | bases `DbContext/IEntityTypeConfiguration/Migration/…interceptors…` (20); methods `OnModelCreating/OnConfiguring/Configure/SaveChanges/…` |
+| `maui` | lifecycle | R | `Microsoft.Maui` | no matchers. Gap text says `.xaml` is not parsed, which is stale now that the `xaml` rule reads sibling markup |
+| `wpf-winforms` | lifecycle | R | `System.Windows.Forms`, `System.Windows.Controls`, … | no matchers. Gap: `.Designer.cs` `+=` wiring and converters; the same stale `.xaml` statement |
+| `godot` | lifecycle | R | `Godot` | bases `Node`, `Node2D`, `Control`, … (about 50); Godot virtual methods (`_Ready`, `_Process`, …) |
+| `godot-signal` | lifecycle | N | `Godot` | markup kind `tscn`. Gap: only the same-stem scene is read |
+| `monogame` | lifecycle | R | `Microsoft.Xna.Framework` | bases `Game/GameComponent/DrawableGameComponent/GameWindow`; methods `Initialize/LoadContent/Update/Draw/…` |
+| `avalonia` | lifecycle | R | `Avalonia` | bases `Application/Window/UserControl/Control/…/IValueConverter`; about 30 lifecycle overrides |
+| `avalonia-xaml` | lifecycle | N | `Avalonia.Markup`, `Avalonia.Controls` | no matchers. Gap text says `.axaml` is not parsed, which is stale for `Click=` (the `xaml` rule reads `.axaml`), but `Command=`/`{Binding}` remain invisible |
+| `mvvm-toolkit` | lifecycle | R | `CommunityToolkit.Mvvm` | attribute `RelayCommand` |
+| `blazor-lifecycle` | lifecycle | R | `Microsoft.AspNetCore.Components` | bases `ComponentBase/OwningComponentBase/LayoutComponentBase/InputBase/ErrorBoundaryBase`; methods `OnInitialized(Async)/OnParametersSet(Async)/OnAfterRender(Async)/SetParametersAsync/ShouldRender/BuildRenderTree/…` |
+| `blazor-jsinterop` | ffi | N | `Microsoft.JSInterop` | attribute `JSInvokable` |
 
 Fixture results:
 
@@ -376,11 +376,11 @@ Helper tables and their C# entries:
   - Test: `xunit_and_nunit_sources_follow_nameof_and_typeof` (frameworks/mod.rs:6720).
   - Fixture f2: `[MemberData(nameof(Data))]` rooted `XTests.Data`, and `[TestCaseSource(nameof(Cases))]` rooted `NTests.Cases`.
   - `[ValueSource]` sits on a parameter, and parameter attributes are not recorded (nunit gap; CHANGELOG.md:809).
-- **`signature_methods_for`**: no C# entries. Only `java-serialization` has any (rules.rs:11863-11894). C# deserialization constructors `(SerializationInfo, StreamingContext)` are not rooted (`csharp-runtime` gap).
+- **`signature_methods_for`**: no C# entries. Only `java-serialization` has any. C# deserialization constructors `(SerializationInfo, StreamingContext)` are not rooted (`csharp-runtime` gap).
 - **`container_attributes_for`**: no C# entries (Rust `impl` blocks only).
 - **`parameter_types_for`**: `aws-lambda` (`ILambdaContext` as last parameter).
 - **`public_members_are_entries`**: `aspnet-mvc` (public instance methods, minus `[NonAction]` and `Dispose` via `public_member_exclusions`).
-- **`markup_kinds_for`**: `xaml`, `razor`, `godot-signal` (rules.rs:11840-11847).
+- **`markup_kinds_for`**: `xaml`, `razor`, `godot-signal`.
 - **`visibility_entries_for`**: Solidity only. C# has none.
 - **`self_module_markers_for`**: JS/TS only.
 - **Registrar verbs**: `aspnet-minimal`'s `Map*` verbs, `signalr-client` (`On`), `mcp-csharp-sdk` (`WithCallToolHandler` and 10 more), `semantic-kernel` (`CreateFromMethod`, `CreateFunctionFromMethod`), `microsoft-agent-framework-workflows` (`BindExecutor`, `BindAsExecutor`) and `microsoft-extensions-ai` (`AIFunctionFactory.Create`). User verbs through `--registrar` reach C# through the generic `registrar::capture`.
@@ -389,7 +389,7 @@ Issues found while cataloguing:
 
 - ~~`aspnet-mvc` mints an entry for every method of a `Controller`/`ControllerBase` subclass, including `private` ones~~ (fixture f2, 0.13.3). Fixed in 0.15.0: only public instance methods are entered, minus `[NonAction]` and `Dispose` (`public_member_exclusions`). 0.15.1 audit fixture: private `UsersController.Unused` and `[NonAction] NotAct` get no entry; `Unused` is a high dead finding.
 - Lambdas passed to `MapPost` mint no entry (section 03).
-- The `maui`, `wpf-winforms` and `avalonia-xaml` gap texts still say `.xaml` is not parsed (rules.rs:10543, 10560, 11111), while `markup.rs` now reads sibling `.xaml`/`.axaml` for `Click=`-style events.
+- The `maui`, `wpf-winforms` and `avalonia-xaml` gap texts still say `.xaml` is not parsed, while `markup.rs` now reads sibling `.xaml`/`.axaml` for `Click=`-style events.
 
 ## 11. Test harness entries
 
@@ -409,7 +409,7 @@ Issues found while cataloguing:
   - A `.Tests` project-name directory does not count (fixture f7).
   - The capability table reports `"test_tagging": "none"` for C# (fixture f7 dead-code JSON `capabilities`).
 - **Name-only test rules**: no C# harness rule is name-only. All are attribute-based, so the "test file or importing the harness" gate (frameworks/mod.rs:2392) does not apply.
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** = `["python","php","ruby"]` (rules.rs:27971). C# is excluded, so test-class helpers are reportable. Fixture f2: `XTests.Orphan` sat in a test file and was not reported in production findings.
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** = `["python","php","ruby"]`. C# is excluded, so test-class helpers are reportable. Fixture f2: `XTests.Orphan` sat in a test file and was not reported in production findings.
 - **`--no-test-entries`** turns harness nodes into root marks (CLAUDE.md, generic).
 - **Not covered**:
   - xUnit test-class constructors and `IClassFixture<T>` fixture types (`xunit` gap)

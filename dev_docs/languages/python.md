@@ -86,7 +86,7 @@ Supported (`ref_from_call`, `python.rs:1058`; walker `python.rs:279-325`):
   - In `return`/`yield`/bare decorator/default parameter/comprehension body/`is` comparison, only when `ctx.reference_sites` is set: `capture_value_positions` (`python.rs:349-442`). Test `value_positions_are_value_refs`.
   - Each kind is kept only when scoped: a name the file defines or imports, `self.x`/`cls.x`, or an attribute of an imported module (`retain_scoped_value_refs`, `python.rs:1125`). Test `unscoped_value_positions_are_not_value_refs`.
   - Fixture f9 with `--reference-edges`: `reg(cb)`, `[cb]` and `sorted(key=cb)` each produce `top → cb` edges with via `reference`, at medium.
-- **Registrar arguments** (route/handler in argument position): `registrar::capture`, gated on the per-language verb list (`registrar_verbs_for`, `rules.rs:11957`), with the call context `recv.name` (`python.rs:280-299`). Fixture f12: Django `path("u/", views.list_users)` is recognised.
+- **Registrar arguments** (route/handler in argument position): `registrar::capture`, gated on the per-language verb list (`registrar_verbs_for`, `rules.rs`), with the call context `recv.name` (`python.rs:280-299`). Fixture f12: Django `path("u/", views.list_users)` is recognised.
 - **Unnameable callee** (subscript callee `ConfigAttribute[x](…)` or a call on any other expression): no reference is recorded, but argument value refs are still captured (`python.rs:301-310`).
 
 Not supported / partial:
@@ -135,7 +135,7 @@ Not supported / partial:
   - Split onto two lines, both were recognised.
   - The resolver's own import binding does split the comma list (`heads.rs:440-466`, `modules.rs:1526-1545`).
 - **`__all__ += […]` and `__all__.extend(…)`** are deliberately not read (`python.rs:1205-1210`).
-- **Packaging metadata** (`pyproject.toml`, `setup.cfg`, `setup.py` `entry_points`) is not read. The `py-setuptools-entrypoints` rule is a declared gap (`rules.rs:6928`).
+- **Packaging metadata** (`pyproject.toml`, `setup.cfg`, `setup.py` `entry_points`) is not read. The `py-setuptools-entrypoints` rule is a declared gap.
 - **Dynamic imports** `importlib.import_module("x")` and `__import__` create no edges. They are a dead-code `module-load` signal only (section 15).
 - **Bare call to a name that is never imported** is refused, not name-matched. Fixture (0.13.3, f4): `run()` in `a.py`, where only `b.py` defines `run`, is `candidates-in-other-files {candidates: 1}` (in 0.11.0 it bound at medium).
 - **Another file's nested `def`** is never a bare-name candidate (`cross_file::nested_function_ids`, WS33). Fixture f4: `inner()` in `b.py` against `a.outer.inner` is `candidates-in-other-files`.
@@ -254,7 +254,7 @@ Supported:
 - **Protobuf rpc → Python servicer**: `Greeter.SayHello → server.GreeterServicer.SayHello`, low, via `descriptor grpc`, when the owner or a declared base names the service (`_` ignored). Since 0.14.0, generated files, client/stub/mock/`Unimplemented*` classes and messages are never targets, and an owner named exactly like the service links only through a server base (`descriptor.rs:262-330`). A call through a stub (`helloworld_pb2_grpc.GreeterStub(ch).SayHello(…)`) is `dispatch` `low`, resolver `channel`, to the rpc (0.15.1). Fixture f10; 0.15.1 fixture `app.call_stub -> Greeter.SayHello`.
 - **OpenAPI `operationId` → Python handler** (0.14.0): a dotted `operationId` links to the Python callable of that qualified name (`descriptor:openapi`, `medium`), or one ending in it on segment boundaries over two or more segments (`low`); a bare one under `x-openapi-router-controller` is qualified by it (`descriptor.rs`). Fixture (0.15.1): `users.list_users -> users.list_users` medium, `users.items.get_items -> items.get_items` low.
 - **Client/server links** (0.15.1): requests/httpx calls to HTTP routes, gRPC stubs, queues (Celery `.delay`, RQ, Temporal, Kafka, …), Django signals `send` → `@receiver`, python-socketio; `dispatch` edges, `low`, resolver `channel` (CLAUDE.md, `frameworks::channels`).
-- **Rust `#[pymethods]` container**: `container_attributes_for("ffi-export","rust")` (`rules.rs:11798-11805`) roots the Rust side. The Python side gets nothing extra.
+- **Rust `#[pymethods]` container**: `container_attributes_for("ffi-export","rust")` roots the Rust side. The Python side gets nothing extra.
 
 Not supported / partial:
 
@@ -268,71 +268,71 @@ Not supported / partial:
 
 Every rule in `SPECS` with `language: "python"`, extracted from `crates/cgg-core/src/frameworks/rules.rs` by `rules.py` in the scratch directory. The table lists the 49 rules of the 0.11.0 audit in file order; the `line` column dates from then and has drifted. At 0.15.1 there are **98** `language: "python"` rules; the 49 added since are listed after the table. Format: id, kind (TrustKind), and trigger (`detect` import prefixes; then attrs = decorator keys, regs = registrar verbs, bases = base classes, methods = method names). "node:false" means root-mark only. "gap" means the rule only reports coverage.
 
-| line | id | kind | trigger |
-| --- | --- | --- | --- |
-| 94 | fastapi | network | detect `fastapi`. attrs get/post/put/delete/patch/head/options/route/api_route/websocket/middleware/exception_handler. regs add_api_route/add_route/add_websocket_route |
-| 124 | flask | network | detect `flask`. attrs route/get/post/put/delete/patch/errorhandler/before_request/after_request/teardown_request/websocket. regs add_url_rule. bases MethodView/Resource with methods HTTP_VERBS |
-| 153 | django | network | detect `django`, paths `urls.py`. attrs require_http_methods/api_view/login_required/csrf_exempt. regs path/re_path/url/register. bases View…ReadOnlyModelViewSet (12) with methods get/post/…/destroy |
-| 205 | django-admin | cli | detect `django.core.management`. bases BaseCommand/AppCommand/LabelCommand. methods handle/add_arguments |
-| 222 | celery | queue | detect `celery`. attrs task/shared_task/periodic_task/on_after_configure. bases Task. methods run |
-| 239 | click | cli | detect `click`, `typer`. attrs command/group/callback |
-| 256 | torch | lifecycle (node:false) | detect torch/pytorch_lightning/lightning. bases nn.Module/Module/LightningModule/Dataset/IterableDataset. methods forward/training_step/…/`__getitem__`/`__len__` |
-| 290 | kivy | lifecycle (node:false) | detect `kivy`. regs bind/fbind/schedule_once/schedule_interval. bases App/Widget/… (33). methods build + 43 on_*. observer_types*Property (14). handler_on_enclosing_owner = true |
-| 1484 | tornado | network | bases RequestHandler/WebSocketHandler with the 12 HTTP methods (enumerates since 0.15.0) |
-| 1501 | aiohttp | network | gap |
-| 1518 | sanic | network | gap |
-| 1535 | starlette | network | detect starlette.applications/endpoints. regs Route/WebSocketRoute/add_route/add_websocket_route. bases HTTPEndpoint/WebSocketEndpoint/BaseHTTPMiddleware (enumerates since 0.15.0) |
-| 1552 | bottle | network | gap |
-| 1569 | pyramid | network | gap |
-| 1586 | airflow | schedule | gap |
-| 1603 | prefect | schedule | gap |
-| 1620 | dagster | schedule | gap |
-| 1637 | streamlit | network | gap (no matchers) |
-| 1654 | gradio | network | gap |
-| 1671 | aws-lambda-powertools | network | attrs get/…/route/not_found/exception_handler/inject_lambda_context/capture_lambda_handler/log_metrics/batch_processor/async_batch_processor/event_source/event_parser/validator. regs process_partial_response(_async) |
-| 4043 | pydantic | lifecycle (node:false) | attrs model_validator/field_validator/validator/root_validator/field_serializer/model_serializer/computed_field/model_post_init. methods model_post_init |
-| 4078 | aws-lambda | network | detect aws_lambda_powertools/aws_lambda_typing/awslambdaric. methods lambda_handler |
-| 4260 | aws-cdk | network | detect aws_cdk. regs Function/DockerImageFunction/SingletonFunction/NodejsFunction/PythonFunction/GoFunction. string_targets |
-| 4378 | azure-functions | network | detect azure.functions. attrs route/function_name/timer_trigger/blob_trigger/queue_trigger/service_bus_*_trigger/event_hub_message_trigger/event_grid_trigger/cosmos_db_trigger/schedule |
-| 4549 | firebase-functions | network | detect firebase_functions. attrs on_request/on_call/on_document_*/on_value_*/on_message_published/on_schedule/on_object_finalized |
-| 4774 | gcp-functions | network | detect functions_framework. attrs http/cloud_event/typed/errorhandler |
-| 6784 | py-atexit | lifecycle | detect atexit. regs atexit.register |
-| 6801 | py-signal | lifecycle | detect signal. regs signal/add_signal_handler |
-| 6818 | py-threading | lifecycle (node:false) | detect threading/multiprocessing/concurrent.futures. regs Thread/Process/Timer |
-| 6835 | py-unittest | test | detect unittest. bases TestCase/unittest.TestCase/IsolatedAsyncioTestCase/AsyncTestCase/FunctionTestCase. methods test*/setUp/tearDown/setUpClass/tearDownClass/asyncSetUp/asyncTearDown |
-| 6866 | py-argparse | cli | detect argparse. regs set_defaults |
-| 6883 | py-context-manager | lifecycle (node:false) | detect contextlib. methods `__enter__`/`__exit__`/`__aenter__`/`__aexit__` |
-| 6900 | py-setuptools-entrypoints | cli | detect setuptools/pkg_resources. gap (packaging metadata not read) |
-| 8052 | litestar | network | attrs get/post/put/patch/delete/head/options/route/asgi/websocket/websocket_listener/websocket_stream |
-| 8082 | falcon | network | regs add_route/add_static_route/add_sink/add_error_handler. methods on_get/…/on_websocket/process_request/process_resource/process_response |
-| 8116 | quart | network | detect quart/quart_cors/quart_schema. attrs route/HTTP verbs/websocket/errorhandler/before_*/after_*. regs add_url_rule/add_websocket |
-| 8150 | connexion | network | detect connexion. No matchers; handlers are reached by `descriptor:openapi` edges from the spec's operations (§09). The gap text is a literal saying so |
-| 8167 | robyn | network | attrs HTTP verbs/websocket.on/before_request/after_request/startup_handler/shutdown_handler/exception. regs add_route/add_web_socket |
-| 8200 | nicegui | network | gap |
-| 8217 | panel | network | gap |
-| 8234 | dash | network | detect dash + dash_* components. attrs callback/clientside_callback/long_callback/celery_callback |
-| 8261 | scrapy | lifecycle (node:false) | bases Spider/CrawlSpider/XMLFeedSpider/CSVFeedSpider/SitemapSpider/scrapy.Spider. methods parse/start/start_requests/parse_start_url/closed/spider_opened/spider_closed/from_crawler |
-| 8294 | huey | queue | attrs task/periodic_task/db_task/db_periodic_task/lock_task/on_startup/on_shutdown/signal/pre_execute/post_execute |
-| 8322 | rq | queue | detect rq/django_rq. attrs job. regs enqueue/enqueue_call/enqueue_at/enqueue_in/enqueue_many/schedule. string_targets |
-| 8346 | dramatiq | queue | detect dramatiq/django_dramatiq. attrs actor/dramatiq.actor |
-| 8363 | apscheduler | schedule | detect apscheduler/django_apscheduler/flask_apscheduler. attrs scheduled_job/task. regs add_job. string_targets |
-| 8380 | pytest | test | detect pytest/_pytest/pytest_asyncio. attrs fixture/pytest.fixture. methods test*/setup_module/…/teardown_class. (Its `gap` text still says "cgg has no entry rules for pytest", although matchers exist) |
-| 9288 | marimo | lifecycle | detect marimo. attrs cell/function/class_definition |
-| 9307 | sqlalchemy-events | lifecycle | detect sqlalchemy. attrs listens_for |
+| id | kind | trigger |
+| --- | --- | --- |
+| fastapi | network | detect `fastapi`. attrs get/post/put/delete/patch/head/options/route/api_route/websocket/middleware/exception_handler. regs add_api_route/add_route/add_websocket_route |
+| flask | network | detect `flask`. attrs route/get/post/put/delete/patch/errorhandler/before_request/after_request/teardown_request/websocket. regs add_url_rule. bases MethodView/Resource with methods HTTP_VERBS |
+| django | network | detect `django`, paths `urls.py`. attrs require_http_methods/api_view/login_required/csrf_exempt. regs path/re_path/url/register. bases View…ReadOnlyModelViewSet (12) with methods get/post/…/destroy |
+| django-admin | cli | detect `django.core.management`. bases BaseCommand/AppCommand/LabelCommand. methods handle/add_arguments |
+| celery | queue | detect `celery`. attrs task/shared_task/periodic_task/on_after_configure. bases Task. methods run |
+| click | cli | detect `click`, `typer`. attrs command/group/callback |
+| torch | lifecycle (node:false) | detect torch/pytorch_lightning/lightning. bases nn.Module/Module/LightningModule/Dataset/IterableDataset. methods forward/training_step/…/`__getitem__`/`__len__` |
+| kivy | lifecycle (node:false) | detect `kivy`. regs bind/fbind/schedule_once/schedule_interval. bases App/Widget/… (33). methods build + 43 on_*. observer_types*Property (14). handler_on_enclosing_owner = true |
+| tornado | network | bases RequestHandler/WebSocketHandler with the 12 HTTP methods (enumerates since 0.15.0) |
+| aiohttp | network | gap |
+| sanic | network | gap |
+| starlette | network | detect starlette.applications/endpoints. regs Route/WebSocketRoute/add_route/add_websocket_route. bases HTTPEndpoint/WebSocketEndpoint/BaseHTTPMiddleware (enumerates since 0.15.0) |
+| bottle | network | gap |
+| pyramid | network | gap |
+| airflow | schedule | gap |
+| prefect | schedule | gap |
+| dagster | schedule | gap |
+| streamlit | network | gap (no matchers) |
+| gradio | network | gap |
+| aws-lambda-powertools | network | attrs get/…/route/not_found/exception_handler/inject_lambda_context/capture_lambda_handler/log_metrics/batch_processor/async_batch_processor/event_source/event_parser/validator. regs process_partial_response(_async) |
+| pydantic | lifecycle (node:false) | attrs model_validator/field_validator/validator/root_validator/field_serializer/model_serializer/computed_field/model_post_init. methods model_post_init |
+| aws-lambda | network | detect aws_lambda_powertools/aws_lambda_typing/awslambdaric. methods lambda_handler |
+| aws-cdk | network | detect aws_cdk. regs Function/DockerImageFunction/SingletonFunction/NodejsFunction/PythonFunction/GoFunction. string_targets |
+| azure-functions | network | detect azure.functions. attrs route/function_name/timer_trigger/blob_trigger/queue_trigger/service_bus_*_trigger/event_hub_message_trigger/event_grid_trigger/cosmos_db_trigger/schedule |
+| firebase-functions | network | detect firebase_functions. attrs on_request/on_call/on_document_*/on_value_*/on_message_published/on_schedule/on_object_finalized |
+| gcp-functions | network | detect functions_framework. attrs http/cloud_event/typed/errorhandler |
+| py-atexit | lifecycle | detect atexit. regs atexit.register |
+| py-signal | lifecycle | detect signal. regs signal/add_signal_handler |
+| py-threading | lifecycle (node:false) | detect threading/multiprocessing/concurrent.futures. regs Thread/Process/Timer |
+| py-unittest | test | detect unittest. bases TestCase/unittest.TestCase/IsolatedAsyncioTestCase/AsyncTestCase/FunctionTestCase. methods test*/setUp/tearDown/setUpClass/tearDownClass/asyncSetUp/asyncTearDown |
+| py-argparse | cli | detect argparse. regs set_defaults |
+| py-context-manager | lifecycle (node:false) | detect contextlib. methods `__enter__`/`__exit__`/`__aenter__`/`__aexit__` |
+| py-setuptools-entrypoints | cli | detect setuptools/pkg_resources. gap (packaging metadata not read) |
+| litestar | network | attrs get/post/put/patch/delete/head/options/route/asgi/websocket/websocket_listener/websocket_stream |
+| falcon | network | regs add_route/add_static_route/add_sink/add_error_handler. methods on_get/…/on_websocket/process_request/process_resource/process_response |
+| quart | network | detect quart/quart_cors/quart_schema. attrs route/HTTP verbs/websocket/errorhandler/before_*/after_*. regs add_url_rule/add_websocket |
+| connexion | network | detect connexion. No matchers; handlers are reached by `descriptor:openapi` edges from the spec's operations (§09). The gap text is a literal saying so |
+| robyn | network | attrs HTTP verbs/websocket.on/before_request/after_request/startup_handler/shutdown_handler/exception. regs add_route/add_web_socket |
+| nicegui | network | gap |
+| panel | network | gap |
+| dash | network | detect dash + dash_* components. attrs callback/clientside_callback/long_callback/celery_callback |
+| scrapy | lifecycle (node:false) | bases Spider/CrawlSpider/XMLFeedSpider/CSVFeedSpider/SitemapSpider/scrapy.Spider. methods parse/start/start_requests/parse_start_url/closed/spider_opened/spider_closed/from_crawler |
+| huey | queue | attrs task/periodic_task/db_task/db_periodic_task/lock_task/on_startup/on_shutdown/signal/pre_execute/post_execute |
+| rq | queue | detect rq/django_rq. attrs job. regs enqueue/enqueue_call/enqueue_at/enqueue_in/enqueue_many/schedule. string_targets |
+| dramatiq | queue | detect dramatiq/django_dramatiq. attrs actor/dramatiq.actor |
+| apscheduler | schedule | detect apscheduler/django_apscheduler/flask_apscheduler. attrs scheduled_job/task. regs add_job. string_targets |
+| pytest | test | detect pytest/_pytest/pytest_asyncio. attrs fixture/pytest.fixture. methods test*/setup_module/…/teardown_class. (Its `gap` text still says "cgg has no entry rules for pytest", although matchers exist) |
+| marimo | lifecycle | detect marimo. attrs cell/function/class_definition |
+| sqlalchemy-events | lifecycle | detect sqlalchemy. attrs listens_for |
 
 Rules added since the table was taken (49, through 0.15.1): flask-appbuilder, flask-admin, jupyter-server, jupyter-server-extension, python-socketio, blender-addon, blender-addon-register, qt, textual, home-assistant, home-assistant-entity, django-hooks, django-lifecycle, drf-serializers, odoo, odoo-model, behave, pytest-bdd, cocotb, temporal-python, grpc-python, graphene, strawberry, discord-py, discord-py-extension, slack-bolt, django-ninja, and the `tool`-kind (0.14.0) agent/MCP rows mcp-python, dspy, dspy-tools, langchain-python(-middleware), langgraph-python(-tools), llamaindex-workflows/-tools, crewai-tools/-project/-flow, strands-python(-hooks), pydantic-ai(-hooks), openai-agents-python(-hooks), claude-agent-sdk-python(-hooks), bedrock-agentcore-python, a2a-python. Fixture (0.15.1): `<framework-entry>::network::tornado::app.MainHandler.get` and `<framework-entry>::network::starlette::route("/") -> app.homepage`.
 
 Helper tables (`rules.rs` after line 11627 at 0.11.0; now ~27632):
 
-- `member_sources_for`: no Python entries (Java/C# only; `rules.rs:11747-11788`).
-- `signature_methods_for`: no Python entries (Java only; `rules.rs:11863-11888`).
-- `container_attributes_for`: no Python entries (Rust only; `rules.rs:11798-11825`).
-- `markup_kinds_for`: no Python entries (C# only; `rules.rs:11840-11848`). Kivy KV is handled in `ffi.rs` instead.
-- `visibility_entries_for`: Solidity only (`rules.rs:27680`).
+- `member_sources_for`: no Python entries (Java/C# only; `rules.rs`).
+- `signature_methods_for`: no Python entries (Java only; `rules.rs`).
+- `container_attributes_for`: no Python entries (Rust only; `rules.rs`).
+- `markup_kinds_for`: no Python entries (C# only; `rules.rs`). Kivy KV is handled in `ffi.rs` instead.
+- `visibility_entries_for`: Solidity only.
 - `self_module_markers_for`: JS/TS only.
-- `TEST_CLASS_MEMBERS_ARE_ROOTS` includes `python` (`rules.rs:11834`). See section 11.
-- `registrar_verbs_for("python")` is the union of the `regs` columns above (`rules.rs:11957-11983`).
-- `observer_types` and `handler_on_enclosing_owner` are used only by the `kivy` rule (`rules.rs:290`). Tests `frameworks/mod.rs` at `:2791` and `:3122` (`on_text` observer).
+- `TEST_CLASS_MEMBERS_ARE_ROOTS` includes `python`. See section 11.
+- `registrar_verbs_for("python")` is the union of the `regs` columns above.
+- `observer_types` and `handler_on_enclosing_owner` are used only by the `kivy` rule. Tests `frameworks/mod.rs` at `:2791` and `:3122` (`on_text` observer).
 - Dead-code built-in attribute roots that apply to Python decorators (`FRAMEWORK_ATTRS`, `roots.rs` after `:172`): `app.route`, `route`, `get`, `post`, `put`, `delete`, `patch`, `pytest.fixture`, `fixture`, `click.command`, `click.group`, `celery.task`, `task`, `command`, `event_handler`. These root by attribute text even without the framework import.
 
 Fixtures and tests:
@@ -357,10 +357,10 @@ Not supported / partial:
 
 Supported:
 
-- **`py-unittest`** (kind test): one node `<framework-entry>::test::py-unittest` with entry edges to each `test*`/`setUp`/`tearDown`/… method of a `TestCase` subclass (`rules.rs:6863`). Fixture f7: `TestThing.setUp` and `TestThing.test_a` are rooted via `framework:test-harness`.
-- **`pytest`** (kind test): node `<framework-entry>::test::pytest`. It covers `test*` functions and methods, the xunit hooks and `@pytest.fixture`/`@fixture` (`rules.rs:8408`). Fixture f7: `test_app.fx` and `test_app.test_b` are rooted.
+- **`py-unittest`** (kind test): one node `<framework-entry>::test::py-unittest` with entry edges to each `test*`/`setUp`/`tearDown`/… method of a `TestCase` subclass. Fixture f7: `TestThing.setUp` and `TestThing.test_a` are rooted via `framework:test-harness`.
+- **`pytest`** (kind test): node `<framework-entry>::test::pytest`. It covers `test*` functions and methods, the xunit hooks and `@pytest.fixture`/`@fixture`. Fixture f7: `test_app.fx` and `test_app.test_b` are rooted.
 - **Pattern semantics**: `test*` is a case-sensitive prefix pattern. A name-only test rule applies only in a test file or a file importing the harness (CLAUDE.md, phase 6).
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** includes Python (`rules.rs:27971`; applied at `roots.rs:506-535`, `frameworks/mod.rs:898`). Every other member of a test class becomes a test root mark. Fixture f7: `TestThing.helper` is rooted via `framework:rule test:py-unittest:base-type`. Test `frameworks/mod.rs:2435`.
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** includes Python (applied at `roots.rs:506-535`, `frameworks/mod.rs:898`). Every other member of a test class becomes a test root mark. Fixture f7: `TestThing.helper` is rooted via `framework:rule test:py-unittest:base-type`. Test `frameworks/mod.rs:2435`.
 - **Plugin `test_role`** (`py_test_role`, `python.rs:1185-1203`):
   - `@pytest.fixture`/`@fixture` → Fixture.
   - `@pytest.mark.*` → Case.
@@ -374,7 +374,7 @@ Supported:
 Not supported / partial:
 
 - **`@pytest.mark.parametrize` on a non-`test_` function** gets `test_role = Case` but no root. Fixture f7 with `--include-tests`: `check_param` is a medium finding (consistent with pytest's own collection).
-- **Not rooted as hooks**: conftest hooks (`pytest_addoption`, `pytest_collection_modifyitems`, any `pytest_*`), fixtures matched by parameter name, `pytest11` plugins and `indirect=True` parametrisation. The `pytest` rule's gap text says so (`rules.rs:8408-8433`). The `fixture` attribute does root the fixture definition itself.
+- **Not rooted as hooks**: conftest hooks (`pytest_addoption`, `pytest_collection_modifyitems`, any `pytest_*`), fixtures matched by parameter name, `pytest11` plugins and `indirect=True` parametrisation. The `pytest` rule's gap text says so. The `fixture` attribute does root the fixture definition itself.
 - **Not covered**: doctests, `nose`/`nose2` generators, `hypothesis` `@given` without a `test_` name, and `asyncio`-marked tests outside `pytest_asyncio`. No rule; unverified by fixture.
 - **Benchmark and fuzz harnesses** (pytest-benchmark, atheris): no rule.
 
@@ -485,7 +485,7 @@ From code comments, CHANGELOG and README:
 - `__all__ += […]` / `.extend()` deliberately not read (`python.rs:1205-1210`).
 - Attribute value refs through a variable (`reg(handler.on_click)`) are reference edges (0.15.1). The CHANGELOG 'not covered' note is historical.
 - The module docstring is stale: it says "Module name … derived from the file stem for Task 4 … stack-graphs". Since then `module_name` walks `__init__.py` (`python.rs:141` vs `:139-159`), and stack-graphs is a no-op (CLAUDE.md).
-- The `pytest` rule's `gap` text claims "cgg has no entry rules for pytest" although the rule has attrs and methods (`rules.rs:8408-8433`).
+- The `pytest` rule's `gap` text claims "cgg has no entry rules for pytest" although the rule has attrs and methods.
 - Gap-only framework rules (section 10): aiohttp, sanic, bottle, pyramid, airflow, prefect, dagster, streamlit, gradio, nicegui, panel, py-setuptools-entrypoints. `tornado` and `starlette` enumerate since 0.15.0, and connexion handlers are reached through OpenAPI `operationId` (descriptor linker).
 - README "Limitations": type inference is partial and "does not handle generics or fully dynamic typing".
 - Ignored tests: none for Python; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).

@@ -212,7 +212,7 @@ Ranked by how many languages a gap affects and how many wrong or high edges it p
    - *Comparable:* Python, JS/TS, Go, C#, Dart, Elixir, Lua and Zig aliases all bind high, as do Rust module aliases (`use m as a;`, reached as `crate::a::f`), C++ namespace aliases and F# `module U = …`. **S** per language.
 
 9. **Manifest reading is limited to Rust, JS/TS, Go, Dart and Zig** (plugins/manifest.rs).
-   - Missing where a manifest names modules: Python (`pyproject`, which leaves the `py-setuptools-entrypoints` rule a declared gap at rules.rs:6900), Java/Kotlin/Groovy (Gradle/Maven), PHP (composer PSR-4), Solidity (`remappings.txt`/`foundry.toml`, solidity.md f5 unresolved), Elixir (umbrella `apps/*`), Swift (`Package.swift`), Haskell (`.cabal`), Julia (`Project.toml`), Erlang (`rebar.config`), PowerShell (`.psd1` `RootModule`), C# (`.csproj` `RootNamespace`), Zig (`build.zig.zon`) and Bazel (`MODULE.bazel`).
+   - Missing where a manifest names modules: Python (`pyproject`, which leaves the `py-setuptools-entrypoints` rule a declared gap at rules.rs), Java/Kotlin/Groovy (Gradle/Maven), PHP (composer PSR-4), Solidity (`remappings.txt`/`foundry.toml`, solidity.md f5 unresolved), Elixir (umbrella `apps/*`), Swift (`Package.swift`), Haskell (`.cabal`), Julia (`Project.toml`), Erlang (`rebar.config`), PowerShell (`.psd1` `RootModule`), C# (`.csproj` `RootNamespace`), Zig (`build.zig.zon`) and Bazel (`MODULE.bazel`).
    - **M** each. Solidity remappings and PHP PSR-4 have the most resolution impact.
 
 10. **`not-in-imported-module` coverage is uneven.**

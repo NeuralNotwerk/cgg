@@ -125,7 +125,7 @@ Not recorded (lost edges):
   - f10: `source ./lib/l.sh` plus `shared` → edge to **`zz/decoy.sh`**, high.
   - f12: `source b.sh`, which resolves exactly to `lib/b.sh`, still binds `x/b.sh` at high. `source ../lib/c.sh` likewise binds `x/c.sh` at high.
   - f8/f9: two sourced copies bind to one (`lib/l2.sh`) at high regardless of `source` order.
-- **Variable paths** (resolved after 0.21.0 by `plugins/include_path.rs`; a file with no resolved `source` also binds a unique name holding `_` or `:` at medium). Before that, paths such as `source "$HOME/lib/x.sh"`, `source "${DIR}/lib/dup1.sh"` and `source "$(dirname "$0")/a.sh"` keep their `$…` text, so neither the exact nor the suffix match fires (f2, f3, f12). The `bash-dispatch` gap text (rules.rs:6585) notes this is the common real-world form.
+- **Variable paths** (resolved after 0.21.0 by `plugins/include_path.rs`; a file with no resolved `source` also binds a unique name holding `_` or `:` at medium). Before that, paths such as `source "$HOME/lib/x.sh"`, `source "${DIR}/lib/dup1.sh"` and `source "$(dirname "$0")/a.sh"` keep their `$…` text, so neither the exact nor the suffix match fires (f2, f3, f12). The `bash-dispatch` gap text notes this is the common real-world form.
 - **Gate for global by-name fallback.** Step 1d (cross_file.rs:7103-7166) binds a bare name to every same-named callable in any file, at medium, but only when all of these hold:
   - the calling file has at least one *resolved* import (`has_imports = !direct_imports.is_empty() || …`, cross_file.rs:7106);
   - there are ≤3 candidates;
@@ -188,7 +188,7 @@ Five rules name Bash (since 0.14.0). No multi-language rule includes it.
 
 Fixture 0.15.1 (`sh1`): `<framework-entry>::test::shunit2 -> testAdd`, `<framework-entry>::test::bats -> setup`, `-> handler_at_5`; PKGBUILD `build`/`package` rooted `framework:rule`.
 
-- **`bash-dispatch`** (rules.rs:13509)
+- **`bash-dispatch`**
   - Kind: `TrustKind::Cli`, `node: true`.
   - Trigger: a `source` import whose path is one of `/etc/os-release`, `/etc/profile`, `/etc/bashrc`, `/etc/init.d/functions`, `/etc/rc.d/init.d/functions`, `/lib/lsb/init-functions` or `/usr/share/bash-completion/bash_completion`.
   - Empty fields: `detect_paths`, `detect_calls`, `attributes`, `registrars`, `base_types` and `methods` are all `NONE`.
@@ -281,7 +281,7 @@ None. Bash is not covered by dynuse (Python, Java, C#, Ruby, PHP and Go, plus JS
 5. **A file with no resolved `source` gets zero cross-file edges**, even to a unique name (f4, f5b, f5c). ~~A file with one resolved `source` gets by-name edges to anything with ≤3 copies~~: since 0.11.1 a sourced file's names bind only within the include closure (fixture 0.15.1: `fc`, defined only in an unsourced file, is `candidates-in-other-files`).
 6. **Backtick substitution** is recorded with the backticks in the name, so the edge is lost (f1 L41).
 7. **No `.zsh` or `.ksh` extensions** and no dotfile (`.bashrc`) detection (f7). `.bats`, the `bats` shebang and `PKGBUILD` are read since 0.14.0, with bats, shUnit2, makepkg and mkinitcpio rules (§10, §11).
-8. **Entry mechanisms are invisible** (rules.rs:6585 gap text): argv `case` dispatch (partly covered only when at top level, via the `toplevel:invocation` root), `trap` handlers, `eval`/dynamic names, and script-to-script invocation.
+8. **Entry mechanisms are invisible**: argv `case` dispatch (partly covered only when at top level, via the `toplevel:invocation` root), `trap` handlers, `eval`/dynamic names, and script-to-script invocation.
 9. **Dead code is suppressed wholesale**: script-driven, so every finding is low and withheld (deadcode.rs:314-316, mod.rs:811-812). There is no Bash `BLIND_SPOTS` entry.
 10. **Redefinition and conditional definition** bind every copy at medium. There is no last-definition-wins rule (f2, f8).
 11. **Nested functions are flat** and globally visible (f1).

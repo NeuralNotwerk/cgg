@@ -45,7 +45,7 @@ Fixtures: every `fN` cited below lives under `<scratch>/parity/typescript/fN/`. 
 - **No content detection.** Nothing sniffs TypeScript inside `.js` or extensionless files.
 - **No re-parse fallback.** There is nothing like C#'s `#if` blanking. A `.tsx` file that uses `<T>x` assertions or `<T>(x)=>` generics (illegal in TSX) is parsed as an error.
 - **`.d.ts` files are walked**, but their `declare` items produce no callables (see §02).
-- **`.vue`, `.svelte` and `.astro` single-file components are not parsed.** The rule gaps say so (rules.rs:11556 `vue`, 11590 `svelte`, 1943 `astro`).
+- **`.vue`, `.svelte` and `.astro` single-file components are not parsed.** The rule gaps say so (rules.rs `vue`, 11590 `svelte`, 1943 `astro`).
 
 ## 02. Callables extracted
 
@@ -123,7 +123,7 @@ Calls are recorded by `record_call` (javascript.rs:1911) for `call_expression` a
 - **Tagged templates.** `` sql`select 1` `` is recorded as a call to `sql` (fixture f14: `high`).
 - **IIFE body calls.** `(async () => { await later(); })()` attributes `later()` to the enclosing callable (fixture f14).
 - **Decorator calls.** `@Component({...})` and `@HostListener('click')` are recorded as bare calls (fixture f1 audit: `Component`, `Input` and `HostListener` in `external_calls`).
-- **Registrar arguments** (`registrar::capture`, registrar.rs:424, called at javascript.rs:1273). Gated on the call's last segment being a registrar verb of a TypeScript rule (`registrar_verbs_for("typescript")`, rules.rs ~11915).
+- **Registrar arguments** (`registrar::capture`, registrar.rs:424, called at javascript.rs:1273). Gated on the call's last segment being a registrar verb of a TypeScript rule (`registrar_verbs_for("typescript")`).
   - The verbs are: `get`, `post`, `put`, `delete`, `patch`, `head`, `options`, `all`, `use`, `route`, `on`, `once`, `addListener`, `prependListener`, `prependOnceListener`, `Worker`, `Piscina`, `process`, the Electron `ipcMain.*`/`app.on` set, `addEventListener`, `serve`, `middy`, `Function`/`NodejsFunction`/…, the Azure/GCP/Firebase trigger verbs, `notFound`, `onError`, `registerComponent`, …, the restify `del`/`opts`/`pre`.
   - Identifier arguments become value refs (`VALUE_REF_HINT`). String arguments become string refs, with the first string being the route.
   - Fixture f7 with `--reference-edges`: `app.get('/a', h1)`, `em.on('evt', h2)` and `process.on('exit', h3)` give `reg -> h1/h2/h3` as `Via::Reference`, `medium`.
@@ -289,7 +289,7 @@ The JS walker records no `scoped_types`, `class_fields` or `classes`. Typing com
 - **wasm-bindgen.** It is not language-restricted (`allowed_source_languages` returns `None`). Fixture f12: TS `wasm_fn` → `nat::wasm_fn`, `Via::Ffi("wasm-bindgen")`, `medium`. Test: `wasm_bindgen_links_rust_to_javascript` (ffi.rs:1136).
 - **Descriptor links.** A Protobuf `rpc` links to a TS method whose owner names the service, matched case-insensitively. Fixture f13: `Greeter.SayHello -> GreeterService.sayHello`, `Via::Descriptor("grpc")`, `low`. The match is language-agnostic (descriptor.rs:24-37, 95-104).
 - **Not applicable to TypeScript:** PyO3, JNI, P/Invoke, `extern "C"` and asm.
-- **Markup code-behind: none.** `markup_kinds_for` has only C# entries (rules.rs ~11813-11818). Angular (2+) templates, `.vue` and `.svelte` are not read (0.15.1 fixture: `XComponent.onClick` is a medium finding). AngularJS 1.x templates are read: `ng-*` bindings are `ui` entries (`angularjs`, 0.15.0). JSX elements are calls (§03).
+- **Markup code-behind: none.** `markup_kinds_for` has only C# entries. Angular (2+) templates, `.vue` and `.svelte` are not read (0.15.1 fixture: `XComponent.onClick` is a medium finding). AngularJS 1.x templates are read: `ng-*` bindings are `ui` entries (`angularjs`, 0.15.0). JSX elements are calls (§03).
 - **`ffi-export` framework entries** mint nodes on the Rust side only (fixture f12).
 - **Client/server links** (0.15.1): tRPC (`x.a.b.useQuery()` → the procedure; fixture: `useGreet -> handler_at_4`, `dispatch:trpc`), GraphQL operations (`gql` documents → resolvers by coordinate), HTTP, SignalR, Electron IPC and Workers RPC clients link to their servers (`dispatch`, `low`, resolver `channel`).
 
@@ -299,31 +299,31 @@ At the 0.11.0 audit there were 44 built-in rules with `language: "typescript"`; 
 
 **Enumerating rules**
 
-| rule id | kind | trigger | rules.rs |
-| --- | --- | --- | --- |
-| express | network | registrars `get post put delete patch head options all use route` | 426 |
-| nestjs | network | method decorators `Get Post Put Delete Patch Head Options All MessagePattern EventPattern Sse SubscribeMessage` | 446 |
-| nestjs-middleware | network | base types `NestMiddleware CanActivate NestInterceptor PipeTransform ExceptionFilter` (methods `use canActivate intercept transform catch`); registrar `consumer.apply` (0.16.0; fixture 0.17.0 `b/typescript/nest`: `LoggerMiddleware.use` and `AuthGuard.canActivate` are entries) | 3336 (0.17.0) |
-| nestjs-schedule | schedule | decorators `Cron Interval Timeout` | 476 |
-| bullmq | queue | registrars `Worker process on` | 510 |
-| worker-threads | queue | registrars `Worker Piscina`, plus self-module markers `parentPort`/`workerData` (rules.rs:11668) | 547 |
-| electron | queue | registrars `ipcMain.handle/handleOnce/on/once`, `ipcRenderer.on/once`, `contextBridge.exposeInMainWorld`, `app.on/once` | 1996 |
-| cloudflare-workers | network | registrar `addEventListener`; methods `fetch scheduled queue email trace tail` | 2100 |
-| deno-http | network | registrar `serve`; method `fetch` (gap text notes limits) | 2157 |
-| hono | network | registrars HTTP verbs + `use on notFound onError` | 2211 |
-| aws-lambda | network | attributes `injectLambdaContext captureLambdaHandler logMetrics captureMethod`; registrar `middy`; methods `handler lambdaHandler` | 4100 |
-| aws-cdk | network | registrars `Function DockerImageFunction SingletonFunction NodejsFunction GoFunction`; `string_targets: true` (`handler: "module.fn"`) | 4284 |
-| azure-functions | network | registrars `http timer storageBlob storageQueue serviceBusQueue serviceBusTopic eventHub eventGrid cosmosDB` (handler in the options object) | 4441 |
-| firebase-functions | network | v2 registrars `onRequest onCall onDocument* onValue* onMessagePublished onSchedule onObjectFinalized` | 4512 |
-| gcp-functions | network | registrars `http cloudEvent typed` | 4810 |
-| node-event-emitter | lifecycle | registrars `on once addListener prependListener prependOnceListener` (detect `events`, `node:events`, `node:process`, `stream`, …) | 6948 |
-| loopback | network | decorators `get post put patch del head options` | 8458 |
-| restify | network | registrars `get post put patch del head opts pre` | 8640 |
-| angular | lifecycle (node:false) | base types `OnInit OnDestroy … ErrorHandler`; methods `ngOnInit … transform handleError` | 11316 |
-| angular-host | lifecycle | decorator `HostListener` | 11364 |
-| angular-router | lifecycle (node:false) | base types `CanActivate … HttpInterceptor`; methods `canActivate … intercept` | 11381 |
-| react | lifecycle (node:false) | methods `componentDidMount … UNSAFE_componentWillUpdate` (14 names; **no `render`**) | 11414 |
-| react-native | lifecycle | registrars `registerComponent registerHeadlessTask registerRunnable registerRootComponent` | 11534 |
+| rule id | kind | trigger |
+| --- | --- | --- |
+| express | network | registrars `get post put delete patch head options all use route` |
+| nestjs | network | method decorators `Get Post Put Delete Patch Head Options All MessagePattern EventPattern Sse SubscribeMessage` |
+| nestjs-middleware | network | base types `NestMiddleware CanActivate NestInterceptor PipeTransform ExceptionFilter` (methods `use canActivate intercept transform catch`); registrar `consumer.apply` (0.16.0; fixture 0.17.0 `b/typescript/nest`: `LoggerMiddleware.use` and `AuthGuard.canActivate` are entries) |
+| nestjs-schedule | schedule | decorators `Cron Interval Timeout` |
+| bullmq | queue | registrars `Worker process on` |
+| worker-threads | queue | registrars `Worker Piscina`, plus self-module markers `parentPort`/`workerData` |
+| electron | queue | registrars `ipcMain.handle/handleOnce/on/once`, `ipcRenderer.on/once`, `contextBridge.exposeInMainWorld`, `app.on/once` |
+| cloudflare-workers | network | registrar `addEventListener`; methods `fetch scheduled queue email trace tail` |
+| deno-http | network | registrar `serve`; method `fetch` (gap text notes limits) |
+| hono | network | registrars HTTP verbs + `use on notFound onError` |
+| aws-lambda | network | attributes `injectLambdaContext captureLambdaHandler logMetrics captureMethod`; registrar `middy`; methods `handler lambdaHandler` |
+| aws-cdk | network | registrars `Function DockerImageFunction SingletonFunction NodejsFunction GoFunction`; `string_targets: true` (`handler: "module.fn"`) |
+| azure-functions | network | registrars `http timer storageBlob storageQueue serviceBusQueue serviceBusTopic eventHub eventGrid cosmosDB` (handler in the options object) |
+| firebase-functions | network | v2 registrars `onRequest onCall onDocument* onValue* onMessagePublished onSchedule onObjectFinalized` |
+| gcp-functions | network | registrars `http cloudEvent typed` |
+| node-event-emitter | lifecycle | registrars `on once addListener prependListener prependOnceListener` (detect `events`, `node:events`, `node:process`, `stream`, …) |
+| loopback | network | decorators `get post put patch del head options` |
+| restify | network | registrars `get post put patch del head opts pre` |
+| angular | lifecycle (node:false) | base types `OnInit OnDestroy … ErrorHandler`; methods `ngOnInit … transform handleError` |
+| angular-host | lifecycle | decorator `HostListener` |
+| angular-router | lifecycle (node:false) | base types `CanActivate … HttpInterceptor`; methods `canActivate … intercept` |
+| react | lifecycle (node:false) | methods `componentDidMount … UNSAFE_componentWillUpdate` (14 names; **no `render`**) |
+| react-native | lifecycle | registrars `registerComponent registerHeadlessTask registerRunnable registerRootComponent` |
 
 **Gap rules** (detected, no entries): `hapi`, `fastify`, `remix`, `sveltekit`, `nuxt`, `astro`, `adonisjs`, `feathers`, `oak`, `bun-serve`, `react-hooks` (JSX calls are read, no entries), `vue` and `svelte`; `graphql-yoga`/`apollo-server` defer to `graphql-resolvers`. Since the 0.11.0 audit `nextjs` enumerates through `FILE_ROUTERS` (0.15.0), `koa` through registrars (0.15.1, #23), `socket-io` through `on`/`once`, and `trpc` through `frameworks::trpc` (0.15.1 fixture: `<framework-entry>::network::trpc::greet -> handler_at_4`). The test rules `vitest`, `jest` and `playwright` are covered in §11.
 
@@ -340,14 +340,14 @@ At the 0.11.0 audit there were 44 built-in rules with `language: "typescript"`; 
 
 **Helper tables**
 
-- `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for` and `visibility_entries_for` have **no TypeScript entries** (rules.rs ~11680-11860).
-- `self_module_markers_for("worker-threads","typescript")` is the only TypeScript helper entry (rules.rs:11668).
+- `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for` and `visibility_entries_for` have **no TypeScript entries**.
+- `self_module_markers_for("worker-threads","typescript")` is the only TypeScript helper entry.
 
 **Parity gaps against JavaScript.** These JavaScript rule ids have no TypeScript twin: `express-gateway`, `meteor`, `polka` and `sails` (compared by script over `SPECS`). TypeScript-only rules (0.15.1): `adonisjs`, `angular`, `angular-host`, `angular-router`, `aws-cdk`, `bun-serve`, `inversify-express-utils`, `loopback`, `midway`, `nestjs`, `nestjs-graphql`, `nestjs-schedule`, `oak`, `routing-controllers`, `sequelize-typescript`, `tsed`, `tsoa`, `type-graphql`, `typeorm-listeners` and `typeorm-subscribers` (`trpc` now has a JavaScript row too).
 
 ## 11. Test harness entries
 
-- **Harness rules** (WS24): `vitest`, `jest`, `mocha`, `node-test`, `playwright` and `js-test-globals` have TypeScript copies (rules.rs:9592 onward). Their block verbs gate only files `classify_test_file` marks as test code, called bare or chained off another block verb; each callback becomes a `handler_at_<line>` closure with the description as its route, and each harness mints one `<framework-entry>::test::<id>` node. Harness choice per file is as in JavaScript (`javascript.md` §11). Fixture (0.13.3) f4: `test/a.test.ts` importing `vitest` gives `<framework-entry>::test::vitest -> handler_at_3` and `handler_at_3 -> prod` (high).
+- **Harness rules** (WS24): `vitest`, `jest`, `mocha`, `node-test`, `playwright` and `js-test-globals` have TypeScript copies . Their block verbs gate only files `classify_test_file` marks as test code, called bare or chained off another block verb; each callback becomes a `handler_at_<line>` closure with the description as its route, and each harness mints one `<framework-entry>::test::<id>` node. Harness choice per file is as in JavaScript (`javascript.md` §11). Fixture (0.13.3) f4: `test/a.test.ts` importing `vitest` gives `<framework-entry>::test::vitest -> handler_at_3` and `handler_at_3 -> prod` (high).
   - **Quirk**: two callbacks on one line (`describe('s', () => { it('x', () => {…}); });`) are both named `handler_at_3`; the audit then shows `value-ref-ambiguous` records named `handler_at_3` (fixture f4).
 - **Name-based test roots.** `is_test_name` falls back to the generic `test_` / `Test` prefix for TypeScript (roots.rs:975-990). Fixture f5: `test_named` → `builtin:test-name` test-entry root. There is no `it`/`describe` convention.
 - **Test-file classification** (`testfile.rs:84-96`):
@@ -355,7 +355,7 @@ At the 0.11.0 audit there were 44 built-in rules with `language: "typescript"`; 
   - The generic directories `test`, `tests`, `__tests__`, `spec`, `specs`, `testdata`, `e2e`, `Tests`, `Test` (testfile.rs:35-45).
   - Tests: `src/a.test.ts` and `src/a.spec.tsx` are test files, and `src/attest.ts` is not (testfile.rs:197-204).
   - Since 0.11.1 the list also has `.test.mts`/`.test.cts` and `.spec.mjs`/`.cjs`/`.mts`/`.cts` (testfile.rs:89-100).
-- **No `TEST_CLASS_MEMBERS_ARE_ROOTS`** (rules.rs ~11806: only python, php and ruby).
+- **No `TEST_CLASS_MEMBERS_ARE_ROOTS`** (rules.rs: only python, php and ruby).
 - **No `test_defs` signal.** The capability table shows `test_tagging: none` (fixture f5).
 
 ## 12. Dead-code analysis

@@ -48,7 +48,7 @@ Over-extraction (shapes turned into callables that are not functions):
 
 Not extracted:
 
-- **`let () = …`** (unit pattern) — no callable; calls inside are `no-enclosing-callable` (fixture f1 line 16, f7). Documented in the cmdliner/dream gaps (rules.rs:6070, 6121).
+- **`let () = …`** (unit pattern) — no callable; calls inside are `no-enclosing-callable` (fixture f1 line 16, f7). Documented in the cmdliner/dream gaps.
 - **Tuple / record / constructor patterns as the bound name** `let x, y = 1, 2` yields nothing (fixture f5); a tuple *parameter* is fine (`let tup (a, b) = …` → `tup`).
 - **Operator definitions** `let ( +! ) a b = a + b` — the name is a `parenthesized_operator`, not `value_name`; not extracted (fixture f1).
 - **Classes and objects** `class counter = object method incr = … method get = … end` — no `class_definition`/`method_definition` handling; neither the class nor its methods are callables (fixture f1).
@@ -170,14 +170,14 @@ None.
 
 Six rules apply to OCaml, all single-language. Five are **detect-only** (dream, opium, alcotest, cmdliner, jane-street-command: no attributes, registrars, base types or methods); `mirage` (lifecycle, since 0.14.0) enumerates a `start` function in a file opening `Mirage`. Detection keys on `open` and `module-use` imports, so a library used only through qualified names is still seen (CHANGELOG.md:1922-1924; `detect_prefixes.rs:67` writes `open <prefix>` for the synthetic detection test). Fixture f3: dream, opium, alcotest and cmdliner appear under `seen_no_rules`, `recognised: []`, no entry nodes minted. Fixture `fx-E/ocaml` (0.15.1): `<framework-entry>::lifecycle::mirage::start → start`, and jane-street-command is listed under "seen, no rules".
 
-| rule id | kind | trigger | rules.rs | gap (abridged) |
-| --- | --- | --- | --- | --- |
-| `dream` | network | module `Dream` | :6030-6045 | handlers only in argument position; `let () =` has no callable; `@@` pipeline is infix |
-| `opium` | network | module `Opium` | :6047-6062 | `App.get "/p" h` threaded with `\|>`; argument position + infix |
-| `alcotest` | test | module `Alcotest` | :6064-6079 | `test_case "n" \`Quick f` argument position; `let () = Alcotest.run` no callable |
-| `cmdliner` | cli | module `Cmdliner` | :6081-6096 | `Term.const f $ …` argument position; `let () = exit (Cmd.eval cmd)` no callable; `let main` too weak by name |
-| `mirage` | lifecycle | module `Mirage`, method `start` | :12752 (0.15.1) | none: enumerates `start` |
-| `jane-street-command` | cli | module `Command_unix` | :12771 (0.15.1) | subcommands are values in `Command.group` lists; `Command_unix.run` argument not followed |
+| rule id | kind | trigger | gap (abridged) |
+| --- | --- | --- | --- |
+| `dream` | network | module `Dream` | handlers only in argument position; `let () =` has no callable; `@@` pipeline is infix |
+| `opium` | network | module `Opium` | `App.get "/p" h` threaded with `\|>`; argument position + infix |
+| `alcotest` | test | module `Alcotest` | `test_case "n" \`Quick f` argument position; `let () = Alcotest.run` no callable |
+| `cmdliner` | cli | module `Cmdliner` | `Term.const f $ …` argument position; `let () = exit (Cmd.eval cmd)` no callable; `let main` too weak by name |
+| `mirage` | lifecycle | module `Mirage`, method `start` | none: enumerates `start` |
+| `jane-street-command` | cli | module `Command_unix` | subcommands are values in `Command.group` lists; `Command_unix.run` argument not followed |
 
 - **member_sources_for / signature_methods_for / container_attributes_for / markup_kinds_for** — no OCaml entries (grep in rules.rs finds OCaml only at the six specs above).
 - **Visibility entries** — none (no visibility signal).
@@ -186,11 +186,11 @@ Six rules apply to OCaml, all single-language. Five are **detect-only** (dream, 
 
 ## 11. Test harness entries
 
-- **`alcotest`** is kind `test` (rules.rs:6095) but detect-only: no harness node, no test roots (fixture f3).
+- **`alcotest`** is kind `test` but detect-only: no harness node, no test roots (fixture f3).
 - **Naming pattern** — the dead-code pass's default `is_test_name` (`crates/cgg-resolve/src/deadcode/roots.rs:1278`, `_` arm: `test_*` / `Test*`) applies to OCaml: `let test_thing () = …` → root `builtin:test-name`, `test-entry` (fixture f2). This is a name heuristic, not an Alcotest/ppx_inline_test/ppx_expect rule.
 - **ppx_inline_test / ppx_expect** `let%test _ = …`, `let%expect_test "x" = …` — no rule; `let%test _` would produce a `_` callable (by 02, unverified by fixture).
 - **OUnit / QCheck / Crowbar (fuzz)** — no rules (grep rules.rs).
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** — n/a (`["python","php","ruby"]`, rules.rs:27971).
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** — n/a (`["python","php","ruby"]`).
 - **Test-file gating** — none for OCaml.
 - **`--no-test-entries`** — no effect (no harness nodes).
 
@@ -242,7 +242,7 @@ None. `dynuse` covers Python, Java, C#, Ruby, PHP and Go, plus JS/TS module load
 - **A functor's parameter and an unpacked first-class module** (`X.g ()` in the body of `Make (X : …)`, `(val m : S)`) bind nothing. A functor's result (`module S = Make (A)`, then `S.f ()`), `include M` and `module X = M` are read after 0.21.0.
 - **Pipelines `|>` / `@@` and user operators are not call sites** — operands are value references only (since WS26b); user operators record nothing (fixture f1).
 - **Argument-position functions are values, not entries** — blocks every framework rule (rules.rs gaps); dead code credits them since WS26b.
-- **`let () = …` has no callable** — OCaml's program entry is invisible; calls inside are `no-enclosing-callable` (fixture f1, f7; dream gap text, rules.rs:12711 at 0.15.1).
+- **`let () = …` has no callable** — OCaml's program entry is invisible; calls inside are `no-enclosing-callable` (fixture f1, f7; dream gap text, rules.rs at 0.15.1).
 - **Over-extraction** — `let _ =` creates `_` nodes that steal attribution; plain values and local value lets are callables (0.13.3 o1). The fixture-f6 wrong `high` is fixed (07).
 - **Objects/classes, methods (`#`), `new`, `external`, operators, `.mli` `val`s** — not extracted / not recorded (fixture f1).
 - **No attributes, visibility, exports** → dead-code class `degraded`, max confidence medium (12).

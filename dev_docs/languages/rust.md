@@ -212,7 +212,7 @@ Variant classification is in rust.rs:769-780, and QNs are joined by `qualified_n
 - **Macro-argument receiver retry** in cross_file: tests `macro_arg_ref_retries_bare_on_exactly_one_crate_wide_candidate` (10283), `macro_arg_ref_retry_declines_when_crate_wide_candidates_are_ambiguous` (10356) and `macro_arg_receiver_fanout_binds_only_a_single_survivor` (10745).
 - **`#[cfg]` / conditional compilation**: not evaluated. Attributes are recorded verbatim and both twins stay (section 07).
 - **Preprocessor / `#define`, templates, quote/unquote**: not applicable.
-- **Derive-generated code**: invisible. Derived traits are handled only by rooting implicit-trait impls (section 12). The serde rule's gap text (rules.rs:7873) states that the generated `Serialize`/`Deserialize` impls are the only callers of hand-written `Visitor` methods.
+- **Derive-generated code**: invisible. Derived traits are handled only by rooting implicit-trait impls (section 12). The serde rule's gap text states that the generated `Serialize`/`Deserialize` impls are the only callers of hand-written `Visitor` methods.
 
 ## 09. FFI & cross-language links
 
@@ -224,7 +224,7 @@ Variant classification is in rust.rs:769-780, and QNs are joined by `qualified_n
   - JS `napi_bare` was linked to `#[napi] napi_bare`.
   - JS `wasm_bare` *and the Python stub* `alpha.wasm_bare` were both linked to `#[wasm_bindgen] wasm_bare`, which shows that wasm-bindgen is not language-restricted.
 - **Partial: path-qualified FFI attributes are not linked**. `#[pyo3::pyfunction]` and `#[wasm_bindgen::prelude::wasm_bindgen]` matched the `ffi-export` *framework rule* (entry nodes were minted), but `classify_ffi` keys on the whole path, so ffi.rs drew no Pass-B edge. Fixture ws2: no `ffi` edge for `py_exported`/`wasm_exported`, while the bare forms (ws3) were linked.
-- **Partial: `#[pymethods] impl` members** get no FFI attribute themselves (the attribute is on the impl, and `collect_attributes` reads only the fn's own siblings). They become entry nodes only through `container_attributes_for("ffi-export","rust") = ["pymethods","uniffi::export"]` (rules.rs:11805) and are not Pass-B linked (fixture: `PyThing::meth` entry node, no ffi edge).
+- **Partial: `#[pymethods] impl` members** get no FFI attribute themselves (the attribute is on the impl, and `collect_attributes` reads only the fn's own siblings). They become entry nodes only through `container_attributes_for("ffi-export","rust") = ["pymethods","uniffi::export"]` and are not Pass-B linked (fixture: `PyThing::meth` entry node, no ffi edge).
 - **wasm-bindgen extern methods** `fn m(this: &T)`: the owner is read by `wasm_bindgen_method_owner` (cross_file.rs:202). Test `rust_wasm_bindgen_methods_and_cross_file_self_calls` (9334).
 - **JNI: not supported for Rust**. `#[no_mangle] pub extern "system" fn Java_com_x_Cls_nat` is classified only as c-abi via `no_mangle`. `extern "system"` is not captured, because only the literal `extern "C"` is (rust.rs:817). No Java `native` to Rust link exists, and Java `native` is an *import* (ffi.rs:678). Fixture: `Java_com_x_Cls_nat` attributes `['#[no_mangle]']`, with only an ffi-export entry node.
 - **P/Invoke, asm**: not applicable to Rust sources. The asm bridge in Pass A is C/C++ only (ffi.rs:38-178).
@@ -234,57 +234,57 @@ Variant classification is in rust.rs:769-780, and QNs are joined by `qualified_n
 
 ## 10. Frameworks & entry points
 
-There are 44 rules with `language: "rust"` in `crates/cgg-core/src/frameworks/rules.rs` at 0.15.1 (no multi-language rule string includes Rust). The table lists the 30 present at 0.13.3, with their 0.11.0 line numbers; all have drifted (axum 5775, ffi-export 6117, tonic 7845, rust-runtime 16678, cargo-test 19066, criterion 21403). The 14 rules added since are gdext, bevy, rust-ui-components, rust-server-fn, kani, eframe, zbus, serenity, poise, teloxide, hyper, rmcp-handlers, rig and rig-hooks.
+There are 44 rules with `language: "rust"` in `crates/cgg-core/src/frameworks/rules.rs` at 0.15.1 (no multi-language rule string includes Rust). The table lists the 30 present at 0.13.3. The 14 rules added since are gdext, bevy, rust-ui-components, rust-server-fn, kani, eframe, zbus, serenity, poise, teloxide, hyper, rmcp-handlers, rig and rig-hooks.
 
-| rule id | line | kind | trigger | node |
-| --- | --- | --- | --- | --- |
-| axum | 1275 | network | import `axum`/`utoipa_axum`. Attrs `debug_handler`, `utoipa::path`. Registrars `route,get,post,put,delete,patch,head,options,any,nest` (handler inside `get(..)` inherits the `.route` path) | yes |
-| actix-web | 1301 | network | import `actix_web`/`actix-web`. Attrs `get,post,put,delete,patch,head,options,route,main,utoipa::path`. Registrars `route,service,to,default_service` | yes |
-| rocket | 1329 | network | import `rocket`. Attrs `get..options,route,catch,utoipa::path` | yes |
-| actix-actor | 1357 | queue | import `actix`. Base types `Actor,Handler,StreamHandler`. Methods `handle,started,stopped,handle_stream` | no (root mark) |
-| ffi-export | 1444 | ffi | attrs `no_mangle, unsafe(no_mangle), export_name, wasm_bindgen, napi, pyfunction, pymethods, uniffi::export`. Containers `pymethods, uniffi::export` | yes |
-| warp | 2683 | network | import `warp`. **Gap**: filter chains not enumerated | gap |
-| tide | 2700 | network | registrars `get post put delete patch head options all` handed a named fn after `.at(path)` | detected |
-| poem | 2717 | network | import `poem`/`poem_openapi`. **Gap** (`#[handler]` + `Route::new().at`) | gap |
-| tonic | 2734 | network | import `tonic`. **Gap** (service traits are generated by tonic-build); the impl is descriptor-linked when the `.proto` is in the tree (section 09) | gap |
-| tauri | 2751 | network | import `tauri`. Attr `command` | yes |
-| clap | 2768 | cli | import `clap`. **Gap** (derive/builder dispatch by match or string) | gap |
-| cloudflare-workers | 4637 | network | import `worker`. Attrs `event, durable_object` (event kind not carried into the name) | yes |
-| rust-std-traits | 7717 | lifecycle | import `std/core/alloc`. Base types `Drop, Display, Debug, Default, From, TryFrom, Into, TryInto, Deref(Mut), Index(Mut), Iterator, IntoIterator, PartialEq, PartialOrd, Ord, Hash, arithmetic/bit ops, FromStr, AsRef, AsMut, Borrow, FromIterator, Extend, Error` with matching methods | no (root mark) |
-| embedded-rt | 7813 | lifecycle | import `cortex_m_rt, riscv_rt, msp430_rt, avr_device, esp_riscv_rt, xtensa_lx_rt, embassy_executor`. Attrs `entry, interrupt, exception, pre_init, task, main` | yes |
-| serde | 7845 | lifecycle | import `serde*`. **Gap** (attribute-string helpers become `name_mentions` only) | no |
-| rust-runtime | 7862 | lifecycle | import `std/core/alloc`. **Gap** (closures to `set_hook`, `ctrlc`, `atexit`, `Box<dyn Fn>`). This rule's gap text says spawn closures have no node, but the plugin *does* mint nodes for `spawn`/`spawn_blocking`/`spawn_local` closures (rust.rs:1351), so the text is partly stale | no |
-| salvo | 9036 | network | import `salvo*`. Attrs `handler, endpoint, craft`. Registrars `get..options, goal, handle` | yes |
-| ntex | 9055 | network | import `ntex*`. Attrs `get..trace, route`. Registrars `route, service, to, default_service` | yes |
-| gotham | 9075 | network | **Gap** (router-builder closure) | gap |
-| iron | 9092 | network | **Gap** (`router!` macro) | gap |
-| lambda-runtime | 9109 | network | import `lambda_runtime/lambda_http/aws_lambda_events`. Registrar `service_fn` | yes |
-| shuttle | 9126 | lifecycle | import `shuttle_*`. Attrs `shuttle_runtime::main, shuttle_service::main` | yes |
-| tokio-cron | 9151 | schedule | **Gap** (job body is a closure) | gap |
-| cargo-test | 9173 | test | attrs `test, *_test, rstest, test_case, quickcheck` | yes (one harness node) |
-| cargo-bench | 9191 | test | attr `bench` | yes |
-| rtic | 9212 | lifecycle | attrs `init, idle, task` (no detect import) | yes |
-| rmcp | 9231 | tool | import `rmcp`. Attrs `tool, prompt`. Containers `tool_handler, prompt_handler`. Bases `ServerHandler`, `ClientHandler`; methods `call_tool`, `list_tools`, … | yes |
-| async-graphql | 9251 | network | import `async_graphql`. Containers `Object, ComplexObject, Subscription, MergedObject, Interface` | yes |
-| juniper | 9269 | network | import `juniper`. Containers `graphql_object, graphql_subscription, graphql_interface` | yes |
-| criterion | 9760 | test | import `criterion`. **Gap** (`criterion_group!` macro). The bench fn becomes only a `macro-arg` mention | gap |
+| rule id | kind | trigger | node |
+| --- | --- | --- | --- |
+| axum | network | import `axum`/`utoipa_axum`. Attrs `debug_handler`, `utoipa::path`. Registrars `route,get,post,put,delete,patch,head,options,any,nest` (handler inside `get(..)` inherits the `.route` path) | yes |
+| actix-web | network | import `actix_web`/`actix-web`. Attrs `get,post,put,delete,patch,head,options,route,main,utoipa::path`. Registrars `route,service,to,default_service` | yes |
+| rocket | network | import `rocket`. Attrs `get..options,route,catch,utoipa::path` | yes |
+| actix-actor | queue | import `actix`. Base types `Actor,Handler,StreamHandler`. Methods `handle,started,stopped,handle_stream` | no (root mark) |
+| ffi-export | ffi | attrs `no_mangle, unsafe(no_mangle), export_name, wasm_bindgen, napi, pyfunction, pymethods, uniffi::export`. Containers `pymethods, uniffi::export` | yes |
+| warp | network | import `warp`. **Gap**: filter chains not enumerated | gap |
+| tide | network | registrars `get post put delete patch head options all` handed a named fn after `.at(path)` | detected |
+| poem | network | import `poem`/`poem_openapi`. **Gap** (`#[handler]` + `Route::new().at`) | gap |
+| tonic | network | import `tonic`. **Gap** (service traits are generated by tonic-build); the impl is descriptor-linked when the `.proto` is in the tree (section 09) | gap |
+| tauri | network | import `tauri`. Attr `command` | yes |
+| clap | cli | import `clap`. **Gap** (derive/builder dispatch by match or string) | gap |
+| cloudflare-workers | network | import `worker`. Attrs `event, durable_object` (event kind not carried into the name) | yes |
+| rust-std-traits | lifecycle | import `std/core/alloc`. Base types `Drop, Display, Debug, Default, From, TryFrom, Into, TryInto, Deref(Mut), Index(Mut), Iterator, IntoIterator, PartialEq, PartialOrd, Ord, Hash, arithmetic/bit ops, FromStr, AsRef, AsMut, Borrow, FromIterator, Extend, Error` with matching methods | no (root mark) |
+| embedded-rt | lifecycle | import `cortex_m_rt, riscv_rt, msp430_rt, avr_device, esp_riscv_rt, xtensa_lx_rt, embassy_executor`. Attrs `entry, interrupt, exception, pre_init, task, main` | yes |
+| serde | lifecycle | import `serde*`. **Gap** (attribute-string helpers become `name_mentions` only) | no |
+| rust-runtime | lifecycle | import `std/core/alloc`. **Gap** (closures to `set_hook`, `ctrlc`, `atexit`, `Box<dyn Fn>`). This rule's gap text says spawn closures have no node, but the plugin *does* mint nodes for `spawn`/`spawn_blocking`/`spawn_local` closures (rust.rs:1351), so the text is partly stale | no |
+| salvo | network | import `salvo*`. Attrs `handler, endpoint, craft`. Registrars `get..options, goal, handle` | yes |
+| ntex | network | import `ntex*`. Attrs `get..trace, route`. Registrars `route, service, to, default_service` | yes |
+| gotham | network | **Gap** (router-builder closure) | gap |
+| iron | network | **Gap** (`router!` macro) | gap |
+| lambda-runtime | network | import `lambda_runtime/lambda_http/aws_lambda_events`. Registrar `service_fn` | yes |
+| shuttle | lifecycle | import `shuttle_*`. Attrs `shuttle_runtime::main, shuttle_service::main` | yes |
+| tokio-cron | schedule | **Gap** (job body is a closure) | gap |
+| cargo-test | test | attrs `test, *_test, rstest, test_case, quickcheck` | yes (one harness node) |
+| cargo-bench | test | attr `bench` | yes |
+| rtic | lifecycle | attrs `init, idle, task` (no detect import) | yes |
+| rmcp | tool | import `rmcp`. Attrs `tool, prompt`. Containers `tool_handler, prompt_handler`. Bases `ServerHandler`, `ClientHandler`; methods `call_tool`, `list_tools`, … | yes |
+| async-graphql | network | import `async_graphql`. Containers `Object, ComplexObject, Subscription, MergedObject, Interface` | yes |
+| juniper | network | import `juniper`. Containers `graphql_object, graphql_subscription, graphql_interface` | yes |
+| criterion | test | import `criterion`. **Gap** (`criterion_group!` macro). The bench fn becomes only a `macro-arg` mention | gap |
 
-- **`container_attributes_for`** (rules.rs:~27844-27870): `ffi-export`, `async-graphql`, `juniper`, `rmcp` and `zbus` (`interface`, `zbus::interface`, `dbus_interface`). The plugin feeds these through `FileFacts::attributed_containers` (rust.rs:550-562; test `an_attributed_impl_block_is_recorded_as_a_container`, rust.rs:3668; frameworks/mod.rs:2381 test).
-- **`member_sources_for`, `signature_methods_for`, `markup_kinds_for`, `visibility_entries_for`, `self_module_markers_for`, `detect_calls`**: no Rust entries (rules.rs:11688-11898).
+- **`container_attributes_for`**: `ffi-export`, `async-graphql`, `juniper`, `rmcp` and `zbus` (`interface`, `zbus::interface`, `dbus_interface`). The plugin feeds these through `FileFacts::attributed_containers` (rust.rs:550-562; test `an_attributed_impl_block_is_recorded_as_a_container`, rust.rs:3668; frameworks/mod.rs:2381 test).
+- **`member_sources_for`, `signature_methods_for`, `markup_kinds_for`, `visibility_entries_for`, `self_module_markers_for`, `detect_calls`**: no Rust entries.
 - **Registrar verbs**: the Rust plugin does not use the registrar-verb gate (`ExtractCtx` verbs). `refs_from_args` records every bare function-valued argument with `context` and `route`, and rules match on the callee. Fixture: `Router::new().route("/", get(handler))` minted `<framework-entry>::network::axum::get("/") -> beta::handler`.
-- **Response-trait rooting**: `IntoResponse`/`Responder` impls are rooted only when some function returns that type outside a self-converting wrapper (`RESPONSE_TRAITS`, `SELF_CONVERTING_WRAPPERS` rules.rs:78-88; roots.rs:819-842, `rust:returned-response`).
+- **Response-trait rooting**: `IntoResponse`/`Responder` impls are rooted only when some function returns that type outside a self-converting wrapper (`RESPONSE_TRAITS`, `SELF_CONVERTING_WRAPPERS` rules.rs; roots.rs:819-842, `rust:returned-response`).
 - **Dead-code `FRAMEWORK_ATTRS`** (roots.rs ~185-208) root Rust functions carrying `tokio::main`, `actix_web::main`, `command`, `event_handler`, `panic_handler`, `alloc_error_handler` and the generic `route/get/post/…/task`.
 - **Detection**: rules gate on the crate name in `use` paths (`detect`). Since 0.14.0 Rust is in `FILE_SCOPED_EVIDENCE`: a bare registrar or base type counts only in a file carrying the framework's evidence (its own detect hit, or a `use` path naming the framework after `::`, `shuttle_axum::axum`). `kani` has no detect list. There is no `detect_paths` or `detect_calls` for Rust.
 
 ## 11. Test harness entries
 
-- **`cargo-test`** (rules.rs:9201): attributes `test`, `*_test` (suffix pattern), `rstest`, `test_case` and `quickcheck`, read by last path segment, so `#[tokio::test]`, `#[sqlx::test]` and `#[wasm_bindgen_test]` qualify. It mints ONE node, `<framework-entry>::test::cargo-test`, with an entry edge to each case. Fixture: edges to `tests::t_one` (`#[test]`), `tests::t_two` (`#[tokio::test]`) and `tests::it::it_works`.
-- **`cargo-bench`** (rules.rs:9219): `#[bench]`.
+- **`cargo-test`**: attributes `test`, `*_test` (suffix pattern), `rstest`, `test_case` and `quickcheck`, read by last path segment, so `#[tokio::test]`, `#[sqlx::test]` and `#[wasm_bindgen_test]` qualify. It mints ONE node, `<framework-entry>::test::cargo-test`, with an entry edge to each case. Fixture: edges to `tests::t_one` (`#[test]`), `tests::t_two` (`#[tokio::test]`) and `tests::it::it_works`.
+- **`cargo-bench`**: `#[bench]`.
 - **Plugin-side `test_role`**: `rust_test_role` (rust.rs:3212-3243) marks last segment `test` or `*_test`, plus `bench`, `rstest`, `proptest`, `quickcheck` and `test_case`, as `TestRole::Case`. Test `test_attributes_are_read_by_their_last_segment` (rust.rs:3656). Dead-code `TEST_ATTRS` (roots.rs:269) plus the `_test` suffix (roots.rs:717) feed coverage.
 - **Naming patterns**: none. `is_test_name("rust", _)` returns false: "a bare `test_` fn is not a test" (roots.rs:986).
 - **Test-file gating**: only crate-level `tests/` or `benches/` containers count as test files (testfile.rs:69-74). Definitions there with no marker get `TestRole::Support` (cgg/src/lib.rs:1145-1147). Fixture: `benches/b.rs::bench_fn` has `test_role = support`.
 - **Items under `#[cfg(test)]` are test support**: a `#[cfg(test)]` `mod`/`impl`/`trait`, any module nested in one, `#[cfg(all(test, …))]`, a file-level `#![cfg(test)]` and attributed items get `TestRole::Support` (`cfg_test` depth counter, rust.rs:493-545). Fixture (0.13.3): `fx::tests::test_helper` has `test_role = support` and is not a production dead-code finding.
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: not applicable (Python, PHP and Ruby only; rules.rs:11834).
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: not applicable (Python, PHP and Ruby only; rules.rs).
 - **Not supported**:
   - `proptest! { .. }` and other macro-defined tests: the `proptest` attribute is listed, but the common macro form generates tests that are never expanded (unverified by fixture).
   - Criterion benches (gap rule; the bench functions are only mentions).
@@ -394,7 +394,7 @@ There are 44 rules with `language: "rust"` in `crates/cgg-core/src/frameworks/ru
 - **JNI** (`extern "system" fn Java_…`) is not modelled, and `extern "system"` is not recorded (rust.rs:817).
 - **`#[cfg]` is not evaluated**: twins both bind at medium.
 - **Operators, `?`, indexing, `Deref` coercion and `Drop`** produce no call edges. Their impls are rooted instead (`IMPLICIT_RUST_TRAITS`).
-- **Closures passed to non-spawn APIs and `Box<dyn Fn>` fields** have no node (`rust-runtime` gap, rules.rs:16706). That gap text lists `spawn` among the closures with no node although the plugin mints spawn closures (not re-run at 0.15.1).
+- **Closures passed to non-spawn APIs and `Box<dyn Fn>` fields** have no node (`rust-runtime` gap). That gap text lists `spawn` among the closures with no node although the plugin mints spawn closures (not re-run at 0.15.1).
 - **Framework gaps**: warp, poem, tonic, clap, gotham, iron, tokio-cron, criterion and serde (rules.rs gap strings). tonic impls are kept live by the descriptor link when the `.proto` is in the tree (section 09).
 - **CFG unreachable** ignores diverging macros and calls (`panic!`, `unreachable!`, `process::exit`) (`crates/cgg-lang/src/plugins/cfg.rs`).
 - **Crate module path comes from file location**: an undeclared `src/x.rs` is still module `x`, and an `impl crate::T` QN embeds `crate::T` literally (fixture `alpha::more::crate::Store::other_block`).

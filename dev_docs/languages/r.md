@@ -226,7 +226,7 @@ Other import handling:
 
 ## 10. Frameworks & entry points
 
-Six rules in the `SPECS` table name `language: "r"` (rules.rs:12928-13058 at 0.15.1). Detection is **repository-wide**: a `library()`/`require()` import of a `detect` package in *any* R file activates the rule for every R file.
+Six rules in the `SPECS` table name `language: "r"` (at 0.15.1). Detection is **repository-wide**: a `library()`/`require()` import of a `detect` package in *any* R file activates the rule for every R file.
 
 - f13: `library(rlang)` in `a.R` activates `.onLoad` in `zzz.R`.
 - f10: with no import anywhere, nothing is minted.
@@ -235,12 +235,12 @@ Synthetic detection evidence comes from test `crates/cgg/tests/detect_prefixes.r
 
 | rule id | kind | trigger | enumerates? |
 | --- | --- | --- | --- |
-| `r-package-hooks` (rules.rs:6238) | lifecycle | detect: any of `methods, utils, stats, tools, grid, graphics, grDevices, testthat, rlang, vctrs, glue, withr, R6, data.table, tidyverse`; methods: `.onLoad, .onAttach, .onUnload, .onDetach, .First.lib, .Last.lib` | **Yes**: mints `<framework-entry>::lifecycle::r-package-hooks::<name>` with a `framework_entry` edge (low) to each matching function (f5: `.onLoad`, `.onAttach`; f13: `.onLoad`, `.onUnload`, `.Last.lib`; f12) |
-| `testthat` (rules.rs:6278) | test | detect `testthat` | No: detect-only. The gap text says `test_that("desc", { … })` has no named callable. Reported under "seen, no rules" (f5) |
-| `shiny` (rules.rs:6295) | network | detect `shiny, shinydashboard, shinyWidgets, golem, bslib` | No: detect-only. The gap covers `observeEvent`, `reactive`, `renderPlot`, `moduleServer`. `server <- function(input, output, session)` is reported dead (f5) |
-| `plumber` (rules.rs:6312) | network | detect `plumber` | No: detect-only. `#* @get /path` comment annotations are not read. `echo` is reported dead (f5) |
-| `targets` (rules.rs:13023, 0.14.0) | schedule | detect `targets, tarchetypes` | No: detect-only. A `tar_target(name, f(x))` pipeline's functions are disclosed, not enumerated (a top-level call into a sourced script does not bind; CHANGELOG 0.14.0 Known gaps). Fixture 0.15.1: "found in 1 file(s), entries NOT enumerated" |
-| `r-s3-dispatch` (rules.rs:6329) | lifecycle | same detect list as `r-package-hooks` | No: detect-only disclosure that S3/S4/S7 methods are reached by dispatch (f5 coverage: "found in 2 file(s), entries NOT enumerated") |
+| `r-package-hooks` | lifecycle | detect: any of `methods, utils, stats, tools, grid, graphics, grDevices, testthat, rlang, vctrs, glue, withr, R6, data.table, tidyverse`; methods: `.onLoad, .onAttach, .onUnload, .onDetach, .First.lib, .Last.lib` | **Yes**: mints `<framework-entry>::lifecycle::r-package-hooks::<name>` with a `framework_entry` edge (low) to each matching function (f5: `.onLoad`, `.onAttach`; f13: `.onLoad`, `.onUnload`, `.Last.lib`; f12) |
+| `testthat` | test | detect `testthat` | No: detect-only. The gap text says `test_that("desc", { … })` has no named callable. Reported under "seen, no rules" (f5) |
+| `shiny` | network | detect `shiny, shinydashboard, shinyWidgets, golem, bslib` | No: detect-only. The gap covers `observeEvent`, `reactive`, `renderPlot`, `moduleServer`. `server <- function(input, output, session)` is reported dead (f5) |
+| `plumber` | network | detect `plumber` | No: detect-only. `#* @get /path` comment annotations are not read. `echo` is reported dead (f5) |
+| `targets` (0.14.0) | schedule | detect `targets, tarchetypes` | No: detect-only. A `tar_target(name, f(x))` pipeline's functions are disclosed, not enumerated (a top-level call into a sourced script does not bind; CHANGELOG 0.14.0 Known gaps). Fixture 0.15.1: "found in 1 file(s), entries NOT enumerated" |
+| `r-s3-dispatch` | lifecycle | same detect list as `r-package-hooks` | No: detect-only disclosure that S3/S4/S7 methods are reached by dispatch (f5 coverage: "found in 2 file(s), entries NOT enumerated") |
 
 - **No multi-language rule** includes R (grep for `languages:` in rules.rs finds no list form containing `"r"`).
 - **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, visibility entries**: none for R, because R definitions carry no attributes or visibility.
@@ -256,7 +256,7 @@ Synthetic detection evidence comes from test `crates/cgg/tests/detect_prefixes.r
 
 ## 11. Test harness entries
 
-- **testthat has no enumeration.** The rule exists (`kind: test`, rules.rs:6278-6292) but mints no harness node, because `test_that(...)` blocks are anonymous brace expressions.
+- **testthat has no enumeration.** The rule exists (`kind: test`) but mints no harness node, because `test_that(...)` blocks are anonymous brace expressions.
   - Calls inside `test_that` are top-level: f5 `setup_cache()` inside `test_that` in `tests/testthat/test-a.R` stays unresolved (`no-candidate-in-file`) and creates no edge.
   - In the same-file case, the `toplevel:invocation` root (§12) could still credit the callee.
 - **Test-file gating**: since 0.11.1 (WS20) `classify_test_file` has an R arm: `test-*.r`/`test_*.r`, case-insensitive (`crates/cgg-core/src/testfile.rs:51`). Fixture (2026-11-25, `lang-docs/r/a`): `test-a.R` at the repository root has `test_role: "file-name"`. The generic directory rule (`tests`, `test`, …) still applies to other files.

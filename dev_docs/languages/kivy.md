@@ -132,11 +132,11 @@ References carry `name`, `receiver_hint` (the dotted chain before the name) and 
 
 ## 10. Frameworks & entry points
 
-Rules whose `language` is `"kivy"`: **none**. `RuleSpec` has one `language` per rule (`rules.rs:28-31`). The run in fixture `a` printed `no rules  1 file(s) in languages with no framework rules (kivy)`.
+Rules whose `language` is `"kivy"`: **none**. `RuleSpec` has one `language` per rule. The run in fixture `a` printed `no rules  1 file(s) in languages with no framework rules (kivy)`.
 
 The rule that serves Kivy applications targets the **Python** side:
 
-- **`kivy`**: `language: "python"`, `kind: TrustKind::Lifecycle`, `detect: ["kivy"]` (the file imports kivy), `node: false` (root-marks only, mints no node), `handler_on_enclosing_owner: true` (`crates/cgg-core/src/frameworks/rules.rs:3122-3290` at 0.15.1). Its triggers:
+- **`kivy`**: `language: "python"`, `kind: TrustKind::Lifecycle`, `detect: ["kivy"]` (the file imports kivy), `node: false` (root-marks only, mints no node), `handler_on_enclosing_owner: true` (`crates/cgg-core/src/frameworks/rules.rs` at 0.15.1). Its triggers:
   - `registrars`: `bind`, `fbind`, `schedule_once`, `schedule_interval`. Handlers passed by value are rooted, preferring the same class (tests `kivy_bind_and_app_build_are_framework_roots`, `kivy_bind_prefers_same_class_when_handler_names_collide`, `frameworks/mod.rs::value_ref_registrar_prefers_handler_on_enclosing_class`).
   - `base_types`: 33 widget/app bases (`App`, `Widget`, `Popup`, `Screen`, `BoxLayout`, …, `FileChooser`).
   - `methods`: 44 lifecycle and observer names (`build` and 43 `on_*`) (`build`, `on_start`, `on_stop`, `on_pause`, `on_resume`, `on_touch_*`, `on_kv_post`, `on_open`/`on_dismiss`, `on_value`, `on_text`, `on_press`, `on_release`, …) on subclasses of those bases (tests `kivy_slider_and_settingitem_lifecycle_methods_are_live`, `frameworks.rs::shape_d_kivy_app_build_marks_a_root_without_minting_a_node`).

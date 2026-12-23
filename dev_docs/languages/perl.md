@@ -132,7 +132,7 @@ The walker records a `RefRecord` for four node kinds:
   - `\&handler`, `$handler` or a bareword not followed by `=>` → `VALUE_REF_HINT` refs (`value_ref_name`, perl.rs:618-652).
   - An inline `sub {…}` → a `handler_at_N` closure.
 
-  The verb gate is `ExtractCtx::is_registrar_verb`, scoped to the file's language (crates/cgg-lang/src/lib.rs:532). Perl's built-in verbs are the union of the mojolicious and dancer2 `registrars` (rules.rs:3164-3175, 3194): `get post put patch delete options any websocket under route`.
+  The verb gate is `ExtractCtx::is_registrar_verb`, scoped to the file's language (crates/cgg-lang/src/lib.rs:532). Perl's built-in verbs are the union of the mojolicious and dancer2 `registrars`: `get post put patch delete options any websocket under route`.
 
   The route comes from the call's first string, or for a Mojolicious chain from up to two upstream links (`registrar_route`, perl.rs:540). The context is `"$r.get"` when the receiver is simple (`is_simple_receiver`, perl.rs:806), else the bare verb.
 
@@ -280,18 +280,18 @@ CHANGELOG.md:681-686 describes the same behaviour.
 
 ## 10. Frameworks & entry points
 
-Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "perl"` (8 at 0.15.1; line numbers below are from 0.11.0, now `rules.rs:8663-8858`); no multi-language rule includes Perl. `detect` prefixes are matched against every import path of a Perl file. Activation is tree-wide once any file matches (frameworks/mod.rs:58-110, 250-330).
+Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "perl"` (8 at 0.15.1); no multi-language rule includes Perl. `detect` prefixes are matched against every import path of a Perl file. Activation is tree-wide once any file matches (frameworks/mod.rs:58-110, 250-330).
 
 | rule id | kind | trigger | enumerates? | evidence |
 | --- | --- | --- | --- | --- |
-| `mojolicious` | network | detect `Mojolicious`, `Mojo::Base`; registrars `get post put patch delete options any websocket under route` | yes: registrar calls (bare `get '/x' => …` and `$r->get(…)`) | rules.rs:3158-3184; f5, f9 |
-| `dancer2` | network | detect `Dancer2`, `Dancer`; registrars `get post put patch delete options any` | yes: registrar calls | rules.rs:3185-3201; f5 |
-| `catalyst` | network | detect `Catalyst`; bases `Catalyst::Controller` | `begin`, `auto`, `end` only; the rest a declared gap (`gap` text at rules.rs:3216) | rules.rs:3202-3218; f5 "seen, no rules" |
-| `plack` | network | detect `Plack`; bases `Plack::Middleware`, `Plack::Component` | `call`, `prepare_app` only; the rest a declared gap (rules.rs:3233) | rules.rs:3219-3235 |
-| `test-more` | test | detect `Test::More`, `Test::Mojo` | **no**: declared gap (rules.rs:3250) | rules.rs:3236-3252; f5 "seen, no rules" |
-| `moose-lifecycle` | lifecycle | detect `Moose Moo Mouse Moose::Role Moo::Role Mouse::Role Role::Tiny Object::Pad Mojo::Base`; methods `BUILD BUILDARGS DEMOLISH FOREIGNBUILDARGS _build_*` (case-sensitive) | root marks only | rules.rs:8765 (0.14.0); `matrix-audit/fx-E/perl`: `Shape::_build_radius` live |
-| `irssi` | public | detect `Irssi`; registrars `command_bind* signal_add* timeout_add* input_add` | yes: registrar calls | rules.rs:8802 (0.14.0; not fixture-run) |
-| `minion` | queue | registrar `add_task`; `$app->plugin(Minion => …)` is its `perl-plugin` import | yes | rules.rs:8833 (0.14.0); fixture: `queue::minion::add_task("resize") -> MyApp::handler_at_8` |
+| `mojolicious` | network | detect `Mojolicious`, `Mojo::Base`; registrars `get post put patch delete options any websocket under route` | yes: registrar calls (bare `get '/x' => …` and `$r->get(…)`) | f5, f9 |
+| `dancer2` | network | detect `Dancer2`, `Dancer`; registrars `get post put patch delete options any` | yes: registrar calls | f5 |
+| `catalyst` | network | detect `Catalyst`; bases `Catalyst::Controller` | `begin`, `auto`, `end` only; the rest a declared gap (`gap` text at rules.rs) | f5 "seen, no rules" |
+| `plack` | network | detect `Plack`; bases `Plack::Middleware`, `Plack::Component` | `call`, `prepare_app` only; the rest a declared gap | rules.rs |
+| `test-more` | test | detect `Test::More`, `Test::Mojo` | **no**: declared gap | f5 "seen, no rules" |
+| `moose-lifecycle` | lifecycle | detect `Moose Moo Mouse Moose::Role Moo::Role Mouse::Role Role::Tiny Object::Pad Mojo::Base`; methods `BUILD BUILDARGS DEMOLISH FOREIGNBUILDARGS _build_*` (case-sensitive) | root marks only | rules.rs (0.14.0); `matrix-audit/fx-E/perl`: `Shape::_build_radius` live |
+| `irssi` | public | detect `Irssi`; registrars `command_bind* signal_add* timeout_add* input_add` | yes: registrar calls | rules.rs (0.14.0; not fixture-run) |
+| `minion` | queue | registrar `add_task`; `$app->plugin(Minion => …)` is its `perl-plugin` import | yes | rules.rs (0.14.0); fixture: `queue::minion::add_task("resize") -> MyApp::handler_at_8` |
 
 **What enumeration produces** (f5, f9):
 
@@ -315,7 +315,7 @@ Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "perl"` 
 
 ## 11. Test harness entries
 
-- **`test-more` (kind test) is a declared gap rule**: detected by `use Test::More` / `use Test::Mojo` and reported "seen, no rules", but no harness node is minted (rules.rs:3236-3252; f5).
+- **`test-more` (kind test) is a declared gap rule**: detected by `use Test::More` / `use Test::Mojo` and reported "seen, no rules", but no harness node is minted (f5).
   - `ok(…)`, `is(…)`, `subtest 'x' => sub {…}` and `$t->get_ok('/users')` produce no test case.
   - `subtest` bodies are anonymous (§02).
   - Top-level `.t` code has no callable.
@@ -409,7 +409,7 @@ No `weak_receiver_type`, `OwnerFacts` or typed-receiver certainty paths apply.
 
 From code comments, CHANGELOG and rule `gap` text:
 
-- **Catalyst** (rules.rs:3216), **Plack/PSGI** (rules.rs:3233) and **Test::More/Test::Mojo** (rules.rs:3250) are declared gap rules (§10-§11). Part of the Catalyst gap prose is stale (§10).
+- **Catalyst**, **Plack/PSGI** and **Test::More/Test::Mojo** are declared gap rules (§10-§11). Part of the Catalyst gap prose is stale (§10).
 - CHANGELOG.md:705-706 (WS14b "Not covered"): Perl Moose/Moo `has` accessors.
 - CHANGELOG.md:1394-1397: of 291 Perl regressions, 28 were recovered. The rest are `key => $obj->m` on untyped objects, or Moose accessors.
 - README.md:509 lists Perl as "use, require | — | Subs and packages". README.md:1335 has a benchmark row for `mojolicious` (1,127 callables, 1,711 edges, 50%).
@@ -435,7 +435,7 @@ Found while cataloguing (fixtures):
 14. **Phantom callables** from forward declarations `sub f;` (f2).
 15. **`$class->SUPER::new` with Moose/Moo** (no recorded `Moose::Object` base) goes to the external bucket (f4).
 
-No Perl test is marked `#[ignore]` (`grep -n ignore crates/cgg-lang/src/plugins/perl.rs` is empty). There is no `gap_for` text for mojolicious/dancer2: their `gap` fields are `""`, rules.rs:3180, 3197.
+No Perl test is marked `#[ignore]` (`grep -n ignore crates/cgg-lang/src/plugins/perl.rs` is empty). There is no `gap_for` text for mojolicious/dancer2: their `gap` fields are `""`, rules.rs.
 
 ## Summary scorecard
 

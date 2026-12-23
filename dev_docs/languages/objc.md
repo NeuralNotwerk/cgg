@@ -229,7 +229,7 @@ Not supported:
 - **Swift ↔ Obj-C bridging** (`@objc`, bridging headers, `NS_SWIFT_NAME`): not modelled for direct calls. Swift's plugin and objc are not in one family (lang_family.rs:28). The React Native `RCT_EXTERN_MODULE`/`RCT_EXTERN_METHOD` path is the exception: it reaches Swift methods (fixture (0.15.1) `SwiftMod.ping`).
 - **JNI / P/Invoke / PyO3 / napi / wasm-bindgen**: not applicable.
 - **Descriptor links** (protobuf rpc → host): no objc host mapping (descriptor.rs `family_of`; not verified for objc, none found by grep).
-- **Markup code-behind** (`.xib`, `.storyboard`): not read. `markup.rs` has no storyboard/xib support (grep finds none). `IBAction`/`IBOutlet` wiring is invisible (named in the `objc-selector` gap text, rules.rs:11643-11668).
+- **Markup code-behind** (`.xib`, `.storyboard`): not read. `markup.rs` has no storyboard/xib support (grep finds none). `IBAction`/`IBOutlet` wiring is invisible (named in the `objc-selector` gap text).
 
 ## 10. Frameworks & entry points
 
@@ -239,15 +239,15 @@ Every rule whose `language` is `objc`:
 
 | rule id | kind | trigger (detect) | matcher | node | evidence |
 |---|---|---|---|---|---|
-| `uikit-lifecycle` | Lifecycle | import prefix `<UIKit`/`UIKit`/`<AppKit`/`AppKit`/`<Cocoa`/`Cocoa`/`<WatchKit`/`WatchKit` | methods: `viewDidLoad`, `loadView`, `viewWillAppear`, `viewDidAppear`, `viewWillDisappear`, `viewDidDisappear`, `viewWillLayoutSubviews`, `viewDidLayoutSubviews`, `viewDidLayout`, `viewWillTransitionToSize`, `updateViewConstraints`, `didReceiveMemoryWarning`, `viewDidUnload`, `awakeFromNib`, `prepareForSegue`, `layoutSubviews`, `drawRect`, `didMoveToSuperview`, `willMoveToSuperview`, `traitCollectionDidChange`, `touchesBegan`, `touchesMoved`, `touchesEnded`, `touchesCancelled`, `prepareForReuse`, `willActivate`, `didDeactivate`, `awakeWithContext`, `dealloc` | false (root mark only) | rules.rs:11454; fixture f3: `AppVC::viewDidLoad` root `uikit-lifecycle:base-type` |
-| `uikit-appdelegate` | Lifecycle | same import prefixes as above | methods: `application`, `applicationDidFinishLaunching`, `applicationWillFinishLaunching`, `applicationDidBecomeActive`, `applicationWillResignActive`, `applicationDidEnterBackground`, `applicationWillEnterForeground`, `applicationWillTerminate`, `applicationShouldTerminate`, `applicationShouldTerminateAfterLastWindowClosed`, `applicationShouldHandleReopen`, `applicationSupportsSecureRestorableState`, `applicationDidReceiveMemoryWarning` | false | rules.rs:11510; fixture f3: `AppDelegate::application` (`application:didFinishLaunchingWithOptions:`) rooted |
-| `cocoa-delegate` | Lifecycle | `<Foundation`/`Foundation`/UIKit/AppKit/Cocoa/`<WebKit`/`WebKit` | methods: `URLSession`, `tableView`, `collectionView`, `numberOfSectionsInTableView`, `numberOfSections`, `scrollViewDidScroll`, `textFieldShouldReturn`, `textViewDidChange`, `pickerView`, `searchBar`, `webView`, `splitViewController`, `navigationController`, `tabBarController`, `gestureRecognizer`, `imagePickerController`, `locationManager`, `centralManager`, `observeValueForKeyPath`, `encodeWithCoder`, `initWithCoder`, `copyWithZone`, `supportsSecureCoding` | false | rules.rs:11550; fixture f3: `AppVC::tableView` rooted; fixture f2 (Foundation only, no match) → reported "detected, but no entry point matched its rules" |
-| `objc-main` | Cli | `<UIKit`/`UIKit`/`<Foundation`/`Foundation`/`<Cocoa`/`Cocoa` | none (gap rule) | false | rules.rs:11602; gap text printed in `seen_no_rules` (fixtures f2, f3). `main` is rooted anyway by the universal `builtin:main` (roots.rs:19) |
-| `xctest` | Test | `<XCTest`/`XCTest` | methods `test*`, `setUp`, `tearDown` | true (one harness node `<framework-entry>::test::xctest`) | rules.rs:11626; fixture f3: `MyTests::setUp`, `MyTests::testSomething` get `entry` edges (low); `testingNot` not matched (pattern boundary, mod.rs:574-578) |
-| `objc-selector` | Lifecycle | `<Foundation`/`Foundation`/`<UIKit`/`UIKit` | none (gap rule) | false | rules.rs:11643; disclosure only |
-| `react-native` | Ffi | `<React`/`React` | attributes `RCT_EXPORT_METHOD`/`RCT_REMAP_METHOD`/`RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD`; methods `requiresMainQueueSetup`, `constantsToExport`, … | true | rules.rs:11701 (0.14.0); fixture (0.15.1): `<framework-entry>::ffi::react-native::Cal::addEvent` |
-| `appkit` | Lifecycle | AppKit/Cocoa imports | methods `autosavesInPlace`, `windowNibName`, … | false | rules.rs:11731 (0.14.0); fixture (0.15.1): `Service::autosavesInPlace` rooted `appkit:base-type` |
-| `core-data` | Lifecycle | `CoreData` | methods `awakeFromInsert`, `willSave`, … | false | rules.rs:11792 (0.14.0); fixture (0.15.1): `Service::awakeFromInsert` rooted `core-data:base-type` |
+| `uikit-lifecycle` | Lifecycle | import prefix `<UIKit`/`UIKit`/`<AppKit`/`AppKit`/`<Cocoa`/`Cocoa`/`<WatchKit`/`WatchKit` | methods: `viewDidLoad`, `loadView`, `viewWillAppear`, `viewDidAppear`, `viewWillDisappear`, `viewDidDisappear`, `viewWillLayoutSubviews`, `viewDidLayoutSubviews`, `viewDidLayout`, `viewWillTransitionToSize`, `updateViewConstraints`, `didReceiveMemoryWarning`, `viewDidUnload`, `awakeFromNib`, `prepareForSegue`, `layoutSubviews`, `drawRect`, `didMoveToSuperview`, `willMoveToSuperview`, `traitCollectionDidChange`, `touchesBegan`, `touchesMoved`, `touchesEnded`, `touchesCancelled`, `prepareForReuse`, `willActivate`, `didDeactivate`, `awakeWithContext`, `dealloc` | false (root mark only) | fixture f3: `AppVC::viewDidLoad` root `uikit-lifecycle:base-type` |
+| `uikit-appdelegate` | Lifecycle | same import prefixes as above | methods: `application`, `applicationDidFinishLaunching`, `applicationWillFinishLaunching`, `applicationDidBecomeActive`, `applicationWillResignActive`, `applicationDidEnterBackground`, `applicationWillEnterForeground`, `applicationWillTerminate`, `applicationShouldTerminate`, `applicationShouldTerminateAfterLastWindowClosed`, `applicationShouldHandleReopen`, `applicationSupportsSecureRestorableState`, `applicationDidReceiveMemoryWarning` | false | fixture f3: `AppDelegate::application` (`application:didFinishLaunchingWithOptions:`) rooted |
+| `cocoa-delegate` | Lifecycle | `<Foundation`/`Foundation`/UIKit/AppKit/Cocoa/`<WebKit`/`WebKit` | methods: `URLSession`, `tableView`, `collectionView`, `numberOfSectionsInTableView`, `numberOfSections`, `scrollViewDidScroll`, `textFieldShouldReturn`, `textViewDidChange`, `pickerView`, `searchBar`, `webView`, `splitViewController`, `navigationController`, `tabBarController`, `gestureRecognizer`, `imagePickerController`, `locationManager`, `centralManager`, `observeValueForKeyPath`, `encodeWithCoder`, `initWithCoder`, `copyWithZone`, `supportsSecureCoding` | false | fixture f3: `AppVC::tableView` rooted; fixture f2 (Foundation only, no match) → reported "detected, but no entry point matched its rules" |
+| `objc-main` | Cli | `<UIKit`/`UIKit`/`<Foundation`/`Foundation`/`<Cocoa`/`Cocoa` | none (gap rule) | false | gap text printed in `seen_no_rules` (fixtures f2, f3). `main` is rooted anyway by the universal `builtin:main` (roots.rs:19) |
+| `xctest` | Test | `<XCTest`/`XCTest` | methods `test*`, `setUp`, `tearDown` | true (one harness node `<framework-entry>::test::xctest`) | fixture f3: `MyTests::setUp`, `MyTests::testSomething` get `entry` edges (low); `testingNot` not matched (pattern boundary, mod.rs:574-578) |
+| `objc-selector` | Lifecycle | `<Foundation`/`Foundation`/`<UIKit`/`UIKit` | none (gap rule) | false | disclosure only |
+| `react-native` | Ffi | `<React`/`React` | attributes `RCT_EXPORT_METHOD`/`RCT_REMAP_METHOD`/`RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD`; methods `requiresMainQueueSetup`, `constantsToExport`, … | true | rules.rs (0.14.0); fixture (0.15.1): `<framework-entry>::ffi::react-native::Cal::addEvent` |
+| `appkit` | Lifecycle | AppKit/Cocoa imports | methods `autosavesInPlace`, `windowNibName`, … | false | rules.rs (0.14.0); fixture (0.15.1): `Service::autosavesInPlace` rooted `appkit:base-type` |
+| `core-data` | Lifecycle | `CoreData` | methods `awakeFromInsert`, `willSave`, … | false | rules.rs (0.14.0); fixture (0.15.1): `Service::awakeFromInsert` rooted `core-data:base-type` |
 
 - **Rules listing several languages**: none include objc. Each `RuleSpec` has a single `language` field, and there are nine objc rows (above). The Swift namesakes (`uikit-lifecycle` 10836, `uikit-appdelegate` 10880, `cocoa-delegate` 10917, `xctest` 10981, `appkit` 11272, `core-data` 11367) are `language: "swift"` and do not apply to `.m`.
 - **Stale gap text**: `xctest`'s `gap` string says cgg "has no prefix matcher", but the rule has `methods: ["test*", …]` and works (fixture f3). Since `has_matchers()` is true, the gap is not printed (mod.rs:395-404).
@@ -259,7 +259,7 @@ Every rule whose `language` is `objc`:
 
 ## 11. Test harness entries
 
-- **`xctest`** (kind Test, rules.rs:5396-5412):
+- **`xctest`** (kind Test):
   - Gated on an objc file importing `XCTest`.
   - Roots methods named `test*` (an uppercase/non-lowercase char after `test`), `setUp` and `tearDown`.
   - Mints one harness node `<framework-entry>::test::xctest` with `entry` edges at `low` confidence (fixture f3).
@@ -268,7 +268,7 @@ Every rule whose `language` is `objc`:
 - **Not covered**: `+setUp`/`+tearDown` are matched by name like the instance versions (unverified distinction); `invokeTest`, `measureBlock:` blocks, Kiwi/Specta/Quick (`describe(...)`, `it(...)`), and OCMock are not covered. There is no base-type check that the class is an `XCTestCase`.
 - **Builtin test-name fallback** (`is_test_name`): objc takes the default arm, `test_` or `Test` prefix (word boundary after `Test` since WS20). Obj-C's `testFoo` is matched only through the `xctest` rule, never by the builtin.
 - **Test files**: `*Test(s).m`/`.mm` are test files (WS20 test-file arm).
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: python/php/ruby only (rules.rs:27971). Helpers in a test class (`MyTests::helperForTest`) are live only if called.
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: python/php/ruby only. Helpers in a test class (`MyTests::helperForTest`) are live only if called.
 - **Test-file gating**: `xctest` is import-detected, so the name-only test-file gate does not apply.
 
 ## 12. Dead-code analysis
@@ -367,7 +367,7 @@ Typed-receiver certainty comes only from constructions and declared return types
 - **`.mm` uses the Obj-C grammar**: C++ classes, namespaces and calls are lost (fixture f3).
 - **No `@property`/`@synthesize` accessor nodes; dot syntax is not a call** except under `--property-edges`, where a dot read of a parameterless method is a `prop` edge (fixtures f2, f6; the default graph is unchanged at 0.15.1).
 - **Little macro support**: `RCT_EXPORT_METHOD` and kin define methods (0.14.0; calls inside their bodies are lost, §02), but there are no `#define` callables and no `c_macro::expand` (cgg/src/lib.rs:890 passes only C and C++ facts) (fixtures f2, f6).
-- **Computed `performSelector`, KVC, `IBAction`/storyboard wiring are invisible** (literal `@selector` is read since WS26). They are disclosed by `objc-selector` and by the `xctest` gap text, which is stale (rules.rs:11625: "has no prefix matcher" while the rule's methods are `test*`).
+- **Computed `performSelector`, KVC, `IBAction`/storyboard wiring are invisible** (literal `@selector` is read since WS26). They are disclosed by `objc-selector` and by the `xctest` gap text, which is stale ("has no prefix matcher" while the rule's methods are `test*`).
 - **No dead-code signals at all**: degraded class, `max_confidence: medium` (fixture f3).
 - **Thin test coverage**: inline tests in objc.rs, a detection probe (cgg/tests/detect_prefixes.rs:52-57), and four integration cases: `resolve.rs` `objc_selectors_and_function_values_are_references` and `objc_values_see_c_header_fields`, `confidence.rs:833-850` (`[[Cell alloc] initWithX:]`) and the `property_edges.rs:81` dot-syntax row.
 - **Benchmark**: one corpus repo, AFNetworking (scripts/benchmark.sh:73; README.md:1325 "AFNetworking | objc | 288 | 93 | 5%"). App rows `app-orleans-samples` and `app-rn-expensify` list objc rules as `~` (not expected to fire) (benchmark.sh:209-210).

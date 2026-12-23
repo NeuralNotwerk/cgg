@@ -52,7 +52,7 @@ Swift is **absent** from these:
 - `libscope.rs`;
 - `call_operator_names` (cross_file.rs:438);
 - `CAST_INTRINSICS`, `CONSTRUCTING_METHODS`, `NULL_TYPE_MEMBERS`, `CALLBACK_TYPE_CONSTRUCTORS`, `TOP_TYPES` (stdlib.rs:35-155);
-- `TEST_CLASS_MEMBERS_ARE_ROOTS` (rules.rs:27971);
+- `TEST_CLASS_MEMBERS_ARE_ROOTS`;
 - every dynuse, FFI and descriptor table.
 
 The fixtures cited below live under `<scratch>/parity/swift/` (f1 … f14):
@@ -225,7 +225,7 @@ Not supported (fixture evidence; each re-checked in 0.13.3 fixture `lang-docs/sw
 - **Supertypes and conformances** are recorded per method in `DefRecord::base_types` (swift.rs:73, 180, 333-350), for classes, structs, enums, protocols and extensions (`extension Foo: P`).
   - `FileFacts::classes` is **not** written.
   - The CHANGELOG notes "Swift and Dart record supertypes" (CHANGELOG.md:656).
-  - The comment in cross_file.rs:4926-4928 ("Swift, Objective-C, whose plugins record no base types") and the `aws-lambda` swift gap text ("Swift also records no supertypes", rules.rs:4622) are **stale** on this point.
+  - The comment in cross_file.rs:4926-4928 ("Swift, Objective-C, whose plugins record no base types") and the `aws-lambda` swift gap text ("Swift also records no supertypes") are **stale** on this point.
 - **Inherited member through a typed receiver** works through `resolve_via_bases`:
   - `m: Mid` (with `Mid: Base`), then `m.inherited()` → `Base.inherited` high.
   - `l: Leaf` (`Leaf: Mid: Base`), then `l.inherited()` → high (f7).
@@ -307,36 +307,36 @@ Client↔server links (0.15.1, `Via::Dispatch`, low):
 
 ## 10. Frameworks & entry points
 
-All 22 framework rules whose `language` is `"swift"` (rules.rs; line numbers at 0.15.1). There are no multi-language rules: each `RuleSpec` has a single `language`.
+All 22 framework rules whose `language` is `"swift"` (line numbers at 0.15.1). There are no multi-language rules: each `RuleSpec` has a single `language`.
 
-| rule id | kind | detect (imports) | trigger | line | status |
-| --- | --- | --- | --- | --- | --- |
-| `aws-lambda` | network | `AWSLambdaRuntime`, `AWSLambdaEvents` | `methods: ["handle"]`; `registrars: ["Lambda.run"]`; `node: true` | rules.rs:10377 | **works**: f9 minted `<framework-entry>::network::aws-lambda::H.handle`, and integration test `aws-lambda/swift`. Since WS24 a closure handed to `Lambda.run` is bound too (0.13.3 fixture `lang-docs/swift/f3`, §03); `MainActor.run { … }` mints nothing. The gap text no longer claims Swift records no supertypes. |
-| `uikit-lifecycle` | lifecycle | `UIKit`, `AppKit`, `Cocoa`, `WatchKit` | `methods`: 26 names (`viewDidLoad`, `loadView`, `viewWillAppear`, …, `layoutSubviews`, `touchesBegan`, `awakeWithContext`); `node: false` (root marks only) | rules.rs:10864 | works. The match is by method name in any type of a file importing UIKit/…, so f9 `class NotAVC` with no base still had `viewDidLoad` and `layoutSubviews` rooted (`uikit-lifecycle:base-type`). |
-| `uikit-appdelegate` | lifecycle | same | `methods`: `application`, `applicationDidFinishLaunching`, … `didDiscardSceneSessions` (19 names); `node: false` | rules.rs:10908 | works (f9: `AppDelegate.application`, `AppDelegate.applicationWillTerminate` rooted). |
-| `cocoa-delegate` | lifecycle | `Foundation`, `UIKit`, `AppKit`, `Cocoa`, `WatchKit`, `WebKit` | `methods`: `urlSession`, `tableView`, `collectionView`, …, `observeValue` (22 names); `node: false` | rules.rs:10945 | works (f3: `VC.tableView` rooted). Because it detects on `Foundation`, almost every Swift file triggers its "seen, no rules" coverage line (f1). |
-| `swiftui` | lifecycle | `SwiftUI` | none, disclosed gap | rules.rs:10992 | gap: `var body` is a property, which is not extracted, and `@main` is invisible. Calls inside `body` are `no-enclosing-callable` and root their targets by name (f9: `greet` rooted as `toplevel:invocation`). |
-| `xctest` | test | `XCTest` | `base_types: ["XCTestCase"]`, `methods: ["test*", "setUp", "tearDown", "setUpWithError", "tearDownWithError"]`; `node: true` | rules.rs:11009 | works (§11). Its `gap` text ("cgg has no entry rules for XCTest … no prefix matcher") is **stale**: the rule enumerates entries. |
-| `swift-testing` | test | `Testing` | none, disclosed gap | rules.rs:11032 | gap: `@Test`/`@Suite` are attributes, which are not recorded (f3: `addition`, `S.t` reported). |
-| `combine` | lifecycle | `Combine` | none, disclosed gap | rules.rs:11049 | gap: closure arguments and key paths are not recorded. |
-| `vapor` | network | `Vapor` | `base_types`: `RouteCollection`, `AsyncMiddleware`, `Middleware`, `LifecycleHandler`; `methods`: `boot`, `respond`, `willBoot`, `didBoot`, …, `shutdown`; `node: true` | rules.rs:11066 | enumerates since 0.14.0 `RouteCollection.boot`, middleware `respond` and lifecycle handlers (fixture 0.15.1: `<framework-entry>::network::vapor::Ctl.boot -> Ctl.boot`; `Ctl.hello`, passed as `use: hello`, is live). Route closures and `app.get(…)` paths are not entries (gap; CHANGELOG 0.14.0 known gaps). |
-| `socket-io` | network | `SocketIO` | `registrars`: `on`, `once` (need file evidence, `registrars_need_file_evidence`); `node: true` | rules.rs:6906 | works (0.15.1): a trailing closure becomes `handler_at_<line>` (§03). |
-| `swift-nio` | lifecycle | `NIO`, `NIOCore`, `NIOPosix`, `NIOHTTP1`, … | `base_types`: `ChannelHandler`, `ChannelInboundHandler`, `ChannelOutboundHandler`, …; `methods`: `channelRead`, `channelActive`, …; `node: false` | rules.rs:10782 | works (0.15.1, #22): handler callbacks of conformers are root marks (fixture: `Echo.channelRead` rooted `swift-nio:base-type`; test `frameworks.rs::swift_nio_handler_callbacks_are_lifecycle_roots`). The pipeline's existential dispatch stays unresolved. |
-| `swift-nio-defaults` | lifecycle | `NIO`, `NIOCore` | `methods`: `ChannelHandler.handlerAdded`, …; `node: false` | rules.rs:10844 | NIO's own `extension ChannelHandler` defaults, method-gated to `Sources/NIOCore/` (`method_paths_for`). |
-| `swift-argument-parser` | cli | `ArgumentParser` | `base_types`: `ParsableCommand`, `AsyncParsableCommand`; `methods`: `run`, `validate`; `node: true` | rules.rs:11099 | works (fixture 0.15.1: `<framework-entry>::cli::swift-argument-parser::Cmd.run`). |
-| `fluent` | lifecycle | `Fluent`, `FluentKit` | `base_types`: `Migration`, `AsyncMigration`, `ModelMiddleware`, …; `methods`: `prepare`, `revert`, `create`, …; `node: false` | rules.rs:11118 | root marks (0.14.0). |
-| `vapor-commands` | cli | `Vapor`, `ConsoleKit` | `base_types`: `Command`, `AsyncCommand`, …; `methods`: `run`; `node: true` | rules.rs:11148 | 0.14.0. |
-| `vapor-queues` | queue | `Queues`, … | `base_types`: `Job`, `AsyncJob`, `ScheduledJob`, …; `methods`: `dequeue`, `error`, `nextRetryIn`, `run`; `node: true` | rules.rs:11165 | 0.14.0. |
-| `widgetkit` | lifecycle | `WidgetKit` | `base_types`: `TimelineProvider`, …; `methods`: `placeholder`, `getSnapshot`, `getTimeline`, …; `node: false` | rules.rs:11184 | root marks (0.14.0). |
-| `appintents` | lifecycle | `AppIntents` | `base_types`: `AppIntent`, …; `methods`: `perform`, `entities`, …; `node: false` | rules.rs:11217 | root marks (0.14.0). |
-| `apple-app-extension` | lifecycle | `UserNotifications`, `Social`, `SafariServices`, `Intents`, … | `base_types`: `UNNotificationServiceExtension`, …; `methods`: `didReceive`, …; `node: false` | rules.rs:11254 | root marks (0.14.0). |
-| `appkit` | lifecycle | `AppKit`, `Cocoa` | `base_types`: `NSResponder`, `NSView`, …; `methods`: `mouseDown`, …; `node: false` | rules.rs:11300 | root marks (0.14.0). |
-| `core-data` | lifecycle | `CoreData` | `base_types`: `NSManagedObject`, …; `methods`: `awakeFromInsert`, `willSave`, …; `node: false` | rules.rs:11395 | root marks (0.14.0). |
-| `foundation-models` | tool | `FoundationModels`, `AnyLanguageModel`, `SwiftAgent` | `base_types`: `Tool`; `methods`: `call`; `node: true` | rules.rs:11437 | works (fixture 0.15.1: `<framework-entry>::tool::foundation-models::Weather -> Weather.call`). |
+| rule id | kind | detect (imports) | trigger | status |
+| --- | --- | --- | --- | --- |
+| `aws-lambda` | network | `AWSLambdaRuntime`, `AWSLambdaEvents` | `methods: ["handle"]`; `registrars: ["Lambda.run"]`; `node: true` | **works**: f9 minted `<framework-entry>::network::aws-lambda::H.handle`, and integration test `aws-lambda/swift`. Since WS24 a closure handed to `Lambda.run` is bound too (0.13.3 fixture `lang-docs/swift/f3`, §03); `MainActor.run { … }` mints nothing. The gap text no longer claims Swift records no supertypes. |
+| `uikit-lifecycle` | lifecycle | `UIKit`, `AppKit`, `Cocoa`, `WatchKit` | `methods`: 26 names (`viewDidLoad`, `loadView`, `viewWillAppear`, …, `layoutSubviews`, `touchesBegan`, `awakeWithContext`); `node: false` (root marks only) | works. The match is by method name in any type of a file importing UIKit/…, so f9 `class NotAVC` with no base still had `viewDidLoad` and `layoutSubviews` rooted (`uikit-lifecycle:base-type`). |
+| `uikit-appdelegate` | lifecycle | same | `methods`: `application`, `applicationDidFinishLaunching`, … `didDiscardSceneSessions` (19 names); `node: false` | works (f9: `AppDelegate.application`, `AppDelegate.applicationWillTerminate` rooted). |
+| `cocoa-delegate` | lifecycle | `Foundation`, `UIKit`, `AppKit`, `Cocoa`, `WatchKit`, `WebKit` | `methods`: `urlSession`, `tableView`, `collectionView`, …, `observeValue` (22 names); `node: false` | works (f3: `VC.tableView` rooted). Because it detects on `Foundation`, almost every Swift file triggers its "seen, no rules" coverage line (f1). |
+| `swiftui` | lifecycle | `SwiftUI` | none, disclosed gap | gap: `var body` is a property, which is not extracted, and `@main` is invisible. Calls inside `body` are `no-enclosing-callable` and root their targets by name (f9: `greet` rooted as `toplevel:invocation`). |
+| `xctest` | test | `XCTest` | `base_types: ["XCTestCase"]`, `methods: ["test*", "setUp", "tearDown", "setUpWithError", "tearDownWithError"]`; `node: true` | works (§11). Its `gap` text ("cgg has no entry rules for XCTest … no prefix matcher") is **stale**: the rule enumerates entries. |
+| `swift-testing` | test | `Testing` | none, disclosed gap | gap: `@Test`/`@Suite` are attributes, which are not recorded (f3: `addition`, `S.t` reported). |
+| `combine` | lifecycle | `Combine` | none, disclosed gap | gap: closure arguments and key paths are not recorded. |
+| `vapor` | network | `Vapor` | `base_types`: `RouteCollection`, `AsyncMiddleware`, `Middleware`, `LifecycleHandler`; `methods`: `boot`, `respond`, `willBoot`, `didBoot`, …, `shutdown`; `node: true` | enumerates since 0.14.0 `RouteCollection.boot`, middleware `respond` and lifecycle handlers (fixture 0.15.1: `<framework-entry>::network::vapor::Ctl.boot -> Ctl.boot`; `Ctl.hello`, passed as `use: hello`, is live). Route closures and `app.get(…)` paths are not entries (gap; CHANGELOG 0.14.0 known gaps). |
+| `socket-io` | network | `SocketIO` | `registrars`: `on`, `once` (need file evidence, `registrars_need_file_evidence`); `node: true` | works (0.15.1): a trailing closure becomes `handler_at_<line>` (§03). |
+| `swift-nio` | lifecycle | `NIO`, `NIOCore`, `NIOPosix`, `NIOHTTP1`, … | `base_types`: `ChannelHandler`, `ChannelInboundHandler`, `ChannelOutboundHandler`, …; `methods`: `channelRead`, `channelActive`, …; `node: false` | works (0.15.1, #22): handler callbacks of conformers are root marks (fixture: `Echo.channelRead` rooted `swift-nio:base-type`; test `frameworks.rs::swift_nio_handler_callbacks_are_lifecycle_roots`). The pipeline's existential dispatch stays unresolved. |
+| `swift-nio-defaults` | lifecycle | `NIO`, `NIOCore` | `methods`: `ChannelHandler.handlerAdded`, …; `node: false` | NIO's own `extension ChannelHandler` defaults, method-gated to `Sources/NIOCore/` (`method_paths_for`). |
+| `swift-argument-parser` | cli | `ArgumentParser` | `base_types`: `ParsableCommand`, `AsyncParsableCommand`; `methods`: `run`, `validate`; `node: true` | works (fixture 0.15.1: `<framework-entry>::cli::swift-argument-parser::Cmd.run`). |
+| `fluent` | lifecycle | `Fluent`, `FluentKit` | `base_types`: `Migration`, `AsyncMigration`, `ModelMiddleware`, …; `methods`: `prepare`, `revert`, `create`, …; `node: false` | root marks (0.14.0). |
+| `vapor-commands` | cli | `Vapor`, `ConsoleKit` | `base_types`: `Command`, `AsyncCommand`, …; `methods`: `run`; `node: true` | 0.14.0. |
+| `vapor-queues` | queue | `Queues`, … | `base_types`: `Job`, `AsyncJob`, `ScheduledJob`, …; `methods`: `dequeue`, `error`, `nextRetryIn`, `run`; `node: true` | 0.14.0. |
+| `widgetkit` | lifecycle | `WidgetKit` | `base_types`: `TimelineProvider`, …; `methods`: `placeholder`, `getSnapshot`, `getTimeline`, …; `node: false` | root marks (0.14.0). |
+| `appintents` | lifecycle | `AppIntents` | `base_types`: `AppIntent`, …; `methods`: `perform`, `entities`, …; `node: false` | root marks (0.14.0). |
+| `apple-app-extension` | lifecycle | `UserNotifications`, `Social`, `SafariServices`, `Intents`, … | `base_types`: `UNNotificationServiceExtension`, …; `methods`: `didReceive`, …; `node: false` | root marks (0.14.0). |
+| `appkit` | lifecycle | `AppKit`, `Cocoa` | `base_types`: `NSResponder`, `NSView`, …; `methods`: `mouseDown`, …; `node: false` | root marks (0.14.0). |
+| `core-data` | lifecycle | `CoreData` | `base_types`: `NSManagedObject`, …; `methods`: `awakeFromInsert`, `willSave`, …; `node: false` | root marks (0.14.0). |
+| `foundation-models` | tool | `FoundationModels`, `AnyLanguageModel`, `SwiftAgent` | `base_types`: `Tool`; `methods`: `call`; `node: true` | works (fixture 0.15.1: `<framework-entry>::tool::foundation-models::Weather -> Weather.call`). |
 
 Helper tables:
 
-- `member_sources_for`: none (rules.rs:27736).
+- `member_sources_for`: none.
 - `signature_methods_for`: none (11835-11861; Java serialization only).
 - `container_attributes_for`: none (11770-11795; Rust only).
 - `markup_kinds_for`: none (11812-11819).
@@ -355,7 +355,7 @@ Entry nodes:
 
 ## 11. Test harness entries
 
-- **XCTest** (`xctest` rule, kind test, rules.rs:11009):
+- **XCTest** (`xctest` rule, kind test):
   - **Base-type plus naming pattern**: a class whose bases include `XCTestCase` has its `test*` methods and the setup/teardown hooks entered from one harness node, `<framework-entry>::test::xctest` (f3: `AppTests.testGreet`, `AppTests.setUp`).
   - Works transitively: `class Deep: Checks` (`Checks: XCTestCase`) → `Deep.testTwo` entered (f14).
   - Works in a file not named `*Tests.swift` (f14 `Checks.swift`).
@@ -364,9 +364,9 @@ Entry nodes:
   - Not listed:
     - `override class func setUp/tearDown` is matched only by the name `setUp`/`tearDown`, so class-level and instance-level are not told apart;
     - `invokeTest`, `setUp() async throws` (matched by name), `measure { }` closures.
-- **swift-testing** (`@Test`, `@Suite`): not enumerated, a disclosed gap (rules.rs:11032). In f3, `addition` and `S.t` appeared as medium dead-code findings under `--include-tests`.
+- **swift-testing** (`@Test`, `@Suite`): not enumerated, a disclosed gap. In f3, `addition` and `S.t` appeared as medium dead-code findings under `--include-tests`.
 - **Quick/Nimble** (`QuickSpec.spec()`, `describe`/`it` closures): no rule. Closure bodies are attributed to `spec()` (by §02/§03 mechanics); `spec` itself is unrooted. Unverified by fixture.
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: Swift is deliberately excluded (rules.rs:27971: "Statically typed languages (Java, Swift) bind such calls and keep their unused helpers reportable"). f3: `AppTests.localHelper` (called) is reported only as `D004`; `AppTests.notATest` is reported.
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: Swift is deliberately excluded ("Statically typed languages (Java, Swift) bind such calls and keep their unused helpers reportable"). f3: `AppTests.localHelper` (called) is reported only as `D004`; `AppTests.notATest` is reported.
 - **Test-file gating**: test files are those named `*Tests.swift` / `*Test.swift` or under a test directory (§01). `PluginSignals::test_defs` is false, so there is no in-file `TestRole` tagging: `test_tagging: none` in the f3 capabilities.
 
 ## 12. Dead-code analysis
@@ -459,12 +459,12 @@ Mermaid marks arrows with no `high` site with a leading `?` (f1: `N6 -->|?| N2` 
 
 From code comments, `gap_for()` and the CHANGELOG:
 
-- `gap_for("swiftui", "swift")`: no `body` callable, and `@main` is invisible (rules.rs:10992).
-- `gap_for("swift-testing")`: no attributes, so `@Test`/`@Suite` are invisible (rules.rs:11032).
-- `gap_for("combine")`: closures and key paths are not recorded (rules.rs:11049).
-- `gap_for("vapor")`: trailing-closure and `use:` routes are not seen; `RouteCollection.boot`, middleware `respond` and lifecycle handlers are entries since 0.14.0 (rules.rs:11066; partly closed).
-- `gap_for("aws-lambda","swift")`: the 0.13.3 text says cgg binds `handle` and the `Lambda.run` closure (rules.rs:10377); the stale "records no supertypes" clause is gone.
-- `gap_for("xctest")`: the text says there are no entry rules, but the rule matches `XCTestCase` + `test*` (rules.rs:11009). The text is still stale in 0.15.1.
+- `gap_for("swiftui", "swift")`: no `body` callable, and `@main` is invisible.
+- `gap_for("swift-testing")`: no attributes, so `@Test`/`@Suite` are invisible.
+- `gap_for("combine")`: closures and key paths are not recorded.
+- `gap_for("vapor")`: trailing-closure and `use:` routes are not seen; `RouteCollection.boot`, middleware `respond` and lifecycle handlers are entries since 0.14.0 (partly closed).
+- `gap_for("aws-lambda","swift")`: the 0.13.3 text says cgg binds `handle` and the `Lambda.run` closure; the stale "records no supertypes" clause is gone.
+- `gap_for("xctest")`: the text says there are no entry rules, but the rule matches `XCTestCase` + `test*`. The text is still stale in 0.15.1.
 - CHANGELOG.md:455-460: bare-name scope is unchanged for Swift ("unrecorded base types make their bare-name scope a matter of types cgg does not have").
 - CHANGELOG.md:1349-1352: "Swift module/target visibility" is not covered (WS14).
 - CHANGELOG.md:751-754: "Kotlin/Scala/Swift/Dart function references (`::f`, `f _`)" were not covered (WS6); Swift function values are references since WS26.

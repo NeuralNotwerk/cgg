@@ -133,7 +133,7 @@ The CMake plugin (`CmakePlugin`, id `"cmake"`, `crates/cgg-lang/src/plugins/cmak
 - **CMake `macro()`**: extracted as an ordinary `FreeFunction` (section 02). It gets no `macro:<name>` tag and no expansion. The `macro-generated` cap does not apply.
 - **`#define`/`#if`, templates, quote/unquote**: not applicable.
 - **`name_mentions`**: never populated by the cmake plugin (no write to it in `cmake.rs`). Function names in string arguments (`cmake_language(CALL fn)`, `variable_watch(VAR fn)`, `set_property(... fn)`) are therefore not even recorded as doubt for the dead-code pass (fixture `t1`: `deferred_fn` and `watcher_fn` are findings with evidence `no-unresolved-site-with-name`).
-- **Generated code** (`configure_file`, `file(WRITE ...)`, `cmake_language(EVAL CODE ...)`): not modelled. The `cmake` rule's `gap` text names `EVAL CODE` explicitly (`rules.rs:15159-15208`).
+- **Generated code** (`configure_file`, `file(WRITE ...)`, `cmake_language(EVAL CODE ...)`): not modelled. The `cmake` rule's `gap` text names `EVAL CODE` explicitly.
 
 ## 09. FFI & cross-language links
 
@@ -146,7 +146,7 @@ The CMake plugin (`CmakePlugin`, id `"cmake"`, `crates/cgg-lang/src/plugins/cmak
 
 Four rules: the detect-only Lifecycle `cmake` and, since 0.14.0, three Public root-mark rules (`node: false`) for vendored APIs.
 
-- **Rule `cmake`** (`rules.rs:15159-15208`): `language: "cmake"`, `kind: TrustKind::Lifecycle`, `node: true`.
+- **Rule `cmake`**: `language: "cmake"`, `kind: TrustKind::Lifecycle`, `node: true`.
   - `detect` (32 import prefixes, all matched against `include`/`find_package`/`add_subdirectory` paths):
     - module include names: `FetchContent`, `ExternalProject`, `ExternalData`, `CTest`, `CPack`, `GNUInstallDirs`, `CMakePackageConfigHelpers`, `CMakeParseArguments`, `CMakeDependentOption`, `CMakeFindDependencyMacro`, `FindPackageHandleStandardArgs`, `FeatureSummary`, `GoogleTest`, `InstallRequiredSystemLibraries`;
     - check modules: `CheckIncludeFile`, `CheckIncludeFiles`, `CheckSymbolExists`, `CheckFunctionExists`, `CheckLibraryExists`, `CheckCSourceCompiles`, `CheckCXXSourceCompiles`, `CheckSourceCompiles`, `CMakePushCheckState`, `TestBigEndian`;
@@ -156,9 +156,9 @@ Four rules: the detect-only Lifecycle `cmake` and, since 0.14.0, three Public ro
   - Fixture `t1` (`include(FetchContent)`, `find_package(Threads)`): `seen, no rules cmake — found in 1 file(s), entries NOT enumerated`, `nodes_minted: 0`.
   - Test `every_detect_prefix_can_actually_fire` (`crates/cgg/tests/detect_prefixes.rs:149`, cmake form at `:87`).
 - **Vendored-API root marks** (0.14.0; `TrustKind::Public`, `node: false`; test `vendored_cmake_apis_are_public_roots`, `crates/cgg/tests/frameworks_native.rs:385`):
-  - `cpm-cmake` (`rules.rs:14834`): `detect_paths: ["CPM.cmake","get_cpm.cmake"]`; methods `CPMAddPackage`, `CPMFindPackage`, `CPMGetPackage`, `CPMDeclarePackage`, `CPMUsePackageLock`, `CPMRegisterPackage`, `CPMGetPackageVersion`, `CPMAddPackagesFromList`;
-  - `cmake-codecoverage` (`rules.rs:14861`): `detect_paths: ["CodeCoverage.cmake"]`; methods `setup_target_for_coverage_*`, `append_coverage_compiler_flags`, `append_coverage_compiler_flags_to_target`;
-  - `cmake-package-init` (`rules.rs:14884`): the `@PACKAGE_INIT@` macros `set_and_check`, `check_required_components`, detected by their definition.
+  - `cpm-cmake`: `detect_paths: ["CPM.cmake","get_cpm.cmake"]`; methods `CPMAddPackage`, `CPMFindPackage`, `CPMGetPackage`, `CPMDeclarePackage`, `CPMUsePackageLock`, `CPMRegisterPackage`, `CPMGetPackageVersion`, `CPMAddPackagesFromList`;
+  - `cmake-codecoverage`: `detect_paths: ["CodeCoverage.cmake"]`; methods `setup_target_for_coverage_*`, `append_coverage_compiler_flags`, `append_coverage_compiler_flags_to_target`;
+  - `cmake-package-init`: the `@PACKAGE_INIT@` macros `set_and_check`, `check_required_components`, detected by their definition.
   - Audit fixture `cmake/t1` (0.15.1): `recognised cmake-package-init (public, 2 entries) / cpm-cmake (public, 2 entries)`, "0 node(s) minted, 4 root-marked only"; `cpm_internal` is reachable through `CPMAddPackage`.
 - **Entry nodes**: none are ever minted for cmake (the three vendored-API rules root-mark their functions instead). The `gap` text explains why: the entry is the file itself, run as `CMakeLists.txt`, `cmake -P`, `ctest -S`, a toolchain file or `Find<Pkg>.cmake`/`<Pkg>Config.cmake`, or a callable reached through `cmake_language(DEFER CALL ...)`.
 - The remaining rule tables have no cmake entries (nothing in `rules.rs` names cmake outside the four rules above):

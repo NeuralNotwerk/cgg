@@ -190,19 +190,19 @@ Not supported, or partial:
 
 Framework rules match `rule.language == f.language` exactly (cgg-resolve/src/frameworks/mod.rs:720, 781). Every rule below declares `language: "groovy"`. No multi-language rule covers groovy, and no Java rule (JUnit, Spring, JAX-RS, Micronaut, …) applies to Groovy files. Fixture f9 exercises the rules.
 
-| Rule id | rules.rs | Kind | Trigger | Node | result (f9 = 0.11.0 audit) |
-|---|---|---|---|---|---|
-| `aws-lambda` | 4529 | network | detect import `com.amazonaws.services.lambda` / `com.amazonaws.lambda`; `base_types` `RequestHandler`, `RequestStreamHandler`; method `handleRequest` | yes | recognised; minted `<framework-entry>::network::aws-lambda::LambdaH.handleRequest` |
-| `azure-functions` | 4679 | network | detect `com.microsoft.azure.functions`; attribute `FunctionName` | yes | minted `<framework-entry>::network::azure-functions::FunctionName("hello")` |
-| `gcp-functions` | 5245 | network | detect `com.google.cloud.functions`; `base_types` `HttpFunction`, `BackgroundFunction`, `CloudEventsFunction`, `RawBackgroundFunction`, `TypedFunction`; methods `service`, `accept`, `apply` | yes | not run in f9; `crates/cgg/tests/frameworks.rs:1337` case `gcp-functions/groovy` |
-| `gradle-task` | 5986 | cli | detect `org.gradle`; **no matchers** (detection only) | yes | `seen_no_rules` |
-| `gradle-plugin` | 6003 | lifecycle | detect `org.gradle`; `base_types` `Plugin`; method `apply` | **no** (root mark) | recognised, 1 entry: `MyPlugin.apply` root `gradle-plugin:base-type` (`Plugin<Project>` matched) |
-| `spock` | 6020 | test | detect `spock.lang` / `spock.util` / `spock.mock`; attribute `string-named`; `base_types` `Specification`; methods `setup`, `cleanup`, `setupSpec`, `cleanupSpec` | yes | enumerates (f6, 0.13.3): `<framework-entry>::test::spock` → `FooSpec.setup`, `FooSpec.it computes` |
-| `grails` | 6040 | network | detect `grails.artefact`, `grails.gorm`, `grails.web`, `grails.plugins`, `grails.boot`, `grails.converters`, `org.grails`; **no matchers** | yes | `seen_no_rules`; `BookController.index` reported dead (medium) |
-| `jenkins-pipeline` | 6065 | cli | detect `hudson`, `jenkins.model`, `jenkins.util`, `org.jenkinsci.plugins`, `com.cloudbees.groovy.cps`; **no matchers** | yes | not run; Jenkinsfile is not even detected (f5) |
-| `grails-quartz` | — | schedule | detect `org.quartz` / `grails.plugins.quartz`; method `execute` | yes | 0.14.0; fixture `<framework-entry>::schedule::grails-quartz::MyJob.execute` |
-| `hubitat` | — | lifecycle | no detect; methods `installed`, `updated`, `parse`, …; method-name/path gated | **no** (root mark) | 0.14.0 |
-| `gradle-task-annotations` | 10692 | lifecycle | detect `org.gradle`; attributes `TaskAction`, `Input`, `InputFile`, `InputFiles`, `InputDirectory`, `OutputFile`, `OutputFiles`, `OutputDirectory`, `OutputDirectories`, `Nested`, `Classpath`, `Mutate`, `Model`, `Defaults`, `Finalize`, `Validate` | **no** (root mark) | recognised; `MyTask.doIt` root `gradle-task-annotations:attribute` |
+| Rule id | Kind | Trigger | Node | result (f9 = 0.11.0 audit) |
+|---|---|---|---|---|
+| `aws-lambda` | network | detect import `com.amazonaws.services.lambda` / `com.amazonaws.lambda`; `base_types` `RequestHandler`, `RequestStreamHandler`; method `handleRequest` | yes | recognised; minted `<framework-entry>::network::aws-lambda::LambdaH.handleRequest` |
+| `azure-functions` | network | detect `com.microsoft.azure.functions`; attribute `FunctionName` | yes | minted `<framework-entry>::network::azure-functions::FunctionName("hello")` |
+| `gcp-functions` | network | detect `com.google.cloud.functions`; `base_types` `HttpFunction`, `BackgroundFunction`, `CloudEventsFunction`, `RawBackgroundFunction`, `TypedFunction`; methods `service`, `accept`, `apply` | yes | not run in f9; `crates/cgg/tests/frameworks.rs:1337` case `gcp-functions/groovy` |
+| `gradle-task` | cli | detect `org.gradle`; **no matchers** (detection only) | yes | `seen_no_rules` |
+| `gradle-plugin` | lifecycle | detect `org.gradle`; `base_types` `Plugin`; method `apply` | **no** (root mark) | recognised, 1 entry: `MyPlugin.apply` root `gradle-plugin:base-type` (`Plugin<Project>` matched) |
+| `spock` | test | detect `spock.lang` / `spock.util` / `spock.mock`; attribute `string-named`; `base_types` `Specification`; methods `setup`, `cleanup`, `setupSpec`, `cleanupSpec` | yes | enumerates (f6, 0.13.3): `<framework-entry>::test::spock` → `FooSpec.setup`, `FooSpec.it computes` |
+| `grails` | network | detect `grails.artefact`, `grails.gorm`, `grails.web`, `grails.plugins`, `grails.boot`, `grails.converters`, `org.grails`; **no matchers** | yes | `seen_no_rules`; `BookController.index` reported dead (medium) |
+| `jenkins-pipeline` | cli | detect `hudson`, `jenkins.model`, `jenkins.util`, `org.jenkinsci.plugins`, `com.cloudbees.groovy.cps`; **no matchers** | yes | not run; Jenkinsfile is not even detected (f5) |
+| `grails-quartz` | schedule | detect `org.quartz` / `grails.plugins.quartz`; method `execute` | yes | 0.14.0; fixture `<framework-entry>::schedule::grails-quartz::MyJob.execute` |
+| `hubitat` | lifecycle | no detect; methods `installed`, `updated`, `parse`, …; method-name/path gated | **no** (root mark) | 0.14.0 |
+| `gradle-task-annotations` | lifecycle | detect `org.gradle`; attributes `TaskAction`, `Input`, `InputFile`, `InputFiles`, `InputDirectory`, `OutputFile`, `OutputFiles`, `OutputDirectory`, `OutputDirectories`, `Nested`, `Classpath`, `Mutate`, `Model`, `Defaults`, `Finalize`, `Validate` | **no** (root mark) | recognised; `MyTask.doIt` root `gradle-task-annotations:attribute` |
 
 Further evidence:
 
@@ -222,9 +222,9 @@ Visibility entries and registrar verbs: none. The plugin records no visibility a
 
 **Stale gap prose** (still present in 0.13.3):
 
-- The `gradle-task` (rules.rs:6027) and `grails` (rules.rs:6089) gap strings say the Groovy plugin records neither annotations nor base types. Both are recorded (groovy.rs:162, 295), and `@TaskAction` and `Plugin<Project>` match.
+- The `gradle-task` and `grails` gap strings say the Groovy plugin records neither annotations nor base types. Both are recorded (groovy.rs:162, 295), and `@TaskAction` and `Plugin<Project>` match.
 - The `gradle-task` gap also says the plugin "deliberately skips `closure_expression`". No such kind exists; `closure` nodes are walked but never made callables.
-- The `spock` gap (rules.rs:6064) is current.
+- The `spock` gap is current.
 
 Not supported:
 
@@ -236,7 +236,7 @@ Not supported:
 
 ## 11. Test harness entries
 
-- **Spock** (`spock` rule, rules.rs:6048-6067, kind `test`): detected by a `spock.lang`/`spock.util`/`spock.mock` import; enters `string-named` methods (feature methods) and the `setup`, `cleanup`, `setupSpec` and `cleanupSpec` fixtures of a `Specification`. Fixture f6 mints `<framework-entry>::test::spock` with entry edges to `FooSpec.setup` and `FooSpec.it computes`, both `test-entry` roots (`framework:test-harness`).
+- **Spock** (`spock` rule, rules.rs, kind `test`): detected by a `spock.lang`/`spock.util`/`spock.mock` import; enters `string-named` methods (feature methods) and the `setup`, `cleanup`, `setupSpec` and `cleanupSpec` fixtures of a `Specification`. Fixture f6 mints `<framework-entry>::test::spock` with entry edges to `FooSpec.setup` and `FooSpec.it computes`, both `test-entry` roots (`framework:test-harness`).
 - **JUnit or TestNG in Groovy**: no groovy rule, so no harness node; `@Test` is rooted only by the generic dead-code `builtin:test-attr` root.
 - **Naming patterns**: Groovy's usual `testSomething` (lower-case `test`, no word boundary) is **not** a test name: f6 `App.testSomething` is reported `never-referenced`.
 - **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: groovy is not listed.
@@ -349,7 +349,7 @@ What forces **medium**:
 8. **Dead code is capped at medium** (class `degraded`, no visibility). No reflection screen, no `testFoo` convention, no Grails or Jenkins roots.
 9. **Detection**: no `.gvy`, `.gy` or `.gsh`, no `groovy` shebang, no `Jenkinsfile` (f5).
 10. **Construction of a class with no declared constructor** leaves an unresolved `no-candidate-in-file` record (f1 line 44 `new Lib()`, f2 lines 8, 12, 14, 16, f6 line 3); Java leaves none for the same shape (f10).
-11. **Stale rule prose**: the `gradle-task` and `grails` gap strings (rules.rs:6027, 6089) still say the plugin records neither annotations nor base types, and `gradle-task`'s says it skips `closure_expression`. The prose is more wrong than before: `gradle-task-annotations` and `gradle-plugin` now root what it calls invisible.
+11. **Stale rule prose**: the `gradle-task` and `grails` gap strings still say the plugin records neither annotations nor base types, and `gradle-task`'s says it skips `closure_expression`. The prose is more wrong than before: `gradle-task-annotations` and `gradle-plugin` now root what it calls invisible.
 
 Ignored tests: none for Groovy; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).
 

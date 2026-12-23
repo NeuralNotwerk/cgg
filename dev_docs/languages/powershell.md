@@ -207,15 +207,15 @@ The plugin records two shapes: `command` (bare reference, no receiver; powershel
 
 ## 10. Frameworks & entry points
 
-Rules whose `language` is `powershell` in `crates/cgg-core/src/frameworks/rules.rs` (five at 0.15.1; line numbers below are from 0.11.0, now azure-functions 10387, pester 13282, powershell-dsc 13299, powershell-module 13326). No multi-language rule names PowerShell.
+Rules whose `language` is `powershell` in `crates/cgg-core/src/frameworks/rules.rs` (five at 0.15.1). No multi-language rule names PowerShell.
 
 | rule id | kind | trigger | node | effect |
 | --- | --- | --- | --- | --- |
-| `azure-functions` (rules.rs:4644-4664) | Network | `detect_paths: ["run.ps1"]` | `node: false`, no matchers | detect-only. Reported under `seen_no_rules` with its `gap` text; no entries (f7 HttpTrigger/run.ps1) |
-| `pester` (rules.rs:6494-6509) | Test | `detect: ["Pester"]` (import prefix) | `node: true`, no matchers | detect-only. `seen_no_rules` with gap text (f7 pester/a.Tests.ps1) |
-| `powershell-dsc` (rules.rs:6511-6536) | Lifecycle | `detect`: `PSDesiredStateConfiguration`, `PSDscResources`, `DscResource.Common`, `DscResource.Base`, `xPSDesiredStateConfiguration` | `node: true` | `methods`: `Get-TargetResource`, `Set-TargetResource`, `Test-TargetResource`. Mints `<framework-entry>::lifecycle::powershell-dsc::<name>` nodes with `entry` edges at **low** (f7: 4 entries) |
-| `chocolatey-au` (rules.rs:13284, 0.14.0) | Lifecycle | `detect`: `au`, `AU`, `Chocolatey-AU`; `method_paths_for` gates it to `update.ps1`/`*_update.ps1` | `node: false` | `methods`: `au_GetLatest`, `au_SearchReplace`, `au_BeforeUpdate`, `au_AfterUpdate`, scope-qualified `*:` forms included. Root marks only (0.15.1 audit fixture: `global:au_GetLatest` rooted `framework:rule`, coverage `chocolatey-au (lifecycle, 1 entry)`) |
-| `powershell-module` (rules.rs:6538-6563) | Cli | `detect`: `Microsoft.PowerShell.Utility`, `Microsoft.PowerShell.Management`, `Microsoft.PowerShell.Security`, `System.Management.Automation`, `PSScriptAnalyzer`, `PowerShellGet`, `Az.Accounts`, `ActiveDirectory` | `node: true`, no matchers | detect-only. `seen_no_rules` with gap text (f7 mod/m.psm1) |
+| `azure-functions` | Network | `detect_paths: ["run.ps1"]` | `node: false`, no matchers | detect-only. Reported under `seen_no_rules` with its `gap` text; no entries (f7 HttpTrigger/run.ps1) |
+| `pester` | Test | `detect: ["Pester"]` (import prefix) | `node: true`, no matchers | detect-only. `seen_no_rules` with gap text (f7 pester/a.Tests.ps1) |
+| `powershell-dsc` | Lifecycle | `detect`: `PSDesiredStateConfiguration`, `PSDscResources`, `DscResource.Common`, `DscResource.Base`, `xPSDesiredStateConfiguration` | `node: true` | `methods`: `Get-TargetResource`, `Set-TargetResource`, `Test-TargetResource`. Mints `<framework-entry>::lifecycle::powershell-dsc::<name>` nodes with `entry` edges at **low** (f7: 4 entries) |
+| `chocolatey-au` (0.14.0) | Lifecycle | `detect`: `au`, `AU`, `Chocolatey-AU`; `method_paths_for` gates it to `update.ps1`/`*_update.ps1` | `node: false` | `methods`: `au_GetLatest`, `au_SearchReplace`, `au_BeforeUpdate`, `au_AfterUpdate`, scope-qualified `*:` forms included. Root marks only (0.15.1 audit fixture: `global:au_GetLatest` rooted `framework:rule`, coverage `chocolatey-au (lifecycle, 1 entry)`) |
+| `powershell-module` | Cli | `detect`: `Microsoft.PowerShell.Utility`, `Microsoft.PowerShell.Management`, `Microsoft.PowerShell.Security`, `System.Management.Automation`, `PSScriptAnalyzer`, `PowerShellGet`, `Az.Accounts`, `ActiveDirectory` | `node: true`, no matchers | detect-only. `seen_no_rules` with gap text (f7 mod/m.psm1) |
 
 - **Detection mechanics** (frameworks/mod.rs:264-337):
   - Import records are prefix-matched against `detect`, so `Import-Module`, `using module` and dot-source paths all count.
@@ -238,13 +238,13 @@ Rules whose `language` is `powershell` in `crates/cgg-core/src/frameworks/rules.
 
 ## 11. Test harness entries
 
-- **`pester`** (rules.rs:6494-6509) is kind Test but has no matchers. It mints no `<framework-entry>::test::pester` node and reports a gap (f7).
+- **`pester`** is kind Test but has no matchers. It mints no `<framework-entry>::test::pester` node and reports a gap (f7).
   - Its `Describe`/`It` script blocks are not callables.
   - Calls inside `It { … }` at file top level are unattributed (`no-enclosing-callable`, f7 L4 `Test-Helper`).
   - A function called there still becomes a `toplevel:invocation` root (f7: `Test-Helper top-level-invocation`).
 - **No name-based tests.** On 0.11.0 `is_test_name`'s default arm made every `Test-` verb function a `builtin:test-name` test root (f7 `Test-TargetResource`). Since 0.11.1 PowerShell has no name-based tests (`is_test_name` returns `false` for `powershell`, roots.rs:1157; test asserts `Test-Connection` is not a test). Fixture `lang-docs/powershell/a` (0.13.3): `Test-Thing` is an ordinary finding.
 - **`*.Tests.ps1` file gating**: since 0.11.1 `*.Tests.ps1` (case-insensitive) is a test file by name (`testfile.rs:136`; fixture `lang-docs/powershell/a/foo.Tests.ps1` → `test_role: file-name`); `Test-Thing.ps1` is not.
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: PowerShell is not listed (rules.rs:27971, `["python","php","ruby"]`).
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: PowerShell is not listed (`["python","php","ruby"]`).
 - **Benchmark / fuzz harnesses**: none.
 
 ## 12. Dead-code analysis
@@ -300,13 +300,13 @@ Rules whose `language` is `powershell` in `crates/cgg-core/src/frameworks/rules.
 - `Invoke-Expression "…"`, `& $fn` with `$fn = "Name"`, `Get-Command Name`, `$obj.$m()`, `$obj.PSObject.Methods`, `[scriptblock]::Create("…")` and `Invoke-Command -ScriptBlock ${function:X}` are all unmodelled.
   - `$x.$m()` becomes a literal external `$m` (f9 L13).
   - `Invoke-Expression` is an external command (f1 L43).
-- **Module loads**: `Import-Module` with a variable path (`Import-Module $modPath`) records `$modPath` literally and resolves nothing. The pester gap notes this pattern in PowerShellGet (rules.rs:6507).
+- **Module loads**: `Import-Module` with a variable path (`Import-Module $modPath`) records `$modPath` literally and resolves nothing. The pester gap notes this pattern in PowerShellGet.
 
 ## 16. Known gaps & limitations
 
 1. ~~Shebang misrouting~~ — fixed by WS25 in 0.11.1 (§01).
-2. **Script top level is not a callable**: every top-level call is unattributed (`no-enclosing-callable`). This covers scripts, Azure Functions `run.ps1` and Pester files; see the `azure-functions` gap text (rules.rs:4661).
-3. **Script blocks are not callables**: Pester `Describe`/`It`, `-ScriptBlock`, `$sb = {}` (rules.rs:6507).
+2. **Script top level is not a callable**: every top-level call is unattributed (`no-enclosing-callable`). This covers scripts, Azure Functions `run.ps1` and Pester files; see the `azure-functions` gap text.
+3. **Script blocks are not callables**: Pester `Describe`/`It`, `-ScriptBlock`, `$sb = {}`.
 4. **Grammar parse failures lose calls**: an inline `param(...) Call` drops the call silently (f8). Constructor `: base()`, `./script.ps1` invocation and DSC `configuration` also put the file in error (01).
 5. **Case-sensitive name matching** in a case-insensitive language (f12).
 6. **No receiver typing** from parameter types, typed locals, `[T]::new()` or `New-Object` (f5).
@@ -314,7 +314,7 @@ Rules whose `language` is `powershell` in `crates/cgg-core/src/frameworks/rules.
 8. ~~Constructors are never call targets~~ — `[T]::new()` binds the constructor since WS21 (§03); `New-Object T` still does not.
 9. **Backslash import paths do not resolve** on POSIX (re-run on 0.13.3, fixture `lang-docs/powershell/a`: `. .\lib\helper.ps1` binds nothing through the import; `Shared` fans to both copies at medium), and dot-source/Import-Module is non-transitive.
 10. **Any import enables workspace-wide bare-name binding** (step 1d), binding all ≤3 copies at medium (f4).
-11. **Exports / visibility / attributes are not recorded**: `Export-ModuleMember`, `FunctionsToExport`, `[CmdletBinding()]`, `hidden` (rules.rs:6560 gap).
+11. **Exports / visibility / attributes are not recorded**: `Export-ModuleMember`, `FunctionsToExport`, `[CmdletBinding()]`, `hidden`.
 12. ~~`Test-*` verb functions are misclassified as tests~~ — fixed in 0.11.1 (§11).
 13. **No stdlib table**: builtin cmdlets are indistinguishable from unknown externals (13).
 14. **Aliases, module-qualified `Mod\Fn`, scope modifiers (`global:`), quoted/variable `&` targets and `${function:X}`** are unresolved or unrecorded (03, f14).

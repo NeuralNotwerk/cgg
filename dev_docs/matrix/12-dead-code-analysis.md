@@ -173,7 +173,7 @@ A finding reaches `high` only when the class is `analyzable` (`signals_complete`
   - inheritance fan-out runs but the `language-lacks-dispatch-model` cap still applies, because `impls` is undeclared (kotlin, scala, groovy, swift, dart, and ql since 0.17.0: `INHERITANCE_LANGS` is at dispatch.rs:143-158 at 0.17.0);
   - `impls` is declared but never produced (ruby);
   - only C++ `virtual` edges reach overrides, with no `implemented-trait-surface` evidence because cpp is not in `INHERITANCE_LANGS` (cpp.md §12);
-  - Julia, where `julia-base-dispatch` (rules.rs:6421) roots methods extending `Base` by rule.
+  - Julia, where `julia-base-dispatch` roots methods extending `Base` by rule.
 - Since 0.16.1 the fan-out resolves a base by its package, namespace or module (enclosing and inherited member types, imports, the file's own package or namespace, wildcards, fully qualified names), falling back to the simple name only when nothing resolves, in Java, Kotlin, Groovy, C#, Scala, PHP, Ruby, TypeScript, JavaScript, Python, Dart and Solidity; overrides are pruned by parameter count in Kotlin, C#, Scala, Groovy, Swift and Solidity, and by parameter erasure in Java (CHANGELOG 0.16.1). A same-named class in another package no longer keeps an override live: fixture `docs-fx2/m12-17/inh` (Java `p1.Base`, `p2.Base`, `p1.Impl extends Base`; `app.Main` calls `p2.Base.m()`) gives `p1.Impl.m` `incoming-only-from-dead-code` and no `p2.Base.m -> p1.Impl.m` edge under `--dynamic-dispatch`. The corpus effect was three new `high` findings and two fewer (CHANGELOG 0.16.1 Compatibility).
 
 **Export**
@@ -181,7 +181,7 @@ A finding reaches `high` only when the class is `analyzable` (`signals_complete`
 - Python: `__all__` (python.rs:1208-1247).
 - Rust: `pub use` (rust.rs:136, roots.rs:917-938).
 - These are the only `ExportRecord` writers (grep of `crates/cgg-lang/src`).
-- Solidity is ✅ through the `solidity-public` framework rule (rules.rs:1419).
+- Solidity is ✅ through the `solidity-public` framework rule.
 - 🟡 means public symbols are only capped through `public-visibility`: go, java, kotlin, csharp.
 
 **Entry**
@@ -211,7 +211,7 @@ A finding reaches `high` only when the class is `analyzable` (`signals_complete`
   - C `__attribute__((constructor))`;
   - JS/TS getters (capped only);
   - PowerShell DSC through a framework rule;
-  - R `.onLoad` through `r-package-hooks` (rules.rs:6210).
+  - R `.onLoad` through `r-package-hooks`.
 - ⬜ PHP magic methods and Lua metamethods: `is_dunder` needs `__x__` (roots.rs:967-969). Verified: f1 `C::__construct` is a finding.
 
 **FFI**

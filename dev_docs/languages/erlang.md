@@ -19,7 +19,7 @@ Verification: the fixtures cited below are under `<scratch>/parity/erlang/` (f1�
 - **Shebang `escript`.** This is `shebangs()` (`erlang.rs:18-20`). Fixture f1: an extension-less `script` starting `#!/usr/bin/env escript` was analyzed (`detected_via: shebang:escript`), and its `main` → `go` edge resolved `high`.
 - **`.escript` extension: NOT detected.** Fixture f8: `tool.escript` without a shebang was skipped as `unknown-extension`.
 - **Content detection: none.** There is no Erlang sniff in `crates/cgg-lang/src/detect.rs`. A grep for `erl` there returns nothing.
-- **OTP metadata files are not parsed.** `.app.src`, `.app`, `rebar.config`, `sys.config` and `.config` were all skipped as `unknown-extension` in fixture f8. So the `{mod, {M, Args}}` application entry tuple is invisible, a gap that rule `erlang-application` names itself (`rules.rs:5861`).
+- **OTP metadata files are not parsed.** `.app.src`, `.app`, `rebar.config`, `sys.config` and `.config` were all skipped as `unknown-extension` in fixture f8. So the `{mod, {M, Args}}` application entry tuple is invisible, a gap that rule `erlang-application` names itself.
 - **Grammar.** One grammar, `tree_sitter_erlang::LANGUAGE` (`erlang.rs:21-23`). There is no per-file dialect (`ts_language_for` keeps its default).
 - **Re-parse/fallback: none.** A file with a syntax error is extracted from the error-recovered tree, and its audit shows `parse_status: "error"` (`crates/cgg/src/lib.rs:460`). Fixture f8/broken.erl: the clause after `bad( -> .` (`after_bad/0`) was lost as a definition. Its call `fine()` was then recorded as a top-level site with no enclosing callable (`no-enclosing-callable`), which made `fine` a top-level root in dead-code.
 - **Skip conditions (generic, not Erlang-specific).**
@@ -136,7 +136,7 @@ Verification: the fixtures cited below are under `<scratch>/parity/erlang/` (f1�
 - **Macro-generated functions** (`?MKFUN(gen1).`) are not created. A call to `gen1()` falls to external (fixture f8, `<external>::gen1`).
 - **No `macro:<name>` tagging, no `name_mentions`, no `fn_macros`.** The C/Rust macro machinery (`c_macro.rs`, `rust_macro.rs`) does not apply.
 - **`-ifdef`/`-if`/`-else`:** all branches extracted (§07).
-- **Parse transforms** (`-compile({parse_transform, M})`) and EUnit's `?_test`/`?_assert` generators: not handled. The eunit rule's `gap` text names this (`rules.rs:5929`).
+- **Parse transforms** (`-compile({parse_transform, M})`) and EUnit's `?_test`/`?_assert` generators: not handled. The eunit rule's `gap` text names this.
 - **Records** (`#r{}`): the field expressions' calls are recorded (fixture f6 `c10`). The record itself is not a node.
 
 ## 09. FFI & cross-language links
@@ -153,17 +153,17 @@ Verification: the fixtures cited below are under `<scratch>/parity/erlang/` (f1�
 
 Detection uses the file's import records (`import`, `include_lib`, `behaviour` kinds). Every rule below has `language: "erlang"`, no `attributes`, no `registrars`, no `base_types`, no `detect_paths`/`detect_calls`, and no `string_targets`.
 
-- **`erlang-gen-server`** (`rules.rs:5792-5819`), kind `Queue`, `node: false`, so root marks only. Detect: `gen_server`, `gen_statem`, `gen_event`, `gen_fsm`, `wx_object`. Methods: `handle_call`, `handle_cast`, `handle_info`, `handle_continue`, `handle_event`, `handle_sync_event`. Fixture f1: `-behaviour(gen_server)` gave "erlang-gen-server (queue, 3 entries)", namely both `handle_call` clauses and `handle_cast`.
-- **`erlang-otp-lifecycle`** (`rules.rs:5822-5846`), kind `Lifecycle`. Detect: `gen_server`, `supervisor`, `supervisor_bridge`, `gen_statem`, `gen_event`, `gen_fsm`, `application`, `wx_object`. **Detect-only gap rule** (no methods; gap: `init`/`terminate`/`code_change`/`callback_mode`/`format_status` are too common to match). Fixture f1: listed under "seen, no rules" in 3 files.
-- **`erlang-application`** (`rules.rs:5848-5863`), kind `Lifecycle`, `node: true`. Detect: `application`. **Detect-only gap** (`start/2`, `stop/1` not enumerated; `.app.src` `{mod, …}` not read). Fixture f1: `gamma:stop` was reported dead. `gamma:start` is live only through the generic `LANG_ENTRY` `start` name (§12).
-- **`cowboy`** (`rules.rs:5865-5887`), kind `Network`, `node: true`. Detect: `cowboy`, `cowboy_req`, `cowboy_rest`, `cowboy_websocket`, `cowboy_handler`, `cowboy_router`. **Detect-only gap** (`cowboy_router:compile` dispatch tables are not decoded). Fixture f1 `web.erl` with `-behaviour(cowboy_handler)`: "seen, no rules".
-- **`rebar3-provider`** (`rules.rs:12491-12507` at 0.15.1, since 0.14.0), kind `Cli`, `node: false`, so root marks only. Detect: `provider` (a module with `-behaviour(provider)`). Methods: `do`, `format_error`. Fixture `fx-E/erlang` (0.15.1): `my_prov:do` and `my_prov:format_error` rooted as `rebar3-provider:base-type`.
+- **`erlang-gen-server`**, kind `Queue`, `node: false`, so root marks only. Detect: `gen_server`, `gen_statem`, `gen_event`, `gen_fsm`, `wx_object`. Methods: `handle_call`, `handle_cast`, `handle_info`, `handle_continue`, `handle_event`, `handle_sync_event`. Fixture f1: `-behaviour(gen_server)` gave "erlang-gen-server (queue, 3 entries)", namely both `handle_call` clauses and `handle_cast`.
+- **`erlang-otp-lifecycle`**, kind `Lifecycle`. Detect: `gen_server`, `supervisor`, `supervisor_bridge`, `gen_statem`, `gen_event`, `gen_fsm`, `application`, `wx_object`. **Detect-only gap rule** (no methods; gap: `init`/`terminate`/`code_change`/`callback_mode`/`format_status` are too common to match). Fixture f1: listed under "seen, no rules" in 3 files.
+- **`erlang-application`**, kind `Lifecycle`, `node: true`. Detect: `application`. **Detect-only gap** (`start/2`, `stop/1` not enumerated; `.app.src` `{mod, …}` not read). Fixture f1: `gamma:stop` was reported dead. `gamma:start` is live only through the generic `LANG_ENTRY` `start` name (§12).
+- **`cowboy`**, kind `Network`, `node: true`. Detect: `cowboy`, `cowboy_req`, `cowboy_rest`, `cowboy_websocket`, `cowboy_handler`, `cowboy_router`. **Detect-only gap** (`cowboy_router:compile` dispatch tables are not decoded). Fixture f1 `web.erl` with `-behaviour(cowboy_handler)`: "seen, no rules".
+- **`rebar3-provider`** (`rules.rs` at 0.15.1, since 0.14.0), kind `Cli`, `node: false`, so root marks only. Detect: `provider` (a module with `-behaviour(provider)`). Methods: `do`, `format_error`. Fixture `fx-E/erlang` (0.15.1): `my_prov:do` and `my_prov:format_error` rooted as `rebar3-provider:base-type`.
 - **`common-test`** and **`eunit`** are kind `Test`; see §11.
 - **Rule tables not used by Erlang** (none of these match on `erlang`; verified by grep of `rules.rs`):
   - `member_sources_for`
   - `signature_methods_for`
   - `container_attributes_for`
-  - `markup_kinds_for` (`rules.rs:11840`)
+  - `markup_kinds_for`
   - `observer_types`
   - `handler_on_enclosing_owner`
 - **No multi-language rule includes Erlang.** Every `RuleSpec` has a single `language` field. `grep -n erlang rules.rs` finds only the seven specs in §10 and §11 (the six above plus `rebar3-provider`).
@@ -175,20 +175,20 @@ Detection uses the file's import records (`import`, `include_lib`, `behaviour` k
 
 ## 11. Test harness entries
 
-- **`eunit`** (`rules.rs:5916-5932`), kind `Test`, `node: true`.
+- **`eunit`**, kind `Test`, `node: true`.
   - Detect: `eunit`, which matches `-include_lib("eunit/include/eunit.hrl")`. That include is recorded precisely for this purpose (`erlang.rs:72-75`; CHANGELOG.md:1925).
   - Methods: the naming patterns `*_test` and `*_test_`.
   - Fixture f1 (`alpha_tests.erl`): one node `<framework-entry>::test::eunit` with `entry` edges to `add_test` and `gen_test_`, at `low` confidence and `via: framework_entry`. `util` was not entered.
-  - **The rule's `gap` text is stale.** It says cgg "has neither a suffix matcher nor a preprocessor, so no EUnit test is enumerable" (`rules.rs:5929`), but `*_test` patterns are supported and did enumerate tests in fixture f1.
+  - **The rule's `gap` text is stale.** It says cgg "has neither a suffix matcher nor a preprocessor, so no EUnit test is enumerable", but `*_test` patterns are supported and did enumerate tests in fixture f1.
   - Arity is not checked: EUnit requires 0-arity, but `arg_test/1` is entered too (fixture `fx-E/erlang` `test/alpha_tests.erl`, 0.15.1).
   - Test `harness_reach_does_not_lift_root_coverage` (`deadcode/roots.rs:1874`) uses an eunit harness node.
-- **`common-test`** (`rules.rs:5889-5914`), kind `Test`, `node: true`.
+- **`common-test`**, kind `Test`, `node: true`.
   - Detect: `ct_suite`, `common_test`, `ct_hooks`. Fixture f1: `-include_lib("common_test/include/ct.hrl")` matched.
   - Methods: `all`, `suite`, `groups`, `init_per_suite`, `end_per_suite`, `init_per_group`, `end_per_group`, `init_per_testcase`, `end_per_testcase`.
   - Fixture f1 (`alpha_SUITE.erl`): entries `all` and `init_per_suite`. **Actual testcases (`case_one/1`) are not entered**, because they are named only in the list `all/0` returns. The gap text admits this, though it still says "Enumerating only the fixed callbacks … would print a confident count … worse than declining", while the rule does exactly that now.
 - **Test-file gating.** `crates/cgg-core/src/testfile.rs:110` treats `*_SUITE.erl` and `*_tests.erl` (case-insensitive) as Erlang test files. Name-only test rules apply only in a test file or in one importing the harness. Fixture f7 (no eunit include, not a test file): `plain_test/0` and `other_test_/0` were **not** entered.
 - **Generic name test.** `is_test_name` falls to the default arm for Erlang, `name.starts_with("test_") || name.starts_with("Test")` (`roots.rs:975-989`). A function `test_foo` in any Erlang module is a test root. Erlang's real conventions (`_test` suffix) are not in that arm.
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`: n/a.** It covers python/php/ruby only (`rules.rs:27971`).
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`: n/a.** It covers python/php/ruby only.
 - `--no-test-entries` turns the eunit/common-test nodes into root marks (generic behaviour; not separately verified for Erlang).
 
 ## 12. Dead-code analysis
@@ -249,11 +249,11 @@ Detection uses the file's import records (`import`, `include_lib`, `behaviour` k
 ## 16. Known gaps & limitations
 
 - **Gaps stated in code, through `gap_for()`:**
-  - `erlang-otp-lifecycle`: no entries (`rules.rs:28473`).
-  - `erlang-application`: `start/2`/`stop/1` and `.app.src` (`rules.rs:5861`).
-  - `cowboy`: router tables (`rules.rs:5883`).
-  - `common-test`: testcases named only in `all/0` (`rules.rs:5910`).
-  - `eunit`: generators and macros (`rules.rs:5929`, partly stale; §11).
+  - `erlang-otp-lifecycle`: no entries.
+  - `erlang-application`: `start/2`/`stop/1` and `.app.src`.
+  - `cowboy`: router tables.
+  - `common-test`: testcases named only in `all/0`.
+  - `eunit`: generators and macros (partly stale; §11).
 - **Found while cataloguing (each with fixture evidence):**
   1. `-export` is ignored, so every exported API function with no in-tree caller is reported dead (f1, f6).
   2. `-import(M, [f/1])` drops the function list. Any bare call can bind into `M` by name, arity-blind, to the last clause's arity (f2 `h`, f3 `g/3`, f1 `bfun/2`).

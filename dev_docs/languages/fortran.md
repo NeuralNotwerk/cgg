@@ -69,7 +69,7 @@ Not supported / partial:
 - **Derived types** (`type :: shape_t`): no class or owner record. Type-bound procedures (`procedure :: get_area => shape_area`) are not linked to their binding name or owner. The implementing function is a plain module function (`geom::shape_area`).
 - **Generic interfaces** (`interface make; module procedure make_real, make_int`) and **operator interfaces** (`interface operator(+)`): no generic node is created. The specifics appear only as their own module functions.
 - **Procedure pointers** and `procedure(cb_t) :: f` dummy procedures: no record.
-- **Variant**: PROGRAM, SUBROUTINE and FUNCTION are indistinguishable. This is acknowledged in the `fortran-program` rule's `gap` text (`crates/cgg-core/src/frameworks/rules.rs:6791`).
+- **Variant**: PROGRAM, SUBROUTINE and FUNCTION are indistinguishable. This is acknowledged in the `fortran-program` rule's `gap` text.
 
 ## 03. Call-site forms
 
@@ -188,9 +188,9 @@ None:
 
 Rules that apply to `fortran` (grep `language: "fortran"` in `crates/cgg-core/src/frameworks/rules.rs`, five hits):
 
-- **`abaqus-user-subroutine`** (`rules.rs:14943`; `UMAT`, `VUMAT`, `UEL`, …), **`ansys-user-material`** (`rules.rs:14996`; `USERMAT`, `USERHYPER`, `USERCREEP`, `USERFRIC`) and **`lsdyna-user-material`** (`rules.rs:15014`; `UMAT41`–`UMAT50`), all kind `Ffi`, methods by name, `node: true`, no detect (0.14.0). Fixture 0.15.1: `<framework-entry>::ffi::abaqus-user-subroutine::mymod::UMAT -> UMAT`. Test: `frameworks_native.rs::solver_called_fortran_subroutines`.
-- **`esmf-nuopc`** (`rules.rs:15036`, 0.14.0), kind `Lifecycle`: detect `ESMF`/`NUOPC`/`MAPL`…; methods `SetServices`, `SetVM`; registrars `ESMF_GridCompSetEntryPoint`, `ESMF_CplCompSetEntryPoint`, `ESMF_*SetServices`, `ESMF_MethodAdd`, `NUOPC_CompSpecialize`, `NUOPC_CompSetEntryPoint`, `NUOPC_DriverAddComp`, `MAPL_GridCompSetEntryPoint`. Fixture 0.15.1: `<framework-entry>::lifecycle::esmf-nuopc::mymod::my_run` "registered by `ESMF_GridCompSetEntryPoint`" (`userRoutine=my_run`) and `…::SetServices`. Test: `frameworks_native.rs::esmf_set_services_is_a_component_entry`.
-- **`fortran-program`** (`rules.rs:15267`), kind `TrustKind::Cli`, `node: true`.
+- **`abaqus-user-subroutine`** (`UMAT`, `VUMAT`, `UEL`, …), **`ansys-user-material`** (`USERMAT`, `USERHYPER`, `USERCREEP`, `USERFRIC`) and **`lsdyna-user-material`** (`UMAT41`–`UMAT50`), all kind `Ffi`, methods by name, `node: true`, no detect (0.14.0). Fixture 0.15.1: `<framework-entry>::ffi::abaqus-user-subroutine::mymod::UMAT -> UMAT`. Test: `frameworks_native.rs::solver_called_fortran_subroutines`.
+- **`esmf-nuopc`** (0.14.0), kind `Lifecycle`: detect `ESMF`/`NUOPC`/`MAPL`…; methods `SetServices`, `SetVM`; registrars `ESMF_GridCompSetEntryPoint`, `ESMF_CplCompSetEntryPoint`, `ESMF_*SetServices`, `ESMF_MethodAdd`, `NUOPC_CompSpecialize`, `NUOPC_CompSetEntryPoint`, `NUOPC_DriverAddComp`, `MAPL_GridCompSetEntryPoint`. Fixture 0.15.1: `<framework-entry>::lifecycle::esmf-nuopc::mymod::my_run` "registered by `ESMF_GridCompSetEntryPoint`" (`userRoutine=my_run`) and `…::SetServices`. Test: `frameworks_native.rs::esmf_set_services_is_a_component_entry`.
+- **`fortran-program`**, kind `TrustKind::Cli`, `node: true`.
   - **Trigger**: detect-only. Its `detect` list holds the import prefixes `iso_fortran_env`, `ISO_FORTRAN_ENV`, `iso_c_binding`, `ISO_C_BINDING`, `ieee_arithmetic`, `IEEE_ARITHMETIC`, `omp_lib`, `OMP_LIB`, `mpi`, `MPI`, `mpi_f08`, `netcdf`, `hdf5`.
   - **Empty fields**: `detect_paths`, `detect_calls`, `attributes`, `registrars`, `base_types`, `methods` and `observer_types` are all `NONE`.
   - **Effect**: when a file `use`s one of the prefixes, `--framework-coverage`/stderr lists it under "seen, no rules … entries NOT enumerated" and prints the `gap` text. That text explains that PROGRAM units, `bind(c)` procedures and callback actuals are the real entry points and cgg cannot see them. Fixture `f`: `seen, no rules fortran-program — found in 1 file(s)`.
@@ -265,7 +265,7 @@ Not applicable:
 
 ## 16. Known gaps & limitations
 
-- **The rule `gap` text** (`rules.rs:15267`, `fortran-program`) itself states the main ones:
+- **The rule `gap` text** (`fortran-program`) itself states the main ones:
   - PROGRAM, SUBROUTINE and FUNCTION are recorded identically;
   - `bind(c)` is read only by the `--externals` inventory (a `native` `<c-abi>` foreign declaration; not an attribute, root or link);
   - `public`/`private` is not read;

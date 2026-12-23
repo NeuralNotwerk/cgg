@@ -147,12 +147,12 @@ No `RuleSpec` in `crates/cgg-core/src/frameworks/rules.rs` has `language: "graph
 GraphQL-server rules that exist for **host** languages, for the comparison pass:
 
 - **`async-graphql`** (rust, kind `Network`):
-  - detect: `async_graphql` (`rules.rs:9279-9294`);
-  - container attributes `Object`, `ComplexObject`, `Subscription`, `MergedObject` and `Interface` root every member of the impl (`rules.rs:11805-11811`, `container_attributes_for`).
+  - detect: `async_graphql`;
+  - container attributes `Object`, `ComplexObject`, `Subscription`, `MergedObject` and `Interface` root every member of the impl (`container_attributes_for`).
 - **`juniper`** (rust, `Network`):
-  - detect: `juniper` (`rules.rs:9296-9312`);
-  - container attributes `graphql_object`, `graphql_subscription` and `graphql_interface` (`rules.rs:11812-11816`).
-- **`graphql-yoga`** and **`apollo-server`** (typescript and javascript, `Network`): detection rules; their gap texts (rules.rs:~17447-17514 at 0.15.1) now say resolver maps are entered by `graphql-resolvers`, routed `Query.user`.
+  - detect: `juniper`;
+  - container attributes `graphql_object`, `graphql_subscription` and `graphql_interface`.
+- **`graphql-yoga`** and **`apollo-server`** (typescript and javascript, `Network`): detection rules; their gap texts (at 0.15.1) now say resolver maps are entered by `graphql-resolvers`, routed `Query.user`.
 - **Since 0.15.1**, host rules route resolvers by field coordinate: `graphql-resolvers` (JS/TS resolver maps), `type-graphql` and `nestjs-graphql` (TS), `gqlgen` (Go), `graphene` and `strawberry` (Python), `dgs` and `spring-graphql` (Java/Kotlin), `hotchocolate` (C#) and `graphql-ruby` (`frameworks::graphql::entries`/`key_routes`).
 
 None of the following applies to graphql: `member_sources_for`, `signature_methods_for`, `markup_kinds_for` or registrar verbs.

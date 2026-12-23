@@ -71,7 +71,7 @@ Not supported:
 
 - **Subprogram declarations** (`subprogram_declaration`, for example the package-spec prototype `function inc(a : integer) return integer;`) are not extracted. The protected-type declaration members are not extracted either. Only bodies are (fixture a: 5 callables from pkg.vhd, all bodies).
 - **Operator functions**: `function "+"(l, r : bit) return bit` is not extracted. The designator is an `operator_symbol`, not an `identifier`, so `record_subprogram` returns early (vhdl.rs:222-228). Fixture a: no `+` callable.
-- **Processes** (`process_statement`, labelled or not) are not callables. This is also stated in the `vhdl-toplevel` gap string (rules.rs:6808).
+- **Processes** (`process_statement`, labelled or not) are not callables. This is also stated in the `vhdl-toplevel` gap string.
 - **Packages / package bodies** are not callables or scopes (fixture a).
 - **Configurations** (`configuration cfg of tb`) are not extracted (fixture a).
 - **Component declarations, blocks, generate statements, generic subprograms and `subprogram_instantiation_declaration`** are not extracted (no match arm in vhdl.rs:81-173).
@@ -158,7 +158,7 @@ None of the following is supported:
 None.
 
 - `ffi::link_ffi` has no VHDL arm. `grep -i vhdl crates/cgg-resolve/src/ffi.rs` is empty.
-- VHPI, the `'foreign` attribute and the GHDL `vhpidirect` C bindings are not read. The `vhdl-toplevel` gap string names "a VHPI/foreign attribute" as an unhandled entry form (rules.rs:6808).
+- VHPI, the `'foreign` attribute and the GHDL `vhpidirect` C bindings are not read. The `vhdl-toplevel` gap string names "a VHPI/foreign attribute" as an unhandled entry form.
 - There are no descriptor links and no markup code-behind.
 - Mixed VHDL/Verilog instantiation across languages is not linked.
 
@@ -166,7 +166,7 @@ None.
 
 Two rules: `vhdl-toplevel` (gap) and, since 0.14.0, `vunit` (Test, §11).
 
-- **`vhdl-toplevel`**: `kind: TrustKind::Lifecycle`, `language: "vhdl"` (`crates/cgg-core/src/frameworks/rules.rs:15298-15315`).
+- **`vhdl-toplevel`**: `kind: TrustKind::Lifecycle`, `language: "vhdl"`.
   - `detect: ["ieee", "IEEE", "std", "STD", "work", "WORK"]`, so it is detected by import prefix.
   - `attributes`, `registrars`, `base_types`, `methods`, `detect_paths`, `detect_calls` and `observer_types` are all `NONE`; `string_targets: false`; `node: true`.
   - It is **detect-only**: it enumerates no entries and carries a `gap:` string. Fixture a's stderr prints it under "seen, no rules: vhdl-toplevel — found in 2 file(s), entries NOT enumerated".
@@ -176,14 +176,14 @@ Two rules: `vhdl-toplevel` (gap) and, since 0.14.0, `vunit` (Test, §11).
     - processes;
     - configuration and VHPI/foreign bindings.
   - Benchmark: `scripts/benchmark.sh:324` `"app-neorv32-vhdl|...|~vhdl-toplevel"`. The `~` means detected with a gap. Line 449 lists `vhdl-uvvm` with `~py-argparse` (UVVM's Python scripts). `app-microwatt-vunit` and `app-dvbfpga-vunit` verify `vunit` (benchmark.sh:362-363).
-- **`vunit`** (since 0.14.0, `rules.rs:15075`): Test kind, `detect: ["vunit_lib","VUNIT_LIB"]`, methods `tb_*`, `*_tb`, `TB_*`, `*_TB` matched against entity names. See §11.
+- **`vunit`** (since 0.14.0, `rules.rs`): Test kind, `detect: ["vunit_lib","VUNIT_LIB"]`, methods `tb_*`, `*_tb`, `TB_*`, `*_TB` matched against entity names. See §11.
 - **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`**: none apply.
 - **Registrar verbs**: none, since `_ctx` is ignored.
 
 ## 11. Test harness entries
 
-- **VUnit: rule `vunit`** (since 0.14.0, `rules.rs:15075`; test `vunit_testbenches_by_entity_name`, `crates/cgg/tests/frameworks_native.rs:466`). In a file naming `vunit_lib`, an entity named `tb_*`/`*_tb` (or the upper-case variants) is a test case under one `<framework-entry>::test::vunit` node; `run("name")` cases inside it are not separate entries. Audit fixture `vhdl/a` (0.15.1): `recognised vunit (test, 1 entry)`, `<framework-entry>::test::vunit -> tb_top`.
-- **cocotb** (a Python harness over VHDL): the Python `cocotb` rule (`rules.rs:20104`) roots the Python coroutines; nothing links them to the VHDL.
+- **VUnit: rule `vunit`** (since 0.14.0, `rules.rs`; test `vunit_testbenches_by_entity_name`, `crates/cgg/tests/frameworks_native.rs:466`). In a file naming `vunit_lib`, an entity named `tb_*`/`*_tb` (or the upper-case variants) is a test case under one `<framework-entry>::test::vunit` node; `run("name")` cases inside it are not separate entries. Audit fixture `vhdl/a` (0.15.1): `recognised vunit (test, 1 entry)`, `<framework-entry>::test::vunit -> tb_top`.
+- **cocotb** (a Python harness over VHDL): the Python `cocotb` rule roots the Python coroutines; nothing links them to the VHDL.
 - UVVM and OSVVM testbenches have no rule.
 
 VUnit-named testbenches are `test-entry` roots (`framework:test-harness`); port-less entities without that naming or a `vunit_lib` use are not tagged as test roots. VHDL is not in `TEST_CLASS_MEMBERS_ARE_ROOTS`. There is no test-file gating. The dead-code capabilities row reports `test_tagging: none` (fixture a, `dc.json`).
@@ -233,7 +233,7 @@ Not applicable. VHDL is not covered by `dynuse` (CLAUDE.md lists Python, JS, Jav
   - fixture a: 0 unresolved and 2 edges, both architecture→entity.
 - **Instantiation hierarchy is invisible**. `entity work.counter` and `counter port map` produce no edge, so the design hierarchy, which is the main "call graph" of an HDL, is absent.
 - **Case-sensitive name matching** in a case-insensitive language (fixture b: `of adder` does not bind `entity Adder`).
-- **Processes are not extracted**. A procedure called only from a process reads as unreferenced. This is stated in the `vhdl-toplevel` gap (rules.rs:~15283).
+- **Processes are not extracted**. A procedure called only from a process reads as unreferenced. This is stated in the `vhdl-toplevel` gap.
 - **No package qualification**: package-body and protected-body subprograms get bare QNs. Same-named subprograms in different packages are indistinguishable by QN.
 - **Operator overloads** (`function "+"`) and **subprogram declarations / prototypes** are not extracted (fixture a).
 - **No library model** (`work.pkg` → file) and no stdlib call table. *Partly closed:* only the `--externals` inventory (0.12.0) classes `ieee`/`std` imports as stdlib (`STDLIB_ROOTS`).

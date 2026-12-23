@@ -100,7 +100,7 @@ Not applicable: the plugin records no parameters, locals, types or receivers. `"
   - `crates/cgg-resolve/src/frameworks/mod.rs::languages_with_no_rules_at_all_are_disclosed` (line 5177) does the same.
 - **Framework coverage**: fixture `a` audit gives `no_markers: [{language: "verilog", files: 2}]`, and `scripts/benchmark.sh:448` has an empty APPS list for `verilog-picorv32`.
 - **member_sources, signature_methods, container_attributes, markup_kinds, registrar verbs**: none.
-- **No testbench or simulator conventions** are modelled (UVM `uvm_test`/`build_phase`, top-level uninstantiated modules). cocotb tests are entries on the Python side only (the `cocotb` rule, since 0.14.0, `rules.rs:20104`); no edge reaches the HDL.
+- **No testbench or simulator conventions** are modelled (UVM `uvm_test`/`build_phase`, top-level uninstantiated modules). cocotb tests are entries on the Python side only (the `cocotb` rule, since 0.14.0, `rules.rs`); no edge reaches the HDL.
 
 ## 11. Test harness entries
 

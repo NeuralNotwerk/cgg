@@ -186,39 +186,39 @@ There are 31 rules with `language: "php"` in `crates/cgg-core/src/frameworks/rul
 
 | rule id | kind | detect | trigger (attrs / registrars / base_types+methods) | node | evidence |
 | --- | --- | --- | --- | --- | --- |
-| `laravel` | network | `Illuminate\Support\Facades\Route`, `Illuminate\Routing`, `Illuminate`; paths `routes/web.php`, `routes/api.php`, `routes/console.php` | registrars `get post put patch delete any match resource apiResource redirect view` with string targets; base_types `Controller Command Job` × methods `index show store update destroy create edit handle` | yes | rules.rs:1035-1069; test `shape_e_laravel_supports_both_the_string_and_the_array_form` (crates/cgg/tests/frameworks.rs:330); fixture p2 `Route::get('/users',[UserController::class,'index'])` and `'UserController@store'`; fixture p8 `PostController::show`, `Cmd::handle` |
-| `symfony` | network | `Symfony\Component\Routing\Attribute\Route`, `…\Annotation\Route`, `Symfony\Bundle`, `Symfony\Component\HttpFoundation` | attributes `Route Get Post Put Delete Patch AsCommand AsMessageHandler`; base_types `AbstractController Command` × methods `execute __invoke` | yes | rules.rs:1070-1100; test `shape_a_php_symfony_attribute_is_captured` (frameworks.rs:110); fixture p2 `#[Route('/x')]`; fixture p8 `XCmd::execute` |
-| `wordpress` | network | paths `wp-content/`, `functions.php`; detect_calls `add_action add_filter register_rest_route add_shortcode` | registrars `add_action add_filter register_rest_route add_shortcode register_activation_hook`, string targets | yes | rules.rs:1101-1131; fixture p2 `add_action('init','my_init')`; fixture p8 `[$this,'on_init']`, `array('Plug','stat_cb')`, `'Plug::sc'` |
-| `codeigniter` | network | `CodeIgniter`; path `app/Config/Routes.php` | registrars `get post put patch delete add match`, string targets; base_types `BaseController Controller` (no methods) | yes | rules.rs:1132-1148 (not fixture-tested) |
-| `slim` | network | `Slim` | none: a gap rule | yes | rules.rs:2861-2877, `gap:` at 2874 |
-| `cakephp` | network | `Cake` | none: a gap rule | yes | rules.rs:2878-2894, gap at 2891 |
-| `yii` | network | `yii`, `Yii`, `Yiisoft` | none: a gap rule (no `action*` prefix matcher) | yes | rules.rs:2895-2911, gap at 2908 |
-| `drupal` | network | `Drupal` | none: a gap rule (hooks in `.module`/`.install`, `*.routing.yml`) | yes | rules.rs:2912-2928, gap at 2925 |
-| `magento` | network | `Magento` | none: a gap rule (XML-bound `execute`, plugins) | yes | rules.rs:2929-2945, gap at 2942 |
-| `aws-lambda` | network | `Bref` | base_types `Handler HttpHandler SqsHandler S3Handler SnsHandler EventBridgeHandler PsrRequestHandler DynamoDbHandler KinesisHandler` × methods `handle handleRequest handleSqs handleS3 handleSns` | yes | rules.rs:4742-4777; frameworks.rs:1180 `aws-lambda/php`; fixture p8 `H::handle` |
-| `gcp-functions` | network | `Google\CloudFunctions` | registrars `http cloudEvent`, string targets | yes | rules.rs:4778-4796; frameworks.rs:1241 `gcp-functions/php`; fixture p8 `FunctionsFramework::http('hello','helloHttp')` |
-| `phpunit` | test | `PHPUnit` | attributes `Test Before After BeforeClass AfterClass`; base_types `TestCase PHPUnit\Framework\TestCase KernelTestCase WebTestCase DuskTestCase` × methods `test* setUp tearDown setUpBeforeClass tearDownAfterClass assertPreConditions assertPostConditions` | yes (one harness node) | rules.rs:7054-7084; §11 |
-| `symfony-messenger` | queue | `Symfony\Component\Messenger` | attribute `AsMessageHandler`; base_types `MessageHandlerInterface MessageSubscriberInterface BatchHandlerInterface BatchHandlerTrait HandlerDescriptor` × methods `__invoke handle getHandledMessages shouldFlush process` | yes | rules.rs:10586-10614; a class-level `#[AsMessageHandler]` applies to `__invoke` since 0.14.0 (fixture `matrix-audit/fx-E/php`) |
-| `laravel-lifecycle` | lifecycle | `Illuminate\Support\ServiceProvider`, `…\Providers`, `…\Migration`, `…\Seeder`, `…\FormRequest`, `Illuminate\Mail\Mailable`, `…\Notification`, `Illuminate\View\Component` | base_types `ServiceProvider AuthServiceProvider EventServiceProvider RouteServiceProvider BroadcastServiceProvider Migration Seeder FormRequest Mailable Notification Component` × methods `register boot booting booted provides map mapWebRoutes mapApiRoutes up down run rules authorize messages attributes prepareForValidation passedValidation withValidator failedValidation build envelope content attachments headers via viaQueues viaConnections toMail toDatabase toArray toBroadcast toSlack toVonage shouldSend databaseType render mount shouldRender data` | **no** (root mark only) | rules.rs:10615-10692; fixture p8 `Prov::register`/`boot` rooted, `Prov::other` dead |
-| `laravel-events` | queue | `…EventServiceProvider`, `Illuminate\Foundation\Http\Kernel`, `…\Facades\Event`, `InteractsWithQueue`, `Dispatchable`, `ShouldQueue`, `ShouldBroadcast` | none: a gap rule (listeners, middleware, observers wired by class string) | no | rules.rs:10693-10717, gap at 10686 |
-| `swoole` | network | `Swoole`, `OpenSwoole` | none: a gap rule (`$server->on('request', closure)`) | no | rules.rs:10718-10734, gap at 10703 |
-| `roadrunner` | network | `Spiral\RoadRunner`, `Spiral\Goridge` | none: a gap rule (worker loop) | no | rules.rs:10735-10751, gap at 10720 |
-| `livewire` | network | `Livewire` | attributes `On Computed Renderless`; base `Livewire\Component`; every public instance member is an entry (`public_members_are_entries`) | yes | rules.rs:28436 (0.14.0) |
-| `filament` | lifecycle | `Filament` | Filament resource/page/widget bases × their hook methods | no (root mark) | rules.rs:25784 |
-| `nextcloud` | network | `OCP\AppFramework` | controller attributes and bases; every public instance member is an entry | yes | rules.rs:25847 |
-| `nextcloud-lifecycle` | lifecycle | `OCP` | app/job/listener bases × lifecycle methods | no (root mark) | rules.rs:25883 |
-| `hyperf` | network | `Hyperf` | route attributes and controller bases | yes | rules.rs:25955 |
-| `doctrine-lifecycle` | lifecycle | Doctrine | lifecycle-callback attributes (`#[ORM\PrePersist]` …), listener bases and methods | no (root mark) | rules.rs:26010 |
-| `api-platform` | network | `ApiPlatform` | state provider/processor bases × their methods | yes | rules.rs:26064 |
-| `laravel-mcp` | tool | `Laravel\Mcp` | MCP tool/resource/prompt bases × handler methods | yes | rules.rs:26105 |
-| `laravel-ai` | tool | `Laravel\Ai` | base `Laravel\Ai\Contracts\Tool` × `handle description schema` | yes | rules.rs:26135 |
-| `laravel-ai-agent` | lifecycle | `Laravel\Ai` | agent bases × their hook methods | no (root mark) | rules.rs:26152 |
-| `symfony-ai` | tool | `Symfony\AI` | attribute `AsTool` | yes | rules.rs:26186 |
-| `mcp-php` | tool | `Mcp\Capability`, `Mcp\Server`, `PhpMcp\Server` | attributes `McpTool McpResource McpResourceTemplate McpPrompt`; builder registrars | yes | rules.rs:26205 |
-| `prism-php` | tool | `Prism\Prism` | registrar `using`; base `Prism\Prism\Tool` × `__invoke` | yes | rules.rs:26233 |
-| `pest` | test | `Pest`, path `tests/Pest.php` | registrars `test it describe beforeEach afterEach beforeAll afterAll dataset` (§11) | yes (one harness node) | rules.rs:26250 |
+| `laravel` | network | `Illuminate\Support\Facades\Route`, `Illuminate\Routing`, `Illuminate`; paths `routes/web.php`, `routes/api.php`, `routes/console.php` | registrars `get post put patch delete any match resource apiResource redirect view` with string targets; base_types `Controller Command Job` × methods `index show store update destroy create edit handle` | yes | test `shape_e_laravel_supports_both_the_string_and_the_array_form` (crates/cgg/tests/frameworks.rs:330); fixture p2 `Route::get('/users',[UserController::class,'index'])` and `'UserController@store'`; fixture p8 `PostController::show`, `Cmd::handle` |
+| `symfony` | network | `Symfony\Component\Routing\Attribute\Route`, `…\Annotation\Route`, `Symfony\Bundle`, `Symfony\Component\HttpFoundation` | attributes `Route Get Post Put Delete Patch AsCommand AsMessageHandler`; base_types `AbstractController Command` × methods `execute __invoke` | yes | test `shape_a_php_symfony_attribute_is_captured` (frameworks.rs:110); fixture p2 `#[Route('/x')]`; fixture p8 `XCmd::execute` |
+| `wordpress` | network | paths `wp-content/`, `functions.php`; detect_calls `add_action add_filter register_rest_route add_shortcode` | registrars `add_action add_filter register_rest_route add_shortcode register_activation_hook`, string targets | yes | fixture p2 `add_action('init','my_init')`; fixture p8 `[$this,'on_init']`, `array('Plug','stat_cb')`, `'Plug::sc'` |
+| `codeigniter` | network | `CodeIgniter`; path `app/Config/Routes.php` | registrars `get post put patch delete add match`, string targets; base_types `BaseController Controller` (no methods) | yes | rules.rs (not fixture-tested) |
+| `slim` | network | `Slim` | none: a gap rule | yes | rules.rs, `gap:` at 2874 |
+| `cakephp` | network | `Cake` | none: a gap rule | yes | rules.rs, gap at 2891 |
+| `yii` | network | `yii`, `Yii`, `Yiisoft` | none: a gap rule (no `action*` prefix matcher) | yes | rules.rs, gap at 2908 |
+| `drupal` | network | `Drupal` | none: a gap rule (hooks in `.module`/`.install`, `*.routing.yml`) | yes | rules.rs, gap at 2925 |
+| `magento` | network | `Magento` | none: a gap rule (XML-bound `execute`, plugins) | yes | rules.rs, gap at 2942 |
+| `aws-lambda` | network | `Bref` | base_types `Handler HttpHandler SqsHandler S3Handler SnsHandler EventBridgeHandler PsrRequestHandler DynamoDbHandler KinesisHandler` × methods `handle handleRequest handleSqs handleS3 handleSns` | yes | frameworks.rs:1180 `aws-lambda/php`; fixture p8 `H::handle` |
+| `gcp-functions` | network | `Google\CloudFunctions` | registrars `http cloudEvent`, string targets | yes | frameworks.rs:1241 `gcp-functions/php`; fixture p8 `FunctionsFramework::http('hello','helloHttp')` |
+| `phpunit` | test | `PHPUnit` | attributes `Test Before After BeforeClass AfterClass`; base_types `TestCase PHPUnit\Framework\TestCase KernelTestCase WebTestCase DuskTestCase` × methods `test* setUp tearDown setUpBeforeClass tearDownAfterClass assertPreConditions assertPostConditions` | yes (one harness node) | §11 |
+| `symfony-messenger` | queue | `Symfony\Component\Messenger` | attribute `AsMessageHandler`; base_types `MessageHandlerInterface MessageSubscriberInterface BatchHandlerInterface BatchHandlerTrait HandlerDescriptor` × methods `__invoke handle getHandledMessages shouldFlush process` | yes | a class-level `#[AsMessageHandler]` applies to `__invoke` since 0.14.0 (fixture `matrix-audit/fx-E/php`) |
+| `laravel-lifecycle` | lifecycle | `Illuminate\Support\ServiceProvider`, `…\Providers`, `…\Migration`, `…\Seeder`, `…\FormRequest`, `Illuminate\Mail\Mailable`, `…\Notification`, `Illuminate\View\Component` | base_types `ServiceProvider AuthServiceProvider EventServiceProvider RouteServiceProvider BroadcastServiceProvider Migration Seeder FormRequest Mailable Notification Component` × methods `register boot booting booted provides map mapWebRoutes mapApiRoutes up down run rules authorize messages attributes prepareForValidation passedValidation withValidator failedValidation build envelope content attachments headers via viaQueues viaConnections toMail toDatabase toArray toBroadcast toSlack toVonage shouldSend databaseType render mount shouldRender data` | **no** (root mark only) | fixture p8 `Prov::register`/`boot` rooted, `Prov::other` dead |
+| `laravel-events` | queue | `…EventServiceProvider`, `Illuminate\Foundation\Http\Kernel`, `…\Facades\Event`, `InteractsWithQueue`, `Dispatchable`, `ShouldQueue`, `ShouldBroadcast` | none: a gap rule (listeners, middleware, observers wired by class string) | no | rules.rs, gap at 10686 |
+| `swoole` | network | `Swoole`, `OpenSwoole` | none: a gap rule (`$server->on('request', closure)`) | no | rules.rs, gap at 10703 |
+| `roadrunner` | network | `Spiral\RoadRunner`, `Spiral\Goridge` | none: a gap rule (worker loop) | no | rules.rs, gap at 10720 |
+| `livewire` | network | `Livewire` | attributes `On Computed Renderless`; base `Livewire\Component`; every public instance member is an entry (`public_members_are_entries`) | yes | rules.rs (0.14.0) |
+| `filament` | lifecycle | `Filament` | Filament resource/page/widget bases × their hook methods | no (root mark) | rules.rs |
+| `nextcloud` | network | `OCP\AppFramework` | controller attributes and bases; every public instance member is an entry | yes | rules.rs |
+| `nextcloud-lifecycle` | lifecycle | `OCP` | app/job/listener bases × lifecycle methods | no (root mark) | rules.rs |
+| `hyperf` | network | `Hyperf` | route attributes and controller bases | yes | rules.rs |
+| `doctrine-lifecycle` | lifecycle | Doctrine | lifecycle-callback attributes (`#[ORM\PrePersist]` …), listener bases and methods | no (root mark) | rules.rs |
+| `api-platform` | network | `ApiPlatform` | state provider/processor bases × their methods | yes | rules.rs |
+| `laravel-mcp` | tool | `Laravel\Mcp` | MCP tool/resource/prompt bases × handler methods | yes | rules.rs |
+| `laravel-ai` | tool | `Laravel\Ai` | base `Laravel\Ai\Contracts\Tool` × `handle description schema` | yes | rules.rs |
+| `laravel-ai-agent` | lifecycle | `Laravel\Ai` | agent bases × their hook methods | no (root mark) | rules.rs |
+| `symfony-ai` | tool | `Symfony\AI` | attribute `AsTool` | yes | rules.rs |
+| `mcp-php` | tool | `Mcp\Capability`, `Mcp\Server`, `PhpMcp\Server` | attributes `McpTool McpResource McpResourceTemplate McpPrompt`; builder registrars | yes | rules.rs |
+| `prism-php` | tool | `Prism\Prism` | registrar `using`; base `Prism\Prism\Tool` × `__invoke` | yes | rules.rs |
+| `pest` | test | `Pest`, path `tests/Pest.php` | registrars `test it describe beforeEach afterEach beforeAll afterAll dataset` (§11) | yes (one harness node) | rules.rs |
 
-- **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`, `self_module_markers_for`**: no PHP entries (each match lists only java/csharp/rust/solidity/js). `public_members_are_entries` covers `("livewire" | "nextcloud", "php")` (`rules.rs:28439`): every public instance member of a matched class is an entry. A PHPUnit `#[DataProvider('cases')]` therefore does not root `cases` (fixture p9: `AttrOnly::cases` reported dead).
+- **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`, `self_module_markers_for`**: no PHP entries (each match lists only java/csharp/rust/solidity/js). `public_members_are_entries` covers `("livewire" | "nextcloud", "php")`: every public instance member of a matched class is an entry. A PHPUnit `#[DataProvider('cases')]` therefore does not root `cases` (fixture p9: `AttrOnly::cases` reported dead).
 - **Registrar verbs** come from the PHP rules: the union of laravel, wordpress, codeigniter and gcp-functions verbs, gated per language (`ExtractCtx::for_language`, test `the_registrar_gate_is_scoped_to_one_language`, crates/cgg-lang/src/lib.rs:390).
 - **Attribute keys**: an attribute is recorded as the whole `#[…]` text, with stacked groups split (attrs.rs:97-110; test `stacked_attribute_groups_are_separate_attributes`, php.rs:817).
 
@@ -234,16 +234,16 @@ Gaps found:
 
 ## 11. Test harness entries
 
-- **`phpunit`** (kind `test`, rules.rs:15611 at 0.15.1) mints ONE node, `<framework-entry>::test::phpunit`, with entry edges to each case (fixture p2: `-> UserTest::setUp`, `-> UserTest::testIndex`). A case is selected by:
+- **`phpunit`** (kind `test`, rules.rs at 0.15.1) mints ONE node, `<framework-entry>::test::phpunit`, with entry edges to each case (fixture p2: `-> UserTest::setUp`, `-> UserTest::testIndex`). A case is selected by:
   - **Base class + name pattern**: a class whose bases include `TestCase` (or the other listed bases) × `test*` (case-sensitive prefix pattern) and the `setUp` family. Fixture p9: `ExtTest::testA` is an entry.
   - **Attribute** `#[Test]` (`Before`, `After`, …). Fixture p9: `AttrOnly::checks` (`#[Test] #[DataProvider('cases')]`) is an entry.
   - **Name-only gating**: a `test*` method in a class with no TestCase base, in a file that is neither a test file nor importing PHPUnit, is not a case. Fixture p9 `src/Prod.php`: `Prod::testConnection` and `Prod::setUp` are reported dead.
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** includes `"php"` (rules.rs:27971). Every other member of a TestCase subclass is a test root mark. Fixture p2: `UserTest::unusedHelper` and `UserTest::it_works` are "LIVE ONLY IN TESTS … [TestEntry]" (`--why-live`). Fixture p9: `ExtTest::provider` is not reported.
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** includes `"php"`. Every other member of a TestCase subclass is a test root mark. Fixture p2: `UserTest::unusedHelper` and `UserTest::it_works` are "LIVE ONLY IN TESTS … [TestEntry]" (`--why-live`). Fixture p9: `ExtTest::provider` is not reported.
 - **Test-file classification**: a PHP file is a test file if its name ends with `Test.php` (testfile.rs:106), or by the shared directory rule (`test/`, `tests/`, … testfile.rs:35-42).
 - **`--no-test-entries`** turns the harness into root marks with no node. Fixture p9 under that flag shows no `framework-entry` lines in the graph.
 - **Indirect TestCase inheritance** (since 0.14.0, class records seed the base index): `abstract class MidCase extends TestCase {}` / `DeepTest extends MidCase` gives `test::phpunit -> DeepTest::testDeep` (fixture `matrix-audit/fx-E/php`).
 - **Fully-qualified `#[\PHPUnit\Framework\Attributes\Test]`** matches by its last segment (0.14.0; fixture: `test::phpunit -> DeepTest::fqAttr`, a method not named `test*`).
-- **`pest`** (kind `test`, rules.rs:26250): Pest closures (`test('x', fn…)`, `it(…)`, `describe`, hooks) are `handler_at_<line>` test cases in a tree with `tests/Pest.php` or a `Pest` import (fixture: `test::pest -> handler_at_2`, `-> handler_at_3`; without either, no entry).
+- **`pest`** (kind `test`): Pest closures (`test('x', fn…)`, `it(…)`, `describe`, hooks) are `handler_at_<line>` test cases in a tree with `tests/Pest.php` or a `Pest` import (fixture: `test::pest -> handler_at_2`, `-> handler_at_3`; without either, no entry).
 - Not supported: `#[DataProvider]`/`@dataProvider` targets (§10); Codeception, Behat contexts (`@Given`) and PHPSpec have no rules; `@test` docblock annotations are not read.
 
 ## 12. Dead-code analysis
@@ -300,7 +300,7 @@ Gaps found:
 
 From code and docs:
 
-- `gap:` strings on 8 PHP rules: slim, cakephp, yii, drupal, magento, laravel-events, swoole, roadrunner (rules.rs:2874, 2891, 2908, 2925, 2942, 10714, 10731, 10748).
+- `gap:` strings on 8 PHP rules: slim, cakephp, yii, drupal, magento, laravel-events, swoole, roadrunner.
 - CHANGELOG.md:705-708: "Not covered (WS14b): … PHP functions with two unconditional copies (WordPress `__`)". Confirmed in fixture p10 (`dup`).
 - type_hints.rs:718-722 and 3268-3271: PHP records no `scope_byte`, so locals stay file-wide, and the scoped lookup "cost PHP 8,142 typed-receiver edges" when it was tried. type_hints.rs:1474-1479: the C++ parameter parser must not be used for PHP.
 - README.md:529 lists PHP as `require_once/include | params | —`, which still omits namespaces, `use` and construction typing.

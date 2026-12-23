@@ -164,7 +164,7 @@ Not applicable to C, which has no classes, inheritance or overloading. Specifica
 - No `trait_impl_target`, so `--dynamic-dispatch` adds nothing.
 - Not in `OVERLOAD_ARITY_LANGS` (type_hints.rs:2635).
 - No `member_of_calling_class`, `overrides_below`, `super` or extension methods.
-- **Function-pointer "vtables"** (struct of function pointers, the C OO idiom) are not modelled. There is no dispatch from `ops->run()` to the functions stored in `ops`. Fixture f1: `struct ops o = { twice }; o.run(3)` gives no edge to `twice`. Fixture f4: `run` binds by name to an unrelated function. The `c-runtime` gap text (rules.rs:7973+) names this pattern.
+- **Function-pointer "vtables"** (struct of function pointers, the C OO idiom) are not modelled. There is no dispatch from `ops->run()` to the functions stored in `ops`. Fixture f1: `struct ops o = { twice }; o.run(3)` gives no edge to `twice`. Fixture f4: `run` binds by name to an unrelated function. The `c-runtime` gap text (rules.rs+) names this pattern.
 
 ## 07. Scoping & shadowing
 
@@ -218,24 +218,24 @@ Not applicable to C, which has no classes, inheritance or overloading. Specifica
 
 ## 10. Frameworks & entry points
 
-Rules whose `language` is `"c"` (rules.rs; 14 since 0.14.0, each with a `cpp` twin except `c-runtime`/`c-callbacks`, whose twins are `cpp-runtime`/`cpp-callbacks`). `RuleSpec.language` is a single string, and matching is exact `f.language == rule.language` (frameworks/mod.rs:241, 596, 648), so `cpp` rules never apply to C files.
+Rules whose `language` is `"c"` (14 since 0.14.0, each with a `cpp` twin except `c-runtime`/`c-callbacks`, whose twins are `cpp-runtime`/`cpp-callbacks`). `RuleSpec.language` is a single string, and matching is exact `f.language == rule.language` (frameworks/mod.rs:241, 596, 648), so `cpp` rules never apply to C files.
 
 | rule id | kind | trigger | effect |
 | --- | --- | --- | --- |
-| `cuda` (rules.rs:6074) | Lifecycle | attribute `__global__` (marker-only rule) | Mints a node per kernel. **Can never fire for C**: the C plugin records no attributes, and `.cu` is not a recognised extension (fixture f11). The live CUDA path is the `cpp` rule (rules.rs:6053) via `cuda_qualifiers` (cpp.rs:2719). |
-| `c-runtime` (rules.rs:16854) | Lifecycle | detect on system-include paths `signal.h`, `pthread.h`, `stdlib.h`, `setjmp.h`, `stdio.h`, `unistd.h`, `sys/signal.h` | `node: false`; no attributes, registrars or methods. It exists to **report a coverage gap** (`gap_for`): sigaction handlers, constructor/destructor attributes, ISR vector tables, longjmp targets, and function pointers in variables or struct fields. Fixture f1/f3: listed under "seen, no rules". It can fire only because `system-include` records exist (c.rs:333-351; CHANGELOG line 5043). |
-| `c-callbacks` (rules.rs:16885) | Lifecycle | `detect_calls` and `registrars` = `signal`, `atexit`, `at_quick_exit`, `on_exit`, `pthread_create`, `pthread_once`, `pthread_key_create`, `qsort`, `bsearch` | `node: false`. Root-marks the in-tree function named by identifier in the arguments. Fixture f1/f3: `on_sig` (via `signal`) and `cmp` (via `qsort`) are roots with `framework:rule` "invoked by framework rule `c-callbacks:registrar`". The audit reports `recognised c-callbacks (lifecycle, 2 entries)`. |
-| `glib-signals` (rules.rs:14267) | Lifecycle | detect `glib.h`, `gtk/gtk.h`, `glib-object.h`, `gio/gio.h`; registrars `g_signal_connect*`, `g_timeout_add*`, `g_idle_add*`, `g_thread_new`, … | Mints an entry node per registration. Fixture (0.15.1): `<framework-entry>::lifecycle::glib-signals::g_signal_connect("clicked") → gcb`. |
-| `zephyr` (rules.rs:14300) | Lifecycle | registrars `SYS_INIT`, `K_THREAD_DEFINE`, `SHELL_CMD*`, `DEVICE_*DEFINE`, … | Roots the registered function. |
-| `ztest` (rules.rs:13538) | Test | detect `zephyr/ztest.h`; attributes `ZTEST`, `ZTEST_F`, `ZTEST_USER`, `ZTEST_USER_F` | Harness node (§11). |
-| `arduino` (rules.rs:14248) | Lifecycle | detect `Arduino.h`; methods `setup`, `loop` (free functions, case-sensitive) | Roots `setup`/`loop`. |
-| `redis-module` (rules.rs:14346) | Ffi | detect `redismodule.h`/`valkeymodule.h`; methods `RedisModule_OnLoad`/`OnUnload`; registrars `RedisModule_CreateCommand`, … | Roots the host-loaded hooks and registered commands. |
-| `sqlite-ext` (rules.rs:14377) | Ffi | detect `sqlite3ext.h`; methods `sqlite3_*_init`, `sqlite3_extension_init`; registrars `sqlite3_create_function*`, … | Same, for SQLite extensions. |
-| `esp-idf` (rules.rs:14404) | Lifecycle | methods `app_main`; event/timer registrars | Roots `app_main` and registered handlers. |
-| `freertos` (rules.rs:14437) | Lifecycle | detect `FreeRTOS.h`; methods `vApplication*`; registrars `xTaskCreate*`, `xTimerCreate*` | Roots hooks and task/timer functions. |
-| `cmsis-vectors` (rules.rs:14464) | Lifecycle | methods `*_Handler`, `*_IRQHandler` (no detect) | `node: false`; root marks for CMSIS exception and IRQ handlers. |
-| `stm32-hal` (rules.rs:14495) | Lifecycle | detect_calls `HAL_Init`; methods `HAL_*Callback` | `node: false`; root marks. |
-| `libfuzzer` (rules.rs:16772) | Test | defines `LLVMFuzzerTestOneInput` | Harness node (§11). |
+| `cuda` | Lifecycle | attribute `__global__` (marker-only rule) | Mints a node per kernel. **Can never fire for C**: the C plugin records no attributes, and `.cu` is not a recognised extension (fixture f11). The live CUDA path is the `cpp` rule via `cuda_qualifiers` (cpp.rs:2719). |
+| `c-runtime` | Lifecycle | detect on system-include paths `signal.h`, `pthread.h`, `stdlib.h`, `setjmp.h`, `stdio.h`, `unistd.h`, `sys/signal.h` | `node: false`; no attributes, registrars or methods. It exists to **report a coverage gap** (`gap_for`): sigaction handlers, constructor/destructor attributes, ISR vector tables, longjmp targets, and function pointers in variables or struct fields. Fixture f1/f3: listed under "seen, no rules". It can fire only because `system-include` records exist (c.rs:333-351; CHANGELOG line 5043). |
+| `c-callbacks` | Lifecycle | `detect_calls` and `registrars` = `signal`, `atexit`, `at_quick_exit`, `on_exit`, `pthread_create`, `pthread_once`, `pthread_key_create`, `qsort`, `bsearch` | `node: false`. Root-marks the in-tree function named by identifier in the arguments. Fixture f1/f3: `on_sig` (via `signal`) and `cmp` (via `qsort`) are roots with `framework:rule` "invoked by framework rule `c-callbacks:registrar`". The audit reports `recognised c-callbacks (lifecycle, 2 entries)`. |
+| `glib-signals` | Lifecycle | detect `glib.h`, `gtk/gtk.h`, `glib-object.h`, `gio/gio.h`; registrars `g_signal_connect*`, `g_timeout_add*`, `g_idle_add*`, `g_thread_new`, … | Mints an entry node per registration. Fixture (0.15.1): `<framework-entry>::lifecycle::glib-signals::g_signal_connect("clicked") → gcb`. |
+| `zephyr` | Lifecycle | registrars `SYS_INIT`, `K_THREAD_DEFINE`, `SHELL_CMD*`, `DEVICE_*DEFINE`, … | Roots the registered function. |
+| `ztest` | Test | detect `zephyr/ztest.h`; attributes `ZTEST`, `ZTEST_F`, `ZTEST_USER`, `ZTEST_USER_F` | Harness node (§11). |
+| `arduino` | Lifecycle | detect `Arduino.h`; methods `setup`, `loop` (free functions, case-sensitive) | Roots `setup`/`loop`. |
+| `redis-module` | Ffi | detect `redismodule.h`/`valkeymodule.h`; methods `RedisModule_OnLoad`/`OnUnload`; registrars `RedisModule_CreateCommand`, … | Roots the host-loaded hooks and registered commands. |
+| `sqlite-ext` | Ffi | detect `sqlite3ext.h`; methods `sqlite3_*_init`, `sqlite3_extension_init`; registrars `sqlite3_create_function*`, … | Same, for SQLite extensions. |
+| `esp-idf` | Lifecycle | methods `app_main`; event/timer registrars | Roots `app_main` and registered handlers. |
+| `freertos` | Lifecycle | detect `FreeRTOS.h`; methods `vApplication*`; registrars `xTaskCreate*`, `xTimerCreate*` | Roots hooks and task/timer functions. |
+| `cmsis-vectors` | Lifecycle | methods `*_Handler`, `*_IRQHandler` (no detect) | `node: false`; root marks for CMSIS exception and IRQ handlers. |
+| `stm32-hal` | Lifecycle | detect_calls `HAL_Init`; methods `HAL_*Callback` | `node: false`; root marks. |
+| `libfuzzer` | Test | defines `LLVMFuzzerTestOneInput` | Harness node (§11). |
 
 - **member_sources, signature_methods, container_attributes, markup_kinds, visibility_entries**: none for C. C rules do appear in `methods_case_sensitive` (`libfuzzer`, `arduino`) and `methods_are_free_functions` (`arduino`).
 - **Registrar verbs**: the `c-callbacks` verbs plus those of `glib-signals`, `zephyr`, `redis-module`, `sqlite-ext`, `esp-idf` and `freertos`, plus any user-supplied rule verbs (`ExtractCtx`). Capture reads `&f`, casts and ALL-CAPS cast macros (`G_CALLBACK(f)`).
@@ -244,7 +244,7 @@ Rules whose `language` is `"c"` (rules.rs; 14 since 0.14.0, each with a `cpp` tw
 
 ## 11. Test harness entries
 
-- **`libfuzzer`** (`language: "c"`, rules.rs:16772; also a `cpp` twin). A file defining `LLVMFuzzerTestOneInput` (or its optional hooks) gets a `<framework-entry>::test::libfuzzer` node with an entry edge to it. Fixture `lang-docs/c/f2` (2026-11-25): `<framework-entry>::test::libfuzzer → LLVMFuzzerTestOneInput`, and under `--dead-code` the function is a `framework:test-harness` root.
+- **`libfuzzer`** (`language: "c"`, rules.rs; also a `cpp` twin). A file defining `LLVMFuzzerTestOneInput` (or its optional hooks) gets a `<framework-entry>::test::libfuzzer` node with an entry edge to it. Fixture `lang-docs/c/f2` (2026-11-25): `<framework-entry>::test::libfuzzer → LLVMFuzzerTestOneInput`, and under `--dead-code` the function is a `framework:test-harness` root.
 - **ztest** (`ztest`, Test, 0.14.0): `ZTEST(suite, case)` bodies are callables `suite::case`, entered from `<framework-entry>::test::ztest`. Fixture (0.15.1): `<framework-entry>::test::ztest → suite::t1`, a `framework:test-harness` root.
 - **Criterion** `Test(s, t)` is a callable `s::t` (§02), rooted as `builtin:test-attr` (its attribute matches `TEST_ATTRS` `Test`; no harness node). **Unity Fixture** `TEST(g, t)` is a callable `g::t` but is not rooted (fixture (0.15.1): `grp::t2` reported dead at medium). No rule for cmocka, Check, CUnit, greatest or munit.
 - **Name-based test roots** (dead code only): `is_test_name` → `builtin:test-name`, `RootKind::TestEntry`. A `Test` prefix now needs a word boundary after it (WS20). Fixture `lang-docs/c/f1`: `test_one` is a root, `Testament` is not (it is reported dead).
@@ -255,7 +255,7 @@ Rules whose `language` is `"c"` (rules.rs; 14 since 0.14.0, each with a `cpp` tw
   - the generic test-directory rule (testfile.rs:126-133).
 
   Fixture f3: `helper_t` in `test_b.c` is withheld from findings unless `--show-test-findings` is passed.
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** is python/php/ruby only (rules.rs:27971): not applicable.
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** is python/php/ruby only: not applicable.
 - **No `TestRole`** is set by the C plugin (`test_defs` is not declared).
 
 ## 12. Dead-code analysis
@@ -333,14 +333,14 @@ What yields **low**: exit-node edges (`--include-stdlib`/`--include-external`), 
 
 From code comments, gap text and CHANGELOG:
 
-- The `c-runtime` `gap_for` text (rules.rs:28473) lists what is invisible. The text itself is partly stale: it still says the C plugin extracts no other value references, which has been false since WS26 (0.11.1). At 0.15.1:
+- The `c-runtime` `gap_for` text lists what is invisible. The text itself is partly stale: it still says the C plugin extracts no other value references, which has been false since WS26 (0.11.1). At 0.15.1:
   - sigaction handlers: the function assigned to `sa_handler`/`sa_sigaction` is a value reference (rooted under `--dead-code`; fixture (0.15.1) `use → sig_h` reference, high), but there is no call edge from the signal delivery;
   - `__attribute__((constructor))` / `__attribute__((destructor))` (still open; fixture `init_me` is a dead finding);
   - ISRs wired through a linker script (CMSIS handler names are rooted by `cmsis-vectors`, and a vector table written as a C initializer list is read as value references);
   - longjmp targets;
   - callbacks passed through a variable (a cast, `&f` or `?:` is read as a value reference);
   - function pointers stored in structs: the stored function is a value reference (kept live; fixture (0.15.1) `static const struct ops OPS = { .run = handler_fn };` roots `handler_fn`), but a call through the member binds by name, not through the struct's type (item 2).
-- The `cuda` rule for `c` (rules.rs:6074) is unreachable: no attributes are extracted, and `.cu` is not an extension of any plugin (fixture f11).
+- The `cuda` rule for `c` is unreachable: no attributes are extracted, and `.cu` is not an extension of any plugin (fixture f11).
 - README (README.md:524) row "C | `#include` transitive (depth 8) | — | Macros as callables", where `—` means no type inference.
 - CHANGELOG.md:2175-2179 (Known limitations): a `.h` without a C++ sibling or C++ content is parsed as C, so class declarations in it are invisible to the C++ resolver (188 of 323 headers on one firmware repo).
 - `c_macro.rs` header (1-25) is limited by design: one level, item position only, clean function definitions only.
