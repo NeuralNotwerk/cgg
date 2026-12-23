@@ -4143,6 +4143,147 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // Nest's container constructs every class a module lists: providers,
+    // controllers, resolvers, gateways and queue processors
+    // (`container_attributes_for`). Only the constructor is the container's
+    // to call.
+    RuleSpec {
+        id: "nestjs-di",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["@nestjs", "nest-commander"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // `nest-commander`: a `CommandRunner`'s `run`, and the option parsers and
+    // prompt methods its decorators name.
+    RuleSpec {
+        id: "nest-commander",
+        language: "typescript",
+        kind: TrustKind::Cli,
+        detect: &["nest-commander"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &[
+            "Option",
+            "Help",
+            "Question",
+            "ChoicesFor",
+            "DefaultFor",
+            "MessageFor",
+            "ValidateFor",
+            "WhenFor",
+        ],
+        registrars: NONE,
+        base_types: &["CommandRunner"],
+        methods: &["run"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // InversifyJS constructs `@injectable()` classes and
+    // `@controller(…)` ones (`container_attributes_for`).
+    RuleSpec {
+        id: "inversify",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["inversify", "inversify-express-utils", "@inversifyjs"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // TypeDI constructs `@Service()` classes, and the controllers,
+    // middlewares and interceptors `routing-controllers` asks it for.
+    RuleSpec {
+        id: "typedi",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["typedi", "routing-controllers"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // tsyringe constructs `@injectable()`/`@singleton()` classes.
+    RuleSpec {
+        id: "tsyringe",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["tsyringe"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Ts.ED's injector constructs its services, controllers and middleware.
+    RuleSpec {
+        id: "tsed-di",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["@tsed"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Midway's container constructs `@Provide()` classes and controllers.
+    RuleSpec {
+        id: "midway-di",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["@midwayjs"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     // The request pipeline Nest runs around every route: middleware
     // (`NestMiddleware.use`, or a function handed to `consumer.apply(…)`
     // in a module's `configure`), guards, interceptors, pipes and
@@ -8369,7 +8510,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the `handler` (or `options.handler`) of each `server.route({ method, path, handler })` object, arrays of them included, routed by its `path`, and `server.ext(…)` lifecycle hooks. Not read: plugin `register` functions (`{ name, register }` objects handed to `server.register`) and handlers named by string (`handler: 'name'` server methods).",
+        gap: "cgg enters the `handler` (or `options.handler`) of each `server.route({ method, path, handler })` object, arrays of them included, routed by its method and `path` (`GET /users`; the path alone where `method` is an array or `*`), and `server.ext(…)` lifecycle hooks. Not read: plugin `register` functions (`{ name, register }` objects handed to `server.register`) and handlers named by string (`handler: 'name'` server methods).",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8386,7 +8527,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the `handler` (or `options.handler`) of each `server.route({ method, path, handler })` object, arrays of them included, routed by its `path`, and `server.ext(…)` lifecycle hooks. Not read: plugin `register` functions (`{ name, register }` objects handed to `server.register`) and handlers named by string (`handler: 'name'` server methods).",
+        gap: "cgg enters the `handler` (or `options.handler`) of each `server.route({ method, path, handler })` object, arrays of them included, routed by its method and `path` (`GET /users`; the path alone where `method` is an array or `*`), and `server.ext(…)` lifecycle hooks. Not read: plugin `register` functions (`{ name, register }` objects handed to `server.register`) and handlers named by string (`handler: 'name'` server methods).",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8417,7 +8558,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the handlers passed to the verbs (`fastify.get('/x', h)`), the `handler` of `fastify.route({ method, url, handler })` (routed by its `url`), `addHook`, `setErrorHandler`/`setNotFoundHandler` callbacks and the plugin functions `register` loads, through a receiver named like a server (`fastify`, `app`, `server`, `instance`) outside files importing Fastify. Not read: `register` prefixes are joined only when the plugin is a `require`/function in place, and route `schema`/`preHandler` arrays.",
+        gap: "cgg enters the handlers passed to the verbs (`fastify.get('/x', h)`), the `handler` of `fastify.route({ method, url, handler })` (routed by its method and `url`), `addHook`, `setErrorHandler`/`setNotFoundHandler` callbacks and the plugin functions `register` loads, through a receiver named like a server (`fastify`, `app`, `server`, `instance`) outside files importing Fastify. A `register` prefix is joined to the routes of a plugin given as a `require`, an import or a function of the same file registered once. Not read: a plugin function registered under two prefixes, whose routes stand without one, and route `schema`/`preHandler` arrays.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8448,7 +8589,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the handlers passed to the verbs (`fastify.get('/x', h)`), the `handler` of `fastify.route({ method, url, handler })` (routed by its `url`), `addHook`, `setErrorHandler`/`setNotFoundHandler` callbacks and the plugin functions `register` loads, through a receiver named like a server (`fastify`, `app`, `server`, `instance`) outside files importing Fastify. Not read: `register` prefixes are joined only when the plugin is a `require`/function in place, and route `schema`/`preHandler` arrays.",
+        gap: "cgg enters the handlers passed to the verbs (`fastify.get('/x', h)`), the `handler` of `fastify.route({ method, url, handler })` (routed by its method and `url`), `addHook`, `setErrorHandler`/`setNotFoundHandler` callbacks and the plugin functions `register` loads, through a receiver named like a server (`fastify`, `app`, `server`, `instance`) outside files importing Fastify. A `register` prefix is joined to the routes of a plugin given as a `require`, an import or a function of the same file registered once. Not read: a plugin function registered under two prefixes, whose routes stand without one, and route `schema`/`preHandler` arrays.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8465,7 +8606,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the loader/action/default/meta/links/headers/ErrorBoundary exports of every module under app/routes, routed by its flat-route name; app/root and app/entry.server/entry.client are not entered, and a route config written in code (`routes.ts`, `remix.config` `routes`) is not read.",
+        gap: "cgg enters the loader/action/default/meta/links/headers/ErrorBoundary exports of every module under app/routes, routed by its flat-route name, and those of app/root and app/entry.server/entry.client. Modules named by a React Router `routes.ts` are enumerated under `react-router-framework`; the `routes` function of `remix.config` is not read.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8482,7 +8623,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the loader/action/default/meta/links/headers/ErrorBoundary exports of every module under app/routes, routed by its flat-route name; app/root and app/entry.server/entry.client are not entered, and a route config written in code (`routes.ts`, `remix.config` `routes`) is not read.",
+        gap: "cgg enters the loader/action/default/meta/links/headers/ErrorBoundary exports of every module under app/routes, routed by its flat-route name, and those of app/root and app/entry.server/entry.client. Modules named by a React Router `routes.ts` are enumerated under `react-router-framework`; the `routes` function of `remix.config` is not read.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8499,7 +8640,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the exports of +server.{js,ts} (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS), the load of +page/+layout modules and src/hooks.server handlers; the `actions` object of a +page.server module and .svelte components (not parsed) are not entered.",
+        gap: "cgg enters the exports of +server.{js,ts} (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS and `fallback`), the load of +page/+layout modules, the methods written in a +page.server module's `actions` object (`actions = { async login(e) {} }`), src/params matchers and src/hooks.server handlers. Not entered: an action written as a property (`login: async (e) => {}`), whose calls stay at module level, and .svelte components (not parsed).",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8516,7 +8657,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the exports of +server.{js,ts} (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS), the load of +page/+layout modules and src/hooks.server handlers; the `actions` object of a +page.server module and .svelte components (not parsed) are not entered.",
+        gap: "cgg enters the exports of +server.{js,ts} (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS and `fallback`), the load of +page/+layout modules, the methods written in a +page.server module's `actions` object (`actions = { async login(e) {} }`), src/params matchers and src/hooks.server handlers. Not entered: an action written as a property (`login: async (e) => {}`), whose calls stay at module level, and .svelte components (not parsed).",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8533,7 +8674,31 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg does not parse `.vue` single-file components, so Nuxt pages, layouts and components (pages/**, layouts/**, components/**) are invisible, and so are route middleware (`defineNuxtRouteMiddleware`) and plugins (`defineNuxtPlugin`). The server handlers of server/api, server/routes and server/middleware (`defineEventHandler(...)`) are enumerated under the `nitro` rule, routed by their file path.",
+        gap: "cgg does not parse `.vue` single-file components, so Nuxt pages, layouts and components (pages/**, layouts/**, components/**) are invisible, and a function exported from composables/** or utils/** that only they call reads as unreferenced. Route middleware and plugins are enumerated under the `nuxt-app` rule. The server handlers of server/api, server/routes and server/middleware (`defineEventHandler(...)`) are enumerated under the `nitro` rule, routed by their file path.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // What a Nuxt app runs around its pages: plugins at startup and route
+    // middleware on navigation, declared through auto-imported functions
+    // (`registrar_paths_for`).
+    RuleSpec {
+        id: "nuxt-app",
+        language: "javascript",
+        kind: TrustKind::Lifecycle,
+        detect: &["nuxt", "@nuxt", "#app", "#imports"],
+        detect_paths: NONE,
+        detect_calls: &["defineNuxtPlugin", "defineNuxtRouteMiddleware"],
+        attributes: NONE,
+        registrars: &[
+            "defineNuxtPlugin",
+            "defineNuxtRouteMiddleware",
+            "definePayloadPlugin",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8581,7 +8746,31 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg does not parse `.vue` single-file components, so Nuxt pages, layouts and components (pages/**, layouts/**, components/**) are invisible, and so are route middleware (`defineNuxtRouteMiddleware`) and plugins (`defineNuxtPlugin`). The server handlers of server/api, server/routes and server/middleware (`defineEventHandler(...)`) are enumerated under the `nitro` rule, routed by their file path.",
+        gap: "cgg does not parse `.vue` single-file components, so Nuxt pages, layouts and components (pages/**, layouts/**, components/**) are invisible, and a function exported from composables/** or utils/** that only they call reads as unreferenced. Route middleware and plugins are enumerated under the `nuxt-app` rule. The server handlers of server/api, server/routes and server/middleware (`defineEventHandler(...)`) are enumerated under the `nitro` rule, routed by their file path.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // What a Nuxt app runs around its pages: plugins at startup and route
+    // middleware on navigation, declared through auto-imported functions
+    // (`registrar_paths_for`).
+    RuleSpec {
+        id: "nuxt-app",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["nuxt", "@nuxt", "#app", "#imports"],
+        detect_paths: NONE,
+        detect_calls: &["defineNuxtPlugin", "defineNuxtRouteMiddleware"],
+        attributes: NONE,
+        registrars: &[
+            "defineNuxtPlugin",
+            "defineNuxtRouteMiddleware",
+            "definePayloadPlugin",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -8671,8 +8860,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect_calls: NONE,
         attributes: NONE,
         // Receiver-qualified: a bare `on`/`handle` would claim every
-        // jQuery and DOM listener in the app. `app.on('ready', …)` is
-        // the lifecycle entry; the channel or event is the route.
+        // jQuery and DOM listener in the app. The channel is the route.
         registrars: &[
             "ipcMain.handle",
             "ipcMain.handleOnce",
@@ -8681,8 +8869,13 @@ pub const SPECS: &[RuleSpec] = &[
             "ipcRenderer.on",
             "ipcRenderer.once",
             "contextBridge.exposeInMainWorld",
-            "app.on",
-            "app.once",
+            // A custom scheme's requests come from the renderer too.
+            "protocol.handle",
+            "protocol.registerFileProtocol",
+            "protocol.registerStringProtocol",
+            "protocol.registerBufferProtocol",
+            "protocol.registerHttpProtocol",
+            "protocol.registerStreamProtocol",
         ],
         base_types: NONE,
         methods: NONE,
@@ -8701,8 +8894,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect_calls: NONE,
         attributes: NONE,
         // Receiver-qualified: a bare `on`/`handle` would claim every
-        // jQuery and DOM listener in the app. `app.on('ready', …)` is
-        // the lifecycle entry; the channel or event is the route.
+        // jQuery and DOM listener in the app. The channel is the route.
         registrars: &[
             "ipcMain.handle",
             "ipcMain.handleOnce",
@@ -8711,8 +8903,139 @@ pub const SPECS: &[RuleSpec] = &[
             "ipcRenderer.on",
             "ipcRenderer.once",
             "contextBridge.exposeInMainWorld",
+            // A custom scheme's requests come from the renderer too.
+            "protocol.handle",
+            "protocol.registerFileProtocol",
+            "protocol.registerStringProtocol",
+            "protocol.registerBufferProtocol",
+            "protocol.registerHttpProtocol",
+            "protocol.registerStreamProtocol",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // The main process's own events: the app, its windows and their
+    // `webContents`, and the updater, through the names Electron's
+    // documentation gives them, in a file importing Electron
+    // (`registrars_need_file_evidence`).
+    RuleSpec {
+        id: "electron-lifecycle",
+        language: "javascript",
+        kind: TrustKind::Lifecycle,
+        detect: &["electron", "@electron", "electron-updater"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
             "app.on",
             "app.once",
+            "app.whenReady().then",
+            "webContents.on",
+            "webContents.once",
+            "webContents.setWindowOpenHandler",
+            "win.on",
+            "win.once",
+            "window.on",
+            "window.once",
+            "mainWindow.on",
+            "mainWindow.once",
+            "autoUpdater.on",
+            "autoUpdater.once",
+            "powerMonitor.on",
+            "nativeTheme.on",
+            "screen.on",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // What the user triggers outside a page: a global shortcut, the tray
+    // icon, a menu item's `click` (`OBJECT_MEMBERS`).
+    RuleSpec {
+        id: "electron-ui",
+        language: "javascript",
+        kind: TrustKind::Ui,
+        detect: &["electron", "@electron"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "globalShortcut.register",
+            "globalShortcut.registerAll",
+            "tray.on",
+            "tray.once",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // The main process's own events: the app, its windows and their
+    // `webContents`, and the updater, through the names Electron's
+    // documentation gives them, in a file importing Electron
+    // (`registrars_need_file_evidence`).
+    RuleSpec {
+        id: "electron-lifecycle",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["electron", "@electron", "electron-updater"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "app.on",
+            "app.once",
+            "app.whenReady().then",
+            "webContents.on",
+            "webContents.once",
+            "webContents.setWindowOpenHandler",
+            "win.on",
+            "win.once",
+            "window.on",
+            "window.once",
+            "mainWindow.on",
+            "mainWindow.once",
+            "autoUpdater.on",
+            "autoUpdater.once",
+            "powerMonitor.on",
+            "nativeTheme.on",
+            "screen.on",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // What the user triggers outside a page: a global shortcut, the tray
+    // icon, a menu item's `click` (`OBJECT_MEMBERS`).
+    RuleSpec {
+        id: "electron-ui",
+        language: "typescript",
+        kind: TrustKind::Ui,
+        detect: &["electron", "@electron"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "globalShortcut.register",
+            "globalShortcut.registerAll",
+            "tray.on",
+            "tray.once",
         ],
         base_types: NONE,
         methods: NONE,
@@ -9013,7 +9336,7 @@ pub const SPECS: &[RuleSpec] = &[
         id: "deno-http",
         language: "javascript",
         kind: TrustKind::Network,
-        detect: &["jsr:@std/http", "@std/http", "https://deno.land"],
+        detect: &["jsr:@std/http", "@std/http"],
         detect_paths: NONE,
         detect_calls: &["Deno.serve"],
         attributes: NONE,
@@ -9030,7 +9353,7 @@ pub const SPECS: &[RuleSpec] = &[
         id: "deno-http",
         language: "typescript",
         kind: TrustKind::Network,
-        detect: &["jsr:@std/http", "@std/http", "https://deno.land"],
+        detect: &["jsr:@std/http", "@std/http"],
         detect_paths: NONE,
         detect_calls: &["Deno.serve"],
         attributes: NONE,
@@ -20982,6 +21305,8 @@ pub const SPECS: &[RuleSpec] = &[
             "router.patch",
             "router.delete",
             "router.any",
+            "router.resource",
+            "Route.resource",
             "Route.get",
             "Route.post",
             "Route.put",
@@ -20993,7 +21318,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: true,
         node: true,
-        gap: "cgg enters the handlers of `router.get('/x', h)` and its verbs, an inline closure, and a controller tuple `[UsersController, 'index']` (`[Action]` alone names its `handle`), the class written by name or through a lazy-import const of the same name. Not read: v5 strings (`'UsersController.index'`), `router.resource('/posts', PostsController)` (seven implicit actions), middleware `handle()` methods listed in start/kernel.ts, event listeners registered by string in start/events.ts, and Ace commands (`run()` of classes under commands/).",
+        gap: "cgg enters the handlers of `router.get('/x', h)` and its verbs, an inline closure, and a controller tuple `[UsersController, 'index']` (`[Action]` alone names its `handle`), the class written by name or through a lazy-import const of the same name, an AdonisJS 5 string (`'UsersController.index'`), and the up to seven actions of `router.resource('posts', PostsController)`, whichever the class defines (`only`/`except` are not read). Not read: middleware `handle()` methods listed in start/kernel.ts, event listeners registered by string in start/events.ts, and Ace commands (`run()` of classes under commands/).",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -31816,6 +32141,98 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // A data router's route objects: the `loader`, `action`, `lazy` and
+    // `shouldRevalidate` methods the router calls (`OBJECT_MEMBERS`).
+    RuleSpec {
+        id: "react-router",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["react-router", "react-router-dom", "@remix-run/router"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // React Router's framework mode: the modules `app/routes.ts` names with
+    // `route`/`index`/`layout`, the flat files of `app/routes`, and the root
+    // and entry modules (`FILE_ROUTERS`).
+    RuleSpec {
+        id: "react-router-framework",
+        language: "typescript",
+        kind: TrustKind::Network,
+        detect: &[
+            "@react-router/dev",
+            "@react-router/node",
+            "@react-router/serve",
+            "@react-router/fs-routes",
+            "@react-router/cloudflare",
+            "@remix-run/route-config",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["route", "index", "layout"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // A data router's route objects: the `loader`, `action`, `lazy` and
+    // `shouldRevalidate` methods the router calls (`OBJECT_MEMBERS`).
+    RuleSpec {
+        id: "react-router",
+        language: "javascript",
+        kind: TrustKind::Lifecycle,
+        detect: &["react-router", "react-router-dom", "@remix-run/router"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // React Router's framework mode: the modules `app/routes.ts` names with
+    // `route`/`index`/`layout`, the flat files of `app/routes`, and the root
+    // and entry modules (`FILE_ROUTERS`).
+    RuleSpec {
+        id: "react-router-framework",
+        language: "javascript",
+        kind: TrustKind::Network,
+        detect: &[
+            "@react-router/dev",
+            "@react-router/node",
+            "@react-router/serve",
+            "@react-router/fs-routes",
+            "@react-router/cloudflare",
+            "@remix-run/route-config",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["route", "index", "layout"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "react-native",
         language: "javascript",
@@ -31873,7 +32290,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg does not parse `.vue` single-file components, so their `<script setup>` bodies, their template event bindings (`@click=\"onSave\"`, `v-on:submit=\"...\"`) and their lifecycle hooks are invisible. In the `.ts`/`.js` files cgg does read, the Options-API hooks (`mounted() {}`, `setup()`, `data()`, `render()`, in a file importing Vue) and the callbacks handed to onMounted / onUnmounted / watch / watchEffect are enumerated under `vue-lifecycle`; a component object's `methods:` and `computed:` members (called from its template), `computed(...)` getters and Vue Router's `router.beforeEach` / `beforeEnter` guards are not. Enumerate every .vue file and every component's `methods` by hand.",
+        gap: "cgg does not parse `.vue` single-file components, so their `<script setup>` bodies, their template event bindings (`@click=\"onSave\"`, `v-on:submit=\"...\"`) and their lifecycle hooks are invisible. In the `.ts`/`.js` files cgg does read, the Options-API hooks (`mounted() {}`, `setup()`, `data()`, `render()`, in a file importing Vue) and the callbacks handed to onMounted / onUnmounted / watch / watchEffect are enumerated under `vue-lifecycle`, and Vue Router's guards under `vue-router`. The methods of a component object's `methods`, `computed`, `watch` and `filters` (called from its template) are kept out of dead-code reports without an entry (`vue-options`). Enumerate every .vue file by hand.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -31953,7 +32370,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg does not parse `.vue` single-file components, so their `<script setup>` bodies, their template event bindings (`@click=\"onSave\"`, `v-on:submit=\"...\"`) and their lifecycle hooks are invisible. In the `.js`/`.mjs` files cgg does read, the Options-API hooks (`mounted() {}`, `setup()`, `data()`, `render()`, in a file importing Vue) and the callbacks handed to onMounted / onUnmounted / watch / watchEffect are enumerated under `vue-lifecycle`; a component object's `methods:` and `computed:` members (called from its template), `computed(...)` getters and Vue Router's `router.beforeEach` / `beforeEnter` guards are not. Enumerate every .vue file and every component's `methods` by hand.",
+        gap: "cgg does not parse `.vue` single-file components, so their `<script setup>` bodies, their template event bindings (`@click=\"onSave\"`, `v-on:submit=\"...\"`) and their lifecycle hooks are invisible. In the `.js`/`.mjs` files cgg does read, the Options-API hooks (`mounted() {}`, `setup()`, `data()`, `render()`, in a file importing Vue) and the callbacks handed to onMounted / onUnmounted / watch / watchEffect are enumerated under `vue-lifecycle`, and Vue Router's guards under `vue-router`. The methods of a component object's `methods`, `computed`, `watch` and `filters` (called from its template) are kept out of dead-code reports without an entry (`vue-options`). Enumerate every .vue file by hand.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -32014,6 +32431,96 @@ pub const SPECS: &[RuleSpec] = &[
             "beforeRouteUpdate",
             "beforeRouteLeave",
         ],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // The members of a component object only its template or the reactivity
+    // system calls: `methods`, `computed`, `watch`, `filters` and a prop's
+    // `default`/`validator` (`OBJECT_MEMBERS`). Rooted, not entered: cgg does
+    // not read the template that names them.
+    RuleSpec {
+        id: "vue-options",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["vue", "@vue", "vue-router", "vuex"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Vue Router's navigation guards: the global ones, and a route record's
+    // `beforeEnter`, `props` and `redirect` functions (`OBJECT_MEMBERS`).
+    RuleSpec {
+        id: "vue-router",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["vue-router"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "router.beforeEach",
+            "router.beforeResolve",
+            "router.afterEach",
+            "router.onError",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // The members of a component object only its template or the reactivity
+    // system calls: `methods`, `computed`, `watch`, `filters` and a prop's
+    // `default`/`validator` (`OBJECT_MEMBERS`). Rooted, not entered: cgg does
+    // not read the template that names them.
+    RuleSpec {
+        id: "vue-options",
+        language: "javascript",
+        kind: TrustKind::Lifecycle,
+        detect: &["vue", "@vue", "vue-router", "vuex"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Vue Router's navigation guards: the global ones, and a route record's
+    // `beforeEnter`, `props` and `redirect` functions (`OBJECT_MEMBERS`).
+    RuleSpec {
+        id: "vue-router",
+        language: "javascript",
+        kind: TrustKind::Lifecycle,
+        detect: &["vue-router"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "router.beforeEach",
+            "router.beforeResolve",
+            "router.afterEach",
+            "router.onError",
+        ],
+        base_types: NONE,
+        methods: NONE,
         string_targets: false,
         node: true,
         gap: "",
@@ -32469,7 +32976,40 @@ pub const CLASS_ANNOTATION_MARKERS: &[(&str, &[&str])] = &[
     ),
     (
         "typescript",
-        &["Component", "Directive", "Injectable", "Pipe", "NgModule"],
+        &[
+            "Component",
+            "Directive",
+            "Injectable",
+            "Pipe",
+            "NgModule",
+            // Nest's.
+            "Controller",
+            "Module",
+            "Catch",
+            "Resolver",
+            "WebSocketGateway",
+            "Processor",
+            "CommandHandler",
+            "QueryHandler",
+            "EventsHandler",
+            "Command",
+            "SubCommand",
+            "QuestionSet",
+            // InversifyJS and tsyringe.
+            "injectable",
+            "controller",
+            "singleton",
+            "autoInjectable",
+            "scoped",
+            // TypeDI, routing-controllers, Ts.ED and Midway.
+            "Service",
+            "JsonController",
+            "Middleware",
+            "Interceptor",
+            "SocketService",
+            "Provide",
+            "Configuration",
+        ],
     ),
 ];
 
@@ -32575,6 +33115,50 @@ pub fn container_attributes_for(id: &str, language: &str) -> &'static [&'static 
         ("angular", "typescript") => {
             &["Component", "Directive", "Injectable", "Pipe", "NgModule"]
         }
+        ("nestjs-di", "typescript") => &[
+            "Injectable",
+            "Controller",
+            "Module",
+            "Catch",
+            "Resolver",
+            "WebSocketGateway",
+            "Processor",
+            "CommandHandler",
+            "QueryHandler",
+            "EventsHandler",
+            "Command",
+            "SubCommand",
+            "QuestionSet",
+        ],
+        ("inversify", "typescript") => &["injectable", "controller"],
+        ("typedi", "typescript") => &[
+            "Service",
+            "Controller",
+            "JsonController",
+            "Middleware",
+            "Interceptor",
+        ],
+        ("tsyringe", "typescript") => {
+            &["injectable", "singleton", "autoInjectable", "scoped"]
+        }
+        ("tsed-di", "typescript") => &[
+            "Injectable",
+            "Service",
+            "Controller",
+            "Middleware",
+            "Interceptor",
+            "Module",
+            "SocketService",
+            "Catch",
+            "Configuration",
+        ],
+        ("midway-di", "typescript") => &[
+            "Provide",
+            "Controller",
+            "Middleware",
+            "Catch",
+            "Configuration",
+        ],
         _ => NONE,
     }
 }
@@ -32602,11 +33186,23 @@ pub const HARNESS_CHAINED_ONLY: &[&str] = &[
 ];
 
 /// Rules whose [`container_attributes_for`] hand the framework only the
-/// container's constructor: Angular's dependency injection constructs an
-/// `@Injectable()`/`@Component()` class, and calls none of its other
+/// container's constructor: a dependency-injection container constructs
+/// an `@Injectable()`/`@Controller()` class, and calls none of its other
 /// members.
 pub fn container_constructors_only(id: &str, language: &str) -> bool {
-    matches!((id, language), ("angular", "typescript"))
+    matches!(
+        (id, language),
+        (
+            "angular"
+                | "nestjs-di"
+                | "inversify"
+                | "typedi"
+                | "tsyringe"
+                | "tsed-di"
+                | "midway-di",
+            "typescript"
+        )
+    )
 }
 
 /// Whether a test harness injects its block verbs as globals, and how
@@ -32852,11 +33448,62 @@ pub struct FileRouter {
     /// Route modules named in flat-route form (Remix): a file's dotted
     /// name is its path, `_index` its parent's index, a segment starting
     /// with `_` a layout without a path, a trailing `_` no nesting.
+    /// Root files may also sit beside a `routes.ts` naming the modules.
     pub flat_routes: bool,
+    /// `(file stem, variable)` of an exported object whose methods serve
+    /// `POST` requests to the file's route (SvelteKit's form `actions`),
+    /// read through [`OBJECT_MEMBERS`].
+    pub action_objects: &'static [(&'static str, &'static str)],
 }
 
 const NEXT_ROUTE_METHODS: &[&str] =
     &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+
+/// SvelteKit's method handlers, and `fallback` for the other methods.
+const SVELTEKIT_ENDPOINT_EXPORTS: &[&str] = &[
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "fallback",
+];
+
+/// What Remix and React Router call of a route module.
+const REMIX_ROUTE_EXPORTS: &[&str] = &[
+    "loader",
+    "action",
+    "default",
+    "meta",
+    "links",
+    "headers",
+    "ErrorBoundary",
+    "HydrateFallback",
+    "clientLoader",
+    "clientAction",
+    "shouldRevalidate",
+];
+
+/// Their root module and server and client entries, in `app/`.
+const REMIX_ROOT_FILES: StemExports = &[
+    (
+        "root",
+        &[
+            "default",
+            "Layout",
+            "loader",
+            "action",
+            "meta",
+            "links",
+            "headers",
+            "ErrorBoundary",
+            "HydrateFallback",
+            "clientLoader",
+            "clientAction",
+            "shouldRevalidate",
+        ],
+    ),
+    (
+        "entry.server",
+        &["default", "handleDataRequest", "handleError"],
+    ),
+    ("entry.client", &["default"]),
+];
 
 /// Next.js: the App Router's `page` default exports and `route` handlers,
 /// and every Pages Router file's default export and data functions.
@@ -32930,20 +33577,25 @@ pub const FILE_ROUTERS: &[FileRouter] = &[
         config_files: &["next.config"],
         full_stem: false,
         flat_routes: false,
+        action_objects: &[],
     },
     // SvelteKit: `src/routes/**/+server.js` method handlers, the `load` and
     // `actions` of `+page`/`+layout` modules, and `src/hooks.server.js`.
     FileRouter {
         id: "sveltekit",
         languages: &["javascript", "typescript"],
-        dirs: &[(
-            "routes",
-            &[
-                ("+server", NEXT_ROUTE_METHODS),
-                ("+page", &["load", "prerender", "entries"]),
-                ("+layout", &["load", "prerender", "entries"]),
-            ],
-        )],
+        dirs: &[
+            (
+                "routes",
+                &[
+                    ("+server", SVELTEKIT_ENDPOINT_EXPORTS),
+                    ("+page", &["load", "prerender", "entries"]),
+                    ("+layout", &["load", "prerender", "entries"]),
+                ],
+            ),
+            // `src/params/integer.ts`: the matcher of `[id=integer]`.
+            ("params", &[("*", &["match"])]),
+        ],
         // `+page.server.js` reads as stem `+page`; its `actions` too.
         root_files: &[(
             "hooks",
@@ -32952,6 +33604,7 @@ pub const FILE_ROUTERS: &[FileRouter] = &[
         config_files: &["svelte.config"],
         full_stem: false,
         flat_routes: false,
+        action_objects: &[("+page", "actions")],
     },
     // Astro: endpoints under `src/pages` export method handlers, and
     // `src/middleware.js` its `onRequest`. `.astro` pages are not parsed.
@@ -32979,6 +33632,7 @@ pub const FILE_ROUTERS: &[FileRouter] = &[
         config_files: &["astro.config"],
         full_stem: true,
         flat_routes: false,
+        action_objects: &[],
     },
     // Remix: every module under `app/routes` exports what the framework
     // calls, its name the route in flat-route form (`users.$id.tsx` serves
@@ -32986,27 +33640,25 @@ pub const FILE_ROUTERS: &[FileRouter] = &[
     FileRouter {
         id: "remix",
         languages: &["javascript", "typescript"],
-        dirs: &[(
-            "routes",
-            &[(
-                "*",
-                &[
-                    "loader",
-                    "action",
-                    "default",
-                    "meta",
-                    "links",
-                    "headers",
-                    "ErrorBoundary",
-                    "clientLoader",
-                    "clientAction",
-                ],
-            )],
-        )],
-        root_files: &[],
+        dirs: &[("routes", &[("*", REMIX_ROUTE_EXPORTS)])],
+        root_files: REMIX_ROOT_FILES,
         config_files: &["remix.config"],
         full_stem: true,
         flat_routes: true,
+        action_objects: &[],
+    },
+    // React Router 7's framework mode, Remix's successor: the same files,
+    // though the route modules may sit anywhere `app/routes.ts` names them
+    // (the rule's registrars).
+    FileRouter {
+        id: "react-router-framework",
+        languages: &["javascript", "typescript"],
+        dirs: &[("routes", &[("*", REMIX_ROUTE_EXPORTS)])],
+        root_files: REMIX_ROOT_FILES,
+        config_files: &["react-router.config"],
+        full_stem: true,
+        flat_routes: true,
+        action_objects: &[],
     },
 ];
 
@@ -33368,6 +34020,159 @@ pub fn foreign_routes(id: &str, language: &str) -> &'static [&'static str] {
     }
 }
 
+/// Events of Electron's `app`, windows, `webContents`, `autoUpdater`,
+/// `powerMonitor`, `nativeTheme` and `screen`, as its documentation (and
+/// electron-updater's) names them.
+const ELECTRON_EVENTS: &[&str] = &[
+    // app
+    "will-finish-launching",
+    "ready",
+    "window-all-closed",
+    "before-quit",
+    "will-quit",
+    "quit",
+    "open-file",
+    "open-url",
+    "activate",
+    "did-become-active",
+    "did-resign-active",
+    "continue-activity",
+    "will-continue-activity",
+    "continue-activity-error",
+    "activity-was-continued",
+    "update-activity-state",
+    "new-window-for-tab",
+    "browser-window-blur",
+    "browser-window-focus",
+    "browser-window-created",
+    "web-contents-created",
+    "certificate-error",
+    "select-client-certificate",
+    "login",
+    "gpu-info-update",
+    "render-process-gone",
+    "child-process-gone",
+    "accessibility-support-changed",
+    "session-created",
+    "second-instance",
+    // BrowserWindow
+    "page-title-updated",
+    "close",
+    "closed",
+    "query-session-end",
+    "session-end",
+    "unresponsive",
+    "responsive",
+    "blur",
+    "focus",
+    "show",
+    "hide",
+    "ready-to-show",
+    "maximize",
+    "unmaximize",
+    "minimize",
+    "restore",
+    "will-resize",
+    "resize",
+    "resized",
+    "will-move",
+    "move",
+    "moved",
+    "enter-full-screen",
+    "leave-full-screen",
+    "enter-html-full-screen",
+    "leave-html-full-screen",
+    "always-on-top-changed",
+    "app-command",
+    "swipe",
+    "rotate-gesture",
+    "sheet-begin",
+    "sheet-end",
+    "system-context-menu",
+    // webContents
+    "did-finish-load",
+    "did-fail-load",
+    "did-fail-provisional-load",
+    "did-frame-finish-load",
+    "did-start-loading",
+    "did-stop-loading",
+    "dom-ready",
+    "page-favicon-updated",
+    "content-bounds-updated",
+    "did-create-window",
+    "will-navigate",
+    "will-frame-navigate",
+    "did-start-navigation",
+    "will-redirect",
+    "did-redirect-navigation",
+    "did-navigate",
+    "did-frame-navigate",
+    "did-navigate-in-page",
+    "will-prevent-unload",
+    "input-event",
+    "before-input-event",
+    "zoom-changed",
+    "devtools-opened",
+    "devtools-closed",
+    "devtools-focused",
+    "found-in-page",
+    "media-started-playing",
+    "media-paused",
+    "audio-state-changed",
+    "did-change-theme-color",
+    "update-target-url",
+    "cursor-changed",
+    "context-menu",
+    "select-bluetooth-device",
+    "paint",
+    "will-attach-webview",
+    "did-attach-webview",
+    "console-message",
+    "preload-error",
+    "ipc-message",
+    "ipc-message-sync",
+    "preferred-size-changed",
+    "frame-created",
+    "destroyed",
+    "new-window",
+    // autoUpdater, electron-updater's too
+    "error",
+    "checking-for-update",
+    "update-available",
+    "update-not-available",
+    "update-downloaded",
+    "update-cancelled",
+    "download-progress",
+    "before-quit-for-update",
+    "appimage-filename-updated",
+    // powerMonitor, nativeTheme, screen
+    "suspend",
+    "resume",
+    "on-ac",
+    "on-battery",
+    "thermal-state-change",
+    "speed-limit-change",
+    "shutdown",
+    "lock-screen",
+    "unlock-screen",
+    "user-did-become-active",
+    "user-did-resign-active",
+    "updated",
+    "display-added",
+    "display-removed",
+    "display-metrics-changed",
+];
+
+/// The events a rule's `on`/`once` registrars take, where another
+/// emitter's may be written through the same receiver name (an app's own
+/// `window.on("window-focus", h)`); empty where any event is the rule's.
+pub fn own_events(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("electron-lifecycle", "javascript" | "typescript") => ELECTRON_EVENTS,
+        _ => &[],
+    }
+}
+
 /// How far a rule's receiver-qualified registrar verbs reach past the
 /// libraries its `detect` prefixes name, when the receiver's head is bound
 /// to an import of another library (`atexit.register`, `needle.get`,
@@ -33495,9 +34300,30 @@ pub fn attributes_yield_to(id: &str, language: &str) -> &'static [&'static str] 
 
 /// Rules whose zero-entry line in the coverage table says nothing: the
 /// framework's own rule covers the app, and most apps declare none of
-/// these (a Flask app with no `@app.cli.command` has no CLI to miss).
+/// these (a Flask app with no `@app.cli.command` has no CLI to miss, a
+/// Vue app written in `.vue` files no component object in a `.ts` one).
 pub fn silent_when_empty(id: &str, language: &str) -> bool {
-    matches!((id, language), ("flask-cli" | "sphinx-extension", "python"))
+    matches!(
+        (id, language),
+        ("flask-cli" | "sphinx-extension", "python")
+            | (
+                "nestjs-di"
+                    | "inversify"
+                    | "typedi"
+                    | "tsyringe"
+                    | "tsed-di"
+                    | "midway-di",
+                "typescript"
+            )
+            | (
+                "vue-options"
+                    | "vue-router"
+                    | "react-router"
+                    | "nuxt-app"
+                    | "electron-ui",
+                "javascript" | "typescript"
+            )
+    )
 }
 
 /// Rules whose attributes count only in a file carrying the rule's own
@@ -33808,7 +34634,12 @@ pub fn registrars_need_mint_evidence(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
         (
-            "fastify" | "hapi" | "cloudflare-agents-schedule",
+            "fastify"
+                | "hapi"
+                | "cloudflare-agents-schedule"
+                | "react-router-framework"
+                | "electron-lifecycle"
+                | "electron-ui",
             "javascript" | "typescript"
         )
     )
@@ -34009,6 +34840,28 @@ pub fn string_targets_qualified(id: &str, language: &str) -> bool {
     )
 }
 
+/// Qualified string-target rules that also write `Class.method`
+/// (AdonisJS 5's `'UsersController.index'`).
+pub fn string_targets_class_dot(id: &str, language: &str) -> bool {
+    matches!((id, language), ("adonisjs", "typescript" | "javascript"))
+}
+
+/// The methods a registrar verb routes of the class it is handed by name
+/// or by string: AdonisJS's `router.resource('posts', PostsController)`
+/// is seven routes.
+pub fn registrar_action_methods(
+    id: &str,
+    language: &str,
+    verb: &str,
+) -> &'static [&'static str] {
+    match (id, language, verb) {
+        ("adonisjs", "typescript" | "javascript", "resource") => &[
+            "index", "create", "store", "show", "edit", "update", "destroy",
+        ],
+        _ => &[],
+    }
+}
+
 /// String-target rules whose handlers are named the AWS-runtime way,
 /// `module.function` (`handler="app.lambda_handler"`), or as a dotted
 /// import path of a task/job function. Only these decode a dotted string.
@@ -34049,6 +34902,9 @@ pub fn registrar_paths_for(id: &str, language: &str) -> &'static [&'static str] 
             "plugins/",
             "tasks/",
         ],
+        // `app/plugins/` and `app/middleware/` in Nuxt 4, and a layer's:
+        // auto-imported, so the directories are the evidence.
+        ("nuxt-app", "javascript" | "typescript") => &["plugins/", "middleware/"],
         _ => &[],
     }
 }
@@ -34078,6 +34934,22 @@ pub fn registrar_receiver_heads(id: &str, language: &str) -> &'static [&'static 
     match (id, language) {
         ("laravel", "php") => &["route"],
         _ => &[],
+    }
+}
+
+/// Registrars whose string names a module of routes, by its path below the
+/// registering file's directory with or without a leading `./` (React
+/// Router's `route("/home", "home/page.tsx")`), and the exports the
+/// framework calls of it.
+pub fn registrar_module_exports(
+    id: &str,
+    language: &str,
+) -> Option<&'static [&'static str]> {
+    match (id, language) {
+        ("react-router-framework", "javascript" | "typescript") => {
+            Some(REMIX_ROUTE_EXPORTS)
+        }
+        _ => None,
     }
 }
 
@@ -34119,6 +34991,8 @@ pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
             // `app.use(path, x)` is Express's too: a Feathers service only
             // in a file importing Feathers.
             | ("feathers", "javascript" | "typescript")
+            // `app.on`, `win.on` and `window.on` are every emitter's.
+            | ("electron-lifecycle" | "electron-ui", "javascript" | "typescript")
             | ("socket-io", "java" | "swift")
             | ("signalr-client", "csharp")
             // `x.get(k, use: f)` is any Swift API's: a Vapor route only in
@@ -34320,9 +35194,14 @@ pub fn registrar_qualifiers(id: &str, language: &str) -> Option<&'static [&'stat
         // Imported functions called bare (`onMounted(…)`, `watch(…)`,
         // `defineEventHandler(…)`): `fs.watch(p, cb)` and
         // `editor.onMount(…)` are other objects' methods.
-        ("vue-lifecycle" | "svelte-lifecycle" | "nitro", "javascript" | "typescript") => {
-            Some(&[""])
-        }
+        (
+            "vue-lifecycle"
+            | "svelte-lifecycle"
+            | "nitro"
+            | "nuxt-app"
+            | "react-router-framework",
+            "javascript" | "typescript",
+        ) => Some(&[""]),
         _ => None,
     }
 }
@@ -34422,6 +35301,123 @@ pub fn registrar_verbs() -> &'static [&'static str] {
         v.sort_unstable_by_key(|a| a.to_ascii_lowercase());
         v.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         v
+    })
+}
+
+/// Methods of a JS/TS object literal a framework calls by their place in
+/// an options object, where the object is handed over far from any
+/// registrar call: a Vue component's `methods: { save() {} }`, an
+/// Electron menu item's `{ label, click() {} }`, a route record's
+/// `{ path, beforeEnter() {} }`.
+#[derive(Debug)]
+pub struct ObjectMembers {
+    pub id: &'static str,
+    /// The member's own names; empty takes every one.
+    pub members: &'static [&'static str],
+    /// The keys whose object holds the member, directly or one object
+    /// further in (`computed: { total: { get() {} } }`); empty where the
+    /// options object holds the member itself.
+    pub sections: &'static [&'static str],
+    /// Other keys of which the options object writes at least one.
+    pub beside: &'static [&'static str],
+    /// Whether a file carrying the rule's own evidence needs no `beside`.
+    pub evidence_suffices: bool,
+}
+
+/// Keys only a Vue component object holds together.
+const VUE_OPTION_KEYS: &[&str] = &[
+    "data",
+    "computed",
+    "methods",
+    "watch",
+    "props",
+    "components",
+    "mixins",
+    "filters",
+    "directives",
+    "emits",
+    "setup",
+    "created",
+    "mounted",
+    "beforeMount",
+    "beforeCreate",
+    "beforeDestroy",
+    "beforeUnmount",
+    "destroyed",
+    "unmounted",
+    "template",
+];
+
+/// Keys of a route record beside its guards and loaders.
+const ROUTE_RECORD_KEYS: &[&str] = &[
+    "path",
+    "component",
+    "components",
+    "children",
+    "name",
+    "index",
+    "element",
+    "Component",
+    "errorElement",
+    "redirect",
+];
+
+pub const OBJECT_MEMBERS: &[ObjectMembers] = &[
+    ObjectMembers {
+        id: "vue-options",
+        members: NONE,
+        sections: &["methods", "computed", "watch", "filters"],
+        beside: VUE_OPTION_KEYS,
+        evidence_suffices: true,
+    },
+    ObjectMembers {
+        id: "vue-options",
+        members: &["default", "validator"],
+        sections: &["props"],
+        beside: VUE_OPTION_KEYS,
+        evidence_suffices: true,
+    },
+    ObjectMembers {
+        id: "vue-router",
+        members: &["beforeEnter", "props", "redirect"],
+        sections: NONE,
+        beside: ROUTE_RECORD_KEYS,
+        evidence_suffices: false,
+    },
+    ObjectMembers {
+        id: "react-router",
+        members: &["loader", "action", "lazy", "shouldRevalidate"],
+        sections: NONE,
+        beside: ROUTE_RECORD_KEYS,
+        evidence_suffices: false,
+    },
+    ObjectMembers {
+        id: "electron-ui",
+        members: &["click"],
+        sections: NONE,
+        beside: &["label", "accelerator", "role", "submenu"],
+        evidence_suffices: false,
+    },
+    // `export const actions = { login({ request }) {} }` of a
+    // `+page.server` module: read by the file router (`FILE_ROUTERS`).
+    ObjectMembers {
+        id: "sveltekit",
+        members: NONE,
+        sections: &["=actions"],
+        beside: NONE,
+        evidence_suffices: false,
+    },
+];
+
+/// Whether a rule of [`OBJECT_MEMBERS`] reads a method `name` under these
+/// keys, innermost first.
+pub fn object_member_is_read<'a>(
+    name: &str,
+    keys: impl Iterator<Item = &'a str> + Clone,
+) -> bool {
+    OBJECT_MEMBERS.iter().any(|m| {
+        (m.members.is_empty() || m.members.contains(&name))
+            && (m.sections.is_empty() || keys.clone().any(|k| m.sections.contains(&k)))
     })
 }
 
@@ -34559,6 +35555,7 @@ mod tests {
                 || !member_sources_for(s.id, s.language).is_empty()
                 || !signature_methods_for(s.id, s.language).is_empty()
                 || !parameter_annotations_for(s.id, s.language).is_empty()
+                || OBJECT_MEMBERS.iter().any(|m| m.id == s.id)
                 || !container_attributes_for(s.id, s.language).is_empty()
                 || !markup_kinds_for(s.id, s.language).is_empty()
                 || FILE_ROUTERS

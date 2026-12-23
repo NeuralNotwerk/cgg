@@ -965,7 +965,10 @@ fn electron_ipc_handlers_are_entries_and_other_on_calls_are_not() {
     );
     let (g, _) = run(tmp.path(), &[]);
     assert!(g.contains("electron::handle('fonts:list')"), "{g}");
-    assert!(g.contains("electron::on('ready')"), "{g}");
+    assert!(
+        g.contains("lifecycle::electron-lifecycle::on('ready')"),
+        "{g}"
+    );
     assert!(g.contains("electron::on('mt::saved')"), "{g}");
     assert!(!g.contains("electron::on('click')"), "{g}");
 }

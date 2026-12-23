@@ -543,7 +543,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Rust | pub-use chains, Cargo.toml crate names | params, `Foo::new()` | Module paths from src/ | `.rs` |
 | Python | from-import, import-as | params, `Foo()`, `self.x = Foo()`, `x: Foo` | `__init__.py` package walk; `.ipynb` supported; Jinja/Django templates read as a function `Jinja_<file>` (rendered, included, macros imported) | `.py` `.pyi` `.ipynb`, templates `.j2` `.jinja` `.jinja2` and `.html` `.htm` `.xml` `.txt` under `templates/` with a template tag |
 | JavaScript | ESM import, CJS require() | `new Foo()` | exports.fn, defineGetter; AngularJS 1.x injection by service name (`dispatch`, low), `$routeProvider`/`$stateProvider` routes and template `ng-click`-style bindings as entries | `.js` `.mjs` `.cjs` `.jsx` |
-| TypeScript | ESM import | params, `new Foo()` | Delegates to JS walker; InversifyJS `@inject` calls to the bound class (`dispatch`, low); Angular template and `host` bindings (`templateUrl` file or inline `template`) as `ui` entries on the component members they call | `.ts` `.tsx` `.mts` `.cts` |
+| TypeScript | ESM import | params, `new Foo()` | Delegates to JS walker; InversifyJS `@inject` calls to the bound class (`dispatch`, low); Angular template and `host` bindings (`templateUrl` file or inline `template`) as `ui` entries on the component members they call, or on those of a field declared as a class | `.ts` `.tsx` `.mts` `.cts` |
 | Go | package imports | params, `var T`, `New*()`, struct fields | Interface methods, func literals | `.go` |
 | Java | import, import static | params, `Type var`, `new Foo()` | Local variable types; Lombok and record members as synthetic call targets, named by the `lombok.config` chain's accessor, `noIsPrefix` and builder-class defaults; `@Delegate` fields expanded into the delegate type's public methods | `.java`, JSP `.jsp` `.jspf` `.jspx` `.tag` `.tagx` |
 | Apex | none (classes are global) | params, `Type var`, `new Foo()` | Local variable types | `.cls` (not LaTeX), `.trigger` |
@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(11535 callables, 40595 edges, 12151 cross-file, 2815ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(11577 callables, 40741 edges, 12178 cross-file, 3105ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1009,7 +1009,7 @@ flowchart LR
   N105 --> N67
   N109 --> N130
   N116 --> N130
-  N120 -->|19x| N69
+  N120 -->|20x| N69
   N124 -->|2x| N130
   N126 --> N69
   N126 --> N170
@@ -1122,91 +1122,93 @@ flowchart LR
   N87["cgg_lang::builtin_verbs_for"]
   N88["cgg_lang::is_harness"]
   N89["cgg_lang::builtin_harness_verbs_for"]
-  N90["cgg_lang::builtin_registrar_paths_for"]
-  N91["cgg_lang::builtin_bare_only_verbs_for"]
-  N92["cgg_lang::route_constant_in"]
-  N93["cgg_lang::WrapperCalls::is_empty"]
-  N94["cgg_lang::no_extra_verbs"]
-  N95["cgg_lang::ExtractCtx<'a>::new"]
-  N96["cgg_lang::ExtractCtx<'a>::with_user_rules"]
-  N97["cgg_lang::ExtractCtx<'a>::is_user_registrar"]
-  N98["cgg_lang::ExtractCtx<'a>::with_reference_sites"]
-  N99["cgg_lang::ExtractCtx<'a>::with_externals"]
-  N100["cgg_lang::ExtractCtx<'a>::with_property_sites"]
-  N101["cgg_lang::ExtractCtx<'a>::for_language"]
-  N102["cgg_lang::ExtractCtx<'a>::for_test_file"]
-  N103["cgg_lang::ExtractCtx<'a>::for_lombok"]
-  N104["cgg_lang::ExtractCtx<'a>::with_tree_files"]
-  N105["cgg_lang::ExtractCtx<'a>::tree_files"]
-  N106["cgg_lang::ExtractCtx<'a>::for_mint_evidence"]
-  N107["cgg_lang::ExtractCtx<'a>::mint_evidence"]
-  N108["cgg_lang::ExtractCtx<'a>::for_wrappers"]
-  N109["cgg_lang::ExtractCtx<'a>::wrapper_target"]
-  N110["cgg_lang::ExtractCtx<'a>::wrapper_registrar"]
-  N111["cgg_lang::ExtractCtx<'a>::lombok"]
-  N112["cgg_lang::ExtractCtx<'a>::for_template"]
-  N113["cgg_lang::ExtractCtx<'a>::is_registrar_context"]
-  N114["cgg_lang::ExtractCtx<'a>::bare_registrars_allowed"]
-  N115["cgg_lang::ExtractCtx<'a>::verb_needs_its_receiver"]
-  N116["cgg_lang::ExtractCtx<'a>::tail"]
-  N117["cgg_lang::ExtractCtx<'a>::is_registrar_path"]
-  N118["cgg_lang::ExtractCtx<'a>::plain"]
-  N119["cgg_lang::ExtractCtx<'a>::is_registrar_verb"]
-  N120["cgg_lang::ExtractCtx<'a>::verb_is_bare_only"]
-  N121["cgg_lang::ExtractCtx<'a>::bare_only_verb_admitted"]
-  N122["cgg_lang::ExtractCtx<'a>::path_names"]
-  N123["cgg_lang::ExtractCtx<'a>::is_harness_only_verb"]
-  N124["cgg_lang::ExtractCtx<'a>::is_harness_verb"]
-  N125["cgg_lang::enter_file"]
-  N126["cgg_lang::<FileScope as Drop>::drop"]
-  N127["cgg_lang::route_constant"]
-  N128["cgg_lang::KindTable::new"]
-  N129["cgg_lang::KindTable::has"]
-  N130["cgg_lang::push_named_children"]
-  N131["cgg_lang::longest_line_bytes"]
-  N132["cgg_lang::LanguagePlugin::id"]
-  N133["cgg_lang::LanguagePlugin::extensions"]
-  N134["cgg_lang::LanguagePlugin::shebangs"]
-  N135["cgg_lang::LanguagePlugin::filenames"]
-  N136["cgg_lang::LanguagePlugin::signals"]
-  N137["cgg_lang::LanguagePlugin::max_line_bytes"]
-  N138["cgg_lang::LanguagePlugin::parse_source"]
-  N139["cgg_lang::LanguagePlugin::ts_language"]
-  N140["cgg_lang::LanguagePlugin::ts_language_for"]
-  N141["cgg_lang::LanguagePlugin::extract"]
-  N142["cgg_lang::PluginRegistry::new"]
-  N143["cgg_lang::PluginRegistry::register"]
-  N144["cgg_lang::PluginRegistry::all"]
-  N145["cgg_lang::PluginRegistry::by_id"]
-  N146["cgg_lang::PluginRegistry::with_v1_plugins"]
-  N154["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
-  N109 --> N119
+  N90["cgg_lang::written_as_harness_call"]
+  N91["cgg_lang::builtin_registrar_paths_for"]
+  N92["cgg_lang::builtin_bare_only_verbs_for"]
+  N93["cgg_lang::route_constant_in"]
+  N94["cgg_lang::WrapperCalls::is_empty"]
+  N95["cgg_lang::no_extra_verbs"]
+  N96["cgg_lang::ExtractCtx<'a>::new"]
+  N97["cgg_lang::ExtractCtx<'a>::with_user_rules"]
+  N98["cgg_lang::ExtractCtx<'a>::is_user_registrar"]
+  N99["cgg_lang::ExtractCtx<'a>::with_reference_sites"]
+  N100["cgg_lang::ExtractCtx<'a>::with_externals"]
+  N101["cgg_lang::ExtractCtx<'a>::with_property_sites"]
+  N102["cgg_lang::ExtractCtx<'a>::for_language"]
+  N103["cgg_lang::ExtractCtx<'a>::for_test_file"]
+  N104["cgg_lang::ExtractCtx<'a>::for_lombok"]
+  N105["cgg_lang::ExtractCtx<'a>::with_tree_files"]
+  N106["cgg_lang::ExtractCtx<'a>::tree_files"]
+  N107["cgg_lang::ExtractCtx<'a>::for_mint_evidence"]
+  N108["cgg_lang::ExtractCtx<'a>::mint_evidence"]
+  N109["cgg_lang::ExtractCtx<'a>::for_wrappers"]
+  N110["cgg_lang::ExtractCtx<'a>::wrapper_target"]
+  N111["cgg_lang::ExtractCtx<'a>::wrapper_registrar"]
+  N112["cgg_lang::ExtractCtx<'a>::lombok"]
+  N113["cgg_lang::ExtractCtx<'a>::for_template"]
+  N114["cgg_lang::ExtractCtx<'a>::is_registrar_context"]
+  N115["cgg_lang::ExtractCtx<'a>::bare_registrars_allowed"]
+  N116["cgg_lang::ExtractCtx<'a>::verb_needs_its_receiver"]
+  N117["cgg_lang::ExtractCtx<'a>::tail"]
+  N118["cgg_lang::ExtractCtx<'a>::is_registrar_path"]
+  N119["cgg_lang::ExtractCtx<'a>::plain"]
+  N120["cgg_lang::ExtractCtx<'a>::is_registrar_verb"]
+  N121["cgg_lang::ExtractCtx<'a>::verb_is_bare_only"]
+  N122["cgg_lang::ExtractCtx<'a>::bare_only_verb_admitted"]
+  N123["cgg_lang::ExtractCtx<'a>::path_names"]
+  N124["cgg_lang::ExtractCtx<'a>::is_harness_only_verb"]
+  N125["cgg_lang::ExtractCtx<'a>::is_harness_verb"]
+  N126["cgg_lang::enter_file"]
+  N127["cgg_lang::<FileScope as Drop>::drop"]
+  N128["cgg_lang::route_constant"]
+  N129["cgg_lang::KindTable::new"]
+  N130["cgg_lang::KindTable::has"]
+  N131["cgg_lang::push_named_children"]
+  N132["cgg_lang::longest_line_bytes"]
+  N133["cgg_lang::LanguagePlugin::id"]
+  N134["cgg_lang::LanguagePlugin::extensions"]
+  N135["cgg_lang::LanguagePlugin::shebangs"]
+  N136["cgg_lang::LanguagePlugin::filenames"]
+  N137["cgg_lang::LanguagePlugin::signals"]
+  N138["cgg_lang::LanguagePlugin::max_line_bytes"]
+  N139["cgg_lang::LanguagePlugin::parse_source"]
+  N140["cgg_lang::LanguagePlugin::ts_language"]
+  N141["cgg_lang::LanguagePlugin::ts_language_for"]
+  N142["cgg_lang::LanguagePlugin::extract"]
+  N143["cgg_lang::PluginRegistry::new"]
+  N144["cgg_lang::PluginRegistry::register"]
+  N145["cgg_lang::PluginRegistry::all"]
+  N146["cgg_lang::PluginRegistry::by_id"]
+  N147["cgg_lang::PluginRegistry::with_v1_plugins"]
+  N155["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
   N11 -->|4x| N12
-  N110 --> N109
-  N113 --> N119
-  N113 --> N89
-  N113 --> N90
-  N115 --> N90
-  N117 --> N113
-  N117 --> N90
-  N118 --> N94
-  N119 -->|2x| N124
-  N119 --> N86
-  N119 --> N87
-  N120 --> N91
-  N121 -->|2x| N122
-  N121 --> N91
-  N123 --> N124
-  N123 --> N87
-  N124 --> N89
+  N110 --> N120
+  N111 --> N110
+  N114 --> N120
+  N114 --> N89
+  N114 --> N91
+  N116 --> N89
+  N116 --> N91
+  N118 --> N114
+  N118 --> N91
+  N119 --> N95
+  N120 -->|2x| N125
+  N120 --> N86
+  N120 --> N87
+  N121 --> N92
+  N122 -->|2x| N123
+  N122 --> N92
+  N124 --> N125
+  N124 --> N87
+  N125 --> N89
   N14 --> N15
-  N140 --> N139
-  N141 --> N132
-  N146 --> N142
+  N141 --> N140
+  N142 --> N133
+  N147 --> N143
   N15 --> N16
-  N154 -->|entry| N82
-  N154 -->|entry| N83
-  N154 -->|entry| N84
+  N155 -->|entry| N82
+  N155 -->|entry| N83
+  N155 -->|entry| N84
   N16 --> N17
   N16 --> N18
   N16 --> N19
@@ -1222,11 +1224,11 @@ flowchart LR
   N2 --> N10
   N2 --> N11
   N2 --> N13
-  N2 -->|?2x| N132
-  N2 -->|?| N134
+  N2 -->|?2x| N133
   N2 -->|?| N135
+  N2 -->|?| N136
   N2 -->|2x| N14
-  N2 -->|2x| N144
+  N2 -->|2x| N145
   N2 -->|2x| N3
   N2 -->|3x| N4
   N2 --> N5
@@ -1236,19 +1238,19 @@ flowchart LR
   N21 --> N20
   N23 --> N26
   N26 -->|2x| N27
-  N3 -->|?| N132
   N3 -->|?| N133
-  N3 --> N144
+  N3 -->|?| N134
+  N3 --> N145
   N73 --> N74
-  N74 -->|?| N139
   N74 -->|?| N140
-  N74 --> N145
+  N74 -->|?| N141
+  N74 --> N146
   N74 --> N73
   N74 --> N76
-  N75 --> N145
+  N75 --> N146
   N8 --> N7
   N8 --> N9
-  N81 --> N146
+  N81 --> N147
   N81 --> N72
   N81 -->|?| N73
   N82 --> N77
@@ -1262,8 +1264,9 @@ flowchart LR
   N87 --> N88
   N89 --> N85
   N89 --> N88
-  N90 --> N88
+  N90 --> N89
   N91 --> N88
+  N92 --> N88
 ```
 <!-- cgg:end:lang -->
 
