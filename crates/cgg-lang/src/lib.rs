@@ -663,6 +663,11 @@ impl<'a> ExtractCtx<'a> {
         Self { template, ..self }
     }
 
+    /// Whether the file is a view template ([`Self::for_template`]).
+    pub(crate) fn is_template(&self) -> bool {
+        self.template
+    }
+
     /// Whether a call written as `context` (`Lambda.run`, `app.get`) is a
     /// registration some rule of this language names *with its receiver*
     /// when it names one.

@@ -4005,6 +4005,11 @@ pub fn forwards_to_a_router(f: &FileFacts, registrar: &str) -> bool {
     {
         return true;
     }
+    imports_a_framework_with(f, verb)
+}
+
+/// Whether `f` imports a framework that registers through `verb`.
+pub fn imports_a_framework_with(f: &FileFacts, verb: &str) -> bool {
     rules::SPECS.iter().any(|spec| {
         (spec.language == f.language
             || twin_language(&f.language).is_some_and(|t| t == spec.language))

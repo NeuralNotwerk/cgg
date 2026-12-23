@@ -3009,36 +3009,9 @@ pub fn resolve(
                 .map(|cr| rust_own_module(facts, cr));
             let rust_inline = crate::rust_modules::RustModules::build(facts);
 
-            // Variable -> its inferred type, for resolving a call *on an
-            // instance* (`agent("prompt")` → `Agent.__call__`). A name
-            // bound to two different types in one file is dropped rather
-            // than guessed at: the whole point of this lookup is that the
-            // receiver is known.
-            let mut var_types: HashMap<String, String> = HashMap::new();
-            {
-                let mut conflicted: std::collections::HashSet<&str> =
-                    std::collections::HashSet::new();
-                for lt in &facts.local_types {
-                    // An untyped entry only ends a Go variable's scope; a
-                    // `<local>` one only marks a shadowed package name.
-                    if lt.type_name.is_empty()
-                        || lt.type_name.starts_with('<')
-                        || conflicted.contains(lt.var_name.as_str())
-                    {
-                        continue;
-                    }
-                    match var_types.get(&lt.var_name) {
-                        Some(prev) if prev != &lt.type_name => {
-                            conflicted.insert(lt.var_name.as_str());
-                            var_types.remove(&lt.var_name);
-                        }
-                        Some(_) => {}
-                        None => {
-                            var_types.insert(lt.var_name.clone(), lt.type_name.clone());
-                        }
-                    }
-                }
-            }
+            // The type of a variable called like a function (`agent("prompt")`
+            // → `Agent.__call__`).
+            let instances = crate::scope::InstanceTypes::build(facts);
 
             // Normalize imports into lookup tables:
             //   imported_simple_name -> candidate qualified_names.
@@ -4512,10 +4485,10 @@ pub fn resolve(
                     // `agent("x")` → `Agent.__call__`), the one reading a
                     // value binding has.
                     let call_op: Option<Vec<CallableId>> =
-                        var_types.get(&r.name).and_then(|ty| {
+                        instances.at(&r.name, r.site_byte, locals).and_then(|ty| {
                             call_operator_names(&lang).iter().find_map(|op| {
                                 by_owner_method
-                                    .get(&(lang.clone(), ty.clone(), (*op).to_string()))
+                                    .get(&(lang.clone(), ty.to_string(), (*op).to_string()))
                                     .filter(|v| !v.is_empty())
                                     .cloned()
                                     .or_else(|| {
@@ -4730,7 +4703,7 @@ pub fn resolve(
                             &known_owners,
                             &stub_ids,
                             &signatures,
-                            &var_types,
+                            &instances,
                             caller_qn,
                             enclosing,
                             fanout_cap,
@@ -5268,7 +5241,7 @@ pub fn resolve(
                                     &known_owners,
                                     &stub_ids,
                                     &signatures,
-                                    &var_types,
+                                    &instances,
                                     caller_qn,
                                     enclosing,
                                     fanout_cap,
@@ -12652,7 +12625,7 @@ fn try_resolve_ref(
     known_owners: &std::collections::HashSet<(String, String)>,
     stub_ids: &std::collections::HashSet<CallableId>,
     signatures: &HashMap<CallableId, &str>,
-    var_types: &HashMap<String, String>,
+    instances: &crate::scope::InstanceTypes,
     caller_qn: Option<&str>,
     // The callable the call is written in.
     caller_id: Option<CallableId>,
@@ -12724,6 +12697,9 @@ fn try_resolve_ref(
     // (`LibIndex::resolve_zig`).
     zig_certain: &mut bool,
 ) -> Option<Vec<CallableId>> {
+    if heads.never_bound(r) {
+        return None;
+    }
     let copy_scope = CopyScope {
         caller_file,
         file_pkgs,
@@ -15987,11 +15963,11 @@ fn try_resolve_ref(
         // `agent` is an object enters `type(agent).__call__`. In the
         // audited service this was the single most load-bearing edge
         // in the system and it was invisible.
-        if let Some(ty) = var_types.get(&r.name) {
+        if let Some(ty) = instances.at(&r.name, r.site_byte, &heads.locals) {
             for call_op in call_operator_names(lang) {
                 if let Some(cids) = by_owner_method.get(&(
                     lang.to_string(),
-                    ty.clone(),
+                    ty.to_string(),
                     (*call_op).to_string(),
                 )) && !cids.is_empty()
                 {

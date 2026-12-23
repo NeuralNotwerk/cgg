@@ -1377,6 +1377,9 @@ pub struct FileFacts {
     /// Python only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyed_objects: Vec<KeyedObject>,
+    /// What only the Python resolver passes read (see [`PyFacts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub py: Option<Box<PyFacts>>,
     /// Lua: the dotted paths under a host global
     /// ([`crate::stdlib::LUA_HOST_GLOBALS`]) this file writes, as written
     /// less a leading `_G.` (`kong.db` for `kong.db = DB.new()`,
@@ -2132,6 +2135,18 @@ pub enum VhdlSite {
     ProcedureOrComponent,
 }
 
+/// Python: how the file reads the dicts it or another file builds, the
+/// functions it hands to constructors, and which names it binds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PyFacts {
+    /// Names some function declares `global`.
+    pub globals: Vec<String>,
+    /// Bare names the file calls and binds nowhere: no import, definition,
+    /// assignment, parameter or other target. Empty in a file that may
+    /// bind names cgg does not see (`from x import *`, `globals()`).
+    pub unbound_calls: Vec<String>,
+}
+
 /// One value of a dict the file builds: `AGENTS = {"writer": Writer()}`,
 /// `self.agents["editor"] = Editor()`. A call through the dict
 /// (`AGENTS[name].run()`) reaches the classes of its values.
@@ -2425,6 +2440,7 @@ impl FileFacts {
             zig_type_results: Vec::new(),
             vhdl: None,
             keyed_objects: Vec::new(),
+            py: None,
             host_global_writes: Vec::new(),
             import_lists: Vec::new(),
             member_aliases: Vec::new(),

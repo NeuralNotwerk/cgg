@@ -94,9 +94,13 @@ impl LanguagePlugin for PythonPlugin {
             class_callable_fields: Vec::new(),
             function_local_classes: BTreeSet::new(),
             registrar_aliases: std::collections::HashMap::new(),
+            bound_names: BTreeSet::new(),
+            globals: BTreeSet::new(),
         };
         walker.walk(tree.root_node());
         let local_classes = std::mem::take(&mut walker.function_local_classes);
+        let bound_names = std::mem::take(&mut walker.bound_names);
+        let globals = std::mem::take(&mut walker.globals);
         let mut out = facts;
         apply_curried_decorators(&mut out, tree.root_node(), source, ctx.tree_files());
         // A module binding bound again anywhere (a second module-level
@@ -142,6 +146,17 @@ impl LanguagePlugin for PythonPlugin {
         // `__all__` is Python's explicit export list; a name in it is
         // public API even when nothing in the package references it.
         out.exports = py_dunder_all(tree, source);
+        let py = cgg_core::PyFacts {
+            globals: globals.into_iter().collect(),
+            unbound_calls: if binds_only_what_it_shows(ctx, path, tree, source) {
+                unbound_calls(&out, &bound_names)
+            } else {
+                Vec::new()
+            },
+        };
+        if py != cgg_core::PyFacts::default() {
+            out.py = Some(Box::new(py));
+        }
         retain_scoped_value_refs(&mut out);
         type_keyed_handlers(&mut out, tree.root_node(), source);
         crate::keyed_objects::record(&mut out, tree.root_node(), source, &|v| {
@@ -354,6 +369,11 @@ struct Walker<'a> {
     /// file. Their names are not unique across the file, so they are
     /// never used as a receiver type.
     function_local_classes: BTreeSet<String>,
+    /// Every name some assignment, parameter, loop, `with`, `except`,
+    /// pattern or `global` of the file binds, in whatever scope.
+    bound_names: BTreeSet<String>,
+    /// Names a `global` statement declares.
+    globals: BTreeSet<String>,
 }
 
 impl<'a> Walker<'a> {
@@ -373,6 +393,7 @@ impl<'a> Walker<'a> {
         if self.ctx.property_sites {
             self.capture_property_reads(node);
         }
+        self.note_bound_names(node, kind);
         match kind {
             "class_definition" => {
                 let name = node
@@ -524,6 +545,34 @@ impl<'a> Walker<'a> {
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    /// Records the names `node` binds ([`Self::bound_names`]). A name
+    /// inside a target that it only reads (`xs[i] = v`) counts too: the
+    /// list may only say too much is bound.
+    fn note_bound_names(&mut self, node: Node, kind: &str) {
+        let target = match kind {
+            "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
+                node.child_by_field_name("left")
+            }
+            "named_expression" => node.child_by_field_name("name"),
+            "parameters" | "lambda_parameters" | "as_pattern_target" | "case_pattern"
+            | "global_statement" => Some(node),
+            _ => return,
+        };
+        let mut stack: Vec<Node> = target.into_iter().collect();
+        while let Some(n) = stack.pop() {
+            if n.kind() == "identifier" {
+                let name = self.text(n).to_string();
+                if kind == "global_statement" {
+                    self.globals.insert(name.clone());
+                }
+                self.bound_names.insert(name);
+                continue;
+            }
+            let mut c = n.walk();
+            stack.extend(n.named_children(&mut c));
+        }
     }
 
     fn walk_children(&mut self, node: Node) {
@@ -2009,6 +2058,67 @@ fn retain_scoped_value_refs(facts: &mut FileFacts) {
         let head = rh.split('.').next().unwrap_or("");
         matches!(rh, "self" | "cls") || bound.contains(head)
     });
+}
+
+/// Whether the names a Python file binds are the ones it shows: not in a
+/// notebook (`%run`) or a view template (its host passes them in), nor
+/// where a star import, `globals()` or an executed file may bind more, nor
+/// where part of the file did not parse.
+fn binds_only_what_it_shows(
+    ctx: &crate::ExtractCtx<'_>,
+    path: &Path,
+    tree: &Tree,
+    source: &[u8],
+) -> bool {
+    let text = std::str::from_utf8(source).unwrap_or("");
+    !ctx.is_template()
+        && path
+            .extension()
+            .is_none_or(|e| ["py", "pyi", "pyw"].iter().any(|k| e == *k))
+        && !tree.root_node().has_error()
+        && !["globals()", "exec(", "execfile(", "%run"]
+            .iter()
+            .any(|w| text.contains(w))
+}
+
+/// [`cgg_core::PyFacts::unbound_calls`].
+fn unbound_calls(facts: &FileFacts, bound: &BTreeSet<String>) -> Vec<String> {
+    let mut imported: BTreeSet<&str> = BTreeSet::new();
+    for i in &facts.imports {
+        let (path, alias) = (i.path.trim(), i.alias.trim());
+        if i.kind == "from-import" {
+            for item in alias.split(',') {
+                let item = item.trim();
+                imported.insert(item.rsplit_once(" as ").map_or(item, |(_, a)| a.trim()));
+            }
+        } else if alias.is_empty() {
+            imported.insert(path.split('.').next().unwrap_or(path));
+        } else {
+            imported.insert(alias);
+        }
+    }
+    if imported.contains("*") {
+        return Vec::new();
+    }
+    let defined: BTreeSet<&str> = facts
+        .definitions
+        .iter()
+        .map(|d| d.simple_name.as_str())
+        .chain(
+            facts
+                .classes
+                .iter()
+                .filter_map(|c| c.class_qn.rsplit('.').next()),
+        )
+        .collect();
+    let names: BTreeSet<&str> = facts
+        .references
+        .iter()
+        .filter(|r| r.receiver_hint.is_empty() && !r.dot_call)
+        .map(|r| r.name.as_str())
+        .filter(|n| !bound.contains(*n) && !imported.contains(n) && !defined.contains(n))
+        .collect();
+    names.into_iter().map(str::to_string).collect()
 }
 
 /// Every import an `import` statement makes, as [`parse_import`] reads
