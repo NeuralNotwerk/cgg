@@ -102,6 +102,45 @@ fn ignored_and_oversized_files_are_not_read() {
     assert!(names(t.path()).contains(&"crate::f".to_string()));
 }
 
+/// A committed `package.json` a `.gitignore` also matches still names the
+/// package its own tests import; one `.cggignore` names does not.
+#[test]
+fn a_gitignored_manifest_is_read() {
+    let files = [
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        ("pkg/.gitignore", "**/*.js\n**/package.json\n"),
+        (
+            "pkg/package.json",
+            r#"{"name":"zz","exports":{"./v4":{"src":"./src/v4/index.ts"}}}"#,
+        ),
+        (
+            "pkg/src/v4/index.ts",
+            "export function make() { return 1; }\n",
+        ),
+        (
+            "pkg/src/v3/index.ts",
+            "export function make() { return 2; }\n",
+        ),
+        (
+            "pkg/src/a.test.ts",
+            "import * as z from \"zz/v4\";\nexport function use() { return z.make(); }\n",
+        ),
+    ];
+    let high = |root: &Path| {
+        let g = json(root);
+        g["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["confidence"] == "high")
+            .count()
+    };
+    let t = tree(&files);
+    assert_eq!(high(t.path()), 1);
+    fs::write(t.path().join("pkg/.cggignore"), "package.json\n").unwrap();
+    assert_eq!(high(t.path()), 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn symlinks_out_of_the_tree_are_not_read() {

@@ -117,6 +117,27 @@ fn a_renamed_dependency_is_the_crate_it_names() {
     assert_eq!(es, ["a@6 -> run@1 high", "b@7 -> dive@2 high"]);
 }
 
+/// `tests/it.rs` is a crate root: `use utils::mocked;` is the module its
+/// `mod utils;` declares, beside it.
+#[test]
+fn an_integration_test_uses_its_modules_by_path() {
+    let es = edges(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.rs", "pub fn from() {}\n"),
+        ("tests/utils/mod.rs", "pub mod mocked;\n"),
+        ("tests/utils/mocked.rs", "\npub fn from() {}\n"),
+        (
+            "tests/it.rs",
+            "mod utils;\nuse utils::mocked;\nuse utils::mocked as m;\n\
+             fn a() { mocked::from(); }\nfn b() { m::from(); }\n",
+        ),
+    ]);
+    assert_eq!(es, ["a@4 -> from@2 high", "b@5 -> from@2 high"]);
+}
+
 #[test]
 fn integration_test_modules_are_named_by_their_directory() {
     let es = edges(&[

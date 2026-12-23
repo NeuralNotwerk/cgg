@@ -47,15 +47,27 @@ pub(super) struct CsScope<'a> {
     types: CsTypes<'a>,
     /// Type path -> its bases as written, each with the declaring file.
     written: HashMap<String, Vec<(&'a str, FileId)>>,
+    /// Type paths whose every declaration writes a base of the type's own
+    /// name. No class derives itself: `Controller<T> : Controller` is beside
+    /// an outside `Controller`, and the bare name means that one.
+    beside_outside: HashSet<String>,
 }
 
 impl<'a> CsScope<'a> {
     pub(super) fn build(facts: &'a [FileFacts]) -> Self {
         let mut written: HashMap<String, Vec<(&'a str, FileId)>> = HashMap::new();
+        let mut own_named: HashMap<String, bool> = HashMap::new();
         for f in facts.iter().filter(|f| f.language == "csharp") {
-            for c in f.classes.iter().filter(|c| !c.base_types.is_empty()) {
+            for c in &f.classes {
+                let path = type_path(f, &c.class_qn);
+                let name = bare(&path).to_string();
+                let all = own_named.entry(path.clone()).or_insert(true);
+                *all &= c.base_types.iter().any(|b| bare(b) == name);
+                if c.base_types.is_empty() {
+                    continue;
+                }
                 written
-                    .entry(type_path(f, &c.class_qn))
+                    .entry(path)
                     .or_default()
                     .extend(c.base_types.iter().map(|b| (b.as_str(), f.file)));
             }
@@ -63,6 +75,10 @@ impl<'a> CsScope<'a> {
         Self {
             types: CsTypes::build(facts),
             written,
+            beside_outside: own_named
+                .into_iter()
+                .filter_map(|(path, all)| all.then_some(path))
+                .collect(),
         }
     }
 
@@ -94,8 +110,9 @@ impl<'a> CsScope<'a> {
         file: FileId,
         base: &str,
     ) -> bool {
-        self.named(file, FILE_END, None, base)
-            .is_some_and(|p| !Self::in_framework(rule, &p))
+        self.named(file, FILE_END, None, base).is_some_and(|p| {
+            !Self::in_framework(rule, &p) && !self.beside_outside.contains(&p)
+        })
     }
 
     /// Whether a base of `path`, at any depth, is an outside type `is`
@@ -111,7 +128,10 @@ impl<'a> CsScope<'a> {
         while let Some(p) = next.pop() {
             for (b, file) in self.written.get(&p).into_iter().flatten() {
                 match self.named(*file, FILE_END, None, b) {
-                    Some(t) if !rule.is_some_and(|r| Self::in_framework(r, &t)) => {
+                    Some(t)
+                        if rule.is_none_or(|r| !Self::in_framework(r, &t))
+                            && (t != p || !self.beside_outside.contains(&t)) =>
+                    {
                         if seen.insert(t.clone()) {
                             next.push(t);
                         }
@@ -136,7 +156,12 @@ impl<'a> CsScope<'a> {
         let at = |name: &str| {
             self.named(node.file, node.start_byte, Some(&node.qualified_name), name)
         };
-        let Some(path) = at(&format!("{verb}Attribute")).or_else(|| at(verb)) else {
+        // Only an attribute can be written as one: beside a plain class
+        // `Test<T>`, `[Test]` is still the framework's.
+        let held = |p: &String| self.derives(None, p, &|b| b.ends_with("Attribute"));
+        let Some(path) =
+            at(&format!("{verb}Attribute")).or_else(|| at(verb).filter(held))
+        else {
             return Attribute::Outside;
         };
         if Self::in_framework(rule, &path) {

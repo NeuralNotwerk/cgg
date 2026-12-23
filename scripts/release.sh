@@ -276,9 +276,13 @@ rm -rf target/package
 # Cargo also keeps the unpacked crates of that tmp-registry, by name and
 # version, in a registry/src directory with no host in its name ("-<hash>").
 # A second run at the same version would build against the first run's
-# cgg-core (0.22.0, 2026-12-23), so those copies go too.
+# cgg-core (0.22.0, 2026-12-23), so those copies go too. The compiled copies
+# are matched by name and version as well, so the gate builds in a target
+# directory of its own that starts empty.
 rm -rf "${CARGO_HOME:-$HOME/.cargo}"/registry/src/-*/cgg-*[0-9].[0-9]*.[0-9]*
-gate "package crates (verified)" cargo package --workspace --allow-dirty \
+rm -rf target/package-verify
+gate "package crates (verified)" env CARGO_TARGET_DIR=target/package-verify \
+    cargo package --workspace --allow-dirty \
     --exclude cgg-py --exclude cgg-ffi --exclude cgg-node
 # npm: the root package and every platform package pack with their files.
 if have npm; then

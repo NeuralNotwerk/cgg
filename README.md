@@ -151,7 +151,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | ---- | ------- | ----------- |
 | `-t` | mermaid | Output format: `mermaid`, `json`, `dot`, `graphml`. **Agents and agent harnesses (Claude, OpenAI, Gemini, any LLM) should read the default mermaid**: it is the most token-efficient format, and the same graph as `json` costs 11–26× the tokens (`o200k_base`, eight repositories). Use `json` only when a program parses the output or `--from-graph` replays it |
 | `-o` | stdout | Output file (use `-` for stdout) |
-| `--node-ids` | `short` for mermaid, `hash` elsewhere | How nodes are named: `short` numbers them `N0`, `N1`, … in graph order; `hash` uses the content-derived base36 id (`Cu7kwiat260`). A mermaid id repeats on every edge that touches its node, so numbering cuts bytes and cuts tokens further — on this repo's own `crates/`, 1,089,052 -> 828,683 bytes (**-23.9%**) and 515,005 -> 333,202 tokens (**-35.3%**, measured with `o200k_base`). Use `hash` to diff two revisions' diagrams or line one up against `-t json`. Does not apply to `-t json`, whose ids are the identity `--from-graph` reads back; asking for it there warns rather than silently doing nothing |
+| `--node-ids` | `short` for mermaid, `hash` elsewhere | How nodes are named: `short` numbers them `N0`, `N1`, … in graph order; `hash` uses the content-derived base36 id (`Cu7kwiat260`). A mermaid id repeats on every edge that touches its node, so numbering cuts bytes and cuts tokens further — on this repo's own `crates/` at 0.17.0, 1,089,052 -> 828,683 bytes (**-23.9%**) and 515,005 -> 333,202 tokens (**-35.3%**, measured with `o200k_base`; not re-measured since). Use `hash` to diff two revisions' diagrams or line one up against `-t json`. Does not apply to `-t json`, whose ids are the identity `--from-graph` reads back; asking for it there warns rather than silently doing nothing |
 | `--locations` | off | Annotate each call with the file and line where it occurs. Mermaid and DOT keep one arrow per caller/callee pair and list every site on it (`-->\|"src/lib.rs:42,88"\|`, `label="src/lib.rs:42,88"`). A `via` tag stays in front (`std src/lib.rs:42`). A rolled-up arrow has no single site and keeps its `Nx` count, as does an edge from a synthetic caller. Does not apply to `-t json`, which already records `site_line` on every edge and the caller's file on the source callable; asking for it there warns rather than changing the document. `--rollup` measures its budget against this rendering |
 | `--filter` | (none) | Regex on qualified names; prefix `glob:` for glob |
 | `--path-from` | (none) | Start of one shortest call path. Requires `--path-to`; each selector must name one qualified name (several different names is an error listing them; copies of one name are one endpoint). Direction is real: `--path-from caller --path-to callee`. Its own query: conflicts with `--filter`, `-n`, `--max-paths`, `--since` and `--report-unreferenced`; `--exclude-*` applies before the walk and `--rollup` after. Reference edges and descriptor-only relations are not calls and are not walked. The output is one real call site per hop, in path order, preferring among the shortest routes the one whose weakest hop is strongest; chords, reverse/cycle edges and competing parallel sites are left out, and a zero-hop answer is the node alone with no self-loop. Works on `--from-graph` too, where a filtered document still warns it was filtered. No path means no path in *this* graph: empty output and a stderr note |
@@ -555,25 +555,25 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | GLSL | `#include` (`GL_GOOGLE_include_directive`) | — | OpenGL/Vulkan shaders, read by the C walker over the GLSL grammar; each shader's `main` is an entry, reached from host code in any language that names the shader file (`"particle.comp.spv"`, `'shaders/x.frag'`) | `.glsl` `.comp` `.vert` `.frag` `.geom` `.tesc` `.tese` `.rgen` `.rint` `.rahit` `.rchit` `.rmiss` `.rcall` |
 | C# | using, using static, alias | params, `Type var`, `new Foo()` | Accessors; a program's top-level statements read as `Program.<Main>`; Razor views read as a class `Razor_<stem>` whose `Execute()` holds the view's code, `View()` in an MVC controller linked to the view it renders (`dispatch`, low) | `.cs` `.csx`, Razor `.cshtml` |
 | Bash | `source ./file.sh`, `source "$DIR/file.sh"` | — | Builtin filter; calls inside `$(…)`; bats `@test` blocks are test-case callables | `.sh` `.bash` `.bats`, `PKGBUILD` |
-| Ruby | require/require_relative | — | initialize → Constructor; HAML and ERB views read as a class `Haml_<stem>` / `Erb_<stem>` whose `_render_template` holds the view's Ruby, calling the application's `app/helpers` modules (low, `rails-view-helper`) and the partials `render 'x'` names (`dispatch`, low, `rails-partial`), `!=`/`<%==`/`raw` lines flagged `unencoded-output` | `.rb` `.rake` `.gemspec`, `Gemfile`, `Rakefile`, `config.ru`, HAML `.haml`, ERB `.erb` `.rhtml` |
-| PHP | require_once/include | params | — | `.php` `.phtml` |
+| Ruby | require/require_relative | `m = Foo.new` locals | initialize → Constructor; HAML and ERB views read as a class `Haml_<stem>` / `Erb_<stem>` whose `_render_template` holds the view's Ruby, calling the application's `app/helpers` modules (low, `rails-view-helper`) and the partials `render 'x'` names (`dispatch`, low, `rails-partial`), `!=`/`<%==`/`raw` lines flagged `unencoded-output` | `.rb` `.rake` `.gemspec`, `Gemfile`, `Rakefile`, `config.ru`, HAML `.haml`, ERB `.erb` `.rhtml` |
+| PHP | require_once/include | params (closures included), `$x = new Foo()` locals, `catch` variables | — | `.php` `.phtml` |
 | Objective-C | #import | — | Message expressions; superclass, protocol and category fan-out with `--dynamic-dispatch` (`@interface` relations read from `.h` headers too) | `.m` `.mm` |
-| R | library(), source(), `tar_source()` | — | `<-` and `=` assignment; only the R chunks of `.Rmd`/`.qmd` are read | `.r` `.R` `.Rmd` `.rmd` `.qmd` |
+| R | library(), source(), `tar_source()`, the files beside a `DESCRIPTION` as one namespace, `pkg::f` | — | `<-` and `=` assignment; only the R chunks of `.Rmd`/`.qmd` are read | `.r` `.R` `.Rmd` `.rmd` `.qmd` |
 | Swift | import Module | params, fields, globals and locals, by annotation or value (`T(…)`, `make()`, `T.shared`) | init → Constructor | `.swift` |
 | Lua | require('mod') | — | Colon method syntax | `.lua` |
 | Dart | import 'file.dart' | params, fields and locals, by annotation or value (`T()`, `make()`, `T.open()`) | — | `.dart` |
 | Scala | import pkg.Class | params, fields and locals, by annotation or value (`new T`, `T(…)`, `make()`) | Object declarations | `.scala` `.sc` |
 | HCL | — | — | Block labels as definitions | `.tf` `.hcl` `.tfvars` |
-| Zig | @import("std") | params, `x: T` locals | — | `.zig` |
+| Zig | @import("std") | params, `x: T` locals, `@This()`, values of a generic's instance (`List(u8){}`) | — | `.zig` |
 | Groovy | import (`as`, `.*`, static) | params | Closures, methods | `.groovy` `.gradle` |
-| Julia | using, import | — | Multiple dispatch | `.jl` |
+| Julia | using, import, `include` inside a module, `Mod.f()` paths | — | Multiple dispatch | `.jl` |
 | Perl | use, require | — | Subs and packages | `.pl` `.pm` `.t` |
 | Elixir | alias, import, require | — | def/defp/defmacro; EEx/HEEx/LEEx templates read as a module `Eex_<stem>` whose `_render_template(assigns)` holds the template's Elixir (`<% %>` tags, HEEx `{…}` and `<.component>` / `<Mod.component>` tags), in the scope of the view module Phoenix's conventions give it (`…PageView` for `templates/page/`, `…UserHTML` for `user_html/`, a LiveView's colocated `.html.heex`; its imports and one hop of `use`), its calls never above medium; `render "x.html"` linked to the template (`dispatch`, low, `phoenix-render`) | `.ex` `.exs`, templates `.eex` `.heex` `.leex` |
 | Erlang | -include, -import | — | OTP modules | `.erl` `.hrl` |
 | Fortran | use module | — | Subroutines and functions | `.f90` `.f95` `.f03` `.f08` `.f` `.for` `.f77` `.ftn` `.fpp` |
 | Clojure | (ns :require ...) | — | defn/defmacro/deftype/defprotocol | `.clj` `.cljs` `.cljc` `.edn` |
 | Haskell | import | — | Top-level bindings | `.hs` `.lhs` |
-| OCaml | open, include | — | let/let rec, modules | `.ml` `.mli` |
+| OCaml | open, include, `Mod.f` paths, `module X = M` aliases, `dune` libraries | — | let/let rec, modules | `.ml` `.mli` |
 | PowerShell | Import-Module, dot-source (`$PSScriptRoot\x.ps1` too), using | — | Cmdlets, classes, filters; `.psd1` `FunctionsToExport` | `.ps1` `.psm1` `.psd1` |
 | Solidity | import "./X.sol" | `T x` locals and state variables | Contracts, libraries, modifiers; overloads narrowed by argument count | `.sol` |
 | F# | open | — | let bindings, members, type defs | `.fs` `.fsi` `.fsx` |
@@ -581,7 +581,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | CMake | include(), add_subdirectory() | — | function()/macro()/normal commands | `.cmake`, `CMakeLists.txt` |
 | Nix | import &lt;path&gt; | — | function-valued bindings, apply expressions | `.nix` |
 | Verilog / SV | — | — | Modules, tasks, functions; module instantiation as edges. Task/function *calls* are not captured, so `` `include `` yields no edges | `.v` `.vh` `.sv` `.svh` |
-| VHDL | library, use clauses | — | Entities, architectures, procedures/functions | `.vhd` `.vhdl` |
+| VHDL | library, use clauses | — | Entities, architectures, processes, procedures/functions and their calls, component and entity instantiations; members named by path (`top.rtl`) | `.vhd` `.vhdl` |
 | Assembly | — | — | x86 / ARM / RISC-V / MIPS: labels + `call`/`jmp`/`bl`/`jal` | `.s` `.S` `.asm` |
 | Kivy KV | KV → Python methods | — | `.kv` event bindings (`on_release: root.foo()`, indented suites, `app.root`) resolve into Python; indent-sensitive, vendored grammar | `.kv` |
 | QL | `import a.b.C` → `a/b/C.qll`, re-exported transitively; `as` aliases, `module M = N<…>` | declared variables (`Expr e`), `result`, casts (`x.(T)`, `(T)x`), `this`, `super`, `B.super` | CodeQL queries and libraries: classless, member and characteristic predicates, `newtype` branches, the `select` clause; names qualified by file and `module` (`DataFlow::Node::getType`); predicates overloaded by arity; an unqualified call is the innermost enclosing module's or class's; vendored upstream grammar | `.ql` `.qll` |
@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(12632 callables, 44121 edges, 13043 cross-file, 1963ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(12645 callables, 44165 edges, 13049 cross-file, 1983ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -799,6 +799,7 @@ flowchart LR
   N192["cgg_resolve::value_refs::prune_paren_less"]
   N193["cgg_resolve::value_refs::tag_reference_edges"]
   N194["cgg_walk::walk"]
+  N195["cgg_walk::gitignored_manifests"]
   N1 --> N0
   N3 --> N4
   N4 --> N24
@@ -877,6 +878,7 @@ flowchart LR
   N4 --> N78
   N4 --> N68
   N4 --> N194
+  N4 --> N195
   N4 --> N97
   N4 --> N83
   N4 --> N84
@@ -1087,37 +1089,50 @@ flowchart LR
   N5["cgg_walk::drop_cur_dirs"]
   N6["cgg_walk::portable_windows_str"]
   N7["cgg_walk::walk_one"]
-  N8["cgg_walk::as_typed"]
-  N9["cgg_walk::ExplicitIgnore::new"]
-  N10["cgg_walk::ExplicitIgnore::ignores"]
-  N11["cgg_walk::push_candidate"]
-  N12["cgg_walk::is_symlink_chain"]
-  N13["cgg_walk::classify_file"]
-  N14["cgg_walk::read_probe"]
-  N15["cgg_walk::minifiable_extension"]
-  N16["cgg_walk::has_min_dot_extension"]
-  N17["cgg_walk::average_line_len"]
-  N18["cgg_walk::builtin_reason"]
-  N19["cgg_walk::extract_err_path"]
-  N45["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
-  N13 --> N14
-  N13 --> N15
-  N13 --> N16
-  N13 --> N17
-  N19 -->|2x| N19
+  N8["cgg_walk::tree_walker"]
+  N9["cgg_walk::gitignored_manifests"]
+  N10["cgg_walk::gitignores_above"]
+  N11["cgg_walk::may_ignore"]
+  N12["cgg_walk::as_typed"]
+  N13["cgg_walk::ExplicitIgnore::new"]
+  N14["cgg_walk::ExplicitIgnore::ignores"]
+  N15["cgg_walk::push_candidate"]
+  N16["cgg_walk::is_symlink_chain"]
+  N17["cgg_walk::classify_file"]
+  N18["cgg_walk::read_probe"]
+  N19["cgg_walk::minifiable_extension"]
+  N20["cgg_walk::has_min_dot_extension"]
+  N21["cgg_walk::average_line_len"]
+  N22["cgg_walk::builtin_reason"]
+  N23["cgg_walk::extract_err_path"]
+  N51["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
+  N17 --> N18
+  N17 --> N19
+  N17 --> N20
+  N17 --> N21
   N2 --> N3
   N2 -->|2x| N4
   N2 --> N7
+  N23 -->|2x| N23
   N4 --> N6
   N6 --> N5
-  N7 --> N10
-  N7 -->|2x| N11
-  N7 --> N12
-  N7 -->|2x| N13
-  N7 --> N18
-  N7 --> N19
-  N7 -->|2x| N8
-  N7 --> N9
+  N7 -->|2x| N12
+  N7 -->|2x| N15
+  N7 --> N16
+  N7 -->|2x| N17
+  N7 --> N22
+  N7 --> N23
+  N7 --> N8
+  N8 --> N13
+  N8 -->|?| N14
+  N9 --> N10
+  N9 --> N11
+  N9 --> N12
+  N9 --> N16
+  N9 --> N22
+  N9 --> N3
+  N9 --> N4
+  N9 --> N8
 ```
 <!-- cgg:end:walk -->
 
@@ -1404,7 +1419,8 @@ different paths, or CI and a laptop, produce identical ids.
 Manifests above the root (`package.json`, `go.mod`, `Cargo.toml`, tsconfig,
 Deno and pubspec files) are read only up to the directory holding `.git`.
 A subdirectory scanned outside any repository is named by its own files
-alone. Inside the root, files that are ignored or symlinks are not read.
+alone. Inside the root, files that are ignored or symlinks are not read,
+except that these manifests are read when only a `.gitignore` names them.
 
 The same callable therefore keeps the same id across runs of the same
 tree, and adding, removing or editing an *unrelated* file no longer
@@ -1801,39 +1817,42 @@ cgg externals report — cgg.externals.v1
   `<dynamic>`. Dependency manifests are not read: a library appears here
   because the code calls or imports it.
 
-kinds      third-party, system, native, process, sql  (withheld: stdlib 163 · unattributed 228)
+kinds      third-party, system, native, process, sql  (withheld: stdlib 199 · unattributed 292)
 libraries  5 third-party
-sites      112 shown of 503 that leave the tree (high 23 · medium 87 · low 2)
+sites      135 shown of 626 that leave the tree (high 25 · medium 104 · low 6)
 
 ── coverage — what cgg could attribute, per language ─────────────────
   language      files  imports    sites attributed  forms
-  rust              1       17      503        55%  declares, use
+  rust              1       18      626        53%  declares, use
 
 ── third-party ─────────────────────────────────────────────────────────
-tempfile  rust · 1 import site(s) · 93 call site(s) · 20 caller(s)
+tempfile  rust · 1 import site(s) · 111 call site(s) · 21 caller(s)
   modules  tempfile::TempDir
-  symbols  TempDir::path ×68 · TempDir::new ×17 · TempDir::path(…)::join ×8
-  callers  cgg_walk::tests::parent_ignore_files_apply_below_the_root_only (crates/cgg-walk/src/lib.rs:1087) ×15
-           cgg_walk::tests::deny_list_reads_only_the_path_below_the_root (crates/cgg-walk/src/lib.rs:1033) ×11
-           cgg_walk::tests::gitignore_is_honored (crates/cgg-walk/src/lib.rs:864) ×7
-           cgg_walk::tests::ignore_file_anchors_at_its_directory_or_the_root (crates/cgg-walk/src/lib.rs:1120) ×6
-           cgg_walk::tests::allow_dir_leaves_every_other_denied_dir_deny (crates/cgg-walk/src/lib.rs:771) ×5
-           … 15 more caller(s)
+  symbols  TempDir::path ×83 · TempDir::new ×18 · TempDir::path(…)::join ×10
+  callers  cgg_walk::tests::gitignored_manifests_beside_walked_files (crates/cgg-walk/src/lib.rs:991) ×18
+           cgg_walk::tests::parent_ignore_files_apply_below_the_root_only (crates/cgg-walk/src/lib.rs:1252) ×15
+           cgg_walk::tests::deny_list_reads_only_the_path_below_the_root (crates/cgg-walk/src/lib.rs:1198) ×11
+           cgg_walk::tests::gitignore_is_honored (crates/cgg-walk/src/lib.rs:1029) ×7
+           cgg_walk::tests::ignore_file_anchors_at_its_directory_or_the_root (crates/cgg-walk/src/lib.rs:1285) ×6
+           … 16 more caller(s)
+  branch   <framework-entry>::test::cargo-test → cgg_walk::tests::gitignored_manifests_beside_walked_files → tempfile::TempDir::new
   branch   <framework-entry>::test::cargo-test → cgg_walk::tests::parent_ignore_files_apply_below_the_root_only → tempfile::TempDir::new
-  branch   <framework-entry>::test::cargo-test → cgg_walk::tests::deny_list_reads_only_the_path_below_the_root → tempfile::TempDir::new
-ignore  rust · 2 import site(s) · 16 call site(s) · 3 caller(s)
+ignore  rust · 2 import site(s) · 21 call site(s) · 6 caller(s)
   modules  ignore::Error, ignore::WalkBuilder, ignore::gitignore::Gitignore, ignore::gitignore::GitignoreBuilder
-  symbols  WalkBuilder::build ×1 · WalkBuilder::filter_entry ×1 · WalkBuilder::hidden ×1 · WalkBuilder::hidden(…)::git_ignore ×1 · WalkBuilder::hidden(…)::git_ignore(…)::git_global ×1 · WalkBuilder::hidden(…)::git_ignore(…)::git_global(…)::git_exclude ×1 · WalkBuilder::hidden(…)::git_ignore(…)::git_global(…)::git_exclude(…)::parents ×1 · WalkBuilder::hidden(…)::git_ignore(…)::git_global(…)::git_exclude(…)::parents(…)::follow_links ×1 · … 8 more
-  callers  cgg_walk::walk_one (crates/cgg-walk/src/lib.rs:315) ×11
-           cgg_walk::ExplicitIgnore::new (crates/cgg-walk/src/lib.rs:480) ×4
-           cgg_walk::ExplicitIgnore::ignores (crates/cgg-walk/src/lib.rs:503) ×1
-  branch   <framework-entry>::test::cargo-test → cgg_walk::tests::discovers_plain_files → cgg_walk::walk → cgg_walk::walk_one → ignore::WalkBuilder::new
-  branch   <framework-entry>::test::cargo-test → cgg_walk::tests::discovers_plain_files → cgg_walk::walk → cgg_walk::walk_one → cgg_walk::ExplicitIgnore::new → ignore::gitignore::GitignoreBuilder::new
+  symbols  WalkBuilder::build ×2 · WalkBuilder::sort_by_file_path ×2 · gitignore::GitignoreBuilder::build ×2 · gitignore::GitignoreBuilder::new ×2 · WalkBuilder::filter_entry ×1 · WalkBuilder::hidden ×1 · WalkBuilder::hidden(…)::git_ignore ×1 · WalkBuilder::hidden(…)::git_ignore(…)::git_global ×1 · … 9 more
+  callers  cgg_walk::tree_walker (crates/cgg-walk/src/lib.rs:443) ×9
+           cgg_walk::ExplicitIgnore::new (crates/cgg-walk/src/lib.rs:605) ×4
+           cgg_walk::may_ignore (crates/cgg-walk/src/lib.rs:563) ×3
+           cgg_walk::gitignored_manifests (crates/cgg-walk/src/lib.rs:482) ×2
+           cgg_walk::walk_one (crates/cgg-walk/src/lib.rs:316) ×2
+           … 1 more caller(s)
+  branch   <framework-entry>::test::cargo-test → cgg_walk::tests::discovers_plain_files → cgg_walk::walk → cgg_walk::walk_one → cgg_walk::tree_walker → ignore::WalkBuilder::new
+  branch   <framework-entry>::test::cargo-test → cgg_walk::tests::discovers_plain_files → cgg_walk::walk → cgg_walk::walk_one → cgg_walk::tree_walker → cgg_walk::ExplicitIgnore::new → ignore::gitignore::GitignoreBuilder::new
 cgg_core  rust · 1 import site(s) · 3 call site(s) · 2 caller(s)
   modules  cgg_core::audit::SkipReason
   symbols  audit::SkipReason::ParseError ×2 · audit::SkipReason::Builtin ×1
-  callers  cgg_walk::walk_one (crates/cgg-walk/src/lib.rs:315) ×2
-           cgg_walk::builtin_reason (crates/cgg-walk/src/lib.rs:625) ×1
+  callers  cgg_walk::walk_one (crates/cgg-walk/src/lib.rs:316) ×2
+           cgg_walk::builtin_reason (crates/cgg-walk/src/lib.rs:750) ×1
   branch   <framework-entry>::test::cargo-test → cgg_walk::tests::discovers_plain_files → cgg_walk::walk → cgg_walk::walk_one → cgg_core::audit::SkipReason::ParseError
   branch   <framework-entry>::test::cargo-test → cgg_walk::tests::discovers_plain_files → cgg_walk::walk → cgg_walk::walk_one → cgg_walk::builtin_reason → cgg_core::audit::SkipReason::Builtin
 anyhow  rust · 2 import site(s) · 0 call site(s) · 0 caller(s)
@@ -2065,8 +2084,9 @@ cgg ./src --exclude-partial '<framework-entry>::lifecycle::'
 ### What is recognised
 
 Entry points are recognised through six shapes plus a variant of B,
-gated on the framework's import actually being present — without that
-gate, every decorator named `route` in every codebase would become attack
+gated on evidence that the file or project uses the framework: an import,
+a path that names it, a C# project's `<Using>` items, a `Gemfile`. Without
+that gate, every decorator named `route` in every codebase would become attack
 surface.
 
 | shape | example | frameworks |
@@ -2358,7 +2378,7 @@ therefore exercise nothing:
 | [crates.io](https://github.com/rust-lang/crates.io) | Axum | 70 `network` |
 | [Ultralytics](https://github.com/ultralytics/ultralytics) | PyTorch | 159 `lifecycle` (root-marked, no nodes) |
 
-Measured before 0.19.0; these are not 0.21.0 figures. 0.19.0 changed
+Measured before 0.19.0; these are not 0.22.0 figures. 0.19.0 changed
 entry matching for several rules: Django's `register` verb takes only DRF
 `router.register`, and a registered call is entered as a factory only
 when it returns a function (NetBox's `get_model_urls` is no longer an
@@ -2367,7 +2387,9 @@ per file, a route-less entry merges into a routed entry of its own
 framework on the same handler, and entries are named by their full route.
 The NetBox and PhotoPrism rows are known to have moved in 0.21.0 (149 of
 PhotoPrism's 150 Chi `network` entries in 0.20.2 were Gin handlers entered
-twice); the table has not been regenerated.
+twice). 0.22.0 changed it once more: Rails routes are expanded from
+`config/routes.rb`, entered only for actions a controller defines, and
+routes carry their full mount path. The table has not been regenerated.
 
 Those numbers are what cgg could see, not what exists. crates.io
 registers most handlers through `.routes(routes!(…))`, a proc-macro cgg
@@ -2607,6 +2629,9 @@ Callables, edges and cross-file measured with cgg 0.17.1 on 2026-12-09;
 `Time` measured with cgg 0.17.0 on 2026-12-08, default `--jobs` (the
 0.17.1 run shared the machine with other jobs, so its times were not
 kept; the paired release comparison puts 0.17.1 at +2.0% over 0.17.0).
+**The table has not been regenerated for 0.22.0, which changes default
+graphs in most languages**: on the whole UVVM repository (VHDL) edges go
+from 896 to 41,138, and on Alamofire from 9,700 to 7,517.
 
 | Project | Language | Callables | Edges | Cross-file | Time |
 | ------- | -------- | --------- | ----- | ---------- | ---- |
@@ -2798,7 +2823,7 @@ know](#adding-a-framework-cgg-does-not-know).
   Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP, Ruby, Solidity, Apex and
   QL, Objective-C superclasses, protocols and categories, Go interfaces
   (satisfied structurally) and Clojure protocols and multimethods; does not
-  handle generics or fully dynamic typing, with two exceptions:
+  handle generics or fully dynamic typing in general. What it does read:
   TypeScript computed types on function locals and `this.` fields
   (`ReturnType<typeof f>`, `InstanceType<typeof C>`, `Awaited<…>`;
   `Promise<T>` is `T` only when awaited), read as what they name, and a

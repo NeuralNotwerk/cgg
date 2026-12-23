@@ -47,6 +47,7 @@
 use anyhow::{Context, Result};
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -342,25 +343,7 @@ fn walk_one(
     // path keeps its drive form instead of a `\\?\` verbatim one.
     let abs_root =
         std::path::absolute(display_root).unwrap_or_else(|_| display_root.to_path_buf());
-    let mut builder = WalkBuilder::new(&abs_root);
-    builder
-        .hidden(false)
-        .git_ignore(true)
-        .git_global(false)
-        .git_exclude(true)
-        .parents(true)
-        .follow_links(cfg.follow_symlinks)
-        .add_custom_ignore_filename(".cggignore");
-
-    if let Some(extra) = &cfg.extra_ignore_file {
-        let explicit = ExplicitIgnore::new(extra, &abs_root, canonical_root);
-        let root = abs_root.clone();
-        builder.filter_entry(move |e| {
-            let rel = e.path().strip_prefix(&root).unwrap_or(e.path());
-            let is_dir = e.file_type().is_some_and(|t| t.is_dir());
-            !explicit.ignores(rel, is_dir)
-        });
-    }
+    let mut builder = tree_walker(&abs_root, canonical_root, cfg, None);
 
     // Sort, or the graph depends on readdir order.
     //
@@ -449,6 +432,148 @@ fn walk_one(
     }
 
     Ok(())
+}
+
+/// Which entries a walk visits: the path, and whether it is a directory.
+type Accept = Box<dyn Fn(&Path, bool) -> bool + Send + Sync>;
+
+/// The walker of one directory root. With `only`, git's ignore files are not
+/// read and just the entries `only` accepts are visited; every other rule
+/// stands.
+fn tree_walker(
+    abs_root: &Path,
+    canonical_root: &Path,
+    cfg: &WalkConfig,
+    only: Option<Accept>,
+) -> WalkBuilder {
+    let mut builder = WalkBuilder::new(abs_root);
+    builder
+        .hidden(false)
+        .git_ignore(only.is_none())
+        .git_global(false)
+        .git_exclude(only.is_none())
+        .parents(true)
+        .follow_links(cfg.follow_symlinks)
+        .add_custom_ignore_filename(".cggignore");
+    let explicit = cfg
+        .extra_ignore_file
+        .as_ref()
+        .map(|extra| ExplicitIgnore::new(extra, abs_root, canonical_root));
+    if explicit.is_some() || only.is_some() {
+        let root = abs_root.to_path_buf();
+        builder.filter_entry(move |e| {
+            let rel = e.path().strip_prefix(&root).unwrap_or(e.path());
+            let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+            explicit.as_ref().is_none_or(|x| !x.ignores(rel, is_dir))
+                && only.as_ref().is_none_or(|accept| accept(e.path(), is_dir))
+        });
+    }
+    builder
+}
+
+/// The files called one of `names` that only git's ignore files kept out of
+/// `walked`, in the directories that hold (or lead to) a walked file.
+///
+/// `.gitignore` says what git does not add by itself; a manifest matched
+/// by it can be committed all the same (`**/package.json` beside a build
+/// that writes others), and it names the package of the sources around it.
+/// `.cggignore`, `.ignore`, `--ignore-file`, the deny list and the symlink
+/// rule still hold.
+pub fn gitignored_manifests(
+    cfg: &WalkConfig,
+    walked: &WalkOutcome,
+    names: &[&str],
+) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for root in &cfg.roots {
+        let display_root = walk_root(root);
+        if display_root.is_file() {
+            continue;
+        }
+        let canonical_root = fs::canonicalize(root)
+            .with_context(|| format!("canonicalizing input path {}", root.display()))?;
+        let abs_root =
+            std::path::absolute(&display_root).unwrap_or_else(|_| display_root.clone());
+        let files: HashSet<PathBuf> = walked
+            .candidates
+            .iter()
+            .filter_map(|c| std::path::absolute(&c.path).ok())
+            .filter(|p| p.starts_with(&abs_root))
+            .collect();
+        let own = files
+            .iter()
+            .filter(|p| p.file_name().is_some_and(|n| n == ".gitignore"))
+            .cloned();
+        if !own
+            .chain(gitignores_above(&abs_root))
+            .any(|f| may_ignore(&f, names))
+        {
+            continue;
+        }
+        let mut dirs: HashSet<PathBuf> = HashSet::new();
+        for f in &files {
+            for d in f.ancestors().skip(1) {
+                if !d.starts_with(&abs_root) || !dirs.insert(d.to_path_buf()) {
+                    break;
+                }
+            }
+        }
+        let wanted: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let accept: Accept = Box::new(move |path, is_dir| {
+            if is_dir {
+                dirs.contains(path)
+            } else {
+                path.file_name()
+                    .is_some_and(|n| wanted.iter().any(|w| n == w.as_str()))
+            }
+        });
+        let mut builder = tree_walker(&abs_root, &canonical_root, cfg, Some(accept));
+        builder.sort_by_file_path(Path::cmp);
+        for entry in builder.build().flatten() {
+            let path = entry.path();
+            let below_root = path.strip_prefix(&abs_root).unwrap_or(path);
+            if entry.file_type().is_some_and(|t| t.is_file())
+                && !files.contains(path)
+                && !is_symlink_chain(path)
+                && builtin_reason(below_root, &cfg.allow_dirs).is_none()
+            {
+                out.push(portable_path(&as_typed(path, &abs_root, &display_root)));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The `.gitignore` files above `dir`, up to its repository's root.
+fn gitignores_above(dir: &Path) -> Vec<PathBuf> {
+    let above: Vec<&Path> = dir.ancestors().collect();
+    let Some(repo) = above.iter().position(|d| d.join(".git").exists()) else {
+        return Vec::new();
+    };
+    above[..=repo]
+        .iter()
+        .skip(1)
+        .map(|d| d.join(".gitignore"))
+        .filter(|f| f.is_file())
+        .collect()
+}
+
+/// Whether a line of the ignore file `path` can match a file called one of
+/// `names`, judged by the line's last segment.
+fn may_ignore(path: &Path, names: &[&str]) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let mut b = ignore::gitignore::GitignoreBuilder::new("");
+    for line in text.lines().map(str::trim) {
+        if line.starts_with(['#', '!']) || line.ends_with('/') {
+            continue;
+        }
+        let last = line.rsplit('/').next().unwrap_or(line);
+        let _ = b.add_line(None, last);
+    }
+    b.build()
+        .is_ok_and(|m| names.iter().any(|n| m.matched(n, false).is_ignore()))
 }
 
 /// `walked` (a path under `abs_root`) as the root was typed:
@@ -858,6 +983,46 @@ mod tests {
         // Note: `.cggignore` itself is currently emitted as a
         // candidate because it isn't a source extension — the
         // language detector (Task 3) handles unknown-extension skips.
+    }
+
+    /// A manifest a `.gitignore` matches is found again beside walked
+    /// sources only, and never past the user's own ignore files.
+    #[test]
+    fn gitignored_manifests_beside_walked_files() {
+        let tmp = TempDir::new().unwrap();
+        fs::create_dir(tmp.path().join(".git")).unwrap();
+        write(tmp.path(), "a/.gitignore", b"**/package.json\nout/\n");
+        write(tmp.path(), "a/package.json", b"{}");
+        write(tmp.path(), "a/other.json", b"{}");
+        write(tmp.path(), "a/src/x.ts", b"x\n");
+        write(tmp.path(), "a/out/package.json", b"{}");
+        write(tmp.path(), "a/node_modules/m/package.json", b"{}");
+        write(tmp.path(), "a/mine/y.ts", b"y\n");
+        write(tmp.path(), "a/mine/package.json", b"{}");
+        write(tmp.path(), "a/mine/.cggignore", b"package.json\n");
+        let find = |root: PathBuf| {
+            let cfg = WalkConfig {
+                roots: vec![root],
+                ..Default::default()
+            };
+            let walked = walk(&cfg).unwrap();
+            assert!(
+                !walked
+                    .candidates
+                    .iter()
+                    .any(|c| c.path.ends_with("package.json"))
+            );
+            gitignored_manifests(&cfg, &walked, &["package.json"]).unwrap()
+        };
+        let want = [portable_path(&tmp.path().join("a/package.json"))];
+        assert_eq!(find(tmp.path().to_path_buf()), want);
+        assert_eq!(find(tmp.path().join("a")), want);
+        // Nothing can match a manifest: no second walk, no result.
+        write(tmp.path(), "a/.gitignore", b"*.log\n!package.json\ndist/\n");
+        assert!(!may_ignore(
+            &tmp.path().join("a/.gitignore"),
+            &["package.json"]
+        ));
     }
 
     #[test]

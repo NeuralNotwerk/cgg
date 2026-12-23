@@ -305,6 +305,57 @@ public class Life : IAsyncLifetime { public Task InitializeAsync() => null; }
     );
 }
 
+/// `[Test]` is NUnit's beside a class `Test<T>` in scope: only an attribute
+/// can be written as one. The tree's own `Test : Attribute` still wins.
+#[test]
+fn a_plain_class_named_like_the_attribute() {
+    let file = |ns: &str| {
+        format!(
+            "using NUnit.Framework;\nusing {ns}.Objects;\nnamespace {ns}.Cases {{\n\
+             public class C {{ [Test] public void A() {{ }} }} }}\n"
+        )
+    };
+    check(
+        &[
+            ("a/C.cs", &file("Plain")),
+            (
+                "a/Test.cs",
+                "namespace Plain.Objects { public abstract class Test<T> { public abstract T X(); } }\n",
+            ),
+            ("b/C.cs", &file("Own")),
+            (
+                "b/Test.cs",
+                "using System;\nnamespace Own.Objects { public class Test : Attribute { } }\n",
+            ),
+        ],
+        &["test::nunit-runner -> Plain.Cases.C.A"],
+        &[],
+        &[],
+    );
+}
+
+/// `Controller<T> : Controller` names an outside `Controller`, so the bare
+/// name still means the framework's; beside a `Controller` of the tree's
+/// own it does not.
+#[test]
+fn a_generic_class_beside_the_frameworks() {
+    let file = "using Microsoft.AspNetCore.Mvc;\nnamespace Web {\n\
+         public abstract class Controller<T> : Controller { }\n\
+         public class HomeController : Controller { public int Index() => 1; }\n\
+         public class ItemController : Controller<int> { public int List() => 1; } }\n";
+    check(
+        &[("C.cs", file)],
+        &[
+            "network::aspnet-mvc::Web.HomeController.Index -> Web.HomeController.Index",
+            "network::aspnet-mvc::Web.ItemController.List -> Web.ItemController.List",
+        ],
+        &[],
+        &[],
+    );
+    let own = "namespace Web { public class Controller { } }\n";
+    check(&[("C.cs", file), ("B.cs", own)], &[], &[], &[]);
+}
+
 /// `[TestFixtureSource]` on the class, data points, Unity's and Avalonia's
 /// test attributes.
 #[test]

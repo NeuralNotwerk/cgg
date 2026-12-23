@@ -947,13 +947,53 @@ Compatibility).
 - **Scans outside a git repository.** A subdirectory or single file scanned
   outside any git repository no longer takes names from manifests or
   `__init__.py` files above it, so its qualified names and ids can change.
-  Manifests, markup and `__init__.py` files that are ignored or symlinks
-  count as absent. A plain `.h` scanned on its own is read as C even with a
-  C++ sibling.
+  Markup and `__init__.py` files that are ignored or symlinks count as
+  absent, and so do manifests, except those only a `.gitignore` names: they
+  may be committed all the same. A plain `.h` scanned on its own is read as C
+  even with a C++ sibling.
 
 ### Performance
 
-PERFORMANCE_TBD
+Release comparison against v0.21.0 (`scripts/compare-release.py`, all 500
+corpus repos, `--jobs 1`; 0.21.0's timings read from the cache its release
+left, only 0.22.0 timed, on a host also serving a local model):
+**635.9 s → 715.5 s (+12.5%), median per-repo delta +12.2%**, 48 repos
+faster. Graphs hold 1.3% more callables, 3.6% more edges and 3.8% fewer
+unresolved calls, and `--dead-code` lists 3.9% fewer findings.
+
+**This release is slower almost everywhere, not only where it finds
+more.** The 90 repos whose edges grew by over 5% take 19.1% longer; the 389
+whose edges moved by 5% or less still take 11.5% longer. No single cause is
+left: the scope lookups, base classes, value copies and object namespaces
+each cost 1–6% of the languages they read. By language, TypeScript, Python,
+Java, Go and Groovy pay most (+24% to +28% on their reference repos); Rust,
+C, SQL and Haskell pay little (−1% to +4%).
+
+18 repos are past the max(10%, 1 s) runway. Largest: app-trailblaze-koog
+(4.0 → 5.9 s) and app-wordpress-android (3.7 → 5.3 s), both Kotlin, where
+operators and infix calls are now recorded and typed; groovy-gradle (14.1 →
+17.5 s, 11% more edges); dart-flutter (13.1 → 15.6 s); app-rn-expensify
+(10.6 → 12.4 s, 17% more callables); ql-codeql (25.9 → 30.4 s); and
+scala-spark (16.3 → 19.0 s).
+
+The comparison caught costs that bought nothing and three graph regressions
+of this release's own work. All are fixed, and none was in a published
+version:
+
+- **Time.** Removing duplicate base classes was quadratic (app-saleor-celery
+  14.1 s, now 4.2 s; 0.21.0: 3.4 s), router mounts scanned the whole tree
+  per file, an HTTP check compiled two regular expressions per call, and
+  Dart exports were walked once per type name.
+- **Edges.** A committed `package.json` that a `.gitignore` also matches was
+  not read (4,300 calls in zod); `[Test]` was taken for an unrelated class
+  `Test<T>` and a base `Controller` for the project's own `Controller<T>`
+  (1,862 NUnit entries in Newtonsoft.Json); and `use utils::x;` in a Rust
+  integration test lost its module (43 calls in bat).
+
+The corpus total was timed before those three edge fixes. Paired runs over
+11 repos put their cost at +0.2%. Every corpus repo they can reach was
+compared with and without them: 80 of 85 comparisons are identical, and the
+other five gain the edges named here or bind them more exactly.
 
 ## [0.21.0] - 2026-12-22
 

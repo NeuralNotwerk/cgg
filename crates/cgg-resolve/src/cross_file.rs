@@ -1722,8 +1722,11 @@ pub(crate) fn rewrite_rust_use_path(
 /// Rust 2018 uniform paths: in a module that declares `mod expand;`,
 /// `use expand::run;` and `pub use expand::run;` name the child module,
 /// `<own module>::expand::run` — the qualified name the definition
-/// carries; `use expand as e;` names the module itself. `None` when the path's head is a crate root (an external or
-/// workspace crate, which wins) or names no child module of `own_module`.
+/// carries; `use expand as e;` names the module itself. A file directly in
+/// `tests/`, `benches/` or `examples/` is a crate root, whose `mod utils;`
+/// is the file beside it: `app::tests::it` finds `app::tests::utils`.
+/// `None` when the path's head is a crate root (an external or workspace
+/// crate, which wins) or names no such module.
 fn rust_child_module_path(
     path: &str,
     own_module: &str,
@@ -1733,10 +1736,19 @@ fn rust_child_module_path(
     if own_module.is_empty() || head.is_empty() || vocab.crate_roots.contains(head) {
         return None;
     }
-    vocab
-        .module_paths
-        .contains(&format!("{own_module}::{head}"))
-        .then(|| format!("{own_module}::{path}"))
+    let beside = own_module
+        .rsplit_once("::")
+        .map(|(dir, _)| dir)
+        .filter(|d| {
+            matches!(
+                d.split_once("::"),
+                Some((_, "tests" | "benches" | "examples"))
+            )
+        });
+    std::iter::once(own_module)
+        .chain(beside)
+        .find(|m| vocab.module_paths.contains(&format!("{m}::{head}")))
+        .map(|m| format!("{m}::{path}"))
 }
 
 /// C#: the types of files with a file-scoped `namespace N;`, whose

@@ -341,8 +341,19 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // a package manifest, markup beside a code-behind) reads only one the
     // walk admitted, under a root; above it, only the manifests that name
     // a subdirectory's package (`cgg_lang::tree_files`).
+    // Under a root a manifest git ignores is read too: it may be committed.
+    let manifests = cgg_walk::gitignored_manifests(
+        &cfg,
+        &outcome,
+        &cgg_lang::tree_files::ANCESTOR_MANIFESTS,
+    )
+    .context("looking for ignored manifests")?;
     let tree_files = cgg_lang::TreeFiles::new(
-        outcome.candidates.iter().map(|c| c.path.clone()),
+        outcome
+            .candidates
+            .iter()
+            .map(|c| c.path.clone())
+            .chain(manifests),
         &opts.paths,
     );
     let extract_ctx = extract_ctx.with_tree_files(&tree_files);
