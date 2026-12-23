@@ -104,7 +104,7 @@ Not supported or partial:
 - **`heads.rs` (`WorkspaceVocab`/`FileHeads`) has no Ruby arm**, so Ruby gets no `external-module` refusal from the import table. `grep -n ruby crates/cgg-resolve/src/heads.rs` finds nothing.
 - **`modules.rs` (`ModuleIndex`) has no Ruby support**, so there is no `not-in-imported-module` refusal. CHANGELOG line 1350 lists "Ruby `require`" as not covered by WS14.
 - **`libscope.rs`** has no Ruby support.
-- **`FileFacts::packages`** is never written. There is no Gemfile or gemspec manifest reading: `manifest.rs` is not used by `ruby.rs`.
+- **`FileFacts::packages`** is never written. The gems a `Gemfile`, `gems.rb` or gemspec declares are read (`rails_routes::gems`) as framework evidence only.
 - **`load 'x.rb'`, `autoload :X, 'x'`, `Bundler.require` and `require` with a non-literal argument** are not import records. Only the receiver-less literal `require`/`require_relative` is (`ruby.rs:360`). The padrino `gap` text notes the `Bundler.require` consequence.
 - **Zeitwerk constant-to-file mapping** is not modelled.
 - **No aliases or re-exports**: `ImportRecord::alias` is always empty (`ruby.rs:375`).
@@ -193,14 +193,14 @@ Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "ruby"` 
 | `sinatra` | network | import `sinatra`; registrars `get post put patch delete options head`. The trailing `do … end` block becomes a `handler_at_<line>` closure (`ruby.rs:416-478`, `registrar.rs:238-247`). | yes |
 | `grape` | network | import `grape`; registrars `get post put patch delete route` | yes |
 | `sidekiq` | queue | import `sidekiq` or paths `app/workers/`, `app/jobs/`. Base types `Sidekiq::Job`, `Sidekiq::Worker`, `ApplicationJob`, `ActiveJob::Base` (an `include` counts as a base), method `perform`. | yes |
-| `hanami` | network | import `hanami`; no matchers (gap text only) | yes, but enumerates nothing |
-| `roda` | network | import `roda`; no matchers (gap) | yes, but enumerates nothing |
-| `padrino` | network | imports `padrino*`, path `config/apps.rb`; no matchers (gap) | yes, but enumerates nothing |
-| `rake` | cli | import `rake`; no matchers (gap) | yes, but enumerates nothing |
+| `hanami` | network | gem or import `hanami`; `handle` of a `Hanami::Action` subclass, `call` of a class including it | enumerates, without a path |
+| `roda` | network | gem or import `roda`; the `route` block and the matcher blocks in its file | enumerates, with the full path |
+| `padrino` | network | gem or import `padrino*`, path `config/apps.rb`; `get`/`post`/… blocks inside `controllers` | enumerates, with the full path |
+| `rake` | cli | Rakefile, `.rake` file or import `rake`; `task`/`multitask` blocks | enumerates (`task("db:seed")`) |
 | `aws-lambda` | network | imports `aws_lambda_ric`, `aws-xray-sdk`, `aws-sdk-*` (9 listed); method `lambda_handler`. Since 0.15.0 handlers named in SAM/CloudFormation/`serverless.yml` with a `ruby*` runtime bind `file.method` as `aws-sam`/`aws-cloudformation`/`serverless` entries (`frameworks::deploy`) | yes |
 | `gcp-functions` | network | import `functions_framework`; registrars `http`, `cloud_event`, `typed` (inline block handler) | yes |
 | `minitest` | test | see section 11 | yes |
-| `rspec` | test | gap only | — |
+| `rspec` | test | spec files; example, hook, `let` and `subject` blocks | enumerates |
 | `rails-callbacks` | lifecycle | imports `rails`, `active_record`, `activesupport`, `active_job`, …; 37 registrars (`before_save`, `after_commit`, `before_action`, `around_perform`, `rescue_from`, …), `string_targets: true`, so the symbol arguments name the handler | no (root mark only) |
 | `actioncable` | network | imports `rails`, `action_cable`, `actioncable`, `actionpack`; base types `ApplicationCable::Channel`, `ActionCable::Channel::Base`, `ApplicationCable::Connection`, `ActionCable::Connection::Base`; no methods, so every member matches | yes |
 | `rack` | network | import `rack`; no matchers (gap: `call(env)` is too common, and `config.ru` is not parsed) | no |
@@ -228,12 +228,12 @@ Helper tables: `member_sources_for`, `signature_methods_for`, `container_attribu
 
 Not supported or partial:
 
-- **`resources :users`** is not expanded to the seven RESTful actions. The symbol produces only a value-ref record (fixture `rails`, `users` value-ref-no-enclosing). `UsersController::create` was rooted only by base type.
+- **`resources`/`resource`** are expanded to the actions the controller defines (`plugins/rails_routes.rs`, `frameworks/routes.rs`), with `only:`, `except:`, nesting, `namespace`, `scope`, `concern`, `member` and `collection`. A route reads `verb("path")`.
 - **`on: :create` false root mark.** The `rails-callbacks` `string_targets` option captured `on: :create` inside `after_commit :notify, on: :create` as a handler. With that file present, `UsersController::create` became a `rails-callbacks` root mark and lost its `rails` entry node (fixture `rails` vs `rails2`). The mechanism is inferred from the root-mark count, and the exact code path is **unverified**.
 - **Detection is per project, not per file.** In fixture `fw`, `sinatra` and `grape` each claimed the other's handlers (`sinatra::API::handler_at_4`, `grape::get('/hi')`), so every handler got two entry nodes.
 - **`actioncable`** fires on `< ApplicationCable::Channel` alone since 0.14.0, because a base written namespace-qualified exactly as a rule base is detection evidence by itself (`declares_qualified_base`; fixture `matrix-audit/fx-E/ruby/rails`, no `require`: `<framework-entry>::network::actioncable::ChatChannel::subscribed` and `::speak`). A channel deriving from an unqualified local base still needs a `rails`/`action_cable` require.
 - **Grape `get :status do`**: the route is a symbol, so the entry is named after the qn (`API::handler_at_4`), not the route.
-- **Rails `controllers` DSL, Rails engines and `draw(:file)` route splitting, Hanami, Roda, Padrino, Rake tasks, Puma hooks, Rack `call(env)` and the Sidekiq server lifecycle** are listed only as gaps (see the `gap` strings).
+- **Rack `call(env)`, Puma hooks and the Sidekiq server lifecycle** are listed only as gaps (see the `gap` strings).
 
 ## 11. Test harness entries
 
@@ -247,7 +247,7 @@ Supported:
 
 Not supported:
 
-- **RSpec**: `it`/`describe`/`let`/`before` blocks are not enumerated. Only the `gap` text is reported (fixture `fw`: "seen, no rules").
+- **RSpec and Minitest blocks** (`it`, `let`, `before`, `test "x" do`) are entered in test files. A call in one that only its name ties to a method draws no edge; the dead-code pass credits its candidates.
 - **ActiveSupport `test "name" do … end` DSL** blocks are anonymous. Their calls are attributed to no callable, and the methods they call are kept live only by the class-member root mark (fixture `p7`).
 - **Cucumber step definitions, Minitest::Spec `it` blocks and benchmark-ips**: no rules.
 
@@ -339,7 +339,7 @@ Bugs and gaps found while cataloguing (fixtures in the scratch directory):
 6. **A top-level paren-less call does not root its target** (`tl`).
 7. **Redefinitions and conditional defs bind to every copy** (`p8`).
 8. **`&:sym` is not a value reference** (`p4`); `method(:x)` and `&method(:x)` are since WS26.
-9. **Framework issues**: detection is per project, so Sinatra and Grape cross-claim each other's handlers (`fw`); `on: :create` mis-roots `create` (`rails`); `resources` is not expanded; RSpec, Rake, Hanami, Roda, Rack and the Sidekiq lifecycle have gap text only.
+9. **Framework issues**: detection is per project, so Sinatra and Grape cross-claim each other's handlers (`fw`); `on: :create` mis-roots `create` (`rails`); Rack and the Sidekiq lifecycle have gap text only.
 10. **Not detected**: `.rbw` files (`det`).
 
 ## Summary scorecard
@@ -355,8 +355,8 @@ Bugs and gaps found while cataloguing (fixtures in the scratch directory):
 | 07 Scoping & shadowing | partial | plugin-side local tracking per Ruby's rule; no `FileFacts::locals` or lexical narrowing |
 | 08 Macros & codegen | none | metaprogramming (define_method, attr_*, Struct.new) not modelled |
 | 09 FFI & cross-language | partial | proto rpc → Ruby service links; gRPC/HTTP/ActiveJob/ActionCable client→server `dispatch` links; ERB/HAML helper and partial links; no C-ext/ffi-gem/magnus links |
-| 10 Frameworks | partial | rails, sinatra, grape, sidekiq, rails-callbacks, actioncable, aws-lambda, gcp, graphql-ruby, thor, ruby-llm and mcp-ruby (tool) enumerate; ar-migration, pundit, validators, view-component and serializers root-mark; 8 of 26 rules are gap-only; per-project detection cross-claims |
-| 11 Test harness | partial | minitest by base type plus `test_` names and class-member roots; RSpec and the `test "x" do` DSL are not enumerated |
+| 10 Frameworks | partial | rails, hanami, roda, padrino, rake, sinatra, grape, sidekiq, rails-callbacks, actioncable, aws-lambda, gcp, graphql-ruby, thor, ruby-llm and mcp-ruby (tool) enumerate; ar-migration, pundit, validators, view-component and serializers root-mark; some rules are gap-only; per-project detection cross-claims |
+| 11 Test harness | partial | minitest by base type, `test_` names and declarative blocks; RSpec example, hook and `let` blocks |
 | 12 Dead-code | minimal | degraded class (medium max), no visibility or exports; view bodies rooted (0.15.0); top-level paren-less calls don't root |
 | 13 Builtins & stdlib | full | 792-name `ruby.txt` plus `CONSTRUCTING_METHODS` `new` |
 | 14 Confidence | partial | high paths exist |

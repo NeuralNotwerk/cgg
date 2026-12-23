@@ -125,9 +125,9 @@ The counts are enumerating rules / all rules, read from the 900 `RuleSpec` block
 | rust | 30 / 44 | kani, cargo-test, cargo-bench, criterion(gap) |
 | php | 23 / 31 | phpunit, pest |
 | cpp | 25 / 27 | ztest, qtest, boost-test, gtest, gtest-fixture, libfuzzer, cpp-test-macros(gap) |
-| ruby | 18 / 26 | minitest, rspec(gap) |
+| ruby | 18 / 26 | minitest, rspec |
 | fsharp | 21 / 26 | expecto(gap), fsharp-nunit, reqnroll |
-| swift | 19 / 22 | xctest, swift-testing(gap) |
+| swift | 19 / 22 | xctest, swift-testing |
 | scala | 9 / 18 | scalatest(gap), specs2(gap), zio-test |
 | c | 13 / 14 | ztest, libfuzzer |
 | elixir | 14 / 14 | none |

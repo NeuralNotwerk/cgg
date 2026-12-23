@@ -110,7 +110,7 @@ Supported shapes:
   - Recorded on `init` defs since WS21.
   - A type with no methods records no bases anywhere (§06).
 - **Visibility**: never recorded. `visibility: String::new()` (swift.rs:113, 178, 206). JSON `vis=None` for `public`, `private` and `internal` alike (f3: `publicApi`, `privateDead`).
-- **Attributes**: not recorded. The only tags written are `abstract` on protocol requirements, `synthetic` on registrar closures and, since WS20, `override` (`attrs::with_override_marker`, swift.rs:120, 270; test `override_modifier_is_recorded`, swift.rs:607). `@objc`, `@IBAction`, `@main`, `@Test`, `@MainActor`, `@_cdecl` are all invisible (f3: `VC.tapped`, `VC.pressed`, `MainApp.main` all `attrs=`; 0.13.3 fixture `lang-docs/swift/f2`: `Ext.customHook[override]`, `VC.tapped` with no `@objc`).
+- **Attributes**: recorded as written on functions and initializers (`@Test`, `@IBAction`, `@_cdecl("x")`; `swift.rs::swift_attributes`), and on types as `AttributedContainer`s. Tags added are `abstract` on protocol requirements, `synthetic` on registrar closures and `override` (`attrs::with_override_marker`). Attributes on properties are not recorded.
 - **Signature hint**: `extract_signature` of the node text (swift.rs:112, 177, 205). This is the text the resolver reads for parameter types and return types.
 
 Not supported:
@@ -310,13 +310,14 @@ All 22 framework rules whose `language` is `"swift"` (line numbers at 0.15.1). T
 
 | rule id | kind | detect (imports) | trigger | status |
 | --- | --- | --- | --- | --- |
-| `aws-lambda` | network | `AWSLambdaRuntime`, `AWSLambdaEvents` | `methods: ["handle"]`; `registrars: ["Lambda.run"]`; `node: true` | **works**: f9 minted `<framework-entry>::network::aws-lambda::H.handle`, and integration test `aws-lambda/swift`. Since WS24 a closure handed to `Lambda.run` is bound too (0.13.3 fixture `lang-docs/swift/f3`, §03); `MainActor.run { … }` mints nothing. The gap text no longer claims Swift records no supertypes. |
+| `aws-lambda` | network | `AWSLambdaRuntime`, `AWSLambdaEvents` | `handle` of a type conforming to a runtime handler protocol; registrars `Lambda.run`, `LambdaRuntime`, `LambdaManagedRuntime`; `node: true` | **works** for runtime 1.x and 2.x (`frameworks_mobile.rs`). |
 | `uikit-lifecycle` | lifecycle | `UIKit`, `AppKit`, `Cocoa`, `WatchKit` | `methods`: 26 names (`viewDidLoad`, `loadView`, `viewWillAppear`, …, `layoutSubviews`, `touchesBegan`, `awakeWithContext`); `node: false` (root marks only) | works. The match is by method name in any type of a file importing UIKit/…, so f9 `class NotAVC` with no base still had `viewDidLoad` and `layoutSubviews` rooted (`uikit-lifecycle:base-type`). |
 | `uikit-appdelegate` | lifecycle | same | `methods`: `application`, `applicationDidFinishLaunching`, … `didDiscardSceneSessions` (19 names); `node: false` | works (f9: `AppDelegate.application`, `AppDelegate.applicationWillTerminate` rooted). |
 | `cocoa-delegate` | lifecycle | `Foundation`, `UIKit`, `AppKit`, `Cocoa`, `WatchKit`, `WebKit` | `methods`: `urlSession`, `tableView`, `collectionView`, …, `observeValue` (22 names); `node: false` | works (f3: `VC.tableView` rooted). Because it detects on `Foundation`, almost every Swift file triggers its "seen, no rules" coverage line (f1). |
 | `swiftui` | lifecycle | `SwiftUI` | none, disclosed gap | gap: `var body` is a property, which is not extracted, and `@main` is invisible. Calls inside `body` are `no-enclosing-callable` and root their targets by name (f9: `greet` rooted as `toplevel:invocation`). |
 | `xctest` | test | `XCTest` | `base_types: ["XCTestCase"]`, `methods: ["test*", "setUp", "tearDown", "setUpWithError", "tearDownWithError"]`; `node: true` | works (§11). |
-| `swift-testing` | test | `Testing` | none, disclosed gap | gap: `@Test`/`@Suite` are attributes, which are not recorded (f3: `addition`, `S.t` reported). |
+| `swift-testing` | test | `Testing` | attributes `Test`; the `init` of a suite type | **works** (`frameworks_mobile.rs`). A test named by a raw identifier with spaces is not parsed. |
+| `interface-builder`, `swift-main`, `swift-ffi-export` | ui, cli, ffi | the attribute alone | `@IBAction`/`@IBSegueAction`; the `main` of a `@main` type; `@_cdecl` | **works**. |
 | `combine` | lifecycle | `Combine` | none, disclosed gap | gap: closure arguments and key paths are not recorded. |
 | `vapor` | network | `Vapor` | `base_types`: `RouteCollection`, `AsyncMiddleware`, `Middleware`, `LifecycleHandler`; `methods`: `boot`, `respond`, `willBoot`, `didBoot`, …, `shutdown`; `node: true` | enumerates since 0.14.0 `RouteCollection.boot`, middleware `respond` and lifecycle handlers (fixture 0.15.1: `<framework-entry>::network::vapor::Ctl.boot -> Ctl.boot`; `Ctl.hello`, passed as `use: hello`, is live). Route closures and `app.get(…)` paths are not entries (gap; CHANGELOG 0.14.0 known gaps). |
 | `socket-io` | network | `SocketIO` | `registrars`: `on`, `once` (need file evidence, `registrars_need_file_evidence`); `node: true` | works (0.15.1): a trailing closure becomes `handler_at_<line>` (§03). |
@@ -363,7 +364,7 @@ Entry nodes:
   - Not listed:
     - `override class func setUp/tearDown` is matched only by the name `setUp`/`tearDown`, so class-level and instance-level are not told apart;
     - `invokeTest`, `setUp() async throws` (matched by name), `measure { }` closures.
-- **swift-testing** (`@Test`, `@Suite`): not enumerated, a disclosed gap. In f3, `addition` and `S.t` appeared as medium dead-code findings under `--include-tests`.
+- **swift-testing**: `@Test` functions and the `init` of the suites holding them are entered (§10).
 - **Quick/Nimble** (`QuickSpec.spec()`, `describe`/`it` closures): no rule. Closure bodies are attributed to `spec()` (by §02/§03 mechanics); `spec` itself is unrooted. Unverified by fixture.
 - **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: Swift is deliberately excluded ("Statically typed languages (Java, Swift) bind such calls and keep their unused helpers reportable"). f3: `AppTests.localHelper` (called) is reported only as `D004`; `AppTests.notATest` is reported.
 - **Test-file gating**: test files are those named `*Tests.swift` / `*Test.swift` or under a test directory (§01). `PluginSignals::test_defs` is false, so there is no in-file `TestRole` tagging: `test_tagging: none` in the f3 capabilities.
@@ -459,7 +460,7 @@ Mermaid marks arrows with no `high` site with a leading `?` (f1: `N6 -->|?| N2` 
 From the rules:
 
 - `gap_for("swiftui", "swift")`: no `body` callable, and `@main` is invisible.
-- `gap_for("swift-testing")`: no attributes, so `@Test`/`@Suite` are invisible.
+- `gap_for("swift-testing")`: traits' `prepare`/`provideScope` are not entered.
 - `gap_for("combine")`: `receive`, `request` and `cancel` are not entered, and key paths are not read.
 
 Found while cataloguing (fixture evidence):
@@ -488,8 +489,8 @@ Found while cataloguing (fixture evidence):
 | 07. Scoping & shadowing | full | `SWIFT_SPEC` locals, shadowed-by-local and lexical nesting work; no positional shadowing (by design) |
 | 08. Macros, preprocessor & codegen | none | `#if` branches all extracted; Swift macros and property wrappers invisible |
 | 09. FFI & cross-language links | minimal | no `@_cdecl` or direct C/ObjC interop; protobuf rpc → provider (low); React Native, Flutter, Socket.IO, HTTP and gRPC client links (dispatch, low) |
-| 10. Frameworks & entry points | partial | 22 rules: UIKit/AppKit/Cocoa lifecycles, XCTest, aws-lambda, Vapor (boot/middleware/commands/queues), Fluent, ArgumentParser, SwiftNIO, WidgetKit, App Intents, app extensions, Core Data, Foundation Models tools, Socket.IO; swiftui, swift-testing and combine are disclosed gaps |
-| 11. Test harness entries | partial | XCTest by base type + `test*` (transitive); swift-testing and Quick not enumerated; no in-file test tagging |
+| 10. Frameworks & entry points | partial | 22 rules: UIKit/AppKit/Cocoa lifecycles, XCTest, aws-lambda, Vapor (boot/middleware/commands/queues), Fluent, ArgumentParser, SwiftNIO, WidgetKit, App Intents, app extensions, Core Data, Foundation Models tools, Socket.IO; swift-testing, IBAction, `@main`, `@_cdecl`; swiftui and combine are disclosed gaps |
+| 11. Test harness entries | partial | XCTest by base type + `test*` (transitive); swift-testing by attribute; Quick not enumerated; no in-file test tagging |
 | 12. Dead-code analysis | partial | max confidence medium; value refs full and `override` gives external-contract evidence; no visibility or attributes; `toplevel:invocation` covers property bodies |
 | 13. Builtins & stdlib tables | partial | `swift.txt` (249 names) plus Optional wrappers; no cast, top-type or implicit-package tables; literals misfiled as external |
 | 14. Confidence & certainty | partial | high for parameter/cast/self/intra-file/inherited, stored-property and narrowed overloads, and one-file types cross-file; types spread by `extension` medium; name heuristic gives a wrong medium edge |

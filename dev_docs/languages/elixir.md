@@ -193,6 +193,7 @@ Every rule whose `language` is `elixir` (0.15.1; 14 rules). No multi-language ru
 | `otp` | lifecycle | `false` (root mark only) | detect and base types `GenServer`, `Supervisor`, `DynamicSupervisor`, `Agent` (contract-scoped); methods `init handle_call handle_cast handle_info handle_continue terminate code_change format_status child_spec` | fixture f1: `init`/`handle_call`/`handle_cast` rooted, detail `otp:base-type` |
 | `otp-application` | lifecycle | `false` | detect and base type `Application` (contract-scoped); methods `start prep_stop config_change start_phase` | fixture f2: `MyApp.App::start` rooted |
 | `mix-task` | cli | `true` | detect and base type `Mix.Task` (contract-scoped); method `run` | fixture f2: `<framework-entry>::cli::mix-task::Mix.Tasks.Hello::run` |
+| `mix-project` | lifecycle | `false` | base type `Mix.Project`; methods `project`, `application`, `cli` | `frameworks_routers.rs` |
 | `oban` | queue | `true` | `Oban.Worker`/`Oban.Pro.Worker` contract; methods `perform backoff timeout` | 0.14.0; fixture `fx-E/elixir`: `<framework-entry>::queue::oban::MyApp.Worker::perform` |
 | `ecto-migration` | lifecycle | `false` | `Ecto.Migration` contract; methods `change up down` | 0.14.0 |
 | `ecto-type` | lifecycle | `false` | `Ecto.Type`/`Ecto.ParameterizedType` contract; methods `type cast load dump embed_as equal? autogenerate` | 0.14.0 |
@@ -222,7 +223,7 @@ How the registrar pass reads route macros (elixir.rs:459-715):
 
 Not supported or only partial:
 
-- **`resources "/users", UserController`**: no action atoms are written, so `index`/`show`/… get no entry. Fixture f2: `UserController::index`/`show` are reported dead.
+- **Phoenix routers** are read in full (`plugins/phoenix_routes.rs`, `frameworks/routes.rs`): `resources` with `only:`, `except:` and nesting, `scope` with its alias, `forward`, and verbs, with the controller and action both written, so an action name many controllers share is entered in the right one.
 - **`live "/dash", DashLive`** and **`forward "/api", MyApp.ApiRouter`** produce only a module value-ref, which has no callable. Fixture f2: unresolved `value-ref-no-enclosing` for `DashLive`/`ApiRouter`. LiveView callbacks are covered by the method rule.
 - **`match _ do … end`** (Plug.Router catch-all) has no string first and gets no handler (fixture f2).
 - **Function plugs** `plug :authenticate` and `pipe_through` are not registrar verbs, so module plug functions are not entered.
@@ -314,7 +315,7 @@ The gaps below are ordered by how much they change the graph.
 9. **Special forms and module attributes are recorded as calls** (`case`, `with`, `raise`, `@impl`, `@callback`; `@behaviour` is an import since 0.14.0). They add external/unresolved noise because the stdlib list lacks them (§13).
 10. **Variable-receiver calls never bind** (`conn.assigns()`, `m.s()`, which go external). There is no type inference at all (§05).
 11. **No reflection handling** (`apply/3`) (§15).
-12. **Phoenix gaps**: `resources`, `live`/`forward` targets, function plugs, `render/1` and `Socket.id/1`. There is no Absinthe rule, and `phoenix` and `plug-router` double-mint the same route (fixture f2). Oban, Ecto migration/type, Broadway and GenStage rules exist.
+12. **Phoenix gaps**: function plugs, `render/1` and `Socket.id/1`. There is no Absinthe rule. Oban, Ecto migration/type, Broadway and GenStage rules exist.
 13. **Erlang → Elixir calls are not linked**, Rustler NIFs are not modelled, and gRPC descriptor links never reach Elixir handlers (`use GRPC.Server, service: X` records only `GRPC.Server`; fixtures f5 and f7).
 14. **HEEx `~H` sigils in `.ex` files are not parsed** (only their `phx-click`/… bindings are read).
 15. **Default arguments (`\\`) are not expanded into extra arities**, and operator definitions are misnamed (`def a + b` gives `a`).
@@ -333,7 +334,7 @@ The gaps below are ordered by how much they change the graph.
 | 07 Scoping & shadowing | minimal | WS14 module-scoped bare calls; no locals; same-file modules sharing a name are ambiguous |
 | 08 Macros & codegen | minimal | `unquote` names skipped; no `use`/`__using__` expansion, no `macro:` tagging |
 | 09 FFI & cross-language | partial | Elixir→Erlang `:m.f` high; Phoenix channel/LiveView/HTTP client `dispatch` links (0.15.1); Erlang→Elixir, NIFs and gRPC descriptors not linked |
-| 10 Frameworks & entry points | partial | 14 rules (OTP, Application, Mix, Phoenix router/channel/socket/LiveView, Plug, Plug.Router, Oban, Ecto migrations/types, Broadway, GenStage); missing resources/live/forward/plugs |
+| 10 Frameworks & entry points | partial | 14 rules (OTP, Application, Mix, Phoenix router/channel/socket/LiveView, Plug, Plug.Router, Oban, Ecto migrations/types, Broadway, GenStage); missing function plugs |
 | 11 Test harness entries | none | no ExUnit rule; only `_test.exs` file gating; test blocks are not callables |
 | 12 Dead-code analysis | partial | name-based OTP and framework roots, `child_spec`, EEx template bodies; no visibility, so max confidence is medium; later-clause false positives; by-name toplevel roots |
 | 13 Builtins & stdlib | partial | 255-line list; misses `case`/`with`/`if`/`raise`/`receive`/`super`/`:erlang` |

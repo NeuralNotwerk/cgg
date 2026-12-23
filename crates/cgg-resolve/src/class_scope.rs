@@ -97,6 +97,9 @@ struct FileNames {
     parts: Vec<String>,
     /// Dart: `part of a.b;`, which names no file.
     unnamed_library: bool,
+    /// Dart: the tree's files `exports` and `parts` name, and whether each
+    /// path into the tree among them was found.
+    onward: (Vec<usize>, bool),
 }
 
 fn last_segment(path: &str) -> &str {
@@ -135,6 +138,7 @@ impl FileNames {
             exports: Vec::new(),
             parts: Vec::new(),
             unnamed_library: false,
+            onward: (Vec::new(), true),
         };
         match f.language.as_str() {
             "java" | "kotlin" | "csharp" => {
@@ -490,10 +494,17 @@ fn normalize(p: &str) -> String {
     }
 }
 
+/// The last segment of a path; with its directory for a package's
+/// `__init__`, a name every package has.
+fn module_name(path: &str) -> &str {
+    let dir = path.strip_suffix("/__init__").unwrap_or(path);
+    dir.rfind('/').map_or(path, |i| &path[i + 1..])
+}
+
 impl ModuleIndex {
     fn add(&mut self, language: &str, idx: usize, path: &str) {
         let stem = strip_ext(path).to_string();
-        let last = stem.rsplit('/').next().unwrap_or(&stem).to_string();
+        let last = module_name(&stem).to_string();
         self.exact
             .entry((language.to_string(), stem.clone()))
             .or_default()
@@ -515,10 +526,12 @@ impl ModuleIndex {
         if target.is_empty() {
             return;
         }
-        let last = target.rsplit('/').next().unwrap_or(target);
+        let last = module_name(target);
         if let Some(v) = self.by_last.get(&(language.to_string(), last.to_string())) {
             for (i, p) in v {
-                if p == target || p.ends_with(&format!("/{target}")) {
+                if p.strip_suffix(target)
+                    .is_some_and(|dir| dir.is_empty() || dir.ends_with('/'))
+                {
                     out.push(*i);
                 }
             }
@@ -794,39 +807,46 @@ impl Ctx<'_> {
     /// Python: what the modules `files` import under `name` from other
     /// modules of the tree (`pkg/__init__.py`'s `from .shape import
     /// Shape`), completed by `rest`.
-    fn handed_on(
-        &self,
-        files: &[usize],
-        name: &str,
-        rest: &[&str],
-        depth: u8,
-    ) -> Vec<String> {
+    fn handed_on(&self, files: &[usize], name: &str, rest: &[&str]) -> Vec<String> {
         let mut out = Vec::new();
-        if depth > 4 {
-            return out;
-        }
-        for names in files.iter().filter_map(|g| self.files.get(*g)?.as_ref()) {
-            let mut via: Vec<(&str, &str)> = Vec::new();
-            match names.singles.get(name) {
-                Some(Target::Module {
-                    spec,
-                    name: Some(orig),
-                }) => via.push((spec, orig)),
-                Some(_) => {}
-                None => via.extend(names.wildcards.iter().map(|w| (w.as_str(), name))),
-            }
-            for (spec, orig) in via {
-                let named = self.modules.files(&names.language, &names.path, spec);
-                let tail = std::iter::once(orig)
-                    .chain(rest.iter().copied())
-                    .collect::<Vec<_>>()
-                    .join(".");
-                let mut hits = self.in_files(&named, &tail);
-                if hits.is_empty() {
-                    hits = self.handed_on(&named, orig, rest, depth + 1);
+        // Packages star-import each other: each file is read once for a name,
+        // nearest first.
+        let mut seen: HashSet<(usize, &str)> = HashSet::new();
+        let mut frontier: Vec<(usize, &str)> = files.iter().map(|f| (*f, name)).collect();
+        for _ in 0..5 {
+            let mut next = Vec::new();
+            for (file, name) in std::mem::take(&mut frontier) {
+                if !seen.insert((file, name)) {
+                    continue;
                 }
-                out.extend(hits);
+                let Some(names) = self.files.get(file).and_then(|n| n.as_ref()) else {
+                    continue;
+                };
+                let mut via: Vec<(&str, &str)> = Vec::new();
+                match names.singles.get(name) {
+                    Some(Target::Module {
+                        spec,
+                        name: Some(orig),
+                    }) => via.push((spec, orig)),
+                    Some(_) => {}
+                    None => {
+                        via.extend(names.wildcards.iter().map(|w| (w.as_str(), name)));
+                    }
+                }
+                for (spec, orig) in via {
+                    let named = self.modules.files(&names.language, &names.path, spec);
+                    let tail = std::iter::once(orig)
+                        .chain(rest.iter().copied())
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    let hits = self.in_files(&named, &tail);
+                    if hits.is_empty() {
+                        next.extend(named.into_iter().map(|f| (f, orig)));
+                    }
+                    out.extend(hits);
+                }
             }
+            frontier = next;
         }
         out.sort();
         out.dedup();
@@ -885,11 +905,8 @@ impl Ctx<'_> {
             let Some(n) = self.files[f].as_ref() else {
                 continue;
             };
-            for spec in n.exports.iter().chain(&n.parts) {
-                let files = self.modules.files("dart", &n.path, spec);
-                known &= !files.is_empty() || !is_dart_path(spec);
-                queue.extend(files);
-            }
+            known &= n.onward.1;
+            queue.extend(&n.onward.0);
         }
         found.sort();
         (found, known)
@@ -938,7 +955,7 @@ impl Ctx<'_> {
                     return r;
                 }
                 if lang == "python"
-                    && let Some(r) = found(self.handed_on(&named, orig, rest, 0))
+                    && let Some(r) = found(self.handed_on(&named, orig, rest))
                 {
                     return r;
                 }
@@ -1742,6 +1759,32 @@ impl Read {
                 }
             }
             all_names.push(Some(names));
+        }
+
+        for n in all_names
+            .iter_mut()
+            .flatten()
+            .filter(|n| n.language == "dart")
+        {
+            let mut onward = (Vec::new(), true);
+            for spec in n.exports.iter().chain(&n.parts) {
+                let files = modules.files("dart", &n.path, spec);
+                onward.1 &= !files.is_empty() || !is_dart_path(spec);
+                onward.0.extend(files);
+            }
+            n.onward = onward;
+        }
+        // Every method of a class repeats its bases: read them once.
+        {
+            let mut seen: HashSet<(&str, usize, &str, &str, &[String])> = HashSet::new();
+            let first: Vec<bool> = raws
+                .iter()
+                .map(|r| {
+                    seen.insert((&r.language, r.file, &r.key, &r.namespace, &r.written))
+                })
+                .collect();
+            let mut first = first.into_iter();
+            raws.retain(|_| first.next().unwrap_or(true));
         }
 
         // Resolve every base; then again with the bases found, so a member
