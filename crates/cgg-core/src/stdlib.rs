@@ -3332,7 +3332,6 @@ pub const C_FN_DEFINING_MACROS: &[(&str, FnMacroNaming, bool)] = &[
     ("SCENARIO_TEMPLATE", FnMacroNaming::Described, true),
     ("SCENARIO_TEMPLATE_DEFINE", FnMacroNaming::Described, true),
     ("TEST_CASE_FIXTURE", FnMacroNaming::Described, true),
-    ("TEST_CASE_CLASS", FnMacroNaming::Described, true),
     // gMock's actions and matchers: `WillOnce(Act())` calls `Act`.
     ("ACTION", FnMacroNaming::First, true),
     ("ACTION_P", FnMacroNaming::First, true),

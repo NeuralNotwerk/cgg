@@ -103,14 +103,13 @@ impl<'a> Tables<'a> {
                     && !d.attributes.iter().any(|a| a == "macro")
                 {
                     let home = t.path(scope_of(&d.qualified_name).unwrap_or(""));
-                    t.functions
-                        .entry(d.simple_name.as_str())
-                        .or_default()
-                        .push(Function {
+                    t.functions.entry(d.simple_name.as_str()).or_default().push(
+                        Function {
                             home,
                             file: f,
                             def: d,
-                        });
+                        },
+                    );
                 }
             }
         }
@@ -187,16 +186,8 @@ impl<'a> Tables<'a> {
         }
         let ptr = ends_in_pointer(written);
         let pointee = || {
-            let v = self.named(
-                template_pointee(ty).filter(|_| !ptr)?,
-                scope,
-                f,
-                depth - 1,
-            );
-            // `shared_ptr<NiceMock<Log>>`: what an outside template makes
-            // of a class here may have the class's members.
-            v.class
-                .filter(|c| v.pointee.is_none() || self.names.contains(c.as_str()))
+            let held = template_pointee(ty).filter(|_| !ptr)?;
+            self.held(held, scope, f, depth - 1)
         };
         let name = ty.split('<').next().unwrap_or(ty).trim();
         let last = last_segment(name);
@@ -241,6 +232,21 @@ impl<'a> Tables<'a> {
         }
     }
 
+    /// The class a smart pointer to `written` reaches. None for what an
+    /// outside template makes of a class here (`NiceMock<Log>`): it may have
+    /// that class's members.
+    fn held(
+        &self,
+        written: &str,
+        scope: &str,
+        f: &FileFacts,
+        depth: u8,
+    ) -> Option<String> {
+        let v = self.named(written, scope, f, depth);
+        v.class
+            .filter(|c| v.pointee.is_none() || self.names.contains(c.as_str()))
+    }
+
     /// What the call `written` (`A::make<T>()`) in `scope` gives.
     fn called(&self, written: &str, scope: &str, f: &FileFacts, depth: u8) -> Value {
         let callee = written.trim_end_matches("()").trim();
@@ -250,7 +256,7 @@ impl<'a> Tables<'a> {
             return Value {
                 class: None,
                 pointee: template_pointee(callee)
-                    .and_then(|t| self.named(t, scope, f, depth).class),
+                    .and_then(|t| self.held(t, scope, f, depth)),
             };
         }
         if last == CPP_SHARED_FROM_THIS {
@@ -468,8 +474,7 @@ pub fn settle(all: &mut [FileFacts]) {
         read_aliased_bases(f);
     }
     let settled: Vec<Option<Settled>> = {
-        let files: Vec<&FileFacts> =
-            all.iter().filter(|f| f.language == "cpp").collect();
+        let files: Vec<&FileFacts> = all.iter().filter(|f| f.language == "cpp").collect();
         let mut asked: HashSet<&str> = HashSet::new();
         for f in &files {
             let made = f.cpp_typed.iter().map(|t| t.written.as_str());
@@ -481,7 +486,8 @@ pub fn settle(all: &mut [FileFacts]) {
                 last.split('<').next().unwrap_or(last).trim()
             }));
         }
-        if files.is_empty() || asked.is_empty() && files.iter().all(|f| f.cpp_typed.is_empty())
+        if files.is_empty()
+            || asked.is_empty() && files.iter().all(|f| f.cpp_typed.is_empty())
         {
             return;
         }
@@ -625,7 +631,11 @@ fn read(tables: &Tables<'_>, f: &FileFacts) -> Settled {
             continue;
         }
         let v = tables.called(callee, &scope_at(r.site_byte), f, DEPTH);
-        let ty = if r.arrow { v.pointee.or(v.class) } else { v.class };
+        let ty = if r.arrow {
+            v.pointee.or(v.class)
+        } else {
+            v.class
+        };
         out.receivers.extend(ty.map(|ty| (i, ty)));
     }
     out

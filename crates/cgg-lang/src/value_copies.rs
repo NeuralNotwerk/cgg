@@ -41,7 +41,11 @@ fn lang_of(lang: &str) -> Option<Lang> {
         ),
         "dart" => (&["initialized_variable_definition"], "this."),
         "cpp" => (
-            &["declaration", "condition_declaration", "lambda_capture_initializer"],
+            &[
+                "declaration",
+                "condition_declaration",
+                "lambda_capture_initializer",
+            ],
             "this->",
         ),
         _ => return None,
@@ -353,11 +357,9 @@ fn declared<'t>(
                     _ => (Some(d), field("value")),
                 };
                 let mut var = var;
-                while let Some(v) =
-                    var.filter(|v| {
-                        matches!(v.kind(), "pointer_declarator" | "reference_declarator")
-                    })
-                {
+                while let Some(v) = var.filter(|v| {
+                    matches!(v.kind(), "pointer_declarator" | "reference_declarator")
+                }) {
                     var = v.named_child(v.named_child_count().saturating_sub(1) as u32);
                 }
                 if let (Some(name), Some(value)) = (var, value)

@@ -912,9 +912,9 @@ impl<'a> CppWalker<'a> {
                     Some(format!("{}()", self.text(f)))
                 }
                 "template_function" => {
-                    let cast = f
-                        .child_by_field_name("name")
-                        .is_some_and(|n| cgg_core::stdlib::is_cast_intrinsic("cpp", self.text(n)));
+                    let cast = f.child_by_field_name("name").is_some_and(|n| {
+                        cgg_core::stdlib::is_cast_intrinsic("cpp", self.text(n))
+                    });
                     let to = f
                         .child_by_field_name("arguments")
                         .and_then(|a| a.named_child(0));
@@ -1066,10 +1066,8 @@ impl<'a> CppWalker<'a> {
     /// `[](Part x) { x.m(); }`: a lambda is no definition, so its typed
     /// parameters are recorded with the span they are in scope over.
     fn record_lambda_params(&mut self, node: Node) {
-        let place = cgg_core::CppPlace::Lambda(
-            node.start_byte() as u32,
-            node.end_byte() as u32,
-        );
+        let place =
+            cgg_core::CppPlace::Lambda(node.start_byte() as u32, node.end_byte() as u32);
         if let Some(captures) = node.child_by_field_name("captures") {
             let mut c = captures.walk();
             for cap in captures.named_children(&mut c) {
@@ -2261,8 +2259,7 @@ fn names_lower_case(raw: &str) -> bool {
     let lower = |ty: &str| {
         let ty = strip_cv(ty).trim_start_matches("::");
         !ty.starts_with("std::")
-            && last_scope_segment(ty)
-                .starts_with(|c: char| c.is_lowercase() || c == '_')
+            && last_scope_segment(ty).starts_with(|c: char| c.is_lowercase() || c == '_')
     };
     lower(raw) || template_pointee(strip_cv(raw)).is_some_and(lower)
 }

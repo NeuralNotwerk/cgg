@@ -336,6 +336,11 @@ impl CppScope<'_> {
         self.graph.callables.get(&c)
     }
 
+    /// Whether `c` is a function a macro defines (`TEST(Suite, Case) {…}`).
+    pub(crate) fn is_made_by_macro(&self, c: CallableId) -> bool {
+        self.node(c).and_then(macro_arguments).is_some()
+    }
+
     /// The path of the class `c` is a member of, declared in it or
     /// defined outside it (`void K::f() {…}`). A friend defined in a class
     /// is a function of the namespace around it.

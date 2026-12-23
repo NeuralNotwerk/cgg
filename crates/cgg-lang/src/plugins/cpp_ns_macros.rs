@@ -43,7 +43,7 @@ pub enum Change {
 }
 
 /// Records the `#define`s of a file that open a namespace, only close
-/// braces, or stand for nothing. Read from the text: the grammar ends some
+/// braces, name something else, or stand for nothing. Read from the text: the grammar ends some
 /// of them early, and loses others in what it cannot parse.
 pub(super) fn record_defines(src: &[u8], facts: &mut FileFacts) {
     let mut at = 0;
@@ -69,15 +69,17 @@ pub(super) fn record_defines(src: &[u8], facts: &mut FileFacts) {
         let (name, rest) = text.split_at(end);
         let (params, body) = match rest.strip_prefix('(') {
             Some(list) => match list.split_once(')') {
-                Some((params, body)) => {
-                    (params.split(',').map(|p| p.trim().to_string()).collect(), body)
-                }
+                Some((params, body)) => (
+                    params.split(',').map(|p| p.trim().to_string()).collect(),
+                    body,
+                ),
                 None => continue,
             },
             None => (Vec::new(), rest),
         };
         let opens = body.contains("namespace") && body.contains('{');
-        if !name.is_empty() && (opens || closes(body).is_some()) {
+        let renames = params.is_empty() && is_macro_case(name) && is_name(body.trim());
+        if !name.is_empty() && (opens || renames || closes(body).is_some()) {
             facts.cpp_scope_macros.push(CppScopeMacro {
                 name: name.to_string(),
                 params,
@@ -229,9 +231,7 @@ pub fn read(
         })
     };
     let opens = |body: &str| body.contains("namespace") && body.contains('{');
-    let any = cpp().any(|(_, f)| {
-        f.cpp_scope_macros.iter().any(|m| opens(&m.body))
-    });
+    let any = cpp().any(|(_, f)| f.cpp_scope_macros.iter().any(|m| opens(&m.body)));
     if !any {
         return out;
     }
@@ -241,10 +241,6 @@ pub fn read(
         names: HashMap::new(),
     };
     for (file, f) in cpp() {
-        for m in &f.macro_aliases {
-            let named = r.names.entry(&m.name).or_default();
-            named.push((file, &m.replacement));
-        }
         for m in &f.cpp_scope_macros {
             if opens(&m.body) {
                 r.defines.entry(&m.name).or_default().push(Define {
@@ -254,6 +250,8 @@ pub fn read(
                 });
             } else if let Some(n) = closes(&m.body) {
                 r.braces.entry(&m.name).or_default().push(n);
+            } else {
+                r.names.entry(&m.name).or_default().push((file, &m.body));
             }
         }
     }
@@ -312,8 +310,9 @@ impl Reader<'_> {
             }
         }
         match read.as_slice() {
-            [] => (all.is_empty() && braces.iter().any(|n| *n > 0))
-                .then_some(Change::Close),
+            [] => {
+                (all.is_empty() && braces.iter().any(|n| *n > 0)).then_some(Change::Close)
+            }
             _ if empty => Some(Change::Nothing),
             [one] => Some(Change::Open(one.clone())),
             // Definitions that differ in an inline namespace alone.
@@ -370,8 +369,9 @@ impl Reader<'_> {
                 t if is_name(t) => {
                     // Another such macro, or one that says nothing here.
                     if let Some(all) = self.defines.get(t)
-                        && let Some(more) =
-                            all.iter().find_map(|d| self.opened(d, None, file, depth + 1))
+                        && let Some(more) = all
+                            .iter()
+                            .find_map(|d| self.opened(d, None, file, depth + 1))
                     {
                         out.extend(more);
                         opened = true;
@@ -439,8 +439,7 @@ impl Reader<'_> {
                 break;
             };
             let (_, body) = all.iter().find(|(f, _)| *f == file).unwrap_or(&all[0]);
-            let Some(first) = tokens(body).first().copied().filter(|t| is_name(t))
-            else {
+            let Some(first) = tokens(body).first().copied().filter(|t| is_name(t)) else {
                 break;
             };
             name = first.to_string();
@@ -451,6 +450,7 @@ impl Reader<'_> {
 
 fn is_name(t: &str) -> bool {
     t.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// How far the `)` closing the `(` that `toks` starts with is.
@@ -471,7 +471,9 @@ pub fn blank(src: &[u8], events: &[NamespaceEvent]) -> Vec<u8> {
     let mut out = src.to_vec();
     for e in events {
         if let Some(span) = out.get_mut(e.start as usize..e.end as usize) {
-            span.iter_mut().filter(|b| **b != b'\n').for_each(|b| *b = b' ');
+            span.iter_mut()
+                .filter(|b| **b != b'\n')
+                .for_each(|b| *b = b' ');
         }
     }
     out

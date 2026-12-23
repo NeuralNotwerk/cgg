@@ -5092,6 +5092,9 @@ pub fn resolve(
                     } else if let (Some(cids), Some(src)) = (&resolved, enclosing)
                         && !by_name
                         && is_bare_call(r)
+                        // The class such a function is a member of is written
+                        // by the macro too, and so may be the call.
+                        && !(macro_body && cpp_scope.is_made_by_macro(src))
                         && let Some(mut found) = cpp_scope.lookup(
                             &crate::cpp_scope::NameCall {
                                 caller: src,

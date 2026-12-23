@@ -108,7 +108,7 @@ fn class_body_macros_are_member_annotations_not_methods() {
     assert!(
         !attrs_of(&g, "AMyActor::BeginPlay")
             .iter()
-            .any(|a| a.contains("UFUNCTION"))
+            .any(|a| a.contains("UFUNCTION") || a.contains("GENERATED_BODY"))
     );
 }
 

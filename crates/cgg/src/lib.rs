@@ -87,12 +87,12 @@ pub use cgg_core::graph::{
 use cgg_core::ids::ResolverId;
 pub use cgg_core::ids::{CallableId, FileId};
 use cgg_core::{DefVariant, FileAliases, FileFacts, build_known_names};
+use cgg_lang::plugins::cpp_ns_macros::NamespaceEvent;
 use cgg_lang::{
     PluginRegistry,
     detect::{DetectVerdict, LanguageDetector},
     parser::ParserPool,
 };
-use cgg_lang::plugins::cpp_ns_macros::NamespaceEvent;
 use cgg_resolve::intra_file::{DefIdMap, link_file_in};
 use cgg_walk::{WalkConfig, walk};
 
