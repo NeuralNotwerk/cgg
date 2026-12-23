@@ -553,3 +553,81 @@ function siblingGetter() { const h = new Holder({ value: source(), other: "k" })
 "#);
     assert_eq!(lines, ["field", "getter", "method"]);
 }
+
+#[test]
+fn an_objects_unknown_method_does_not_return_its_other_fields() {
+    let report = trace(
+        &[(
+            "app.js",
+            &format!(
+                "{JS_HEAD}class Reply {{\n\
+                 kept() {{ this.body = source(); run(this.body); }}\n\
+                 direct() {{ this.body = source(); run(this.header('t')); }}\n\
+                 renamed() {{ const self = this; self.body = source(); run(self.header('t')); }}\n\
+                 given() {{ run(this.render(source())); }}\n}}\n"
+            ),
+        )],
+        &[],
+        false,
+    );
+    assert_eq!(found(&report.findings), ["given", "kept"]);
+}
+
+#[test]
+fn a_value_put_deep_in_a_container_stays_at_its_path() {
+    let lines = js(r#"
+class Service { pick(name) { return this.functions[name]; } }
+class Compiler {
+    one(name) { const f = this.app.service.pick(name); run(f.package.artifact); }
+    each() { return this.names.map(name => this.one(name)); }
+    listed() { return this.app.service.list().map(name => this.one(name)); }
+    same() { run(this.app.service.provider.template); }
+}
+function byMethod() { const c = new Compiler(); c.app.service.provider.template = source(); c.one("x"); }
+function inCallback() { const c = new Compiler(); c.app.service.provider.template = source(); c.each(); }
+function throughUnknown() { const c = new Compiler(); c.app.service.provider.template = source(); c.listed(); }
+function read() { const c = new Compiler(); c.app.service.provider.template = source(); c.same(); }
+"#);
+    assert_eq!(lines, ["read"]);
+}
+
+#[test]
+fn a_method_matched_by_name_leaves_no_state_on_its_receiver() {
+    let lines = js(r#"
+class Loader { load() { this.value = source(); } }
+function known() { const l = new Loader(); l.load(); run(l.value); }
+function unknown(other) { other.load(); run(other.value); }
+"#);
+    assert_eq!(lines, ["known"]);
+}
+
+#[test]
+fn an_interface_method_keeps_the_unknown_call_policy() {
+    let lines = found(
+        &trace(
+            &[(
+                "app.ts",
+                r#"
+function source(): string { return "x"; }
+function sink(value: any) {}
+interface Repo { find(token: string): Promise<string>; }
+class Auth {
+    constructor(private repo: Repo) {}
+    async load(dto: any) { const mail = await this.repo.find(dto.token); return { mail, ok: true }; }
+    fixed(dto: any) { return "k"; }
+}
+class Api {
+    constructor(private auth: Auth) {}
+    async through() { const r = await this.auth.load({ token: source() }); sink(r.mail); }
+    async sibling() { const r = await this.auth.load({ token: source() }); sink(r.ok); }
+    dropped() { sink(this.auth.fixed({ token: source() })); }
+}
+"#,
+            )],
+            &[],
+            false,
+        )
+        .findings,
+    );
+    assert_eq!(lines, ["through"]);
+}

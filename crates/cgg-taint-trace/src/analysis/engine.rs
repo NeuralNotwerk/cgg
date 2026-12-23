@@ -61,10 +61,12 @@ const MAX_LABELS: usize = 96;
 /// dropping them. It projects to every label of the argument, flattened,
 /// and absorbs any suffix appended to it.
 const ALL_PATH: u32 = u32::MAX;
-/// Path id of `Label::Param` meaning "made of the whole parameter", which is
-/// not the parameter itself: it projects as the root does, but without the
-/// `held` labels of the argument's fields.
-const MADE_PATH: u32 = u32::MAX - 1;
+/// The bit of a path id that says the label is not the value at the path but
+/// something made of it, or found somewhere below it: it projects as the path
+/// does, but without the `held` labels of the fields there.
+const CUT: u32 = 1;
+/// The id of what is made of the whole parameter.
+const MADE_PATH: u32 = CUT;
 const MAX_FIELDS: usize = 48;
 const MAX_CALLABLES: usize = 8;
 const MAX_TYPES: usize = 4;
@@ -1239,6 +1241,16 @@ fn is_anywhere(label: &Label) -> bool {
     matches!(label, Label::Param { path: ALL_PATH, .. })
 }
 
+/// Whether the path `id` names no exact place in the parameter.
+fn is_cut(id: u32) -> bool {
+    id != ALL_PATH && id & CUT != 0
+}
+
+/// The path `id` as one that was cut.
+fn cut(id: u32) -> u32 {
+    id | CUT
+}
+
 /// Drops the labels an `ALL_PATH` label in `labels` covers.
 fn drop_covered(labels: &mut Vec<(Label, Witness)>) {
     let groups: Vec<(u16, u32)> = labels
@@ -1285,15 +1297,12 @@ impl Taint {
         if label.is_held() && self.position(&label.marked(false)).is_ok() {
             return true;
         }
-        if let Label::Param {
-            index,
-            path: MADE_PATH,
-            ops,
-        } = *label
+        if let Label::Param { index, path, ops } = *label
+            && is_cut(path)
             && self
                 .position(&Label::Param {
                     index,
-                    path: 0,
+                    path: path & !CUT,
                     ops,
                 })
                 .is_ok()
@@ -1471,18 +1480,16 @@ impl Taint {
         true
     }
 
-    /// Turns the labels of whole parameters into labels of what is made of
-    /// them.
+    /// Turns the labels of places in the parameters into labels of what is
+    /// made of them.
     fn made(&mut self) {
-        let root = |label: &Label| matches!(label, Label::Param { path: 0, .. });
-        if !self.0.iter().any(|(label, _)| root(label)) {
+        let exact = |label: &Label| matches!(label, Label::Param { path, .. } if *path != cut(*path));
+        if !self.0.iter().any(|(label, _)| exact(label)) {
             return;
         }
         for (label, _) in &mut self.0 {
-            if let Label::Param { path, .. } = label
-                && *path == 0
-            {
-                *path = MADE_PATH;
+            if let Label::Param { path, .. } = label {
+                *path = cut(*path);
             }
         }
         self.0.sort_by_key(|(label, _)| label.sort_key());
@@ -2533,8 +2540,6 @@ impl Summary {
 struct PathKey {
     segments: [u32; MAX_PATH_SEGMENTS],
     len: u8,
-    /// Whether the path was cut: what it names is somewhere below it.
-    cut: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -2546,6 +2551,7 @@ struct SuffixPath {
 
 #[derive(Default)]
 struct Interner {
+    /// Each path has two ids, its own and the `CUT` one after it.
     paths: Vec<Rc<str>>,
     path_keys: FxHashMap<PathKey, u32>,
     path_parts: Vec<PathKey>,
@@ -2565,24 +2571,12 @@ struct Interner {
 impl Interner {
     fn new() -> Self {
         let mut interner = Self::default();
-        let empty = PathKey::default();
-        interner.paths.push(Rc::from(""));
-        interner.path_keys.insert(empty, 0);
-        interner.path_parts.push(empty);
-        interner.path_widened.push(false);
+        interner.intern_path(PathKey::default());
         interner.ops_id(&[]);
         interner
     }
 
-    /// Whether `id` names no exact place in the parameter.
-    fn is_cut(&self, id: u32) -> bool {
-        id == MADE_PATH || (id != ALL_PATH && self.path_parts[id as usize].cut)
-    }
-
     fn path_str(&self, id: u32) -> Rc<str> {
-        if id == MADE_PATH {
-            return Rc::from("");
-        }
         self.paths[id as usize].clone()
     }
 
@@ -2625,10 +2619,11 @@ impl Interner {
             written.push_str(&self.segments[*segment as usize]);
         }
         let id = self.paths.len() as u32;
-        self.paths.push(Rc::from(written));
+        let written: Rc<str> = Rc::from(written);
         self.path_keys.insert(key, id);
-        self.path_parts.push(key);
-        self.path_widened.push(false);
+        self.paths.extend([written.clone(), written]);
+        self.path_parts.extend([key, key]);
+        self.path_widened.extend([false, false]);
         id
     }
 
@@ -2660,13 +2655,12 @@ impl Interner {
             }
             let mut first = PathKey {
                 len: 1,
-                cut: true,
                 ..PathKey::default()
             };
             first.segments[0] = key.segments[0];
-            return self.intern_path(first);
+            return cut(self.intern_path(first));
         }
-        self.intern_path(key)
+        self.intern_path(key) | (base & CUT)
     }
 
     fn ops_id(&mut self, ops: &[Op]) -> u32 {
@@ -7568,7 +7562,7 @@ impl<'e, 'a> Frame<'e, 'a> {
     }
 
     fn project(&self, value: &Value, path: u32, whole: bool) -> Taint {
-        let gather = if whole && !self.e.interner.borrow().is_cut(path) {
+        let gather = if whole && !is_cut(path) {
             Value::whole
         } else {
             Value::all
@@ -13563,7 +13557,7 @@ mod tests {
     fn label_overflow_widens_parameter_paths() {
         take_cap_events();
         let mut taint = Taint::default();
-        for path in 1..=(MAX_LABELS as u32 + 1) {
+        for path in (1..=(MAX_LABELS as u32 + 1)).map(|path| path * 2) {
             assert!(taint.insert(
                 Label::Param {
                     index: 2,
