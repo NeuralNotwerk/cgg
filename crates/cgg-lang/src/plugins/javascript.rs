@@ -3589,7 +3589,9 @@ class Service {
             .unwrap();
         let tree = p.parse(src, None).unwrap();
         JavaScriptPlugin.extract(
-            &crate::ExtractCtx::plain().with_reference_sites(refs),
+            &crate::ExtractCtx::plain()
+                .for_language("javascript")
+                .with_reference_sites(refs),
             FileId::new(0),
             &PathBuf::from("/tmp/__cgg_test__/x.js"),
             &tree,

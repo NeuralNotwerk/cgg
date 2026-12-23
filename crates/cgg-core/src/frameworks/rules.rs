@@ -33969,7 +33969,18 @@ pub fn attributes_yield_to(id: &str, language: &str) -> &'static [&'static str] 
 /// framework's own rule covers the app, and most apps declare none of
 /// these (a Flask app with no `@app.cli.command` has no CLI to miss).
 pub fn silent_when_empty(id: &str, language: &str) -> bool {
-    matches!((id, language), ("flask-cli" | "sphinx-extension", "python"))
+    matches!(
+        (id, language),
+        ("flask-cli" | "sphinx-extension", "python")
+            | (
+                "aspnet-filters"
+                    | "aspnet-middleware"
+                    | "aspnet-startup"
+                    | "xunit-lifetime"
+                    | "unity-editor-callbacks",
+                "csharp"
+            )
+    )
 }
 
 /// Rules whose attributes count only in a file carrying the rule's own
