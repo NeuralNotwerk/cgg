@@ -189,6 +189,9 @@ impl ZigBind {
 /// A library's exported namespace: name → the callables it denotes.
 type Namespace = HashMap<String, Vec<CallableId>>;
 
+/// The spans of one Zig file's containers, by path.
+type ZigSpans<'a> = HashMap<&'a str, Vec<(u32, u32)>>;
+
 /// Whole-tree index, built once per run.
 #[derive(Debug, Default)]
 pub(crate) struct LibIndex<'a> {
@@ -220,7 +223,7 @@ pub(crate) struct LibIndex<'a> {
     zig_top: HashMap<FileId, HashMap<&'a str, Vec<CallableId>>>,
     /// Zig: file → its named container types (`Outer.Inner`, a
     /// `@This()` alias) and their body spans (WS14b).
-    zig_types: HashMap<FileId, HashMap<&'a str, Vec<(u32, u32)>>>,
+    zig_types: HashMap<FileId, ZigSpans<'a>>,
     /// The containers of each Zig file and the functions declaring some,
     /// smallest first: what a type name is looked up through, from the
     /// inside out.
