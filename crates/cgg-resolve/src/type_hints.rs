@@ -4301,7 +4301,10 @@ pub(crate) fn collect_param_types(
     //   Kotlin: `fun foo(x: Service, y: Helper)`
     //   C#:     `void Foo(Service x, Helper y)`
     let sig = &def.signature_hint;
-    if sig.is_empty() {
+    // Ruby and Elixir parameters carry no type: `key: 1` is a default or a
+    // pattern, and a `def` without parentheses shows its body's first call
+    // here (`k = K.new(k: 1)`).
+    if sig.is_empty() || matches!(lang, "ruby" | "elixir") {
         return out;
     }
 

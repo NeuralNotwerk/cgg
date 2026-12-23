@@ -464,3 +464,22 @@ fn a_spec_draws_no_edge_to_methods_by_a_common_name() {
     // A name only one method has is still a guess worth making.
     assert_eq!(called, BTreeSet::from(["Feed::publish!"]), "{g:#}");
 }
+
+/// A hash key in the first call of a `def` without parentheses is no typed
+/// parameter of the method.
+#[test]
+fn a_ruby_hash_key_types_no_local() {
+    let d = TempDir::new().unwrap();
+    fs::write(
+        d.path().join("k.rb"),
+        "class Kw\n  def to_regex; end\nend\nclass M\n  def go\n    kk = other.new(kk: 1)\n    kk.to_regex\n  end\nend\n",
+    )
+    .unwrap();
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .arg(d.path())
+        .assert()
+        .success();
+    let text = String::from_utf8_lossy(&out.get_output().stdout).to_string();
+    assert!(text.contains("-->"), "{text}");
+}
