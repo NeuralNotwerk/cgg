@@ -1253,6 +1253,10 @@ pub struct FileFacts {
     /// C++: the file's `using` declarations and directives ([`CppUsing`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cpp_using: Vec<CppUsing>,
+    /// C++: the variables whose type only the tree's declarations settle
+    /// ([`CppTyped`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpp_typed: Vec<CppTyped>,
     /// Objective-C: the `@property` names the file declares. A
     /// `@selector` naming one names an accessor nothing writes out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2037,6 +2041,35 @@ pub struct CppUsing {
     /// From the `using` to the end of its block, when it is in a body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<(u32, u32)>,
+    /// An `inline namespace`: its names are those of the one around it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inline: bool,
+}
+
+/// C++: a variable declared with a type named in lower case
+/// (`details::tracer t;`, `std::unique_ptr<tracer> t;`), which may as well
+/// name no class, or given a call's result (`auto t = A::make();`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CppTyped {
+    pub name: String,
+    pub place: CppPlace,
+    /// The type as written, or the called name and `()` (`A::make<T>()`).
+    pub written: String,
+    /// Declared a pointer: `->` reaches the type itself.
+    pub pointer: bool,
+}
+
+/// Where a [`CppTyped`] variable is declared.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CppPlace {
+    /// A local, by the byte [`LocalType::scope_byte`] has.
+    Local(u32),
+    /// A member of the class of this path.
+    Field(String),
+    /// A lambda's parameter or init-capture, by the lambda's span.
+    Lambda(u32, u32),
+    /// A parameter of the definition starting here.
+    Param(u32),
 }
 
 /// C++: an object made by its declaration (`T x;`, `T x(args);`,
@@ -2619,6 +2652,7 @@ impl FileFacts {
             unified_decls: Vec::new(),
             constructions: Vec::new(),
             cpp_using: Vec::new(),
+            cpp_typed: Vec::new(),
             cpp_type_params: Vec::new(),
             objc_properties: Vec::new(),
             cpp_rooted: Vec::new(),

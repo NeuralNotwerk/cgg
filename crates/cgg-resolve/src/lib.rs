@@ -16,6 +16,7 @@ pub mod case_fold;
 mod class_scope;
 pub mod components;
 mod cpp_construct;
+pub mod cpp_types;
 pub mod cpp_scope;
 mod crate_scope;
 pub mod cross_file;

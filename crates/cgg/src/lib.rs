@@ -1472,6 +1472,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // one the class declares (`this.svc.find()` in a subclass).
     cgg_resolve::type_hints::inherit_member_fields(&mut all_facts, &class_bases);
     drop(class_bases);
+    // C++: classes named in lower case and what a call returns, before the
+    // field declarations are read.
+    {
+        let _s = cgg_core::profile::span("resolve::cpp-types");
+        cgg_resolve::cpp_types::settle(&mut all_facts);
+    }
     // Owned copies: the parallel rewrite borrows each file mutably and
     // cannot also borrow the field declarations out of those files.
     let field_types = cgg_resolve::type_hints::field_index(&all_facts);

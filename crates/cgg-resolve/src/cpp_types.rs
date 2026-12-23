@@ -1,0 +1,519 @@
+//! C++ variables whose type only the run's declarations settle
+//! ([`cgg_core::CppTyped`]): one declared with a class named in lower case
+//! (`details::tracer t;`), and one given what a call returns (`auto p =
+//! make();` where `Ptr<T> make();`).
+//!
+//! A lower-case name is as often a scalar's typedef, so it is a type here
+//! only when a scope around it (or a `using` of its file) declares a class
+//! or an alias of one by that name. [`settle`] writes what it finds where
+//! the propagator reads a declared type.
+
+use std::collections::{HashMap, HashSet};
+
+use cgg_core::stdlib::{CPP_SHARED_FROM_THIS, CPP_SMART_POINTER_MAKERS};
+use cgg_core::{
+    CppPlace, CppTyped, DEREF_SUFFIX, DefRecord, DefVariant, FieldType, FileFacts,
+    LocalType, ScopedType, last_scope_segment, template_pointee,
+};
+use rayon::prelude::*;
+
+use crate::cpp_scope::{join, last_segment, named_scopes, prefixes, scope_of};
+use crate::spans::SpanIndex;
+use crate::type_hints::enclosing_def;
+
+/// What a value is: its class, and the class `->` reaches through it when
+/// that is another.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Value {
+    class: Option<String>,
+    pointee: Option<String>,
+}
+
+impl Value {
+    fn is_known(&self) -> bool {
+        self.class.is_some() || self.pointee.is_some()
+    }
+}
+
+struct Alias<'a> {
+    target: &'a str,
+    scope: String,
+}
+
+struct Function<'a> {
+    /// The class or namespace it is declared in.
+    home: String,
+    file: &'a FileFacts,
+    def: &'a DefRecord,
+}
+
+/// The run's C++ classes, aliases and the functions asked about.
+struct Tables<'a> {
+    /// Class paths, inline namespaces left out.
+    classes: HashSet<String>,
+    aliases: HashMap<String, Vec<Alias<'a>>>,
+    functions: HashMap<&'a str, Vec<Function<'a>>>,
+    inline: HashSet<String>,
+}
+
+/// How deep aliases and return types are followed.
+const DEPTH: u8 = 6;
+
+impl<'a> Tables<'a> {
+    fn build(files: &[&'a FileFacts], asked: &HashSet<&str>) -> Self {
+        let mut t = Self {
+            classes: HashSet::new(),
+            aliases: HashMap::new(),
+            functions: HashMap::new(),
+            inline: files
+                .iter()
+                .flat_map(|f| &f.cpp_using)
+                .filter(|u| u.inline)
+                .map(|u| join(&named_scopes(&u.within), &u.path))
+                .collect(),
+        };
+        for f in files {
+            for c in &f.classes {
+                t.classes.insert(t.path(&c.class_qn));
+            }
+            for a in &f.type_aliases {
+                // One written in a function's body is that body's.
+                if a.scope.ends_with("()") {
+                    continue;
+                }
+                let scope = t.path(&a.scope);
+                t.aliases
+                    .entry(join(&scope, &a.name))
+                    .or_default()
+                    .push(Alias {
+                        target: &a.replacement,
+                        scope,
+                    });
+            }
+            for d in &f.definitions {
+                if asked.contains(d.simple_name.as_str())
+                    && !d.is_minted_closure()
+                    && !d.attributes.iter().any(|a| a == "macro")
+                {
+                    let home = t.path(scope_of(&d.qualified_name).unwrap_or(""));
+                    t.functions
+                        .entry(d.simple_name.as_str())
+                        .or_default()
+                        .push(Function {
+                            home,
+                            file: f,
+                            def: d,
+                        });
+                }
+            }
+        }
+        t
+    }
+
+    /// A scope path without template arguments, unnamed and inline
+    /// namespaces.
+    fn path(&self, qn: &str) -> String {
+        let path = named_scopes(qn);
+        if self.inline.is_empty() || path.is_empty() {
+            return path;
+        }
+        let mut whole = String::new();
+        let mut out = String::new();
+        for seg in path.split("::") {
+            whole = join(&whole, seg);
+            if !self.inline.contains(&whole) {
+                out = join(&out, seg);
+            }
+        }
+        out
+    }
+
+    /// Every path the name `written` may stand for from `scope`, nearest
+    /// scope first, then what the file's own `using`s bring.
+    fn readings(&self, written: &str, scope: &str, f: &FileFacts) -> Vec<String> {
+        let absolute = written.starts_with("::");
+        let name = self.path(written.trim_start_matches("::"));
+        if name.is_empty() {
+            return Vec::new();
+        }
+        if absolute {
+            return vec![name];
+        }
+        let mut out: Vec<String> = prefixes(scope).map(|p| join(p, &name)).collect();
+        let (head, rest) = match name.split_once("::") {
+            Some((h, r)) => (h, Some(r)),
+            None => (name.as_str(), None),
+        };
+        let behind = |path: &str| match rest {
+            Some(r) => join(path, r),
+            None => path.to_string(),
+        };
+        for u in f.cpp_using.iter().filter(|u| !u.inline) {
+            let within = self.path(&u.within);
+            if !prefixes(scope).any(|p| p == within) {
+                continue;
+            }
+            if u.directive {
+                out.extend(
+                    prefixes(&within).map(|p| join(&join(p, &self.path(&u.path)), &name)),
+                );
+            } else if last_segment(&u.path) == head {
+                out.extend(
+                    prefixes(&within).map(|p| behind(&join(p, &self.path(&u.path)))),
+                );
+            }
+        }
+        for i in &f.imports {
+            if i.kind == "namespace-alias" && i.scope.is_none() && i.alias == head {
+                out.push(behind(&self.path(&i.path)));
+            }
+        }
+        out
+    }
+
+    /// The class the type `written` names in `scope`. A capitalized name
+    /// the tree does not place is still a class's; a lower-case one is not.
+    fn named(&self, written: &str, scope: &str, f: &FileFacts, depth: u8) -> Value {
+        let ty = bare_type(written);
+        if depth == 0 || ty.is_empty() {
+            return Value::default();
+        }
+        let ptr = ends_in_pointer(written);
+        let pointee = || {
+            template_pointee(ty)
+                .filter(|_| !ptr)
+                .and_then(|p| self.named(p, scope, f, depth - 1).class)
+        };
+        let name = ty.split('<').next().unwrap_or(ty).trim();
+        let last = last_segment(name);
+        if name.starts_with("std::") || f.cpp_type_params.iter().any(|p| p == name) {
+            return Value {
+                class: None,
+                pointee: pointee(),
+            };
+        }
+        for path in self.readings(name, scope, f) {
+            if self.classes.contains(&path) {
+                return Value {
+                    class: Some(last_segment(&path).to_string()),
+                    pointee: pointee(),
+                };
+            }
+            if let Some(all) = self.aliases.get(&path) {
+                let mut read = all.iter().map(|a| {
+                    let mut v = self.named(a.target, &a.scope, f, depth - 1);
+                    if ptr {
+                        v.pointee = None;
+                    }
+                    v
+                });
+                let first = read.next().unwrap_or_default();
+                return if read.all(|v| v == first) {
+                    first
+                } else {
+                    Value::default()
+                };
+            }
+        }
+        let class = last.starts_with(char::is_uppercase) && last.len() > 1;
+        Value {
+            class: class.then(|| last.to_string()),
+            pointee: pointee(),
+        }
+    }
+
+    /// What the call `written` (`A::make<T>()`) in `scope` gives.
+    fn called(&self, written: &str, scope: &str, f: &FileFacts, depth: u8) -> Value {
+        let callee = written.trim_end_matches("()").trim();
+        let name = named_scopes(callee.trim_start_matches("::"));
+        let last = last_segment(&name);
+        if CPP_SMART_POINTER_MAKERS.contains(&last) {
+            return Value {
+                class: None,
+                pointee: template_pointee(callee)
+                    .and_then(|t| self.named(t, scope, f, depth).class),
+            };
+        }
+        if last == CPP_SHARED_FROM_THIS {
+            return Value {
+                class: None,
+                pointee: self.around(scope),
+            };
+        }
+        if name.starts_with("std::") || depth == 0 {
+            return Value::default();
+        }
+        let readings = self.readings(callee, scope, f);
+        // `Name(1)` makes a `Name`.
+        if readings
+            .iter()
+            .any(|p| self.classes.contains(p) || self.aliases.contains_key(p))
+        {
+            return self.named(callee, scope, f, depth);
+        }
+        let Some(all) = self.functions.get(last) else {
+            return Value::default();
+        };
+        for path in &readings {
+            let home = scope_of(path).unwrap_or("");
+            let mut here = all.iter().filter(|x| x.home == home).peekable();
+            if here.peek().is_some() {
+                return self.agreed(here, depth);
+            }
+        }
+        // Found by inheritance, a `using` elsewhere or an argument's type:
+        // what every function of the name returns.
+        match scope_of(&name) {
+            None => self.agreed(all.iter(), depth),
+            Some(of) => {
+                let ends = |a: &str, b: &str| {
+                    a.strip_suffix(b)
+                        .is_some_and(|h| h.is_empty() || h.ends_with("::"))
+                };
+                let of_it = |x: &&Function| {
+                    !x.home.is_empty() && (ends(&x.home, of) || ends(of, &x.home))
+                };
+                self.agreed(all.iter().filter(of_it), depth)
+            }
+        }
+    }
+
+    /// What all of `functions` return, when that is one type.
+    fn agreed<'f>(
+        &self,
+        functions: impl Iterator<Item = &'f Function<'a>>,
+        depth: u8,
+    ) -> Value
+    where
+        'a: 'f,
+    {
+        let mut agreed: Option<Value> = None;
+        for x in functions {
+            if x.def.variant == DefVariant::Constructor {
+                return Value::default();
+            }
+            let v = self.named(&x.def.declared_return, &x.home, x.file, depth - 1);
+            match &agreed {
+                None => agreed = Some(v),
+                Some(a) if *a == v => {}
+                Some(_) => return Value::default(),
+            }
+        }
+        agreed.unwrap_or_default()
+    }
+
+    /// The innermost class around `scope`.
+    fn around(&self, scope: &str) -> Option<String> {
+        prefixes(scope)
+            .find(|p| self.classes.contains(*p))
+            .map(|p| last_segment(p).to_string())
+    }
+}
+
+/// `const ns::T<U>* const` → `ns::T<U>`.
+fn bare_type(written: &str) -> &str {
+    let mut ty = written.trim();
+    loop {
+        let next = ["const ", "volatile ", "typename ", "struct ", "class "]
+            .iter()
+            .find_map(|q| ty.strip_prefix(q))
+            .or_else(|| ty.strip_suffix(" const"))
+            .unwrap_or(ty)
+            .trim_matches(|c: char| c == '*' || c == '&' || c.is_whitespace());
+        if next == ty {
+            // `struct Node { … }`, the target of a `typedef`.
+            return ty.split(['{', ';']).next().unwrap_or(ty).trim();
+        }
+        ty = next;
+    }
+}
+
+fn ends_in_pointer(written: &str) -> bool {
+    written
+        .trim_end()
+        .trim_end_matches("const")
+        .trim_end()
+        .ends_with('*')
+}
+
+/// The called path of a receiver that is one whole call (`A::b(x)` →
+/// `A::b`).
+fn whole_call(receiver: &str) -> Option<&str> {
+    let bytes = receiver.as_bytes();
+    if bytes.last() != Some(&b')') {
+        return None;
+    }
+    let mut angle = 0i32;
+    let open = receiver.char_indices().find_map(|(i, c)| {
+        match c {
+            '<' => angle += 1,
+            '>' => angle -= 1,
+            '(' if angle == 0 => return Some(Some(i)),
+            _ if angle == 0 && !(c.is_alphanumeric() || matches!(c, '_' | ':')) => {
+                return Some(None);
+            }
+            _ => {}
+        }
+        None
+    })??;
+    let whole = crate::type_hints::matching_paren(bytes, open) == Some(bytes.len() - 1);
+    (whole && open > 0).then_some(&receiver[..open])
+}
+
+/// What [`settle`] found in one file.
+#[derive(Default)]
+struct Settled {
+    locals: Vec<LocalType>,
+    fields: Vec<FieldType>,
+    scoped: Vec<ScopedType>,
+    params: Vec<CppTyped>,
+    /// Reference index and the type of its receiver.
+    receivers: Vec<(usize, String)>,
+}
+
+/// Types the C++ files' [`FileFacts::cpp_typed`] variables and the
+/// receivers that are a call (`A::instance().run()`). Of the variables only
+/// the parameters stay in the list, by their class ([`params`]).
+pub fn settle(all: &mut [FileFacts]) {
+    let settled: Vec<Option<Settled>> = {
+        let files: Vec<&FileFacts> =
+            all.iter().filter(|f| f.language == "cpp").collect();
+        let mut asked: HashSet<&str> = HashSet::new();
+        for f in &files {
+            let made = f.cpp_typed.iter().map(|t| t.written.as_str());
+            let callees = made
+                .filter_map(|w| w.strip_suffix("()"))
+                .chain(f.references.iter().filter_map(|r| whole_call(&r.receiver_hint)));
+            asked.extend(callees.map(|c| {
+                let last = last_scope_segment(c);
+                last.split('<').next().unwrap_or(last).trim()
+            }));
+        }
+        if files.is_empty() || asked.is_empty() && files.iter().all(|f| f.cpp_typed.is_empty())
+        {
+            return;
+        }
+        let tables = Tables::build(&files, &asked);
+        all.par_iter()
+            .map(|f| (f.language == "cpp").then(|| read(&tables, f)))
+            .collect()
+    };
+    for (f, s) in all.iter_mut().zip(settled) {
+        let Some(s) = s else { continue };
+        if !s.locals.is_empty() {
+            // `make()`, the call's name standing in for its result.
+            let typed: HashSet<(u32, &str)> = s
+                .locals
+                .iter()
+                .map(|l| {
+                    let name = l.var_name.strip_suffix(DEREF_SUFFIX);
+                    (l.scope_byte, name.unwrap_or(&l.var_name))
+                })
+                .collect();
+            f.local_types.retain(|l| {
+                !(l.type_name.ends_with(')')
+                    && typed.contains(&(l.scope_byte, l.var_name.as_str())))
+            });
+        }
+        f.local_types.extend(s.locals);
+        f.field_types.extend(s.fields);
+        f.scoped_types.extend(s.scoped);
+        f.cpp_typed = s.params;
+        for (i, ty) in s.receivers {
+            let r = &mut f.references[i];
+            let as_written = std::mem::replace(&mut r.receiver_hint, ty);
+            r.typed_receiver = true;
+            let entry = (r.site_byte, r.name.clone(), as_written);
+            f.untyped_receivers.push(entry.clone());
+            f.written_receivers.push(entry);
+        }
+    }
+}
+
+fn read(tables: &Tables<'_>, f: &FileFacts) -> Settled {
+    let mut out = Settled::default();
+    let calls: Vec<(usize, &str)> = f
+        .references
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !r.typed_receiver)
+        .filter_map(|(i, r)| Some((i, whole_call(&r.receiver_hint)?)))
+        .collect();
+    if f.cpp_typed.is_empty() && calls.is_empty() {
+        return out;
+    }
+    let spans = SpanIndex::build(&f.definitions);
+    let scope_at = |byte: u32| {
+        let d = enclosing_def(f, &spans, byte);
+        tables.path(d.and_then(|d| scope_of(&d.qualified_name)).unwrap_or(""))
+    };
+    let value = |written: &str, scope: &str| match written.strip_suffix("()") {
+        _ if written == "this" => Value {
+            class: tables.around(scope),
+            pointee: None,
+        },
+        Some(callee) => tables.called(callee, scope, f, DEPTH),
+        None => tables.named(written, scope, f, DEPTH),
+    };
+    for t in &f.cpp_typed {
+        let scope = match &t.place {
+            CppPlace::Local(at) | CppPlace::Lambda(at, _) | CppPlace::Param(at) => {
+                scope_at(*at)
+            }
+            CppPlace::Field(of) => tables.path(of),
+        };
+        let v = value(&t.written, &scope);
+        if !v.is_known() {
+            continue;
+        }
+        let pointee = v.pointee.filter(|_| !t.pointer);
+        let named = [
+            (t.name.clone(), v.class),
+            (format!("{}{DEREF_SUFFIX}", t.name), pointee),
+        ];
+        for (name, class) in named {
+            let Some(class) = class else { continue };
+            match &t.place {
+                CppPlace::Local(at) => out.locals.push(LocalType {
+                    var_name: name,
+                    type_name: class,
+                    scope_byte: *at,
+                    type_module: String::new(),
+                }),
+                CppPlace::Field(of) => out.fields.push(FieldType {
+                    owner: crate::cross_file::cpp_class_name(of).to_string(),
+                    field: name,
+                    type_name: class,
+                }),
+                CppPlace::Lambda(start, end) => out.scoped.push(ScopedType {
+                    name,
+                    type_name: class,
+                    start_byte: *start,
+                    end_byte: *end,
+                }),
+                CppPlace::Param(_) => out.params.push(CppTyped {
+                    name,
+                    place: t.place.clone(),
+                    written: class,
+                    pointer: t.pointer,
+                }),
+            }
+        }
+    }
+    for (i, callee) in calls {
+        let r = &f.references[i];
+        let v = tables.called(callee, &scope_at(r.site_byte), f, DEPTH);
+        let ty = if r.arrow { v.pointee.or(v.class) } else { v.class };
+        out.receivers.extend(ty.map(|ty| (i, ty)));
+    }
+    out
+}
+
+/// The parameters [`settle`] typed: start of the definition, name (with the
+/// `->` suffix for what a smart pointer reaches) and class.
+pub(crate) fn params(facts: &FileFacts) -> impl Iterator<Item = (u32, String, String)> {
+    facts.cpp_typed.iter().filter_map(|t| match t.place {
+        CppPlace::Param(at) => Some((at, t.name.clone(), t.written.clone())),
+        _ => None,
+    })
+}

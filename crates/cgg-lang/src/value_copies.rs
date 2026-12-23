@@ -40,6 +40,10 @@ fn lang_of(lang: &str) -> Option<Lang> {
             "this.",
         ),
         "dart" => (&["initialized_variable_definition"], "this."),
+        "cpp" => (
+            &["declaration", "condition_declaration", "lambda_capture_initializer"],
+            "this->",
+        ),
         _ => return None,
     };
     Some(Lang { decls, this })
@@ -102,6 +106,12 @@ pub fn collect(
                 };
                 let span = if lang == "php" {
                     php_only_write(n, name, src)
+                } else if n.kind() == "lambda_capture_initializer" {
+                    // Bound over the lambda, as `locals` has it.
+                    n.parent().and_then(|p| p.parent()).map(|l| {
+                        let (start, end) = (l.start_byte() as u32, l.end_byte() as u32);
+                        (start, start, end)
+                    })
                 } else {
                     // The binding this declaration made.
                     by_name.get(name).and_then(|bs| {
@@ -318,6 +328,45 @@ fn declared<'t>(
                 out.push((name, Value::Expr(value)));
             }
         }
+        "cpp" if n.kind() == "lambda_capture_initializer" => {
+            if let (Some(name), Some(value)) = (field("left"), field("right"))
+                && name.kind() == "identifier"
+            {
+                out.push((name, Value::Expr(value)));
+            }
+        }
+        // `auto x = d;`, `const auto& x = d;`, `auto* x = d;`.
+        "cpp" => {
+            if field("type").is_none_or(|t| t.utf8_text(src) != Ok("auto")) {
+                return;
+            }
+            for i in 0..n.child_count() as u32 {
+                if n.field_name_for_child(i) != Some("declarator") {
+                    continue;
+                }
+                let Some(d) = n.child(i) else { continue };
+                let (var, value) = match d.kind() {
+                    "init_declarator" => (
+                        d.child_by_field_name("declarator"),
+                        d.child_by_field_name("value"),
+                    ),
+                    _ => (Some(d), field("value")),
+                };
+                let mut var = var;
+                while let Some(v) =
+                    var.filter(|v| {
+                        matches!(v.kind(), "pointer_declarator" | "reference_declarator")
+                    })
+                {
+                    var = v.named_child(v.named_child_count().saturating_sub(1) as u32);
+                }
+                if let (Some(name), Some(value)) = (var, value)
+                    && name.kind() == "identifier"
+                {
+                    out.push((name, Value::Expr(value)));
+                }
+            }
+        }
         "php" => {
             if let (Some(name), Some(value)) = (field("left"), field("right"))
                 && name.kind() == "variable_name"
@@ -382,6 +431,16 @@ fn source_of(lang: &str, this: &str, value: Node, src: &[u8]) -> Option<String> 
                     .then(|| t.to_string());
             }
             (_, "parenthesized_expression") => v.named_child(0)?,
+            // `this->d`, `p->d.e`; `std::move(d)` is `d`.
+            ("cpp", "field_expression") => return cpp_field_path(v, src),
+            ("cpp", "call_expression") => {
+                let f = v.child_by_field_name("function")?;
+                let args = v.child_by_field_name("arguments")?;
+                if text(f) != "std::move" || args.named_child_count() != 1 {
+                    return None;
+                }
+                args.named_child(0)?
+            }
             ("java" | "groovy", "field_access") => {
                 return member(
                     v.child_by_field_name("object"),
@@ -481,6 +540,25 @@ fn source_of(lang: &str, this: &str, value: Node, src: &[u8]) -> Option<String> 
         };
     }
     None
+}
+
+/// `this->store.db`, when every segment is a plain name.
+fn cpp_field_path(v: Node, src: &[u8]) -> Option<String> {
+    let mut at = v;
+    while at.kind() == "field_expression" {
+        let field = at.child_by_field_name("field")?;
+        if field.kind() != "field_identifier" {
+            return None;
+        }
+        at = at.child_by_field_name("argument")?;
+    }
+    matches!(at.kind(), "identifier" | "this").then(|| {
+        v.utf8_text(src)
+            .unwrap_or("")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    })
 }
 
 /// `s.store.db`, when every segment is a plain name.

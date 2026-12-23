@@ -1821,8 +1821,11 @@ fn read_through_copies(facts: &mut FileFacts) -> Vec<CopiedReceiver> {
     }
     let kotlin = facts.language == "kotlin";
     let by_value = crate::member_types::typed_by_value(&facts.language);
+    let cpp = facts.language == "cpp";
     let member_prefix = if kotlin {
         Some("this.")
+    } else if cpp {
+        Some("this->")
     } else if bare_name_reaches_field(&facts.language) {
         member_field_prefix(&facts.language)
     } else {
@@ -1858,6 +1861,14 @@ fn read_through_copies(facts: &mut FileFacts) -> Vec<CopiedReceiver> {
                 if facts.language == "go" {
                     return None;
                 }
+                // C++ `auto x = p->d`: the same `p` at the call.
+                let base = src.split(['-', '.']).next().unwrap_or(src);
+                if cpp
+                    && locals.binding_decl_at(base, site)
+                        != locals.binding_decl_at(base, copy.value_byte)
+                {
+                    return None;
+                }
                 return same_fn.then(|| src.to_string());
             }
             if let Some(next) = copy_at(src, copy.value_byte) {
@@ -1880,6 +1891,8 @@ fn read_through_copies(facts: &mut FileFacts) -> Vec<CopiedReceiver> {
                         collect_param_types(d, &facts.language)
                     };
                     params.iter().any(|(_, n, _)| n == src)
+                        || crate::cpp_types::params(facts)
+                            .any(|(at, n, _)| at == d.start_byte && n == src)
                 })
             };
             if bound.is_some_and(|b| enc.is_none_or(|d| b.decl >= d.start_byte))
@@ -2104,6 +2117,7 @@ fn propagate_file_types(
             }
             v
         })
+        .chain(crate::cpp_types::params(facts))
         .collect();
     // Key: (enclosing_start_byte, variable_name) -> type_name. Last write
     // wins, exactly as the repeated `map.insert` did.
@@ -2683,6 +2697,11 @@ fn propagate_file_types(
                 fields,
                 macros,
                 &|name, deref| cpp_bound(name, deref, rref.site_byte),
+                &|name| {
+                    file_locals
+                        .get_or_init(|| crate::scope::FileLocals::build(facts))
+                        .binds(name, rref.site_byte)
+                },
             ) {
                 let base = rh.split(['.', '-']).next().unwrap_or(rh).trim();
                 if matches!(cpp_bound(base, false, rref.site_byte), CppBound::Guess(_)) {
@@ -3058,7 +3077,6 @@ fn propagate_file_types(
                             .and_then(|k| of.get(k))
                             .or_else(|| of.get(rh))
                     })
-                    .filter(|t| t.starts_with(char::is_uppercase))
                     .map(String::as_str)
             } else {
                 member_prefix.and_then(|p| {
@@ -3682,6 +3700,10 @@ fn propagate_file_types(
                 r.name.clone(),
                 r.receiver_hint.clone(),
             ));
+        }
+        // A C++ class named in lower case (`cpp_types`), likewise.
+        if cpp && !weak.contains(&i) && ty.starts_with(|c: char| !c.is_uppercase()) {
+            facts.references[i].typed_receiver = true;
         }
         // A Go receiver typed from a declaration (a parameter, the method's
         // receiver) as an unexported type (`*store`) names that type: the
@@ -5316,7 +5338,7 @@ fn is_modifier_args(before: &str) -> bool {
 /// Index of the `)` closing the `(` at `open`, skipping string literals
 /// and nested brackets of every kind but `<>` (an operator in a default
 /// value as often as a bracket).
-fn matching_paren(bytes: &[u8], open: usize) -> Option<usize> {
+pub(crate) fn matching_paren(bytes: &[u8], open: usize) -> Option<usize> {
     let mut depth = 0u32;
     let mut i = open;
     while i < bytes.len() {
@@ -6734,8 +6756,9 @@ fn param_name_token(tok: &str) -> Option<&str> {
 
 /// Type of `base->field->...` / `base.field...`.
 ///
-/// `this` is the enclosing method's class. Anything else is a parameter,
-/// a local, or an object-like macro already resolved to a type. Each
+/// `this` is the enclosing method's class. Anything else is a parameter, a
+/// local, a field of that class, or an object-like macro already resolved to
+/// a type. Each
 /// later piece must be a field of the type so far.
 #[allow(clippy::too_many_arguments)]
 fn member_chain_type<'f>(
@@ -6748,6 +6771,7 @@ fn member_chain_type<'f>(
     fields: &HashMap<String, HashMap<String, String>>,
     macros: &HashMap<String, String>,
     bound: &dyn Fn(&str, bool) -> CppBound<'f>,
+    is_local: &dyn Fn(&str) -> bool,
 ) -> Option<String> {
     // Each piece with the operator that follows it: `a->b.c` is `a` `->`,
     // `b` `.`, then `c` followed by the call's own operator. A piece
@@ -6798,6 +6822,17 @@ fn member_chain_type<'f>(
         .or_else(|| lookup_local_type(facts, spans, site_byte, base))
     {
         local_ty.to_string()
+    } else if let Some(of) = enclosing
+        .and_then(|d| crate::names::owner_from_qn(&d.qualified_name))
+        .and_then(|o| fields.get(o.rsplit("::").next().unwrap_or(o)))
+        && let Some(field_ty) = base_deref
+            .then(|| of.get(&deref_name(base)))
+            .flatten()
+            .or_else(|| of.get(base))
+        && !is_local(base)
+    {
+        // `d.b.c()` for `this->d.b.c()`.
+        field_ty.clone()
     } else {
         macros.get(base)?.clone()
     };
@@ -6812,11 +6847,7 @@ fn member_chain_type<'f>(
             .or_else(|| of_ty.get(field))?
             .clone();
     }
-    if ty.starts_with(char::is_uppercase) {
-        Some(ty)
-    } else {
-        None
-    }
+    Some(ty)
 }
 
 pub(crate) fn is_plain_ident(s: &str) -> bool {

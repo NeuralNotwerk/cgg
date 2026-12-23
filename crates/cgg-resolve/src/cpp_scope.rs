@@ -1027,7 +1027,7 @@ impl CppScope<'_> {
 }
 
 /// `scope::name`, `name` alone at the root.
-fn join(scope: &str, name: &str) -> String {
+pub(crate) fn join(scope: &str, name: &str) -> String {
     if scope.is_empty() {
         name.to_string()
     } else {
@@ -1036,13 +1036,13 @@ fn join(scope: &str, name: &str) -> String {
 }
 
 /// A plain scope path and those around it, out to the global one.
-fn prefixes(path: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn prefixes(path: &str) -> impl Iterator<Item = &str> {
     std::iter::successors(Some(path), |p| {
         (!p.is_empty()).then(|| scope_of(p).unwrap_or(""))
     })
 }
 
-fn last_segment(path: &str) -> &str {
+pub(crate) fn last_segment(path: &str) -> &str {
     path.rsplit("::").next().unwrap_or(path).trim()
 }
 

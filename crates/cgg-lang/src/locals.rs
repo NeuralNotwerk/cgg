@@ -879,6 +879,25 @@ fn collect_c(tree: &Tree, src: &[u8], cpp: bool, objc: bool) -> Vec<LocalBinding
     out
 }
 
+/// `[x = x]` and `[x = std::move(x)]`: the enclosing `x`, as `[x]` is.
+fn captures_itself(cap: Node<'_>, left: Node<'_>, src: &[u8]) -> bool {
+    let text = |n: Node<'_>| n.utf8_text(src).unwrap_or("").trim().to_string();
+    let Some(mut right) = cap.child_by_field_name("right") else {
+        return false;
+    };
+    if right.kind() == "call_expression"
+        && right
+            .child_by_field_name("function")
+            .is_some_and(|f| text(f) == "std::move")
+        && let Some(args) = right.child_by_field_name("arguments")
+        && args.named_child_count() == 1
+        && let Some(moved) = args.named_child(0)
+    {
+        right = moved;
+    }
+    right.kind() == "identifier" && text(right) == text(left)
+}
+
 struct CWalk<'s> {
     roles: Vec<CRole>,
     src: &'s [u8],
@@ -1089,6 +1108,7 @@ impl CWalk<'_> {
                     if cap.kind() == "lambda_capture_initializer"
                         && let Some(left) = cap.child_by_field_name("left")
                         && left.kind() == "identifier"
+                        && !captures_itself(cap, left, self.src)
                     {
                         self.push(left, start, end, start, true);
                     }
