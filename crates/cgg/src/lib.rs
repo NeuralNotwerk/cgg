@@ -741,17 +741,6 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         let _s = cgg_core::profile::span("side::grpc");
                         cgg_lang::grpc::collect(lang, &out.tree, &bytes, &mut f);
                     }
-                    // HTTP requests and route prefixes (`cgg_lang::http`),
-                    // joined to route entries by `frameworks::http`.
-                    if cgg_lang::http::applies(lang, &f.imports, &bytes) && not_minified {
-                        let _s = cgg_core::profile::span("side::http");
-                        cgg_lang::http::collect(lang, &out.tree, &bytes, &mut f);
-                    }
-                    // Route mounts and groups written with a literal
-                    // path, joined to the routes under them.
-                    if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
-                        cgg_lang::http::collect_mounts(lang, &bytes, &mut f);
-                    }
                     // tRPC routers and proxy calls (`cgg_lang::trpc`).
                     if cgg_lang::trpc::applies(lang, &bytes) && not_minified {
                         let _s = cgg_core::profile::span("side::trpc");
@@ -921,6 +910,17 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             &bytes,
                             &f.locals,
                         );
+                    }
+                    // HTTP requests and route prefixes (`cgg_lang::http`),
+                    // joined to route entries by `frameworks::http`. After the
+                    // locals: a parameter is not the constant it hides.
+                    if cgg_lang::http::applies(lang, &f.imports, &bytes) && not_minified {
+                        let _s = cgg_core::profile::span("side::http");
+                        cgg_lang::http::collect(lang, &out.tree, &bytes, &mut f);
+                    }
+                    // Route mounts and groups, joined to the routes under them.
+                    if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
+                        cgg_lang::http::collect_mounts(lang, &bytes, &mut f);
                     }
                     // Calls that send SQL to a database
                     // (`cgg_lang::sql_text`): labels in the default
@@ -1373,6 +1373,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
 
     // --- Phase 3: type propagation + intra-file link -----------------------
     let _phase_resolve_intra_file = cgg_core::profile::span("resolve::intra-file");
+    // Fortran and CMake names ignore case: linking compares them
+    // folded, and they are put back as written once every call is linked.
+    let case_fold = cgg_resolve::case_fold::fold(&mut graph, &mut all_facts);
     // Receiver-carrying value references (Java `this::m`, C# method
     // groups) that cannot name any callable are variables, not
     // references: drop them before they read as calls. A no-op unless
@@ -1685,6 +1688,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // not on `RunOptions` at all — `From<&Cli>` discards it explicitly.
 
     // --- Phase 3c: cross-file import-chain resolver -----------------------
+    cgg_resolve::cross_file::demote_open_prototypes(&mut graph);
     let components = cgg_resolve::components::ComponentRoots::from_paths(
         outcome.candidates.iter().map(|c| c.path.as_path()),
     );
@@ -1727,7 +1731,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // Calls outside every callable and what they bound: the file's own
     // reading wins. Handler factories and the dead-code pass's top-level
     // roots read them.
-    let top_level = cgg_resolve::factories::merge_top_level(
+    let mut top_level = cgg_resolve::factories::merge_top_level(
         std::mem::take(&mut intra_top_level),
         cf_out.top_level,
     );
@@ -1863,6 +1867,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     }
     metrics.unresolved_calls += cf_unresolved.len() as u64;
     graph.unresolved.extend(cf_unresolved);
+    case_fold.restore(
+        &mut graph,
+        &mut all_facts,
+        &mut file_records,
+        &mut top_level,
+    );
 
     // --- Phase 3d: FFI linker (cross-language edges) ----------------------
     // Salesforce markup (Visualforce pages, Aura bundles): entries and
@@ -2074,7 +2084,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             continue;
         };
         let slot = resolved_names.entry((src.file, e.site_byte)).or_default();
-        slot.insert(dst.simple_name.clone());
+        slot.insert(
+            cgg_resolve::case_fold::key(&dst.language, &dst.simple_name).into_owned(),
+        );
         if let Some(rets) = returned_as.get(&dst.file) {
             for (key, local) in rets.iter() {
                 if *local == dst.qualified_name {
@@ -2129,11 +2141,17 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 .then_some((src.file, e.site_byte))
         })
         .collect();
+    let languages: HashMap<FileId, String> = graph
+        .files
+        .values()
+        .map(|f| (f.id, f.language.clone()))
+        .collect();
     let resolved_at = |file: FileId, byte: u32, name: &str| -> bool {
-        resolved_names
-            .get(&(file, byte))
-            .is_some_and(|names| names.contains(leaf_of(name)) || names.contains(name))
-            || paren_less_sites.contains(&(file, byte, name))
+        resolved_names.get(&(file, byte)).is_some_and(|names| {
+            let lang = languages.get(&file).map_or("", String::as_str);
+            let key = cgg_resolve::case_fold::key(lang, name);
+            names.contains(leaf_of(&key)) || names.contains(key.as_ref())
+        }) || paren_less_sites.contains(&(file, byte, name))
             || (refs_at.get(&(file, byte)) == Some(&1)
                 && direct_sites.contains(&(file, byte)))
     };

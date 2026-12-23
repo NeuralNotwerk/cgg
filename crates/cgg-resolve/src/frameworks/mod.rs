@@ -236,6 +236,7 @@ pub fn detect_with_templates(
                     &|base, at| {
                         accepts_base(rule, &evidence, &in_tree_imports, base, at)
                             && !is_the_trees(cs_scope.as_ref(), rule, at, base)
+                            && bases.pattern_admits(rule, base)
                     },
                     &evidence,
                     &mut entries,
@@ -321,6 +322,7 @@ pub fn detect_with_templates(
             {
                 let _s = cgg_core::profile::span("frameworks::match-containers");
                 match_container_attributes(graph, facts, rule, &evidence, &mut entries);
+                match_service_impls(graph, facts, bases, rule, &evidence, &mut entries);
             }
             {
                 let _s =
@@ -369,7 +371,16 @@ pub fn detect_with_templates(
     entries.extend(channels::serve_entries(graph, facts));
     entries.extend(channels::queue_entries(graph, facts));
 
+    // Code under `#if 0` runs under no framework either.
+    entries.retain(|e| {
+        graph
+            .callables
+            .get(&e.target)
+            .is_none_or(|c| !c.attributes.iter().any(|a| a == cgg_core::DISABLED_CODE))
+    });
+
     let declaration_roots = redirect_abstract_entries(graph, facts, &mut entries);
+    yield_targets(&mut entries, graph);
     most_specific_rule(&mut entries, graph, &all, &evidence);
     // Rules that matched something before dedup: one whose every match
     // went to another rule's entry on the same handler (the `aws-lambda`
@@ -680,6 +691,21 @@ impl Detection {
                     }
                 }
             }
+            // Rust names a crate without a `use` through a path: an
+            // attribute's (`#[tauri::command]`), a call's
+            // (`rocket::build()`) or a macro's.
+            if f.language == "rust" {
+                for key in rust_paths(f, attrs_by_file.get(&f.file))
+                    .into_iter()
+                    .flat_map(prefix_keys)
+                {
+                    if let Some(ids) =
+                        prefix_index.get(&(f.language.as_str(), Cow::Borrowed(key)))
+                    {
+                        import_hits.extend(ids.iter().copied());
+                    }
+                }
+            }
             // C#: what the project's SDK opens in every file.
             for ns in &f.implicit_usings {
                 for key in prefix_keys(ns) {
@@ -707,7 +733,9 @@ impl Detection {
             }
 
             for (ri, rule) in candidates {
-                let mut hit = import_hits.contains(ri);
+                let mut hit = import_hits.contains(ri)
+                    || (rules::evidence_from_includes(&rule.id, &rule.language)
+                        && includes_vendored(f, &rule.detect));
                 if hit {
                     imported_rules.insert((rule.id.clone(), rule.language.clone()));
                 }
@@ -964,19 +992,25 @@ impl Detection {
             .iter()
             .filter(|r| {
                 matches!(r.language.as_str(), "c" | "cpp")
-                    && !r.registrars.is_empty()
-                    && rules::registrars_need_file_evidence(&r.id, &r.language)
+                    && (!r.registrars.is_empty()
+                        && rules::registrars_need_file_evidence(&r.id, &r.language)
+                        || rules::evidence_from_includes(&r.id, &r.language))
             })
             .collect();
         if !gated.is_empty() {
             let calls_verb = |f: &FileFacts, r: &FrameworkRule| {
                 f.language == r.language
                     && !file_hits.contains(&(r.id.clone(), r.language.clone(), f.file))
-                    && f.references.iter().any(|x| {
+                    && (f.references.iter().any(|x| {
                         r.registrars
                             .iter()
                             .any(|v| v == &x.name || x.context.ends_with(v.as_str()))
-                    })
+                    }) || f.definitions.iter().any(|d| {
+                        r.methods.contains(&d.simple_name)
+                            || d.attributes.iter().any(|a| {
+                                r.attributes.iter().any(|m| m == attribute_key(a))
+                            })
+                    }))
             };
             let want = |f: &FileFacts| gated.iter().any(|r| calls_verb(f, r));
             let closures = crate::cross_file::c_include_closures(facts, &want);
@@ -984,6 +1018,9 @@ impl Detection {
                 let by_id: HashMap<FileId, &FileFacts> =
                     facts.iter().map(|f| (f.file, f)).collect();
                 let names = |f: &FileFacts, r: &FrameworkRule| {
+                    if rules::evidence_from_includes(&r.id, &r.language) {
+                        return includes_vendored(f, &r.detect);
+                    }
                     f.imports.iter().any(|imp| {
                         let raw = imp
                             .path
@@ -1011,7 +1048,15 @@ impl Detection {
                         }
                     }
                 }
-                file_hits.extend(found);
+                for (id, language, file) in found {
+                    // No file of the rule's own language need name the
+                    // library itself (`.cpp` cases over a `.h` that does).
+                    if rules::evidence_from_includes(&id, &language) {
+                        beyond_path.insert((id.clone(), language.clone()));
+                        *hits.entry((id.clone(), language.clone())).or_default() += 1;
+                    }
+                    file_hits.insert((id, language, file));
+                }
             }
         }
 
@@ -1803,6 +1848,48 @@ fn prefix_keys(path: &str) -> impl Iterator<Item = &str> {
     )
 }
 
+/// The paths a Rust file writes in attributes and calls, less those
+/// through a module it declares itself (`mod rocket;`).
+fn rust_paths<'a>(
+    f: &'a FileFacts,
+    attributes: Option<&Vec<&'a str>>,
+) -> BTreeSet<&'a str> {
+    let mut paths: BTreeSet<&str> = attributes
+        .into_iter()
+        .flatten()
+        .map(|a| attribute_key(a))
+        .filter(|k| k.contains("::"))
+        .collect();
+    for r in &f.references {
+        if r.path_receiver {
+            paths.insert(r.receiver_hint.as_str());
+        } else if r.macro_call && r.name.contains("::") {
+            paths.insert(r.name.as_str());
+        }
+    }
+    let own: HashSet<&str> = f
+        .imports
+        .iter()
+        .filter(|i| i.path.strip_prefix("self::") == Some(i.alias.as_str()))
+        .map(|i| i.alias.as_str())
+        .collect();
+    paths.retain(|p| !own.contains(p.split("::").next().unwrap_or(p)));
+    paths
+}
+
+/// Whether a C or C++ file includes one of the headers `detect` names,
+/// directly or under a directory of its own (`external/catch.hpp`,
+/// `../unity/unity.h`): `detect` matches the include from some path
+/// segment on.
+fn includes_vendored(f: &FileFacts, detect: &[String]) -> bool {
+    f.imports.iter().any(|imp| {
+        let raw = imp.path.trim();
+        std::iter::once(raw)
+            .chain(raw.match_indices('/').map(|(i, _)| &raw[i + 1..]))
+            .any(|tail| detect.iter().any(|p| import_matches(tail, p)))
+    })
+}
+
 /// The predicate the prefix index replaces. Kept as the definition of
 /// what "this import proves this framework" means, and pinned to the
 /// index by `prefix_index_agrees_with_import_matches` — an index that
@@ -2264,7 +2351,7 @@ fn match_attributes(
             &idx.by_owner,
             &rule.base_types,
             rules::LEXICAL_CONSTANT_LANGS.contains(&rule.language.as_str()),
-            &|_, _| true,
+            &|base, _| idx.pattern_admits(rule, base),
         )
         .is_some()
     };
@@ -2278,6 +2365,24 @@ fn match_attributes(
     // to one per file: the rule whose evidence the file carries.
     let own_file_only = rules::attributes_need_file_evidence(&rule.id, &rule.language);
     let yields_to = rules::attributes_yield_to(&rule.id, &rule.language);
+    // The attribute macros the tree itself defines, for a rule they
+    // override.
+    let own_macros: HashSet<&str> =
+        if rules::attributes_refuse_own_macros(&rule.id, &rule.language) {
+            graph
+                .callables
+                .values()
+                .filter(|c| c.language == rule.language)
+                .filter(|c| {
+                    c.attributes
+                        .iter()
+                        .any(|a| attribute_key(a) == "proc_macro_attribute")
+                })
+                .map(|c| c.simple_name.as_str())
+                .collect()
+        } else {
+            HashSet::new()
+        };
     let folded_marker = rules::path_attribute_folds_into_verb(&rule.id, &rule.language);
     let route_keyword = rules::attribute_route_keyword(&rule.id, &rule.language);
     for (id, node) in &graph.callables {
@@ -2330,6 +2435,9 @@ fn match_attributes(
         for attr in &node.attributes {
             let key = attribute_key(attr);
             let verb = attribute_verb(attr);
+            if own_macros.contains(key) {
+                continue;
+            }
             if !need_test_class.is_empty()
                 && (need_test_class.contains(&key) || need_test_class.contains(&verb))
                 && !in_test_class(node, key)
@@ -2371,6 +2479,19 @@ fn match_attributes(
                     continue;
                 }
             } else if !listed {
+                continue;
+            }
+            // A PHP docblock annotation is recorded by its class's full
+            // name, which says whose it is: `@OA\Get` is no route.
+            if rule.language == "php"
+                && attr.starts_with('@')
+                && key.contains('\\')
+                && !rule.detect.is_empty()
+                && !rule
+                    .detect
+                    .iter()
+                    .any(|p| import_covers(&rule.language, key, p))
+            {
                 continue;
             }
             if folded_path.is_some()
@@ -2814,6 +2935,107 @@ fn match_container_attributes(
             } else {
                 format!("member of {attr} block")
             },
+            file: node.file,
+            site_line: node.start_line,
+            node: rule.node,
+        });
+    }
+}
+
+/// **Shape A, on a generated trait's impl** — `#[tonic::async_trait] impl
+/// Greeter for S { … }`: the methods of the block that take a `Request<…>`
+/// and return a `Response<…>` serve that gRPC service
+/// ([`rules::service_impl_attributes_for`]). Only in a file using the
+/// framework, and never for a trait the tree declares itself, except in the
+/// `<service>_server` module of checked-in generated code: `#[async_trait]`
+/// sits on every async trait's impl.
+fn match_service_impls(
+    graph: &Graph,
+    facts: &[FileFacts],
+    idx: &BaseTypeIndex,
+    rule: &FrameworkRule,
+    evidence: &Detection,
+    out: &mut Vec<FrameworkEntry>,
+) {
+    let wanted = rules::service_impl_attributes_for(&rule.id, &rule.language);
+    if wanted.is_empty() {
+        return;
+    }
+    // Trait name -> whether a generated server module declares it.
+    let mut declared: HashMap<&str, bool> = HashMap::new();
+    for f in facts.iter().filter(|f| f.language == rule.language) {
+        for d in &f.definitions {
+            if !f
+                .rust_trait_spans
+                .iter()
+                .any(|(s, e)| *s <= d.start_byte && d.end_byte <= *e)
+            {
+                continue;
+            }
+            let Some((owner, _)) = crate::names::split_last_segment(&d.qualified_name)
+            else {
+                continue;
+            };
+            let (module, name) = owner.rsplit_once("::").unwrap_or(("", owner));
+            *declared.entry(name).or_default() |= module.ends_with("_server");
+        }
+    }
+    let mut spans: HashMap<FileId, Vec<(u32, u32, &str)>> = HashMap::new();
+    for f in facts.iter().filter(|f| {
+        f.language == rule.language
+            && evidence.file_carries(&rule.id, &rule.language, f.file)
+    }) {
+        for c in &f.attributed_containers {
+            if let Some(a) = c
+                .attributes
+                .iter()
+                .find(|a| wanted.contains(&attribute_verb(a)))
+            {
+                spans.entry(f.file).or_default().push((
+                    c.start_byte,
+                    c.end_byte,
+                    a.trim(),
+                ));
+            }
+        }
+    }
+    for (id, node) in &graph.callables {
+        if node.synthetic || node.language != rule.language {
+            continue;
+        }
+        let Some((_, _, attr)) = spans.get(&node.file).and_then(|v| {
+            v.iter()
+                .find(|(s, e, _)| *s <= node.start_byte && node.end_byte <= *e)
+        }) else {
+            continue;
+        };
+        let Some(service) = idx
+            .bases
+            .get(&(node.file, node.start_byte))
+            .and_then(|b| b.first())
+        else {
+            continue;
+        };
+        if declared.get(last_segment(service)) == Some(&false) {
+            continue;
+        }
+        let serves = node
+            .signature_hint
+            .split_once("->")
+            .is_some_and(|(params, ret)| {
+                params.contains("Request<") && ret.contains("Response<")
+            });
+        if !serves {
+            continue;
+        }
+        out.push(FrameworkEntry {
+            framework: rule.id.clone(),
+            kind: rule.kind,
+            shape: EntryShape::Attribute,
+            route: String::new(),
+            target: *id,
+            target_name: node.qualified_name.clone(),
+            evidence: format!("implements the `{service}` service in an {attr} block"),
             file: node.file,
             site_line: node.start_line,
             node: rule.node,
@@ -4081,6 +4303,26 @@ struct BaseTypeIndex {
     /// a root class ([`objc_closed_classes`]): none derives from a
     /// library's type.
     closed: HashSet<String>,
+    /// PHP: the last segments of the classes the tree declares
+    /// ([`rules::base_patterns_need_outside_type`]).
+    php_classes: HashSet<String>,
+}
+
+impl BaseTypeIndex {
+    /// Whether `rule` takes `base` though only one of its patterns names it.
+    /// A pattern names a library's class, never one the tree declares.
+    fn pattern_admits(&self, rule: &FrameworkRule, base: &str) -> bool {
+        if !rules::base_patterns_need_outside_type(&rule.id, &rule.language) {
+            return true;
+        }
+        let last = last_segment(base);
+        !self.php_classes.contains(last)
+            || rule.base_types.iter().any(|b| {
+                !b.contains('*')
+                    && (b.eq_ignore_ascii_case(last)
+                        || b.eq_ignore_ascii_case(base.trim_start_matches('\\')))
+            })
+    }
 }
 
 /// The C# `override` members whose declaration no in-tree ancestor of
@@ -4177,11 +4419,15 @@ impl BaseTypeIndex {
         } else {
             HashMap::new()
         };
+        let cpp_types = cpp_declared_types(facts, language);
         let expand_in = |f: &FileFacts, declared: &[String]| -> Vec<String> {
             let mut out = match php.get(&f.file) {
                 Some(names) => names.expand(declared),
                 None => declared.to_vec(),
             };
+            if language == "cpp" && !f.cpp_using.is_empty() {
+                cpp_using_bases(f, declared, &cpp_types, &mut out);
+            }
             if !aliases.is_empty() {
                 for d in declared {
                     let bare = d.split(['<', '(']).next().unwrap_or(d).trim();
@@ -4312,6 +4558,56 @@ impl BaseTypeIndex {
             by_owner,
             outside_overrides: outside_overrides(facts, language),
             closed,
+            php_classes: facts
+                .iter()
+                .filter(|f| language == "php" && f.language == language)
+                .flat_map(|f| &f.classes)
+                .map(|c| last_segment(&c.class_qn).to_string())
+                .collect(),
+        }
+    }
+}
+
+/// The names of the C++ classes the tree declares, when some file opens a
+/// namespace (`using namespace testing;`): see [`cpp_using_bases`].
+fn cpp_declared_types<'a>(facts: &'a [FileFacts], language: &str) -> HashSet<&'a str> {
+    let own = || facts.iter().filter(|f| f.language == language);
+    if language != "cpp" || !own().any(|f| f.cpp_using.iter().any(|u| u.directive)) {
+        return HashSet::new();
+    }
+    own()
+        .flat_map(|f| &f.classes)
+        .map(|c| last_segment(&c.class_qn))
+        .collect()
+}
+
+/// Adds to `out` the qualified spelling of each base a C++ file writes bare
+/// through a `using`: under `using ::testing::Test;` the base `Test` is
+/// `testing::Test`. Under `using namespace testing;` it is too, unless the
+/// tree declares a class of that name.
+fn cpp_using_bases(
+    f: &FileFacts,
+    declared: &[String],
+    tree_types: &HashSet<&str>,
+    out: &mut Vec<String>,
+) {
+    for d in declared {
+        let bare = d.split('<').next().unwrap_or(d).trim();
+        if bare.contains("::") {
+            continue;
+        }
+        for u in f.cpp_using.iter().filter(|u| u.block.is_none()) {
+            let path = u.path.trim_start_matches("::");
+            let full = if u.directive && !tree_types.contains(bare) {
+                format!("{path}::{bare}")
+            } else if !u.directive && path.contains("::") && last_segment(path) == bare {
+                path.to_string()
+            } else {
+                continue;
+            };
+            if !out.contains(&full) {
+                out.push(full);
+            }
         }
     }
 }
@@ -6695,6 +6991,10 @@ fn match_registrars(
             if user_rule_refuses(graph, rule, gf, gr, verb, receiverless, evidence) {
                 continue;
             }
+            // A macro read only where the library is included.
+            if rules::evidence_from_includes(&rule.id, &rule.language) && !carries {
+                continue;
+            }
             // Verbs that are a library's only bare or through its
             // namespace (`signal`, `std::atexit`): `bus.signal(3, f)` is a
             // method of the program's.
@@ -8701,6 +9001,32 @@ fn dedup(entries: &mut Vec<FrameworkEntry>, graph: &Graph) {
             e.framework.clone(),
             e.route.clone(),
         )
+    });
+}
+
+/// Drops the entries of a rule on a target the rule it yields to claims
+/// too ([`rules::yields_targets_to`]). A root mark does not displace an
+/// entry with a node.
+fn yield_targets(entries: &mut Vec<FrameworkEntry>, graph: &Graph) {
+    let winner = |e: &FrameworkEntry| {
+        let language = &graph.callables.get(&e.target)?.language;
+        rules::yields_targets_to(&e.framework, language)
+    };
+    let winners: HashSet<&'static str> = entries.iter().filter_map(winner).collect();
+    if winners.is_empty() {
+        return;
+    }
+    // (rule, target) -> whether that rule enters it through a node.
+    let mut claimed: HashMap<(&str, CallableId), bool> = HashMap::new();
+    for e in entries.iter() {
+        if let Some(w) = winners.get(e.framework.as_str()) {
+            *claimed.entry((w, e.target)).or_default() |= e.node;
+        }
+    }
+    entries.retain(|e| {
+        winner(e)
+            .and_then(|w| claimed.get(&(w, e.target)))
+            .is_none_or(|by_node| e.node && !by_node)
     });
 }
 

@@ -34,6 +34,10 @@ pub const OPERATOR_USE_CONTEXT: &str = "<operator>";
 /// external buckets.
 pub const VALUE_REF_HINT: &str = "\u{1}value-ref";
 
+/// Attribute of a C-family definition written under `#if 0`, which no
+/// build compiles: no framework rule enters it.
+pub const DISABLED_CODE: &str = "#if 0";
+
 /// `RefRecord::slot` of the qualifier a registrar capture emits beside a
 /// wrapped handler (`SiteView` of `path("/x", SiteView.as_view())`): a
 /// type whose entry methods a rule may name, read only as an owner. It
@@ -802,10 +806,16 @@ pub struct JuliaScopes {
     /// In source order, so an enclosing module comes first.
     pub modules: Vec<JuliaModule>,
     /// The path each `include("x.jl")` names, and where it is written: the
-    /// file's code runs in the module around the `include`.
+    /// file's code runs in the module around the `include`. Empty for a
+    /// path that is not written out.
     pub includes: Vec<(String, u32)>,
-    /// The names each `export` lists, and where it is written.
+    /// The names each `export` lists, and where it is written. Empty for
+    /// one computed (`@eval export $name`).
     pub exports: Vec<(String, u32)>,
+    /// The span of each `@reexport using M`: what it brings in, the module
+    /// around it exports as well.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reexports: Vec<(u32, u32)>,
 }
 
 /// `module M … end` in a Julia file.
@@ -1083,6 +1093,13 @@ pub struct FileFacts {
     /// C++: the file's `using` declarations and directives ([`CppUsing`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cpp_using: Vec<CppUsing>,
+    /// Objective-C: the `@property` names the file declares. A
+    /// `@selector` naming one names an accessor nothing writes out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objc_properties: Vec<String>,
+    /// C++: the type parameters of the file's templates (`T`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpp_type_params: Vec<String>,
     /// C++: the calls written from the global scope (`::f()`, `::A::f()`),
     /// by site byte and called name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1281,6 +1298,9 @@ pub struct FileFacts {
     /// a library's object from being called by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub php_built_fields: Vec<(String, String)>,
+    /// What only the VHDL linker reads (see [`VhdlFacts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vhdl: Option<Box<VhdlFacts>>,
     /// The objects a file keeps in dicts it builds (see [`KeyedObject`]).
     /// Python only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1966,6 +1986,77 @@ pub struct LocalType {
     pub type_module: String,
 }
 
+/// `DefRecord::attributes` entry of a VHDL process: the simulator runs it,
+/// and no call can name it.
+pub const VHDL_PROCESS_ATTR: &str = "process";
+/// `DefRecord::attributes` entry of a VHDL architecture. It is elaborated
+/// with its entity, so whether that is used is asked of the entity.
+pub const VHDL_ARCHITECTURE_ATTR: &str = "architecture";
+/// `DefRecord::attributes` entry of a VHDL entity without ports: nothing
+/// can connect to it, so it is what a simulation starts from.
+pub const VHDL_TESTBENCH_ATTR: &str = "testbench";
+
+/// The declarations of one VHDL file, for `cgg_resolve::vhdl`. Names are in
+/// lower case, as VHDL compares them. A *region* is the path of the entity
+/// (`top`), architecture (`top.rtl`), package, subprogram, process or
+/// protected type a declaration is made in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VhdlFacts {
+    /// What the call sites are, by `RefRecord::site_byte`; a site not here
+    /// is a call of a function.
+    pub sites: Vec<(u32, VhdlSite)>,
+    /// `(region, name, type)` of every signal, constant, variable, file,
+    /// port, generic, parameter and type (whose own `type` is empty).
+    pub objects: Vec<(String, String, String)>,
+    /// Parameters of each subprogram, by `DefRecord::start_byte`: name and
+    /// whether it has a default.
+    pub params: Vec<(u32, Vec<(String, bool)>)>,
+    /// Names of the packages declared here, with or without a body.
+    pub packages: Vec<String>,
+    /// `(package, subprogram)` each package declaration makes visible.
+    pub exports: Vec<(String, String)>,
+    /// `package p is new work.gp …`: `(p, gp)`.
+    pub instances: Vec<(String, String)>,
+    /// Use clauses.
+    pub uses: Vec<VhdlUse>,
+    /// Contexts referred to (`context lib.ctx;`) as `(lib, ctx)`.
+    pub contexts: Vec<(String, String)>,
+    /// `configuration c of e`: `(c, e)`.
+    pub configurations: Vec<(String, String)>,
+    /// `for u : comp use entity work.e`: `(comp, e)`.
+    pub bindings: Vec<(String, String)>,
+}
+
+/// `use lib.pkg.all;` or `use lib.pkg.name;`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VhdlUse {
+    /// The context declaration holding the clause; empty for the file's own.
+    pub context: String,
+    pub library: String,
+    pub package: String,
+    /// `None` for `.all`.
+    pub name: Option<String>,
+}
+
+/// What a VHDL call site names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VhdlSite {
+    /// `u : entity work.x port map (…)`.
+    Entity,
+    /// `u : x port map (…)`, `u : component x …`.
+    Component,
+    /// `u : configuration work.c …`.
+    Configuration,
+    /// `p(…);`.
+    Procedure,
+    /// `f(…)` or `p(…);` under a name the standard packages declare
+    /// (`to_string`), which the tree may overload.
+    Predefined,
+    /// `u : x;`, a procedure without arguments or a component without
+    /// ports.
+    ProcedureOrComponent,
+}
+
 /// One value of a dict the file builds: `AGENTS = {"writer": Writer()}`,
 /// `self.agents["editor"] = Editor()`. A call through the dict
 /// (`AGENTS[name].run()`) reaches the classes of its values.
@@ -2075,6 +2166,10 @@ pub struct MacroAlias {
     pub name: String,
     /// Replacement tokens as written, whitespace-collapsed.
     pub replacement: String,
+    /// C++ type alias: the namespaces and classes it is declared in, then
+    /// `f()` for one written in the body of `f`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope: String,
 }
 
 /// One address-taken member, with the table it was stored into.
@@ -2220,6 +2315,8 @@ impl FileFacts {
             unified_decls: Vec::new(),
             constructions: Vec::new(),
             cpp_using: Vec::new(),
+            cpp_type_params: Vec::new(),
+            objc_properties: Vec::new(),
             cpp_rooted: Vec::new(),
             type_aliases: Vec::new(),
             untyped_receivers: Vec::new(),
@@ -2249,6 +2346,7 @@ impl FileFacts {
             module_returns: Vec::new(),
             php_traits: Vec::new(),
             php_built_fields: Vec::new(),
+            vhdl: None,
             keyed_objects: Vec::new(),
             host_global_writes: Vec::new(),
             import_lists: Vec::new(),

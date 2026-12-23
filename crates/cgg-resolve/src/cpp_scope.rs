@@ -33,6 +33,11 @@ pub struct CppTables {
     /// Type alias → the bare names it stands for, every file's kept.
     aliases: HashMap<String, Vec<String>>,
     read: CppBases,
+    /// The bare names classes of the run derive from.
+    base_names: HashSet<String>,
+    /// The other names the run gives a scope or a type: an owner no class
+    /// is recorded for (its head is a macro), an object-like macro.
+    scopes: HashSet<String>,
 }
 
 /// The bases C++ classes write, read in the scope that wrote them.
@@ -203,6 +208,8 @@ impl CppTables {
                 let to = a.replacement.split('<').next().unwrap_or(&a.replacement);
                 let to = to.rsplit("::").next().unwrap_or(to).trim();
                 if to.is_empty() || to == a.name {
+                    // `typedef typename P::checking checking;`
+                    t.scopes.insert(a.name.clone());
                     continue;
                 }
                 let slot = t.aliases.entry(a.name.clone()).or_default();
@@ -210,6 +217,10 @@ impl CppTables {
                     slot.push(to.to_string());
                 }
             }
+            t.scopes
+                .extend(f.macro_aliases.iter().map(|m| m.name.clone()));
+            t.scopes
+                .extend(f.field_types.iter().map(|x| x.owner.clone()));
             for c in &f.classes {
                 t.classes.insert(named_scopes(&c.class_qn));
                 t.add_bases(cpp_class_name(&c.class_qn), &c.base_types, read);
@@ -218,6 +229,7 @@ impl CppTables {
                 let Some(owner) = scope_of(&d.qualified_name) else {
                     continue;
                 };
+                t.scopes.insert(cpp_class_name(owner).to_string());
                 if d.class_member {
                     t.members.extend(id_of(f, i));
                     t.classes.insert(named_scopes(owner));
@@ -242,6 +254,25 @@ impl CppTables {
         for b in bases {
             crate::cross_file::push_cpp_base(slot, b, read);
         }
+        self.base_names.extend(slot.iter().map(|b| {
+            b.trim_start_matches(crate::class_scope::OUTSIDE_BASE)
+                .to_string()
+        }));
+    }
+
+    /// Whether the run says anything of a type of this bare name, or it is
+    /// spelled like a macro a declaration was misread around
+    /// (`LIB_NAMESPACE_BEGIN namespace n {`).
+    pub(crate) fn names_type(&self, name: &str) -> bool {
+        (name.contains('_') && !name.contains(char::is_lowercase))
+            || self.by_name.contains_key(name)
+            || self.aliases.contains_key(name)
+            || self.scopes.contains(name)
+    }
+
+    /// Whether some class of the run derives from this bare name.
+    pub(crate) fn is_base(&self, name: &str) -> bool {
+        self.base_names.contains(name)
     }
 
     pub(crate) fn aliases(&self) -> &HashMap<String, Vec<String>> {
@@ -544,6 +575,25 @@ impl CppScope<'_> {
                 .bases_of(class)
                 .iter()
                 .all(|b| self.is_class_name(b) && self.knows_every_base(b, depth + 1))
+    }
+
+    /// Whether `c` is a member of a class deriving from the bare name
+    /// `base`, a class the run need not declare.
+    pub(crate) fn member_derives(&self, c: CallableId, base: &str) -> bool {
+        let Some(owner) = self.member_of(c) else {
+            return false;
+        };
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut open = vec![cpp_class_name(owner)];
+        while let Some(class) = open.pop() {
+            if class == base {
+                return true;
+            }
+            if seen.insert(class) {
+                open.extend(self.bases_of(class));
+            }
+        }
+        false
     }
 
     fn bases_of(&self, class: &str) -> Vec<&str> {

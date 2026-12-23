@@ -1710,7 +1710,7 @@ fn a_fortran_use_rename_hides_the_original_name() {
 fn julia_module_scope_and_outer_constructors() {
     let edges = graph(&[(
         "a.jl",
-        "module Outer\nmodule Inner\ndeep(x) = x\nend\nusing .Inner\nc2() = deep(4)\nstruct Circle\n  r::Float64\nend\nCircle(r::Int) = Circle(Float64(r))\nend\nmodule Other\nmodule Inner2\ndeep2(x) = x\nend\nc3() = deep2(4)\nend\n",
+        "module Outer\nmodule Inner\nexport deep\ndeep(x) = x\nend\nusing .Inner\nc2() = deep(4)\nstruct Circle\n  r::Float64\nend\nCircle(r::Int) = Circle(Float64(r))\nend\nmodule Other\nmodule Inner2\ndeep2(x) = x\nend\nc3() = deep2(4)\nend\n",
     )]);
     assert_eq!(
         conf(&edges, "Outer.c2", "Outer.Inner.deep"),

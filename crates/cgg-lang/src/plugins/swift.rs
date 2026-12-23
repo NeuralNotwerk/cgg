@@ -217,9 +217,11 @@ impl<'a> SwiftWalker<'a> {
                         super::field_type("swift", self.text(*target), &[])
                 {
                     let name = self.qn(self.text(*alias));
-                    self.facts
-                        .type_aliases
-                        .push(cgg_core::MacroAlias { name, replacement });
+                    self.facts.type_aliases.push(cgg_core::MacroAlias {
+                        name,
+                        replacement,
+                        scope: String::new(),
+                    });
                 }
             }
             _ => {}

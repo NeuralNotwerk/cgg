@@ -266,6 +266,99 @@ pub(crate) fn kotlin_extension_receiver_path<'s>(
         .then_some(recv)
 }
 
+/// The innermost Zig container around `start..end`; `(0, u32::MAX)` is
+/// the file itself.
+fn zig_innermost(facts: &FileFacts, start: u32, end: u32) -> (u32, u32) {
+    facts
+        .type_spans
+        .iter()
+        .filter(|t| t.start_byte <= start && end <= t.end_byte && !zig_file_alias(t))
+        .map(|t| (t.start_byte, t.end_byte))
+        .min_by_key(|(s, e)| e - s)
+        .unwrap_or((0, u32::MAX))
+}
+
+/// A file-level `const Self = @This();`: the span of the whole file.
+fn zig_file_alias(t: &cgg_core::TypeSpan) -> bool {
+    t.start_byte == 0 && !t.name.contains('.')
+}
+
+/// The containers one Zig file names.
+struct ZigTypes<'a> {
+    facts: &'a FileFacts,
+    /// By path (`Tree.Node`), with the containers and functions around
+    /// each declaration written out. Two share one when each is declared
+    /// in a block of its own (`const H = struct { … }` in two tests).
+    by_path: std::collections::HashMap<&'a str, Vec<(u32, u32)>>,
+    /// The paths a name can be looked up through: `(path, start, end)`,
+    /// innermost first.
+    scopes: Vec<(&'a str, u32, u32)>,
+}
+
+impl<'a> ZigTypes<'a> {
+    fn build(facts: &'a FileFacts) -> Self {
+        let mut by_path: std::collections::HashMap<&str, Vec<(u32, u32)>> =
+            std::collections::HashMap::new();
+        for t in facts.type_spans.iter().filter(|t| !t.name.is_empty()) {
+            let span = if zig_file_alias(t) {
+                (0, u32::MAX)
+            } else {
+                (t.start_byte, t.end_byte)
+            };
+            let spans = by_path.entry(t.name.as_str()).or_default();
+            if !spans.contains(&span) {
+                spans.push(span);
+            }
+        }
+        let parents: std::collections::HashSet<&str> = by_path
+            .keys()
+            .filter_map(|n| n.rsplit_once('.').map(|(p, _)| p))
+            .collect();
+        let mut scopes: Vec<(&str, u32, u32)> = facts
+            .type_spans
+            .iter()
+            .map(|t| (t.name.as_str(), t.start_byte, t.end_byte))
+            .chain(
+                facts
+                    .definitions
+                    .iter()
+                    .map(|d| (d.qualified_name.as_str(), d.start_byte, d.end_byte)),
+            )
+            .filter(|(n, _, _)| parents.contains(n))
+            .collect();
+        scopes.sort_by_key(|(_, s, e)| (e - s, *s));
+        Self {
+            facts,
+            by_path,
+            scopes,
+        }
+    }
+
+    /// The container `recv` (`Node`, `Tree.Node`, `Self`, `@This()`)
+    /// names at byte `site`; a `self` of no written type is an instance
+    /// of the one around it.
+    fn container(&self, recv: &str, site: u32) -> Option<(u32, u32)> {
+        if recv == "self" || recv.starts_with("@This") {
+            return Some(zig_innermost(self.facts, site, site + 1));
+        }
+        let spans = self
+            .scopes
+            .iter()
+            .filter(|(_, s, e)| *s <= site && site < *e)
+            .find_map(|(n, _, _)| self.by_path.get(format!("{n}.{recv}").as_str()))
+            .or_else(|| self.by_path.get(recv))?;
+        match spans.as_slice() {
+            [one] => Some(*one),
+            // The one the call is written in, or none of them.
+            many => many
+                .iter()
+                .filter(|(s, e)| *s <= site && site < *e)
+                .min_by_key(|(s, e)| e - s)
+                .copied(),
+        }
+    }
+}
+
 /// The callers a bare call is written in: the enclosing definition and
 /// the definitions around it (a closure minted inside a method, a local
 /// function), innermost first.
@@ -1378,6 +1471,7 @@ pub fn link_file_in(
     let spans = SpanIndex::build(&facts.definitions);
     // Built on the first `self`/`this` call that needs it.
     let file_classes: std::cell::OnceCell<FileClasses> = std::cell::OnceCell::new();
+    let zig_types: std::cell::OnceCell<ZigTypes> = std::cell::OnceCell::new();
     // Scala records a class's methods as `FreeFunction`s under the class
     // path: the class, object and trait paths declared here (`Outer::Inner`,
     // as a qualified name spells them), built on first use by the
@@ -1563,8 +1657,12 @@ pub fn link_file_in(
 
         // SQL routines are named by schema, whatever file creates them: the
         // cross-file pass binds every SQL call (`sql_names`), with the
-        // whole run in view.
-        if facts.language == "sql" {
+        // whole run in view. VHDL's design units likewise (`vhdl`), where
+        // `f(x)` is as often an array element as a call.
+        if facts.language == "vhdl" && rref.paren_less {
+            continue;
+        }
+        if matches!(facts.language.as_str(), "sql" | "vhdl") {
             out.unresolved.push(AuditUnresolvedCall::new(
                 src.or(module_src),
                 facts.file,
@@ -2451,8 +2549,20 @@ pub fn link_file_in(
             }
         }
         let is_self = rh == "self" || rh == "Self" || rh == "cls" || rh == "this";
-        if rust_path {
-            // Settled by the path above.
+        // Zig: the receiver names a container, found from the call's scope
+        // outward, and only that container's own functions are its
+        // members. One this file does not declare is the cross-file
+        // resolver's (`LibIndex::resolve_zig`).
+        if facts.language == "zig" && !rh.is_empty() && !candidates.is_empty() {
+            let want = zig_types
+                .get_or_init(|| ZigTypes::build(facts))
+                .container(rh, rref.site_byte);
+            candidates.retain(|(_, d)| {
+                want.is_some_and(|w| w == zig_innermost(facts, d.start_byte, d.end_byte))
+            });
+        }
+        if rust_path || facts.language == "zig" {
+            // Settled above.
         } else if is_self {
             // `self`/`Self`-qualified call. The owner is the *enclosing
             // method's* type. We resolve it from the enclosing definition,
@@ -2942,7 +3052,7 @@ pub fn link_file_in(
                         resolver_id.clone()
                     },
                     weight: 1,
-                    uncertain: if macro_body {
+                    uncertain: if macro_body || rref.from_macro_arg && rref.value_ref {
                         Some(Uncertainty::Preprocessor)
                     } else if rref.weak_receiver_type || dispatch_guess {
                         Some(Uncertainty::GuessedType)
@@ -3008,7 +3118,9 @@ pub fn link_file_in(
                 }
                 // The set is reached through a receiver whose type was
                 // guessed: which overload is known, the method is not.
-                let uncertain = if rref.weak_receiver_type {
+                let uncertain = if rref.from_macro_arg && rref.value_ref {
+                    Some(Uncertainty::Preprocessor)
+                } else if rref.weak_receiver_type {
                     confidence = Confidence::Medium;
                     Some(Uncertainty::GuessedType)
                 } else if confidence == Confidence::High {
