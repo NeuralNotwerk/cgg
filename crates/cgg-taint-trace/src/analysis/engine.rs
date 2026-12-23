@@ -1092,6 +1092,14 @@ fn witness_root(witness: &Witness) -> Option<Site> {
     fallback
 }
 
+/// Whether the call `step` makes, if any, is one cgg is certain of.
+fn is_certain_step(step: &StepData) -> bool {
+    !matches!(
+        step.binding,
+        Some(Binding::Graph(_, Some(_)) | Binding::Name)
+    )
+}
+
 /// Whether every call hop of `witness` is one [`materialize`] judges certain;
 /// false when it is too large to walk.
 fn is_certain(witness: &Witness) -> bool {
@@ -1104,10 +1112,7 @@ fn is_certain(witness: &Witness) -> bool {
         }
         match node {
             WitnessNode::Step(parent, step) => {
-                if matches!(
-                    step.binding,
-                    Some(Binding::Graph(_, Some(_)) | Binding::Name)
-                ) {
+                if !is_certain_step(step) {
                     return false;
                 }
                 stack.extend(parent.as_deref());
@@ -7210,6 +7215,11 @@ impl<'e, 'a> Frame<'e, 'a> {
                     }
                 }
                 if let Some(key) = self.key_of(target) {
+                    // `app.service.provider.template = v` says nothing of
+                    // what else `app` or `app.service` hands out.
+                    let deep = self.file.language.is_javascript_family()
+                        && access_root_and_suffix(&key).1.matches('.').count() > 2;
+                    let value = if deep { value.held() } else { value };
                     self.bind_key(&key, value, line, true);
                 }
             }
@@ -12206,6 +12216,19 @@ impl<'e, 'a> Frame<'e, 'a> {
                 continue;
             };
             let step = mutation_step(self, *param);
+            // A field of a JavaScript receiver: state the object keeps.
+            let field = *param == 0
+                && receiver_method
+                && !suffix.is_empty()
+                && self.file.language.is_javascript_family();
+            if field
+                && !is_certain_step(&step)
+                && self.e.graph.callables[&id].simple_name != "constructor"
+            {
+                // The object may be another class's altogether; one just
+                // constructed is not.
+                continue;
+            }
             // An argument stored whole keeps its fields apart, unless there
             // are too many to be worth it.
             let whole = self.file.language.is_javascript_family()
@@ -12231,11 +12254,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 value.types.clear();
                 value.callables.clear();
                 // A field of an object: it does not taint the whole object.
-                if *param == 0
-                    && receiver_method
-                    && !suffix.is_empty()
-                    && self.file.language.is_javascript_family()
-                {
+                if field {
                     value = value.held();
                 }
                 self.bind_key(&format!("{key}{suffix}"), value, line, false);
