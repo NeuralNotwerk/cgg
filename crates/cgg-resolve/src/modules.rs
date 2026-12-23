@@ -36,6 +36,7 @@ use cgg_core::{
 use crate::heads::WorkspaceVocab;
 use crate::js_objects::{Found, Objects};
 use crate::ts_namespaces::FileNamespaces;
+use cgg_core::{JsMemberValue, JsObject};
 
 /// Re-export chains longer than this are not followed (a cycle is cut by
 /// the visited set first).
@@ -226,8 +227,13 @@ pub(crate) struct ModuleIndex<'a> {
     js_objects: HashMap<FileId, Objects<'a>>,
     /// The functions they hold, and whether something may replace each.
     js_object_functions: HashMap<CallableId, bool>,
-    /// The same functions, by where they start.
+    /// The same functions and the shorthand methods nested in a module's
+    /// export, by where they start.
     js_function_at: HashMap<(FileId, u32), CallableId>,
+    /// JS/TS: the names a file binds at its own level to a member of
+    /// something (`export const save = api.save`); `None` for one bound
+    /// twice.
+    js_reads: HashMap<(FileId, &'a str), Option<&'a cgg_core::JsRead>>,
     /// Lua: module name's last segment (a file stem, or the directory of
     /// an `init.lua`) → each file's path segments as a module path
     /// (`a/b.lua` and `a/b/init.lua` are both `a.b`).
@@ -288,6 +294,18 @@ impl<'a> ModuleIndex<'a> {
                 crate::js_objects::functions(f).map(|(at, d)| ((f.file, at), d))
             })
             .collect();
+        let option_methods: HashSet<(FileId, u32)> = facts
+            .iter()
+            .flat_map(|f| crate::js_objects::option_methods(f).map(|at| (f.file, at)))
+            .collect();
+        for f in facts {
+            for r in f.js_reads.iter().filter(|r| r.scope.is_none()) {
+                ix.js_reads
+                    .entry((f.file, r.name.as_str()))
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(r));
+            }
+        }
         let mut per_file: HashMap<FileId, Vec<(u32, u32, CallableId)>> = HashMap::new();
         for c in graph.callables.values() {
             if SETTLED_BY_PLACE.contains(&c.language.as_str()) {
@@ -324,6 +342,9 @@ impl<'a> ModuleIndex<'a> {
                 && let Some((owner, _)) = qn.rsplit_once('.')
             {
                 ix.js_owners.insert((c.file, owner));
+            }
+            if option_methods.contains(&(c.file, c.start_byte)) {
+                ix.js_function_at.insert((c.file, c.start_byte), c.id);
             }
             if matches!(c.language.as_str(), "typescript" | "go") {
                 ix.start_of.insert(
@@ -1271,6 +1292,10 @@ impl<'a> ModuleIndex<'a> {
         if !ids.is_empty() {
             return ids;
         }
+        let ids = self.js_read_member(m, path, name, depth, seen);
+        if !ids.is_empty() {
+            return ids;
+        }
         let ex = self.js_exports.get(&m);
         if path.is_empty() {
             let ids = self.js_module_level(m, name);
@@ -1441,6 +1466,170 @@ impl<'a> ModuleIndex<'a> {
             }
             None => Vec::new(),
         }
+    }
+
+    /// The object literal at `(file, path)`.
+    pub(crate) fn js_object(&self, (m, path): &(FileId, String)) -> Option<&'a JsObject> {
+        self.js_objects.get(m)?.get(path)
+    }
+
+    /// The object literal the key `key` of the one at `at` holds, by name,
+    /// through an import or in place; `None` when something may replace it.
+    pub(crate) fn js_object_under(
+        &self,
+        at: &(FileId, String),
+        key: &str,
+    ) -> Option<(FileId, String)> {
+        let member = self.js_object(at)?.members.iter().find(|m| m.name == key)?;
+        match &member.value {
+            _ if member.doubtful => None,
+            JsMemberValue::Object => Some((at.0, format!("{}.{key}", at.1))),
+            JsMemberValue::Name(n) if !n.contains('.') => {
+                self.js_named_object(at.0, n, 0)
+            }
+            _ => None,
+        }
+    }
+
+    /// The object literal the name `local` stands for at the level of `m`.
+    pub(crate) fn js_named_object(
+        &self,
+        m: FileId,
+        local: &str,
+        depth: u8,
+    ) -> Option<(FileId, String)> {
+        if self.js_objects.get(&m).is_some_and(|o| o.has(local)) {
+            return Some((m, local.to_string()));
+        }
+        let (files, export) = self.js_import_of(m, local)?;
+        let [t] = files.as_slice() else {
+            return None;
+        };
+        self.js_exported_object(*t, export.as_deref().unwrap_or("default"), depth + 1)
+    }
+
+    /// The object literal `m` exports as `name`.
+    pub(crate) fn js_exported_object(
+        &self,
+        m: FileId,
+        name: &str,
+        depth: u8,
+    ) -> Option<(FileId, String)> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let objects = self.js_objects.get(&m);
+        if objects.is_some_and(|o| o.has(name)) {
+            return Some((m, name.to_string()));
+        }
+        if name == "default" && objects.is_some_and(|o| o.has("")) {
+            return Some((m, String::new()));
+        }
+        self.js_export_hops(m, name)
+            .into_iter()
+            .find_map(|hop| match hop {
+                JsExportHop::Local(l) => self.js_named_object(m, &l, depth + 1),
+                JsExportHop::From(orig, files) => match files.as_slice() {
+                    [t] => self.js_exported_object(*t, &orig, depth + 1),
+                    _ => None,
+                },
+            })
+    }
+
+    /// The best files an import of `m` binding `local` names, and what it
+    /// imports of them (`None`: the module itself).
+    pub(crate) fn js_import_of(
+        &self,
+        m: FileId,
+        local: &str,
+    ) -> Option<(Vec<FileId>, Option<String>)> {
+        self.facts.get(&m)?.imports.iter().find_map(|imp| {
+            let orig = match imp.kind.as_str() {
+                "from-import" => imp.alias.split(',').find_map(|item| {
+                    let (orig, l) = split_as(item.trim());
+                    (l == local).then(|| Some(orig.to_string()))
+                }),
+                "import" if imp.alias.trim() == local => Some(None),
+                _ => None,
+            }?;
+            let files = self.js_resolve(m, imp.path.trim()).files;
+            let best = files.iter().map(|(_, rank)| *rank).max()?;
+            let files = files.into_iter().filter(|(_, r)| *r == best);
+            Some((files.map(|(f, _)| f).collect(), orig))
+        })
+    }
+
+    /// The function the key `name` of the object literal at `at` holds.
+    pub(crate) fn js_function_under(
+        &self,
+        at: &(FileId, String),
+        name: &str,
+    ) -> Vec<CallableId> {
+        let path: Vec<String> = at.1.split('.').map(str::to_string).collect();
+        self.js_object_member(at.0, &path, name, 0, &mut HashSet::new())
+    }
+
+    /// The JS/TS files below `dir`, a path written in `from`, with their
+    /// paths below it without the extension.
+    pub(crate) fn js_files_below(
+        &self,
+        from: FileId,
+        dir: &str,
+    ) -> Vec<(String, FileId)> {
+        let Some(base) = self.paths.get(&from).and_then(|p| p.parent()) else {
+            return Vec::new();
+        };
+        let base = normalize(&base.join(dir));
+        let mut found: Vec<(String, FileId)> = self
+            .js_by_path
+            .iter()
+            .filter_map(|(p, f)| {
+                let below = p.strip_prefix(&base).ok()?;
+                (below.extension()? == "js")
+                    .then(|| (normal_components(&below.with_extension("")).join("/"), *f))
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// The function `path.name` leads to where its head is a name `m`
+    /// binds to a member of something (`export const save = api.save`,
+    /// `export const { users } = nest`).
+    fn js_read_member(
+        &self,
+        m: FileId,
+        path: &[String],
+        name: &str,
+        depth: u8,
+        seen: &mut HashSet<(FileId, String)>,
+    ) -> Vec<CallableId> {
+        let head = path.first().map_or(name, String::as_str);
+        let Some(read) = self.js_reads.get(&(m, head)).copied().flatten() else {
+            return Vec::new();
+        };
+        let mut written = read.path.clone();
+        if let Some((_, rest)) = path.split_first() {
+            written.extend(rest.iter().cloned());
+            written.push(name.to_string());
+        }
+        let Some(last) = written.pop() else {
+            return Vec::new();
+        };
+        let Some((head, rest)) = written.split_first() else {
+            return Vec::new();
+        };
+        if let Some((spec, _)) = loaded_module(head) {
+            return match self.js_resolve(m, spec).files.as_slice() {
+                [(t, _)] => self.js_lookup(*t, rest, &last, depth + 1, seen),
+                _ => Vec::new(),
+            };
+        }
+        let ids = self.js_lookup(m, &written, &last, depth + 1, seen);
+        if !ids.is_empty() {
+            return ids;
+        }
+        self.js_follow_import(m, head, rest, false, &last, depth, seen)
     }
 
     /// Whether `id` is a function a module-level object literal holds.
@@ -2439,8 +2628,19 @@ impl FileModules {
         // `new Foo().m()` arrives as the type `Foo`, flagged as one.
         let constructed = rh.starts_with("new ") || r.typed_receiver;
         let expr = rh.strip_prefix("new ").unwrap_or(rh).trim();
-        let head = leading_ident(expr);
-        let b = self.js.get(head)?;
+        // `require('./m').api.save()`: as through a name bound to it.
+        let loaded = loaded_module(expr).map(|(spec, rest)| {
+            let binding = JsBinding {
+                spec: spec.to_string(),
+                kind: JsKind::Namespace,
+                targets: ix.js_resolve(file, spec),
+            };
+            (binding, format!("m{rest}"))
+        });
+        let (b, expr) = match &loaded {
+            Some((b, expr)) => (b, expr.as_str()),
+            None => (self.js.get(leading_ident(expr))?, expr),
+        };
         // A receiver that is not a plain path (an index, a literal) goes
         // through a value: not this pass's to judge.
         let (segs, _) = parse_receiver(expr)?;
@@ -3098,6 +3298,16 @@ fn leading_ident(rh: &str) -> &str {
         .find(|(_, c)| !(c.is_alphanumeric() || *c == '_' || *c == '$'))
         .map_or(rh.len(), |(i, _)| i);
     &rh[..end]
+}
+
+/// The specifier and what follows of `require('./m').api`.
+pub(crate) fn loaded_module(expr: &str) -> Option<(&str, &str)> {
+    let inner = expr.strip_prefix("require(")?;
+    let quote = inner.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let (spec, rest) = inner[1..].split_once(quote)?;
+    let rest = rest.strip_prefix(')')?;
+    (!spec.is_empty() && (rest.is_empty() || rest.starts_with('.')))
+        .then_some((spec, rest))
 }
 
 /// A receiver written as a dotted path of identifiers, each optionally

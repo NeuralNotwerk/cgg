@@ -489,3 +489,209 @@ function check() { Store.connect(); track(); }
     );
     assert_eq!(from(&got, "ships"), Vec::<&str>::new());
 }
+
+const NEST: (&str, &str) = (
+    "nest.js",
+    "const nest = { users: { list() { return inner(); }, all: () => inner() } };\n\
+     function inner() {}\n\
+     module.exports = { nest };\n",
+);
+
+#[test]
+fn a_destructured_member_is_the_member() {
+    let got = edges(&[(
+        "a.js",
+        "const nest = { users: { list() {}, all: () => 1, dep }, top: () => 1 };\n\
+         function dep() {}\n\
+         function a() { const { list } = nest.users; list(); }\n\
+         function b() { const { all: z } = nest.users; z(); }\n\
+         function c() { const { users } = nest; users.list(); users.all(); }\n\
+         function d() { const { users: { list } } = nest; list(); }\n\
+         function e() { const list = nest.users.list; list(); }\n\
+         function g() { const { dep } = nest.users; dep(); }\n\
+         const { all } = nest.users;\n\
+         function h() { all(); }\n",
+    )]);
+    has(
+        &got,
+        &[
+            "a -> nest.users.list high",
+            "b -> nest.users.all high",
+            "c -> nest.users.list high",
+            "c -> nest.users.all high",
+            "d -> nest.users.list high",
+            "e -> nest.users.list high",
+            "g -> dep high",
+            "h -> nest.users.all high",
+        ],
+    );
+}
+
+#[test]
+fn a_destructured_member_of_something_else_is_not() {
+    let got = edges(&[(
+        "a.js",
+        "const nest = { users: { list() {} } };\n\
+         function parameter(nest) { const { list } = nest.users; list(); }\n\
+         function both(list) { var { list } = nest.users; list(); }\n\
+         function again(x) { let { list } = nest.users; list = x; list(); }\n\
+         function fallback(x) { const { list = x } = nest.users; list(); }\n\
+         function later() { const { list } = nest.users; return (list) => list(); }\n",
+    )]);
+    for f in ["parameter", "both", "again", "fallback", "later"] {
+        assert!(
+            from(&got, f).iter().all(|e| !e.ends_with(" high")),
+            "{f}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn a_member_destructured_from_another_module_binds() {
+    let got = edges(&[
+        NEST,
+        (
+            "use.js",
+            "const { nest } = require('./nest');\n\
+             const m = require('./nest');\n\
+             function a() { const { list } = nest.users; list(); }\n\
+             function b() { const { all: y } = m.nest.users; y(); }\n\
+             const { users } = require('./nest').nest;\n\
+             function c() { users.list(); }\n\
+             const { list: top } = require('./nest').nest.users;\n\
+             function d() { top(); }\n",
+        ),
+    ]);
+    has(
+        &got,
+        &[
+            "a -> nest.users.list high",
+            "b -> nest.users.all high",
+            "c -> nest.users.list high",
+            "d -> nest.users.list high",
+        ],
+    );
+}
+
+#[test]
+fn a_call_on_a_require_reads_the_module() {
+    let got = edges(&[
+        (
+            "m.js",
+            "const api = { save() {}, del: () => {} };\n\
+             function plain() {}\n\
+             module.exports = { api, plain, opts: { deep() {} } };\n",
+        ),
+        ("n.js", "exports.api = { run: () => {} };\n"),
+        (
+            "other.js",
+            "class K { run() {} deep() {} }\nmodule.exports = K;\n",
+        ),
+        (
+            "use.js",
+            "function a() { require('./m').api.save(); require('./m').api.del(); }\n\
+             function b() { require('./m').plain(); }\n\
+             function c() { require('./n').api.run(); }\n\
+             function d() { require('./m').opts.deep(); }\n",
+        ),
+    ]);
+    has(
+        &got,
+        &[
+            "a -> api.save high",
+            "a -> api.del high",
+            "b -> plain high",
+            "c -> api.run high",
+            "d -> deep high",
+        ],
+    );
+    assert_eq!(from(&got, "c").len(), 1, "{got:?}");
+    assert_eq!(from(&got, "d").len(), 1, "{got:?}");
+}
+
+#[test]
+fn a_member_a_spread_brings_is_what_is_spread() {
+    let got = edges(&[
+        (
+            "base.js",
+            "export const base = { shared() {}, arrow: () => {} };\n",
+        ),
+        (
+            "x.js",
+            "import { base } from './base';\n\
+             const local = { loc: () => {}, over() {} };\n\
+             export const x = { ...base, own() {} };\n\
+             const z = { early() {}, ...local };\n\
+             const u = { ...local, ...unknown() };\n\
+             const w = { ...local };\n\
+             w.loc = other;\n\
+             function a() { x.shared(); x.arrow(); }\n\
+             function b() { z.loc(); }\n\
+             function c() { u.loc(); }\n\
+             function d() { w.loc(); }\n",
+        ),
+        (
+            "use.ts",
+            "import { x } from './x';\nexport function k() { x.shared(); x.arrow(); }\n",
+        ),
+    ]);
+    has(
+        &got,
+        &[
+            "a -> base.shared high",
+            "a -> base.arrow high",
+            "b -> local.loc high",
+            "k -> base.shared high",
+            "k -> base.arrow high",
+        ],
+    );
+    for f in ["c", "d"] {
+        assert!(
+            from(&got, f).iter().all(|e| !e.ends_with(" high")),
+            "{f}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn a_member_used_only_as_a_value_is_live() {
+    let files = [
+        (
+            "p.ts",
+            "export namespace Parser {\n\
+               export function to() { helper(); }\n\
+               function helper() {}\n\
+               export function other() {}\n\
+               export function unused() {}\n\
+             }\n\
+             export const toMarkdown = Parser.to;\n\
+             export namespace Q { export const o = Parser.other; }\n",
+        ),
+        (
+            "obj.js",
+            "const api = { save: () => {}, load() {}, unused: () => {}, count: 1 };\n\
+             export const save = api.save;\n\
+             register(api.load);\n\
+             register(api.count);\n\
+             export class K { count() {} }\n",
+        ),
+        (
+            "use.ts",
+            "import { toMarkdown } from './p';\n\
+             import { save } from './obj';\n\
+             export function u() { toMarkdown(); save(); }\n",
+        ),
+    ];
+    let found = dead(&files);
+    let named = |n: &str| found.iter().any(|f| f.split(' ').next() == Some(n));
+    for live in ["Parser.to", "Parser.helper", "Parser.other", "api.load"] {
+        assert!(!named(live), "{live}: {found:?}");
+    }
+    for unused in ["Parser.unused", "api.unused", "K.count"] {
+        assert!(named(unused), "{unused}: {found:?}");
+    }
+    has(
+        &edges(&files),
+        &["u -> Parser.to high", "u -> api.save high"],
+    );
+}
