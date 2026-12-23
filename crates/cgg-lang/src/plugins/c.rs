@@ -72,7 +72,8 @@ impl LanguagePlugin for CPlugin {
         w.walk(tree.root_node());
         let mut out = facts;
         if ctx.reference_sites {
-            let got = super::c_values::collect(ctx, tree, source, true, false);
+            let mut got = super::c_values::collect(ctx, tree, source, true, false);
+            super::c_values::without_declared_names(&mut got.refs, &out.definitions);
             out.references.extend(got.refs);
             out.data_members = got.members;
             out.type_names = got.types;
@@ -428,6 +429,11 @@ impl<'a> CWalker<'a> {
         else if kind == "system_lib_string" {
             let path = self.text(path_node).trim_matches(['<', '>']).to_string();
             if !path.is_empty() {
+                if super::c_macro::conditional(node, self.source) {
+                    self.facts.c_macro_directives.push(
+                        CMacroDirective::ConditionalInclude(node.start_byte() as u32),
+                    );
+                }
                 self.facts.imports.push(ImportRecord {
                     scope: None,
                     kind: "system-include".into(),

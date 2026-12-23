@@ -12,6 +12,7 @@
 // deliberate source-compatibility for future optional fields.
 #![allow(clippy::needless_update)]
 
+pub mod case_fold;
 mod class_scope;
 pub mod components;
 mod cpp_construct;
@@ -54,6 +55,7 @@ pub mod ts_namespaces;
 pub mod type_hints;
 pub mod unreachable;
 pub mod value_refs;
+mod vhdl;
 
 use cgg_core::{CallableId, FileId};
 use serde::{Deserialize, Serialize};

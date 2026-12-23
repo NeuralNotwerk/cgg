@@ -717,6 +717,44 @@ impl CopyScope<'_> {
     }
 }
 
+/// C family: the definitions of one file and name that sit in different
+/// branches of one `#if` chain, each with the whole set (itself included),
+/// in file order. A name with two definitions that are not alternatives is
+/// an overload set or a redefinition, and has no entry.
+fn c_branch_twins(
+    facts: &[FileFacts],
+    ids: &HashMap<(FileId, u32, u32), CallableId>,
+) -> HashMap<CallableId, Vec<CallableId>> {
+    let mut out = HashMap::new();
+    for f in facts {
+        if !cgg_core::same_family(&f.language, "c") {
+            continue;
+        }
+        let mut sets: HashMap<&str, Vec<&cgg_core::DefRecord>> = HashMap::new();
+        for d in f
+            .definitions
+            .iter()
+            .filter(|d| !d.preproc_branches.is_empty())
+        {
+            sets.entry(&d.qualified_name).or_default().push(d);
+        }
+        for set in sets.into_values().filter(|s| s.len() > 1) {
+            let exclusive = set
+                .iter()
+                .enumerate()
+                .all(|(i, a)| set[i + 1..].iter().all(|b| a.preproc_exclusive(b)));
+            let twins: Vec<CallableId> = set
+                .iter()
+                .filter_map(|d| ids.get(&(f.file, d.start_byte, d.end_byte)).copied())
+                .collect();
+            if exclusive && twins.len() > 1 {
+                out.extend(twins.iter().map(|t| (*t, twins.clone())));
+            }
+        }
+    }
+    out
+}
+
 /// A Rust callable and its `#[cfg]` twins: every callable of the same
 /// file and qualified name (`by_qn` keeps one of them). Bound together,
 /// as an overload set, never one picked by indexing order.
@@ -2646,6 +2684,7 @@ pub fn resolve(
             .get(&(f.file, d.start_byte, d.end_byte))
             .copied()
     });
+    let c_branch_twins = c_branch_twins(facts, &callables_by_span);
     let mut cpp_class_index = crate::cpp_construct::ClassIndex::new();
     for f in facts.iter().filter(|f| f.language == "cpp") {
         for c in &f.classes {
@@ -2854,6 +2893,7 @@ pub fn resolve(
     drop(_sp_idx);
     let _sp_loop = cgg_core::profile::span("xfile::parallel-loop");
     let sql_routines = crate::sql_names::SqlRoutines::build(facts, &callables_by_span);
+    let vhdl_units = crate::vhdl::VhdlUnits::build(facts, &callables_by_span);
     let jvm_names = jvm_declared_names(facts);
     let jvm_scope = crate::jvm_calls::JvmScope::build(facts);
     let resolve_file = |facts: &FileFacts, file_has_scoped: bool| -> CrossFileOutput {
@@ -2862,6 +2902,14 @@ pub fn resolve(
                 graph,
                 facts,
                 &sql_routines,
+                &callables_by_span,
+                fanout_cap,
+            );
+        }
+        if facts.language == "vhdl" {
+            return crate::vhdl::resolve_file(
+                facts,
+                &vhdl_units,
                 &callables_by_span,
                 fanout_cap,
             );
@@ -4523,6 +4571,7 @@ pub fn resolve(
                 let mut module_certain = false;
                 let mut by_name = false;
                 let mut instance_guess = false;
+                let mut zig_certain = false;
                 let super_recv = is_super_receiver(&lang, &r.receiver_hint);
                 // Rust: `super::f()`, `super::super::x::f()`, `self::f()` and
                 // `crate::x::f()` name one path, read from the module the
@@ -4614,6 +4663,7 @@ pub fn resolve(
                             components,
                             &mut by_name,
                             &mut instance_guess,
+                            &mut zig_certain,
                         )
                     })
                     .and_then(|cids| {
@@ -4702,6 +4752,7 @@ pub fn resolve(
                         let cids = modix.definitions_at(&ns.qn, &ns.defs);
                         (external, refused_module, fanout_rec) = (None, None, None);
                         (no_ctor, by_name, instance_guess) = (false, false, false);
+                        zig_certain = false;
                         capped = 0;
                         module_certain = cids.len() == 1;
                         if cids.is_empty() {
@@ -5016,6 +5067,9 @@ pub fn resolve(
                 // A typed C++ receiver whose lookup found nothing falls back
                 // to the receiver as written — exactly what 0.8.5 resolved
                 // it with — and anything that finds is a guess, so medium.
+                // A type nothing in the run names (`QString`, a class of a
+                // library) has none of its members in the tree; one that
+                // classes here derive from may be any of those classes.
                 let mut untyped_fallback = false;
                 let resolved = match resolved {
                     // Zig (WS14b): a receiver typed as something the
@@ -5026,6 +5080,11 @@ pub fn resolve(
                     // C++: a class with a base outside the tree has that
                     // library's members, and any of them can be meant.
                     None if (lang == "cpp"
+                        && (r.weak_receiver_type
+                            || facts.cpp_type_params.contains(&r.receiver_hint)
+                            || cpp_tables.names_type(&r.receiver_hint)
+                            || cpp_unread_pointee(r)
+                            || cpp_tables.is_base(&r.receiver_hint))
                         && !with_ancestors(
                             &lang,
                             vec![cpp_class_name(&r.receiver_hint).to_string()],
@@ -5136,7 +5195,21 @@ pub fn resolve(
                                     components,
                                     &mut false,
                                     &mut false,
+                                    &mut false,
                                 )
+                            })
+                            .and_then(|mut cids: Vec<CallableId>| {
+                                if lang == "cpp"
+                                    && !r.weak_receiver_type
+                                    && !facts.cpp_type_params.contains(&r.receiver_hint)
+                                    && !cpp_tables.names_type(&r.receiver_hint)
+                                    && !cpp_unread_pointee(r)
+                                {
+                                    cids.retain(|c| {
+                                        cpp_scope.member_derives(*c, &r.receiver_hint)
+                                    });
+                                }
+                                (!cids.is_empty()).then_some(cids)
                             })
                             .inspect(|_| {
                                 untyped_fallback = true;
@@ -5310,20 +5383,56 @@ pub fn resolve(
                     }
                     other => other,
                 };
+                // Zig: through a module, a function of that module's file
+                // before a same-named member of some container.
+                let resolved = match resolved {
+                    Some(cids) if lang == "zig" && !module_certain && cids.len() > 1 => {
+                        let own: Vec<CallableId> = module_aliases
+                            .get(r.receiver_hint.as_str())
+                            .into_iter()
+                            .flat_map(|m| {
+                                cids.iter().copied().filter(|c| {
+                                    graph
+                                        .callables
+                                        .get(c)
+                                        .is_some_and(|n| zig_file_function(graph, n, m))
+                                })
+                            })
+                            .collect();
+                        Some(if own.is_empty() { cids } else { own })
+                    }
+                    other => other,
+                };
                 // Solidity: importing a file brings its contracts, libraries
                 // and free functions into scope, not a library's functions —
                 // those are called as `L.f(x)` or through `using L for T`.
-                // A bare call reaches one only from inside that library.
+                // A bare call reaches one only from inside that library, and
+                // a contract's function or modifier only from a contract
+                // that inherits it (or, by dispatch, one it inherits).
                 let resolved = if lang == "solidity" && r.receiver_hint.is_empty() {
                     let own = caller_qn.and_then(owner_from_qn);
+                    let above = |o: &str| {
+                        with_ancestors("solidity", vec![o.to_string()], &bases_by_owner)
+                    };
+                    let related = |n: &cgg_core::graph::CallableNode| {
+                        n.kind != CallableKind::Method
+                            || match (own, owner_from_qn(&n.qualified_name)) {
+                                (Some(own), Some(theirs)) => {
+                                    above(own).contains(theirs)
+                                        || above(theirs).contains(own)
+                                }
+                                _ => false,
+                            }
+                    };
                     resolved
                         .map(|cids| {
                             cids.into_iter()
                                 .filter(|c| {
                                     graph.callables.get(c).is_none_or(|n| {
-                                        !n.attributes.iter().any(|a| {
-                                            a == cgg_lang::plugins::solidity::LIBRARY_MEMBER
-                                        }) || owner_from_qn(&n.qualified_name) == own
+                                        owner_from_qn(&n.qualified_name) == own
+                                            || !n.attributes.iter().any(|a| {
+                                                a == cgg_lang::plugins::solidity::LIBRARY_MEMBER
+                                            }) && related(n)
                                     })
                                 })
                                 .collect::<Vec<_>>()
@@ -5437,6 +5546,31 @@ pub fn resolve(
                     }
                     other => other,
                 };
+                // C family: the build compiles one of the definitions an
+                // `#if` chain holds, and nothing here says which.
+                let mut branch_twins = false;
+                let resolved = resolved.map(|cids| match cids.as_slice() {
+                    [one] => match c_branch_twins.get(one) {
+                        Some(twins) => {
+                            branch_twins = true;
+                            if twins.len() <= fanout_cap {
+                                twins.clone()
+                            } else {
+                                cids
+                            }
+                        }
+                        None => cids,
+                    },
+                    _ => {
+                        branch_twins = cids.len() > 1
+                            && cids.iter().all(|c| {
+                                c_branch_twins
+                                    .get(c)
+                                    .is_some_and(|t| t.contains(&cids[0]))
+                            });
+                        cids
+                    }
+                });
                 // An unambiguous binding is not a guess. A bare name
                 // bound by `from x import y` in this very file, or a
                 // module alias resolving to exactly one callable, is as
@@ -5531,13 +5665,23 @@ pub fn resolve(
                     {
                         Confidence::Medium
                     }
-                    _ if member_out_of_scope || adl_open => Confidence::Medium,
+                    _ if member_out_of_scope || adl_open || branch_twins => {
+                        Confidence::Medium
+                    }
                     // Looked up by its exact name in the one module the
                     // call is written through, or bound by structure alone
                     // (`CertainCtx`) — through a receiver whose type is
                     // known, not guessed (`RefRecord::weak_receiver_type`).
                     Some(cids)
-                        if cids.len() == 1 && module_certain && !r.weak_receiver_type =>
+                        if cids.len() == 1
+                            && module_certain
+                            && !r.weak_receiver_type
+                            // Zig: a type is where its imports lead; one
+                            // they do not lead to (`const Worker = if (c)
+                            // A(T) else B(T);`) is a same-named one.
+                            && (lang != "zig"
+                                || r.receiver_hint.is_empty()
+                                || zig_certain) =>
                     {
                         Confidence::High
                     }
@@ -5590,6 +5734,10 @@ pub fn resolve(
                                                     !file_mods
                                                         .uncertain_includes
                                                         .contains(&n.file)
+                                                        && (lang != "zig"
+                                                            || zig_file_function(
+                                                                graph, n, target,
+                                                            ))
                                                         && alias_owns_callee(
                                                             lang.as_str(),
                                                             target,
@@ -5667,6 +5815,7 @@ pub fn resolve(
                         Some(Uncertainty::NameOnly)
                     }
                     _ if member_out_of_scope => Some(Uncertainty::OutOfScope),
+                    _ if branch_twins => Some(Uncertainty::Preprocessor),
                     _ if adl_open => Some(Uncertainty::Candidates),
                     // A declaration's body and the macro of its name in the
                     // other branch of the chain holding it.
@@ -5693,6 +5842,9 @@ pub fn resolve(
                         Some(Uncertainty::Overloads)
                     }
                     Some(cids) if cids.len() > 1 => Some(Uncertainty::Candidates),
+                    _ if r.from_macro_arg && r.value_ref => {
+                        Some(Uncertainty::Preprocessor)
+                    }
                     _ if r.weak_receiver_type => Some(Uncertainty::GuessedType),
                     Some(cids)
                         if graph.callables.get(&cids[0]).is_some_and(|n| {
@@ -9254,8 +9406,12 @@ fn bare_qn_lookup(
     by_simple: &HashMap<(String, String), Vec<CallableId>>,
     reexports: &HashMap<(String, String), String>,
     qn_collisions: &std::collections::HashSet<(String, String)>,
+    zig_packages: &std::collections::HashSet<String>,
 ) -> BareQn {
-    if !qn_collisions.contains(&(lang.to_string(), name.to_string())) {
+    // Zig: only a file's own functions are named bare, and the module the
+    // alias leads to must be that file.
+    let zig = lang == "zig";
+    if !zig && !qn_collisions.contains(&(lang.to_string(), name.to_string())) {
         return match lookup_with_reexports(lang, name, by_qn, reexports) {
             Some(cid) => BareQn::Found(vec![cid]),
             None => BareQn::Missing,
@@ -9270,7 +9426,7 @@ fn bare_qn_lookup(
                     graph
                         .callables
                         .get(c)
-                        .is_some_and(|n| n.qualified_name == name)
+                        .is_some_and(|n| zig || n.qualified_name == name)
                 })
                 .collect()
         })
@@ -9282,6 +9438,57 @@ fn bare_qn_lookup(
             module_files.push(m.replace('.', "/"));
             module_files.push(m);
         }
+    }
+    if zig {
+        // The module's own functions, before the members of its containers
+        // (`log.err`, which `log.zig` aliases out of the struct `scoped`
+        // returns). `narrow_copies` keeps those in a file of the module's
+        // name; most copies of `init` are told apart by that name alone.
+        let last: Vec<&str> = module_files
+            .iter()
+            .map(|m| m.rsplit('/').next().unwrap_or(m))
+            .collect();
+        let (mut own, mut members) = (Vec::new(), Vec::new());
+        for &c in &copies {
+            let Some(n) = graph.callables.get(&c) else {
+                continue;
+            };
+            let named = graph.files.get(&n.file).is_some_and(|f| {
+                [f.path.file_stem(), f.path.file_name()]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| s.to_str())
+                    .any(|s| last.iter().any(|m| s.eq_ignore_ascii_case(m)))
+            });
+            if named && n.qualified_name == name {
+                own.push(c);
+            } else if named {
+                members.push(c);
+            }
+        }
+        if let Some(cids) = [&own, &members]
+            .into_iter()
+            .find_map(|set| narrow_copies(graph, set, caller_file, &module_files, true))
+        {
+            return BareQn::Found(cids);
+        }
+        // `const Decl = Walk.Decl;` through a module of the build script:
+        // the one file of the name the alias ends in.
+        if let [one] = own.as_slice() {
+            return BareQn::Found(vec![*one]);
+        }
+        // An alias the module lookup lost (`zls.Analyser` re-exporting
+        // `analysis.zig`): the one function of the name, a guess — unless
+        // the tree has that module, which then declares no such function.
+        let known = modules.iter().any(|m| {
+            m.rsplit(['.', '/'])
+                .next()
+                .is_some_and(|m| zig_packages.contains(m))
+        });
+        return match copies.as_slice() {
+            [_] if !known => BareQn::Found(copies),
+            _ => BareQn::Missing,
+        };
     }
     match narrow_copies(graph, &copies, caller_file, &module_files, false) {
         Some(cids) => BareQn::Found(cids),
@@ -11336,6 +11543,24 @@ pub(crate) fn narrow_by_labels(
     if fits.is_empty() { cids } else { fits }
 }
 
+/// Whether `n` is a file-level function of the Zig file the import
+/// `module` names (`@import("tracy")`, `@import("../tracy.zig")`), or its
+/// last member does (`const stdx = vsr.stdx;`).
+fn zig_file_function(
+    graph: &Graph,
+    n: &cgg_core::graph::CallableNode,
+    module: &str,
+) -> bool {
+    let module = module.strip_suffix(".zig").unwrap_or(module);
+    let base = module.rsplit(['/', '.']).next().unwrap_or(module);
+    n.qualified_name == n.simple_name
+        && graph
+            .files
+            .get(&n.file)
+            .and_then(|f| f.path.file_stem())
+            .is_some_and(|s| s == base)
+}
+
 /// A JVM import registers the last segment of what precedes the
 /// imported name as a module alias: a package (`import a.gui.prefs.P;`
 /// → `prefs`) or, for a nested type, its enclosing class
@@ -12151,6 +12376,9 @@ fn try_resolve_ref(
     // Set when the call bound through the type of a module-level
     // instance that may be written again (a Python module global).
     instance_guess: &mut bool,
+    // Set when a Zig call bound where its imports and types lead
+    // (`LibIndex::resolve_zig`).
+    zig_certain: &mut bool,
 ) -> Option<Vec<CallableId>> {
     let copy_scope = CopyScope {
         caller_file,
@@ -12742,6 +12970,7 @@ fn try_resolve_ref(
             crate::modules::Scoped::Bound { cids, certain }
             | crate::modules::Scoped::Instance { cids, certain } => {
                 *module_certain = certain && cids.len() == 1;
+                *zig_certain = *module_certain;
                 return Some(cids);
             }
             crate::modules::Scoped::External(module) => {
@@ -13476,6 +13705,7 @@ fn try_resolve_ref(
                     by_simple,
                     reexports,
                     qn_collisions,
+                    zig_packages,
                 ) {
                     BareQn::Found(cids) => return Some(cids),
                     BareQn::Ambiguous => return None,
@@ -14065,6 +14295,7 @@ fn try_resolve_ref(
                     by_simple,
                     reexports,
                     qn_collisions,
+                    zig_packages,
                 ) {
                     BareQn::Found(cids) => return Some(cids),
                     BareQn::Ambiguous => return None,
@@ -16181,6 +16412,24 @@ fn c_external_bodies_compete(
     n: &cgg_core::graph::CallableNode,
     by_simple: &HashMap<(String, String), Vec<CallableId>>,
 ) -> bool {
+    c_external_body_files(graph, n, by_simple).len() > 1
+}
+
+/// `p->f()` where `p` is typed as a smart-pointer class alone, as the result
+/// of a function returning `SharedPtr<T>` is: what `->` reaches is not known.
+fn cpp_unread_pointee(r: &cgg_core::RefRecord) -> bool {
+    r.arrow
+        && ["Ptr", "Pointer", "Ref"]
+            .iter()
+            .any(|end| r.receiver_hint.ends_with(end))
+}
+
+/// The files [`c_external_bodies_compete`] counts.
+fn c_external_body_files(
+    graph: &Graph,
+    n: &cgg_core::graph::CallableNode,
+    by_simple: &HashMap<(String, String), Vec<CallableId>>,
+) -> Vec<FileId> {
     let mut files: Vec<FileId> = cgg_core::language_family(&n.language)
         .iter()
         .filter_map(|l| by_simple.get(&((*l).to_string(), n.simple_name.clone())))
@@ -16197,7 +16446,64 @@ fn c_external_bodies_compete(
         .collect();
     files.sort_unstable();
     files.dedup();
-    files.len() > 1
+    files
+}
+
+/// C family: a call bound to a prototype of its own file names its callee,
+/// but when several other files define one (`memcpy` in a program's shim
+/// and in a bundled libc) the prototype is one of several readings, as it
+/// is behind a header ([`import_binding_certain`]). Such an edge is
+/// `medium`, unless exactly one of them sits in the prototype's own
+/// directory: a program beside its source, one of several alike.
+pub fn demote_open_prototypes(graph: &mut Graph) {
+    let open = |e: &cgg_core::graph::CallEdge| {
+        let (src, dst) = (graph.callables.get(&e.src)?, graph.callables.get(&e.dst)?);
+        (e.confidence == Confidence::High
+            && src.file == dst.file
+            && cgg_core::same_family(&dst.language, "c")
+            && dst.signature_hint.trim_end().ends_with(';')
+            && !dst.attributes.iter().any(|a| a == "macro")
+            && !c_internal_linkage(dst))
+        .then_some(dst)
+    };
+    let to_prototypes: Vec<(usize, &cgg_core::graph::CallableNode)> = graph
+        .edges
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| Some((i, open(e)?)))
+        .collect();
+    if to_prototypes.is_empty() {
+        return;
+    }
+    let names: std::collections::HashSet<&str> = to_prototypes
+        .iter()
+        .map(|(_, n)| n.simple_name.as_str())
+        .collect();
+    let mut by_simple: HashMap<(String, String), Vec<CallableId>> = HashMap::new();
+    for c in graph.callables.values() {
+        if names.contains(c.simple_name.as_str())
+            && cgg_core::same_family(&c.language, "c")
+        {
+            by_simple
+                .entry((c.language.clone(), c.simple_name.clone()))
+                .or_default()
+                .push(c.id);
+        }
+    }
+    let demoted: Vec<usize> = to_prototypes
+        .into_iter()
+        .filter(|(_, n)| {
+            let dir = |f: &FileId| graph.files.get(f).and_then(|f| f.path.parent());
+            let bodies = c_external_body_files(graph, n, &by_simple);
+            let home = dir(&n.file);
+            bodies.len() > 1 && bodies.iter().filter(|b| dir(b) == home).count() != 1
+        })
+        .map(|(i, _)| i)
+        .collect();
+    for i in demoted {
+        graph.edges[i].confidence = Confidence::Medium;
+        graph.edges[i].uncertain = Some(Uncertainty::Candidates);
+    }
 }
 
 /// C family: a `static` free function, visible only in its own

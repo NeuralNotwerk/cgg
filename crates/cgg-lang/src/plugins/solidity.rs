@@ -123,15 +123,18 @@ impl<'a> SolidityWalker<'a> {
                 }
                 return;
             }
-            "function_definition" | "modifier_definition" => {
+            "function_definition"
+            | "modifier_definition"
+            | "fallback_receive_definition" => {
                 let from = self.facts.definitions.len();
                 self.record_function(node, false);
+                self.record_modifiers(node, &[]);
                 // An interface function, or an abstract contract's
                 // unimplemented `virtual` one: a declaration.
                 super::attrs::mark_abstract_from(
                     &mut self.facts.definitions,
                     from,
-                    node.kind() == "function_definition"
+                    node.kind() != "modifier_definition"
                         && node.child_by_field_name("body").is_none(),
                 );
                 self.walk_children(node);
@@ -227,6 +230,11 @@ impl<'a> SolidityWalker<'a> {
     fn record_function(&mut self, node: Node, is_ctor: bool) {
         let name = if is_ctor {
             "constructor".to_string()
+        } else if node.kind() == "fallback_receive_definition" {
+            // `receive() external payable`, `fallback() external` and the
+            // unnamed `function() external` that 0.4 and 0.5 wrote for it.
+            let receive = self.child_kind(node, "receive").is_some();
+            if receive { "receive" } else { "fallback" }.to_string()
         } else {
             self.child_kind(node, "identifier")
                 .map(|n| self.text(n).to_string())
@@ -365,6 +373,40 @@ impl<'a> SolidityWalker<'a> {
             if bases.iter().any(|b| b == &name) {
                 self.push_constructor_call(inv, name);
             }
+        }
+        self.record_modifiers(ctor, &bases);
+    }
+
+    /// `function f() public onlyOwner lock(1)`: the body runs inside each
+    /// modifier of the header, a call of it by name (`L.m` through a
+    /// library or a base). In a constructor's header one of the contract's
+    /// `bases` is no modifier but that base's constructor.
+    fn record_modifiers(&mut self, def: Node, bases: &[String]) {
+        let mut c = def.walk();
+        let invocations: Vec<Node> = def
+            .named_children(&mut c)
+            .filter(|c| c.kind() == "modifier_invocation")
+            .collect();
+        for inv in invocations {
+            let mut c = inv.walk();
+            let path: Vec<&str> = inv
+                .named_children(&mut c)
+                .filter(|n| n.kind() == "identifier")
+                .map(|n| n.utf8_text(self.source).unwrap_or(""))
+                .collect();
+            let Some((name, owner)) = path.split_last() else {
+                continue;
+            };
+            if name.is_empty() || bases.iter().any(|b| *b == path.join(".")) {
+                continue;
+            }
+            self.facts.references.push(RefRecord {
+                name: name.to_string(),
+                receiver_hint: owner.join("."),
+                site_line: (inv.start_position().row as u32) + 1,
+                site_byte: inv.start_byte() as u32,
+                ..Default::default()
+            });
         }
     }
 
@@ -594,8 +636,34 @@ mod tests {
             .collect();
         assert!(refs.contains(&("constructor", "B", true)), "{refs:?}");
         assert!(refs.contains(&("constructor", "C", true)), "{refs:?}");
-        // Near miss: a modifier is not a base, and `new uint[]` no contract.
-        assert_eq!(refs.len(), 2, "{refs:?}");
+        // A modifier is not a base, and `new uint[]` no contract.
+        assert!(refs.contains(&("onlyOwner", "", false)), "{refs:?}");
+        assert_eq!(refs.len(), 3, "{refs:?}");
+    }
+
+    /// `fallback`, `receive` and the unnamed function of 0.4 are functions
+    /// of the contract, with their visibility and modifiers.
+    #[test]
+    fn fallback_and_receive_are_functions() {
+        let f = extract(
+            "contract C { fallback() external lock { g(); } receive() external payable {} }\n\
+             contract Old { function() public payable {} }\n",
+        );
+        let defs: Vec<(&str, &str)> = f
+            .definitions
+            .iter()
+            .map(|d| (d.qualified_name.as_str(), d.visibility.as_str()))
+            .collect();
+        assert_eq!(
+            defs,
+            vec![
+                ("C.fallback", "external"),
+                ("C.receive", "external"),
+                ("Old.fallback", "public"),
+            ]
+        );
+        let refs: Vec<&str> = f.references.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(refs, vec!["lock", "g"]);
     }
 
     /// The definitions named `qn` and whether each is tagged `abstract`.
