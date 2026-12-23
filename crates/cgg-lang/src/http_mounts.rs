@@ -257,7 +257,7 @@ pub(crate) fn registered(whole: &str, constants: &Constants<'_>, out: &mut Vec<V
                 match PLUGIN_OPTION.find(one) {
                     Some(p) => (crate::http_paths::statement(&one[p.end()..]), one),
                     // `{ plugin, routes: { prefix } }`.
-                    None if split_top(one[1..].trim_end_matches('}'), ',')
+                    None if split_top(one.trim_matches(['{', '}']), ',')
                         .iter()
                         .any(|k| k.trim() == "plugin") =>
                     {
