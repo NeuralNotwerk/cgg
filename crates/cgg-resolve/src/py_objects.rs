@@ -712,7 +712,7 @@ impl<'a> Reader<'a> {
                 })
                 .min_by_key(|(w, _)| *w)
                 .map(|(_, owner)| (at, owner.to_string()))
-        } else if r.typed_receiver || r.retyped_receiver {
+        } else if last(recv).starts_with(|c: char| c.is_uppercase()) {
             self.keyed.class(at, recv, 0)
         } else {
             None
@@ -1205,6 +1205,7 @@ pub fn emit(
                 .collect(),
         );
     }
+    let is_test = |f: FileId| graph.files.get(&f).is_some_and(|r| r.test_role.is_some());
     let mut sites: Vec<Site<'_>> = Vec::new();
     for f in all {
         let Some(p) = f.py.as_ref().filter(|p| !p.targets.is_empty()) else {
@@ -1228,6 +1229,11 @@ pub fn emit(
                         .map(|_| cgg_core::MODULE_SCOPE_DEF_INDEX)
                 })
                 .and_then(|i| def_ids.get(&(f.file, i)).copied());
+            // A fake a test hands in says nothing about the program's own
+            // calls.
+            if is_test(t.file) && !is_test(f.file) {
+                continue;
+            }
             sites.push((f, src, t, *dst));
         }
     }

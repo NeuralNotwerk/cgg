@@ -119,6 +119,7 @@ pub mod native_misc;
 pub mod php_scope;
 pub mod property_edges;
 pub mod python_agent_frameworks;
+pub mod python_callables;
 pub mod python_framework_rows;
 pub mod python_frameworks;
 pub mod python_typing;
