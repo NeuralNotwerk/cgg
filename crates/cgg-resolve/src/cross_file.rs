@@ -448,6 +448,9 @@ pub struct CrossFileOutput {
     /// (`crate::cpp_scope`). The driver removes them; `edges` holds the
     /// member.
     pub retracted: Vec<(CallableId, CallableId, u32)>,
+    /// JavaScript/TypeScript: the functions a file other than their own puts
+    /// another value in the place of (`crate::js_objects::overwritten`).
+    pub overwritten: Vec<CallableId>,
 }
 
 /// The caller is a block of a Ruby spec (`it "x" do … end`), minted as a
@@ -6342,6 +6345,7 @@ pub fn resolve(
     }
     // Vuex actions and mutations called by name.
     crate::vuex::link(facts, &modix, &callables_by_span, &mut out);
+    out.overwritten = crate::js_objects::overwritten(graph, facts, &modix);
     // A hidden function goes only where the member that hides it came in.
     if !out.retracted.is_empty() {
         let replaced: std::collections::HashSet<(CallableId, u32)> =

@@ -1699,6 +1699,16 @@ impl<'a> ModuleIndex<'a> {
             .any(|id| self.js_object_functions.get(id) == Some(&true))
     }
 
+    /// What `api.load` is in `m`, `api` one of its imports.
+    pub(crate) fn js_import_member(&self, m: FileId, path: &str) -> Vec<CallableId> {
+        let mut segs: Vec<String> = path.split('.').map(str::to_string).collect();
+        let name = segs.pop().unwrap_or_default();
+        let Some((head, rest)) = segs.split_first() else {
+            return Vec::new();
+        };
+        self.js_follow_import(m, head, rest, false, &name, 0, &mut HashSet::new())
+    }
+
     /// `import { x as local } from 'spec'` (or a default / namespace
     /// import) in `m`, followed to what `spec` exports.
     #[allow(clippy::too_many_arguments)]

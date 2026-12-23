@@ -814,3 +814,33 @@ fn a_name_or_export_written_once_stays_certain() {
     ]);
     has(&got, &["u -> a high", "u -> b high", "own -> late high"]);
 }
+
+#[test]
+fn a_member_an_importer_overwrites_is_not_certain_elsewhere() {
+    let files = |writer: &'static str| {
+        [
+            SHARED,
+            (
+                writer,
+                "const { api } = require('./api');\n\
+                 function stub() {}\n\
+                 api.load = stub;\n",
+            ),
+            (
+                "use.js",
+                "const { api, load } = require('./api');\n\
+                 function u() { api.load(); }\n\
+                 function v() { api.save(); }\n\
+                 function w() { load(); }\n",
+            ),
+        ]
+    };
+    let got = edges(&files("patch.js"));
+    has(
+        &got,
+        &["u -> load medium", "v -> api.save high", "w -> load high"],
+    );
+    // A test's stub does not outlive the test.
+    let got = edges(&files("patch.test.js"));
+    has(&got, &["u -> load high"]);
+}

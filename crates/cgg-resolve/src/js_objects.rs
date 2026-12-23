@@ -29,6 +29,7 @@ use cgg_core::{
 };
 
 use crate::factories::TopLevelBinding;
+use crate::modules::ModuleIndex;
 use crate::ts_namespaces::{FileView, imports_name, plain_ident};
 
 /// Names followed from key to key (`{ users }`, `{ list: users.all }`)
@@ -321,13 +322,84 @@ pub fn mark_rewritten(facts: &mut FileFacts) {
     facts.js_rewritten = marked;
 }
 
-/// Takes the certainty off what [`mark_rewritten`] marked: a call of a name
-/// or member that holds more than one value may reach any of them.
+/// The functions held by a member that a file importing it writes
+/// (`api.load = stub`), whoever calls the member. A test's stub is gone when
+/// the test is, so tests' writes do not count.
+pub(crate) fn overwritten(
+    graph: &Graph,
+    facts: &[FileFacts],
+    modix: &ModuleIndex<'_>,
+) -> Vec<CallableId> {
+    let mut out = Vec::new();
+    for f in facts {
+        let mut writes = f
+            .js_writes
+            .iter()
+            .filter(|w| w.path.contains('.'))
+            .peekable();
+        if writes.peek().is_none()
+            || cgg_core::classify_test_file(&f.path, &f.language).is_some()
+        {
+            continue;
+        }
+        let view = FileView::of(std::slice::from_ref(f), 0);
+        for w in writes {
+            let (head, _) = w.path.split_once('.').unwrap_or_default();
+            if view.binding(head, w.site_byte) != Ok(None) {
+                continue;
+            }
+            let held = modix.js_import_member(f.file, &w.path);
+            out.extend(held.into_iter().filter(|id| {
+                let node = graph.callables.get(id);
+                // The writer's own function is the definition.
+                node.is_some_and(|c| c.file != f.file)
+            }));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Marks every call of a member that may be one of `written`, functions
+/// another file overwrites: the calls through a receiver.
+fn mark_overwritten(graph: &Graph, facts: &mut [FileFacts], written: &[CallableId]) {
+    let written: HashSet<&CallableId> = written.iter().collect();
+    let mut sites: HashMap<FileId, HashSet<u32>> = HashMap::new();
+    for e in &graph.edges {
+        if e.confidence == Confidence::High
+            && written.contains(&e.dst)
+            && let Some(src) = graph.callables.get(&e.src)
+        {
+            sites.entry(src.file).or_default().insert(e.site_byte);
+        }
+    }
+    for f in facts {
+        let Some(sites) = sites.get(&f.file) else {
+            continue;
+        };
+        let through = f.references.iter().enumerate().filter(|(i, r)| {
+            sites.contains(&r.site_byte)
+                && !r.value_ref
+                && (!r.receiver_hint.is_empty() || f.js_through.contains_key(i))
+        });
+        let calls: Vec<u32> = through.map(|(_, r)| r.site_byte).collect();
+        f.js_rewritten.extend(calls.into_iter().map(|s| (s, false)));
+    }
+}
+
+/// Takes the certainty off what [`mark_rewritten`] marked, and off the calls
+/// of a member another file overwrites (`written`): a call of a name or
+/// member that holds more than one value may reach any of them.
 pub fn demote_rewritten(
     graph: &mut Graph,
-    facts: &[FileFacts],
+    facts: &mut [FileFacts],
+    written: &[CallableId],
     top_level: &mut [&mut Vec<TopLevelBinding>],
 ) {
+    if !written.is_empty() {
+        mark_overwritten(graph, facts, written);
+    }
     let marked: HashMap<FileId, &HashMap<u32, bool>> = facts
         .iter()
         .filter(|f| !f.js_rewritten.is_empty())

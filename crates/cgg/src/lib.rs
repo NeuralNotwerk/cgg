@@ -1752,7 +1752,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
 
     cgg_resolve::js_objects::demote_rewritten(
         &mut graph,
-        &all_facts,
+        &mut all_facts,
+        &cf_out.overwritten,
         &mut [&mut intra_top_level, &mut cf_out.top_level],
     );
 
