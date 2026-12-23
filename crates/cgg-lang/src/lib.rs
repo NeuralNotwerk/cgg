@@ -40,6 +40,7 @@ pub mod inversify;
 pub mod jinja;
 pub mod jsp;
 pub mod jvm_config;
+pub mod jvm_constants;
 pub mod keyed_objects;
 pub mod locals;
 pub mod lombok;

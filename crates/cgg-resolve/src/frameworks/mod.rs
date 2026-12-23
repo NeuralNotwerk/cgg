@@ -151,6 +151,7 @@ pub fn detect_with_templates(
     };
     let mock_names = python_mock_bindings(facts);
     let decl_clients = DeclarativeClients::build(facts);
+    let constant_paths = constant_paths_of(facts);
     let mut name_indexes: HashMap<String, NameIndex> = HashMap::new();
     let mut base_indexes: HashMap<String, BaseTypeIndex> = HashMap::new();
     let mut reg_indexes: HashMap<String, RegistrarIndex> = HashMap::new();
@@ -217,6 +218,7 @@ pub fn detect_with_templates(
                     &in_tree_imports,
                     &mock_names,
                     &decl_clients,
+                    &constant_paths,
                     cs_scope.as_ref(),
                     &mut entries,
                 );
@@ -2340,6 +2342,20 @@ pub(crate) fn name_pattern_matches(pattern: &str, name: &str) -> bool {
     pattern.eq_ignore_ascii_case(name)
 }
 
+/// The path of each route annotation written with a constant
+/// ([`cgg_lang::jvm_constants::ANNOTATION_ROUTE_KIND`]), by its method's
+/// file and first byte and its text.
+type ConstantPaths<'a> = HashMap<(FileId, u32, &'a str), &'a str>;
+
+fn constant_paths_of(facts: &[FileFacts]) -> ConstantPaths<'_> {
+    facts
+        .iter()
+        .flat_map(|f| f.view_refs.iter().map(move |v| (f.file, v)))
+        .filter(|(_, v)| v.kind == cgg_lang::jvm_constants::ANNOTATION_ROUTE_KIND)
+        .map(|(file, v)| ((file, v.site_byte, v.detail.as_str()), v.name.as_str()))
+        .collect()
+}
+
 /// **Shape A** — a marker on the definition.
 ///
 /// The highest-evidence shape in the set: the framework's own
@@ -2354,6 +2370,7 @@ fn match_attributes(
     imports: &InTreeImports,
     mock_names: &HashMap<FileId, Vec<String>>,
     clients: &DeclarativeClients,
+    constant_paths: &ConstantPaths<'_>,
     cs_scope: Option<&dotnet::CsScope<'_>>,
     out: &mut Vec<FrameworkEntry>,
 ) {
@@ -2572,8 +2589,17 @@ fn match_attributes(
                     .unwrap_or_else(|| node.simple_name.clone());
                 format!("{verb}(\"{path}\")")
             } else {
-                match attribute_route_arg(attr).or_else(|| folded_path.clone().flatten())
-                {
+                let path = match constant_paths.get(&(
+                    node.file,
+                    node.start_byte,
+                    attr.as_str(),
+                )) {
+                    // Written with a constant: its value, or unknown.
+                    Some(path) => Some(path.to_string()).filter(|p| !p.is_empty()),
+                    None => attribute_route_arg(attr)
+                        .or_else(|| folded_path.clone().flatten()),
+                };
+                match path {
                     Some(path) => format!("{verb}(\"{path}\")"),
                     None => String::new(),
                 }

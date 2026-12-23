@@ -1281,6 +1281,13 @@ pub fn full_routes(
 /// sigil, arguments or qualifier (`GET` of `@javax.ws.rs.GET`), when it
 /// is a bare word; a moved entry's "(on `Iface.m`)" tail dropped.
 fn marker_verb(evidence: &str) -> Option<String> {
+    // A path written with a constant nothing read is not the class's own.
+    if cgg_lang::jvm_constants::route_annotation_args(evidence)
+        .and_then(cgg_lang::jvm_constants::path_parts)
+        .is_some()
+    {
+        return None;
+    }
     let evidence = match evidence.rsplit_once(" (on `") {
         Some((head, _)) if moved_from(evidence).is_some() => head,
         _ => evidence,
