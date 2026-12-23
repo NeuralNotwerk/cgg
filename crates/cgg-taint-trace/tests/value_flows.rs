@@ -464,6 +464,11 @@ from db import create_engine, session_maker
 from base import source, sink
 
 
+class Holder:
+    def __init__(self, url):
+        self.url = url
+
+
 class App:
     def init(self):
         self.url = source()
@@ -473,6 +478,8 @@ class App:
         self.port = self.engine.stream.readline().strip()
         self.opened = self.open(source())
         self.kept = self.keep(source())
+        self.rows = create_engine(source()).rows
+        self.held = Holder(source())
 
     def open(self, url):
         return create_engine(url)
@@ -482,6 +489,12 @@ class App:
 
     def opened_use(self):
         sink(self.opened.query("k"))
+
+    def held_use(self):
+        sink(self.held.url)
+
+    def rows_use(self):
+        sink(self.rows)
 
     def kept_use(self):
         sink(self.kept)

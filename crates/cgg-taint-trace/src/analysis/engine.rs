@@ -7694,8 +7694,8 @@ impl<'e, 'a> Frame<'e, 'a> {
                 .any(|name| yields_its_argument(name, javascript))
     }
 
-    /// Whether `value`, just evaluated, is what an unresolved call made of
-    /// tainted arguments: a client opened with a tainted address holds the
+    /// Whether `value`, just evaluated, is an object a constructor or an
+    /// unresolved call made of tainted arguments: a client opened with a tainted address holds the
     /// address, but what the client later returns is not it. Inside one
     /// function such a result stays tainted; it is not state other
     /// functions read.
@@ -7708,7 +7708,23 @@ impl<'e, 'a> Frame<'e, 'a> {
         {
             node = self.unparenthesized(inner);
         }
-        self.maker == Some(node.id())
+        // `make(x).member` and `make(x).open()` are the object's too.
+        let mut head = node;
+        while self.maker != Some(head.id()) {
+            let member = match self.lower(head) {
+                FlowKind::Call => callee_node(head)
+                    .filter(|callee| self.lower(*callee) == FlowKind::Field),
+                FlowKind::Field => Some(head),
+                _ => None,
+            };
+            let Some(object) =
+                member.and_then(|member| member.child_by_field_name("object"))
+            else {
+                break;
+            };
+            head = object;
+        }
+        self.maker == Some(head.id())
             || (self.given.values().any(|built| *built) && self.reads_built(node))
     }
 
@@ -10209,7 +10225,10 @@ impl<'e, 'a> Frame<'e, 'a> {
             self.bindings = outer;
             result
         };
-        if self.returns_objects(&plans)
+        if plans
+            .iter()
+            .any(|plan| matches!(plan.bind, Bind::Constructor(_)))
+            || self.returns_objects(&plans)
             || plans
                 .iter()
                 .all(|plan| matches!(plan.callee.target, Target::External(_)))

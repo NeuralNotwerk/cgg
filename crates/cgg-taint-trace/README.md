@@ -262,7 +262,7 @@ engine's own operation (`cgg_taint_trace::STEP_KINDS`):
 | `return` | the callee returned or yielded it |
 | `call-return` | the caller received the callee's return |
 | `response` | a request/response channel handed back the handler's reply |
-| `mutation` | a callee wrote it into an argument or the receiver |
+| `mutation` | a callee wrote it into an argument or the receiver, or it was read from a field another method set or from a module global |
 | `model` | a declared TITO model carried it |
 | `template` | a template built elsewhere was interpolated |
 | `constructor-store` | an out-of-tree base constructor stored it on the object |
@@ -411,14 +411,21 @@ a computed key reads the whole value). A conditional expression (`c ? a :
 b`, and Python's `a if c else b`) is one of its branches: the condition is
 evaluated but its taint never reaches the value, so `ok ? "yes" : "no"`
 is clean whatever `ok` came from (explicit flows only, as elsewhere).
+It also follows a function held by a variable (`const f = run`) or by an
+object literal (`table.go(v)`), the callbacks of a promise's `then` and of
+array methods (`forEach`, `map`, `filter`, `reduce`, …), `Promise.resolve`,
+`Promise.all` and `new Promise(executor)`, each argument of a callback an
+in-tree function calls (`cb(null, v)`), and `new K(…)` of an in-tree class:
+its constructor runs on a fresh object, whose fields its methods, `get`
+accessors and closures read through `this`.
 Anything else is disclosed, never assumed absent. Per file, one
 runtime node outside that set marks the report `complete: false` with a lossy
 `unsupported_construct` truncation row while supported paths in the same file
-keep flowing. Disclosed today: classes, `this`, `super`, `new`, imports and
-cross-module calls, spread, computed members, `switch`,
-loops, `try`, `async`/`await`, generators, JSX/TSX, interface dispatch,
-accessors, decorators and class fields. Type-only syntax (annotations, `as`,
-aliases) is deliberately ignored and is not a loss.
+keep flowing. Disclosed today (some of it is followed as said above, but not
+all of it): classes, `this`, `super`, `new`, imports and cross-module calls,
+spread, computed members, `switch`, loops, `try`, `async`/`await`, generators,
+JSX/TSX, interface dispatch, accessors, decorators and class fields. Type-only
+syntax (annotations, `as`, aliases) is deliberately ignored and is not a loss.
 
 The runtime set is closed: an unclassified runtime node falls into the
 disclosure set, so a grammar addition cannot silently look like a clean
@@ -433,14 +440,29 @@ callable (for example, an anonymous callback stored in a variable) makes the rep
 `complete: false` with `missing_graph_callable`, once per affected file.
 No callable or invocation is invented for it: a source and a sink inside
 such a callback are found as code of the function that writes it, and its
-parameters stay unbound. Module-level statements are
-analyzed separately: a finding in the module body is attributed to
-`$toplevel`, not to one of its declared functions.
+parameters are bound only where a call the tracer follows runs it.
+Module-level statements are analyzed separately: a finding in the module body
+is attributed to `$toplevel`, not to one of its declared functions.
 
 A finding names one origin per source selector. Where two reads matched by
 one selector meet at a sink, the first the analysis reached there is shown,
 and which that is can change between versions; a selector that names the
 other read alone reports it.
+
+State read outside the function that sets it is followed in three places,
+whatever order the functions run in: a module's global names (in Python also
+through `from m import NAME`), the fields one method of a class assigns and
+another method of the same class body reads, and functions stored under a
+key of a Python module's mapping, by any module (`HANDLERS["go"] = deliver`;
+a literal key calls that entry, any other key every entry). A field counts
+when a method assigns it the value itself or a plain conversion of it
+(`json.loads`, `JSON.parse`, `os.path.join`, …). An object an unresolved
+call makes of the value (`self.db = create_engine(url)`) does not: inside
+the function that made it, it stays tainted, but other methods read it
+clean. Handing `self` or `this` itself to a call does not carry what other
+methods left in it. Not followed: fields a base class, a subclass or
+another object sets, and a field set from a parameter whose value only some
+other caller supplies.
 
 Control flow is not path-sensitive, access paths are read to
 three segments after the root (one built up across calls is bounded to four,
