@@ -118,7 +118,7 @@ Supported:
 - **Construction receiver** `(new Foo())->m()` → `typed_receiver` (§03). Fixture p1 L39.
 - **Typed receiver of an external class** `?Client $c; $c->send()` → `<external>::Client::send` through `PhpIndex` (fixture p1).
 - **Typed properties** (0.15.1): `private Helper $helper; $this->helper->help()` and promoted properties (`__construct(private Helper $h)`, `$this->h->help()`) bind `Helper::help` high (`plugins::record_member_fields`, `$this->` prefix; fixture `matrix-audit/fx/field/php`: `$this->zq->m()` and `$this->zp->m()` → `A::m` high).
-- **Locals** use the shared file-wide, last-write-wins map. PHP records no `scope_byte` (comment at type_hints.rs:718-722; test `locals_outside_cpp_keep_the_file_wide_lookup`, type_hints.rs:5614).
+- **Locals** are typed per function after 0.21.0.
 
 Not supported:
 
@@ -162,7 +162,7 @@ Not supported or partial:
 - **Positional shadowing**: not applicable.
 - **Conditional definitions**: supported (php.rs:396-412, `DefRecord::conditional`). `PhpIndex::one_copy` prefers the single unconditional definition when the include chain does not decide, and that binding is never certain (libscope.rs:2192-2215; CHANGELOG.md:687-690). Fixture p10: `run2` (no require) gives `get_multi` (inc/cache.php, unconditional) at medium. Two unconditional copies (`dup` in two files) are refused: `candidates-in-other-files {candidates: 2}`.
 - **Scoped imports (0.17.1)**: in a file declaring several namespaces, a `use` is scoped from itself to the end of its namespace (a braced `namespace A { … }` body, or up to the next `namespace B;`: `php_use_scope`, php.rs), and `PhpIndex`'s `use` table is read by site; a class's bases are qualified at the class. Row `php` of `crates/cgg/tests/scoped_imports.rs`; fixtures `target/scratch/fx0171docs/sc/php` (statement form: `a` → `M\f`, `b` → `N\f`, high) and `target/scratch/fx0171docs/sc/php2` (braced form: `c` → `m.php`, `d` → `n.php`, high). A `require` inside a function still defines its functions globally. Through 0.17.0 PHP was listed in `SCOPED_IMPORTS_NA`.
-- **Namespace scoping** by byte position (`php_ns_at`, libscope.rs:2135) supports several semicolon-form namespaces in one file. Since 0.17.1 a `use` inside a small braced block is scoped to it (above).
+- **Namespace scoping** by byte position (`php_ns_at`, libscope.rs:2135) supports several namespaces in one file, semicolon or braced form; a `use` in a braced block is scoped to it.
 - **Owner disambiguation in a file**: `A::y()` and `$this->y()` with `A::y` and `B::y` in one file pick `A::y` (fixture p10). A unique name in another class is still bound (§06).
 
 ## 08. Macros, preprocessor & codegen
