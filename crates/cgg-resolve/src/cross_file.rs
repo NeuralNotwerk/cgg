@@ -4838,11 +4838,16 @@ pub fn resolve(
                     }),
                     _ => resolved,
                 };
-                // JS/TS `this.m()`, `super.m()`: the base's own member, by
-                // where the module that wrote each base imports it from.
+                // JS/TS `this.m()`, `super.m()` and `q.m()` with `q: Base`:
+                // the base's own member, by where the module that wrote each
+                // base imports it from.
                 let resolved = match enclosing
                     .filter(|_| matches!(lang.as_str(), "javascript" | "typescript"))
-                    .filter(|_| matches!(r.receiver_hint.as_str(), "this" | "super"))
+                    .filter(|_| {
+                        matches!(r.receiver_hint.as_str(), "this" | "super")
+                            || cgg_core::looks_like_type_name(&r.receiver_hint)
+                                && !r.weak_receiver_type
+                    })
                     .zip(base_links.as_ref())
                     .and_then(|(c, links)| {
                         let on = &r.receiver_hint;
@@ -10273,10 +10278,11 @@ impl InheritedCall<'_> {
     }
 }
 
-/// The member `name` of the nearest base of `caller`'s class that declares
-/// it, when every base on the way is settled by the scope that wrote it and
-/// it is one method with a body (an interface's says nothing of what an
-/// unread base brings). `None` when `this` is a class that declares it.
+/// The member `name` of the nearest base that declares it, of `caller`'s own
+/// class (`receiver` `this` or `super`) or of the class `receiver` names, when
+/// every base on the way is settled by the scope that wrote it and it is one
+/// method with a body (an interface's says nothing of what an unread base
+/// brings). `None` when the class declares it itself.
 fn js_base_member(
     graph: &Graph,
     links: &BaseLinks,
@@ -10286,7 +10292,14 @@ fn js_base_member(
     name: &str,
 ) -> Option<CallableId> {
     let n = graph.callables.get(&caller)?;
-    let own = links.def_key(n.file, n.start_byte)?;
+    let own = links.def_key(n.file, n.start_byte);
+    let on = match receiver {
+        "this" | "super" => own?.to_string(),
+        _ => match links.place(&n.language, n.file, own, &n.qualified_name, receiver) {
+            Placed::Classes(mut keys) if keys.len() == 1 => keys.remove(0),
+            _ => return None,
+        },
+    };
     let of = |key: &str| {
         let stem = crate::class_scope::key_stem(key);
         by_owner_method
@@ -10297,10 +10310,10 @@ fn js_base_member(
             .filter(|c| links.def_key(c.file, c.start_byte) == Some(key))
             .collect::<Vec<_>>()
     };
-    if receiver == "this" && !of(own).is_empty() {
+    if receiver != "super" && !of(&on).is_empty() {
         return None;
     }
-    let base = links.nearest_settled(&n.language, own, |k| !of(k).is_empty())?;
+    let base = links.nearest_settled(&n.language, &on, |k| !of(k).is_empty())?;
     match of(&base).as_slice() {
         [one] if !one.attributes.iter().any(|a| a == "abstract") => Some(one.id),
         _ => None,
