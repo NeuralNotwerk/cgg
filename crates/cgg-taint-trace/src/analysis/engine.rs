@@ -11895,17 +11895,22 @@ impl<'e, 'a> Frame<'e, 'a> {
                 continue;
             };
             let step = mutation_step(self, *param);
-            // An argument stored whole keeps its fields apart.
+            // An argument stored whole keeps its fields apart, unless there
+            // are too many to be worth it.
+            let whole = taint.0.iter().all(|(label, _)| match label {
+                Label::Param { index, path: 0, .. } => bound
+                    .get(usize::from(*index))
+                    .and_then(Option::as_ref)
+                    .is_none_or(|arg| arg.value.fields.len() <= MAX_STORED_FIELDS),
+                _ => true,
+            });
             let mut value = self.substitute(
                 taint,
                 &mut actuals,
                 &mut |frame, index| step_in(frame, index),
                 &step,
-                true,
+                whole,
             );
-            if value.fields.len() > MAX_STORED_FIELDS {
-                value = Value::from_taint(value.all());
-            }
             if !value.is_clean() {
                 value.types.clear();
                 value.callables.clear();
