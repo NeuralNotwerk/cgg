@@ -21,6 +21,7 @@
 //! explicit that the resolver ordering is load-bearing; a second copy of
 //! it would drift from this one silently.
 
+mod auto_imports;
 pub mod cli;
 pub mod emit;
 // Public: a library caller naming `--rollup-by` needs to name a
@@ -932,6 +933,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     // Route mounts and groups, joined to the routes under them.
                     if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
                         cgg_lang::http::collect_mounts(lang, &bytes, &mut f);
+                        if matches!(lang, "javascript" | "typescript") {
+                            cgg_lang::js_routers::collect(&bytes, &mut f);
+                        }
                     }
                     // Calls that send SQL to a database
                     // (`cgg_lang::sql_text`): labels in the default
@@ -1018,6 +1022,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             })
             .collect();
         route_constants::settle(&mut all);
+        auto_imports::settle(&mut all);
     }
 
     // A C-family prototype and its out-of-line body are one function.
@@ -4692,9 +4697,9 @@ fn synthesize_entry_nodes(
         if !entry.node {
             continue;
         }
-        // Named by the whole path where the tree states it
-        // (`frameworks::http::full_routes`), once for each it is served at.
-        let named: Vec<String> = match full_routes.get(i) {
+        // Named by the whole path where the tree states it, once for each
+        // place a router is mounted (`frameworks::http::full_routes`).
+        let names: Vec<String> = match full_routes.get(i) {
             Some(routes) if !routes.is_empty() => routes
                 .iter()
                 .map(|route| {
@@ -4707,7 +4712,7 @@ fn synthesize_entry_nodes(
                 .collect(),
             _ => vec![entry.node_name()],
         };
-        for qn in named {
+        for qn in names {
             let node_id = if let Some(&id) = node_ids.get(&qn) {
                 id
             } else {

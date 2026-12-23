@@ -542,6 +542,29 @@ impl<'a> JsWalker<'a> {
         }
     }
 
+    /// The registration around h3's `defineEventHandler(f)`: in
+    /// `router.get("/x", defineEventHandler(f))` the wrapper only types `f`,
+    /// which the call around it registers.
+    fn h3_registration<'t>(&self, callee: &str, call: Node<'t>) -> Option<Node<'t>> {
+        use cgg_core::frameworks::rules;
+        if !rules::H3_HANDLER_WRAPPERS.contains(&callee)
+            || !self
+                .facts
+                .imports
+                .iter()
+                .any(|i| rules::js_router_of(&i.path) == Some("h3"))
+        {
+            return None;
+        }
+        call.parent()
+            .filter(|p| p.kind() == "arguments")?
+            .parent()
+            .filter(|c| {
+                c.child_by_field_name("function")
+                    .is_some_and(|f| f.kind() == "member_expression")
+            })
+    }
+
     /// The registrar a callee written through a file-level alias stands
     /// for; the callee itself otherwise.
     fn registrar_context(&self, callee: String, call: Node) -> String {
@@ -552,6 +575,11 @@ impl<'a> JsWalker<'a> {
         } else {
             callee
         };
+        if let Some(outer) = self.h3_registration(&callee, call)
+            && let Some(f) = outer.child_by_field_name("function")
+        {
+            return self.text(f).split_whitespace().collect();
+        }
         match self.registrar_aliases.get(&callee) {
             Some(target) => target.clone(),
             // A call of an in-tree registrar wrapper registers through
@@ -1417,6 +1445,18 @@ impl<'a> JsWalker<'a> {
             | "public_field_definition"
             | "export_statement" => {
                 if let Some(v) = node.child_by_field_name("value") {
+                    self.value_ref_in(v, 0);
+                }
+            }
+            // `` html`<b @click=${this._go}>` ``: the tag is handed the value.
+            // An untagged template only prints it.
+            "template_substitution"
+                if node
+                    .parent()
+                    .and_then(|t| t.parent())
+                    .is_some_and(|p| p.kind() == "call_expression") =>
+            {
+                if let Some(v) = node.named_child(0) {
                     self.value_ref_in(v, 0);
                 }
             }
@@ -3208,6 +3248,11 @@ impl<'a> JsWalker<'a> {
             if !inner.is_empty() {
                 route = inner;
             }
+        }
+        if route.is_empty()
+            && let Some(outer) = self.h3_registration(self.text(func), node)
+        {
+            route = super::registrar::route_of(outer, self.source);
         }
         if cypress && route.is_empty() {
             return;

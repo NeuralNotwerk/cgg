@@ -2097,7 +2097,7 @@ surface.
 | **C** inline closure at the call site | `app.get("/x", (req,res)=>{})` | Express, Sinatra, Grape, Roda, Padrino, Rake tasks, RSpec and Minitest blocks |
 | **D** base class / interface | `nn.Module.forward`, `IJob.Execute` | PyTorch, Quartz, MassTransit, Sidekiq, Akka, Hanami, Flutter, Flame, `BackgroundService`, `Runnable` |
 | **E** string names the target | `'photos#index'`, `"App\C@method"`, `handler="app.lambda_handler"` | Rails and Phoenix (their `resources` and `namespace`/`scope` blocks expanded), Laravel (both the `@` string and the `[C::class,'m']` array), WordPress, AWS CDK |
-| **F** separate unit by path/pragma | `new Worker('./w.js')`, CUDA `__global__` | `worker_threads`, piscina, CUDA |
+| **F** separate unit by path/pragma | `new Worker('./w.js')`, `new Worker(path.join(__dirname, 'w.js'))`, CUDA `__global__` | `worker_threads`, piscina, CUDA |
 
 Agent and MCP tool SDKs use the same shapes and get the kind `tool`:
 37 rule ids, among them the MCP SDKs for Python, TypeScript, C#, Go,

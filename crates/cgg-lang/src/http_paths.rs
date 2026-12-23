@@ -41,7 +41,7 @@ impl Path {
 
 /// The constants of one file, looked up by name.
 pub(crate) struct Constants<'a> {
-    language: &'a str,
+    pub(crate) language: &'a str,
     whole: &'a str,
     locals: &'a [LocalBinding],
     values: RefCell<HashMap<String, Option<String>>>,

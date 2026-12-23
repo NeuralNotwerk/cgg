@@ -38,6 +38,7 @@ mod http_mounts;
 mod http_paths;
 pub mod inversify;
 pub mod jinja;
+pub mod js_routers;
 pub mod jsp;
 pub mod jvm_config;
 pub mod keyed_objects;
@@ -426,6 +427,12 @@ pub const GEM_KIND: &str = "gem-dependency";
 /// the variable's name as its key, prefixed `=`.
 pub const OBJECT_MEMBER_KIND: &str = "object-member";
 
+/// `ViewRef::kind` of the actions a chained `only`, `except` or `apiOnly`
+/// leaves a JS/TS `router.resource(…)`: `name` that verb, `site_byte` the
+/// first byte of the `resource` call's arguments, `detail` their end, then
+/// the actions named, one a line.
+pub const RESOURCE_ACTIONS_KIND: &str = "resource-actions";
+
 /// The URL path the constant `name` holds in `text`, as a member of the
 /// object `owner` when it is one (`ROUTES` of `ROUTES.users`).
 pub fn route_constant_in(text: &str, owner: Option<&str>, name: &str) -> Option<String> {
@@ -434,10 +441,24 @@ pub fn route_constant_in(text: &str, owner: Option<&str>, name: &str) -> Option<
     value.starts_with('/').then_some(value)
 }
 
-/// The base URL the Python constant `name` holds in `text`, `{}` standing
-/// for each part the file does not write.
-pub fn url_base_in(text: &str, name: &str) -> Option<String> {
-    http_paths::Constants::new("python", text, &[]).base(name, 0)
+/// The URL or URL path the module `text` gives the constant a client's
+/// requests start at, as [`route_constant_in`] finds it, `{}` standing for
+/// each part the file does not write; a default
+/// (`process.env.API || "http://localhost/api"`) counts.
+pub fn base_constant_in(
+    language: &str,
+    text: &str,
+    owner: Option<&str>,
+    name: &str,
+) -> Option<String> {
+    let constants = http_paths::Constants::new(language, text, &[]);
+    if language == "python" {
+        return constants.base(name, 0);
+    }
+    channels::string_constant(text, name)
+        .or_else(|| channels::object_constant(text, owner?, name))
+        .or_else(|| constants.base(name, text.len()))
+        .filter(|v| v.starts_with('/') || v.contains("://"))
 }
 
 /// What a call of a registrar wrapper stands for.
