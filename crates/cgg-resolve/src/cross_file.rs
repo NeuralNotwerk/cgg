@@ -4635,7 +4635,7 @@ pub fn resolve(
                 }
                 let _sp_ref = cgg_core::profile::span("xfile::resolve-ref");
                 let mut capped = 0u32;
-                let mut no_ctor = false;
+                let mut no_ctor;
                 let mut fanout_rec: Option<Vec<CallableId>> = None;
                 let mut external: Option<String> = None;
                 let mut refused_module: Option<String> = None;
@@ -4681,21 +4681,37 @@ pub fn resolve(
                     .as_ref()
                     .filter(|_| matches!(lang.as_str(), "java" | "kotlin" | "groovy"))
                     .and_then(|links| {
-                        let caller = graph.callables.get(&enclosing?)?;
+                        let kind = if retyped.contains(&(r.site_byte, r.name.as_str())) {
+                            if r.weak_receiver_type || r.retyped_receiver {
+                                Receiver::Value
+                            } else {
+                                Receiver::Typed
+                            }
+                        } else if locals.shadows_receiver_head(r) {
+                            Receiver::Value
+                        } else {
+                            Receiver::Written
+                        };
                         ClassCall::read(
                             graph,
                             links,
-                            caller,
+                            (&lang, facts.file),
+                            enclosing.and_then(|c| graph.callables.get(&c)),
                             r,
-                            locals.shadows_receiver_head(r)
-                                || retyped.contains(&(r.site_byte, r.name.as_str())),
+                            kind,
                             &jvm_members,
                         )
                     });
                 let named = class_call.as_ref().and_then(|c| {
                     c.members(r, fanout_cap, &mut capped, &mut module_certain)
                 });
-                let settled = named.is_some() || capped > 0;
+                // `new C()` of a class that writes no constructor.
+                no_ctor = named.is_none()
+                    && capped == 0
+                    && class_call
+                        .as_ref()
+                        .is_some_and(ClassCall::constructs_silently);
+                let settled = named.is_some() || capped > 0 || no_ctor;
                 let resolved = anchored
                     .or(named)
                     .or_else(|| {
@@ -10273,34 +10289,48 @@ fn jvm_members(graph: &Graph) -> JvmMembers<'_> {
     out
 }
 
+/// What the receiver of a [`ClassCall`] is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Receiver {
+    /// A type name as written, or none.
+    Written,
+    /// The type a declaration around the call gives a value.
+    Typed,
+    /// A value whose type is a guess, or another file wrote.
+    Value,
+}
+
 /// A Java or Groovy construction (`new C(1)`) or a call through a type name
-/// (`C.make()`), and the class that name leads to from where it is written.
+/// (`C.make()`) or on a value declared with one (`C c; c.run()`), and the
+/// class that name leads to from where it is written.
 struct ClassCall<'a> {
     graph: &'a Graph,
     links: &'a BaseLinks,
-    caller: &'a cgg_core::CallableNode,
+    lang: &'a str,
+    file: FileId,
     /// The type as written, without its path.
     name: &'a str,
     construction: bool,
+    receiver: Receiver,
     placed: Placed,
     members: &'a JvmMembers<'a>,
 }
 
 impl<'a> ClassCall<'a> {
     /// `None` when `r` is no such call (`outer.new Inner()` names a member
-    /// of `outer`'s type). `hidden`: its receiver is a value.
+    /// of `outer`'s type).
     fn read(
         graph: &'a Graph,
         links: &'a BaseLinks,
-        caller: &'a cgg_core::CallableNode,
+        (lang, file): (&'a str, FileId),
+        caller: Option<&'a cgg_core::CallableNode>,
         r: &'a cgg_core::RefRecord,
-        hidden: bool,
+        kind: Receiver,
         members: &'a JvmMembers<'a>,
     ) -> Option<Self> {
         if r.dot_call {
             return None;
         }
-        let lang = caller.language.as_str();
         let receiver = r.receiver_hint.trim();
         // Java records a construction as a bare call of the class, which a
         // call of a method named like one (`Tuple(a, b)`) is too; Groovy as
@@ -10320,25 +10350,35 @@ impl<'a> ClassCall<'a> {
             receiver
         };
         let name = crate::dispatch::type_stem(written);
-        if !cgg_core::looks_like_type_name(name) || !construction && hidden {
+        if !cgg_core::looks_like_type_name(name)
+            || !construction && kind == Receiver::Value
+            // A Kotlin property's type may be another file's to read: only
+            // a path one class of the tree has.
+            || lang == "kotlin"
+                && kind == Receiver::Typed
+                && !links.sole_path(lang, written)
+        {
             return None;
         }
-        let own = links.def_key(caller.file, caller.start_byte);
+        let own = caller.and_then(|c| links.def_key(file, c.start_byte));
+        let site = caller.map_or("", |c| &c.qualified_name);
         Some(ClassCall {
             graph,
             links,
-            caller,
+            lang,
+            file,
             name,
             construction,
-            placed: links.place(lang, caller.file, own, &caller.qualified_name, written),
+            receiver: kind,
+            placed: links.place(lang, file, own, site, written),
             members,
         })
     }
 
     /// The class's constructors, or its members of the name called: its
     /// own, else the nearest supertype's. Copies of the class narrow to the
-    /// nearest (constructors to all of them, when several are as near), and
-    /// only the one beside the caller, in its own source root, is `certain`.
+    /// nearest (to all of them, when several are as near), and only the one
+    /// beside the caller, in its own source root, is `certain`.
     fn members(
         &self,
         r: &cgg_core::RefRecord,
@@ -10349,7 +10389,7 @@ impl<'a> ClassCall<'a> {
         let Placed::Classes(keys) = &self.placed else {
             return None;
         };
-        let lang = self.caller.language.as_str();
+        let lang = self.lang;
         let of = |owner: &str, name: &str| -> Vec<CallableId> {
             let qn = if owner.is_empty() {
                 name.to_string()
@@ -10391,7 +10431,7 @@ impl<'a> ClassCall<'a> {
             *certain = settled && !found.is_empty() && !r.weak_receiver_type;
             return (!found.is_empty()).then_some(found);
         }
-        let near = nearest_class_copies(self.graph, &found, self.caller.file);
+        let near = nearest_class_copies(self.graph, &found, self.file);
         let dir = |f: Option<FileId>| {
             f.and_then(|f| self.graph.files.get(&f))
                 .and_then(|f| f.path.parent())
@@ -10401,13 +10441,13 @@ impl<'a> ClassCall<'a> {
                 *certain = settled
                     && !r.weak_receiver_type
                     && one_file(&v)
-                    && dir(v.first().and_then(file_of)) == dir(Some(self.caller.file));
+                    && dir(v.first().and_then(file_of)) == dir(Some(self.file));
                 Some(v)
             }
             None => {
                 // The rules for a receiver's class decide a tie of its
-                // members.
-                if !self.construction {
+                // members on a value.
+                if !self.construction && self.receiver == Receiver::Typed {
                     return None;
                 }
                 let files: std::collections::BTreeSet<_> =
@@ -10419,6 +10459,14 @@ impl<'a> ClassCall<'a> {
                 Some(found)
             }
         }
+    }
+
+    /// A construction of the one class its scopes name, which declares no
+    /// constructor there is a callable for.
+    fn constructs_silently(&self) -> bool {
+        self.construction
+            && self.lang != "kotlin"
+            && matches!(&self.placed, Placed::Classes(k) if k.len() == 1)
     }
 
     /// What the lookups by bare name found, without the members of another

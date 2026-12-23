@@ -460,6 +460,7 @@ impl<'a> JavaWalker<'a> {
                         site_line: (p.start_position().row as u32) + 1,
                         site_byte: p.start_byte() as u32,
                         arity: Some(0),
+                        constructs: true,
                         ..Default::default()
                     });
                 }

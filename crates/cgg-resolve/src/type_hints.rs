@@ -2496,9 +2496,10 @@ fn propagate_file_types(
     let file_level_types: std::cell::OnceCell<HashMap<&str, &str>> =
         std::cell::OnceCell::new();
     let has_minted = facts.definitions.iter().any(DefRecord::is_minted_closure);
-    // C#: the receivers whose type another file wrote
+    // C#, Java, Groovy: the receivers whose type another file wrote
     // (`RefRecord::retyped_receiver`).
-    let cs = facts.language == "csharp";
+    let jvm = matches!(facts.language.as_str(), "java" | "groovy");
+    let cs = jvm || facts.language == "csharp";
     let mut foreign: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let own_field = |field: &str, ty: &str| {
         facts
@@ -2748,6 +2749,9 @@ fn propagate_file_types(
                         &rref.name,
                     ))
             {
+                if jvm && !own_field(rh.trim_start_matches("this."), ty) {
+                    foreign.insert(i);
+                }
                 rewrites.push((i, ty.to_string()));
                 continue;
             }

@@ -722,9 +722,9 @@ pub struct RefRecord {
     /// for a parameter `pubsub pubsub.PublishSubscriber`. The new head is
     /// the type's package, never a local of the same name (a parameter is
     /// not in scope in the signature its type is written in) (WS27).
-    /// C#: the type was written in another file (a method's declared
-    /// return type, an inherited field's type), so this file's namespaces
-    /// and `using`s do not say which type of that name it is.
+    /// C#, Java, Groovy: the type was written in another file (a method's
+    /// declared return type, an inherited field's type), so this file's
+    /// scopes and imports do not say which type of that name it is.
     /// In-memory only.
     #[serde(skip)]
     pub retyped_receiver: bool,

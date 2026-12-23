@@ -2683,6 +2683,28 @@ pub fn link_file_in(
                     segs.contains(&rh)
                 });
             }
+            // JVM: `C.f()` in a file that declares `Outer.C` means that
+            // class only inside `Outer`. Elsewhere `C` is an inherited, an
+            // imported or a package's class: cross-file reads the scopes.
+            if matches!(facts.language.as_str(), "java" | "groovy" | "kotlin")
+                && !rref.weak_receiver_type
+                && let Some(caller) = enclosing
+            {
+                let caller_qn = facts.definitions[caller].qualified_name.as_str();
+                candidates.retain(|(_, d)| {
+                    crate::names::split_last_segment(&d.qualified_name)
+                        .filter(|(owner, _)| {
+                            owner_from_qn(&d.qualified_name) == Some(rh)
+                                && owner.ends_with(rh)
+                        })
+                        .and_then(|(owner, _)| owner.rsplit_once('.'))
+                        .is_none_or(|(scope, _)| {
+                            caller_qn
+                                .strip_prefix(scope)
+                                .is_some_and(|r| r.starts_with('.'))
+                        })
+                });
+            }
         }
 
         // A class whose base is another file's (or none of the tree's)

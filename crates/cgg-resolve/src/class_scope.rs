@@ -1306,6 +1306,22 @@ impl BaseLinks {
         }
     }
 
+    /// Whether one class of the tree has the path `written`, a type inside
+    /// another (`Outer.Inner`), at the end of its own.
+    pub(crate) fn sole_path(&self, language: &str, written: &str) -> bool {
+        let w = clean_name(written);
+        w.contains('.')
+            && self.langs.get(language).is_some_and(|t| {
+                let ends = |k: &&String| {
+                    k.strip_suffix(w)
+                        .is_some_and(|p| p.is_empty() || p.ends_with('.'))
+                };
+                t.by_stem
+                    .get(type_stem(w))
+                    .is_some_and(|v| v.iter().filter(ends).count() == 1)
+            })
+    }
+
     /// Where the scopes around a site lead the type name `written` (see
     /// [`Self::classes_named`]).
     pub(crate) fn place(
