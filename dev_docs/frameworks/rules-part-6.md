@@ -157,6 +157,14 @@ f8b235bb values.
 | `azure-functions` | javascript | Network | true | **imports:** `@azure/functions`, `durable-functions`<br>**calls (registrars):** `app.activity`, `app.orchestration`, `app.entity`, `http`, `timer`, `storageBlob`, `storageQueue`, `serviceBusQueue`, `serviceBusTopic`, `eventHub`, `eventGrid`, `cosmosDB`<br>**side tables:** `CHANNEL_SERVERS` | enumerating | registrars (+`app.activity`, `app.orchestration`, `app.entity`; −`activity`, `orchestration`, `entity`) | cgg binds the `handler` property passed to the v4 model's app.http/app.timer/etc. Every entry reports `network`, though the registrar names the real trigger. The v3 model — `module.exports = async function (context, req)` with a sibling function.json — carries no registration call and is invisible. |
 | `azure-functions` | typescript | Network | true | **imports:** `@azure/functions`, `durable-functions`<br>**calls (registrars):** `app.activity`, `app.orchestration`, `app.entity`, `http`, `timer`, `storageBlob`, `storageQueue`, `serviceBusQueue`, `serviceBusTopic`, `eventHub`, `eventGrid`, `cosmosDB`<br>**side tables:** `CHANNEL_SERVERS` | enumerating | registrars (+`app.activity`, `app.orchestration`, `app.entity`; −`activity`, `orchestration`, `entity`) | cgg binds the `handler` property passed to the v4 model's app.http/app.timer/etc. Every entry reports `network`, though the registrar names the real trigger. The v3 model, with a sibling function.json, is invisible. |
 
+## 0.22.2
+
+### Added rows in 0.22.2
+
+| rule id | language | kind | node | triggers | detection-only or enumerating | benchmark app(s) | gap text |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `postgres-ext` | c | Ffi | true | **imports:** `fmgr.h`<br>**attributes:** `PG_FUNCTION_ARGS`<br>**methods:** `_PG_init`, `_PG_fini`, `_PG_output_plugin_init` | enumerating | APPS_UNVERIFIED | — |
+
 ## Since 0.15.0, through f8b235bb
 
 ### Added rows since 0.15.0

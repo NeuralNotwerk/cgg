@@ -363,11 +363,11 @@ impl<'a> CWalker<'a> {
                     && !is_macro_misparse(node, &name, self.source)
                     && !is_prefixed_macro(node, child, &name, self.source)
                 {
-                    let attributes = self
-                        .overloads
-                        .is_some()
-                        .then(|| self.declarator_attributes(node, child))
-                        .unwrap_or_default();
+                    let attributes = if self.overloads.is_some() {
+                        self.declarator_attributes(node, child)
+                    } else {
+                        Vec::new()
+                    };
                     let signature_hint = self.signature(node, &attributes);
                     let (sl, el) = line_range(node);
                     self.facts.definitions.push(DefRecord {

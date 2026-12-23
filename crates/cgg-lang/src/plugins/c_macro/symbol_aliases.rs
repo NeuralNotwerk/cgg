@@ -298,7 +298,7 @@ fn define(facts: &mut FileFacts, found: Vec<SymbolAlias>, strong: &HashSet<Strin
             continue;
         }
         // A weak name for a private stand-in (`static void dummy(void) {}`,
-        // `weak_alias(dummy, __vm_wait);`) is what runs only when nothing
+        // `weak_alias(dummy, __wait_all);`) is what runs only when nothing
         // else defines it, and the tree does.
         if a.weak && strong.contains(&a.name) && is_static(target) {
             facts.name_mentions.push(cgg_core::NameMention {

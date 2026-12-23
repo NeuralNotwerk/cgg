@@ -120,7 +120,7 @@ fn an_alias_with_several_definitions_is_a_guess() {
 #else
 #define hash hash_slow
 #endif
-#define yylex jq_yylex
+#define lex calc_lex
 #define trace printf
 int hash_fast(int);
 int hash_slow(int);
@@ -132,9 +132,9 @@ int hash_slow(int);
             "#include \"a.h\"
 int hash_fast(int x) { return x; }
 int hash_slow(int x) { return x; }
-int yylex(void) { return 1; }
+int lex(void) { return 1; }
 void trace(int x) {}
-int main(void) { trace(1); return hash(1) + yylex(); }
+int main(void) { trace(1); return hash(1) + lex(); }
 ",
         ),
         // The same name elsewhere, alone in its own file.
@@ -148,8 +148,8 @@ int main(void) { trace(1); return hash(1) + yylex(); }
     assert!(has(&g, "main", "hash_slow", "medium"), "{e:?}");
     assert!(has(&g, "other", "impl", "medium"), "{e:?}");
     // The function is written under the alias, and the tree has no
-    // `jq_yylex` or `printf`: the name stands.
-    assert!(has(&g, "main", "yylex", "high"), "{e:?}");
+    // `calc_lex` or `printf`: the name stands.
+    assert!(has(&g, "main", "lex", "high"), "{e:?}");
     assert!(has(&g, "main", "trace", "high"), "{e:?}");
 }
 

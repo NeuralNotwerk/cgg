@@ -278,12 +278,22 @@ struct Definition {
     binding: Binding,
 }
 
+/// How surely an `#include` names its file.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Found {
+    /// The file its path names beside the includer.
+    Beside,
+    /// The one file of the tree the path ends.
+    Only,
+    /// The nearest of several.
+    Nearest,
+}
+
 struct Include {
     file: usize,
     byte: u32,
     conditional: bool,
-    /// Found under an include root rather than beside the includer.
-    rooted: bool,
+    how: Found,
 }
 
 struct Index<'a> {
@@ -293,30 +303,33 @@ struct Index<'a> {
 
 impl Index<'_> {
     /// The definition in effect at `byte`, through the includes that name
-    /// a file exactly; when those bring none, through the ones a file of
-    /// the tree matches under some include root too.
+    /// a file exactly; when those bring none, through the ones only one
+    /// file of the tree matches under some include root too, then through
+    /// the ones the nearest of several matches.
     fn lookup(&self, file: usize, byte: u32, name: &str) -> Option<Binding> {
         let defs = self.names.get(name)?;
-        [false, true].into_iter().find_map(|rooted| {
-            self.in_scope(
-                file,
-                byte,
-                (defs, rooted),
-                &mut [usize::MAX; INCLUDE_DEPTH as usize + 1],
-                0,
-                &mut 128,
-            )
-            // Behind a guessed include, a macro that cannot be followed
-            // (a conditional `#define f z_f`) is none.
-            .filter(|b| !(rooted && matches!(b, Binding::Blocked)))
-        })
+        [Found::Beside, Found::Only, Found::Nearest]
+            .into_iter()
+            .find_map(|trust| {
+                self.in_scope(
+                    file,
+                    byte,
+                    (defs, trust),
+                    &mut [usize::MAX; INCLUDE_DEPTH as usize + 1],
+                    0,
+                    &mut 128,
+                )
+                // Behind a guessed include, a macro that cannot be followed
+                // (a conditional `#define f z_f`) is none.
+                .filter(|b| trust == Found::Beside || !matches!(b, Binding::Blocked))
+            })
     }
 
     fn in_scope(
         &self,
         file: usize,
         byte: u32,
-        (defs, rooted): (&[Definition], bool),
+        (defs, trust): (&[Definition], Found),
         path: &mut [usize],
         depth: usize,
         budget: &mut usize,
@@ -326,7 +339,7 @@ impl Index<'_> {
         }
         if depth == path.len() || *budget == 0 {
             // Behind a guessed include the files not read are passed over.
-            return (!rooted).then_some(Binding::Blocked);
+            return (trust == Found::Beside).then_some(Binding::Blocked);
         }
         *budget -= 1;
         path[depth] = file;
@@ -345,11 +358,11 @@ impl Index<'_> {
             return found;
         }
         for inc in &self.includes[file] {
-            if inc.byte >= byte || !after_reset(inc.byte) || (inc.rooted && !rooted) {
+            if inc.byte >= byte || !after_reset(inc.byte) || inc.how > trust {
                 continue;
             }
             if let Some(mut binding) =
-                self.in_scope(inc.file, u32::MAX, (defs, rooted), path, depth + 1, budget)
+                self.in_scope(inc.file, u32::MAX, (defs, trust), path, depth + 1, budget)
             {
                 if inc.conditional
                     && let Binding::One(id) = binding
@@ -479,11 +492,11 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
         }
     }
     // The file of the tree an `#include` path names under some include
-    // root, and whether it is the only one that can be meant. Of several
+    // root, and how surely. Of several
     // the nearest root's is taken, as the resolver ranks them: one that
     // holds the includer first, then the fewest directories up and down.
     // Two equally near name none.
-    let mut picked: HashMap<(&Path, &str), Option<(usize, bool)>> = HashMap::new();
+    let mut picked: HashMap<(&Path, &str), Option<(usize, Found)>> = HashMap::new();
     let under_a_root = |dir: &Path, inc: &str| {
         let suffix = inc.trim_start_matches("./").trim_start_matches("../");
         let last = Path::new(suffix).file_name()?;
@@ -494,7 +507,7 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
             .filter(|&i| files[i].path.ends_with(suffix))
             .collect();
         if let [] | [_] = hits.as_slice() {
-            return hits.first().map(|&i| (i, true));
+            return hits.first().map(|&i| (i, Found::Only));
         }
         let depth = Path::new(suffix).components().count();
         let mut ranked: Vec<((bool, usize, usize), usize)> = hits
@@ -514,7 +527,7 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
         ranked.sort_unstable();
         match ranked.as_slice() {
             [a, b, ..] if a.0 == b.0 => None,
-            [a, ..] => Some((a.1, false)),
+            [a, ..] => Some((a.1, Found::Nearest)),
             [] => None,
         }
     };
@@ -535,8 +548,8 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
                     let exact = quoted(i)
                         .then(|| paths.get(&normalize(&dir.join(&i.path))))
                         .flatten();
-                    let (file, sole) = match exact {
-                        Some(file) => (*file, true),
+                    let (file, how) = match exact {
+                        Some(file) => (*file, Found::Beside),
                         None => {
                             (*picked
                                 .entry((dir, i.path.as_str()))
@@ -544,14 +557,14 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
                         }
                     };
                     // What a guess brings in may not be what is compiled.
-                    let conditional = !sole
+                    let conditional = how == Found::Nearest
                         || dirs
                             .contains(&CMacroDirective::ConditionalInclude(i.site_byte));
                     Some(Include {
                         file,
                         byte: i.site_byte,
                         conditional,
-                        rooted: exact.is_none(),
+                        how,
                     })
                 })
                 .collect()
@@ -894,7 +907,7 @@ impl<'a> Expander<'a> {
     /// Whether the tree says what `target` is: a function or a macro it
     /// defines, itself or through another alias. A prototype is enough only
     /// when no function is written under the alias, whose own body would be
-    /// the target's (`#define yylex jq_yylex` before `int yylex(void) {`).
+    /// the target's (`#define lex calc_lex` before `int lex(void) {`).
     fn stands_for(&self, at: (usize, u32), name: &str, target: &str, depth: u8) -> bool {
         let last = target.rsplit("::").next().unwrap_or(target);
         if self.known.bodies.contains(last) {
