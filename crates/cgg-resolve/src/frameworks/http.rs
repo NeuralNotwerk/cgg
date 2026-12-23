@@ -197,6 +197,10 @@ struct Mount<'a> {
     closure_end: Option<u32>,
     lines: BTreeSet<u32>,
     arg: Option<&'a str>,
+    /// The variable a group is bound to.
+    var: Option<&'a str>,
+    /// The variable the mount is written on.
+    on: Option<&'a str>,
     file: Option<&'a str>,
     /// A relative module loaded in place (`require('./api')`).
     module: Option<&'a str>,
@@ -259,6 +263,8 @@ fn mounts_of(f: &FileFacts) -> Vec<Mount<'_>> {
                     .map(|l| l.split(',').filter_map(|n| n.parse().ok()).collect())
                     .unwrap_or_default(),
                 arg: field(&v.detail, "arg"),
+                var: field(&v.detail, "var"),
+                on: field(&v.detail, "on"),
                 file: field(&v.detail, "file"),
                 module: field(&v.detail, "module"),
                 held: set("held"),
@@ -300,6 +306,19 @@ fn in_groups(ms: &[Mount<'_>], line: u32, path: String) -> Vec<String> {
 /// (`axios.create({ baseURL })`) is not read; under a prefix the tree does
 /// not know it is not.
 fn paths_in_file(ms: &[Mount<'_>], line: u32, path: String, depth: usize) -> Vec<String> {
+    paths_under(ms, None, line, path, depth)
+}
+
+/// [`paths_in_file`] of a route, or of the prefix of the mount `of`: a
+/// line that mentions a router mounts something on it only when the mount
+/// is written on that router (`app.use('/a', r)` is no route of `r`).
+fn paths_under(
+    ms: &[Mount<'_>],
+    of: Option<&Mount<'_>>,
+    line: u32,
+    path: String,
+    depth: usize,
+) -> Vec<String> {
     let paths = in_groups(ms, line, path);
     let mut out = BTreeSet::new();
     let mut written = true;
@@ -308,11 +327,18 @@ fn paths_in_file(ms: &[Mount<'_>], line: u32, path: String, depth: usize) -> Vec
         if !holds && !m.names(line) {
             continue;
         }
+        if let Some(of) = of
+            && (m.start == of.start
+                || m.from.is_none()
+                    && m.var.or(m.arg).map(|a| a.split('.').next().unwrap_or(a)) != of.on)
+        {
+            continue;
+        }
         // Where the mount is itself written.
         let outer = if depth == 0 || m.start == line {
             vec![m.prefix.clone()]
         } else {
-            paths_in_file(ms, m.start, m.prefix.clone(), depth - 1)
+            paths_under(ms, Some(m), m.start, m.prefix.clone(), depth - 1)
         };
         for o in outer.iter().take(MOUNT_PREFIXES) {
             out.extend(paths.iter().map(|p| join(o, p)));
@@ -355,8 +381,12 @@ fn router_files(
             .unwrap_or(path);
         // `from m import router as users_router` is recorded with the
         // alias `router as users_router`: the local name is the last.
-        let local = i.alias.rsplit(" as ").next().unwrap_or(&i.alias).trim();
-        if local != head && last != head {
+        // `from app import users, items` is one record.
+        let bound = i
+            .alias
+            .split(',')
+            .find(|a| a.rsplit(" as ").next().is_some_and(|l| l.trim() == head));
+        if bound.is_none() && last != head {
             continue;
         }
         let mut wanted = Vec::new();
@@ -368,7 +398,10 @@ fn router_files(
             let dotted = path.trim_start_matches('.').replace('.', "/");
             wanted.push(format!("{dotted}/{head}"));
             // `from shop import urls as shop_urls`: the module imported.
-            let imported = i.alias.split(" as ").next().unwrap_or("").trim();
+            let imported = bound
+                .and_then(|b| b.split(" as ").next())
+                .unwrap_or("")
+                .trim();
             if !imported.is_empty() && imported != head {
                 wanted.push(format!("{dotted}/{imported}"));
             }
@@ -451,7 +484,7 @@ fn mounted_prefixes(
     // The mount's prefix where it is written: under the groups around it,
     // and the router or plugin it is written on.
     let in_place = |ms: &[Mount<'_>], m: &Mount<'_>| {
-        let mut all = paths_in_file(ms, m.start, m.prefix.clone(), MOUNT_DEPTH);
+        let mut all = paths_under(ms, Some(m), m.start, m.prefix.clone(), MOUNT_DEPTH);
         all.truncate(MOUNT_PREFIXES);
         all
     };

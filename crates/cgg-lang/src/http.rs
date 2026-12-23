@@ -1818,8 +1818,6 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
         facts.view_refs.extend(out);
         return;
     }
-    let mut vars: std::collections::HashMap<String, MountPath> =
-        std::collections::HashMap::new();
     // (start, receiver, path, `(` offset)
     let mut calls: Vec<(usize, String, String, usize)> = Vec::new();
     for c in MOUNT_CALL.captures_iter(whole) {
@@ -1835,8 +1833,7 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
     if language == "php" {
         php_groups(whole, &constants, &mut out);
     }
-    let mut py_routers: std::collections::BTreeMap<String, MountPath> =
-        Default::default();
+    let mut py_routers: std::collections::BTreeSet<String> = Default::default();
     for m in PY_PREFIXED_ROUTER.captures_iter(whole) {
         let all = m.get(0).expect("match");
         let open = all.end() - 1;
@@ -1849,8 +1846,10 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
         let var = m[1].to_string();
         let lines = uses_of(whole, close, &var);
         let start = m.get(1).expect("name").start();
-        out.push(prefix.mark(mount_ref(whole, start, "", None, &lines, None)));
-        py_routers.insert(var, prefix);
+        let mut r = mount_ref(whole, start, "", None, &lines, None);
+        r.detail.push_str(&format!("\nvar={var}"));
+        out.push(prefix.mark(r));
+        py_routers.insert(var);
     }
     // `app.include_router(r, prefix="/x")`, and `outer.include_router(r)`
     // where `outer` is a router of this file built with its own prefix.
@@ -1865,11 +1864,7 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
             .next()
             .unwrap_or("");
         let own = py_prefix(args, open, &constants).unwrap_or_default();
-        let prefix = match py_routers.get(receiver) {
-            Some(outer) => outer.join(&own),
-            None => own,
-        };
-        if prefix == MountPath::default() {
+        if own == MountPath::default() && !py_routers.contains(receiver) {
             continue;
         }
         let first = split_top(args, ',').first().map(|s| s.trim()).unwrap_or("");
@@ -1878,7 +1873,9 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
         }
         let head = first.split('.').next().unwrap_or(first);
         let lines = uses_of(whole, 0, head);
-        out.push(prefix.mark(mount_ref(whole, m.start(), "", None, &lines, Some(first))));
+        let mut r = mount_ref(whole, m.start(), "", None, &lines, Some(first));
+        r.detail.push_str(&format!("\non={receiver}"));
+        out.push(own.mark(r));
     }
     if let Some(all) = NEST_GLOBAL_PREFIX.find(whole)
         && let Some(close) = matching_close(whole, all.end() - 1)
@@ -1923,12 +1920,9 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
         if unknown && !group && path.name.is_none() {
             continue;
         }
-        let prefix = match vars.get(&recv) {
-            Some(p) => p.join(&path),
-            None => path,
-        };
         let mark = |r: ViewRef| {
-            let mut r = prefix.mark(r);
+            let mut r = path.mark(r);
+            r.detail.push_str(&format!("\non={recv}"));
             if unknown {
                 r.detail.push_str("\ncomputed=1");
             }
@@ -1954,8 +1948,9 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
                     continue;
                 }
             }
-            out.push(mark(mount_ref(whole, start, "", None, &lines, None)));
-            vars.insert(var, prefix);
+            let mut r = mark(mount_ref(whole, start, "", None, &lines, None));
+            r.detail.push_str(&format!("\nvar={var}"));
+            out.push(r);
             continue;
         }
         // The router is the last argument: middleware sits before it, and
