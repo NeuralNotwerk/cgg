@@ -333,36 +333,29 @@ What yields **low**: exit-node edges (`--include-stdlib`/`--include-external`), 
 
 From code comments, gap text and CHANGELOG:
 
-- The `c-runtime` `gap_for` text lists what is invisible. The text itself is partly stale: it still says the C plugin extracts no other value references, which has been false since WS26 (0.11.1). At 0.15.1:
+- The `c-runtime` `gap_for` text lists what is invisible:
   - sigaction handlers: the function assigned to `sa_handler`/`sa_sigaction` is a value reference (rooted under `--dead-code`; fixture (0.15.1) `use → sig_h` reference, high), but there is no call edge from the signal delivery;
   - `__attribute__((constructor))` / `__attribute__((destructor))` (still open; fixture `init_me` is a dead finding);
   - ISRs wired through a linker script (CMSIS handler names are rooted by `cmsis-vectors`, and a vector table written as a C initializer list is read as value references);
   - longjmp targets;
   - callbacks passed through a variable (a cast, `&f` or `?:` is read as a value reference);
-  - function pointers stored in structs: the stored function is a value reference (kept live; fixture (0.15.1) `static const struct ops OPS = { .run = handler_fn };` roots `handler_fn`), but a call through the member binds by name, not through the struct's type (item 2).
-- The `cuda` rule for `c` is unreachable: no attributes are extracted, and `.cu` is not an extension of any plugin (fixture f11).
-- README (README.md:524) row "C | `#include` transitive (depth 8) | — | Macros as callables", where `—` means no type inference.
-- CHANGELOG.md:2175-2179 (Known limitations): a `.h` without a C++ sibling or C++ content is parsed as C, so class declarations in it are invisible to the C++ resolver (188 of 323 headers on one firmware repo).
+  - function pointers stored in structs: the stored function is a value reference (kept live; fixture (0.15.1) `static const struct ops OPS = { .run = handler_fn };` roots `handler_fn`), but a call through the member binds by name, not through the struct's type (item 1).
 - `c_macro.rs` header (1-25) is limited by design: one level, item position only, clean function definitions only.
 
 Found while cataloguing (fixtures):
 
-1. ~~False high edges through function-pointer parameters and locals~~: fixed in 0.11.1 (WS27, C locals table; §07).
-2. **False medium edges for struct function-pointer member calls**: `p->run()` binds to any free `run` (f4). There is no receiver typing for C at all.
-3. **Preprocessor alternatives are handled inconsistently**. Intra-file they now bind each at medium (WS36, §07); in an included file they still bind one, the last, at **high** (f2, f10). `#if 0` code is extracted and bound at high (f9).
-4. **No visibility or attributes**. Dead code is `degraded` (medium max), and `static` vs external linkage is indistinguishable.
-5. **Call shapes dropped**: `(*fp)()`, `getter()()`, `tbl[i]()`. Calls inside `#define` bodies (f1, f2, f6).
-6. ~~Value references only for the nine registrar verbs~~: fixed in 0.11.1 (WS26, `c_values.rs`; §03). A file-scope initializer naming a function in **another** file (`{ twice }` in `main.c`, `twice` in `lib.c`) is still `no-candidate-in-file` and does not root it (`lang-docs/c/f1`).
-7. **Prototype/body parameter text mismatch** (`cb_t f` vs `int (*f)(int)`) leaves a duplicate prototype node (f2 `apply`).
-8. **A prototype with bodies in several other files absorbs the call** at high (f4 `solve`).
-9. **Cross-file calls need the include closure to contribute something**. A file with no resolvable include gets no fallback (f6), and macro-generated functions are unreachable without a prototype (f1 `get_x`).
-10. **Object-like macro aliases** (`#define ALLOC my_alloc`) are not followed for C (f6). `macro_aliases` is C++-only.
-11. **A `;`-less macro invocation before a `static` function** is not credited, and the function span starts at the invocation (f12).
-12. **Obj-C `@interface` headers are parsed as C**, with parse errors (f11).
-13. ~~Unreachable-statement extraction has no consumer~~: consumed since 0.11.1 (§12).
-14. **Few C unit-test harness rules**: `libfuzzer` and `ztest` only (0.14.0). Criterion `Test(…)` bodies are named callables rooted by `builtin:test-attr`, and Unity Fixture `TEST(…)` bodies are named callables (`g::t`) that are not test roots. Otherwise test detection is a `test_`/`Test` name prefix (word boundary after `Test`).
-15. **No dynuse** (`dlsym`/`GetProcAddress`). `dlsym` appears only in the `--externals` `LIBRARY_LOAD_APIS` table, not as a dynuse screen.
-16. No `#[ignore]`d tests reference C. A grep of `crates/*/tests` and `c.rs`/`c_macro.rs` for `#[ignore]` near C tests found none (unverified beyond that grep).
+1. **False medium edges for struct function-pointer member calls**: `p->run()` binds to any free `run` (f4). There is no receiver typing for C at all.
+2. **Preprocessor alternatives are handled inconsistently**. Intra-file they now bind each at medium (WS36, §07); in an included file they still bind one, the last, at **high** (f2, f10). `#if 0` code is extracted and bound at high (f9), though no framework rule enters it.
+3. **No visibility or attributes**. Dead code is `degraded` (medium max), and `static` vs external linkage is indistinguishable.
+4. **Call shapes dropped**: `(*fp)()`, `getter()()`, `tbl[i]()`.
+5. **Prototype/body parameter text mismatch** (`cb_t f` vs `int (*f)(int)`) leaves a duplicate prototype node (f2 `apply`).
+6. **A prototype with bodies in several other files absorbs the call**, at medium (f4 `solve`).
+7. **Cross-file calls need the include closure to contribute something**. A file with no resolvable include gets no fallback (f6), and macro-generated functions are unreachable without a prototype (f1 `get_x`).
+8. **Object-like macro aliases** (`#define ALLOC my_alloc`) are not followed for C (f6). `macro_aliases` is C++-only.
+9. **A `;`-less macro invocation before a `static` function** is not credited, and the function span starts at the invocation (f12).
+10. **Obj-C `@interface` headers are parsed as C**, with parse errors (f11).
+11. **C test harness rules**: `libfuzzer`, `ztest`, `criterion-c` and `unity` only. Otherwise test detection is a `test_`/`Test` name prefix (word boundary after `Test`).
+12. **No dynuse** (`dlsym`/`GetProcAddress`). `dlsym` appears only in the `--externals` `LIBRARY_LOAD_APIS` table, not as a dynuse screen.
 
 ## Summary scorecard
 

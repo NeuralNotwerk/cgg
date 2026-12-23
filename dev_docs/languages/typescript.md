@@ -469,25 +469,18 @@ dispatch: full, exports: none, test_tagging: none, max_confidence: medium
 
 These were found while cataloguing. Each is cross-referenced to the section with its evidence.
 
-1. **Return types are not applied** (§05). Return-type locals and chains (`const x = mk(); x.run(); mk().run()`), typed inline closures and generic bounds fall back to by-name fan-out (0.15.1 re-check). Class fields and constructor parameter properties are typed since 0.15.0, and annotated and `new`-initialised locals since WS23.
-2. **Object-literal arrow properties are not callables**, and namespace members lose their namespace qualifier, so `NS.f()` fails to resolve (fixture f8; f1 in 0.13.3). Class-field functions are methods since WS22.
-3. ~~JSX element names are not calls~~: since 0.15.0 a JSX element naming a component is a call of it. Value positions (including JSX attributes) are references since WS26.
-4. **Two test callbacks on one line share a `handler_at_<line>` name** (§11, fixture f4).
-5. **Dead code is capped at `medium`, with no export roots** (§12). `export` is not a root and React `render` is not rooted.
-6. **Wrong `high` edge (partly fixed):** a bare call through a function-typed parameter named like an imported function still binds the import at `high` (0.15.1 fixture: `function p(helper: () => void) { helper(); }` → `p -> helper`). A receiver through such a parameter binds the parameter's type (0.15.1). In the 0.15.1 re-check an `any`-annotated `svc.run()` fanned out by name at `medium`.
-7. **Missing call shapes** (§03): `obj['m']()`, `import()`, `f()()` and `.call`/`.apply` are not linked; a local function alias is a reference, not a call.
-8. **Detection** (§01): fixed in WS25; `ts-node` scripts are TypeScript.
-9. **Audit and exit-node inconsistency** (§04): calls bound through aliased imports (`import { a as b }` and barrel aliases) also remain in `external_calls`, and with `--include-external` gain a phantom `<external>::name` edge (fixtures f2, f3). A missing member of an in-tree namespace import (`lib.missing()`) surfaced as external `no-candidate-in-file` instead of `not-in-imported-module` (fixture f9; still at 0.15.1, `core.missing` → `<external>::core::missing`; cause unverified).
-10. **FFI** (§09): napi name-twin linking does not convert snake_case to camelCase.
-11. **Frameworks** (§10): Fastify, hapi, Remix, SvelteKit, Nuxt, Astro, AdonisJS, Feathers, Oak, `Bun.serve`, Vue and Svelte are pure gaps. Next.js file routes, tRPC procedures, GraphQL resolver maps (`graphql-resolvers`, also covering Yoga and Apollo maps) and Koa enumerate since 0.15.x, and React function components are reached as JSX calls. JavaScript-only rules (`express-gateway`, `meteor`, `polka`, `sails`) have no TypeScript twin.
-12. **JS/TS family.** It is not a language family (lang_family.rs:33 commented out). An un-imported bare call between `.ts` and `.js` files does not bind (fixture f15).
-13. **CHANGELOG follow-ups naming JS/TS:**
-    - ~~"a JS/TS path alias is matched by path suffix, not read from `tsconfig` `paths` targets"~~ fixed in 0.11.1.
-    - "a JS module that builds its exports at run time and an npm package the tree also has a directory named like … are refused as `not-in-imported-module` rather than external" (CHANGELOG.md:1321-1324). The `next/headers` half is fixed (0.11.1); run-time-built exports remain.
-    - "a JS/TS prop holding a bound action creator of the same name when the file does not import it" (CHANGELOG.md:1351-1352).
-    - "TS `Log` matched by name" was reverted from `high` promotion (CHANGELOG.md:85).
-14. **Inheritance base resolution depends on how the root is written** (found 0.17.0, §06): under a root written `.` or `./x`, `--dynamic-dispatch` falls back to the base's name and links same-named bases in other modules to every override; the same tree given as `x` or an absolute path resolves the base through the import. JavaScript behaves the same; Python does not.
-15. **Ignored tests**: none for TypeScript; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).
+1. **Results of calls are not typed in chains** (§05): `mk().run()` and `mk().m2().run()` fall back to by-name fan-out. A generic parameter's bound is not read.
+2. **Object-literal arrow properties are not callables.**
+3. **Dead code is capped at `medium`, with no export roots** (§12). `export` is not a root and React `render` is not rooted.
+4. **Missing call shapes** (§03): `obj['m']()`, `f()()` and `.call`/`.apply` are not linked; a local function alias is a reference, not a call.
+5. **Exit nodes** (§04): a missing member of an in-tree namespace import (`lib.missing()`) surfaced as external `no-candidate-in-file` instead of `not-in-imported-module` (fixture f9; still at 0.15.1, `core.missing` → `<external>::core::missing`; cause unverified).
+6. **FFI** (§09): napi name-twin linking does not convert snake_case to camelCase.
+7. **Frameworks** (§10): Oak is a pure gap; the gap texts of Remix, SvelteKit, Nuxt, Astro and Vue name what their rules leave out. JavaScript-only rules (`express-gateway`, `polka`, `sails`) have no TypeScript twin.
+8. **JS/TS family.** It is not a language family (lang_family.rs:33 commented out). An un-imported bare call between `.ts` and `.js` files does not bind (fixture f15).
+9. **CHANGELOG follow-ups naming JS/TS:**
+    - "a JS module that builds its exports at run time and an npm package the tree also has a directory named like … are refused as `not-in-imported-module` rather than external" The `next/headers` half is fixed; run-time-built exports remain.
+    - "a JS/TS prop holding a bound action creator of the same name when the file does not import it".
+10. **Inheritance base resolution depends on how the root is written** (found 0.17.0, §06): under a root written `.` or `./x`, `--dynamic-dispatch` falls back to the base's name and links same-named bases in other modules to every override; the same tree given as `x` or an absolute path resolves the base through the import. JavaScript behaves the same; Python does not.
 
 ## Summary scorecard
 

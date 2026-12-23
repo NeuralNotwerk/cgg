@@ -300,23 +300,15 @@ Fixture `apex1` and `apex2` with `--dead-code --dead-code-format json`:
 ## 16. Known gaps & limitations
 
 1. A parameter whose type is spelled in another case than its class
-   (`void m(util u)`) is not typed, and a name that several declarations
+   (`void m(util u)`) is not typed (it fans out by name), and a name that several declarations
    spell differently (`getId`, `getID`) binds only as written.
-2. ~~No arity: a typed call from another class binds only the
-   last-declared overload~~: since 0.17.1 overload sets narrow by argument
-   count (§03, §06); overloads of one count still bind together at medium.
-3. ~~Bare calls to inherited members do not resolve~~: fixed after 0.21.0.
-4. ~~No interface dispatch, even under `--dynamic-dispatch`~~: fixed after
-   0.21.0.
-5. ~~Return types and `this.field` are not read~~: fixed after 0.21.0.
-6. ~~No locals table~~: fixed after 0.21.0.
-7. Property accessors are not callables (§02, §12).
-8. `testMethod` is not a test marker (§11); no `test_role`.
-9. ~~`global` visibility reads as `internal`~~: fixed after 0.21.0.
-10. No reflection screen (§15) and no stdlib table (§13).
-11. An Aura controller's `helper.x()` can bind a same-named LWC or Apex
+2. Overloads with one argument count bind together at medium.
+3. Property accessors are not callables (§02, §12).
+4. `testMethod` is not a test marker (§11); no `test_role`.
+5. No reflection screen (§15) and no stdlib table (§13).
+6. An Aura controller's `helper.x()` can bind a same-named LWC or Apex
     method by name (§09).
-12. Not fuzzed; LaTeX `.cls` detection not measured on a corpus (§01).
+7. Not fuzzed; LaTeX `.cls` detection not measured on a corpus (§01).
 
 ## Summary scorecard
 

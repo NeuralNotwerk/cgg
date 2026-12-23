@@ -514,12 +514,11 @@ The CHANGELOG reports precision of 30/30 on sampled C++ high-promotion edges, an
 
 **Detection and extraction:**
 
-- **Detection:** `.cu`/`.cuh`/`.inl`/`.tpp`/`.ipp`/`.ino`/`.c++` are not detected (fixtures f8 and f11). The CUDA rule therefore cannot see `.cu` kernels.
+- **Detection:** `.inl`/`.tpp`/`.ipp`/`.ino`/`.c++` are not detected.
 - **Missing callables:**
   - lambdas;
   - conversion operators (`operator bool`);
   - explicit specializations of free function templates;
-  - Catch2 `TEMPLATE_TEST_CASE` bodies (doctest/Catch2 `TEST_CASE`/`SCENARIO`/`TEST_CASE_METHOD`/`TEST_CASE_TEMPLATE`/`TEST_CASE_FIXTURE` bodies are callables `TEST_CASE_at_<line>` since 0.14.0);
   - methods in Qt `slots:` sections after unusual macros (fixtures f1, f8 and f13; the `Q_OBJECT`/`GENERATED_BODY()` case is fixed in 0.14.0, and at 0.15.1 `Q_OBJECT` plus two `;`-less macro lines plus `public slots:` keeps every method).
 - **Wrong names or kinds:**
   - namespace free functions get kind `method` (cpp.rs:397-403; fixture f1);
@@ -531,23 +530,18 @@ The CHANGELOG reports precision of 30/30 on sampled C++ high-promotion edges, an
 
 - **Unrecorded calls:**
   - operators;
-  - call operator `obj()`;
-  - constructions by declaration;
-  - CUDA launches (fixtures f2, f3 and f13).
-- **`::ns::f()`** is recorded since 0.14.0 but does not bind (`candidates-in-other-files`, even when `ns::f` is in the calling file; fixture (0.15.1)).
+  - call operator `obj()` (fixture f2).
 - **Typing gaps:**
-  - `auto` locals other than those assigned from a bare call;
+  - `auto x = T(…)` (`T x(…)` and `auto x = f()` are typed);
   - method return types in chains;
-  - containers and range-for;
-  - static-field path receivers;
+  - container elements;
   - template-parameter (CRTP) receivers (fixtures f4 and f5).
 - **Imports:**
-  - calls bind by name to files outside the include closure at medium (fixture f3);
   - C++20 modules are unsupported.
 - **Preprocessor:**
   - no `#if` evaluation, so `#if 0` code is extracted (fixture f11);
   - macro expansion is one level and item position only (c_macro.rs:9-17);
-  - consecutive semicolon-less class-body macros can still derail part of a class (fixture f7: `Panel::on_click` lost, `ns::on_key` kind `method`; §08), though two `DECLARE_X(y)` lines no longer derail the class at 0.15.1.
+  - consecutive semicolon-less class-body macros can still derail part of a class (fixture f7; §08), though `DECLARE_X(y)` lines do not.
 - **Duplicate prototypes:** when the same free function has bodies in two or more other files, the header prototype is kept, and calls bind to the body-less prototype (`unify_declarations`, cpp.rs; fixture f11: `ua -> a/dup.h::dup`, high, and the body in `a/dup.cpp` gets no caller).
 
 **Dispatch and dead code:**
@@ -558,17 +552,12 @@ The CHANGELOG reports precision of 30/30 on sampled C++ high-promotion edges, an
   - the stale doc comment at cross_file.rs:3768-3778 says the virtual edges are in the default graph, but they are gated at 3366-3368.
 - **FFI:** no `extern "C"`/`JNIEXPORT`/`dllexport` attributes, so there are no export roots and no JNI, ctypes or pybind11 links (fixtures f9 and f10).
 - **Frameworks and tests:**
-  - doctest/Catch2 are detected but have no matchers (`cpp-test-macros` gap prose): their bodies are callables but not entries;
   - Qt `connect(...)` slots and `Q_INVOKABLE` (the `qt-widgets` rule roots `on_*` slots and Qt event overrides since 0.14.0), `__attribute__((constructor))`, `std::thread` and the other shapes in the `cpp-runtime` gap are not covered;
   - there is no benchmark harness rule.
 - **Dead code:**
   - every finding is capped at medium (no visibility);
   - `static` and anonymous-namespace functions are not treated as file-local;
 
-**Documentation and tests:**
-
-- ~~**Docs:** README.md:1459 ("function-like macros … not expanded") is stale~~: that sentence is gone; the README now describes function-defining macro expansion, and the C++ row (README.md:525) is consistent with the code.
-- **Ignored tests:** a grep of crates/ for `#[ignore` lines mentioning cpp or C++ finds none.
 
 ## Summary scorecard
 

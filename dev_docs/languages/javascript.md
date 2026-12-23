@@ -397,23 +397,18 @@ Every `RuleSpec` with `language: "javascript"` at the 0.11.0 audit (37 rules, ex
 - **Callables missing**: anonymous object-literal function values; anonymous default exports; anonymous IIFEs; `static {}` blocks (fixtures f1, f4, f9).
 - **Owner-less QNs**: object-literal methods, `X.prototype.m = …`, `exports.m = …` and nested functions get bare QNs. Prototype classes cannot be told apart, and calls on them bind by name (fixtures f1, f4).
 - **Duplicate QNs** for getter/setter pairs (fixture f1 `Base.label` ×2).
-- **No field type inference**: `this.f = new Foo(); this.f.m()` is not typed (fixture f1, 0.13.3; still fans out to `Foo.m` and `Bar.m` at 0.15.1). Constructed locals are typed since WS23.
-- **Dynamic import / computed access / `call`/`apply`** are not followed (fixtures f4, f2).
+- **No field type inference**: `this.f = new Foo(); this.f.m()` is not typed and fans out by name.
+- **Computed access and `call`/`apply`** are not followed (fixtures f4, f2).
 - **JSX element names are calls** since 0.15.0 (`<Panel/>` → `Panel`). A class component's element reaches no method, and its `render` is not rooted (next item). JSX attribute values are references under `--dead-code`/`--reference-edges` (section 03).
 - **The `react` rule omits `render`** (fixture f3 `Widget.render` dead).
-- **Detect-only web frameworks**: hapi, fastify, remix, sveltekit, nuxt, astro, feathers, express-gateway, meteor, sails (`gap_for`). Koa, socket-io and Next.js (file routes) enumerate, and Yoga/Apollo resolver maps are entered by `graphql-resolvers`.
-- ~~Named-function-in-registrar duplicate~~: fixed; the entry targets the named function (0.15.1 re-check).
-- ~~Express `app.use(fn)` without a route~~: an entry since 0.15.1 (#24), when the receiver is router-named and the file imports Express.
+- **Detect-only web frameworks**: express-gateway and sails; the gap texts of remix, sveltekit, nuxt, astro and vue name what their rules leave out.
 - **Dead-code ceiling is medium** (no `visibility`/`exports` signal); exports are not roots (section 12).
 - **No camelCase napi mapping** (section 09).
-- **External vs not-in-imported-module** misfiling for an unknown member of a workspace package (`core.missing`, still `<external>::core::missing` at 0.15.1). Run-time-built exports remain; tsconfig `paths` targets and `next/…`-style directories are handled since 0.11.1.
 - **Bundler-only aliases** are not read (CHANGELOG.md:1214).
 - **Inheritance base resolution depends on how the root is written** (found 0.17.0): with a root written `.` or `./x` (file paths `./a/shape.js`), `--dynamic-dispatch` falls back to the base's name and links same-named bases in other modules to each override; the same tree given as `x` or an absolute path resolves the base through the import (section 06). Python is not affected.
-- **WS14 follow-up**: "a JS/TS prop holding a bound action creator of the same name when the file does not import it" (CHANGELOG.md:1351-1352).
 - **Shebang**: `node` and `nodejs` (the interpreter must equal the keyword since WS25, so `ts-node` is TypeScript); `bun`/`deno` scripts are classed as TypeScript (fixture f6).
 - **`.es6`, `.vue`, `.svelte`, `.astro`** are not analyzed.
 - **Parse errors** can misclassify functions as methods (fixture f6 `ok`).
-- **Ignored tests**: none for JavaScript; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).
 
 ## Summary scorecard
 

@@ -382,17 +382,13 @@ Mermaid marks a medium edge with a leading `?` (f3: `N13 -->|?2x| N2`, `N13 -->|
 
 - **`bin/` is skipped by default** (`BUILTIN_DENY_DIRS`, cgg-walk/src/lib.rs:52); every Dart CLI entry point is invisible unless the run passes `--allow-dir bin` (0.13.0; f2).
 - **No constructor callables for bodiless constructors** (f1, f3; re-checked on 0.13.3). A body constructor does bind cross-file now (§03).
-- **Most local variable types are not inferred**: `Foo x = …`, `var x = Foo()` and nullable locals fan out by name at medium (f10; re-checked on 0.15.1). Parameters, casts, constructions, closure parameters, typed fields (0.15.1) and (since WS23) `final x = f()` through `f`'s declared return type are typed.
+- **A local built by a named constructor that has a body** (`Alp.named()`) and loop variables fan out by name at medium.
 - **Cascades (`..m()`), `new`/`const` constructions, operators, call-operator objects and getters/setters are not call sites** (f1, f5).
-- **No registrar verbs**: tear-offs are value references since WS26, but test closures and shelf routes are still not enumerated (registrar arguments are a 0.14.0 known gap); the `flutter-test` and `shelf` gap text still says the plugin records no value arguments, which is now stale.
-- **Enum, extension and extension-type members have no owner**; top-level getters/setters, abstract getters and local functions are not callables (f1, f3).
+- **No registrar verbs**: tear-offs are value references since WS26, but test closures and shelf routes are still not enumerated (registrar arguments are a 0.14.0 known gap).
+- **Enum, extension and extension-type members have no owner**; top-level getters/setters and abstract getters are not callables (f1, f3).
 - **No plain Flutter/Flame lifecycle roots** exist (GetX and Riverpod subclasses are rooted by their rules since 0.14.0), and Dart findings are capped at medium (§12). `@override` is recorded since WS20, so overrides of external bases carry `implements-external-contract`.
-- **Framework rules `flutter`, `flame`, `dart-main`, `flutter-test` and `shelf` are detection-only**, each with a `gap_for` text. Their texts still say Dart "carries no base type cgg can constrain them with", which is stale: Dart records bases and the newer `equatable`, `getx`, `riverpod`, `dart-frog` and `dart-args` rules match by base type and enumerate or root (0.14.0).
-- **Single-letter type names** defeat the callback closure typing (f9).
 - **External-module labelling** for `show`/`hide`-filtered names cites an unrelated import (f2 `dart:io`).
 - **`.dart_tool/` is not denied** (f6).
-- **No ignored tests** mention Dart (grep `#[ignore` with dart finds nothing).
-- ~~**Stale README benchmark row** for flame~~: the row now reads 2,480 callables, 1,793 edges, 56% (README.md:2191 at 0.15.1).
 
 ## Summary scorecard
 

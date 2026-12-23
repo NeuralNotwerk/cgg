@@ -511,32 +511,24 @@ Issues found while cataloguing:
 
 Each item below has evidence above.
 
-1. ~~No constructor call edges~~: fixed in WS21 (section 03).
-2. ~~No return-type inference~~: fixed in WS23 for bare calls; member-call results (`s.MakeRepo()`) and awaited results are still untyped (section 05).
-3. **No property typing**: `_repo.M()` binds through the field's declared type (0.14.0), but `Prop.M()` stays unresolved and `this._f.M()` fans out (0.15.1 audit fixture; fixtures f1, f3, f8).
-4. ~~No `FileFacts::locals`~~: added in 0.11.1 (section 07).
-5. ~~No arity narrowing of overloads~~: added in WS28 (section 06).
-6. **Pattern, `out`, `foreach`, `catch` and deconstruction variables are untyped** (fixtures f1, f3).
-7. **`var x = (T)y` / `y as T` locals are untyped** (fixture f8). Only `var x = new T()` is read.
-8. **`await` receivers** read as `Task`, not `T` (fixture f8; CHANGELOG.md:1474).
-9. **Operators, conversion operators, delegates and events are not callables** (fixture f1; positional-record members are synthetic `derive:csharp.record` callables since 0.15.0). Accessors are named `get`/`set`/`init`, not after their property, so all accessors of a type share one QN, unless `--property-edges` is on (`A.Size.get`).
-10. **Expression-bodied properties and field initializers are not callables**. Their calls are `no-enclosing-callable` (fixtures f1, f9). Top-level statements likewise (fixture f7).
-11. **Local functions are owned by the type, not the enclosing method** (fixture f1).
-12. **File-scoped namespaces do not prefix qualified names** (fixture f1: `Program.Main`), so they are inconsistent with block-namespace files, and since 0.15.0 with the same file's synthetic record members (`Acme.App.Pt.Pt`).
-13. **`<Using>` items a NuGet package brings are not seen**, and the build files are scanned, not evaluated (conditions count as met, `$(Property)` paths are skipped).
-14. ~~`aspnet-mvc` enters private controller methods~~: fixed in 0.15.0 (public instance methods only, minus `[NonAction]`/`Dispose`; section 10).
-15. **Implicit interface implementations get no `implements-external-contract` evidence**, and the contract name reported for explicit ones can be the wrong base (fixture f2).
-16. **C# methods named `Test*` are test roots by name**: `is_test_name` (deadcode/roots.rs:1278) now needs a word boundary after `Test`, so `Testing()` is no longer rooted, but a production `TestConnection()` still is (0.13.3, `<scratch>/lang-docs/csharp/f2`: `builtin:test-name`).
-17. **`.Tests` project directories are not test-tagged** (fixture f7).
-18. **Method groups through variables or fields are value refs only as call arguments** (`Create(_svc.M)`, 0.14.0), not in assignments or returns (section 03).
-19. **No static/instance distinction**: no `StaticMethod` variant, so the "static members never override" rule in dispatch.rs:416 never fires for C#.
-20. **`[LibraryImport]` is not FFI, and P/Invoke never links to an in-tree C body** (`classify_ffi`, ffi.rs:869-903; fixture f6).
-21. **`dynuse` misses `Assembly.Load` and `Expression.Call`** (`InvokeMember`/`GetField` are screened since 0.11.1; `Assembly.Load` appears only in the `--externals` `LIBRARY_LOAD_APIS`).
-22. **Stale gap texts**: `maui`, `wpf-winforms` and `avalonia-xaml` say `.xaml` is not parsed, although `plugins/markup.rs` reads sibling `.xaml`/`.axaml` and a `xaml` rule exists; `csharp-runtime` still lists static constructors, rooted since 0.15.0.
-23. **No .NET project model**: no `.csproj` `RootNamespace` or project references (its `<Using>` items and `ImplicitUsings` are read: `cgg_lang::cs_project`).
-24. Rule gaps listed by `gap_for`: `blazor` (routes), `azure-functions` (trigger kinds), `wcf`, `xunit` (fixtures/constructors), `nunit` (`ValueSource`, `SetUpFixture`), `aws-lambda` (handlers named only in JSON outside SAM/CloudFormation), `gcp-functions`, `csharp-runtime`, `hangfire`, `maui`, `wpf-winforms`, `godot-signal` (other scenes), `avalonia-xaml`.
-25. The plugin header comment (csharp.rs:19-23) says that generics, extension methods and explicit interface implementations are "best-effort". It also says partial classes merge "only by exact name".
-26. **No `#[ignore]`d C# plugin tests**. The workspace's `#[ignore]` tests are template-rewrite tests, one of them in `razor.rs` (the `.cshtml` rewrite).
+1. **Results of member calls (`s.MakeRepo()`) and awaited results are untyped** (section 05).
+2. **`foreach (var x …)` and deconstruction variables are untyped**.
+3. **`var x = (T)y` / `y as T` locals are untyped** (fixture f8).
+4. **Operators, conversion operators, delegates and events are not callables** (fixture f1; positional-record members are synthetic `derive:csharp.record` callables since 0.15.0). Accessors are named `get`/`set`/`init`, not after their property, so all accessors of a type share one QN, unless `--property-edges` is on (`A.Size.get`).
+5. **Expression-bodied properties are not callables**. Their calls are `no-enclosing-callable` (fixtures f1, f9).
+6. **Local functions are owned by the type, not the enclosing method** (fixture f1).
+7. **File-scoped namespaces do not prefix qualified names** (fixture f1: `Program.Main`), so they are inconsistent with block-namespace files, and since 0.15.0 with the same file's synthetic record members (`Acme.App.Pt.Pt`).
+8. **`<Using>` items a NuGet package brings are not seen**, and the build files are scanned, not evaluated (conditions count as met, `$(Property)` paths are skipped).
+9. **Implicit interface implementations get no `implements-external-contract` evidence**, and the contract name reported for explicit ones can be the wrong base (fixture f2).
+10. **C# methods named `Test*` are test roots by name**: `is_test_name` (deadcode/roots.rs:1278) now needs a word boundary after `Test`, so `Testing()` is no longer rooted, but a production `TestConnection()` still is (0.13.3, `<scratch>/lang-docs/csharp/f2`: `builtin:test-name`).
+11. **`.Tests` project directories are not test-tagged** (fixture f7).
+12. **Method groups through variables or fields are value refs only as call arguments** (`Create(_svc.M)`, 0.14.0), not in assignments (section 03).
+13. **No static/instance distinction**: no `StaticMethod` variant, so the "static members never override" rule in dispatch.rs:416 never fires for C#.
+14. **`[LibraryImport]` is not FFI, and P/Invoke never links to an in-tree C body** (`classify_ffi`, ffi.rs:869-903; fixture f6).
+15. **`dynuse` misses `Assembly.Load` and `Expression.Call`** (`InvokeMember`/`GetField` are screened since 0.11.1; `Assembly.Load` appears only in the `--externals` `LIBRARY_LOAD_APIS`).
+16. **Stale gap texts**: `maui`, `wpf-winforms` and `avalonia-xaml` say `.xaml` is not parsed, although `plugins/markup.rs` reads sibling `.xaml`/`.axaml` and a `xaml` rule exists; `csharp-runtime` still lists static constructors, rooted since 0.15.0.
+17. **No .NET project model**: no `.csproj` `RootNamespace` or project references (its `<Using>` items and `ImplicitUsings` are read: `cgg_lang::cs_project`).
+18. Rule gaps listed by `gap_for`: `blazor` (routes), `azure-functions` (trigger kinds), `wcf`, `xunit` (fixtures/constructors), `nunit` (`ValueSource`, `SetUpFixture`), `aws-lambda` (handlers named only in JSON outside SAM/CloudFormation), `gcp-functions`, `csharp-runtime`, `hangfire`, `maui`, `wpf-winforms`, `godot-signal` (other scenes), `avalonia-xaml`.
 
 ## Summary scorecard
 

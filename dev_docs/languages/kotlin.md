@@ -451,33 +451,17 @@ None. Kotlin is not in `dynuse.rs`'s `REFLECTIVE` table, which covers Python, Ru
 
 From code comments, rule gaps and the CHANGELOG:
 
-- Primary-constructor properties were not receiver types in 0.11.0 (CHANGELOG.md:709; fixture f7); fixed in 0.11.1 (§05).
-- Kotlin is not linked to Java in mixed trees (CHANGELOG.md:263-264; lang_family.rs:32; fixture f9).
 - Coroutine bodies and lambdas have no nodes (`kotlinx-coroutines` gap), except trailing lambdas passed to a registrar verb (Ktor routes), which are minted as `handler_at_<line>`. `::` references are value refs since WS26.
-- `init {}`, companion initialisers, property accessors, `operator fun`, `by` delegates and `toString`/`equals`/`hashCode` are invoked by syntax (`kotlin-runtime` gap). Operators are still open (`a + b` gives no `plus` edge). Whether `init {}` was ever a real gap is unverified: its calls are attributed to the class constructor node (0.15.1 fixture: `u.Ini -> u.helperI` high).
-- The Ktor client, Compose `setContent {}` and Spring Integration are gaps. Ktor routes are entries since 0.15.1, with trailing lambdas minted as `handler_at_<line>` (#26). The Android lifecycle rules match by supertype since WS24, and the stale "does not record class supertypes" prose is gone (§10).
-- `bare_call_reaches` deliberately leaves Kotlin's bare-call scope unrestricted (cross_file.rs:~4676-4690).
+- The Ktor client and Spring Integration are gaps (§10).
 
 Found while cataloguing (fixtures):
 
-- Fixed (WS28): call sites carry arity, and overloads narrow by it (§06).
-- A same-file bare member call is refused as `ambiguous-in-file` when another class in the file declares the same name (f2).
-- Import aliases of objects or object members do not resolve: `import …Fmt as F; F.fmt()`, `import u.Q.qf as aliased` (f1, f8).
-- `Op.Factory.create()` through a **named** companion is unresolved, although `Op.create()` resolves (f8).
-- Fixed (WS35): declared return types type locals and chains (§05).
 - Lambda parameters, smart casts and `by lazy` properties are untyped (f7, f10).
-- Operators, infix calls, `invoke`, indexing and destructuring produce no edges (f1, f8).
 - `external` is not recorded, so there is no JNI FFI classification (f5). `override` is recorded since WS20 (§12).
-- Interfaces get a constructor node (f1, f2; still so in 0.13.3). Interface members are `abstract` since WS22.
 - Nested local functions and object-expression members are QN'd at the enclosing scope, which allows QN collisions (f2).
-- In a packaged file, top-level functions are `InherentMethod` (kind `method`), not `FreeFunction` (f1; cross_file.rs:3929-3932).
 - `.kts` script top-level statements are `no-enclosing-callable` (f8).
 - No `*IT.kt`/`androidTest` test-path recognition (testfile.rs:103).
 - No reflection or `dynuse` screens (dynuse.rs:26-55).
-- Grammar: a one-line nested class body marks the file `parse_status: error` (bisect fixture). A newline before `(` can merge two statements into one call (f1 L59/60). In 0.13.3 fixture `lang-docs/kotlin/f2`, a one-line `class Op { companion object Factory { fun create() {} } }` lost the class: its member became `u.create` and no `u.Op` node was made; written over several lines it is `u.Op.create`. Still so at 0.17.0 for a top-level class: `class A { fun f(x: Int) {} fun f(s: String) {} fun g() { f(1) } }` on one line is `parse_status: error` and yields `A`, `A.f` (one overload) and a top-level `g` (fixture `docs-fx/c/kotlin/oneline`). Since 0.17.1 `parse_source` writes `;` for the blank between a `}` and a declaration on the same line (which the grammar rejects though Kotlin needs no separator), so that file yields `A`, both `A.f` overloads and `A.g`, and `A.g -> A.f` binds the set at medium (`overloads`); `parse_status` is still `error` (re-run of `docs-fx/c/kotlin/oneline`; test `kotlin_members_on_one_line_without_separators_are_extracted`). The one-line `companion object` class still loses `u.Op` (fixture `target/scratch/fx0171docs/kt3`), and `fun f() = 1 fun g()` (an expression body, no `}`) on one line is not separated.
-- `--property-edges` misses a Kotlin `get()` written on its own line (§02).
-
-Ignored tests: none for Kotlin; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).
 
 ## Summary scorecard
 

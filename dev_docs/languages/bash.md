@@ -274,20 +274,15 @@ None. Bash is not covered by dynuse (Python, Java, C#, Ruby, PHP and Go, plus JS
 
 ## 16. Known gaps & limitations
 
-1. ~~False-high binding of sourced functions to an arbitrary same-named copy~~ — fixed in 0.11.1 (§04).
-2. ~~Shebang detection misroutes other languages to Bash~~ — fixed by WS25 in 0.11.1 (§01).
-3. **Calls inside command arguments and declaration values are lost**: `echo "$(f)"`, `local x=$(f)`, `export X=$(f)`, `sudo f`, `xargs f`, `time f`, `trap f EXIT` (bash.rs:60-69; f1 L21-23, L29-31, L42-43).
-4. **`source` is not transitive** (cross_file.rs:3900-3914 follows only `include`/`system-include`; f3). Variable paths (`"$DIR/x.sh"`, `"$(dirname "$0")/x.sh"`) never resolve (f2, f12).
-5. **A file with no resolved `source` gets zero cross-file edges**, even to a unique name (f4, f5b, f5c). ~~A file with one resolved `source` gets by-name edges to anything with ≤3 copies~~: since 0.11.1 a sourced file's names bind only within the include closure (fixture 0.15.1: `fc`, defined only in an unsourced file, is `candidates-in-other-files`).
-6. **Backtick substitution** is recorded with the backticks in the name, so the edge is lost (f1 L41).
-7. **No `.zsh` or `.ksh` extensions** and no dotfile (`.bashrc`) detection (f7). `.bats`, the `bats` shebang and `PKGBUILD` are read since 0.14.0, with bats, shUnit2, makepkg and mkinitcpio rules (§10, §11).
-8. **Entry mechanisms are invisible**: argv `case` dispatch (partly covered only when at top level, via the `toplevel:invocation` root), `trap` handlers, `eval`/dynamic names, and script-to-script invocation.
-9. **Dead code is suppressed wholesale**: script-driven, so every finding is low and withheld (deadcode.rs:314-316, mod.rs:811-812). There is no Bash `BLIND_SPOTS` entry.
-10. **Redefinition and conditional definition** bind every copy at medium. There is no last-definition-wins rule (f2, f8).
-11. **Nested functions are flat** and globally visible (f1).
-12. **Two separate builtin lists drift independently**: the plugin skip list (bash.rs:164-198) and `stdlib/bash.txt`.
-13. **`check_source`** is a dead stub (bash.rs:348). It is called for every `declaration_command`, which causes the early return that loses `$(…)` values.
-14. **Test coverage is thin**: 6 inline tests in bash.rs, 1 integration test (`bash_source_resolves`, resolve.rs:1635) and 1 prefix-detection row (detect_prefixes.rs:73). There are no tests for shebang collisions, nested definitions, argument-position calls or decoy copies. No ignored tests.
+1. **A function named as the argument of `sudo`, `xargs`, `time` or `trap` gets no edge**; `trap` handlers count as used in the dead-code report.
+2. **`source` is not transitive** (f3).
+3. **A file with no resolved `source` gets no cross-file edge**, except to a unique name holding `_` or `:`, at medium.
+4. **No `.zsh` or `.ksh` extensions** and no dotfile (`.bashrc`) detection (f7). `.bats`, the `bats` shebang and `PKGBUILD` are read since 0.14.0, with bats, shUnit2, makepkg and mkinitcpio rules (§10, §11).
+5. **Entry mechanisms are invisible**: argv `case` dispatch (partly covered only when at top level, via the `toplevel:invocation` root), `eval`/dynamic names, and script-to-script invocation.
+6. **Dead code is suppressed wholesale**: script-driven, so every finding is low and withheld (deadcode.rs:314-316, mod.rs:811-812). There is no Bash `BLIND_SPOTS` entry.
+7. **Redefinition and conditional definition** bind every copy at medium. There is no last-definition-wins rule (f2, f8).
+8. **Nested functions are flat** and globally visible (f1).
+9. **Two separate builtin lists drift independently**: the plugin skip list (bash.rs:164-198) and `stdlib/bash.txt`.
 
 ## Summary scorecard
 

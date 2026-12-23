@@ -382,10 +382,10 @@ There are 44 rules with `language: "rust"` in `crates/cgg-core/src/frameworks/ru
 
 ## 16. Known gaps & limitations
 
-- **Generic bound receivers in functions**: `fn f<T: Tr>(t: &T) { t.m() }` and `T::assoc()` are unresolved (fixtures fx line 64, f3 line 10). This is a README "Potential future improvement".
-- **Pattern-destructured parameters** (`State(st): State<..>`) are untyped (fixture ws line 9); the variable-name heuristic can then pick a wrong class (`State(st): State<Other>` → `St::go`, medium; 0.15.1 audit fixture).
+- **Generic receivers**: `t.m()` with several non-marker bounds on `T`, and `T::assoc()`, are unresolved.
+- **Pattern-destructured parameters** (`State(st): State<..>`) are untyped (fixture ws line 9); a call on them fans out by name.
 - **`if let Some(h) = func()`** does not type `h` from `func`'s `Option<T>` return, so it fans out by name (fixture fx line 54).
-- **Nested `fn` QN**: a nested fn inside a method becomes `Type::nested` and is classified as a method (fixture `Holder::nested_inner`). The scope stack has no function segments (rust.rs:1397-1399).
+- **Nested `fn` QN**: a nested fn inside a method becomes `Type::nested` and is classified as a method (fixture `Holder::nested_inner`).
 - **Named closure QN** uses module scope, so it can collide with a same-named free fn. There is no positional shadowing (fixture f3 `shadow_me`).
 - **`macro_rules!` with repetition, cross-file or cross-crate macros, proc macros and derives are not expanded** (rust_macro.rs:1-11; fixture `rep!`).
 - **Path macro calls into another crate** (`alpha::amacro!()`) produced no edge (fixture ws).
@@ -394,17 +394,12 @@ There are 44 rules with `language: "rust"` in `crates/cgg-core/src/frameworks/ru
 - **JNI** (`extern "system" fn Java_…`) is not modelled, and `extern "system"` is not recorded (rust.rs:817).
 - **`#[cfg]` is not evaluated**: twins both bind at medium.
 - **Operators, `?`, indexing, `Deref` coercion and `Drop`** produce no call edges. Their impls are rooted instead (`IMPLICIT_RUST_TRAITS`).
-- **Closures passed to non-spawn APIs and `Box<dyn Fn>` fields** have no node (`rust-runtime` gap). That gap text lists `spawn` among the closures with no node although the plugin mints spawn closures (not re-run at 0.15.1).
-- **Framework gaps**: warp, poem, tonic, clap, gotham, iron, tokio-cron, criterion and serde (rules.rs gap strings). tonic impls are kept live by the descriptor link when the `.proto` is in the tree (section 09).
+- **Closures passed to non-spawn APIs and `Box<dyn Fn>` fields** have no node (`rust-runtime` gap).
+- **Framework gaps**: warp, poem, tonic, clap, gotham, iron, tokio-cron, criterion and serde. tonic impls are kept live by the descriptor link when the `.proto` is in the tree (section 09).
 - **CFG unreachable** ignores diverging macros and calls (`panic!`, `unreachable!`, `process::exit`) (`crates/cgg-lang/src/plugins/cfg.rs`).
 - **Crate module path comes from file location**: an undeclared `src/x.rs` is still module `x`, and an `impl crate::T` QN embeds `crate::T` literally (fixture `alpha::more::crate::Store::other_block`).
-- **`self::`-relative `use` in a single-impl file** fails closed (stated limitation, cross_file.rs ~785-800).
 - **`benches/` and `examples/` share the crate-root namespace** (rust.rs:213-228).
 - **`CONVENTIONAL_METHODS`** roots Rust fns named `describe`, `initialize`, `equals` and others (roots.rs:220, applied at 1178; fixture `Shape::describe`).
-- **Stale `BLIND_SPOTS` entry** about calls inside macro arguments (caps.rs:50).
-- **Unexplained receiver hint**: in fixture f3, the receiver of `t.zz_only_here()` (no `t` binding in scope) was reported with hint `T`. A minimal file did not reproduce it, so the cause is unverified.
-- **Ignored tests**: none for Rust; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).
-- **CHANGELOG**: the 0.10.x entry (line 4866 at 0.17.0) mentions "Scope and type follow-ups to WS14 (WS14b; Rust, Zig, Perl, PHP, …)". No open Rust-specific follow-up was identified beyond the README items above (unverified beyond grep).
 
 ## Summary scorecard
 

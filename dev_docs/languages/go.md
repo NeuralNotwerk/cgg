@@ -456,30 +456,18 @@ From code comments and rule gaps:
   - web: `beego`, `iris`, `buffalo`, `revel`;
   - other: `machinery`, `go-signal`.
 - `aws-lambda-go` and `gcp-functions` gaps: the trust kind is always `network`; parameter (event) types are not read.
-- `go-testing` gap text is **stale** relative to roots.rs (§11).
-
-From the CHANGELOG:
-
-- Package-variable function aliases (`var New = sdk.New`) are refused rather than followed (CHANGELOG.md:1320-1321; still so in 0.13.3, §03).
 
 Found while cataloguing (fixtures; status as of 0.13.3):
 
-1. Same-package composite literals / `new(T)` in `:=`, package-qualified and grouped `var`s, multi-name `var`s past the first, type-switch and range bindings are untyped (struct fields are typed) (f2, f15; `lang-docs/go/f1`, `f2`). Receivers and same-package parameters are typed since WS23.
-2. A file-wide last-write-wins `var` typing produces a **wrong** edge, now at medium (f9; `lang-docs/go/f1`).
-3. Fixed (WS27): parameters and range variables shadow package functions through the locals table.
-4. The stdlib name screen (986 names incl. `Run`, `Do`, `Handle`, `New`) silently blocks fan-out for untyped receivers. Workspace methods with those names are unresolved (f2, f3; `lang-docs/go/f1`).
-5. Fixed (WS22, WS31): interface members are tagged abstract, and `--dynamic-dispatch` adds interface→impl edges through Go method sets.
-6. Fixed (WS26): functions passed as values are value references.
-7. `a, b := func(){}, func(){}` mints a node named `a, b` (f13; still so in `lang-docs/go/f1`). Package-level and `var`-declared func literals are not extracted (f1, f13; `lang-docs/go/f1` `vlit`).
-8. An external dot import lets bare calls reach any workspace directory (f14; `lang-docs/go/f2`).
-9. cgo is not linked in either direction (f7; not re-checked).
-10. Build-tag twins are both bound (f12; not re-checked).
-11. `--include-external` labels workspace misses as `<external>` (f1; not re-checked).
-12. `FileFacts::unreachable` is consumed under `--dead-code` since 0.11.1; `panic` is still not a terminator (`lang-docs/go/f2`).
-13. Fixed: `is_test_name` follows `go test`'s rule (`Testing`, `Fuzzy` are not roots). It still has no file gating.
-14. Fixed (0.14.0): a lowercase `server` impl links to its proto rpc when it embeds `Unimplemented<Svc>Server`, which names the service (0.15.1 fixture).
-
-- **Ignored tests**: none found for Go. A grep of `#[ignore]` near Go tests in go.rs, modules.rs and cross_file.rs found none.
+1. `new(T)` in `:=`, type assertions, type-switch and range bindings and elements (`l[0]`) are untyped and fan out by name.
+2. `var New = sdk.New` is not followed as a function alias (§03).
+3. The stdlib name screen (986 names incl. `Run`, `Do`, `Handle`, `New`) silently blocks fan-out for untyped receivers. Workspace methods with those names are unresolved (f2, f3; `lang-docs/go/f1`).
+4. `a, b := func(){}, func(){}` mints a node named `a, b` (f13; still so in `lang-docs/go/f1`). Package-level and `var`-declared func literals are not extracted (f1, f13; `lang-docs/go/f1` `vlit`).
+5. An external dot import lets bare calls reach any workspace directory (f14; `lang-docs/go/f2`).
+6. cgo is not linked in either direction (f7; not re-checked).
+7. Build-tag twins are both bound (f12; not re-checked).
+8. `--include-external` labels workspace misses as `<external>` (f1; not re-checked).
+9. `FileFacts::unreachable` is consumed under `--dead-code` since 0.11.1; `panic` is still not a terminator (`lang-docs/go/f2`).
 
 ## Summary scorecard
 

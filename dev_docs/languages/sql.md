@@ -238,20 +238,14 @@ Body attributes (fixture `sql1`, `sql4`):
 
 ## 16. Known gaps & limitations
 
-1. Bare cross-file calls never bind, even to a single candidate (§04).
-2. A written schema is not checked across files; a mismatched schema
-   binds every same-named procedure at medium (§04).
-3. Calls to overloaded functions are dropped with no audit record (§03).
-4. Trigger actions (`EXECUTE PROCEDURE|FUNCTION f()`) give no edge and a
-   spurious external record named `PROCEDURE`/`FUNCTION` (§03).
-5. Triggers and procedures are not roots; dead-code findings are mostly
+1. Procedures are not roots; dead-code findings are mostly
    withheld for lack of roots (§10, §12).
-6. No tSQLt rule; bracketed test names with spaces are not test roots
+2. No tSQLt rule; bracketed test names with spaces are not test roots
    (§11).
-7. `CALL SYSPROC.ADMIN_CMD` does not mark `admin-command` (§15).
-8. Calls from application code (JDBC, ORMs) are not linked; only
+3. `CALL SYSPROC.ADMIN_CMD` does not mark `admin-command` (§15).
+4. Calls from application code (JDBC, ORMs) are not linked; only
    embedded-SQL `EXEC SQL CALL` is (§09).
-9. Not fuzzed; no size cap for large scripts (§01).
+5. Not fuzzed; no size cap for large scripts (§01).
 
 ## Summary scorecard
 

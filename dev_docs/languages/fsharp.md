@@ -353,13 +353,9 @@ Notes on each rule:
 From code, rule gap texts and CHANGELOG:
 
 - `gap_for("fsharp-entrypoint" | "giraffe" | "saturn" | "suave" | "expecto", "fsharp")`: entries are not enumerated.
-- The `fsharp-nunit` and `expecto` gap texts are **stale**: they claim attributes are never populated (contradicted by fsharp.rs:169-174 and fixture f6).
 - F#/C# family sharing is disabled (lang_family.rs:34).
-- No `#[ignore]`d F# tests.
 
-Fixed since the 0.11.0 audit (re-checked with 0.13.3 fixtures): multi-segment module paths, operator-folded calls, module paths in qualified names and module-qualified resolution, module abbreviations (single-segment targets), the locals table, constructors and `inherit`, every `let`/`and` binding and return-annotated functions, value references.
-
-Still open at 0.13.3:
+Found with fixtures:
 
 1. **Pipelines, composition and operator operands are value references, not call edges** (`x |> f`, `f >> g`); user-defined operator calls record nothing (§03).
 2. **Bare calls after `open` fan out by name**, reaching never-opened modules (§04). Re-confirmed at 0.15.1: after `open App.Core`, a bare `step x` binds `App.Core.Util.step` and the never-opened `App.Other.step`, both `medium`; it narrows only when the opened module itself declares the name (`high`).
@@ -367,7 +363,7 @@ Still open at 0.13.3:
 4. **No inheritance dispatch** (partly closed): bases (`inherit`, `interface I with`) are recorded since 0.14.0 and an intra-file `base.M()` binds the base member at `medium`, but a cross-file `base.M()` still reaches a sibling, and F# is not in `INHERITANCE_LANGS`, so `--dynamic-dispatch` adds nothing (§06).
 5. **Missing callables**: operators, active patterns, `member val`, abstract slots, `.fsi` `val`s, `extern` (P/Invoke), and point-free value bindings (§02).
 6. **Record, union and type-extension members are owner-less** (§02).
-7. **No visibility**, so dead code is capped at medium. An `[<EntryPoint>]` function is a root only through the built-in `main` name rule, not by its attribute (§12).
+7. **No visibility**, so dead code is capped at medium. An `[<EntryPoint>]` function not named `main` reads as dead (§12).
 8. **Duplicate call sites** for curried applications (§03).
 9. **`.fsi` parsed with the implementation grammar** produces a false `val` call site; `LANGUAGE_SIGNATURE` is unused (§01).
 10. **`.fsx` shebang scripts without an extension** are not detected; top-level script calls are `no-enclosing-callable` (§01, §02).

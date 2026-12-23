@@ -331,28 +331,16 @@ Not supported:
 
 Bugs and gaps found while cataloguing (fixtures in the scratch directory):
 
-1. ~~**`Foo.new` never reaches `initialize`**~~: fixed in 0.11.1 (WS21, section 03).
-2. ~~**`super` / `super()` draw no edge**~~: fixed in 0.11.1 (WS21, section 03).
-3. **No local-variable typing** (`x = Foo.new; x.m` is refused or fanned out) and no return-type typing (`p2`).
-4. ~~**`require` does not anchor to the required file**~~: fixed in 0.11.1 (WS19, section 04).
-5. ~~**Intra-file binding ignores ancestry** in a reopened base class~~: at 0.15.1 a reopened base's call binds its own method, not a subclass's (`fx-16/C/rb/a.rb`; the cross-file `p3` shape was not re-run, section 06).
-6. **Doubled qn prefix**: `module Shop; class Shop::Nested` gives `Shop::Shop::Nested::n` (`p3`).
-7. ~~**A class with no methods records no bases**~~: fixed in 0.14.0; every class, bodiless too, records a `ClassDecl` with its superclass and included modules. The inheritance fan-out reads them since 0.16.1, but the call resolver still reads method `base_types` only, so an empty intermediate class breaks call resolution (section 06).
-8. **Setter (`x.y = 1`) and operator (`a + b`, `a[i]`) calls** don't reach their defs (`p4`).
-9. **`define_method`, `attr_*` and `alias_method`** produce no callables (the aliased method is a value reference since WS26). `Struct.new`/`Class.new` bodies are owner-less (`p1`, `p7`).
-10. **No visibility**, so Ruby is always `degraded` with medium-capped dead-code (section 12).
-11. **A top-level paren-less call does not root its target** (`tl`).
-12. **Redefinitions and conditional defs bind to every copy** (`p8`).
-13. **`&:sym` is not a value reference** (`p4`); `method(:x)` and `&method(:x)` are since WS26.
-14. **Framework issues**: detection is per project, so Sinatra and Grape cross-claim each other's handlers (`fw`); `on: :create` mis-roots `create` (`rails`); `resources` is not expanded; ActionCable without a require is fixed (a qualified base is evidence, 0.14.0); RSpec, Rake, Hanami, Roda, Padrino, Puma, Rack and the Sidekiq lifecycle have gap text only.
-15. **Not detected**: `.rbw` files (`det`). ERB `.erb`/`.rhtml` and HAML views are read as Ruby since 0.15.0 (a class `Erb_<stem>`/`Haml_<stem>`); `Gemfile`, `Rakefile` and `config.ru` are detected since WS25.
-
-Documented elsewhere:
-
-- **CHANGELOG** 0.11.0 ("Not covered (WS14): … Ruby `require`"); `require` copies are handled since 0.11.1 WS19.
-- **Rule `gap` strings** for `hanami`, `roda`, `padrino`, `rake`, `rspec`, `rack`, `puma` and `sidekiq-lifecycle`.
-- **No `#[ignore]` tests** for Ruby: `grep -rn "ignore" crates/cgg-lang/src/plugins/ruby.rs` finds none.
-- **Thin test coverage.** The plugin has 8 unit tests. Elsewhere there are 1 receiver test, 1 dynuse test, 1 intra-file test, 1 `resolve.rs` integration test and 3 framework integration tests, and there are no `.rb` fixture files under `crates/`.
+1. **Doubled qn prefix**: `module Shop; class Shop::Nested` gives `Shop::Shop::Nested::n` (`p3`).
+2. **A local built by a call** (`x = mk; x.m`) and instance variables are untyped (`p2`).
+3. **Setter (`x.y = 1`) and operator (`a + b`, `a[i]`) calls** don't reach their defs (`p4`).
+4. **`define_method`, `attr_*` and `alias_method`** produce no callables (the aliased method is a value reference since WS26). `Struct.new`/`Class.new` bodies are owner-less (`p1`, `p7`).
+5. **No visibility**, so Ruby is always `degraded` with medium-capped dead-code (section 12).
+6. **A top-level paren-less call does not root its target** (`tl`).
+7. **Redefinitions and conditional defs bind to every copy** (`p8`).
+8. **`&:sym` is not a value reference** (`p4`); `method(:x)` and `&method(:x)` are since WS26.
+9. **Framework issues**: detection is per project, so Sinatra and Grape cross-claim each other's handlers (`fw`); `on: :create` mis-roots `create` (`rails`); `resources` is not expanded; RSpec, Rake, Hanami, Roda, Rack and the Sidekiq lifecycle have gap text only.
+10. **Not detected**: `.rbw` files (`det`).
 
 ## Summary scorecard
 

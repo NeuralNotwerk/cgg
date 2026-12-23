@@ -298,31 +298,21 @@ Gaps found:
 
 ## 16. Known gaps & limitations
 
-From code and docs:
+From the rules:
 
 - `gap:` strings on 8 PHP rules: slim, cakephp, yii, drupal, magento, laravel-events, swoole, roadrunner.
-- CHANGELOG.md:705-708: "Not covered (WS14b): … PHP functions with two unconditional copies (WordPress `__`)". Confirmed in fixture p10 (`dup`).
-- type_hints.rs:718-722 and 3268-3271: PHP records no `scope_byte`, so locals stay file-wide, and the scoped lookup "cost PHP 8,142 typed-receiver edges" when it was tried. type_hints.rs:1474-1479: the C++ parameter parser must not be used for PHP.
-- README.md:529 lists PHP as `require_once/include | params | —`, which still omits namespaces, `use` and construction typing.
-- No `#[ignore]` PHP tests were found (`grep -rn ignore` over the PHP test names above shows none).
 
 Found while cataloguing, each with a fixture:
 
-1. ~~**`new Foo()` is never a call**~~: fixed in 0.11.1 (WS21); `new Foo` calls `Foo::__construct` (§03).
-2. **Magic methods are never runtime roots**, because `is_dunder` needs `__x__` (p2, p8). `__destruct`, `__call`, `__toString` and the others are false-positive dead code; `__construct` is reached only when a construction names its class.
-3. **Untyped `$var->m()` is never resolved**: there is no duck fan-out (cross_file.rs:8033-8040; p3, p14). Typed properties type `$this->prop->m()` since 0.15.1 (`record_member_fields`); there is still no local-assignment, docblock or chained-return typing (p1, p3; `$b = new B(); $b->bm()` is `candidates-in-other-files`).
-4. **Braced `namespace X { }` is mis-recorded**: the whole block text is taken as the namespace, and the record is dropped beyond 400 bytes (php.rs:250-262; p4, p5).
-5. ~~**Wrong-owner high edge**~~: `$this->x()` binds through the calling class's chain (libscope.rs) since 0.11.1 (p10; fixture `fx-16/C/php`).
-6. **Closures, arrow functions and anonymous-class methods**: only closures handed to a registrar (pest, routes) are callables (`handler_at_<line>`, 0.14.0); other closures are not, and anonymous-class methods are mis-owned (p1, p2).
-7. **A case-mismatched or `\`-qualified call that resolves also emits an `<external>` leaf** for the same site (p3 `$s->UNIQUEM()`; p5 `\A\use_base`). The cause is unverified, probably case/backslash-sensitive audit reconciliation.
-8. **Stdlib lookup is case-sensitive** (p3 `STRLEN`); a leading `\` is handled since WS25.
-9. **Attributes**: comma-grouped (`#[Deprecated, Route('/z')]`) and docblock annotations are missed (p12, p13). Qualified (`#[ORM\PrePersist]`) and class-level attributes are read since 0.14.0.
-10. ~~**Bases of method-less classes are lost**~~: fixed in 0.14.0 for framework matching; a class record carries its `extends`/`implements` bases, read through `use` and the namespace (p9). The call resolver's chain still breaks at an empty class (§06).
-11. **No visibility**, so all dead-code findings are capped at medium and nothing shows at the default `high` band (p2). `#[\Override]` is read since WS20.
-12. **Detection**: `.inc`, `.module`, `.install` and `.php5` are not detected, and there is no `<?php` content detection (p6, p7).
-13. **Include chain**: basename-only matching, and no narrowing among copies in one file (libscope.rs:2107-2112, 2162-2166; p1).
-14. **Registrar quirk**: a handler string after a non-string first argument is dropped (p8 `register_activation_hook`).
-15. **Callables as values** (`'fn'`, `[$this,'m']`) are references only at the callback positions of `PHP_CALLABLE_ARG_FUNCS` and registrar verbs (WS26); elsewhere (`$cb = [$this, 'm']`, a user-defined higher-order function) they give nothing, and first-class callable syntax is recorded as a direct call (p1, p2).
+1. **An untyped `$var->m()` binds only when the tree has one `m`**, at medium. Docblock types and results of calls (`$r = mk(); $r->go()`) do not type a receiver.
+2. **Closures**: only those handed to a registrar are callables (`handler_at_<line>`), and anonymous-class methods are owned by the enclosing class (p1, p2).
+3. **Stdlib lookup is case-sensitive** (p3 `STRLEN`); a leading `\` is handled since WS25.
+4. **Attributes**: comma-grouped ones (`#[Deprecated, Route('/z')]`) are missed (p12).
+5. **No visibility**, so all dead-code findings are capped at medium and nothing shows at the default `high` band (p2). `#[\Override]` is read since WS20.
+6. **Detection**: `.inc`, `.module`, `.install` and `.php5` are not detected, and there is no `<?php` content detection (p6, p7).
+7. **Include chain**: basename-only matching, and no narrowing among copies in one file (libscope.rs:2107-2112, 2162-2166; p1).
+8. **Registrar quirk**: a handler string after a non-string first argument is dropped (p8 `register_activation_hook`).
+9. **Callables as values** (`'fn'`, `[$this,'m']`) are references only at the callback positions of `PHP_CALLABLE_ARG_FUNCS` and registrar verbs (WS26); elsewhere (`$cb = [$this, 'm']`, a user-defined higher-order function) they give nothing, and first-class callable syntax is recorded as a direct call (p1, p2).
 
 ## Summary scorecard
 

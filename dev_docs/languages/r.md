@@ -328,28 +328,22 @@ Synthetic detection evidence comes from test `crates/cgg/tests/detect_prefixes.r
 
 Gaps the code itself discloses:
 
-- `gap` strings in rules.rs for `testthat` (:6262), `shiny` (:6279), `plumber` (:6296) and `r-s3-dispatch` (:6313). Each states that the R plugin records no argument/context metadata or comment annotations.
+- `gap` strings for `testthat`, `shiny`, `plumber`, `targets` and `r-s3-dispatch`.
 - `SCRIPT_DRIVEN` (caps.rs:27-36) caps R dead-code findings below high.
 
 Gaps found while cataloguing:
 
-- ~~Namespace qualifier not enforced~~: fixed after 0.21.0 (see the note at the top).
-- **Outside a package, cross-file resolution is gated on having any `library`/`require`/`source`** (f8 vs f8b). The files of a package bind each other after 0.21.0.
-- **No lexical scoping outside a package** (f7): a nested function binds from other functions of its file at high. Parameter/local shadowing was added in 0.11.1 (§07).
-- **Redefinitions are ambiguous rather than last-wins outside a package** (f15).
+- **Outside a package, a file with no `library`/`require`/`source` binds nothing in other files** (f8 vs f8b).
+- **No lexical scoping outside a package** (f7): a nested function binds from other functions of its file, at medium.
 - **Methods defined inside calls are invisible**: R6 `R6Class(public = list(...))`, `setRefClass(methods = list(...))`, S4 `setMethod(...)`, `obj$f <- function`, `list(f = function)` (f1, f7).
 - **No S3/S4/R6 dispatch model**: `print.myclass`-style methods are always dead and never linked to their generic (f5, f7).
 - **User infix operators** (`%op%`) are never recorded as calls (f1 L37).
-- **No value references**: `lapply(x, f)`, `do.call(f)`, `Reduce(f, …)`, and Shiny/plumber handler registration (f1, f14).
-- **`.Rprofile` and `NAMESPACE` are not detected** (f6). ~~`.Rmd` is parsed as raw R and yields nothing~~: `.Rmd` and `.qmd` are read since 0.14.0 (their R chunks only).
+- **No value references**: `lapply(x, f)`, `do.call(f)`, `Reduce(f, …)` (f1, f14). A redefined function binds to every copy, at medium.
+- **`.Rprofile` and `NAMESPACE` are not detected** (f6).
 - **Top-level calls to functions in other files are not roots** (f6 `lib_fn` reported dead).
 - Other defects:
   - Backtick names keep their backticks in the QN (f1).
   - `match.fun("x")(…)` records the literal call text as the name (f1).
-  - `source()` with a computed path records the expression text (r.rs:134-139).
-- **Tests**: only 7 inline unit tests in r.rs, plus the synthetic detection test `detect_prefixes.rs:71`. There are no R fixtures under `crates/*/tests` and no ignored tests.
-- **README** language-table row (README.md:531): "R | library(), source(), `tar_source()` | — | `<-` and `=` assignment; only the R chunks of `.Rmd`/`.qmd` are read". The benchmark row is `ggplot2 | r | 946 | 419 | 3% | 66ms` (README.md:1326), from `r-ggplot2` (benchmark.sh:74).
-- **CHANGELOG**: R entries since 0.11.0 are the WS27 locals table, WS19 include-style `source()` binding, WS20 `test-*`/`test_*` test files and WS25 stdlib qualifier screening (0.11.1), then `.qmd`/`.Rmd` chunk parsing, the `targets` rule and `tar_source()` expansion (0.14.0).
 
 ## Summary scorecard
 

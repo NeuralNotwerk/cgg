@@ -253,33 +253,24 @@ Detection uses the file's import records (`import`, `include_lib`, `behaviour` k
   - `erlang-application`: `start/2`/`stop/1` and `.app.src`.
   - `cowboy`: router tables.
   - `common-test`: testcases named only in `all/0`.
-  - `eunit`: generators and macros (partly stale; §11).
+  - `eunit`: generators and macros.
 - **Found while cataloguing (each with fixture evidence):**
   1. `-export` is ignored, so every exported API function with no in-tree caller is reported dead (f1, f6).
   2. `-import(M, [f/1])` drops the function list. Any bare call can bind into `M` by name, arity-blind, to the last clause's arity (f2 `h`, f3 `g/3`, f1 `bfun/2`).
   3. `Mod:f(…)` with a variable or macro module is recorded as a bare `f` and can bind the local `f` at high (f10).
   4. When the arity matches nothing, narrowing falls back to every arity. A single wrong-arity candidate becomes `high` (f2 `a:t(X,X)`).
-  5. ~~Function references `fun f/1` / `fun m:f/1` are not recorded~~ — fixed in WS26 (0.11.1): value references (§03); `?MODULE` forms and `{M, F, Args}` at any arity since 0.14.0.
-  6. Each clause is a separate callable and only the first clause gets edges, so later clauses read as dead (f7) and `-else` branches are unreachable (f8).
-  7. No macro expansion: `?M(...)` calls are dropped, macro-generated functions are missing, and calls in `-define` bodies become top-level roots (f6, f8).
-  8. No locals: fun-variable calls show up as `<external>::F` noise (f1, f6).
-  9. No dynuse or reflection for variable `apply`/`spawn` MFA forms; literal MFA forms (including `rpc:call`/`erpc`) are value references since WS26.
-  10. No NIF/port FFI linking (`ffi.rs`).
-  11. `.app.src`, `rebar.config` and `.escript` (no shebang) are not analyzed (f8).
-  12. A syntax error loses the affected clause, with no re-parse fallback (f8 broken.erl).
-  13. `-include_lib` has no dedicated resolver arm. Header functions bind only at medium by name (f11).
-  14. The generic `test_` prefix rule applies to Erlang, while Erlang's own `_test` suffix applies only under the eunit harness (`roots.rs:988`).
-  15. Erlang → Elixir (`'Elixir.Foo':bar`) is unresolved (f9).
-  16. `-callback`/`-spec`/`-on_load` are not read (f6).
-  17. Copies of a module equally near the caller do not narrow, and the `m:f` call draws no edge: it lands in the external bucket (0.17.0, fixture `docs-fx/d/erlang/unc`: `c:h(L)` with `-module(c)` in both `p/c.erl` and `q/c.erl` gives only `<external>::c::c:h` under `--include-external`).
-- **CHANGELOG follow-ups touching Erlang:**
-  - R14 remote-call fix (CHANGELOG.md:524-531).
-  - The clause/arity binding that added +143k OTP edges (CHANGELOG.md:1796-1797).
-  - The include_lib-for-eunit change (CHANGELOG.md:1925).
-  - `-behaviour` recording (CHANGELOG.md:5046).
-  - `erlang-otp` performance history (3h40m → 24.5 s, CHANGELOG.md:3846-3933). That is a C-include/import-table issue, not the Erlang plugin.
-  - A U+0001 function name in OTP test data broke GraphML (CHANGELOG.md:1751).
-- **Ignored tests:** none Erlang-related found. Only 3 inline tests in the plugin (`erlang.rs:294-327`).
+  5. Each clause is a separate callable and only the first clause gets edges, so later clauses read as dead (f7) and `-else` branches are unreachable (f8).
+  6. No macro expansion: `?M(...)` calls are dropped, macro-generated functions are missing, and calls in `-define` bodies become top-level roots (f6, f8).
+  7. No locals: fun-variable calls show up as `<external>::F` noise (f1, f6).
+  8. No dynuse or reflection for variable `apply`/`spawn` MFA forms; literal MFA forms (including `rpc:call`/`erpc`) are value references since WS26.
+  9. No NIF/port FFI linking (`ffi.rs`).
+  10. `.app.src`, `rebar.config` and `.escript` (no shebang) are not analyzed (f8).
+  11. A syntax error loses the affected clause, with no re-parse fallback (f8 broken.erl).
+  12. `-include_lib` has no dedicated resolver arm. Header functions bind only at medium by name (f11).
+  13. The generic `test_` prefix rule applies to Erlang, while Erlang's own `_test` suffix applies only under the eunit harness (`roots.rs:988`).
+  14. Erlang → Elixir (`'Elixir.Foo':bar`) is unresolved (f9).
+  15. `-callback`/`-spec`/`-on_load` are not read (f6).
+  16. Copies of a module equally near the caller do not narrow, and the `m:f` call draws no edge: it lands in the external bucket (0.17.0, fixture `docs-fx/d/erlang/unc`: `c:h(L)` with `-module(c)` in both `p/c.erl` and `q/c.erl` gives only `<external>::c::c:h` under `--include-external`).
 
 ## Summary scorecard
 

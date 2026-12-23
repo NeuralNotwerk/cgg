@@ -353,28 +353,17 @@ Typed-receiver certainty comes only from constructions and declared return types
 
 ## 16. Known gaps & limitations
 
-- ~~C function calls are never recorded in `.m`/`.mm`~~: fixed in 0.11.1 (WS22, §03). A block invocation through a field (`self.blk(1)`) is still not recorded.
 - **Selectors are truncated to the first keyword** (objc.rs:176-180, 111-114). Distinct selectors sharing a head collide (`setX:y:`/`setX:z:`), and edges go to an arbitrary one (fixture f2).
+- A block invocation through a field (`self.blk(1)`) is not recorded.
 - **`+`/`-` methods of one selector share a qn**, so `ambiguous-in-file` (fixture f5).
-- **No base classes or protocol conformance recorded**:
-  - inherited `self` sends are unresolved (fixture f1);
-  - `super` fans out to unrelated classes (fixture f2);
-  - `--dynamic-dispatch` is a no-op;
-  - documented in cross_file.rs:5750-5756 and CHANGELOG.md:458-460.
 - **Protocol members are owner-less** (tagged `abstract` since WS22).
 - **Little type inference**: beyond the lowercase-name heuristic, constructions and a send's declared return type, parameters, declared locals, casts, `id<P>` and properties are all ignored (§05).
-- **Obj-C headers are parsed as C**: `@interface`/`@protocol`/`@property` in `.h` are lost, and their framework imports never activate objc rules (fixtures f1, f4).
-- **`.mm` uses the Obj-C grammar**: C++ classes, namespaces and calls are lost (fixture f3).
+- **Obj-C headers are parsed as C**: a `@protocol` declared in a `.h` has no callables (fixtures f1, f4).
+- **`.mm` uses the Obj-C grammar**: C++ classes and namespace qualifiers are lost (fixture f3).
 - **No `@property`/`@synthesize` accessor nodes; dot syntax is not a call** except under `--property-edges`, where a dot read of a parameterless method is a `prop` edge (fixtures f2, f6; the default graph is unchanged at 0.15.1).
 - **Little macro support**: `RCT_EXPORT_METHOD` and kin define methods (0.14.0; calls inside their bodies are lost, §02), but there are no `#define` callables and no `c_macro::expand` (cgg/src/lib.rs:890 passes only C and C++ facts) (fixtures f2, f6).
-- **Computed `performSelector`, KVC, `IBAction`/storyboard wiring are invisible** (literal `@selector` is read since WS26). They are disclosed by `objc-selector` and by the `xctest` gap text, which is stale ("has no prefix matcher" while the rule's methods are `test*`).
+- **Computed `performSelector`, KVC, `IBAction`/storyboard wiring are invisible** (literal `@selector` is read since WS26). They are disclosed by `objc-selector`.
 - **No dead-code signals at all**: degraded class, `max_confidence: medium` (fixture f3).
-- **Thin test coverage**: inline tests in objc.rs, a detection probe (cgg/tests/detect_prefixes.rs:52-57), and four integration cases: `resolve.rs` `objc_selectors_and_function_values_are_references` and `objc_values_see_c_header_fields`, `confidence.rs:833-850` (`[[Cell alloc] initWithX:]`) and the `property_edges.rs:81` dot-syntax row.
-- **Benchmark**: one corpus repo, AFNetworking (scripts/benchmark.sh:73; README.md:1325 "AFNetworking | objc | 288 | 93 | 5%"). App rows `app-orleans-samples` and `app-rn-expensify` list objc rules as `~` (not expected to fire) (benchmark.sh:209-210).
-- **README language table** row (README.md:499): "Objective-C | #import | — | Message expressions": no type inference claimed.
-- **Odd resolution observations** (cause not investigated):
-  - `[[Service alloc] init]` stayed unresolved in 0.11.0 (fixture f1); constructions now bind (§03);
-  - duplicate unresolved records for one block-nested send (fixture f1 `main.m:13`).
 
 ## Summary scorecard
 

@@ -373,26 +373,15 @@ The 60 rules with `language: "java"` of the 0.11.0 audit are listed below, extra
 
 ## 16. Known gaps & limitations
 
-1. ~~No return-type extraction for Java~~: fixed in WS23 for bare calls (section 05).
-2. **Field types (partly fixed in 0.15.1)**: a bare `field.m()` is typed from the field's declaration; `this.field.m()` still fans out (0.15.1 fixture `this.zq.m()` → `A.m` + `B.m` medium).
-3. **File-wide last-write-wins locals**: the same variable name in two methods types the wrong class (fixture f5: `one()`'s `x.go()` bound `B.go`). Java is not in the C#/Kotlin "calling function first" set.
-4. **Generic constructions never resolve**: `new Box<>()` and `new Box<String>()` keep their type arguments in the RefRecord name (java.rs:174-187). Fixture f7: three external exit nodes.
-5. ~~`this(…)`/`super(…)` constructor chaining is not recorded~~: fixed in WS21 (section 03).
-6. **Field initializers are not callables**: `int v = compute();` gives `no-enclosing-callable` (its callee is rooted `toplevel:invocation`). Static and instance initializer blocks are callables (`<clinit>`, `<instance-init>`) since 0.15.0.
-7. **Anonymous classes and enum-constant bodies flatten into the enclosing class's QN**, which causes collisions (fixture f1: `Main.run`; fixture f4: duplicate `p.E.f`).
-8. **Annotation-type elements are not extracted** (fixture f4: `Ann`; still at 0.15.1). Record accessors, canonical constructor and `equals`/`hashCode`/`toString` are synthetic `derive:` members since 0.15.0.
-9. **Untyped binding sites**: enhanced-for variables, catch parameters, try-with-resources resources, pattern variables, lambda parameters, array elements, `Outer.this` and enum constants as receivers (fixture f4).
-10. ~~Cross-file overloads cut to one by arity stay `medium`~~: `high` on 0.13.3 (section 06).
-11. **No locals table**: no `shadowed-by-local`, and no local-versus-import disambiguation of receiver heads (`locals::collect` has no Java arm).
-12. **JNI is one-way**: `native` methods are FFI imports with no peer edge to the C `Java_pkg_Cls_m` implementation. Both sides read as dead (fixture f5).
-13. **No JVM-family cross-language resolution**: Kotlin, Scala or Groovy calling Java and the reverse are unresolved (lang_family.rs:32 commented out; fixture f8).
-14. **No build-manifest reading** (`pom.xml`, Gradle) and no `module-info.java` directives.
-15. **Framework gaps declared by `gap_for`**: vertx, dropwizard, struts, junit-params (its text points at `junit-sources`), java-serviceloader, java-runtime, camel, spring-integration, kafka-streams, vaadin, jsf (the table in section 10). grpc-java and flink enumerate since 0.14.0.
-16. ~~Harness attribution quirk~~: fixed in WS24 (section 11).
-17. **Reflection coverage is narrow**: a handful of callee names plus `getDeclaredMethods()`/`getMethods()` enumeration (section 15).
-18. **Non-static wildcard import** `import a.b.*;` is not marked as a wildcard by the plugin (java.rs:322-331). Behaviour in `cross_file` depends on suffix handling (cross_file.rs:2182-2202), and its impact is unverified.
-
-- Ignored tests: none for Java; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).
+1. **Anonymous classes and enum-constant bodies flatten into the enclosing class's QN**, which causes collisions (fixture f1: `Main.run`; fixture f4: duplicate `p.E.f`).
+2. **Annotation-type elements are not extracted** (fixture f4: `Ann`; still at 0.15.1).
+3. **Untyped receivers**: `for (var x : xs)`, untyped lambda parameters, array elements, `Outer.this`, enum constants, and results of member calls (`u.mk().go()`).
+4. **No locals table**: no `shadowed-by-local`, and no local-versus-import disambiguation of receiver heads (`locals::collect` has no Java arm).
+5. **JNI is one-way**: `native` methods are FFI imports with no peer edge to the C `Java_pkg_Cls_m` implementation. Both sides read as dead (fixture f5).
+6. **Calls into Scala** do not follow members its class inherits.
+7. **No build-manifest reading** (`pom.xml`, Gradle) and no `module-info.java` directives.
+8. **Framework gaps declared by `gap_for`**: vertx, dropwizard, struts, junit-params, java-runtime, camel, spring-integration, kafka-streams, vaadin, jsf (the table in section 10).
+9. **Reflection coverage is narrow**: a handful of callee names plus `getDeclaredMethods()`/`getMethods()` enumeration (section 15).
 
 ## Summary scorecard
 

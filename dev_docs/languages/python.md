@@ -463,33 +463,22 @@ Not supported:
 
 Confirmed by fixture in this pass:
 
-1. **Inherited `self.m()` across files never resolves** and is audited `candidates-in-other-files` (fixtures f2, f13, f14; still at 0.15.1). It works same-file, and for typed receivers and `super()`. If the caller's file holds an unrelated class with a same-named method, that method is bound at `high` (wrong; section 06).
-2. **Wrong edges from the variable-name type heuristic**, now at medium (fixture f1): `def t(k): k.kw()` → `K.kw`; `case L() as k: k.kw()` → `K.kw` (wrong class); `circle = obtain()` → `Circle.area`.
-3. **Typing gaps**: return types are not applied to chained calls or differently named locals; local variable annotations (`x: Foo = …`) are ignored; `with … as`, `for` over `list[Foo]`, `typing.cast`, `isinstance` narrowing, walrus, tuple unpacking and module globals are not typed (fixtures f3, f4).
-4. **Member-read aliases through a one-segment or `self.` head stay untyped** (`f = self.loader.load; f()` is refused; section 03).
-5. **Async methods have graph kind `function`** (the external-contract cap now applies to them; section 12).
-6. **A `.pyi` stub next to its `.py` captures every edge**. The implementation gets none (fixture f16).
-7. **`import a, b` comma imports defeat framework detection** for both modules (fixture f12).
-8. **Scoping**: comprehension variables do not shadow, and a `for` variable used after its loop does not shadow (fixture f15).
-9. **Conditional `if`/`else` definitions** both bind, producing duplicate medium edges (fixture f2). There is no `conditional` flag (PHP only).
-10. **No arity narrowing for `@overload`**: all stubs and the implementation bind (fixture f2).
-11. **Callables not extracted**: class-body method aliases (`run = _run`), `@x.setter` (classified as a plain method with the getter's name) and anonymous lambdas (fixture f2).
-12. **No edges for operator dunders, subscripts, `len()` or context managers** (fixture f17).
-13. **PyO3 links Rust exports only to same-named Python callables (stubs), never to call sites** (fixture f9).
-14. **Fixed since 0.11.0**: bare calls to never-imported names are refused (section 04); unreachable regions are consumed and async methods take the external-contract cap (section 12).
-15. **`--include-external` mints `<external>::` leaves** for local-headed receivers (`<external>::o::m`) and for missing members of workspace modules (`<external>::lib::nothere`) (fixture f11).
-16. ~~Audit quirk~~: fixed. A from-import call bound cross-file leaves no `external_calls` record (0.15.1 re-check).
+1. **Wrong edges from the variable-name type heuristic**, at medium (fixture f1): `circle = obtain()` → `Circle.area`.
+2. **Typing gaps**: return types are not applied to chained calls or locals; `with … as`, `for` over `list[Foo]`, `typing.cast`, `isinstance` narrowing, walrus, tuple unpacking and module globals are not typed (fixtures f3, f4).
+3. **Member-read aliases through a two-segment head stay untyped** (`f = self.a.go; f()` fans out by name; section 03).
+4. **Async methods have graph kind `function`**.
+5. **A `.pyi` stub next to its `.py`** gets an edge beside the implementation's, both at medium (fixture f16).
+6. **Conditional `if`/`else` definitions** both bind, producing duplicate medium edges (fixture f2). There is no `conditional` flag (PHP only).
+7. **No arity narrowing for `@overload`**: all stubs and the implementation bind (fixture f2).
+8. **Callables not extracted**: class-body method aliases (`run = _run`) and `@x.setter` (classified as a plain method with the getter's name) (fixture f2).
+9. **No edges for operator dunders, subscripts, `len()` or context managers** (fixture f17).
+10. **PyO3 links Rust exports only to same-named Python callables (stubs), never to call sites** (fixture f9).
+11. **`--include-external` mints `<external>::` leaves** for local-headed receivers (`<external>::o::m`) and for missing members of workspace modules (`<external>::lib::nothere`) (fixture f11).
 
-From code comments, CHANGELOG and README:
+From code and rule gaps:
 
-- `__all__ += […]` / `.extend()` deliberately not read (`python.rs:1205-1210`).
-- Attribute value refs through a variable (`reg(handler.on_click)`) are reference edges (0.15.1). The CHANGELOG 'not covered' note is historical.
-- The module docstring is stale: it says "Module name … derived from the file stem for Task 4 … stack-graphs". Since then `module_name` walks `__init__.py` (`python.rs:141` vs `:139-159`), and stack-graphs is a no-op (CLAUDE.md).
-- The `pytest` rule's `gap` text claims "cgg has no entry rules for pytest" although the rule has attrs and methods.
-- Gap-only framework rules (section 10): aiohttp, sanic, bottle, pyramid, airflow, prefect, dagster, streamlit, gradio, nicegui, panel, py-setuptools-entrypoints. `tornado` and `starlette` enumerate since 0.15.0, and connexion handlers are reached through OpenAPI `operationId` (descriptor linker).
-- README "Limitations": type inference is partial and "does not handle generics or fully dynamic typing".
-- Ignored tests: none for Python; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).
-- Verified at 0.15.1 by code read (formerly unverified): `ctypes`/`cffi` are not linked (no family in `ffi.rs`; open); the metaclass keyword is not a base (`attrs.rs:557`; not a gap); `%%bash` cell bodies are parsed as Python (open).
+- `ctypes`/`cffi` are not linked, and `%%bash` cell bodies are parsed as Python.
+- Gap-only framework rules (section 10): sanic, bottle, pyramid, airflow, prefect, dagster, streamlit, gradio, nicegui, panel, connexion, py-setuptools-entrypoints. Connexion handlers are reached through OpenAPI `operationId`.
 
 ## Summary scorecard
 

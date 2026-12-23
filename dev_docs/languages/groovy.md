@@ -340,20 +340,12 @@ What forces **medium**:
 ## 16. Known gaps & limitations
 
 1. **Closures are never callables**, and script, `.gradle`, Jenkinsfile bodies have no enclosing callable: their calls are `no-enclosing-callable` (f1, f5).
-2. **Imports**: `as` aliases are recorded but not read by the JVM import arm; wildcard `.*` imports are recorded without the `*`; default imports are not modelled; no `FileFacts::packages`; no `external-module` refusal, which produced a wrong medium edge to an unrelated workspace method (f1 line 48).
-3. **Typing**: parameters, constructions, casts (`(T)` and `as`), declared return types and call-result locals (weak) only. Typed locals (`Dog d = …`, `def d = new Dog()`) and closure parameters are untyped (f2; still at 0.15.1). Typed fields bind since 0.15.1. No delegate typing.
-4. **Bare calls ignore class scope**: they fan out to unrelated classes (f1 line 40), bind high to an unrelated same-file class's method (f7 line 8), and do not prefer the caller's own class (f7 line 9).
-5. **No `overrides_below`** for typed receivers, and `super` is always medium.
-6. **No JVM-family linking** (lang_family.rs:32 commented out).
-7. **Unmodelled constructs**: anonymous class methods are named under the enclosing class; trait composition, GORM dynamic finders and `metaClass` are not modelled (properties and common `groovy.transform` members are synthetic callables since 0.15.0).
-8. **Dead code is capped at medium** (class `degraded`, no visibility). No reflection screen, no `testFoo` convention, no Grails or Jenkins roots.
-9. **Detection**: no `.gvy`, `.gy` or `.gsh`, no `groovy` shebang, no `Jenkinsfile` (f5).
-10. **Construction of a class with no declared constructor** leaves an unresolved `no-candidate-in-file` record (f1 line 44 `new Lib()`, f2 lines 8, 12, 14, 16, f6 line 3); Java leaves none for the same shape (f10).
-11. **Stale rule prose**: the `gradle-task` and `grails` gap strings still say the plugin records neither annotations nor base types, and `gradle-task`'s says it skips `closure_expression`. The prose is more wrong than before: `gradle-task-annotations` and `gradle-plugin` now root what it calls invisible.
-
-Ignored tests: none for Groovy; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).
-
-The plugin's 13 inline tests (groovy.rs:595-955) cover method pointers, string-named methods, packages, every call form, continued chains, imports, closures, script functions, empty and malformed input, `abstract` tagging, constructors and call-result locals; `groovy_next.rs` pins the grammar's shapes.
+2. **Typing**: closure parameters are untyped, and there is no delegate typing.
+3. **A bare call no in-scope class answers binds an unrelated class's method**, at medium.
+4. **Unmodelled constructs**: anonymous class methods are named under the enclosing class; trait composition, GORM dynamic finders and `metaClass` are not modelled (properties and common `groovy.transform` members are synthetic callables since 0.15.0).
+5. **`super` calls and calls an override may answer** are always medium, the latter without an edge to the override.
+6. **Dead code is capped at medium** (class `degraded`, no visibility). No reflection screen, no `testFoo` convention, no Grails or Jenkins roots.
+7. **Detection**: no `.gvy`, `.gy` or `.gsh`, no `groovy` shebang, no `Jenkinsfile` (f5).
 
 ## Summary scorecard
 

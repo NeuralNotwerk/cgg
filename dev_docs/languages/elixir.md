@@ -304,23 +304,21 @@ What forces **medium**:
 The gaps below are ordered by how much they change the graph.
 
 1. **Imported bare calls ignore arity.** `import B` + `h2(1)` binds `h2/2`, at **high** on 0.15.1 when `B` has one other arity (fixtures f5, fx-16/C/ex and f1 `fmt`; cross_file.rs step 1b has no clause narrowing).
-2. ~~**Imports are file-scoped.**~~ Fixed in 0.16.1: an `import` applies only in the module or function it is written in (fixture 0.17.0 `b/elixir/f5`, §04).
-3. **Same-file modules sharing a function name are `ambiguous-in-file`**, with no edge; only a module in another file is told apart (fixture `fx/s07c`, 0.15.1; §07).
-4. **No visibility (`def` vs `defp`), attributes (`@impl`, `@doc false`) or protocols.** `@behaviour`/`use` contracts are recorded as bases since 0.14.0. Dead code caps at medium for the whole language (fixture f1 capabilities).
-5. **Later clauses of a called function are flagged dead** (fixture f1 `transform` line 32).
-6. **ExUnit has no harness rule and test blocks are not callables.** Calls from tests either root by bare name across the tree or are lost (fixture f1 `--why-live`).
-7. **`toplevel:invocation` roots by simple name across the language.** `@callback f()`, route atoms and test bodies root every same-named Elixir function (roots.rs:555-613; fixture f1 `other_callback`).
-8. **`defprotocol`/`defimpl` have no owner, and protocol calls are external** (fixture f3).
-9. **`use`/`__using__`-injected functions are not modelled.** Quote-template defs are mis-owned to the macro's module (fixture f3; CHANGELOG.md:1539-1542).
-10. **Special forms and module attributes are recorded as calls** (`case`, `with`, `raise`, `@impl`, `@callback`; `@behaviour` is an import since 0.14.0). They add external/unresolved noise because the stdlib list lacks them (§13).
-11. **Variable-receiver calls never bind** (`conn.assigns()`, `m.s()`, which go external). There is no type inference at all (§05).
-12. **No reflection handling** (`apply/3`) (§15).
-13. **Phoenix gaps**: `resources`, `live`/`forward` targets, function plugs, `render/1` and `Socket.id/1`. There is no Absinthe rule, and `phoenix` and `plug-router` double-mint the same route (fixture f2). Oban, Ecto migration/type, Broadway and GenStage rules exist since 0.14.0, and Phoenix channel and LiveView handlers are reached from their clients since 0.15.1 (§09).
-14. **Erlang → Elixir calls are not linked**, Rustler NIFs are not modelled, and gRPC descriptor links never reach Elixir handlers (`use GRPC.Server, service: X` records only `GRPC.Server`; fixtures f5 and f7).
-15. **HEEx `~H` sigils in `.ex` files are not parsed** (only their `phx-click`/… bindings are read). ~~`.eex`/`.heex` files are not parsed~~: read since 0.15.0 as a module `Eex_<stem>` (§01).
-16. **Default arguments (`\\`) are not expanded into extra arities**, and operator definitions are misnamed (`def a + b` gives `a`).
-17. **No unreachable-after-`raise` signal and no `locals` table.**
-18. No `#[ignore]`d Elixir tests were found (grep of `crates/*/tests` finds only `detect_prefixes.rs:45`, which builds a `use` import form). Elixir rule coverage in Rust tests is limited to the plugin's 13 inline tests and the 2 cross_file tests.
+2. **Same-file modules sharing a function name are `ambiguous-in-file`**, with no edge; only a module in another file is told apart (fixture `fx/s07c`, 0.15.1; §07).
+3. **No visibility (`def` vs `defp`), attributes (`@impl`, `@doc false`) or protocols.** `@behaviour`/`use` contracts are recorded as bases since 0.14.0. Dead code caps at medium for the whole language (fixture f1 capabilities).
+4. **Later clauses of a called function are flagged dead** (fixture f1 `transform` line 32).
+5. **ExUnit has no harness rule and test blocks are not callables.** Calls from tests either root by bare name across the tree or are lost (fixture f1 `--why-live`).
+6. **`toplevel:invocation` roots by simple name across the language.** `@callback f()`, route atoms and test bodies root every same-named Elixir function (roots.rs:555-613; fixture f1 `other_callback`).
+7. **`defprotocol`/`defimpl` have no owner, and protocol calls are external** (fixture f3).
+8. **`use`/`__using__`-injected functions are not modelled.** Quote-template defs are mis-owned to the macro's module (fixture f3; CHANGELOG.md:1539-1542).
+9. **Special forms and module attributes are recorded as calls** (`case`, `with`, `raise`, `@impl`, `@callback`; `@behaviour` is an import since 0.14.0). They add external/unresolved noise because the stdlib list lacks them (§13).
+10. **Variable-receiver calls never bind** (`conn.assigns()`, `m.s()`, which go external). There is no type inference at all (§05).
+11. **No reflection handling** (`apply/3`) (§15).
+12. **Phoenix gaps**: `resources`, `live`/`forward` targets, function plugs, `render/1` and `Socket.id/1`. There is no Absinthe rule, and `phoenix` and `plug-router` double-mint the same route (fixture f2). Oban, Ecto migration/type, Broadway and GenStage rules exist.
+13. **Erlang → Elixir calls are not linked**, Rustler NIFs are not modelled, and gRPC descriptor links never reach Elixir handlers (`use GRPC.Server, service: X` records only `GRPC.Server`; fixtures f5 and f7).
+14. **HEEx `~H` sigils in `.ex` files are not parsed** (only their `phx-click`/… bindings are read).
+15. **Default arguments (`\\`) are not expanded into extra arities**, and operator definitions are misnamed (`def a + b` gives `a`).
+16. **No unreachable-after-`raise` signal and no `locals` table.**
 
 ## Summary scorecard
 

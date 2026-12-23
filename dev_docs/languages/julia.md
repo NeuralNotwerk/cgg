@@ -231,24 +231,17 @@ None. The Julia plugin does not call `dynuse::extract` (only java, ruby, go, jav
 
 ## 16. Known gaps & limitations
 
-- ~~`using M` is inert in cross-file resolution~~ and ~~selected, relative and aliased imports are never recorded~~: fixed in 0.17.1 (§04). `export` lists are read after 0.21.0.
 - **`import M` still reaches the by-name fallback.** A bare call after `import M` (which binds only `M`) binds by name at `medium` through step 1d (fixture `fx0171docs/jl`, `m2 -> A.fb`).
-- ~~Module-qualified calls (`Mod.f(x)`) never bind~~: fixed after 0.21.0 (see the note at the top).
-- ~~`include("file.jl")` is not followed~~: fixed after 0.21.0 (see the note at the top).
 - **Macro definitions are not extracted** (no `name` field in grammar 0.23.1), and the macro head is recorded as a self-named external call (`julia.rs:116-125`, fixture p1).
-- **`short_function_definition` arm is dead.** That node kind is not in grammar 0.23.1 (`julia.rs:106-115`).
 - **Callable-struct methods `function (m::T)(x)` are not extracted** (fixture p1).
-- **Short-form definitions with an operator name are recorded as calls, not definitions:** `Base.:+(a,b) = …`, `+(a) = a` (fixtures p1, p4). ~~`Base.length(x) = …`~~ is a definition since 0.14.0.
-- **No zero-method `function f end`, no lambda / anonymous / `do` callables, no struct or abstract-type records.** Closures and `do` blocks handed to a registrar (Genie/Oxygen/HTTP.jl routes) are `handler_at_<line>` callables since 0.14.0.
+- **Short-form definitions with an operator name are recorded as calls, not definitions:** `Base.:+(a,b) = …`, `+(a) = a` (fixtures p1, p4).
+- **No zero-method `function f end`, no struct or abstract-type records, and no closure callables** except those handed to a registrar (`handler_at_<line>`).
 - No receiver, argument-type or arity data, so multiple dispatch always fans out to every method.
-- **No broadcast calls (`f.(x)`), infix operator calls or pipes (`x |> f`)** (fixture p1). ~~No value references~~: functions passed as values are reference sites since 0.14.0.
-- ~~Bare-name lookup ignores module boundaries~~: fixed after 0.21.0 (see the note at the top).
+- **No broadcast calls (`f.(x)`), infix operator calls or pipes (`x |> f`)** (fixture p1).
 - **Nested function qualified names omit the enclosing function** (`Geo.inner`), because `scope` only tracks modules (`julia.rs:47,65-77`).
-- **Dead-code class is `degraded`:** no visibility or `export`, no attributes, so `max_confidence` is medium.
+- **Dead-code class is `degraded`:** no visibility, no attributes, so `max_confidence` is medium.
 - **Framework rules `julia-test` and `flux` are detect-only** (gap rows); `genie`, `oxygen`, HTTP.jl and Franklin enumerate since 0.14.0. `julia-module-init` and `julia-base-dispatch` need one of the listed `using` imports in the same file (fixture p5).
-- **`stdlib/julia.txt` is seeded from language references, not corpus-tuned** (CHANGELOG stdlib audit).
 - **No Julia-kernel notebooks** (`notebook.rs:11-13`).
-- **Tests.** There are no `#[ignore]` Julia tests. Coverage is the 13 inline tests in `julia.rs` plus the detection-only `crates/cgg/tests/detect_prefixes.rs:70`. No resolver-level test exercises Julia cross-file resolution (grep finds no `julia` in `crates/cgg-resolve` tests).
 
 ## Summary scorecard
 

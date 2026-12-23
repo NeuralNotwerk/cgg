@@ -407,35 +407,29 @@ No `weak_receiver_type`, `OwnerFacts` or typed-receiver certainty paths apply.
 
 ## 16. Known gaps & limitations
 
-From code comments, CHANGELOG and rule `gap` text:
+From rule `gap` text and earlier notes:
 
-- **Catalyst**, **Plack/PSGI** and **Test::More/Test::Mojo** are declared gap rules (§10-§11). Part of the Catalyst gap prose is stale (§10).
-- CHANGELOG.md:705-706 (WS14b "Not covered"): Perl Moose/Moo `has` accessors.
-- CHANGELOG.md:1394-1397: of 291 Perl regressions, 28 were recovered. The rest are `key => $obj->m` on untyped objects, or Moose accessors.
-- README.md:509 lists Perl as "use, require | — | Subs and packages". README.md:1335 has a benchmark row for `mojolicious` (1,127 callables, 1,711 edges, 50%).
+- **Test::More/Test::Mojo** is a declared gap rule (§11).
+- Moose/Moo `has` accessors are not callables.
 
 Found while cataloguing (fixtures):
 
-1. **`Pkg::func()` qualified calls never bind**, even in the same file (f1 L13, f2 L18/L20, f7 L6/L11). Each one also emits a spurious ref named after the package (`Repo`, `My::Util`, `<external>::Data::Dumper`).
-2. **Untyped method calls `$x->m()` never bind**, except on the sub's invocant (`$self->m`, `shift->m`, `SUPER::m`), which walks the package's `@ISA`/`parent`/`extends` chain (fixture `matrix-audit/fx-16/C/pl`: `$self->greet()` under `use parent -norequire, 'Base'` gives `Repo::run -> Base::greet` high). Step 5's lowercase-first-char gate (cross_file.rs:8041) excludes every other `$`-prefixed receiver, and there is no local type inference from `Pkg->new` (`my $o = Repo->new; $o->find()` is `candidates-in-other-files`; f1 L11, f7 L7/L8/L14).
-3. **`require Foo::Bar` resolves no file**: the `require` arm tries `.rb/.lua/.clj` only (cross_file.rs:2012-2019). There is no `Foo::Bar` → `Foo/Bar.pm` mapping, and the `"import"` arm's `"perl"` entry is dead (cross_file.rs:1843).
-4. **Exporter is not modelled**: `use A;` makes every sub of `A` reachable by bare name at high, exported or not (f7 L9).
-5. **No subroutine attributes and no visibility**:
+1. **Untyped method calls `$x->m()` never bind**, except on the sub's invocant (`$self->m`, `shift->m`, `SUPER::m`), which walks the package's base chain. `my $o = Repo->new; $o->find()` is not typed.
+2. **Exporter is not modelled**: `use A;` makes every sub of `A` reachable by bare name at high, exported or not (f7 L9).
+3. **No subroutine attributes and no visibility**:
    - attributes are hardcoded empty (perl.rs:319-320);
    - attribute-heavy subs can fail to parse (f3 `l4.pl`);
    - so no Catalyst actions, no `Test::Class` `: Test`, no `:lvalue`.
-6. **Package-block scope leaks** past `package X { … }`, and fully qualified `sub A::B::c {…}` is mis-named (f10).
-7. **Anonymous subs are not callables**, except registrar handlers. This covers `$cb = sub {…}`, dispatch tables `{ key => sub {…} }`, `subtest`, Moose `around`/`before`/`after`, hooks and helpers. Since 0.14.0 a sub registered under a bareword (`add_task(name => sub {…})`) is a handler too. Code-ref invocations (`$cr->()`, `&$cr`, `$self->$m`) record nothing (f1, f4).
-8. **Method::Signatures / Function::Parameters `method`/`func` and Perl 5.38 `class`/`method`/`field`** are not extracted (f4).
-9. **`.psgi`, `.cgi`, `.plx`, `.xs` and the `bin/` directory are skipped** (re-checked on 0.13.3: `app.psgi` `unknown-extension`, `bin/x.pl` `builtin` deny). The `#!…/shared/…/perl` → bash misdetection of 0.11.0 is fixed (§01).
-10. **`t/` is not a test directory** (only `.t` files are test files since 0.11.1, testfile.rs:132). There are no test harness entries (§11).
-11. **Cross-framework bleed** between mojolicious and dancer2 registrar rules (f5).
-12. **No `--dynamic-dispatch`/inheritance fan-out** (not in `INHERITANCE_LANGS`). No dynuse, no FFI/XS, no `name_mentions`.
-13. **Double-recorded bare calls** (inner `call_expression_with_bareword` walked again, perl.rs:178-179) inflate audit bucket counts.
-14. **Phantom callables** from forward declarations `sub f;` (f2).
-15. **`$class->SUPER::new` with Moose/Moo** (no recorded `Moose::Object` base) goes to the external bucket (f4).
-
-No Perl test is marked `#[ignore]` (`grep -n ignore crates/cgg-lang/src/plugins/perl.rs` is empty). There is no `gap_for` text for mojolicious/dancer2: their `gap` fields are `""`, rules.rs.
+4. **Package-block scope leaks** past `package X { … }`, and fully qualified `sub A::B::c {…}` is mis-named (f10).
+5. **Anonymous subs are not callables**, except registrar handlers. This covers `$cb = sub {…}`, dispatch tables `{ key => sub {…} }`, `subtest`, Moose `around`/`before`/`after`, hooks and helpers. Since 0.14.0 a sub registered under a bareword (`add_task(name => sub {…})`) is a handler too. Code-ref invocations (`$cr->()`, `&$cr`, `$self->$m`) record nothing (f1, f4).
+6. **Method::Signatures / Function::Parameters `method`/`func` and Perl 5.38 `class`/`method`/`field`** are not extracted (f4).
+7. **`.psgi`, `.cgi`, `.plx`, `.xs` and the `bin/` directory are skipped** (re-checked on 0.13.3: `app.psgi` `unknown-extension`, `bin/x.pl` `builtin` deny). The `#!…/shared/…/perl` → bash misdetection of 0.11.0 is fixed (§01).
+8. **`t/` is not a test directory** (only `.t` files are test files since 0.11.1, testfile.rs:132). There are no test harness entries (§11).
+9. **Cross-framework bleed** between mojolicious and dancer2 registrar rules (f5).
+10. **No `--dynamic-dispatch`/inheritance fan-out** (not in `INHERITANCE_LANGS`). No dynuse, no FFI/XS, no `name_mentions`.
+11. **Double-recorded bare calls** (inner `call_expression_with_bareword` walked again, perl.rs:178-179) inflate audit bucket counts.
+12. **Phantom callables** from forward declarations `sub f;` (f2).
+13. **`$class->SUPER::new` with Moose/Moo** (no recorded `Moose::Object` base) goes to the external bucket (f4).
 
 ## Summary scorecard
 

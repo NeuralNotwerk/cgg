@@ -412,35 +412,24 @@ Eighteen rules have `language: "scala"` in `crates/cgg-core/src/frameworks/rules
 
 From code comments, `gap` texts and the CHANGELOG:
 
-- Scala bare calls bound in-file to another class's same-named member (CHANGELOG.md:708-709). Reproduced as a false `high` in fixture f5.
 - Scala self-types (CHANGELOG.md:1351).
-- Implicit-class extensions and Java interface methods behind typed patterns are unresolved (`candidates-in-other-files`, CHANGELOG.md:1491-1493).
 - The framework gap texts for `play-mvc`, `play-module`, `akka-http`, `akka-scala`, `akka-typed`, `http4s`, `spark`, `scalatest` and `specs2` list:
-  - no callable for classes, objects, `val`s or closures (constructors are callables since 0.11.1; the gap texts are stale on that point);
+  - no callable for objects, `val`s or closures;
   - routes in `conf/routes` are not read;
   - UDFs are registered by string;
   - partial-function routes.
-- "Scala 2 has no top-level `def`" (cross_file.rs:5030-5037). This makes Scala 3 top-level defs unreachable cross-file.
-- The JVM family is commented out pending tests (lang_family.rs:29-32), so Scala↔Java calls in one tree do not resolve.
 
 Found while cataloguing (fixtures):
 
-- Curried calls record the outer call under a junk name (`curried(1)`, `test("handles")`) (fixtures f3, f4; scala.rs:425-449).
+- Curried calls record the outer call under a junk name (`curried(1)`, `test("handles")`) (fixtures f3, f4).
 - Infix (`a max b`, `s + q`) and prefix (`-s`) operator calls are not recorded (fixtures f1, f4).
-- `Foo(…)` → companion `apply` is not linked; with a constructor in the tree it binds the constructor instead (§03). Case-class construction and `this(…)` delegation bind since WS22.
 - No visibility, so Scala dead code is capped at `medium` (section 12).
 - Anonymous-class members collide with the enclosing class's names (fixture f2 `Dog::run` ×2).
 - Scala 3 `enum`, `given` and `extension` members have no owner (fixture f3).
-- Renamed-import receivers (`{Tools => T}`) are not followed (fixture f1).
-- Calls through a local or parameter function value land in the external bucket rather than `shadowed-by-local` (fixtures f2, f3, f4).
 - Trait linearization is not modelled; both mixins are bound (fixture f2).
-- Paren-less access through a local `val` binds nothing, or binds wrong (fixtures f5, f5b).
+- Paren-less access through a local `val` (`a.go`) binds nothing (fixtures f5, f5b).
+- Implicit-class extensions, and local values built by a member call (`val a = f.nx()`), are not typed.
 - `*Suite.scala` is not a test-file name (testfile.rs:118).
-- libscope's `scala_import` does not split multi-clause imports, while heads.rs does (libscope.rs:2540 vs heads.rs:1035-1036). This is from code reading, not run.
-- ~~An object called through an explicit import is not narrowed to the imported package~~: through 0.17.0, with `p.Util` and `q.Util` both declaring `f`, `import p.Util; Util.f()` bound `q`'s `Util::f` (`medium`, `name-only`; fixtures `docs-fx/c/scala/scoped2`, `scoped3`). Since 0.17.1 it binds `p`'s `Util::f` at `high` in both fixtures (`LibIndex::resolve_scala_receiver`). An object-member import (`import p.Util._`) checks the package through the tree's type declarations, not a substring of the file path.
-- The stale "records no base types and no annotations" claim in the `play-mvc` and `akka-scala` gap prose (section 10).
-
-Ignored tests: none for Scala; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).
 
 ## Summary scorecard
 

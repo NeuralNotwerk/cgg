@@ -457,45 +457,24 @@ Mermaid marks arrows with no `high` site with a leading `?` (f1: `N6 -->|?| N2` 
 
 ## 16. Known gaps & limitations
 
-From code comments, `gap_for()` and the CHANGELOG:
+From the rules:
 
 - `gap_for("swiftui", "swift")`: no `body` callable, and `@main` is invisible.
 - `gap_for("swift-testing")`: no attributes, so `@Test`/`@Suite` are invisible.
-- `gap_for("combine")`: closures and key paths are not recorded.
-- `gap_for("vapor")`: trailing-closure and `use:` routes are not seen; `RouteCollection.boot`, middleware `respond` and lifecycle handlers are entries since 0.14.0 (partly closed).
-- `gap_for("aws-lambda","swift")`: the 0.13.3 text says cgg binds `handle` and the `Lambda.run` closure; the stale "records no supertypes" clause is gone.
-- `gap_for("xctest")`: the text says there are no entry rules, but the rule matches `XCTestCase` + `test*`. The text is still stale in 0.15.1.
-- CHANGELOG.md:455-460: bare-name scope is unchanged for Swift ("unrecorded base types make their bare-name scope a matter of types cgg does not have").
-- CHANGELOG.md:1349-1352: "Swift module/target visibility" is not covered (WS14).
-- CHANGELOG.md:751-754: "Kotlin/Scala/Swift/Dart function references (`::f`, `f _`)" were not covered (WS6); Swift function values are references since WS26.
-- cross_file.rs:5750-5756 lists Swift among plugins that "record no base types". This is stale, but the behaviour it describes (no `member_of_calling_class`) is current.
+- `gap_for("combine")`: `receive`, `request` and `cancel` are not entered, and key paths are not read.
 
 Found while cataloguing (fixture evidence):
 
-1. Fixed (WS21): `Foo(...)` binds `Foo.init` at medium; a type with no `init` is `class-without-explicit-init`.
-2. **Cross-file bare calls fail in files without an `import`**, and for names with more than 3 definitions. They resolve only through the step 1d fallback. (f2, f1; 0.15.1: `helperInB()` with no `import` is `candidates-in-other-files`)
-3. **No return-type, `if let`/`guard let` or closure-parameter typing.** Parameters, casts, constructions, stored properties (0.15.1) and annotated or constructed locals (0.17.1) type a receiver; a return-type local (`let x = mk()`) and `if let`/`guard let` bindings still fan out at medium. (f4, f10; fixture `target/scratch/fx0171docs/swift`)
-4. ~~Wrong edge: a local whose name equals another type's lowercased name is typed as that type~~ (f10; `high` in 0.11.0, `medium` in 0.13.3; at 0.17.0 both `Engine.start` and `Motor.start` at `medium`, fixture `docs-fx/c/swift/g`): since 0.17.1 a constructed local is typed by its construction (`Motor.start` high, fixture `target/scratch/fx0171docs/swift`). The name heuristic still applies to a local with no recorded type.
-5. Fixed (WS28): overloads narrow by arity and labels, and typed lookups read the whole set.
-6. **Properties, accessors, observers, subscripts, `deinit`, closures and top-level code are not callables.** Their calls are `no-enclosing-callable` (computed properties are getter callables under `--property-edges`). (f1, f8)
-7. **Not recorded**: implicit member calls (`.shared()`), operator and subscript uses, key paths, optional-chained casts (`(x as? T)?.m()` → receiver `(`). (f4, f8) Function values and `#selector` are references since WS26.
-8. **No visibility and no attributes** (the `override` marker is recorded since WS20). Every dead-code finding is capped at medium. `@objc`/`@IBAction`/`@main`/`@Test` are invisible. (f3)
-9. **Bases are carried only on method records.** A conformer or subclass with no methods (`class Empty: Base {}`, `struct R1: Runner {}`) loses its inheritance. (f4, f7)
-10. **A bare call to a method overridden in the same file is `ambiguous-in-file`**, with no nearest-override rule (f7).
-11. **`static func` requirements are not fanned out by `--dynamic-dispatch`** (f12). `class func` is not detected as static (f1).
-12. **Module-qualified calls** `Module.f()` never bind: QNs carry no module (f13). `Package.swift` targets are not read.
-13. **No external-module refusal (heads.rs)**, no `FileFacts::packages`, and no FFI (`@_cdecl`, C interop) (f5, f11).
-14. **Literal receivers** (`3.doubled()`, `"abc".uppercased()`) are not typed and are misfiled as external (f1, f5).
-15. **`#if` branches are all extracted** and bound as an overload set (f8).
-
-Ignored tests: `grep -n '#\[ignore' crates/cgg-lang/src/plugins/swift.rs` finds none, and there are no Swift fixtures under `crates/cgg-lang/tests`. Swift coverage is limited to:
-
-- the 7 inline tests in swift.rs;
-- one `locals.rs` case;
-- one intra_file test;
-- 2 type_hints tests and 2 annotation tests;
-- the `aws-lambda/swift` integration case;
-- the `detect_prefixes.rs` import form.
+1. **Cross-file bare calls fail in files without an `import`** (f2).
+2. **Loop variables, closure parameters and results of member calls** (`a.nx().go()`) are untyped and fan out by name.
+3. **Extension methods on literals** (`3.doubled()`) do not bind.
+4. **Properties, accessors, observers, subscripts, `deinit`, closures and top-level code are not callables.** Their calls are `no-enclosing-callable` (computed properties are getter callables under `--property-edges`). (f1, f8)
+5. **Not recorded**: implicit member calls (`.shared()`), operator and subscript uses, key paths. (f4, f8)
+6. **No visibility and no attributes** (the `override` marker is recorded since WS20). Every dead-code finding is capped at medium. `@objc`/`@IBAction`/`@main`/`@Test` are invisible. (f3)
+7. **`static func` requirements are not fanned out by `--dynamic-dispatch`** (f12). `class func` is not detected as static (f1).
+8. **Module-qualified calls** `Module.f()` never bind: QNs carry no module (f13). `Package.swift` targets are not read.
+9. **No external-module refusal (heads.rs)**, no `FileFacts::packages`, and no FFI (`@_cdecl`, C interop) (f5, f11).
+10. **`#if` branches are all extracted** and bound as an overload set (f8).
 
 ## Summary scorecard
 

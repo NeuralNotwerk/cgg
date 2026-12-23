@@ -304,25 +304,19 @@ Rules whose `language` is `powershell` in `crates/cgg-core/src/frameworks/rules.
 
 ## 16. Known gaps & limitations
 
-1. ~~Shebang misrouting~~ — fixed by WS25 in 0.11.1 (§01).
-2. **Script top level is not a callable**: every top-level call is unattributed (`no-enclosing-callable`). This covers scripts, Azure Functions `run.ps1` and Pester files; see the `azure-functions` gap text.
-3. **Script blocks are not callables**: Pester `Describe`/`It`, `-ScriptBlock`, `$sb = {}`.
-4. **Grammar parse failures lose calls**: an inline `param(...) Call` drops the call silently (f8). Constructor `: base()`, `./script.ps1` invocation and DSC `configuration` also put the file in error (01).
-5. **Case-sensitive name matching** in a case-insensitive language (f12).
-6. **No receiver typing** from parameter types, typed locals, `[T]::new()` or `New-Object` (f5).
-7. **No base-class records or inheritance dispatch**, even under `--dynamic-dispatch` (f11).
-8. ~~Constructors are never call targets~~ — `[T]::new()` binds the constructor since WS21 (§03); `New-Object T` still does not.
-9. **Backslash import paths do not resolve** on POSIX (re-run on 0.13.3, fixture `lang-docs/powershell/a`: `. .\lib\helper.ps1` binds nothing through the import; `Shared` fans to both copies at medium), and dot-source/Import-Module is non-transitive.
-10. **Any import enables workspace-wide bare-name binding** (step 1d), binding all ≤3 copies at medium (f4).
-11. **Exports / visibility / attributes are not recorded**: `Export-ModuleMember`, `FunctionsToExport`, `[CmdletBinding()]`, `hidden`.
-12. ~~`Test-*` verb functions are misclassified as tests~~ — fixed in 0.11.1 (§11).
-13. **No stdlib table**: builtin cmdlets are indistinguishable from unknown externals (13).
-14. **Aliases, module-qualified `Mod\Fn`, scope modifiers (`global:`), quoted/variable `&` targets and `${function:X}`** are unresolved or unrecorded (03, f14).
-15. **Nested functions are not lexically scoped**, and redefinition / conditional definitions are ambiguous (f10).
-16. **Enums, properties and DSC configurations are not extracted** (f1, f14).
-17. **Grammar quirk**: a `1..3 |` range is recorded as a command (f1, f9).
-
-Before 0.11.0 the CHANGELOG had PowerShell entries only for the computed `-ChildPath` import and the DSC detection gap; 0.11.1 adds the shebang (WS25), `[T]::new()` (WS21), `*.Tests.ps1`/`Test-*` and include-style dot-source binding entries. No `#[ignore]` PowerShell tests exist (powershell.rs:406-553; `crates/cgg/tests/detect_prefixes.rs:72` `every_detect_prefix_can_actually_fire` covers the detect prefixes via `Import-Module {prefix}`).
+1. **Script top level is not a callable**: every top-level call is unattributed (`no-enclosing-callable`). This covers scripts, Azure Functions `run.ps1` and Pester files; see the `azure-functions` gap text.
+2. **Script blocks are not callables**: Pester `Describe`/`It`, `-ScriptBlock`, `$sb = {}`.
+3. **Grammar parse failures lose calls**: an inline `param(...) Call` drops the call silently (f8).
+4. **No receiver typing** from parameter types, typed locals, `[T]::new()` or `New-Object` (f5).
+5. **No base-class records or inheritance dispatch**, even under `--dynamic-dispatch` (f11).
+6. **Dot-source and Import-Module are not transitive**.
+7. **Any import enables workspace-wide bare-name binding** (step 1d), binding all ≤3 copies at medium (f4).
+8. **Visibility and attributes are not recorded**: `[CmdletBinding()]`, `hidden`.
+9. **No stdlib table**: builtin cmdlets are indistinguishable from unknown externals (13).
+10. **Aliases, module-qualified `Mod\Fn`, variable `&` targets and `${function:X}`** are unresolved or unrecorded (03, f14).
+11. **Nested functions are not lexically scoped**, and redefinition / conditional definitions are ambiguous (f10).
+12. **Enums, properties and DSC configurations are not extracted** (f1, f14).
+13. **Grammar quirk**: a `1..3 |` range is recorded as a command (f1, f9).
 
 ## Summary scorecard
 
