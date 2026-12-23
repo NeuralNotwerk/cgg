@@ -558,3 +558,27 @@ fn this_reaches_its_class_when_the_tree_lacks_the_declaration() {
     )]);
     assert_eq!(e, ["S::go -> S::os high", "S::go -> S::os high"]);
 }
+
+/// `s.look()` on a `Sel` is no member of the class nested in `Sel`; a
+/// template's member is still the owner's.
+#[test]
+fn a_nested_classs_member_is_not_the_outer_classs() {
+    let es = edges(&[(
+        "a.cpp",
+        "class Sel { public: class Null { public: void look() {} }; };\n\
+         template <class T> class Vec { public: void push(T t) {} };\n\
+         void f(Sel s) { s.look(); }\n\
+         void g(Vec<int> v) { v.push(1); }\n",
+    )]);
+    assert_eq!(es, ["f -> Sel::Null::look medium", "g -> Vec::push high"]);
+    // `this->Pool::Job::run()` is the base's, not the caller's own.
+    let es = edges(&[
+        ("pool.h", "class Pool { public: class Job { public: void run() {} }; };\n"),
+        (
+            "moc.cpp",
+            "#include \"pool.h\"\n\
+             class Moc { class Job : public Pool::Job { void run() { this->Pool::Job::run(); } }; };\n",
+        ),
+    ]);
+    assert_eq!(es, ["Moc::Job::run -> Pool::Job::run high"]);
+}

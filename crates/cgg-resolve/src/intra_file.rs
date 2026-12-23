@@ -2684,9 +2684,16 @@ pub fn link_file_in(
                 let owner_only =
                     matches!(facts.language.as_str(), "java" | "groovy" | "csharp");
                 let kotlin = facts.language == "kotlin";
+                // Nor is a C++ `s.look()` a member of the nested `Sel::Null`,
+                // but `ns::Vec<T>`, written or declared, is the owner `Vec`.
+                let cpp = facts.language == "cpp";
                 candidates.retain(|(_, d)| {
                     if owner_only {
                         return false;
+                    }
+                    if cpp {
+                        return crate::names::split_last_segment(&d.qualified_name)
+                            .is_some_and(|(owner, _)| same_type_prefix(owner, rh));
                     }
                     let mut segs: Vec<&str> =
                         d.qualified_name.split([':', '.']).collect();
