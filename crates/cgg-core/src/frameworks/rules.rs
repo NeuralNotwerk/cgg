@@ -19347,6 +19347,27 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // PostgreSQL extensions: a function under the version-1 calling
+    // convention is called by the server through its SQL declaration
+    // (`CREATE FUNCTION … AS 'MODULE_PATHNAME'`), and the module hooks by
+    // the loader.
+    RuleSpec {
+        id: "postgres-ext",
+        language: "c",
+        kind: TrustKind::Ffi,
+        detect: &["fmgr.h"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["PG_FUNCTION_ARGS"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: &["_PG_init", "_PG_fini", "_PG_output_plugin_init"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     // SQLite loadable extensions: `sqlite3_<name>_init`, found by the loader
     // from the file name, and the SQL functions, modules and collations it
     // registers.

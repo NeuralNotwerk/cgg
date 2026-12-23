@@ -2,10 +2,12 @@
 //! list invokes in its turn (`FileFacts::c_macro_uses`). The preprocessor
 //! model names each by its `#define`, so nothing is looked up by name.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use cgg_core::graph::{CallEdge, Confidence, Graph, Uncertainty, Via};
 use cgg_core::{CallableId, FileFacts, FileId, ResolverId};
+
+use crate::cross_file::enclosing_callable_id;
 
 pub(crate) fn link(
     graph: &Graph,
@@ -24,39 +26,35 @@ pub(crate) fn link(
         .filter(|(_, c)| c.attributes.iter().any(|a| a == "macro"))
         .map(|(id, c)| ((c.file, c.start_byte), *id))
         .collect();
-    for f in facts.iter().filter(|f| !f.c_macro_uses.is_empty()) {
-        // One invocation's uses are recorded together.
-        let mut site: Option<(u32, Option<CallableId>)> = None;
-        let mut seen: HashSet<CallableId> = HashSet::new();
+    for f in facts {
         for u in &f.c_macro_uses {
-            let src = match site {
-                Some((byte, src)) if byte == u.site_byte => src,
-                _ => {
-                    seen.clear();
-                    crate::cross_file::enclosing_callable_id(by_span, f, u.site_byte)
-                }
+            // The `#define` that names it, or the function calling it.
+            let (src, line) = match macros.get(&(f.file, u.site_byte)) {
+                Some(id) => (Some(*id), graph.callables.get(id).map(|c| c.start_line)),
+                None => (
+                    enclosing_callable_id(by_span, f, u.site_byte),
+                    Some(u.site_line),
+                ),
             };
-            site = Some((u.site_byte, src));
             let dst = file_ids
                 .get(&*u.file)
                 .and_then(|f| macros.get(&(*f, u.def_byte)));
-            let (Some(src), Some(&dst)) = (src, dst) else {
+            let (Some(src), Some(line), Some(&dst)) = (src, line, dst) else {
                 continue;
             };
-            if src == dst || !seen.insert(dst) {
-                continue;
+            if src != dst {
+                edges.push(CallEdge {
+                    src,
+                    dst,
+                    site_line: line,
+                    site_byte: u.site_byte,
+                    confidence: Confidence::Medium,
+                    via: Via::Direct,
+                    resolver: ResolverId::new("c-macro-body"),
+                    weight: 1,
+                    uncertain: Some(Uncertainty::Preprocessor),
+                });
             }
-            edges.push(CallEdge {
-                src,
-                dst,
-                site_line: u.site_line,
-                site_byte: u.site_byte,
-                confidence: Confidence::Medium,
-                via: Via::Direct,
-                resolver: ResolverId::new("c-macro-body"),
-                weight: 1,
-                uncertain: Some(Uncertainty::Preprocessor),
-            });
         }
     }
 }

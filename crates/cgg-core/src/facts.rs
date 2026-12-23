@@ -1668,8 +1668,9 @@ pub struct FileFacts {
     /// separate so other passes do not treat them as ordinary source sites.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub c_macro_body_refs: Vec<RefRecord>,
-    /// The function-like macros a replacement list invokes in its turn,
-    /// one per invocation that reaches them. In-memory only.
+    /// The function-like macros that the replacement lists of this file's
+    /// macros invoke, and those a call reaches through several aliases.
+    /// In-memory only.
     #[serde(skip)]
     pub c_macro_uses: Vec<CMacroUse>,
     /// C and C++: declarations with an `alias` attribute. Cleared before
@@ -1820,12 +1821,14 @@ pub struct SymbolAlias {
     pub line: u32,
 }
 
-/// A macro that the expansion at a call site invokes in its turn (see
-/// [`FileFacts::c_macro_uses`]), named by where it is defined.
+/// A macro invoked by another one's replacement list or through an alias
+/// (see [`FileFacts::c_macro_uses`]), named by where it is defined.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CMacroUse {
-    pub site_line: u32,
+    /// The first byte of the call, or of the `#define` that names it.
     pub site_byte: u32,
+    /// The call's line; 0 for a `#define`, whose callable knows its own.
+    pub site_line: u32,
     /// The defining file, by path: file ids are given after this is made.
     pub file: std::sync::Arc<std::path::Path>,
     /// First byte of the `#define`.

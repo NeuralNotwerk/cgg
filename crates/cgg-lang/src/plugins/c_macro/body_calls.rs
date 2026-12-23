@@ -1,7 +1,7 @@
 //! Calls spelled in C macro replacement lists. These belong to the
 //! invocation's C scope, not the file (often a header) that spells them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use cgg_core::{
@@ -535,6 +535,9 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
     };
     let file_paths: Vec<std::sync::Arc<Path>> =
         files.iter().map(|f| f.path.as_path().into()).collect();
+    // Each macro expanded somewhere, with a macro its replacement list
+    // invoked there.
+    let mut nested: BTreeSet<((usize, usize), (usize, usize))> = BTreeSet::new();
     for (file, f) in files
         .iter_mut()
         .enumerate()
@@ -608,7 +611,6 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
             // makes the call when it evaluates all it is given.
             let hides = |name: &str| expander.hides(at, name);
             let start = refs.len();
-            let uses_start = uses.len();
             let push = |refs: &mut Vec<RefRecord>, name: &str, scope: &str| {
                 if refs[start..]
                     .iter()
@@ -627,19 +629,20 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
                     ..Default::default()
                 });
             };
-            // The macros to expand, and how many of them the site itself
-            // names: the resolver binds those, unless an alias led there.
+            // The macros to expand. The resolver binds those the site itself
+            // names, but not those an alias leads to.
             let mut queue = reached.macros.clone();
-            let own = if through_alias && renamed.is_none() {
-                0
-            } else {
-                queue.len()
-            };
             if through_alias && renamed.is_none() {
                 for name in reached.calls.iter().filter(|n| **n != site.name) {
                     let (scope, name) = name.rsplit_once("::").unwrap_or(("", name));
                     push(&mut refs, name, scope);
                 }
+                uses.extend(queue.iter().map(|id| CMacroUse {
+                    site_byte: site.site_byte,
+                    site_line: site.site_line,
+                    file: file_paths[id.0].clone(),
+                    def_byte: macros[id.0][id.1].start_byte,
+                }));
                 // The name is a macro's and no function's, so the call is
                 // to what it stands for.
                 if !(reached.calls.contains(&site.name.as_str())
@@ -651,14 +654,6 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
             }
             let mut next = 0;
             while let Some(&id) = queue.get(next) {
-                if next >= own {
-                    uses.push(CMacroUse {
-                        site_line: site.site_line,
-                        site_byte: site.site_byte,
-                        file: file_paths[id.0].clone(),
-                        def_byte: macros[id.0][id.1].start_byte,
-                    });
-                }
                 next += 1;
                 let calls = cache.entry(id).or_insert_with(|| {
                     if cpp_files[id.0] {
@@ -681,14 +676,16 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
                         let (scope, n) = n.rsplit_once("::").unwrap_or(("", n));
                         push(&mut refs, n, scope);
                     }
-                    for id in inner.macros {
-                        if queue.len() < MAX_NESTED && !queue.contains(&id) {
-                            queue.push(id);
+                    for callee in inner.macros {
+                        if callee != id {
+                            nested.insert((id, callee));
+                        }
+                        if queue.len() < MAX_NESTED && !queue.contains(&callee) {
+                            queue.push(callee);
                         }
                     }
                 }
             }
-            debug_assert!(uses.len() - uses_start <= MAX_NESTED);
         }
         let renames: Vec<(usize, String)> = renames
             .into_iter()
@@ -711,6 +708,14 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
         for ri in replaced.into_iter().rev() {
             f.references.remove(ri);
         }
+    }
+    for (caller, callee) in nested {
+        files[caller.0].c_macro_uses.push(CMacroUse {
+            site_byte: macros[caller.0][caller.1].start_byte,
+            site_line: 0,
+            file: file_paths[callee.0].clone(),
+            def_byte: macros[callee.0][callee.1].start_byte,
+        });
     }
 }
 
