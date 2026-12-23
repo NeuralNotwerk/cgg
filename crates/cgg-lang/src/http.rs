@@ -2726,6 +2726,28 @@ mod tests {
     }
 
     #[test]
+    fn several_methods_are_read_only_when_all_are_written() {
+        let of = super::evidence_methods;
+        assert_eq!(
+            of(r#"expose("/x", methods=["GET", "post"])"#),
+            ["GET", "POST"]
+        );
+        assert_eq!(
+            of(r#"route("/x", methods=("PUT", "DELETE",))"#),
+            ["PUT", "DELETE"]
+        );
+        assert_eq!(of(r#"route("/x", methods={"GET", "PUT"})"#), ["GET", "PUT"]);
+        for one in [
+            r#"route("/x", methods=["GET"])"#,
+            r#"route("/x", methods=["GET", EXTRA])"#,
+            r#"route("/x", methods=METHODS)"#,
+            r#"route("/x")"#,
+        ] {
+            assert!(of(one).is_empty(), "{one}");
+        }
+    }
+
+    #[test]
     fn evidence_method_reads_lists_and_one_element_tuples() {
         assert_eq!(
             evidence_method(r#"expose("/x", methods=("GET",))"#),

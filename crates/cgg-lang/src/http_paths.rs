@@ -91,7 +91,16 @@ impl<'a> Constants<'a> {
             .into_iter()
             .find(|p| !matches!(p, Piece::Text(t) if t.is_empty()))?;
         match first {
-            Piece::Unknown(Some(name)) if self.value(&name, at).is_none() => Some(name),
+            Piece::Unknown(Some(name)) if self.value(&name, at).is_none() => {
+                // A parameter or local of the name hides the import.
+                let head = name.split('.').next().unwrap_or(&name);
+                let at = at as u32;
+                let hidden = self
+                    .locals
+                    .iter()
+                    .any(|l| l.name == head && l.start_byte <= at && at <= l.end_byte);
+                (!hidden).then_some(name)
+            }
             _ => None,
         }
     }

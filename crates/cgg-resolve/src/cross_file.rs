@@ -493,7 +493,7 @@ fn call_operator_names(lang: &str) -> &'static [&'static str] {
 }
 
 /// The call operator an instance of `ty` runs, its own or an inherited
-/// one: the calling file's when it declares a class of that name.
+/// one; in Python the calling file's when it declares a class of that name.
 fn call_operator_of(
     graph: &Graph,
     file: FileId,
@@ -511,7 +511,10 @@ fn call_operator_of(
                 let here: Vec<CallableId> = v
                     .iter()
                     .copied()
-                    .filter(|c| graph.callables.get(c).is_some_and(|n| n.file == file))
+                    .filter(|c| {
+                        lang == "python"
+                            && graph.callables.get(c).is_some_and(|n| n.file == file)
+                    })
                     .collect();
                 Some(if here.is_empty() { v.clone() } else { here })
             }

@@ -50,8 +50,8 @@ use cgg_lang::http::{
 pub const CAP: usize = 5;
 
 struct Route {
-    /// `None`: any method.
-    method: Option<&'static str>,
+    /// The methods served; empty for any.
+    methods: Vec<&'static str>,
     /// The path starts at a part the tree does not write (a mount under a
     /// configured prefix): `segs` is what follows, and no client's path is
     /// known to be the whole of it.
@@ -980,7 +980,7 @@ fn served_routes(
                 .map(|head| head.rsplit([':', '.']).next().unwrap_or(head))
                 .and_then(|m| method_word(m).filter(|w| w.eq_ignore_ascii_case(m)));
         }
-        // `methods=["GET", "POST"]`: one route for each. Python only.
+        // `methods=["GET", "POST"]`: those and no other. Python only.
         let several = if method.is_none()
             && files.get(&e.file).is_some_and(|(_, _, l)| *l == "python")
         {
@@ -1119,22 +1119,17 @@ fn served_routes(
             else {
                 continue;
             };
-            let methods = if several.is_empty() {
-                vec![method]
-            } else {
-                several.iter().copied().map(Some).collect()
-            };
-            out.extend(methods.into_iter().map(|method| Route {
-                method,
+            out.push(Route {
+                methods: method.map_or_else(|| several.clone(), |m| vec![m]),
                 open,
-                segs: segs.clone(),
+                segs,
                 format: HTTP_FORMAT_RULES.contains(&e.framework.as_str()),
                 target: e.target,
                 registration: (e.file, e.site_line),
                 local_dir: local_dir.clone(),
                 local_lines,
                 own_lines,
-            }));
+            });
         }
     }
     out
@@ -1595,8 +1590,9 @@ pub fn edges(
                 {
                     continue;
                 }
-                if let (Some(a), Some(b)) = (method, r.method)
-                    && a != b
+                if let Some(m) = method
+                    && !r.methods.is_empty()
+                    && !r.methods.contains(&m)
                 {
                     continue;
                 }
@@ -1659,8 +1655,8 @@ pub fn edges(
             for &i in &matched {
                 let r = &routes[i];
                 registrations.insert(match (exact, owner(r)) {
-                    (false, Some(own)) => (Some((own, &r.segs)), None, r.method),
-                    _ => (None, Some(r.registration), r.method),
+                    (false, Some(own)) => (Some((own, &r.segs)), None, &r.methods),
+                    _ => (None, Some(r.registration), &r.methods),
                 });
                 by_registration
                     .entry(r.registration)
@@ -1672,7 +1668,7 @@ pub fn edges(
             let answers: BTreeSet<&BTreeSet<CallableId>> =
                 by_registration.values().collect();
             let uncertain = (answers.len() > 1).then_some(Uncertainty::Candidates);
-            let methodless = matched.iter().any(|&i| routes[i].method.is_none());
+            let methodless = matched.iter().any(|&i| routes[i].methods.is_empty());
             if registrations.len() > if exact && !methodless { CAP } else { 1 } {
                 continue;
             }

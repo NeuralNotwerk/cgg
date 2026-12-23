@@ -1320,3 +1320,205 @@ def c5(): return httpx.get('http://localhost/two/x')
         assert!(entries.contains(route), "{route}: {entries:#?}");
     }
 }
+
+/// A Python router other files mount at two prefixes has a route under
+/// each; a test's own mount is no place of the program's.
+#[test]
+fn a_python_router_mounted_twice_has_a_route_under_each_prefix() {
+    let routes = "from fastapi import APIRouter
+router = APIRouter(prefix=\"/items\")
+@router.get(\"/list\")
+def lst(): ...
+";
+    let entries = check(
+        &[
+            ("routes.py", routes),
+            (
+                "main.py",
+                "from fastapi import FastAPI
+from routes import router
+app = FastAPI()
+app.include_router(router, prefix=\"/v1\")
+app.include_router(router, prefix=\"/v2\")
+",
+            ),
+            (
+                "tests/test_routes.py",
+                "from fastapi import FastAPI
+from routes import router
+app = FastAPI()
+app.include_router(router, prefix=\"/scratch\")
+",
+            ),
+        ],
+        &[],
+    );
+    let want: BTreeSet<String> = [r#"get("/v1/items/list")"#, r#"get("/v2/items/list")"#]
+        .map(str::to_string)
+        .into();
+    assert_eq!(entries, want);
+}
+
+/// FastAPI joins a router's prefix and a route's path as text.
+#[test]
+fn a_fastapi_path_with_no_slash_is_joined_as_text() {
+    let entries = check(
+        &[
+            (
+                "m.py",
+                "from fastapi import APIRouter
+r = APIRouter(prefix=\"/skills\")
+@r.post(\":upload\")
+def upload(): ...
+",
+            ),
+            (
+                "main.py",
+                "from fastapi import FastAPI
+from m import r
+app = FastAPI()
+app.include_router(r, prefix=\"/api\")
+",
+            ),
+            (
+                "c.py",
+                "import httpx
+def c1(): return httpx.post('http://localhost/api/skills:upload')
+def c2(): return httpx.post('http://localhost/api/skills/upload')
+",
+            ),
+        ],
+        &["c1 -> upload"],
+    );
+    assert!(
+        entries.contains(r#"post("/api/skills:upload")"#),
+        "{entries:#?}"
+    );
+}
+
+/// The base of a Python client's URL is read from the file that declares it.
+#[test]
+fn a_python_clients_base_is_read_from_the_file_it_imports() {
+    check(
+        &[
+            (
+                "base.py",
+                "BASE_URL = \"http://localhost:8000/api\"
+OTHER = \"https://api.example.com/api\"
+",
+            ),
+            (
+                "c.py",
+                "import requests
+import base
+from base import BASE_URL, OTHER as ELSEWHERE
+def c1(): requests.get(f\"{BASE_URL}/users\")
+def c2(): requests.get(BASE_URL + \"/users\")
+def c3(): requests.get(f\"{base.BASE_URL}/users\")
+def c4(): requests.get(f\"{ELSEWHERE}/users\")
+def c5(BASE_URL): requests.get(f\"{BASE_URL}/users\")
+",
+            ),
+            (
+                "s.py",
+                "from flask import Flask
+app = Flask(__name__)
+@app.get(\"/api/users\")
+def users(): ...
+",
+            ),
+        ],
+        &["c1 -> users", "c2 -> users", "c3 -> users"],
+    );
+}
+
+/// A helper of another file mounts what each call hands it.
+#[test]
+fn a_mounting_helper_is_followed_from_the_files_that_import_it() {
+    let router = |name: &str| {
+        format!(
+            "from fastapi import APIRouter
+router = APIRouter()
+@router.get(\"/{name}\")
+def {name}(): ...
+"
+        )
+    };
+    let entries = check(
+        &[
+            (
+                "app/setup.py",
+                "def mount(app, r):
+    app.include_router(r, prefix=\"/v1\")
+",
+            ),
+            ("app/__init__.py", ""),
+            ("app/users.py", &router("users")),
+            ("app/items.py", &router("items")),
+            ("app/plain.py", &router("plain")),
+            (
+                "main.py",
+                "from fastapi import FastAPI
+from app.setup import mount as attach
+from app import setup, plain
+from app.users import router
+from app.items import router as items_router
+app = FastAPI()
+attach(app, router)
+setup.mount(app, r=items_router)
+app.include_router(plain.router)
+",
+            ),
+        ],
+        &[],
+    );
+    let want: BTreeSet<String> = [
+        r#"get("/v1/users")"#,
+        r#"get("/v1/items")"#,
+        r#"get("/plain")"#,
+    ]
+    .map(str::to_string)
+    .into();
+    assert_eq!(entries, want);
+}
+
+/// A Python marker listing several methods serves those and no other.
+#[test]
+fn a_python_route_listing_methods_serves_those() {
+    check(
+        &[
+            (
+                "v.py",
+                "from flask_appbuilder import BaseView, expose
+class V(BaseView):
+    @expose(\"/api/multi\", methods=[\"GET\", \"POST\"])
+    def multi(self): ...
+    @expose(\"/api/pair\", methods=(\"PUT\", \"DELETE\"))
+    def pair(self): ...
+    @expose(\"/api/computed\", methods=[\"GET\", EXTRA])
+    def computed(self): ...
+",
+            ),
+            (
+                "c.py",
+                "import requests
+B = \"http://localhost\"
+def c1(): requests.get(B + \"/api/multi\")
+def c2(): requests.post(B + \"/api/multi\")
+def c3(): requests.delete(B + \"/api/multi\")
+def c4(): requests.delete(B + \"/api/pair\")
+def c5(): requests.get(B + \"/api/pair\")
+def c6(): requests.delete(B + \"/api/computed\")
+def c7(m): requests.request(m, B + \"/api/multi\")
+",
+            ),
+        ],
+        &[
+            "c1 -> multi",
+            "c2 -> multi",
+            "c4 -> pair",
+            "c6 -> computed",
+            "c7 -> multi",
+        ],
+    );
+}

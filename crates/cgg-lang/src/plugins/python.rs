@@ -661,7 +661,7 @@ impl<'a> Walker<'a> {
     /// `self.check = check` where `check` is a parameter of the
     /// `__init__` around it.
     fn note_param_field(&mut self, left: Node, field: &str, param: &str) {
-        if !self.scope.last().is_some_and(|s| s == "__init__")
+        if self.scope.last().is_none_or(|s| s != "__init__")
             || self.scope_is_class.iter().rev().nth(1) != Some(&true)
         {
             return;
