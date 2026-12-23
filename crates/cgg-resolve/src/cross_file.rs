@@ -13377,7 +13377,8 @@ fn try_resolve_ref(
         // C#: the bases by path; one that could not be told leaves the
         // chain by bare name below.
         if lang == "csharp"
-            && let Some(path) = caller_qn.and_then(|q| cs_types.owner_path(caller_file, q))
+            && let Some(path) =
+                caller_qn.and_then(|q| cs_types.owner_path(caller_file, q))
         {
             let fit = OverloadFit::new(lang, r.arity, signatures);
             if let Some((cids, certain)) =
@@ -23116,6 +23117,20 @@ mod tests {
             ),
             Some(("IB".to_string(), false))
         );
+        // An array is not its element: `xs.One()` on a `Foo[]` is no
+        // extension of `Foo`.
+        for (sig, want, generic) in [
+            ("static void R(this Foo[] xs)", "Foo[]", false),
+            ("static void R(this P.Foo?[]? xs)", "Foo[]", false),
+            ("static void R<T>(this T[] xs)", "T[]", true),
+            ("static void R(this byte[] xs)", "byte[]", false),
+        ] {
+            assert_eq!(
+                csharp_extension_target(sig),
+                Some((want.to_string(), generic)),
+                "{sig}"
+            );
+        }
     }
 
     fn refused(module: &str) -> UnresolvedReason {

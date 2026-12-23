@@ -4591,14 +4591,16 @@ fn outside_overrides(facts: &[FileFacts], language: &str) -> HashSet<(FileId, u3
         .flat_map(|f| f.definitions.iter().map(move |d| (f, d)))
         .filter(|(_, d)| marked(d))
         .filter(|(f, d)| {
-            types.owner_path(f.file, &d.qualified_name).is_some_and(|owner| {
-                // A base that may be one of the tree's may declare it.
-                !types.bases_open(&owner)
-                    && !types
-                        .ancestors(&owner)
-                        .iter()
-                        .any(|a| declared.contains(&(a.to_string(), &d.simple_name)))
-            })
+            types
+                .owner_path(f.file, &d.qualified_name)
+                .is_some_and(|owner| {
+                    // A base that may be one of the tree's may declare it.
+                    !types.bases_open(&owner)
+                        && !types
+                            .ancestors(&owner)
+                            .iter()
+                            .any(|a| declared.contains(&(a.to_string(), &d.simple_name)))
+                })
         })
         .map(|(f, d)| (f.file, d.start_byte))
         .collect()

@@ -1716,6 +1716,7 @@ fn inherit_csharp_fields(all_facts: &mut [FileFacts]) {
         return;
     }
     // The fields each class reaches, nearest declaration first.
+    #[allow(clippy::type_complexity)]
     let mut reached: HashMap<String, BTreeMap<&str, Option<(&str, String)>>> =
         HashMap::new();
     let mut adds: Vec<(usize, Vec<cgg_core::LocalType>)> = Vec::new();
@@ -3141,8 +3142,8 @@ fn propagate_file_types(
                     && (matches!(facts.language.as_str(), "java" | "apex")
                         || !typed_local())
                 {
-                    if let Some(path) = field_paths
-                        .get(&(enc.start_byte, format!("this.{rh}").as_str()))
+                    if let Some(path) =
+                        field_paths.get(&(enc.start_byte, format!("this.{rh}").as_str()))
                     {
                         foreign.insert(i);
                         ref_modules.insert(i, path.to_string());

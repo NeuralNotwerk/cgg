@@ -188,8 +188,8 @@ impl<'a> CsTypes<'a> {
                         // A nested class may name a member type the class
                         // around it inherits.
                         let nested = around.len() > namespace_at(f, site).len();
-                        open |= out.may_name(b)
-                            && (nested || !out.opens_outside(f, site, b));
+                        open |=
+                            out.may_name(b) && (nested || !out.opens_outside(f, site, b));
                     }
                 }
             }
@@ -295,9 +295,8 @@ impl<'a> CsTypes<'a> {
 
     /// Whether some type of the tree has the last name of `written`.
     fn may_name(&self, written: &str) -> bool {
-        dotted_name(written).is_some_and(|w| {
-            self.stems.contains(w.rsplit('.').next().unwrap_or(&w))
-        })
+        dotted_name(written)
+            .is_some_and(|w| self.stems.contains(w.rsplit('.').next().unwrap_or(&w)))
     }
 
     /// Whether `written`, a name no scope around byte `site` of `f`

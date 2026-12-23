@@ -573,7 +573,10 @@ fn a_nested_classs_member_is_not_the_outer_classs() {
     assert_eq!(es, ["f -> Sel::Null::look medium", "g -> Vec::push high"]);
     // `this->Pool::Job::run()` is the base's, not the caller's own.
     let es = edges(&[
-        ("pool.h", "class Pool { public: class Job { public: void run() {} }; };\n"),
+        (
+            "pool.h",
+            "class Pool { public: class Job { public: void run() {} }; };\n",
+        ),
         (
             "moc.cpp",
             "#include \"pool.h\"\n\

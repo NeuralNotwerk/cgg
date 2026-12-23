@@ -2713,8 +2713,7 @@ pub fn link_file_in(
             if matches!(
                 facts.language.as_str(),
                 "java" | "groovy" | "kotlin" | "csharp"
-            )
-                && !rref.weak_receiver_type
+            ) && !rref.weak_receiver_type
                 && let Some(caller) = enclosing
             {
                 let caller_qn = facts.definitions[caller].qualified_name.as_str();
