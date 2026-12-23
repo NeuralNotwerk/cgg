@@ -9525,7 +9525,8 @@ struct ClassCall<'a> {
 }
 
 impl<'a> ClassCall<'a> {
-    /// `None` when `r` is no such call. `hidden`: its receiver is a value.
+    /// `None` when `r` is no such call (`outer.new Inner()` names a member
+    /// of `outer`'s type). `hidden`: its receiver is a value.
     #[allow(clippy::too_many_arguments)]
     fn read(
         graph: &'a Graph,
@@ -9537,6 +9538,9 @@ impl<'a> ClassCall<'a> {
         members: &'a JvmMembers<'a>,
         bases_by_owner: &HashMap<(String, String), Vec<String>>,
     ) -> Option<Self> {
+        if r.dot_call {
+            return None;
+        }
         let lang = caller.language.as_str();
         let receiver = r.receiver_hint.trim();
         // Java and Kotlin record a construction as a bare call of the class,
@@ -9546,6 +9550,10 @@ impl<'a> ClassCall<'a> {
         } else {
             receiver.is_empty()
         };
+        // `Tuple(a, b)` calls a method: only `new` names a Java class.
+        if lang == "java" && construction && !r.constructs {
+            return None;
+        }
         let written = if receiver.is_empty() {
             r.name.as_str()
         } else {
@@ -9559,6 +9567,7 @@ impl<'a> ClassCall<'a> {
         // A method of that name the calling class has is what a bare call
         // means.
         if receiver.is_empty()
+            && !r.constructs
             && let Some(own) = own.map(crate::class_scope::key_stem)
             && by_owner_method
                 .get(&(lang.to_string(), own.to_string(), r.name.clone()))

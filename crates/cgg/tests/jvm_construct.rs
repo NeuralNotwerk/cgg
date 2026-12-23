@@ -258,6 +258,35 @@ fn java_constructor_forms() {
             "p.U.m -> p.C.C high",
         ],
     );
+    // A method named like a class is not its construction.
+    edges(
+        &[
+            (
+                "p/F.java",
+                "package p;\npublic class F { public static F.T T(int a) { return new T(a); }\n public static class T { public T(int a) {} } }\n",
+            ),
+            (
+                "q/U.java",
+                "package q;\nimport static p.F.T;\nclass U { void m() { T(1); }\n void n() { new T(1); } }\n",
+            ),
+        ],
+        &[
+            "p.F.T -> p.F.T.T high",
+            "q.U.m -> p.F.T high",
+            "q.U.n -> p.F.T.T high",
+        ],
+    );
+    // `outer.new Inner()` names no class of the scopes around it.
+    edges(
+        &[
+            QC,
+            (
+                "p/U.java",
+                "package p;\nclass Outer { class C { C(int a) {} } }\nclass U { void m(Outer o) { o.new C(1); } }\n",
+            ),
+        ],
+        &["p.U.m -> p.Outer.C.C high"],
+    );
     // No constructor is written: no edge, and the one record of the site.
     let bare = ("p/C.java", "package p;\nclass C { void x() {} }\n");
     let u = (

@@ -653,6 +653,12 @@ pub struct RefRecord {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub value_ref: bool,
 
+    /// Set when `name` is a class the site constructs (Java `new C(…)`,
+    /// `C::new`, `super(…)`), which a bare call of a method named like a
+    /// class (`Tuple(a, b)` through a static import) is not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub constructs: bool,
+
     /// Set when the site names a member with no argument list, in a
     /// language where that is either a value read or a call to a method
     /// declared without parameters (Scala `b.size`, a bare `helper`).
