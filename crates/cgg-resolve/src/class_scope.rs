@@ -2135,7 +2135,10 @@ impl Read {
                         Base::Class(v) => {
                             if let [k] = v.as_slice()
                                 && matches!(lang, "javascript" | "typescript")
-                                && key_stem(k) != type_stem(clean_name(w))
+                                && (key_stem(k) != type_stem(clean_name(w))
+                                    || matches!(names.singles.get(clean_name(w)),
+                                        Some(Target::Module { name: Some(n), .. })
+                                            if n != key_stem(k)))
                             {
                                 renamed.entry(facts[file].file).or_default().insert(
                                     w.trim().to_string(),
