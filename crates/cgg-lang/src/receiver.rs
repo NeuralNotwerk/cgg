@@ -462,6 +462,8 @@ fn clean_type(lang: &str, raw: &str) -> Option<String> {
             break;
         }
     }
+    // C#: `(Foo[])o` is an array, whose methods are not `Foo`'s.
+    let array = lang == "csharp" && t.trim_end_matches('?').ends_with(']');
     // Type arguments: `Foo<T>`, Scala/Go `Foo[T]`.
     if let Some(i) = t.find(['<', '[', '(', '{']) {
         t = &t[..i];
@@ -476,7 +478,7 @@ fn clean_type(lang: &str, raw: &str) -> Option<String> {
         .is_some_and(|c| c.is_alphabetic() || c == '_')
         && t.chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '$'));
-    ok.then(|| t.to_string())
+    ok.then(|| format!("{t}{}", if array { "[]" } else { "" }))
 }
 
 fn named_children<'t>(n: Node<'t>) -> impl Iterator<Item = Node<'t>> {

@@ -4646,24 +4646,28 @@ fn outside_overrides(facts: &[FileFacts], language: &str) -> HashSet<(FileId, u3
     if language != "csharp" || !own().any(|f| f.definitions.iter().any(marked)) {
         return HashSet::new();
     }
-    let hierarchy = crate::dispatch::ClassHierarchy::build(facts);
-    let declared: HashSet<(&str, &str)> = own()
-        .flat_map(|f| &f.definitions)
-        .filter_map(|d| {
-            let owner = crate::names::owner_from_qn(&d.qualified_name)?;
+    let types = crate::cs_types::CsTypes::build(facts);
+    let declared: HashSet<(String, &str)> = own()
+        .flat_map(|f| f.definitions.iter().map(move |d| (f, d)))
+        .filter_map(|(f, d)| {
+            let owner = types.owner_path(f.file, &d.qualified_name)?;
             Some((owner, d.simple_name.as_str()))
         })
         .collect();
     own()
         .flat_map(|f| f.definitions.iter().map(move |d| (f, d)))
         .filter(|(_, d)| marked(d))
-        .filter(|(_, d)| {
-            crate::names::owner_from_qn(&d.qualified_name).is_some_and(|owner| {
-                !hierarchy
-                    .ancestors(language, owner)
-                    .iter()
-                    .any(|a| declared.contains(&(a.as_str(), d.simple_name.as_str())))
-            })
+        .filter(|(f, d)| {
+            types
+                .owner_path(f.file, &d.qualified_name)
+                .is_some_and(|owner| {
+                    // A base that may be one of the tree's may declare it.
+                    !types.bases_open(&owner)
+                        && !types
+                            .ancestors(&owner)
+                            .iter()
+                            .any(|a| declared.contains(&(a.to_string(), &d.simple_name)))
+                })
         })
         .map(|(f, d)| (f.file, d.start_byte))
         .collect()

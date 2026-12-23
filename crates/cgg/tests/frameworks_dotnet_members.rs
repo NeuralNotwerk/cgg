@@ -716,9 +716,25 @@ public class VirtDer : VirtBase { public override void _Ready() { } }
 public class Foreign : Thing { public override void _Ready() { } }
 "##,
             ),
+            (
+                "godot/Own.cs",
+                r##"namespace Tools { public class Sprite { public virtual void _Ready() { } } }
+"##,
+            ),
+            (
+                "godot/S.cs",
+                r##"using Godot;
+namespace Game { public partial class Hero : Sprite { public override void _Ready() { } } }
+"##,
+            ),
         ],
         &[],
-        &["Hud._Ready", "Hud._Process", "Mesh._Ready"],
+        &[
+            "Hud._Ready",
+            "Hud._Process",
+            "Mesh._Ready",
+            "Game.Hero._Ready",
+        ],
         &[
             "Hud._Mine",
             "Loose._Ready",

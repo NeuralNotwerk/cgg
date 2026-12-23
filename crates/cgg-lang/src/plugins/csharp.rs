@@ -501,6 +501,12 @@ impl<'a> Walker<'a> {
                     let mut parts: Vec<&str> =
                         self.scope.iter().map(|s| s.name()).collect();
                     parts.push(&name);
+                    if node
+                        .children(&mut node.walk())
+                        .any(|c| c.kind() == "type_parameter_list")
+                    {
+                        self.facts.generic_types.push(parts.join("."));
+                    }
                     self.facts.classes.push(cgg_core::ClassDecl {
                         class_qn: parts.join("."),
                         base_types: bases.clone(),
@@ -1054,6 +1060,7 @@ impl<'a> Walker<'a> {
                 || c.kind() == "generic_name"
                 || c.kind() == "implicit_type"
                 || c.kind() == "nullable_type"
+                || c.kind() == "array_type"
         });
         let Some(mut type_node) = type_node else {
             return;
@@ -1105,6 +1112,21 @@ impl<'a> Walker<'a> {
                 });
                 return;
             }
+            // `var xs = new Foo[3]`: an array, whose methods are not `Foo`'s.
+            let array = declarator
+                .children(&mut declarator.walk())
+                .find(|c| c.kind() == "array_creation_expression")
+                .and_then(|a| a.child_by_field_name("type"))
+                .and_then(|t| super::field_type("csharp", self.text(t), &[]));
+            if let Some(type_name) = array {
+                self.facts.local_types.push(cgg_core::LocalType {
+                    var_name,
+                    type_name,
+                    scope_byte: node.start_byte() as u32,
+                    type_module: String::new(),
+                });
+                return;
+            }
             // `var x = new Foo(...)` — infer type from object_creation_expression
             let new_expr = declarator
                 .children(&mut declarator.walk())
@@ -1126,7 +1148,7 @@ impl<'a> Walker<'a> {
         } else {
             // Explicit type: `Service svc = ...`
             let type_name = self.text(type_node).to_string();
-            if !type_name.is_empty() && type_name.starts_with(char::is_uppercase) {
+            if type_name.starts_with(char::is_uppercase) || type_name.ends_with(']') {
                 self.facts.local_types.push(cgg_core::LocalType {
                     var_name,
                     type_name,

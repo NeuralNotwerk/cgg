@@ -127,6 +127,8 @@ pub(crate) fn field_type(
     type_params: &[String],
 ) -> Option<String> {
     let t = cgg_core::declared_type(lang, raw.trim())?.trim();
+    // C#: `Foo[]` is an array, whose methods are not `Foo`'s.
+    let array = lang == "csharp" && t.ends_with(']');
     let t = t.split(['<', '[']).next().unwrap_or(t).trim();
     let t = t.strip_prefix('\\').unwrap_or(t);
     // Java, C# and Groovy also write a type by its full path (`com.x.Foo`).
@@ -135,11 +137,14 @@ pub(crate) fn field_type(
     } else {
         t
     };
-    let ok = named.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+    let ok = named
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_uppercase() || array && c.is_ascii_lowercase())
         && t.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '\\'))
         && !type_params.iter().any(|p| p == t);
-    ok.then(|| t.to_string())
+    ok.then(|| format!("{t}{}", if array { "[]" } else { "" }))
 }
 
 /// The block the function declaration `node` sits in, when that is part of

@@ -318,27 +318,37 @@ fn a_base_the_scope_settles_is_still_reached() {
     }
 }
 
-/// `using Ext.Lib;` may or may not bring the `Widget` written: a base of
-/// unknown origin keeps its namesake, never at `high`.
+/// A base no scope declares in a file whose `using`s are all the tree's has
+/// no known origin: it keeps its namesake, never at `high`. Where a `using`
+/// opens a namespace the tree does not declare, the base is that one's.
 #[test]
 fn a_base_of_unknown_origin_is_never_high() {
-    let cs = edges(&[
-        (
-            "t/W.cs",
-            "namespace T { public class Widget { public void Draw() {} } }\n",
-        ),
-        (
-            "a/Base.cs",
-            "using Ext.Lib;\nnamespace A { public class Base : Widget {\n  \
-             void One() { base.Draw(); }\n  void Two() { Draw(); }\n} }\n",
-        ),
-        (
-            "a/U.cs",
-            "namespace A { class U { void Four(Base q) { q.Draw(); } } }\n",
-        ),
-    ]);
-    assert_eq!(cs.len(), 3, "{cs:#?}");
-    assert!(cs.iter().all(|e| e.ends_with(" medium")), "{cs:#?}");
+    let cs = |using: &str| {
+        let base = format!(
+            "{using}namespace A {{ public class Base : Widget {{\n  \
+             void One() {{ base.Draw(); }}\n  void Two() {{ Draw(); }}\n}} }}\n"
+        );
+        edges(&[
+            (
+                "t/W.cs",
+                "namespace T { public class Widget { public void Draw() {} } }\n",
+            ),
+            ("t/L.cs", "namespace Lib { public class Other { } }\n"),
+            ("a/Base.cs", &base),
+            (
+                "a/U.cs",
+                "namespace A { class U { void Four(Base q) { q.Draw(); } } }\n",
+            ),
+        ])
+    };
+    let unknown = cs("using Lib;\n");
+    assert_eq!(unknown.len(), 3, "{unknown:#?}");
+    assert!(
+        unknown.iter().all(|e| e.ends_with(" medium")),
+        "{unknown:#?}"
+    );
+    let outside = cs("using Ext.Lib;\n");
+    assert!(outside.is_empty(), "{outside:#?}");
     let cpp = edges(&[
         (
             "t/w.h",

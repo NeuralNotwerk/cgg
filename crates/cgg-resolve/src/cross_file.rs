@@ -949,6 +949,67 @@ fn qn_copies_near(
     }
 }
 
+/// The members `name` the C# type at path `ty` declares itself.
+fn cs_members(
+    graph: &Graph,
+    cs: &crate::cs_types::CsTypes<'_>,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    ty: &str,
+    name: &str,
+) -> Vec<CallableId> {
+    let bare = ty.rsplit('.').next().unwrap_or(ty);
+    by_owner_method
+        .get(&("csharp".to_string(), bare.to_string(), name.to_string()))
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|c| {
+            graph.callables.get(c).is_some_and(|n| {
+                cs.owner_path(n.file, &n.qualified_name).as_deref() == Some(ty)
+            })
+        })
+        .collect()
+}
+
+/// The member `name` the C# type at path `own` inherits, its bases read by
+/// path: the nearest one that can take the call, else the nearest. With it
+/// whether that is certain: one ancestor declares the name, and every type
+/// on the way is one the scopes settle.
+fn cs_inherited(
+    cert: &CertainCtx<'_>,
+    cs: &crate::cs_types::CsTypes<'_>,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    own: &str,
+    name: &str,
+    fit: &OverloadFit<'_>,
+) -> Option<(Vec<CallableId>, bool)> {
+    let graph = cert.graph;
+    let mut declaring: Vec<(&str, Vec<CallableId>)> = cs
+        .ancestors(own)
+        .into_iter()
+        .map(|a| (a, cs_members(graph, cs, by_owner_method, a, name)))
+        .filter(|(_, m)| !m.is_empty())
+        .collect();
+    let one = declaring.len() == 1;
+    let at = declaring
+        .iter()
+        .position(|(_, m)| fit.any_fits(graph, m))
+        .unwrap_or(0);
+    if declaring.is_empty() {
+        return None;
+    }
+    let (base, cids) = declaring.swap_remove(at);
+    let certain = one
+        && !cert.weak_receiver
+        && !cert.minified_caller()
+        && !cs.bases_open(own)
+        && cs.one_site(own)
+        && cs.one_site(base)
+        && (cids.len() == 1
+            || cert.arity_picks_overload && one_method(graph, &cids, usize::MAX));
+    Some((cids, certain))
+}
+
 /// Java/C#: a bare name is a member of the calling class or one it
 /// inherits before any static import (JLS 15.12.1) — the whole overload
 /// set, wherever in the class's files it is declared.
@@ -986,6 +1047,7 @@ fn member_of_calling_class(
     // The call's argument count and the signatures it is read against
     // (see [`OverloadFit`]).
     fit: &OverloadFit<'_>,
+    cs_types: &crate::cs_types::CsTypes<'_>,
 ) -> Option<Option<Vec<CallableId>>> {
     let (own_path, _) = crate::names::split_last_segment(caller_qn)?;
     let own = owner_from_qn(caller_qn)?;
@@ -1013,7 +1075,16 @@ fn member_of_calling_class(
     // up the chain leaves the class's own set, as before.
     let own_fits = direct.is_empty() || fit.any_fits(graph, &direct);
     let own_class = !direct.is_empty() && own_fits;
-    let found = if direct.is_empty() {
+    // C#: the bases by path, not by bare name.
+    let by_path = (lang == "csharp" && !own_class)
+        .then(|| cs_types.owner_path(caller_file, caller_qn))
+        .flatten()
+        .and_then(|p| cs_inherited(cert, cs_types, by_owner_method, &p, name, fit))
+        .filter(|(m, _)| direct.is_empty() || fit.any_fits(graph, m));
+    let path_certain = by_path.as_ref().map(|(_, certain)| *certain);
+    let found = if let Some((inherited, _)) = by_path {
+        inherited
+    } else if direct.is_empty() {
         resolve_via_bases_fitting(lang, own, name, by_owner_method, bases_by_owner, |v| {
             fit.any_fits(graph, v)
         })
@@ -1045,6 +1116,7 @@ fn member_of_calling_class(
                     cert,
                     certain,
                     &OverloadFit::NONE,
+                    cs_types,
                 );
             }
         }
@@ -1078,7 +1150,9 @@ fn member_of_calling_class(
         overrides.clear();
     }
     if overrides.is_empty() {
-        *certain = if own_class {
+        *certain = if let Some(certain) = path_certain {
+            certain
+        } else if own_class {
             cert.path(&set)
         } else {
             cert.owner_name(lang, own)
@@ -10370,7 +10444,8 @@ fn import_names_callee(paths: Option<&Vec<String>>, name: &str, qn: &str) -> boo
 /// The type a C# extension method extends, from its signature
 /// (`static Box<P> Wrap(this P _)` → `P`), bare of namespace and
 /// type arguments, and whether that type is one of the method's own type
-/// parameters (`static T Or<T>(this T x, …)` extends every type).
+/// parameters (`static T Or<T>(this T x, …)` extends every type). An array
+/// is its element's name and `[]` (`this Foo[] xs`, any rank).
 /// `None` for a method whose first parameter is not `this`.
 fn csharp_extension_target(sig: &str) -> Option<(String, bool)> {
     // The parameter list's `(`: not one inside the method's type
@@ -10392,8 +10467,9 @@ fn csharp_extension_target(sig: &str) -> Option<(String, bool)> {
         .char_indices()
         .find(|(_, c)| c.is_whitespace() || matches!(c, '<' | '[' | '?' | ',' | ')'))
         .map_or(ty.len(), |(i, _)| i);
+    let mut rest = ty[end..].trim_start();
     let ty = &ty[..end];
-    let bare = ty.rsplit('.').next().unwrap_or(ty).to_string();
+    let mut bare = ty.rsplit('.').next().unwrap_or(ty).to_string();
     if bare.is_empty() {
         return None;
     }
@@ -10405,6 +10481,17 @@ fn csharp_extension_target(sig: &str) -> Option<(String, bool)> {
                 .split(',')
                 .any(|p| p.trim() == bare)
         });
+    if rest.starts_with('<') {
+        let mut depth = 0i32;
+        let close = rest.char_indices().find(|(_, c)| {
+            depth += i32::from(*c == '<') - i32::from(*c == '>');
+            depth == 0
+        });
+        rest = close.map_or("", |(i, _)| &rest[i + 1..]);
+    }
+    if rest.trim_start_matches([' ', '?']).starts_with('[') {
+        bare.push_str("[]");
+    }
     Some((bare, generic))
 }
 
@@ -13339,6 +13426,21 @@ fn try_resolve_ref(
             }
             return None;
         }
+        // C#: the bases by path; one that could not be told leaves the
+        // chain by bare name below.
+        if lang == "csharp"
+            && let Some(path) =
+                caller_qn.and_then(|q| cs_types.owner_path(caller_file, q))
+        {
+            let fit = OverloadFit::new(lang, r.arity, signatures);
+            if let Some((cids, certain)) =
+                cs_inherited(&cert, cs_types, by_owner_method, &path, &r.name, &fit)
+                && let Some(near) = nearest_class_copies(graph, &cids, caller_file)
+            {
+                *module_certain = certain;
+                return Some(near);
+            }
+        }
         match bases_by_owner.get(&(lang.to_string(), own.to_string())) {
             Some(b) if !b.is_empty() => {
                 // QL: an unqualified `super.m()` with two bases declaring
@@ -14131,6 +14233,7 @@ fn try_resolve_ref(
             &cert,
             module_certain,
             &fit,
+            cs_types,
         )
     {
         return member;
@@ -14185,6 +14288,7 @@ fn try_resolve_ref(
                 &cert,
                 module_certain,
                 &fit,
+                cs_types,
             )
         {
             return member;
@@ -14991,24 +15095,17 @@ fn try_resolve_ref(
                 || r.receiver_hint.trim().starts_with(char::is_uppercase)
                 || r.receiver_hint.contains(['.', ':']))
             && !heads.locals.shadows_receiver_head(r))
-        .then(|| cs_types.named(caller_file, r.site_byte, caller_qn, &r.receiver_hint));
+        .then(|| cs_types.named(caller_file, r.site_byte, caller_qn, &r.receiver_hint))
+        // A receiver another file typed is what that file's scopes say.
+        .or_else(|| {
+            let path = r.receiver_module.as_deref();
+            path.filter(|_| lang == "csharp" && r.retyped_receiver)
+                .map(|p| cs_types.at_path(p))
+        });
         if let Some(crate::cs_types::Named::One { path, others }) = &cs_named {
             // Its own member, else the nearest inherited one.
-            let members = |ty: &str| -> Vec<CallableId> {
-                let bare = ty.rsplit('.').next().unwrap_or(ty);
-                by_owner_method
-                    .get(&(lang.to_string(), bare.to_string(), r.name.clone()))
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .filter(|c| {
-                        graph.callables.get(c).is_some_and(|n| {
-                            cs_types.owner_path(n.file, &n.qualified_name).as_deref()
-                                == Some(ty)
-                        })
-                    })
-                    .collect()
-            };
+            let members =
+                |ty: &str| cs_members(graph, cs_types, by_owner_method, ty, &r.name);
             // Copies of one type (a sample's per project) are several
             // files' declarations of one path: the calling file's own, or
             // the nearest; none when two are equally near.
@@ -16091,6 +16188,12 @@ fn try_resolve_ref(
             return None;
         }
 
+        // An array type (`Foo[]`, `Foo[,]?`), not an element (`xs[0]`).
+        let cs_array = lang == "csharp"
+            && rh
+                .trim_end_matches('?')
+                .strip_suffix(']')
+                .is_some_and(|t| t.trim_end_matches([',', ' ']).ends_with('['));
         // Step 4d (C#, WS8): `x.M()` on a receiver typed `T` — a variable
         // of that type, or a construction `new T()` — that neither `T`
         // nor its bases declare is an extension method: a static
@@ -16099,11 +16202,23 @@ fn try_resolve_ref(
         // every extension call it makes.
         if lang == "csharp"
             && !r.paren_less
-            && (rh.starts_with(char::is_uppercase) || r.typed_receiver)
+            && (rh.starts_with(char::is_uppercase) || r.typed_receiver || cs_array)
         {
-            let recv = rh.rsplit('.').next().unwrap_or(rh);
-            let recv = recv.split('<').next().unwrap_or(recv).trim();
-            let family = with_ancestors(lang, vec![recv.to_string()], bases_by_owner);
+            let family = if cs_array {
+                let element = rh.split(['<', '[', '?']).next().unwrap_or(rh);
+                let element = element.rsplit('.').next().unwrap_or(element).trim();
+                cgg_core::stdlib::ARRAY_CONVERSIONS_CSHARP
+                    .iter()
+                    .map(|t| t.to_string())
+                    .chain([format!("{element}[]")])
+                    .collect()
+            } else {
+                let recv = rh.rsplit('.').next().unwrap_or(rh);
+                let recv = recv.split('<').next().unwrap_or(recv).trim();
+                with_ancestors(lang, vec![recv.to_string()], bases_by_owner)
+            };
+            // `Table.rows.At(i)`: a member path whose type is not known.
+            let maybe_array = cs_array || rh.contains('.');
             if let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone())) {
                 let ext: Vec<CallableId> = cids
                     .iter()
@@ -16112,7 +16227,10 @@ fn try_resolve_ref(
                         signatures
                             .get(c)
                             .and_then(|sig| csharp_extension_target(sig))
-                            .is_some_and(|(t, generic)| generic || family.contains(&t))
+                            .is_some_and(|(t, generic)| {
+                                generic && (maybe_array || !t.ends_with("[]"))
+                                    || family.contains(&t)
+                            })
                     })
                     .collect();
                 // An extension method is called through a `using` of its
@@ -16165,6 +16283,11 @@ fn try_resolve_ref(
             {
                 return Some(lib_fns);
             }
+        }
+
+        // An array has its own members and those extensions.
+        if cs_array {
+            return None;
         }
 
         // Step 5: Trait/interface method dispatch.
@@ -23046,6 +23169,20 @@ mod tests {
             ),
             Some(("IB".to_string(), false))
         );
+        // An array is not its element: `xs.One()` on a `Foo[]` is no
+        // extension of `Foo`.
+        for (sig, want, generic) in [
+            ("static void R(this Foo[] xs)", "Foo[]", false),
+            ("static void R(this P.Foo?[]? xs)", "Foo[]", false),
+            ("static void R<T>(this T[] xs)", "T[]", true),
+            ("static void R(this byte[] xs)", "byte[]", false),
+        ] {
+            assert_eq!(
+                csharp_extension_target(sig),
+                Some((want.to_string(), generic)),
+                "{sig}"
+            );
+        }
     }
 
     fn refused(module: &str) -> UnresolvedReason {

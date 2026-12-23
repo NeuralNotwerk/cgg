@@ -2679,11 +2679,32 @@ pub fn link_file_in(
                 // nested class the member is in, neither of which the
                 // receiver calls it on; but Kotlin's `C.f()` reaches a
                 // companion object, `C.Factory.f`.
-                let jvm = matches!(facts.language.as_str(), "java" | "groovy");
+                // C# is the same: `sel.LookAt()` on a `Sel` is no member of
+                // the nested `Sel.NullSel`.
+                let owner_only =
+                    matches!(facts.language.as_str(), "java" | "groovy" | "csharp");
                 let kotlin = facts.language == "kotlin";
+                // Nor is a C++ `s.look()` a member of the nested `Sel::Null`,
+                // but `ns::Vec<T>`, written or declared, is the owner `Vec`.
+                let cpp = facts.language == "cpp";
+                let owner = |d: &DefRecord| {
+                    crate::names::split_last_segment(&d.qualified_name)
+                        .map_or(String::new(), |(o, _)| o.to_string())
+                };
+                // Beside the member of the plain `Vec`, `Vec<T>::push` is its
+                // definition outside the class, not a specialization's.
+                let primary = cpp
+                    && candidates.iter().any(|(_, d)| {
+                        !d.qualified_name.contains('<') && cpp_same_class(&owner(d), rh)
+                    });
                 candidates.retain(|(_, d)| {
-                    if jvm {
+                    if owner_only {
                         return false;
+                    }
+                    if cpp {
+                        let owner = owner(d);
+                        return cpp_same_class(&owner, rh)
+                            || primary && same_type_prefix(&owner, rh);
                     }
                     let mut segs: Vec<&str> =
                         d.qualified_name.split([':', '.']).collect();
@@ -2697,16 +2718,27 @@ pub fn link_file_in(
                     segs.contains(&rh)
                 });
             }
-            // JVM: `C.f()` in a file that declares `Outer.C` means that
+            // JVM, C#: `C.f()` in a file that declares `Outer.C` means that
             // class only inside `Outer`. Elsewhere `C` is an inherited, an
             // imported or a package's class: cross-file reads the scopes.
-            if matches!(facts.language.as_str(), "java" | "groovy" | "kotlin")
-                && !rref.weak_receiver_type
+            if matches!(
+                facts.language.as_str(),
+                "java" | "groovy" | "kotlin" | "csharp"
+            ) && !rref.weak_receiver_type
                 && let Some(caller) = enclosing
             {
                 let caller_qn = facts.definitions[caller].qualified_name.as_str();
+                // A C# record's own constructor carries the file-scoped
+                // namespace its other names leave out.
+                let ns = if facts.language == "csharp" {
+                    crate::cs_types::file_scoped_namespace(facts)
+                } else {
+                    ""
+                };
+                let bare = |qn| crate::cs_types::below_namespace(ns, qn);
+                let caller_qn = bare(caller_qn);
                 candidates.retain(|(_, d)| {
-                    crate::names::split_last_segment(&d.qualified_name)
+                    crate::names::split_last_segment(bare(&d.qualified_name))
                         .filter(|(owner, _)| {
                             owner_from_qn(&d.qualified_name) == Some(rh)
                                 && owner.ends_with(rh)
@@ -2718,6 +2750,14 @@ pub fn link_file_in(
                                 .is_some_and(|r| r.is_empty() || r.starts_with('.'))
                         })
                 });
+            }
+            // C#: the type of an inherited field is the one the file that
+            // declares it means, which cross-file looks up by its path.
+            if facts.language == "csharp"
+                && rref.retyped_receiver
+                && rref.receiver_module.is_some()
+            {
+                candidates.clear();
             }
         }
 
@@ -3424,6 +3464,19 @@ fn misparsed_scope(d: &DefRecord) -> Option<&str> {
 /// by qualified lookup through the enclosing one.
 fn without_anonymous(qn: &str) -> String {
     qn.replace("(anonymous)::", "")
+}
+
+/// Whether the C++ receiver type can be the class `owner`. An owner written
+/// with template arguments is one specialization, and takes only a receiver
+/// written with the same: `formatter<View>{}.format()` in
+/// `formatter<Uuid>::format` is not itself.
+fn cpp_same_class(owner: &str, receiver: &str) -> bool {
+    let args = |p: &str| match p.find('<') {
+        Some(i) if p.ends_with('>') => p[i..].to_string(),
+        _ => String::new(),
+    };
+    let own = args(owner);
+    (own.is_empty() || own == args(receiver)) && same_type_prefix(owner, receiver)
 }
 
 /// Whether two owner prefixes name the same type: equal, or equal once
@@ -4902,6 +4955,21 @@ mod tests {
             .map(|e| (e.site_byte, e.dst.as_u32()))
             .collect();
         assert_eq!(got, vec![(55, 2)]);
+    }
+
+    #[test]
+    fn a_cpp_receiver_type_is_a_class_by_its_path() {
+        for (owner, receiver, same) in [
+            ("detail::Vec", "lib::detail::Vec<int>", true),
+            ("(anonymous)::Vec", "Vec", true),
+            ("Sel::Null", "Sel", false),
+            ("Moc::Job", "Pool::Job", false),
+            ("fmt::formatter<Uuid>", "fmt::formatter<View>", false),
+            ("fmt::formatter<Uuid>", "fmt::formatter", false),
+            ("fmt::formatter<Uuid>", "fmt::formatter<Uuid>", true),
+        ] {
+            assert_eq!(cpp_same_class(owner, receiver), same, "{owner} {receiver}");
+        }
     }
 
     #[test]

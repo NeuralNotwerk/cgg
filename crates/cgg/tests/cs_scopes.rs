@@ -274,3 +274,201 @@ fn top_level_statements_have_a_caller() {
         assert!(!es.iter().any(|e| e.starts_with("Program.")), "{es:?}");
     }
 }
+
+/// A receiver's type owns the member itself: neither a namespace of its
+/// name nor a type around the member's class passes for it.
+#[test]
+fn an_enclosing_type_or_namespace_is_no_receiver() {
+    check(
+        &[
+            (
+                "sel.cs",
+                "namespace P.filter {\n\
+                 class Lam { void Opt(int m) { Go(filter => filter.Opt(m)); } void Go(object f) {} }\n\
+                 interface Look { int At(int i); }\n\
+                 interface Sel : Look {\n\
+                 static bool Nil(Sel sel) { return sel.At(0) == 1; }\n\
+                 class NullSel : Sel { public int At(int i) { return 1; } } } }\n",
+            ),
+            (
+                "outer.cs",
+                "namespace Q {\n\
+                 class Outer { public class Util { public static void Go() {} } }\n\
+                 class User { void M() { Util.Go(); } }\n\
+                 class Sub : Outer { void N() { Util.Go(); } } }\n",
+            ),
+            (
+                "util.cs",
+                "namespace Q { class Util { public static void Go() {} } }\n",
+            ),
+        ],
+        &[
+            "P.filter.Lam.Opt -> sel.cs:P.filter.Lam.Go high",
+            "P.filter.Sel.Nil -> sel.cs:P.filter.Look.At high",
+            "Q.User.M -> util.cs:Q.Util.Go high",
+            "Q.Sub.N -> outer.cs:Q.Outer.Util.Go high",
+        ],
+    );
+}
+
+/// An array has no member of its element type.
+#[test]
+fn an_array_is_not_its_element() {
+    check(
+        &[(
+            "a.cs",
+            "class Foo { public Foo() {} public void CopyTo() {} public void Run() {} }\n\
+             class U {\n\
+             Foo[] fs; Foo[] Ps { get; set; } Foo[][] jag; Foo one;\n\
+             void A(Foo[] xs) { xs.CopyTo(); fs.CopyTo(); this.fs.CopyTo(); Ps.CopyTo(); jag.CopyTo(); }\n\
+             void B(object q) { var m = new Foo[3]; m.CopyTo(); if (q is Foo[] w) w.CopyTo(); ((Foo[])q).CopyTo(); }\n\
+             void C(Foo[,] md) { md.CopyTo(); }\n\
+             void D(Foo[] xs) { one.CopyTo(); foreach (Foo f in xs) f.Run(); }\n\
+             }\n",
+        )],
+        &["U.D -> a.cs:Foo.Run high", "U.D -> a.cs:Foo.CopyTo high"],
+    );
+}
+
+/// The extension methods an array takes are those of its own type, of a
+/// generic array and of what it converts to.
+#[test]
+fn an_array_takes_its_own_extension_methods() {
+    check(
+        &[(
+            "a.cs",
+            "class Foo { }\n\
+             static class X {\n\
+             public static void Render(this Foo[] xs) {} public static void One(this Foo x) {}\n\
+             public static void Each<T>(this T[] x) {} public static void Seq<T>(this IEnumerable<T> x) {}\n\
+             public static void Hex(this byte[] b) {} }\n\
+             class U { Foo[] fs; Foo one; byte[] raw;\n\
+             void A() { fs.Render(); fs.Each(); fs.Seq(); raw.Hex(); raw.Seq(); one.One(); }\n\
+             void B() { fs.One(); raw.Render(); one.Render(); one.Each(); } }\n",
+        )],
+        &[
+            "U.A -> a.cs:X.Render medium",
+            "U.A -> a.cs:X.Each medium",
+            "U.A -> a.cs:X.Seq medium",
+            "U.A -> a.cs:X.Hex medium",
+            "U.A -> a.cs:X.One medium",
+        ],
+    );
+}
+
+/// An inherited field's type is read by the file that declares it.
+#[test]
+fn an_inherited_field_is_typed_by_the_file_that_declares_it() {
+    check(
+        &[
+            (
+                "a.cs",
+                "using Lib.Data;\nnamespace A { public class Base { protected Repo Repo; protected Repo Prop { get; set; } } }",
+            ),
+            (
+                "b.cs",
+                "using A; using Other;\nnamespace B { public class Kid : Base {\n\
+                 void X() { this.Repo.Find(); } void Y() { Prop.Find(); } } }",
+            ),
+            (
+                "d.cs",
+                "namespace Lib.Data { public class Repo { public void Find() {} } }",
+            ),
+            (
+                "e.cs",
+                "namespace Other { public class Repo { public void Find() {} } }",
+            ),
+        ],
+        &[
+            "B.Kid.X -> d.cs:Lib.Data.Repo.Find high",
+            "B.Kid.Y -> d.cs:Lib.Data.Repo.Find high",
+        ],
+    );
+}
+
+const KID: &str = "void X() { Go(); } void Y() { this.Go(); } void Z() { base.Go(); }";
+
+/// A bare, `this.` or `base.` call reaches the base the class's own scopes
+/// name, not another of its name.
+#[test]
+fn an_inherited_member_is_the_scoped_bases() {
+    let lib = (
+        "lib.cs",
+        "namespace Lib { public class Base { protected void Go() {} } }",
+    );
+    let zed = (
+        "zed.cs",
+        "namespace Zed { public class Base { protected void Go() {} } }",
+    );
+    let want = [
+        "App.Kid.X -> lib.cs:Lib.Base.Go high",
+        "App.Kid.Y -> lib.cs:Lib.Base.Go high",
+        "App.Kid.Z -> lib.cs:Lib.Base.Go high",
+    ];
+    for kid in [
+        format!("namespace App {{ using Lib; public class Kid : Base {{ {KID} }} }}"),
+        format!("using Lib;\nnamespace App {{ public class Kid : Base {{ {KID} }} }}"),
+    ] {
+        check(&[lib, zed, ("app.cs", &kid)], &want);
+    }
+}
+
+/// `using` of a namespace the tree does not declare gives a base no scope
+/// declares: it is not the tree's class of that name.
+#[test]
+fn a_base_of_an_outside_namespace_is_not_the_trees() {
+    let unrel = (
+        "u.cs",
+        "namespace Unrel { public class Controller { protected void Go() {} } }",
+    );
+    let kid = format!(
+        "using Vendor.Mvc;\nnamespace A {{ public class Kid : Controller {{ {KID} }} }}"
+    );
+    check(&[unrel, ("a.cs", &kid)], &[]);
+    // A nested class may name a type the class around it inherits.
+    check(
+        &[(
+            "a.cs",
+            "using Vendor.Mvc;\n\
+             namespace Q { class Big { protected class Spec { public void Ex() {} } } }\n\
+             namespace Q { class My : Big { class S : Spec { void T() { base.Ex(); } } } }",
+        )],
+        &["Q.My.S.T -> a.cs:Q.Big.Spec.Ex medium"],
+    );
+}
+
+/// The caller's own namespace hides a `using`'s type; type parameters make
+/// two types of one name.
+#[test]
+fn a_type_of_the_own_namespace_is_certain() {
+    let own = (
+        "c.cs",
+        "namespace App { public class C { public C(int x) {} } }",
+    );
+    let user = (
+        "u.cs",
+        "using Lib;\nnamespace App { class U { void X() { var c = new C(1); } } }",
+    );
+    check(
+        &[
+            own,
+            user,
+            (
+                "lib/l.cs",
+                "namespace Lib { public class C { public C(int x) {} } }",
+            ),
+        ],
+        &["App.U.X -> c.cs:App.C.C high"],
+    );
+    check(
+        &[
+            own,
+            user,
+            (
+                "lib/l.cs",
+                "namespace Lib { public class C<T> { public C(int x) {} } }",
+            ),
+        ],
+        &["App.U.X -> c.cs:App.C.C medium"],
+    );
+}

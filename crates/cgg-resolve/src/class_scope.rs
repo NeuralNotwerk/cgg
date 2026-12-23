@@ -96,6 +96,8 @@ struct FileNames {
     /// On-demand imports: dotted packages (`import a.*`, `using A;`) or
     /// modules imported whole (Dart, Solidity, Python `from m import *`).
     wildcards: Vec<String>,
+    /// C#: the namespaces the project opens in every file.
+    implicit: Vec<String>,
     /// Python `import a.b` with no alias: names reachable as `a.b.X`.
     plain_modules: Vec<String>,
     /// Dart: the libraries the file hands on (`export 'x.dart'`).
@@ -183,6 +185,7 @@ impl FileNames {
             namespaces: Vec::new(),
             singles: HashMap::new(),
             wildcards: Vec::new(),
+            implicit: f.implicit_usings.clone(),
             plain_modules: Vec::new(),
             exports: Vec::new(),
             js_exports: HashMap::new(),
@@ -1751,6 +1754,42 @@ impl Surroundings {
 const JVM: &[&str] = &["java", "kotlin", "groovy", "scala"];
 
 impl Ctx<'_> {
+    /// C#: whether the simple name `w`, which no scope of the site
+    /// declares, is a type of a namespace the file opens and the tree does
+    /// not declare (`using Microsoft.AspNetCore.Mvc;` and `: Controller`).
+    fn used_from_outside(
+        &self,
+        around: &Surroundings,
+        names: &FileNames,
+        ns: &str,
+        w: &str,
+    ) -> bool {
+        // `using Data;` in `App.Web` may mean `App.Data`.
+        let relative = |p: &str| {
+            std::iter::once(p.to_string())
+                .chain(
+                    std::iter::once(ns)
+                        .chain(enclosing(ns))
+                        .filter(|s| !s.is_empty())
+                        .map(|s| format!("{s}.{p}")),
+                )
+                .collect::<Vec<_>>()
+        };
+        let opened: Vec<Vec<String>> =
+            names.wildcards.iter().map(|p| relative(p)).collect();
+        opened
+            .iter()
+            .any(|ps| !ps.iter().any(|p| around.has_scope("csharp", p)))
+            && !opened
+                .iter()
+                .flatten()
+                .chain(&names.implicit)
+                .any(|p| self.declared(&format!("{p}.{w}")))
+            && !around
+                .aliases
+                .contains(&("csharp".to_string(), w.to_string()))
+    }
+
     /// Where `written`, a base `owner` declares, leads. `java_named` as
     /// [`Ctx::resolve`]'s `strict_java`.
     #[allow(clippy::too_many_arguments)]
@@ -1831,7 +1870,13 @@ impl Ctx<'_> {
                                 && !around.has_scope(lang, head)
                         }
                         // `Lib.T` in `App.Core` may mean `App.Lib.T`.
-                        "csharp" => !simple && !around.has_segment(lang, head),
+                        "csharp" if !simple => !around.has_segment(lang, head),
+                        // A nested class may name a member type the class
+                        // around it inherits.
+                        "csharp" => {
+                            enclosing(owner).all(|p| p.len() <= ns.len())
+                                && self.used_from_outside(around, names, ns, &w)
+                        }
                         _ => false,
                     }
             }

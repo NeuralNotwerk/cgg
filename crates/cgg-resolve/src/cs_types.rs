@@ -32,6 +32,8 @@ struct Type {
     bases: Vec<String>,
     /// A written base names some type of the tree but none in scope.
     open: bool,
+    /// A declaration has type parameters: `T<U>` is not `T`.
+    generic: bool,
 }
 
 /// What a written type name means at a site.
@@ -50,6 +52,8 @@ pub(crate) struct CsTypes<'a> {
     types: HashMap<String, Type>,
     /// Bare names some type of the tree has.
     stems: HashSet<String>,
+    /// The namespaces the tree declares, and those around them.
+    spaces: HashSet<String>,
     files: HashMap<FileId, &'a FileFacts>,
 }
 
@@ -72,15 +76,35 @@ pub(crate) fn namespace_at(f: &FileFacts, site: u32) -> &str {
         .map_or_else(|| file_scoped_namespace(f), |m| m.path.as_str())
 }
 
+/// The path `p` below the namespace `ns`, when it is written in full.
+pub(crate) fn below_namespace<'q>(ns: &str, p: &'q str) -> &'q str {
+    if ns.is_empty() {
+        return p;
+    }
+    p.strip_prefix(ns)
+        .and_then(|r| r.strip_prefix('.'))
+        .unwrap_or(p)
+}
+
 /// The whole path of the type a file spells `owner` in its qualified
 /// names. A constructor the compiler generates (`record R(int X);`) is
 /// recorded with its namespace even in a file-scoped one.
 pub(crate) fn type_path(f: &FileFacts, owner: &str) -> String {
     let ns = file_scoped_namespace(f);
-    let whole = owner
-        .strip_prefix(ns)
-        .is_some_and(|rest| rest.starts_with('.'));
-    join(if whole { "" } else { ns }, owner)
+    join(ns, below_namespace(ns, owner))
+}
+
+/// A byte of `f` in the namespace the type `path` is declared in, below its
+/// `using`s.
+fn header_site(f: &FileFacts, path: &str) -> u32 {
+    f.inline_modules
+        .iter()
+        .filter(|m| {
+            path.strip_prefix(m.path.as_str())
+                .is_some_and(|r| r.starts_with('.'))
+        })
+        .max_by_key(|m| m.path.len())
+        .map_or(u32::MAX, |m| m.end_byte - 1)
 }
 
 fn join(scope: &str, name: &str) -> String {
@@ -126,7 +150,12 @@ impl<'a> CsTypes<'a> {
         for f in facts.iter().filter(|f| f.language == "csharp") {
             out.files.insert(f.file, f);
             let ns = file_scoped_namespace(f);
+            for p in f.packages.iter().map(String::as_str).chain([ns]) {
+                out.spaces.extend(outward(p).map(str::to_string));
+            }
             let dir = f.path.parent().map(PathBuf::from).unwrap_or_default();
+            let generic: HashSet<&str> =
+                f.generic_types.iter().map(String::as_str).collect();
             for c in &f.classes {
                 let path = join(ns, &c.class_qn);
                 out.stems
@@ -134,6 +163,9 @@ impl<'a> CsTypes<'a> {
                 let sites = &mut out.types.entry(path.clone()).or_default().sites;
                 if sites.last().is_none_or(|(at, _)| *at != f.file) {
                     sites.push((f.file, dir.clone()));
+                }
+                if generic.contains(c.class_qn.as_str()) {
+                    out.types.entry(path.clone()).or_default().generic = true;
                 }
                 if !c.base_types.is_empty() {
                     raw.push((path, f, &c.base_types));
@@ -144,15 +176,7 @@ impl<'a> CsTypes<'a> {
         // inherit: those are what is being built.
         let mut bases: Vec<(String, Vec<String>, bool)> = Vec::with_capacity(raw.len());
         for (path, f, written) in raw {
-            let site = f
-                .inline_modules
-                .iter()
-                .filter(|m| {
-                    path.strip_prefix(m.path.as_str())
-                        .is_some_and(|r| r.starts_with('.'))
-                })
-                .max_by_key(|m| m.path.len())
-                .map_or(u32::MAX, |m| m.end_byte - 1);
+            let site = header_site(f, &path);
             let around = path.rsplit_once('.').map_or("", |(o, _)| o);
             let (mut to, mut open) = (Vec::new(), false);
             for b in written {
@@ -161,9 +185,11 @@ impl<'a> CsTypes<'a> {
                     Named::One { .. } => {}
                     Named::Several(_) => open = true,
                     Named::Unknown => {
-                        open |= dotted_name(b).is_some_and(|b| {
-                            out.stems.contains(b.rsplit('.').next().unwrap_or(&b))
-                        });
+                        // A nested class may name a member type the class
+                        // around it inherits.
+                        let nested = around.len() > namespace_at(f, site).len();
+                        open |=
+                            out.may_name(b) && (nested || !out.opens_outside(f, site, b));
                     }
                 }
             }
@@ -217,6 +243,76 @@ impl<'a> CsTypes<'a> {
             site
         };
         self.named_from(f, site, &around, written)
+    }
+
+    /// The path of the type a field's declarations write as `written`, each
+    /// in the class of a file: what
+    /// [`cgg_core::RefRecord::receiver_module`] carries for a receiver typed
+    /// by another file, `?` after it where the choice is not certain.
+    /// `None` when it is no one type of the tree.
+    pub(crate) fn written_type(
+        &self,
+        from: &[(FileId, &str)],
+        written: &str,
+    ) -> Option<String> {
+        if !self.may_name(written) {
+            return None;
+        }
+        let mut found: Option<String> = None;
+        for (file, owner) in from {
+            let f = self.files.get(file)?;
+            let around = type_path(f, owner);
+            let Named::One { mut path, others } =
+                self.named_from(f, header_site(f, &around), &around, written)
+            else {
+                return None;
+            };
+            if !others.is_empty() {
+                path.push('?');
+            }
+            if found.as_ref().is_some_and(|p| *p != path) {
+                return None;
+            }
+            found = Some(path);
+        }
+        found
+    }
+
+    /// The type a [`Self::written_type`] path stands for.
+    pub(crate) fn at_path(&self, path: &str) -> Named {
+        let (path, others) = match path.strip_suffix('?') {
+            Some(p) => (p, vec![String::new()]),
+            None => (path, Vec::new()),
+        };
+        match self.types.contains_key(path) {
+            true => Named::One {
+                path: path.to_string(),
+                others,
+            },
+            false => Named::Unknown,
+        }
+    }
+
+    /// Whether some type of the tree has the last name of `written`.
+    fn may_name(&self, written: &str) -> bool {
+        dotted_name(written)
+            .is_some_and(|w| self.stems.contains(w.rsplit('.').next().unwrap_or(&w)))
+    }
+
+    /// Whether `written`, a name no scope around byte `site` of `f`
+    /// declares, can be a type of a namespace opened there and not
+    /// declared in the tree.
+    fn opens_outside(&self, f: &FileFacts, site: u32, written: &str) -> bool {
+        let ns = namespace_at(f, site);
+        dotted_name(written).is_some_and(|w| !w.contains('.'))
+            && f.imports.iter().any(|i| {
+                i.kind == "using"
+                    && i.alias.is_empty()
+                    && i.scope.is_none_or(|(b, e)| b <= site && site < e)
+                    && !outward(if i.is_ambient() { "" } else { ns })
+                        .chain(std::iter::once(""))
+                        .any(|s| self.spaces.contains(&join(s, &i.path)))
+            })
     }
 
     fn named_from(&self, f: &FileFacts, site: u32, around: &str, written: &str) -> Named {
@@ -346,8 +442,20 @@ impl<'a> CsTypes<'a> {
             Some(_) => 0,
             None => return Named::Unknown,
         };
+        let path = found.remove(pick);
+        // A type of the site's own namespace declared beside the file is of
+        // the same program, and hides every `using`'s of its name: only one
+        // with other type parameters could be meant instead.
+        let generic = |p: &String| self.types.get(p).is_some_and(|t| t.generic);
+        if !ns.is_empty()
+            && path.rsplit_once('.').is_some_and(|(o, _)| o == ns)
+            && near(&path)
+            && !std::iter::once(&path).chain(&found).any(generic)
+        {
+            found.clear();
+        }
         Named::One {
-            path: found.remove(pick),
+            path,
             others: found,
         }
     }
