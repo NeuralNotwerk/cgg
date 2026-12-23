@@ -949,6 +949,67 @@ fn qn_copies_near(
     }
 }
 
+/// The members `name` the C# type at path `ty` declares itself.
+fn cs_members(
+    graph: &Graph,
+    cs: &crate::cs_types::CsTypes<'_>,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    ty: &str,
+    name: &str,
+) -> Vec<CallableId> {
+    let bare = ty.rsplit('.').next().unwrap_or(ty);
+    by_owner_method
+        .get(&("csharp".to_string(), bare.to_string(), name.to_string()))
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|c| {
+            graph.callables.get(c).is_some_and(|n| {
+                cs.owner_path(n.file, &n.qualified_name).as_deref() == Some(ty)
+            })
+        })
+        .collect()
+}
+
+/// The member `name` the C# type at path `own` inherits, its bases read by
+/// path: the nearest one that can take the call, else the nearest. With it
+/// whether that is certain: one ancestor declares the name, and every type
+/// on the way is one the scopes settle.
+fn cs_inherited(
+    cert: &CertainCtx<'_>,
+    cs: &crate::cs_types::CsTypes<'_>,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    own: &str,
+    name: &str,
+    fit: &OverloadFit<'_>,
+) -> Option<(Vec<CallableId>, bool)> {
+    let graph = cert.graph;
+    let mut declaring: Vec<(&str, Vec<CallableId>)> = cs
+        .ancestors(own)
+        .into_iter()
+        .map(|a| (a, cs_members(graph, cs, by_owner_method, a, name)))
+        .filter(|(_, m)| !m.is_empty())
+        .collect();
+    let one = declaring.len() == 1;
+    let at = declaring
+        .iter()
+        .position(|(_, m)| fit.any_fits(graph, m))
+        .unwrap_or(0);
+    if declaring.is_empty() {
+        return None;
+    }
+    let (base, cids) = declaring.swap_remove(at);
+    let certain = one
+        && !cert.weak_receiver
+        && !cert.minified_caller()
+        && !cs.bases_open(own)
+        && cs.one_site(own)
+        && cs.one_site(base)
+        && (cids.len() == 1
+            || cert.arity_picks_overload && one_method(graph, &cids, usize::MAX));
+    Some((cids, certain))
+}
+
 /// Java/C#: a bare name is a member of the calling class or one it
 /// inherits before any static import (JLS 15.12.1) — the whole overload
 /// set, wherever in the class's files it is declared.
@@ -986,6 +1047,7 @@ fn member_of_calling_class(
     // The call's argument count and the signatures it is read against
     // (see [`OverloadFit`]).
     fit: &OverloadFit<'_>,
+    cs_types: &crate::cs_types::CsTypes<'_>,
 ) -> Option<Option<Vec<CallableId>>> {
     let (own_path, _) = crate::names::split_last_segment(caller_qn)?;
     let own = owner_from_qn(caller_qn)?;
@@ -1013,7 +1075,16 @@ fn member_of_calling_class(
     // up the chain leaves the class's own set, as before.
     let own_fits = direct.is_empty() || fit.any_fits(graph, &direct);
     let own_class = !direct.is_empty() && own_fits;
-    let found = if direct.is_empty() {
+    // C#: the bases by path, not by bare name.
+    let by_path = (lang == "csharp" && !own_class)
+        .then(|| cs_types.owner_path(caller_file, caller_qn))
+        .flatten()
+        .and_then(|p| cs_inherited(cert, cs_types, by_owner_method, &p, name, fit))
+        .filter(|(m, _)| direct.is_empty() || fit.any_fits(graph, m));
+    let path_certain = by_path.as_ref().map(|(_, certain)| *certain);
+    let found = if let Some((inherited, _)) = by_path {
+        inherited
+    } else if direct.is_empty() {
         resolve_via_bases_fitting(lang, own, name, by_owner_method, bases_by_owner, |v| {
             fit.any_fits(graph, v)
         })
@@ -1045,6 +1116,7 @@ fn member_of_calling_class(
                     cert,
                     certain,
                     &OverloadFit::NONE,
+                    cs_types,
                 );
             }
         }
@@ -1078,7 +1150,9 @@ fn member_of_calling_class(
         overrides.clear();
     }
     if overrides.is_empty() {
-        *certain = if own_class {
+        *certain = if let Some(certain) = path_certain {
+            certain
+        } else if own_class {
             cert.path(&set)
         } else {
             cert.owner_name(lang, own)
@@ -13300,6 +13374,20 @@ fn try_resolve_ref(
             }
             return None;
         }
+        // C#: the bases by path; one that could not be told leaves the
+        // chain by bare name below.
+        if lang == "csharp"
+            && let Some(path) = caller_qn.and_then(|q| cs_types.owner_path(caller_file, q))
+        {
+            let fit = OverloadFit::new(lang, r.arity, signatures);
+            if let Some((cids, certain)) =
+                cs_inherited(&cert, cs_types, by_owner_method, &path, &r.name, &fit)
+                && let Some(near) = nearest_class_copies(graph, &cids, caller_file)
+            {
+                *module_certain = certain;
+                return Some(near);
+            }
+        }
         match bases_by_owner.get(&(lang.to_string(), own.to_string())) {
             Some(b) if !b.is_empty() => {
                 // QL: an unqualified `super.m()` with two bases declaring
@@ -14092,6 +14180,7 @@ fn try_resolve_ref(
             &cert,
             module_certain,
             &fit,
+            cs_types,
         )
     {
         return member;
@@ -14146,6 +14235,7 @@ fn try_resolve_ref(
                 &cert,
                 module_certain,
                 &fit,
+                cs_types,
             )
         {
             return member;
@@ -14961,21 +15051,8 @@ fn try_resolve_ref(
         });
         if let Some(crate::cs_types::Named::One { path, others }) = &cs_named {
             // Its own member, else the nearest inherited one.
-            let members = |ty: &str| -> Vec<CallableId> {
-                let bare = ty.rsplit('.').next().unwrap_or(ty);
-                by_owner_method
-                    .get(&(lang.to_string(), bare.to_string(), r.name.clone()))
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .filter(|c| {
-                        graph.callables.get(c).is_some_and(|n| {
-                            cs_types.owner_path(n.file, &n.qualified_name).as_deref()
-                                == Some(ty)
-                        })
-                    })
-                    .collect()
-            };
+            let members =
+                |ty: &str| cs_members(graph, cs_types, by_owner_method, ty, &r.name);
             // Copies of one type (a sample's per project) are several
             // files' declarations of one path: the calling file's own, or
             // the nearest; none when two are equally near.
