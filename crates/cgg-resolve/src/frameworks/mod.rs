@@ -6884,6 +6884,28 @@ fn match_registrars(
                 } else {
                     Vec::new()
                 };
+                // Of several projects' `Startup`, the one beside the call.
+                let constructs =
+                    rules::registrars_construct_types(&rule.id, &rule.language);
+                let beside = |m: &str| -> Option<CallableId> {
+                    if !constructs {
+                        return None;
+                    }
+                    let dir = |f: FileId| graph.files.get(&f)?.path.parent();
+                    let here = dir(f.file)?;
+                    let mut ids = index
+                        .by_owner_method
+                        .get(&(type_owner.clone(), m.to_string()))?
+                        .iter()
+                        .filter(|id| {
+                            graph
+                                .callables
+                                .get(*id)
+                                .is_some_and(|n| dir(n.file) == Some(here))
+                        });
+                    let one = ids.next()?;
+                    ids.next().is_none().then_some(*one)
+                };
                 let named = rule.methods.iter().map(String::as_str);
                 let named = named.chain(constructed.iter().copied()).map(|m| (m, None));
                 for (m, member) in
@@ -6891,6 +6913,7 @@ fn match_registrars(
                 {
                     let Some(target) = member
                         .or_else(|| index.by_owner_method(Some(&type_owner), m, f.file))
+                        .or_else(|| beside(m))
                         .or_else(|| {
                             // The package the object's type is written with.
                             let q = r.receiver_module.as_deref()?;
@@ -6947,9 +6970,10 @@ fn match_registrars(
                 }
                 // The host builds the class it is handed.
                 if any
-                    && rules::registrars_construct_types(&rule.id, &rule.language)
+                    && constructs
                     && let Some(node) = index
                         .by_owner_method(Some(&type_owner), &type_owner, f.file)
+                        .or_else(|| beside(&type_owner))
                         .and_then(|t| graph.callables.get(&t))
                 {
                     out.push(FrameworkEntry {

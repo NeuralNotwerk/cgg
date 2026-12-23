@@ -1022,3 +1022,52 @@ public class Fin { ~Fin() { Rel(); } void Rel() { } static Fin() { } void Zap() 
     assert!(got.contains("Fin.~Fin"), "{got:?}");
     assert!(!got.contains("Fin.Zap"), "{got:?}");
 }
+
+/// Two projects each with a `Startup`: `UseStartup<Startup>()` names the
+/// one beside it.
+#[test]
+fn a_startup_class_of_several_is_the_one_beside_the_call() {
+    let startup =
+        "namespace N;\npublic class Startup { public void Configure(object app) { } }\n";
+    let program = "using Microsoft.AspNetCore.Hosting;\nnamespace N;\n\
+                   class Program { static void Main() { b.UseStartup<Startup>(); } }\n";
+    let dir = tree(&[
+        ("one/Startup.cs", startup),
+        ("one/Program.cs", program),
+        ("two/Startup.cs", startup),
+    ]);
+    let args = ["--dead-code", "--no-graph", "--dead-code-format", "json"];
+    let doc = json(dir.path(), &args);
+    let dead: Vec<&str> = doc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["path"].as_str())
+        .collect();
+    assert_eq!(dead.len(), 1, "{dead:?}");
+    assert!(dead[0].ends_with("two/Startup.cs"), "{dead:?}");
+}
+
+/// `r.Match(methods, "/x", func(…) {…})`: the path is the route though it
+/// comes second, for a closure as for a name.
+#[test]
+fn a_gin_match_closure_is_entered_under_its_path() {
+    let dir = tree(&[
+        ("go.mod", "module ex.com/a\n\ngo 1.22\n"),
+        (
+            "a.go",
+            "package a\n\nimport \"github.com/gin-gonic/gin\"\n\n\
+             func A(r *gin.RouterGroup) {\n\
+             \tr.Match(Methods, \"/x\", func(c *gin.Context) {})\n\
+             \tr.Match([]string{\"GET\"}, \"/y\", func(c *gin.Context) {})\n}\n",
+        ),
+    ]);
+    let got: Vec<String> = entries(dir.path()).into_iter().collect();
+    assert_eq!(
+        got,
+        [
+            r#"network::gin::match("/x") -> a.handler_at_6"#,
+            r#"network::gin::match("/y") -> a.handler_at_7"#,
+        ]
+    );
+}

@@ -1255,6 +1255,11 @@ fn route_string_of(call: Node, source: &[u8]) -> Option<String> {
     Some(first)
 }
 
+/// The URL path among a call's own arguments.
+pub(crate) fn path_argument(call: Node, source: &[u8]) -> Option<String> {
+    route_string_of(call, source).filter(|p| is_url_path(p))
+}
+
 /// A string written as a URL path (`/users/{id}`), the only thing a
 /// leading method gives way to: `Route(methods: ['GET', 'POST'])` and
 /// `cors_origins="*", cors_methods=["get"]` keep their first string.
