@@ -440,6 +440,12 @@ pub(crate) struct JsWalker<'a> {
     /// span being the namespace body (or the file) the alias is declared
     /// in. A name written through the alias is written through the target.
     ns_aliases: Vec<(String, String, (usize, usize))>,
+    /// The name each function of a module-level object literal goes by, by
+    /// its start ([`super::js_objects`]).
+    object_functions: std::collections::HashMap<u32, String>,
+    /// The module-level objects the file uses as values too
+    /// ([`cgg_core::HELD_OBJECT_ATTR`]).
+    held_objects: std::collections::HashSet<String>,
 }
 
 /// TypeScript `import P = A.B;` declarations at file or namespace level
@@ -531,6 +537,8 @@ impl<'a> JsWalker<'a> {
             expando_names: std::collections::HashSet::new(),
             constructed_module_types: Vec::new(),
             ns_aliases: Vec::new(),
+            object_functions: std::collections::HashMap::new(),
+            held_objects: std::collections::HashSet::new(),
         }
     }
 
@@ -646,7 +654,10 @@ impl<'a> JsWalker<'a> {
         for m in body.named_children(&mut c) {
             match m.kind() {
                 "public_field_definition" | "field_definition" => {
-                    let Some(name) = m.child_by_field_name("name") else {
+                    let Some(name) = m
+                        .child_by_field_name("name")
+                        .or_else(|| m.child_by_field_name("property"))
+                    else {
                         continue;
                     };
                     // `producer: ak.Producer`: `type_of` drops the namespace.
@@ -784,11 +795,13 @@ impl<'a> JsWalker<'a> {
                 let span = (node.start_byte(), node.end_byte());
                 collect_ns_aliases(node, span, self.source, &mut self.ns_aliases);
             }
+            self.record_module_objects(node);
             self.record_aura_object(node);
             if self.ctx.reference_sites {
                 self.capture_value_positions(node);
             }
             self.walk_children(node);
+            self.mark_held_functions();
             self.finish_module_types();
             return;
         }
@@ -977,6 +990,9 @@ impl<'a> JsWalker<'a> {
                 // return function name() {...} OR { key: function name() {...} }
                 // OR ['$http', function Ctrl($http) {...}] (AngularJS DI)
                 self.extract_named_fn_child(node);
+                if node.kind() == "pair" {
+                    self.try_record_object_fn(node);
+                }
                 self.walk_children(node);
                 return;
             }
@@ -1611,7 +1627,12 @@ impl<'a> JsWalker<'a> {
         let Some(name_node) = node.child_by_field_name("name") else {
             return;
         };
-        let simple = self.text(name_node).to_string();
+        let named = self.object_functions.get(&(node.start_byte() as u32));
+        let simple = match named {
+            // `'save'() {}`: the key as code spells it.
+            Some(_) => super::registrar::unquote(self.text(name_node)),
+            None => self.text(name_node).to_string(),
+        };
         if simple.is_empty() {
             return;
         }
@@ -1630,16 +1651,19 @@ impl<'a> JsWalker<'a> {
         } else {
             DefVariant::InherentMethod
         };
-        // An object's method is no member of the namespace around it: it
-        // has no owner, as at module level.
-        let qn = if self.scope.len() == self.ns_depth
+        // A method of a module-level object is named by the path that calls
+        // it (`api.load`). Any other object's is no member of the namespace
+        // around it: it has no owner, as at module level.
+        let qn = if let Some(path) = named {
+            path.clone()
+        } else if self.scope.len() == self.ns_depth
             && node.parent().is_some_and(|p| p.kind() == "object")
         {
             simple.clone()
         } else {
             self.qn(&simple)
         };
-        self.record_object_member(node, &simple);
+        self.record_object_member(node, node.start_byte(), &simple);
         let (sl, el) = line_range(node);
         let preceding = super::attrs::collect_with_preceding_start(node, self.source);
         self.facts.definitions.push(DefRecord {
@@ -1670,7 +1694,8 @@ impl<'a> JsWalker<'a> {
     /// members by their place in an options object
     /// (`rules::OBJECT_MEMBERS`): Vue's `methods: { save() {} }`, a menu
     /// item's `{ label, click() {} }`. See [`crate::OBJECT_MEMBER_KIND`].
-    fn record_object_member(&mut self, method: Node, name: &str) {
+    /// `method` is the property, `start` the start of its function.
+    fn record_object_member(&mut self, method: Node, start: usize, name: &str) {
         // As many objects as `computed: { total: { get() {} } }` needs.
         const LEVELS: usize = 3;
         let Some(mut obj) = method.parent().filter(|p| p.kind() == "object") else {
@@ -1747,8 +1772,105 @@ impl<'a> JsWalker<'a> {
             kind: crate::OBJECT_MEMBER_KIND.to_string(),
             name: name.to_string(),
             site_line: (method.start_position().row as u32) + 1,
-            site_byte: method.start_byte() as u32,
+            site_byte: start as u32,
             detail: detail.join("\n"),
+        });
+    }
+
+    /// The file's module-level object literals ([`super::js_objects`]). A
+    /// minified file gets no scope evidence, so none of its own.
+    fn record_module_objects(&mut self, program: Node) {
+        if crate::longest_line_bytes(self.source) > crate::MINIFIED_LINE_BYTES {
+            return;
+        }
+        let found = super::js_objects::collect(program, self.source);
+        self.held_objects = found.held;
+        self.facts.js_objects = found.objects;
+        self.object_functions = found.names;
+        // `const api = module.exports = { … }`.
+        for (name, at) in found.exported {
+            self.facts.imports.push(ImportRecord {
+                scope: None,
+                kind: "local-export".into(),
+                path: String::new(),
+                alias: format!("{name} as default"),
+                site_line: self.source[..at as usize]
+                    .iter()
+                    .filter(|b| **b == b'\n')
+                    .count() as u32
+                    + 1,
+                site_byte: at,
+            });
+        }
+    }
+
+    /// [`cgg_core::HELD_OBJECT_ATTR`] on the functions of the objects the
+    /// file uses as values.
+    fn mark_held_functions(&mut self) {
+        if self.held_objects.is_empty() {
+            return;
+        }
+        let starts: std::collections::HashSet<u32> = self
+            .facts
+            .js_objects
+            .iter()
+            .filter(|o| {
+                let root = o.path.split('.').next().unwrap_or("");
+                self.held_objects.contains(root)
+            })
+            .flat_map(|o| &o.members)
+            .filter_map(|m| match m.value {
+                cgg_core::JsMemberValue::Function { start, .. } => Some(start),
+                _ => None,
+            })
+            .collect();
+        for d in &mut self.facts.definitions {
+            if starts.contains(&d.start_byte) {
+                d.attributes.push(cgg_core::HELD_OBJECT_ATTR.to_string());
+            }
+        }
+    }
+
+    /// `save: () => {…}`, `del: function () {…}` in a module-level object
+    /// literal: a function its key names, as `save() {…}` is. A function
+    /// with a name of its own is recorded under that
+    /// ([`Self::extract_named_fn_child`]). The definition is the function,
+    /// not the property, so that a pass minting a handler for the same body
+    /// finds it.
+    fn try_record_object_fn(&mut self, pair: Node) {
+        let Some(value) = pair.child_by_field_name("value") else {
+            return;
+        };
+        let start = value.start_byte() as u32;
+        let Some(path) = self.object_functions.get(&start).cloned() else {
+            return;
+        };
+        if !super::js_objects::is_function(value.kind())
+            || (value.kind() != "generator_function"
+                && value.child_by_field_name("name").is_some())
+        {
+            return;
+        }
+        let simple = pair
+            .child_by_field_name("key")
+            .map(|k| super::registrar::unquote(self.text(k)))
+            .unwrap_or_default();
+        self.record_object_member(pair, value.start_byte(), &simple);
+        let (sl, el) = line_range(value);
+        let preceding = super::attrs::collect_with_preceding_start(pair, self.source);
+        self.facts.definitions.push(DefRecord {
+            simple_name: simple,
+            qualified_name: path,
+            variant: DefVariant::InherentMethod,
+            start_line: sl,
+            end_line: el,
+            start_byte: start,
+            end_byte: value.end_byte() as u32,
+            signature_hint: super::extract_signature(self.text(pair)),
+            attributes: preceding.0,
+            decl_start: preceding.1,
+            declared_return: self.return_annotation(value),
+            ..Default::default()
         });
     }
 
@@ -2112,9 +2234,20 @@ impl<'a> JsWalker<'a> {
                                 names.push(self.text(prop).to_string());
                             }
                             "pair_pattern" => {
-                                if let Some(v) = prop.child_by_field_name("value") {
-                                    names.push(self.text(v).to_string());
-                                }
+                                let Some(v) = prop.child_by_field_name("value") else {
+                                    continue;
+                                };
+                                let local = self.text(v);
+                                // `{ save: store }`: as an ES import
+                                // writes it.
+                                let key = prop.child_by_field_name("key").filter(|k| {
+                                    k.kind() == "property_identifier"
+                                        && v.kind() == "identifier"
+                                });
+                                names.push(match key {
+                                    Some(k) => format!("{} as {local}", self.text(k)),
+                                    None => local.to_string(),
+                                });
                             }
                             _ => {}
                         }
@@ -3628,7 +3761,8 @@ class Service {
     }
 
     // WS22 gap 8: a class field holding a function is a method of the
-    // class; a field holding data, and an object-literal property, are not.
+    // class; a field holding data is not. A function of a module-level object
+    // literal goes by the object's name.
     #[test]
     fn class_field_functions_are_methods() {
         let f = extract(
@@ -3656,10 +3790,10 @@ class Service {
             "{got:?}"
         );
         assert!(
-            !got.iter()
-                .any(|g| g.0 == "P.state" || g.0.ends_with(".h") || g.0 == "h"),
+            !got.iter().any(|g| g.0 == "P.state" || g.0 == "h"),
             "{got:?}"
         );
+        assert!(got.iter().any(|g| g.0 == "o.h"), "{got:?}");
     }
 
     fn extract_test_file(src: &str, test_file: bool) -> FileFacts {

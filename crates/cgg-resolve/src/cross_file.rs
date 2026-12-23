@@ -1966,12 +1966,27 @@ pub fn resolve(
         .iter()
         .flat_map(|f| f.local_functions.keys().map(|&at| (f.file, at)))
         .collect();
+    // The functions of JS/TS module-level object literals (`js_objects`):
+    // the object is no type a receiver may have, and one written as a
+    // property's value is no candidate by name alone.
+    let object_functions: HashMap<(FileId, u32), bool> = facts
+        .iter()
+        .flat_map(|f| {
+            crate::js_objects::reached_by_path(f).map(|(at, path)| ((f.file, at), path))
+        })
+        .collect();
     for c in graph.callables.values() {
         // Named only inside the function around it, which intra-file
         // linking settles, never by its enclosing type or its bare name.
         if local_fns.contains(&(c.file, c.start_byte))
             || c.attributes.iter().any(|a| a == cgg_core::NESTED_FN_ATTR)
         {
+            continue;
+        }
+        let object_function = object_functions.get(&(c.file, c.start_byte)).copied();
+        // `module.exports = { save: () => {…} }`: `save` is the module's
+        // name for it, which the module lookup reads.
+        if object_function == Some(true) && c.qualified_name == c.simple_name {
             continue;
         }
         let key = (c.language.clone(), c.qualified_name.clone());
@@ -2003,7 +2018,7 @@ pub fn resolve(
         // A template's view class (JSP, Razor, HAML) is reached through
         // the class or by dispatch, never by name alone.
         let view_member = cgg_core::is_view_member(&c.language, &c.qualified_name);
-        if !macro_generated && !letfn && !view_member {
+        if !macro_generated && !letfn && !view_member && object_function != Some(true) {
             by_simple
                 .entry((c.language.clone(), c.simple_name.clone()))
                 .or_default()
@@ -2018,7 +2033,9 @@ pub fn resolve(
                 .push(c.id);
             kotlin_ext_ids.insert(c.id);
         }
-        if let Some(owner) = owner_from_qn(&c.qualified_name) {
+        if object_function.is_none()
+            && let Some(owner) = owner_from_qn(&c.qualified_name)
+        {
             let key = (c.language.clone(), owner.to_string(), c.simple_name.clone());
             let base = owner.split('<').next().unwrap_or(owner).trim();
             if base != owner
@@ -5686,7 +5703,17 @@ pub fn resolve(
                                     )
                             })
                     });
-                let settled_doubt = facts.ns_calls.get(&ri).is_some_and(|c| c.doubtful);
+                let settled_doubt = facts.ns_calls.get(&ri).is_some_and(|c| c.doubtful)
+                    // A function of a JS/TS object literal, called through
+                    // no import and not settled in its own file
+                    // (`js_objects`): found by the object's name alone.
+                    || matches!(lang.as_str(), "javascript" | "typescript")
+                        && !facts.ns_calls.contains_key(&ri)
+                        && !file_mods.binds_js(r.receiver_hint.trim(), &r.name)
+                        && resolved
+                            .iter()
+                            .flatten()
+                            .any(|c| modix.js_object_function(*c));
                 let confidence = match &resolved {
                     _ if guessed => Confidence::Low,
                     _ if untyped_fallback || crate_narrowed || settled_doubt => {

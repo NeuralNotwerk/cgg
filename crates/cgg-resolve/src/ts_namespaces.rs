@@ -63,7 +63,7 @@ struct Index<'a> {
 }
 
 /// A file's calls being settled.
-struct FileView<'a> {
+pub(crate) struct FileView<'a> {
     file: usize,
     hiding: HashMap<&'a str, Vec<Hides>>,
 }
@@ -85,7 +85,7 @@ fn package_of(f: &FileFacts) -> &str {
         .map_or("", |i| i.alias.as_str())
 }
 
-fn plain_ident(s: &str) -> bool {
+pub(crate) fn plain_ident(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with(|c: char| c.is_ascii_digit())
         && s.chars()
@@ -101,7 +101,7 @@ fn join(path: &str, name: &str) -> String {
 }
 
 /// Whether an import of the file binds `name`.
-fn imports_name(f: &FileFacts, name: &str) -> bool {
+pub(crate) fn imports_name(f: &FileFacts, name: &str) -> bool {
     f.imports.iter().any(|i| {
         matches!(i.kind.as_str(), "import" | "from-import")
             && i.alias.split(',').any(|item| {
@@ -119,11 +119,35 @@ fn is_function(d: &DefRecord) -> bool {
     )
 }
 
-impl FileView<'_> {
+impl<'a> FileView<'a> {
+    pub(crate) fn of(facts: &'a [FileFacts], file: usize) -> Self {
+        let mut hiding: HashMap<&'a str, Vec<Hides>> = HashMap::new();
+        for h in &facts[file].ts_hiding {
+            hiding.entry(h.name.as_str()).or_default().push(Hides {
+                start: h.start_byte,
+                end: h.end_byte,
+                names_type: h.names_type,
+                outer: None,
+            });
+        }
+        for v in hiding.values_mut() {
+            v.sort_by_key(|h| (h.start, std::cmp::Reverse(h.end)));
+            let mut open: Vec<usize> = Vec::new();
+            for i in 0..v.len() {
+                while open.last().is_some_and(|&o| v[o].end <= v[i].start) {
+                    open.pop();
+                }
+                v[i].outer = open.last().copied();
+                open.push(i);
+            }
+        }
+        FileView { file, hiding }
+    }
+
     /// Whether a parameter, a local or a nested declaration hides `name` at
     /// `site` from the scopes of the file and its namespaces, none of which
     /// is inside a function. As a type, only one that names a type does.
-    fn hidden(&self, name: &str, site: u32, as_type: bool) -> bool {
+    pub(crate) fn hidden(&self, name: &str, site: u32, as_type: bool) -> bool {
         let Some(v) = self.hiding.get(name) else {
             return false;
         };
@@ -263,27 +287,7 @@ impl<'a> Index<'a> {
     }
 
     fn view(&self, file: usize) -> FileView<'a> {
-        let mut hiding: HashMap<&'a str, Vec<Hides>> = HashMap::new();
-        for h in &self.facts[file].ts_hiding {
-            hiding.entry(h.name.as_str()).or_default().push(Hides {
-                start: h.start_byte,
-                end: h.end_byte,
-                names_type: h.names_type,
-                outer: None,
-            });
-        }
-        for v in hiding.values_mut() {
-            v.sort_by_key(|h| (h.start, std::cmp::Reverse(h.end)));
-            let mut open: Vec<usize> = Vec::new();
-            for i in 0..v.len() {
-                while open.last().is_some_and(|&o| v[o].end <= v[i].start) {
-                    open.pop();
-                }
-                v[i].outer = open.last().copied();
-                open.push(i);
-            }
-        }
-        FileView { file, hiding }
+        FileView::of(self.facts, file)
     }
 
     fn blocks_of<'s>(&'s self, space: Space<'a>, path: &'s str) -> &'s [Block] {

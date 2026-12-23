@@ -1505,6 +1505,10 @@ pub fn link_file_in(
             defs_at.entry(d.start_byte).or_default().push(i as u32);
         }
     }
+    let object_functions: std::collections::HashSet<u32> =
+        crate::js_objects::functions(facts)
+            .map(|(start, _)| start)
+            .collect();
     // Call sites by callee name, sorted by byte: what a local's
     // initializer calls (WS33).
     let mut calls_named: std::collections::HashMap<&str, Vec<u32>> =
@@ -2962,6 +2966,15 @@ pub fn link_file_in(
             member_doubt = facts.ns_calls.get(&ri).is_some_and(|ns| ns.doubtful);
             dispatch_guess = false;
             methods_out_of_scope = 0;
+        } else if !object_functions.is_empty()
+            && candidates
+                .iter()
+                .any(|(_, d)| object_functions.contains(&d.start_byte))
+        {
+            // A function of an object literal found by name alone
+            // (`js_objects`): the object is hidden here, or the key may
+            // hold another by now.
+            member_doubt = true;
         }
         match candidates.as_slice() {
             [] => {

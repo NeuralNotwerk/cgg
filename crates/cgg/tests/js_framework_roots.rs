@@ -202,8 +202,13 @@ fn vue_component_members_and_router_guards_are_live() {
          const plain = { beforeEnter() {} };\n",
     );
     let d = dead(tmp.path());
-    assert!(d.contains("looksLike") && d.contains("unused"), "{d:?}");
-    assert_eq!(d.iter().filter(|x| *x != "beforeEnter").count(), 2, "{d:?}");
+    assert!(d.contains("api.methods.looksLike"), "{d:?}");
+    assert!(d.contains("unused"), "{d:?}");
+    assert_eq!(
+        d.iter().filter(|x| *x != "plain.beforeEnter").count(),
+        2,
+        "{d:?}"
+    );
     let e = entries(tmp.path());
     assert!(
         e.iter()
@@ -284,7 +289,7 @@ fn react_router_objects_and_route_modules() {
     assert_eq!(e.len(), 7, "{e:?}");
     let d = dead(tmp.path());
     assert!(d.contains("helper"), "{d:?}");
-    assert!(d.contains("loader"), "a `loader` of no route: {d:?}");
+    assert!(d.contains("cfg.loader"), "a `loader` of no route: {d:?}");
     assert!(!d.contains("action"), "{d:?}");
 }
 
@@ -308,7 +313,7 @@ fn file_convention_exports_of_remix_sveltekit_and_nuxt() {
     w(
         "sk/src/routes/login/+page.server.ts",
         "import { fail } from '@sveltejs/kit';\n\
-         export const actions = { default() { return 1; }, async register(e) {} } satisfies Actions;\n\
+         export const actions = { default() { return 1; }, async register(e) {}, drop: async () => {} } satisfies Actions;\n\
          const other = { actions: { no2() {} } };\n",
     );
     w(
@@ -332,8 +337,9 @@ fn file_convention_exports_of_remix_sveltekit_and_nuxt() {
         ("remix::/", "Root"),
         ("remix::/", "handleRequest"),
         ("remix::handleError /", "handleError"),
-        ("sveltekit::POST /login", "default"),
-        ("sveltekit::POST /login?/register", "register"),
+        ("sveltekit::POST /login", "actions.default"),
+        ("sveltekit::POST /login?/register", "actions.register"),
+        ("sveltekit::POST /login?/drop", "actions.drop"),
     ] {
         assert!(has(&e, &format!("network::{n}"), t), "{n} -> {t}: {e:?}");
     }
@@ -341,7 +347,10 @@ fn file_convention_exports_of_remix_sveltekit_and_nuxt() {
         assert!(e.iter().any(|(_, x)| x == t), "{t}: {e:?}");
     }
     let d = dead(tmp.path());
-    assert_eq!(d, BTreeSet::from(["no".to_string(), "no2".to_string()]));
+    assert_eq!(
+        d,
+        BTreeSet::from(["no".to_string(), "other.actions.no2".to_string()])
+    );
 }
 
 #[test]
@@ -432,7 +441,10 @@ fn electron_main_process_events_and_menus() {
         "{e:?}"
     );
     let d = dead(tmp.path());
-    assert!(d.contains("click"), "the `click` of no menu item: {d:?}");
+    assert!(
+        d.contains("notMenu.click"),
+        "the `click` of no menu item: {d:?}"
+    );
 }
 
 #[test]

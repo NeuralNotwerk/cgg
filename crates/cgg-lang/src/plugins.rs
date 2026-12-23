@@ -38,6 +38,7 @@ pub use java_lombok::{
 };
 pub(crate) mod angular;
 pub mod javascript;
+mod js_objects;
 pub mod julia;
 pub mod kivy;
 pub mod kotlin;

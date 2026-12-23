@@ -266,6 +266,11 @@ Compatibility).
 
 ### Changed
 
+- **Dead code: a function of an object its file also uses as a value**
+  (`register(options)`, `api[key]`, `export default {…}`) is reported at `low`,
+  with the evidence `held-by-passed-object`. What such functions, and object
+  members written as arrows or `function`s, call is not reported dead because of
+  them.
 - **A bare call in C++ follows unqualified lookup.** The members of the
   caller's class come first, then those of its in-tree bases, then the
   functions of the innermost enclosing namespace; what those hide is no
@@ -318,6 +323,26 @@ Compatibility).
 
 ### Fixed
 
+- **Calls through a JavaScript or TypeScript object namespace resolve.** With
+  `const api = { load() {…}, save: () => {…}, del: function () {…}, dep }` at
+  module level, `api.save()` and `api.del()` were filed as external calls and
+  what their bodies call had no caller; `api.load()` and `api.dep()` were
+  by-name guesses. Every function the object holds is now a callable, and a call
+  through the object is `high`: in the same file, through `import { api }`,
+  `import * as ns`, a default export, and `module.exports`/`exports`, nested
+  objects and names held under a key (`fixtures: utils.fixtures`) included. It
+  is `medium` when something may have replaced the function: the binding or the
+  key is assigned again, a spread or a computed key comes after it, or the
+  object goes to `Object.assign`.
+- **`const { save: store } = require('./a')` keeps the name it imports.** Calls
+  through the renamed local had no edge.
+- **`const { load } = this; load()` binds the method** in JS and TS; it was
+  refused as `shadowed-by-local`.
+- **A JavaScript class field `a = new A()` is typed**, as it is in TypeScript.
+- **`__mocks__/<package>` no longer answers for the package outside tests.**
+  A production `import { Freeze } from 'react-freeze'` was bound at `high` to
+  the Jest mock of that name.
+- **SvelteKit form `actions` written as arrow functions are entry points.**
 - **Types and scopes, several languages.**
   - A local is no longer typed by another function's local of the same name
     (#44). In Java, Python, Groovy, C# and Kotlin the file's last
@@ -765,8 +790,8 @@ Compatibility).
   - **TypeScript namespaces**: callables inside a `namespace` are named by
     their path, `A.B.f`, `A.B.C.m` and `A.B.C.constructor`, where they were
     `f`, `C.m` and `C.constructor`. `--filter 'f$'` still matches; `'^f$'`
-    needs `'^A\.B\.f$'`. Methods of an object literal keep their bare name,
-    and `declare module 'lib'` adds nothing.
+    needs `'^A\.B\.f$'`.
+    `declare module 'lib'` adds nothing.
   - **Callbacks that start on one line**: two or more minted closures on a
     line are `handler_at_<line>_<col>` (1-based byte column); they shared
     one name before. A closure alone on its line keeps `handler_at_<line>`.
@@ -796,6 +821,15 @@ Compatibility).
     a package body is `my_pkg.tick`. The edge between them now runs from the
     entity to the architecture.
   - **Fortran**: units after an `end module` lose the wrong module prefix.
+  - **JavaScript and TypeScript objects**: functions of a module-level object
+    are named by their path, `api.load`, where a shorthand method was `load`
+    and a GraphQL resolver written as an arrow was `handler_at_<line>` (now
+    `resolvers.Query.books`). Functions of the object that is itself the
+    module's export (`module.exports = {…}`, `export default {…}`) and
+    functions with a name of their own keep the bare name. Object literals
+    written in a function, passed to a call or returned are read as before.
+    Each arrow function or `function` in such an object is a new node: the
+    largest case measured went from 69,129 to 80,930 callables.
 - **Entry nodes with new names or rules.**
   - A route under one of the prefixes now read, a router's own included, is
     named by its full mount path: `get("/api/v1/users")` where it was

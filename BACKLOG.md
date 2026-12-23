@@ -51,17 +51,15 @@ Nix, Starlark, Fortran, VHDL/Verilog, Apex, QL, Lean, Kivy, Assembly.
 
 ### P0: wrong or silently missing edges in common code, and safety
 
-- JS/TS: Calls through a JS object namespace resolve nothing. Its arrow and
-  `function` members are no nodes, so their calls have no caller and calls
-  to them are filed as external
+None. 0.22.0 fixed the items listed here for 0.21.0, and the one its round
+found; what is left of the C++ construction item is P1.
 
 ### P1: other core bugs, popular frameworks, wrong opt-in facts
 
 #### Core resolution, T1 and T2
 
-- JS/TS: Plain JavaScript fields are untyped; `const { load } = this;
-  load()` is refused as `shadowed-by-local`; A capitalised value is not
-  typed
+- JS/TS: A plain JavaScript field assigned in the constructor is untyped;
+  A capitalised value is not typed
 - Java: A static call binds an unrelated nested namesake (a wrong `high`)
 - Python: Python dicts of objects still unread; The Python call-operator
   lookup reads types file-wide
@@ -831,24 +829,37 @@ Left for later releases:
   Encore, Moleculer, Vercel/Netlify/SST handler files.
 - **BeeAI, Ax, xmcp, Raycast AI tools.** Add rows; xmcp and Raycast need the
   path matcher for `src/tools/*.ts`; add each to `CHANNEL_SERVERS` mcp.
-- **Calls through a JS object namespace resolve nothing.** In
-  `const zed = { f() {}, g: function () {}, h: () => {} }`, `zed.f()` stays
-  unresolved in the same file and is `medium` through an import: `f` is a
-  callable with no owner. `g` and `h` are no callables at all: `zed.g()` is
-  filed as an external call, and what their bodies call has no caller.
-  Record the object a function is written in when it is a module-level
-  `const` never reassigned, and bind `zed.f()`. (JS and TS fixtures,
-  2026-12-23.)
-- **Plain JavaScript fields are untyped.** `this.a = new A()` in a
-  constructor or `a = new A()` in a class body types neither `this.a.run()`
-  nor a copy of it (`medium` fan-out); the same source is `high` as
-  TypeScript.
-- **`const { load } = this; load()` is refused as `shadowed-by-local`** in
-  JS/TS, while `const load = this.load; load()` binds the member.
+- **JS objects reached another way stay by-name or unresolved.**
+  `const { list } = nest.users; list()` is refused as `shadowed-by-local`;
+  `require('./m').api.save()` in one expression has no edge; a member that
+  comes only from a spread (`{ ...base }`, `x.shared()`) is a `medium` guess.
+- **Functions nested in the module's own export are no callables.** In
+  `module.exports = { api: { save: () => {…} } }` only names and objects are
+  read, because the same shape holds a framework's options (`methods`,
+  `computed`). Shorthand methods there are callables as before.
+- **Function values held in another language's namespace are no
+  callables** (fixtures, 2026-12-23; Lua tables and Python class attributes
+  already work, apart from Lua's `M = { g = dep }; M.g()`). Kotlin
+  `object Api { val save = { … } }`, Scala `object Api { val save = () => … }`,
+  Swift `enum Api { static let save = { … } }` and a Go struct literal's
+  `Save: func() {…}`: no node, no edge from `Api.save()`, and the calls in the
+  body have no caller. Python `Api.alias = dep`, `SimpleNamespace(load=dep)` and
+  `{"load": dep}["load"]()` make no edge.
+- **A plain JavaScript field assigned in the constructor is untyped.**
+  `this.a = new A()` leaves `this.a.run()` a `medium` fan-out (`a = new A()`
+  in the class body is typed). Typing it was tried and taken out: a typed
+  receiver whose class lacks the member gets no by-name fallback, and true
+  edges went where the class comes from a function-local `require`, a
+  bundler's `x.default`, or gets its methods from other files through its
+  prototype (191 more edges lost over four of 18 repos). It needs the class
+  resolved first and the hint dropped when it is not found.
 - **A capitalised value is not typed.** `function g(Q: Other) { Q.f() }`
   stays unresolved in JS/TS (`q: Other` binds): the propagator takes a
   capitalised receiver for a type. Done only where the name also names a
   TypeScript namespace; `FileFacts::ts_hiding` tells the two apart.
+- **A Rust function passed by its path to another crate's caller has
+  no edge.** `.for_each(cgg_resolve::js_objects::settle)` in `cgg` leaves
+  `settle` an unreferenced `medium` finding (cgg on itself, 2026-12-23).
 - **A class static is reached through a value that hides the class.**
   `class N { static f() {} }` nested in one function is bound at `high` by
   `N.f()` in another whose parameter is `N` (JS/TS).
