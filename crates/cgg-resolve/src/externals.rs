@@ -33,6 +33,7 @@ use cgg_core::{FileFacts, RefRecord};
 
 use crate::heads::{FileHeads, WorkspaceVocab};
 
+mod classes;
 mod ffi;
 mod handles;
 mod imported;
@@ -731,6 +732,11 @@ struct FileCtx<'a> {
     /// still reaches this view ([`Pass::narrow`]): the one wildcard the
     /// view sees is no evidence that it supplies a name nothing binds.
     narrowed: bool,
+    /// Java: the packages imported whole (`import java.sql.*;`), which
+    /// supply types no import names, and whether the tree is known to
+    /// declare such a type itself.
+    type_wildcards: Vec<(String, Class)>,
+    tree_types: Option<&'a HashSet<String>>,
     imports: Vec<ClassifiedImport>,
     /// Third-party C-family headers: (library, header).
     c_headers: Vec<String>,
@@ -767,6 +773,45 @@ struct FileCtx<'a> {
     /// a as b`, `import { a as b } from 'm'`, Dart `show a`): the local
     /// name → the name the module exports it under (`b` → `a`).
     members: HashMap<String, String>,
+}
+
+impl FileCtx<'_> {
+    /// Java: the package a whole-package import supplies the type `name`
+    /// from, nothing nearer declaring it: the imported JDK package that
+    /// declares it (two declaring it would not compile), or the only
+    /// imported package that may, when every other is a JDK package that
+    /// does not and `java.lang` does not either.
+    fn wildcard_type(&self, name: &str) -> Option<(String, Class)> {
+        if self.type_wildcards.is_empty()
+            || !name.starts_with(char::is_uppercase)
+            // A one-letter name is a type parameter.
+            || name.chars().count() < 2
+            || self.tree_types.is_none_or(|t| t.contains(name))
+        {
+            return None;
+        }
+        let declares = |p: &str| stdlib::java_package_declares(p, name);
+        let known: Vec<_> = self
+            .type_wildcards
+            .iter()
+            .filter(|(p, _)| declares(p) == Some(true))
+            .collect();
+        if let [(p, class)] = known.as_slice() {
+            return Some((p.clone(), *class));
+        }
+        if !known.is_empty() || declares("java.lang") == Some(true) {
+            return None;
+        }
+        let open: Vec<_> = self
+            .type_wildcards
+            .iter()
+            .filter(|(p, _)| declares(p).is_none())
+            .collect();
+        match open.as_slice() {
+            [(p, class)] if *class != Class::Internal => Some((p.clone(), *class)),
+            _ => None,
+        }
+    }
 }
 
 struct Pass {
@@ -970,7 +1015,7 @@ impl Pass {
     /// the same name (the innermost scope first). `None` reads every
     /// import, as the file's import inventory does.
     fn file_ctx<'a>(
-        &self,
+        &'a self,
         facts: &'a FileFacts,
         visible: Option<&[usize]>,
     ) -> FileCtx<'a> {
@@ -1025,6 +1070,8 @@ impl Pass {
             binds: HashMap::new(),
             wildcards: BTreeSet::new(),
             narrowed: false,
+            type_wildcards: Vec::new(),
+            tree_types: (lang == "java").then(|| self.tree.declared.get(lang)).flatten(),
             imports: Vec::new(),
             c_headers: Vec::new(),
             default_imports: HashSet::new(),
@@ -1332,6 +1379,11 @@ impl Pass {
                             && local_alias.starts_with(char::is_lowercase)
                             && module.rsplit('.').next() == Some(local_alias.as_str())
                         {
+                            if lang == "java"
+                                && !ctx.type_wildcards.iter().any(|(m, _)| *m == module)
+                            {
+                                ctx.type_wildcards.push((module, class));
+                            }
                             continue;
                         }
                         if ns_alias {
@@ -1967,6 +2019,7 @@ impl Pass {
                     && receivers::chain_leaves_library(
                         lang,
                         &library_of(lang, &b.module, b.class),
+                        &b.module,
                         &qual,
                         &name,
                         b.module_binding,
@@ -2215,6 +2268,17 @@ impl Pass {
             && !qual.is_empty()
             && let Some(rv) = recv
             && let Some(o) = rv.site_origin(ctx, c, r, &qual, true)
+        {
+            followed = Some(o.path);
+            found = Some((o.kind, o.library, o.module, o.evidence));
+        }
+        // Java: a bare call of a method the enclosing class inherits from
+        // a library (`refresh()` in a class extending one of its types).
+        if found.is_none()
+            && qual.is_empty()
+            && lang == "java"
+            && !ctx.binds.contains_key(name.as_str())
+            && let Some(o) = recv.and_then(|rv| rv.bare_origin(c))
         {
             followed = Some(o.path);
             found = Some((o.kind, o.library, o.module, o.evidence));

@@ -8047,6 +8047,39 @@ fn extract_return_type<'a>(lang: &str, sig: &'a str) -> Option<&'a str> {
     None
 }
 
+/// The return type a Python, JavaScript/TypeScript or Java signature
+/// declares, as written, qualifier and type arguments included
+/// (`httpx.Client`, `Hub<T>`); `None` for a type parameter of the
+/// callable's own.
+pub(crate) fn written_return_type<'a>(lang: &str, sig: &'a str) -> Option<&'a str> {
+    let ty = if lang == "java" {
+        let sig = sig.trim();
+        let (open, _) = param_list_span(sig)?;
+        let head = sig[..open].trim_end();
+        let name = head.rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))?;
+        *param_words(head[..=name].trim_end())
+            .iter()
+            .rev()
+            .find(|w| !w.starts_with(['@', '<']))?
+    } else {
+        let (_, end) = param_list_span(sig)?;
+        let rest = sig[end + 1..].trim_start();
+        let mark = if lang == "python" { "->" } else { ":" };
+        return_type_text(rest.strip_prefix(mark)?)
+    };
+    let stem = ty.split(['<', '[']).next().unwrap_or(ty).trim();
+    (!stem.is_empty()
+        && !RETURN_TYPE_MODIFIERS.contains(&stem)
+        && !def_type_params(sig).contains(&stem)
+        && !(lang == "java"
+            && sig[..sig.find('(').unwrap_or(0)]
+                .split(['<', '>', ',', ' '])
+                .filter(|w| *w == stem)
+                .count()
+                > 1))
+    .then_some(ty)
+}
+
 /// The class a Swift signature declares after its parameter list (`func
 /// f(_ g: () -> A) async throws -> T`).
 fn swift_return(sig: &str) -> Option<&str> {

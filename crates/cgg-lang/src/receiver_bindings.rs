@@ -62,6 +62,10 @@ struct Raw<'t> {
     /// A context manager's target (`with E as x`): the value is what
     /// `E.__enter__()` (`__aenter__` for `async with`) returns, written so.
     enter: Option<&'static str>,
+    /// The operator of an augmented assignment (`/` of `p /= "x"`).
+    augmented: Option<String>,
+    /// What calling the member gives, not what it holds: keyed `this.m()`.
+    result: bool,
 }
 
 impl<'t> Raw<'t> {
@@ -75,6 +79,8 @@ impl<'t> Raw<'t> {
             opaque: false,
             owner: None,
             enter: None,
+            augmented: None,
+            result: false,
         }
     }
 }
@@ -327,8 +333,17 @@ fn statement<'t>(
             }
             out.push(r);
         }
-        ("python", "augmented_assignment")
-        | ("javascript" | "typescript", "augmented_assignment_expression")
+        ("python", "augmented_assignment") => {
+            // `p /= "x"` binds what `p / "x"` gives.
+            let (Some(left), Some(op)) = (field("left"), field("operator")) else {
+                return;
+            };
+            let mut r = Raw::new(left);
+            r.value = field("right");
+            r.augmented = Some(text(op, src).trim_end_matches('=').to_string());
+            out.push(r);
+        }
+        ("javascript" | "typescript", "augmented_assignment_expression")
         | ("php", "augmented_assignment_expression")
         | ("rust", "compound_assignment_expr") => {
             if let Some(left) = field("left") {
@@ -362,6 +377,25 @@ fn statement<'t>(
             r.ty = field("type");
             r.decl = true;
             r.member = true;
+            out.push(r);
+            // `hub = (): Hub => …`: a method in all but form.
+            if let Some(f) = field("value").filter(|v| v.kind() == "arrow_function") {
+                out.extend(ts_result(name, f, src));
+            }
+        }
+        ("typescript", "method_definition" | "abstract_method_signature") => {
+            let Some(name) = field("name") else { return };
+            if !matches!(frames.last(), Some((_, Frame::Class(_)))) {
+                return;
+            }
+            let Some(mut r) = ts_result(name, n, src) else {
+                return;
+            };
+            // A getter's type is what reading the member gives.
+            let mut c = n.walk();
+            if n.children(&mut c).any(|ch| ch.kind() == "get") {
+                r.result = false;
+            }
             out.push(r);
         }
         ("typescript", "required_parameter" | "optional_parameter") => {
@@ -860,6 +894,33 @@ fn statement<'t>(
 }
 
 /// The source text between two siblings (an assignment's operator).
+/// TypeScript: what calling the class member `name`, the function `f`,
+/// gives: its return annotation, unless that names one of the function's
+/// own type parameters.
+fn ts_result<'t>(name: Node<'t>, f: Node<'t>, src: &[u8]) -> Option<Raw<'t>> {
+    let ret = f.child_by_field_name("return_type")?;
+    if let Some(params) = f.child_by_field_name("type_parameters") {
+        let mut c = params.walk();
+        let own: Vec<&str> = params
+            .named_children(&mut c)
+            .filter_map(|p| p.child_by_field_name("name"))
+            .map(|n| text(n, src))
+            .collect();
+        if text(ret, src)
+            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            .any(|w| own.contains(&w))
+        {
+            return None;
+        }
+    }
+    let mut r = Raw::new(name);
+    r.ty = Some(ret);
+    r.decl = true;
+    r.member = true;
+    r.result = true;
+    Some(r)
+}
+
 fn between(
     parent: Node<'_>,
     left: Node<'_>,
@@ -920,8 +981,11 @@ fn emit(
             .value
             .map(|v| normalize_value(text(v, src)))
             .unwrap_or_default();
-        match raw.enter {
-            Some(m) if !v.is_empty() => format!("{v}.{m}(…)"),
+        match (raw.enter, &raw.augmented) {
+            (Some(m), _) if !v.is_empty() => format!("{v}.{m}(…)"),
+            (_, Some(op)) if !v.is_empty() => {
+                format!("{} {op} {v}", normalize_value(text(raw.target, src)))
+            }
             _ => v,
         }
     };
@@ -933,8 +997,9 @@ fn emit(
                     raw.owner.clone().or(class_frame).unwrap_or_default(),
                 )
             } else if raw.member || in_class_body {
+                let call = if raw.result { "()" } else { "" };
                 (
-                    format!("this.{key}"),
+                    format!("this.{key}{call}"),
                     raw.owner.clone().or(class_frame).unwrap_or_default(),
                 )
             } else {
