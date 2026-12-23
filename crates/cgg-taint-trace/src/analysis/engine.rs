@@ -9397,7 +9397,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                         },
                     ));
                 }
-                "list_splat" => {
+                "list_splat" | "spread_element" => {
                     let value = first_named(argument)
                         .map(|inner| self.eval(inner))
                         .unwrap_or_default();
