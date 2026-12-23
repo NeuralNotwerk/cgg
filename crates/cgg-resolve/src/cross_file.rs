@@ -4838,6 +4838,7 @@ pub fn resolve(
                         && (r.weak_receiver_type
                             || facts.cpp_type_params.contains(&r.receiver_hint)
                             || cpp_tables.names_type(&r.receiver_hint)
+                            || cpp_unread_pointee(r)
                             || cpp_tables.is_base(&r.receiver_hint)))
                         || (lang == "zig"
                             && refused_module.is_none()
@@ -4949,6 +4950,7 @@ pub fn resolve(
                                     && !r.weak_receiver_type
                                     && !facts.cpp_type_params.contains(&r.receiver_hint)
                                     && !cpp_tables.names_type(&r.receiver_hint)
+                                    && !cpp_unread_pointee(r)
                                 {
                                     cids.retain(|c| {
                                         cpp_scope.member_derives(*c, &r.receiver_hint)
@@ -15183,6 +15185,15 @@ fn c_external_bodies_compete(
     by_simple: &HashMap<(String, String), Vec<CallableId>>,
 ) -> bool {
     c_external_body_files(graph, n, by_simple).len() > 1
+}
+
+/// `p->f()` where `p` is typed as a smart-pointer class alone, as the result
+/// of a function returning `SharedPtr<T>` is: what `->` reaches is not known.
+fn cpp_unread_pointee(r: &cgg_core::RefRecord) -> bool {
+    r.arrow
+        && ["Ptr", "Pointer", "Ref"]
+            .iter()
+            .any(|end| r.receiver_hint.ends_with(end))
 }
 
 /// The files [`c_external_bodies_compete`] counts.

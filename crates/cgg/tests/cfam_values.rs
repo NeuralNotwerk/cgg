@@ -143,11 +143,16 @@ void param(QByteArray& b) { b.frob(); }
 void fwd(Fwd* f) { f->frob(); }
 template <class T> void tp(T t) { t.frob(); }
 void in_tree(Mine m) { m.frob(); }
+OutPointer<Mine> made() { return OutPointer<Mine>(); }
+void result() { auto p = made(); p->frob(); p.frob(); }
+void other(OutPointer<QString> q) { q->frob(); }
 "#;
     assert_eq!(
         edges(&[("a.cpp", src)]),
         [
             "in_tree:9 -> Mine::frob high",
+            "result:11 -> Mine::frob medium guessed-type",
+            "result:11 -> made high",
             "tp:8 -> Mine::frob medium guessed-type"
         ]
     );
