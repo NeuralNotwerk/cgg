@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(13271 callables, 45950 edges, 13519 cross-file, 3097ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(13343 callables, 46171 edges, 13544 cross-file, 2421ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 

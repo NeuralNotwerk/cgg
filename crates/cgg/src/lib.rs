@@ -924,12 +924,21 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         );
                         f.member_aliases.append(&mut aliases);
                         // `var x = this.d; x.m()`: `x` has `d`'s type.
-                        f.value_copies = cgg_lang::value_copies::collect(
-                            &f.language,
-                            &out.tree,
-                            &bytes,
-                            &f.locals,
-                        );
+                        if f.language != "go" {
+                            f.value_copies = cgg_lang::value_copies::collect(
+                                &f.language,
+                                &out.tree,
+                                &bytes,
+                                &f.locals,
+                            );
+                        }
+                    }
+                    // Go: what each local holds, and the types written out.
+                    if f.language == "go" {
+                        let (go, copies) =
+                            cgg_lang::go_values::collect(&out.tree, &bytes, &f.locals);
+                        f.go = Some(Box::new(go));
+                        f.value_copies = copies;
                     }
                     // HTTP requests and route prefixes (`cgg_lang::http`),
                     // joined to route entries by `frameworks::http`. After the

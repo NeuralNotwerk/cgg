@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use cgg_core::frameworks::{
     EntryShape, FrameworkEntry, FrameworkRule, TrustKind, interface_methods,
 };
-use cgg_core::graph::{CallableNode, Graph};
+use cgg_core::graph::{CallableKind, CallableNode, Graph};
 use cgg_core::{FieldValue, FileFacts, ids::FileId};
 
 use super::{
@@ -198,7 +198,8 @@ pub(super) fn match_fields(
     if handed.is_empty() {
         return;
     }
-    for node in graph.callables.values().filter(|c| !c.synthetic) {
+    let callables = graph.callables.values();
+    for node in callables.filter(|c| !c.synthetic || c.kind == CallableKind::Closure) {
         let Some(sites) = handed.get(&(node.file, node.start_byte)) else {
             continue;
         };
@@ -209,7 +210,12 @@ pub(super) fn match_fields(
             let package = v.owner.rsplit('/').next().unwrap_or(&v.owner);
             let package = package.trim_end_matches('.');
             out.push(FrameworkEntry {
-                shape: EntryShape::Registrar,
+                // Written in place.
+                shape: if v.through.is_empty() && v.site_byte == node.start_byte {
+                    EntryShape::Closure
+                } else {
+                    EntryShape::Registrar
+                },
                 file: *file,
                 site_line: v.site_line,
                 ..entry(rule, node, format!("`{package}` field `{}`", v.field))

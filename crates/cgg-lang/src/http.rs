@@ -2316,7 +2316,20 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
             if unknown && !group {
                 continue;
             }
-            let mut lines = uses_of(whole, close, &var);
+            // A Go variable is its block's: the same name in the next
+            // function is another.
+            let end = (language == "go")
+                .then(|| {
+                    let of = facts.locals.iter().filter(|b| {
+                        b.name == var
+                            && b.decl_byte as usize <= start
+                            && b.end_byte as usize > close
+                    });
+                    of.max_by_key(|b| b.decl_byte).map(|b| b.end_byte as usize)
+                })
+                .flatten()
+                .and_then(|end| whole.get(..end));
+            let mut lines = uses_of(end.unwrap_or(whole), close, &var);
             if unknown {
                 // Only the lines registering a route through it.
                 lines.retain(|l| registers_route(whole, *l, &var));

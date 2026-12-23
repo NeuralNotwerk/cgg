@@ -1594,6 +1594,9 @@ pub struct FileFacts {
     /// = this.d;`, `val d = d ?: return`): each has that variable's type.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub value_copies: Vec<ValueCopy>,
+    /// Go: the types and values the source writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub go: Option<Box<GoFacts>>,
     /// In-tree classes the file imports under another name, as (name,
     /// class path), sorted: Kotlin and Groovy `import a.b.Foo as Bar`. Set
     /// by the resolver, which knows what the tree declares.
@@ -2007,6 +2010,99 @@ pub struct ValueCopy {
     /// The span the local is in scope over.
     pub start_byte: u32,
     pub end_byte: u32,
+}
+
+/// What a Go file writes of its types and values
+/// (`cgg_lang::go_values`), read by `cgg_resolve::go_fields`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoFacts {
+    /// The locals and parameters with a value or a type that says what
+    /// they hold.
+    pub values: Vec<GoValue>,
+    /// The receivers written as more than names and fields
+    /// (`s.items[i]`, `s.c.Copy()`).
+    pub receivers: Vec<GoReceiver>,
+    /// The result types of each function, method and interface method,
+    /// by where it starts, when one of them says anything.
+    pub results: Vec<(u32, Vec<GoType>)>,
+    /// `(type, field, its type)`, for the fields of a package-level struct
+    /// whose type is written out: a slice, a map, a function, a struct.
+    pub fields: Vec<(String, String, GoType)>,
+    /// `type A X` where `X` is no struct, and the interfaces.
+    pub underlying: Vec<(String, GoType)>,
+    /// Package-level variables of a written-out type.
+    pub vars: Vec<(String, GoType)>,
+}
+
+/// A Go type as written, pointers dropped.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GoType {
+    /// `T`, `pkg.T`.
+    Named(String),
+    /// `T[X]`: what its members give may be `X`.
+    Inst(String),
+    /// A slice or an array.
+    List(Box<GoType>),
+    Map(Box<(GoType, GoType)>),
+    Chan(Box<GoType>),
+    /// A function, by its results.
+    Func(Vec<GoType>),
+    Struct(Vec<(String, GoType)>),
+    Interface,
+    /// A predeclared type, a type parameter, or none that is read.
+    #[default]
+    Unknown,
+}
+
+/// A Go value: a name or a type, and what is taken from it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoExpr {
+    pub head: GoHead,
+    pub steps: Vec<GoStep>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GoHead {
+    Name(String),
+    /// A value of this type (`&T{}`, `v.(T)`, `make([]T, n)`).
+    Type(GoType),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GoStep {
+    /// `.name`: a field, a method or a package's member.
+    Field(String),
+    /// The result of this index of a call.
+    Call(u32),
+    /// `x[i]`.
+    Index,
+    /// The first and the second variable of `range x`.
+    RangeFirst,
+    RangeSecond,
+    /// `<-x`.
+    Receive,
+}
+
+/// A Go local or parameter over a span, and what it holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoValue {
+    pub name: String,
+    pub source: GoExpr,
+    /// Where the value is read: what the source's name means there counts.
+    pub value_byte: u32,
+    /// The binding's `decl_byte`.
+    pub decl_byte: u32,
+    pub start_byte: u32,
+    pub end_byte: u32,
+}
+
+/// The receiver of the call or value reference at `site_byte` whose
+/// written receiver has `len` bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoReceiver {
+    pub site_byte: u32,
+    pub len: u32,
+    pub value: GoExpr,
 }
 
 /// A container type's name and body span (see [`FileFacts::type_spans`]).
@@ -2762,6 +2858,7 @@ impl FileFacts {
             import_lists: Vec::new(),
             member_aliases: Vec::new(),
             value_copies: Vec::new(),
+            go: None,
             renamed_classes: Vec::new(),
             operator_uses: Vec::new(),
             local_functions: Default::default(),

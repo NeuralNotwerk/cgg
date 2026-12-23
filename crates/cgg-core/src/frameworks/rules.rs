@@ -10622,7 +10622,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters the functions named in a cobra.Command's Run, RunE, PreRun, PreRunE, PostRun, PostRunE, Persistent*, Args and ValidArgsFunction fields, in the literal or by assignment (`cmd.RunE = run`). A function literal written there is read as part of the function that builds the command, and a wrapped one (`RunE: wrap(run)`) is not entered: inspect every `cobra.Command{...}` literal for those, and follow rootCmd.AddCommand(...) to reconstruct the command tree.",
+        gap: "cgg enters the functions named in a cobra.Command's Run, RunE, PreRun, PreRunE, PostRun, PostRunE, Persistent*, Args and ValidArgsFunction fields, in the literal or by assignment (`cmd.RunE = run`), the function literals written there (`handler_at_<line>`) and the functions handed to a wrapper there (`RunE: wrap(run)`). A function that builds and returns the handler (`RunE: newRun(opts)`) is not entered: inspect every `cobra.Command{...}` literal for those, and follow rootCmd.AddCommand(...) to reconstruct the command tree.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -34942,6 +34942,36 @@ pub fn fields_for(id: &str, language: &str) -> &'static [&'static str] {
         .map_or(NONE, |(_, _, x)| *x)
 }
 
+/// Whether some type of a Go framework has a handler field of this name.
+pub fn names_go_handler_field(field: &str) -> bool {
+    HANDLER_FIELDS.iter().any(|(_, language, fields)| {
+        *language == "go"
+            && fields
+                .iter()
+                .any(|f| f.split_once('.').is_some_and(|(_, n)| n == field))
+    })
+}
+
+/// Whether a Go framework calls what is written into `field` of `ty`, a
+/// type of the package `path`; `None` for a type not known.
+pub fn is_go_handler_field(path: &str, ty: Option<&str>, field: &str) -> bool {
+    HANDLER_FIELDS.iter().any(|(id, language, fields)| {
+        *language == "go"
+            && fields.iter().any(|f| {
+                f.split_once('.')
+                    .is_some_and(|(t, n)| n == field && ty.is_none_or(|ty| ty == t))
+            })
+            && SPECS.iter().any(|s| {
+                s.id == *id
+                    && s.language == "go"
+                    && s.detect.iter().any(|d| {
+                        path.strip_prefix(d)
+                            .is_some_and(|r| r.is_empty() || r.starts_with(['/', '.']))
+                    })
+            })
+    })
+}
+
 /// `(id, language, fields)`.
 const HANDLER_FIELDS: &[(&str, &str, &[&str])] = &[
     (
@@ -36721,10 +36751,16 @@ pub fn foreign_receivers(id: &str, language: &str) -> ForeignReceivers {
 /// registrars (`r.Handle("/x", &Files{})`, `c.AddJob(spec, job)`), for a
 /// rule whose `methods` cannot name them: those would also be entered on
 /// a base type, or make the rule's detection read every type's members.
-pub fn constructed_methods(id: &str, language: &str) -> &'static [&'static str] {
+pub fn constructed_methods(
+    id: &str,
+    language: &str,
+    verb: &str,
+) -> &'static [&'static str] {
     match (id, language) {
         // An `http.Handler`.
         ("gorilla-mux" | "chi" | "httprouter", "go") => &["ServeHTTP"],
+        // `c.Schedule(s, job)`: a `cron.Schedule` and a `cron.Job`.
+        ("robfig-cron", "go") if verb == "Schedule" => &["Run", "Next"],
         ("robfig-cron", "go") => &["Run"],
         ("aspnet-startup", "csharp") => &[
             "Configure",
@@ -37094,6 +37130,34 @@ pub const JS_ROUTER_MODULES: &[(&str, &str)] = &[
     ("oak", "oak"),
     ("@oak/oak", "oak"),
 ];
+
+/// Verbs several Go routers share: a registration through a receiver of a
+/// type of one rule's `detect` packages is not another rule's. `rule` is
+/// not `path`'s, and some other rule registering through `verb` is.
+pub fn go_receiver_is_anothers(id: &str, verb: &str, path: &str) -> bool {
+    let of = |s: &RuleSpec| {
+        s.detect.iter().any(|d| {
+            path.strip_prefix(d)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '.']))
+        })
+    };
+    static GO: std::sync::LazyLock<Vec<&RuleSpec>> = std::sync::LazyLock::new(|| {
+        SPECS.iter().filter(|s| s.language == "go").collect()
+    });
+    let mut go = GO.iter();
+    !go.clone()
+        .any(|s| s.id == id && (s.detect.is_empty() || of(s)))
+        && go.any(|s| {
+            s.id != id
+                && of(s)
+                && s.registrars.iter().any(|r| {
+                    let r = super::split_registrar_slot(r).0;
+                    r.rsplit('.')
+                        .next()
+                        .is_some_and(|v| v.eq_ignore_ascii_case(verb))
+                })
+        })
+}
 
 /// h3's functions that type a handler and return it: handed to a router
 /// (`router.get("/x", defineEventHandler(f))`), `f` is what is registered.
