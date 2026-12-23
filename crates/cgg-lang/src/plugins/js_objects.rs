@@ -26,6 +26,8 @@ pub(crate) struct Objects {
     /// Bindings that are the module's export as well (`const api =
     /// module.exports = {…}`), with the byte of the declaration.
     pub exported: Vec<(String, u32)>,
+    /// Bindings the file also uses as a value, and `default`.
+    pub held: HashSet<String>,
 }
 
 /// Function values a key can name.
@@ -77,6 +79,11 @@ fn object_path<'s>(segs: &'s [&'s str]) -> &'s [&'s str] {
         ["module", "exports", rest @ ..] | ["exports", rest @ ..] => rest,
         _ => segs,
     }
+}
+
+/// An object's path as a write spells it, `exports` aside.
+fn written_path(path: &str) -> &str {
+    path.strip_prefix('.').unwrap_or(path)
 }
 
 struct Reader<'s> {
@@ -193,6 +200,9 @@ impl Reader<'_> {
         // What the module exports goes by its key alone, as `exports.load =
         // …` does.
         let exported = matches!(path, "" | "default");
+        // The objects under its keys are as often a framework's options
+        // (`methods`, `computed`), whose functions keep the names they have.
+        let options = path.starts_with('.') || path.starts_with("default.");
         let mut members: Vec<JsMember> = Vec::new();
         let mut c = obj.walk();
         for m in obj.named_children(&mut c) {
@@ -212,16 +222,16 @@ impl Reader<'_> {
                 members.iter_mut().for_each(|m| m.doubtful = true);
                 continue;
             };
-            let full = if exported {
-                name.clone()
-            } else {
-                format!("{path}.{name}")
+            let full = match exported {
+                true => name.clone(),
+                false => format!("{path}.{name}"),
             };
             let mut mc = m.walk();
             let accessor = m.kind() == "method_definition"
                 && m.children(&mut mc)
                     .any(|k| matches!(k.kind(), "get" | "set"));
-            let value = self.value(m, &full, exported, level);
+            let nested = format!("{path}.{name}");
+            let value = self.value(m, &full, &nested, options, level);
             members.retain(|x| x.name != name);
             members.push(JsMember {
                 name,
@@ -233,15 +243,20 @@ impl Reader<'_> {
         self.out.objects[at].members = members;
     }
 
-    /// What the property `m`, reached as `full`, holds.
+    /// What the property `m`, whose function goes by `full`, holds. `nested`
+    /// is the path of an object there.
     fn value(
         &mut self,
         m: Node,
         full: &str,
-        exported: bool,
+        nested: &str,
+        options: bool,
         level: usize,
     ) -> JsMemberValue {
         let mut function = |f: Node| {
+            if options {
+                return JsMemberValue::Value;
+            }
             let start = f.start_byte() as u32;
             self.out.names.insert(start, full.to_string());
             JsMemberValue::Function {
@@ -249,6 +264,7 @@ impl Reader<'_> {
                 form: match f.kind() {
                     "method_definition" => JsFunctionForm::Method,
                     "arrow_function" => JsFunctionForm::Arrow,
+                    _ if f.child_by_field_name("name").is_some() => JsFunctionForm::Named,
                     _ => JsFunctionForm::Expression,
                 },
             }
@@ -264,10 +280,8 @@ impl Reader<'_> {
                 };
                 match v.kind() {
                     k if is_function(k) => function(v),
-                    // What an exported object holds in an object of its own
-                    // is as often a framework's options.
-                    "object" if !exported && level < MAX_LEVELS => {
-                        self.object(v, full, level + 1);
+                    "object" if level < MAX_LEVELS => {
+                        self.object(v, nested, level + 1);
                         JsMemberValue::Object
                     }
                     "identifier" | "member_expression" => match path_of(v, self.source) {
@@ -287,6 +301,7 @@ impl Reader<'_> {
         let mut whole: HashSet<String> = HashSet::new();
         let mut keys: HashSet<String> = HashSet::new();
         let mut own: Vec<(u32, String)> = Vec::new();
+        let mut held: HashSet<&str> = HashSet::new();
         let mut stack = vec![root];
         let mut cursor = root.walk();
         while let Some(n) = stack.pop() {
@@ -323,25 +338,37 @@ impl Reader<'_> {
                         whole.insert(object_path(&p).join("."));
                     }
                 }
+                "identifier" | "shorthand_property_identifier"
+                    if self.used_as_value(n) =>
+                {
+                    held.insert(text(n, self.source));
+                }
                 _ => {}
             }
             crate::push_named_children(&mut stack, n, &mut cursor);
         }
+        self.out.held = self
+            .out
+            .objects
+            .iter()
+            .map(|o| o.path.split('.').next().unwrap_or(""))
+            .filter(|p| *p == "default" || held.contains(*p))
+            .map(str::to_string)
+            .collect();
         // Two objects of one path: which one the name holds is not told.
         let mut seen: HashSet<&str> = HashSet::new();
         for o in &self.out.objects {
             if !seen.insert(&o.path) {
-                whole.insert(o.path.clone());
+                whole.insert(written_path(&o.path).to_string());
             }
         }
         // Outermost first, so that a doubt reaches the objects inside.
         for (o, (start, end)) in self.out.objects.iter_mut().zip(&self.spans) {
-            let all = whole.contains(&o.path);
+            let all = whole.contains(written_path(&o.path));
             for m in &mut o.members {
-                let full = if o.path.is_empty() {
-                    m.name.clone()
-                } else {
-                    format!("{}.{}", o.path, m.name)
+                let full = match o.path.as_str() {
+                    "" => m.name.clone(),
+                    p => format!("{}.{}", written_path(p), m.name),
                 };
                 m.doubtful |= all
                     || keys.contains(&full)
@@ -352,6 +379,42 @@ impl Reader<'_> {
                     whole.insert(full);
                 }
             }
+        }
+    }
+
+    /// Whether the name `n` stands for its value: not `n.key`, a declaration
+    /// or a type, nor the module's named export of it.
+    fn used_as_value(&self, n: Node) -> bool {
+        let Some(p) = n.parent() else {
+            return false;
+        };
+        let is = |field: &str| {
+            p.child_by_field_name(field)
+                .is_some_and(|f| f.id() == n.id())
+        };
+        match p.kind() {
+            "member_expression" => false,
+            "variable_declarator" => is("value"),
+            "assignment_expression" => {
+                is("right")
+                    && p.child_by_field_name("left")
+                        .and_then(|l| path_of(l, self.source))
+                        .is_none_or(|l| !matches!(l[0], "module" | "exports"))
+            }
+            // `export default api`: another module has the object.
+            "export_statement" => true,
+            "export_specifier" | "type_query" | "import_specifier"
+            | "namespace_import" | "import_clause" => false,
+            // `module.exports = { api }`.
+            "object" => p.parent().is_none_or(|a| {
+                a.child_by_field_name("left")
+                    .and_then(|l| path_of(l, self.source))
+                    .is_none_or(|l| !matches!(l[0], "module" | "exports"))
+            }),
+            // A parameter of the name.
+            "formal_parameters" | "required_parameter" | "optional_parameter" => false,
+            "arrow_function" => !is("parameter"),
+            _ => true,
         }
     }
 

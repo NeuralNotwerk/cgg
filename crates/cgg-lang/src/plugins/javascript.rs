@@ -443,6 +443,9 @@ pub(crate) struct JsWalker<'a> {
     /// The name each function of a module-level object literal goes by, by
     /// its start ([`super::js_objects`]).
     object_functions: std::collections::HashMap<u32, String>,
+    /// The module-level objects the file uses as values too
+    /// ([`cgg_core::HELD_OBJECT_ATTR`]).
+    held_objects: std::collections::HashSet<String>,
 }
 
 /// TypeScript `import P = A.B;` declarations at file or namespace level
@@ -535,6 +538,7 @@ impl<'a> JsWalker<'a> {
             constructed_module_types: Vec::new(),
             ns_aliases: Vec::new(),
             object_functions: std::collections::HashMap::new(),
+            held_objects: std::collections::HashSet::new(),
         }
     }
 
@@ -794,6 +798,7 @@ impl<'a> JsWalker<'a> {
                 self.capture_value_positions(node);
             }
             self.walk_children(node);
+            self.mark_held_functions();
             self.finish_module_types();
             return;
         }
@@ -1776,6 +1781,7 @@ impl<'a> JsWalker<'a> {
             return;
         }
         let found = super::js_objects::collect(program, self.source);
+        self.held_objects = found.held;
         self.facts.js_objects = found.objects;
         self.object_functions = found.names;
         // `const api = module.exports = { … }`.
@@ -1792,6 +1798,33 @@ impl<'a> JsWalker<'a> {
                     + 1,
                 site_byte: at,
             });
+        }
+    }
+
+    /// [`cgg_core::HELD_OBJECT_ATTR`] on the functions of the objects the
+    /// file uses as values.
+    fn mark_held_functions(&mut self) {
+        if self.held_objects.is_empty() {
+            return;
+        }
+        let starts: std::collections::HashSet<u32> = self
+            .facts
+            .js_objects
+            .iter()
+            .filter(|o| {
+                let root = o.path.split('.').next().unwrap_or("");
+                self.held_objects.contains(root)
+            })
+            .flat_map(|o| &o.members)
+            .filter_map(|m| match m.value {
+                cgg_core::JsMemberValue::Function { start, .. } => Some(start),
+                _ => None,
+            })
+            .collect();
+        for d in &mut self.facts.definitions {
+            if starts.contains(&d.start_byte) {
+                d.attributes.push(cgg_core::HELD_OBJECT_ATTR.to_string());
+            }
         }
     }
 

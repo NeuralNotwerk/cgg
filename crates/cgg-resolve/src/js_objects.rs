@@ -78,9 +78,7 @@ impl<'a> Objects<'a> {
                     return last.then_some(Found::Function(*start));
                 }
                 JsMemberValue::Object => {
-                    if !path.is_empty() {
-                        path.push('.');
-                    }
+                    path.push('.');
                     path.push_str(key);
                 }
                 JsMemberValue::Name(n) => {
@@ -114,15 +112,17 @@ pub(crate) fn functions(f: &FileFacts) -> impl Iterator<Item = (u32, bool)> + '_
 
 /// The start of each function the file's objects hold, and whether it is one
 /// only a call through the object reaches: `save: () => {…}`, where a
-/// method (`save() {…}`) is a candidate for a call by name too.
+/// method (`save() {…}`) and a function with a name of its own are
+/// candidates for a call by name too.
 pub(crate) fn reached_by_path(f: &FileFacts) -> impl Iterator<Item = (u32, bool)> + '_ {
     f.js_objects
         .iter()
         .flat_map(|o| &o.members)
         .filter_map(|m| match m.value {
-            JsMemberValue::Function { start, form } => {
-                Some((start, form != JsFunctionForm::Method))
-            }
+            JsMemberValue::Function { start, form } => Some((
+                start,
+                !matches!(form, JsFunctionForm::Method | JsFunctionForm::Named),
+            )),
             _ => None,
         })
 }

@@ -67,6 +67,12 @@ pub const CLOJURE_MULTIMETHOD_ATTR: &str = "multimethod:";
 /// object a module-worker runtime (Cloudflare Workers, Deno) calls.
 pub const DEFAULT_EXPORT_ATTR: &str = "default-export";
 
+/// The attribute of a function a JS/TS module-level object literal holds
+/// ([`FileFacts::js_objects`]) when the file also uses the object as a value
+/// (`register(api)`, `api[key]`, `export default api`): whatever has the
+/// object may call the function, and no call names it.
+pub const HELD_OBJECT_ATTR: &str = "held-object";
+
 /// The attribute of a SQL trigger: the database fires it, and no call names
 /// it.
 pub const SQL_TRIGGER_ATTR: &str = "trigger";
@@ -959,7 +965,10 @@ pub struct TsHiding {
 pub struct JsObject {
     /// The binding and the keys that lead to it (`api`, `api.users`);
     /// empty for the object that is a CommonJS module's exports
-    /// (`module.exports = { … }`), `default` for `export default { … }`.
+    /// (`module.exports = { … }`), `default` for `export default { … }`,
+    /// and `.api` for an object under a key of the former. Of the objects
+    /// nested in those two only the names and objects are read, not the
+    /// functions.
     pub path: String,
     /// By key, in source order; of a repeated key, the last.
     pub members: Vec<JsMember>,
@@ -985,6 +994,8 @@ pub enum JsFunctionForm {
     Method,
     /// `save: function () {…}`.
     Expression,
+    /// `save: function store() {…}`: a callable under its own name.
+    Named,
     /// `save: () => {…}`: `this` is not the object.
     Arrow,
 }

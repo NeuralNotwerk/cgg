@@ -274,6 +274,12 @@ pub enum Evidence {
     /// invocation — so it is reported for review but never in the top
     /// band.
     MacroGenerated { macro_name: String },
+    /// A function of a JavaScript/TypeScript object literal that the file
+    /// also uses as a value (`register(api)`, `api[key]()`, `export default
+    /// messages`): an options object, a table of handlers or messages. What
+    /// holds the object calls its functions by key, at no site that names
+    /// them.
+    HeldByPassedObject { object: String },
     /// A name-based screen decided some same-named call targets
     /// third-party code. Weak — it means the resolver asserted the call
     /// was *not* ours — but worth showing a reviewer.
@@ -326,9 +332,9 @@ impl Evidence {
                     Some(Confidence::Medium)
                 }
             }
-            Evidence::LanguageIsDescriptor | Evidence::LanguageIsScriptDriven => {
-                Some(Confidence::Low)
-            }
+            Evidence::LanguageIsDescriptor
+            | Evidence::LanguageIsScriptDriven
+            | Evidence::HeldByPassedObject { .. } => Some(Confidence::Low),
             Evidence::LowRootCoverage { roots, .. } => {
                 if *roots == 0 {
                     Some(Confidence::Low)
@@ -417,6 +423,7 @@ impl Evidence {
                 "unrecognised-framework-annotation"
             }
             Evidence::MacroGenerated { .. } => "macro-generated",
+            Evidence::HeldByPassedObject { .. } => "held-by-passed-object",
             Evidence::NameCollidesWithScreenedSite { .. } => {
                 "name-collides-with-screened-site"
             }

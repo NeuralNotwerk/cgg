@@ -1115,6 +1115,19 @@ pub fn analyze(
         if let Some(e) = framework_annotations.evidence_for(nd) {
             ev.push(e);
         }
+        if nd
+            .attributes
+            .iter()
+            .any(|a| a == cgg_core::HELD_OBJECT_ATTR)
+        {
+            ev.push(Evidence::HeldByPassedObject {
+                object: nd
+                    .qualified_name
+                    .rsplit_once('.')
+                    .map_or("default export", |(o, _)| o)
+                    .to_string(),
+            });
+        }
         if let Some(m) = nd.attributes.iter().find_map(|a| a.strip_prefix("macro:")) {
             ev.push(Evidence::MacroGenerated {
                 macro_name: m.to_string(),
