@@ -216,6 +216,7 @@ impl FileNames {
                 ("java" | "kotlin" | "groovy", "import") => {
                     let path = path.trim_end_matches(".*");
                     let last = last_segment(path);
+                    let star = f.star_imports.iter().any(|p| p == path);
                     let alias = match imp.alias.as_str() {
                         "" | "*" => last,
                         a => a,
@@ -225,7 +226,7 @@ impl FileNames {
                             .singles
                             .insert(alias.to_string(), Target::Path(path.to_string()));
                     }
-                    if alias == last {
+                    if star || !cgg_core::looks_like_type_name(last) {
                         names.wildcards.push(path.to_string());
                     }
                 }

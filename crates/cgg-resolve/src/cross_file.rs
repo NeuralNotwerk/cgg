@@ -4699,6 +4699,7 @@ pub fn resolve(
                             enclosing.and_then(|c| graph.callables.get(&c)),
                             r,
                             kind,
+                            enclosing.is_some_and(|c| own_bases.contains_key(&c)),
                             &jvm_members,
                         )
                     });
@@ -10335,7 +10336,8 @@ struct ClassCall<'a> {
 
 impl<'a> ClassCall<'a> {
     /// `None` when `r` is no such call (`outer.new Inner()` names a member
-    /// of `outer`'s type).
+    /// of `outer`'s type). `anonymous`: the caller is a method of an
+    /// anonymous class, which may inherit the type it writes.
     fn read(
         graph: &'a Graph,
         links: &'a BaseLinks,
@@ -10343,6 +10345,7 @@ impl<'a> ClassCall<'a> {
         caller: Option<&'a cgg_core::CallableNode>,
         r: &'a cgg_core::RefRecord,
         kind: Receiver,
+        anonymous: bool,
         members: &'a JvmMembers<'a>,
     ) -> Option<Self> {
         if r.dot_call {
@@ -10369,6 +10372,7 @@ impl<'a> ClassCall<'a> {
         let name = crate::dispatch::type_stem(written);
         if !cgg_core::looks_like_type_name(name)
             || !construction && kind == Receiver::Value
+            || anonymous && kind == Receiver::Typed
             // A Kotlin property's type may be another file's to read: only
             // a path one class of the tree has.
             || lang == "kotlin"
@@ -10379,6 +10383,10 @@ impl<'a> ClassCall<'a> {
         }
         let own = caller.and_then(|c| links.def_key(file, c.start_byte));
         let site = caller.map_or("", |c| &c.qualified_name);
+        let placed = match links.place(lang, file, own, site, written) {
+            Placed::Elsewhere if anonymous => Placed::Unknown,
+            p => p,
+        };
         Some(ClassCall {
             graph,
             links,
@@ -10387,7 +10395,7 @@ impl<'a> ClassCall<'a> {
             name,
             construction,
             receiver: kind,
-            placed: links.place(lang, file, own, site, written),
+            placed,
             members,
         })
     }

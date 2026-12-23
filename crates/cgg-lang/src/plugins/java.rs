@@ -712,6 +712,12 @@ impl<'a> JavaWalker<'a> {
                 site_byte: node.start_byte() as u32,
             });
         } else {
+            if node
+                .children(&mut node.walk())
+                .any(|c| c.kind() == "asterisk")
+            {
+                self.facts.star_imports.push(path.clone());
+            }
             let alias = path.rsplit('.').next().unwrap_or("").to_string();
             self.facts.imports.push(ImportRecord {
                 scope: None,

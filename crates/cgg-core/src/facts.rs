@@ -1508,8 +1508,9 @@ pub struct FileFacts {
     /// with no `let` of its own falls back to, never takes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rust_pattern_locals: Vec<(String, u32)>,
-    /// Kotlin: the packages imported with `*`, which [`FileFacts::imports`]
-    /// writes like an import of one name. In-memory only.
+    /// Kotlin, Java, Groovy: the packages and types imported with `*` (not
+    /// `import static`), which [`FileFacts::imports`] writes like an import
+    /// of one name. In-memory only.
     #[serde(skip)]
     pub star_imports: Vec<String>,
     /// Rust: the calls (`site_byte`) through a variable declared with a
