@@ -1838,14 +1838,61 @@ pub const RECEIVER_LIBRARY_MEMBERS: &[(&str, &str, &[&str])] = &[
     ("python", "aiohttp", &["router"]),
     ("python", "asyncio", &["stdin", "stdout", "stderr"]),
     ("python", "requests", &["headers", "cookies"]),
-    ("python", "httpx", &["headers", "cookies", "url", "request"]),
-    ("python", "starlette", &["headers", "cookies", "url", "app"]),
-    ("python", "temporalio", &["client"]),
+    (
+        "python",
+        "httpx",
+        &["headers", "cookies", "url", "request", "params"],
+    ),
+    (
+        "python",
+        "starlette",
+        &["headers", "cookies", "url", "app", "query_params", "state"],
+    ),
+    // `Request.app` is the `Litestar`, the rest `litestar.datastructures`.
+    (
+        "python",
+        "litestar",
+        &["app", "headers", "url", "query_params", "stores"],
+    ),
+    (
+        "python",
+        "django",
+        &["objects", "session", "headers", "GET", "POST", "FILES"],
+    ),
+    ("python", "sqlalchemy", &["c", "columns", "url", "dialect"]),
+    ("python", "dagster", &["log", "instance", "dagster_run"]),
+    (
+        "python",
+        "temporalio",
+        &["client", "workflow_service", "data_converter"],
+    ),
     (
         "python",
         "discord",
-        &["response", "followup", "interaction", "channel", "guild"],
+        &[
+            "response",
+            "followup",
+            "interaction",
+            "channel",
+            "guild",
+            "message",
+            "author",
+            "user",
+        ],
     ),
+    ("python", "aiogram", &["message"]),
+    ("python", "openpyxl", &["active"]),
+    (
+        "python",
+        "hvac",
+        &["auth", "secrets", "sys", "kv", "v1", "v2"],
+    ),
+    ("python", "twisted", &["transport"]),
+    ("python", "tenacity", &["outcome"]),
+    ("python", "janus", &["sync_q", "async_q"]),
+    ("python", "locust", &["client"]),
+    ("python", "aws_cdk", &["connections", "role"]),
+    ("typescript", "aws-cdk-lib", &["connections", "role"]),
     ("python", "openai", OPENAI_RESOURCES),
     ("javascript", "openai", OPENAI_RESOURCES),
     ("typescript", "openai", OPENAI_RESOURCES),
@@ -1866,6 +1913,23 @@ pub const RECEIVER_LIBRARY_MEMBERS: &[(&str, &str, &[&str])] = &[
     ("typescript", "q", &["promise"]),
     ("javascript", "chai", &["*"]),
     ("typescript", "chai", &["*"]),
+    ("javascript", "sinon", SINON_MEMBERS),
+    ("typescript", "sinon", SINON_MEMBERS),
+    ("javascript", "jscodeshift", &["jscodeshift"]),
+    ("typescript", "jscodeshift", &["jscodeshift"]),
+    ("javascript", "phaser", PHASER_MEMBERS),
+    ("typescript", "phaser", PHASER_MEMBERS),
+    ("javascript", "markdown-it", MARKDOWN_IT_MEMBERS),
+    ("typescript", "markdown-it", MARKDOWN_IT_MEMBERS),
+    ("javascript", "express", &["app"]),
+    ("typescript", "express", &["app"]),
+    ("typescript", "matrix-js-sdk", &["client", "currentState"]),
+    ("typescript", "prosemirror-state", &["tr", "selection"]),
+    (
+        "typescript",
+        "prosemirror-model",
+        &["content", "type", "parent", "schema"],
+    ),
     ("typescript", "@angular/forms", &["control", "root"]),
     ("typescript", "kysely", &["schema", "fn", "dynamic"]),
     ("go", "net/http", &["Header"]),
@@ -1884,6 +1948,19 @@ pub const RECEIVER_LIBRARY_MEMBERS: &[(&str, &str, &[&str])] = &[
     ),
     ("groovy", "com.lesfurets.jenkins", &["helper"]),
 ];
+
+/// A sandbox's `assert`, and the calls a spy recorded.
+const SINON_MEMBERS: &[&str] =
+    &["assert", "firstCall", "secondCall", "thirdCall", "lastCall"];
+
+/// What a `Phaser.Scene` holds: its plugins and the game's managers.
+const PHASER_MEMBERS: &[&str] = &[
+    "add", "anims", "cameras", "events", "game", "input", "keyboard", "load", "main",
+    "make", "physics", "scale", "scene", "sound", "textures", "time", "tweens",
+];
+
+/// A parser's chains, their rulers and the renderer.
+const MARKDOWN_IT_MEMBERS: &[&str] = &["core", "block", "inline", "ruler", "renderer"];
 
 /// The resource objects of an OpenAI client.
 const OPENAI_RESOURCES: &[&str] = &[
