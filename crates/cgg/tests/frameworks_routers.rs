@@ -425,23 +425,42 @@ fn roda_and_padrino_blocks_are_routes() {
 }
 
 /// A `let` value and an attribute of no known type share their names with
-/// methods of the app; a spec must not keep those alive.
+/// methods of the app; a spec calls neither.
 #[test]
-fn a_spec_does_not_reach_methods_by_a_common_name() {
-    let s = run(&[
-        ("Gemfile", "gem \"rspec\"\n"),
+fn a_spec_draws_no_edge_to_methods_by_a_common_name() {
+    let d = TempDir::new().unwrap();
+    for (rel, body) in [
         (
-            "app/feed.rb",
+            "feed.rb",
             "class Feed\n  def owner; end\n  def title; end\n  def publish!; end\nend\nclass Post\n  def title; end\nend\n",
         ),
         (
             "spec/feed_spec.rb",
-            "RSpec.describe Feed do\n  let(:owner) { 1 }\n  it \"x\" do\n    check(owner, thing.title)\n    thing.publish!\n  end\nend\n\ndef check(*); end\n",
+            "require \"rspec\"\nRSpec.describe Feed do\n  let(:owner) { 1 }\n  it \"x\" do\n    check(owner, thing.title)\n    thing.publish!\n  end\nend\n",
         ),
-    ]);
-    for dead in ["Feed::owner", "Feed::title", "Post::title"] {
-        assert!(s.dead.contains(dead), "{dead} {:?}", s.dead);
+    ] {
+        let p = d.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
     }
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .args(["-t", "json"])
+        .arg(d.path())
+        .assert()
+        .success();
+    let g: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let called: BTreeSet<&str> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["via"]["kind"] == "direct")
+        .map(|e| {
+            g["callables"][e["dst"].as_str().unwrap()]["qualified_name"]
+                .as_str()
+                .unwrap()
+        })
+        .collect();
     // A name only one method has is still a guess worth making.
-    assert!(!s.dead.contains("Feed::publish!"), "{:?}", s.dead);
+    assert_eq!(called, BTreeSet::from(["Feed::publish!"]), "{g:#}");
 }

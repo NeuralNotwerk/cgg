@@ -449,6 +449,21 @@ pub struct CrossFileOutput {
     pub retracted: Vec<(CallableId, CallableId, u32)>,
 }
 
+/// The caller is a block of a Ruby spec (`it "x" do … end`), minted as a
+/// callable by the plugin.
+fn in_ruby_spec(graph: &Graph, caller: Option<CallableId>) -> bool {
+    caller
+        .and_then(|id| graph.callables.get(&id))
+        .is_some_and(|c| {
+            c.language == "ruby"
+                && c.attributes.iter().any(|a| a == "synthetic")
+                && graph
+                    .files
+                    .get(&c.file)
+                    .is_some_and(|f| f.test_role.is_some())
+        })
+}
+
 /// What a language calls the method a constructor call lands on.
 ///
 /// `Widget(3)` names a class; the callable it enters is that class's
@@ -4272,6 +4287,20 @@ pub fn resolve(
                                 candidates: cands.len() as u32,
                             },
                         ));
+                        // `get :show` in a spec: credited like a spec's
+                        // call by a shared name, below.
+                        if in_ruby_spec(graph, enclosing) {
+                            out.top_level.push(crate::factories::TopLevelBinding {
+                                file: facts.file,
+                                site_byte: r.site_byte,
+                                site_line: r.site_line,
+                                name: r.name.clone(),
+                                targets: cands.to_vec(),
+                                confidence: Confidence::Medium,
+                                bound: true,
+                                exclusive: false,
+                            });
+                        }
                         continue;
                     };
                     if *cid == src {
@@ -4308,24 +4337,7 @@ pub fn resolve(
                 let caller_qn = enclosing
                     .and_then(|id| graph.callables.get(&id))
                     .map(|c| c.qualified_name.as_str());
-                // An RSpec or Minitest block reads model attributes and
-                // `let` values of no known type (`user.username`), whose
-                // names several classes define: spread over them, a spec
-                // would keep any method of the name alive. It binds a name
-                // only one callable has, and refuses the rest as capped.
-                let fanout_cap = if lang == "ruby"
-                    && graph
-                        .files
-                        .get(&facts.file)
-                        .is_some_and(|f| f.test_role.is_some())
-                    && enclosing
-                        .and_then(|id| graph.callables.get(&id))
-                        .is_some_and(|c| c.attributes.iter().any(|a| a == "synthetic"))
-                {
-                    fanout_cap.min(1)
-                } else {
-                    fanout_cap
-                };
+                let in_ruby_spec = in_ruby_spec(graph, enclosing);
 
                 // A bare call through a parameter or local (`cb()`,
                 // `debug("x")` after `const debug = makeDebug()`) calls
@@ -5659,6 +5671,35 @@ pub fn resolve(
                             candidates: ruby_guessed,
                         },
                     ));
+                } else if let Some(cids) = resolved.as_ref().filter(|cids| {
+                    in_ruby_spec && cids.len() > 1 && !one_method(graph, cids, fanout_cap)
+                }) {
+                    // An RSpec or Minitest block reads model attributes of
+                    // no known type (`user.username`), whose names several
+                    // classes define: no edge to each of them. The dead-code
+                    // pass still credits them, as it does a call of a file's
+                    // top level.
+                    out.unresolved.push(AuditUnresolvedCall::new(
+                        enclosing,
+                        facts.file,
+                        r.site_line,
+                        r.site_byte,
+                        r.name.clone(),
+                        r.receiver_hint.clone(),
+                        UnresolvedReason::FanoutCapExceeded {
+                            candidates: cids.len() as u32,
+                        },
+                    ));
+                    out.top_level.push(crate::factories::TopLevelBinding {
+                        file: facts.file,
+                        site_byte: r.site_byte,
+                        site_line: r.site_line,
+                        name: r.name.clone(),
+                        targets: cids.clone(),
+                        confidence,
+                        bound: true,
+                        exclusive: false,
+                    });
                 } else if let Some(cids) = resolved {
                     // A call outside every callable has no edge to carry
                     // its binding: reported apart, for handler factories
