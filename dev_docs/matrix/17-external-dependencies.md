@@ -72,6 +72,7 @@ Strongest evidence first; the first rung that applies wins.
 | 6c | `call-result-receiver`: the receiver holds what a call through an imported module, type or default export returned (`conn = psycopg2.connect(…)`, `cur = conn.cursor()`, then `cur.execute`: symbol `connect(…).cursor(…).execute`) | medium |
 | 6c′ | `operator-result-receiver`: the receiver holds a binary operator's result that its library type defines to return that type (`cgg_core::stdlib::RECEIVER_TYPE_PRESERVING_OPERATORS`: pathlib `/` on a `Path`, Rust std `Instant + d`, `SystemTime ± d`, `Duration ± d`, Kotlin `Path / s` only in a file importing `kotlin.io.path.div`), its left operand a value of that type followed like the other receivers (a construction, a declaration, a call through the row's `same_type_members`: `Path.cwd()`, `Path(p).parent`) and every top-level operator one the row lists; a parenthesized receiver (`(d / "a").write_text()`) too, and a binding to one of those members (`TOP = Path(__file__).resolve().parent`, which the payload rule stops elsewhere) holds that type, its evidence the operand's own. Symbol `Path.mkdir`. `a + b` on values of unknown type, a conditional, `//` or `Instant - Instant` is never read | medium |
 | 6e | `imported-receiver`: the receiver is a module-level value another in-tree file binds to a library value (`core.py: hub = fancyfw.Hub()`, then `from core import hub; hub.on(…)`: symbol `Hub.on`). The importing file's own binding of the name is followed first; the value is read off the one module-level binding of that name in the file the import names, through the resolver's own module lookups (`ModuleIndex`/`FileModules`): Python from-imports, packages and `import a.b as m`; JS/TS named, namespace and `require` imports with `export`, `module.exports.x`/`exports.x` and one re-export hop; Go package `var`s (exported through a qualified import, any through a sibling file of the package); Lua `require` of a module returning a table (`M.x = …`); Rust `use crate::m::X` of a `static`, a `Lazy`/`LazyLock`/`LazyCell` read as what its closure makes (`cgg_core::rust_types::LAZY_DEREF_WRAPPERS`); Java/Groovy/Scala/Kotlin/C#/Swift/Dart `Type.member` of a static or object member (one file declaring that member), Kotlin top-level properties by `import pkg.x` or the same package. Refused when the name is bound twice there, inside a function there (`global`), shadowed by a local or parameter at the site, or reached through a proxy (`stdlib::PROXY_CONSTRUCTORS`); re-exports followed at most 4 hops with a cycle guard. Composes with local chains (`h = hub; h.on()`). Code: `crates/cgg-resolve/src/externals/imported.rs` | medium |
+| 6f | `inherited-member` (Python, JS/TS, Java): the method is called on `this`/`self`/`super`, on an object of an in-tree class, or bare in a Java class body, and the class inherits it from a library (`class Note(models.Model)`, then `self.save()`: symbol `Model.save`). Every base on the way must be known, every outside base one library's, and no in-tree class on the way, nor any subclass, may declare the method or assign a field of its name. Java's `Object` methods stay `java.lang`. Code: `crates/cgg-resolve/src/externals/classes.rs` | medium |
 | 6d | `loaded-library-receiver`: kind `native`, ahead of every other rung. The call goes through a handle on a library loaded at run time from a literal name (`lib = ctypes.CDLL("libfoo.so")`, then `lib.foo_init()`: `<native>::libfoo.so::foo_init`), looks a symbol up by a literal name (`dlsym(h, "cos")`, `GetProcAddress`, `lib.get(b"f")`, `dll.NewProc("f")`, `lib.lookupFunction("f")`), or calls the function pointer such a lookup returned (`cosine(2.0)`, `proc.Call()`, `syscall.SyscallN(proc.Addr())`). `<self>` names the running process's own symbols (`ffi.C`, `RTLD_DEFAULT`, `DynamicLibrary.process()`, `ctypes.CDLL(None)`); a handle whose load names no literal is `<dynamic>` at `low` (evidence `none`), and a lookup naming both library and symbol literally (`package.loadlib("lib", "f")`, JNA `Function.getFunction("c", "puts")`) is `literal-argument`. Code: `crates/cgg-lang/src/externals/library_handles.rs`, tables `LIBRARY_HANDLE_MEMBER_SYMBOLS`, `LIBRARY_SYMBOL_LOOKUPS`, `LIBRARY_SYMBOL_INVOKERS`, `LIBRARY_SYMBOL_ADAPTERS`, `LIBRARY_SYMBOL_CALLERS`, `PROCESS_SYMBOL_HANDLES` in `cgg_core::stdlib` | medium |
 | 7 | `name-prefix`, `undefined-instance`, `stdlib-screen`, `harness-global` (JS/TS: a test harness's global object heads the receiver, `cy`/`Cypress` → `cypress`, `jest`, `vi` → `vitest`, `chai`, `sinon`, `jasmine`; `cgg_core::stdlib::JS_HARNESS_GLOBALS`, never where the file declares the name or a local binds it) | medium |
 | 8 | `sole-wildcard`: the only external wildcard / open import | low |
@@ -134,6 +135,22 @@ lowercase head: `json.loads(s)` returns data, `Instant.parse(s)` and
 like the receiver's head counts as a name in scope only where files are
 modules (OCaml, F#, Erlang, Elixir, Haskell, Lean, Rust) or autoload
 classes (Ruby, PHP, Perl): `TreeNames::names_in_scope`.
+
+In Python, JS/TS and Java the tree's own classes are read too
+(`externals/classes.rs`): a field, and a call of a method or function that
+declares its return type, holds the library value declared (`make() ->
+Hub`, then `self.make().ping()`: `Hub.ping`; an `async` result only once
+awaited). Element accessors a library names (`List.getFirst`,
+`Optional.orElseThrow`, `Match.group`: `RECEIVER_LIBRARY_ELEMENT_ACCESSORS`)
+hand back the program's own value, and `RECEIVER_TYPED_METHODS`
+(`requests.Session.get`) an object of the library although `get` is an
+accessor elsewhere. No library is named for an annotation that says nothing
+of the class (`Any`, `Final`, `Self`, `Mapped[str]`), an array type
+(`Hub[]`), or a class attribute that only declares a field
+(`models.JSONField()`). Bluebird's and Q's `then`, `catch` and `finally`
+are their own on their own promises. A Java type that no import names comes
+from the one package imported whole that declares it, for 18 JDK packages
+(`import java.sql.*`).
 
 ## Kinds and the report
 

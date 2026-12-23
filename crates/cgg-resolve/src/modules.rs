@@ -3572,6 +3572,24 @@ impl ModuleIndex<'_> {
         self.py_split(caller, segs)
     }
 
+    /// Python: the files whose names `file` takes whole (`from m import
+    /// *`); empty when one such module is not the tree's, which could
+    /// supply any name.
+    pub(crate) fn py_star_files(&self, file: FileId) -> Vec<FileId> {
+        let mut out: Vec<FileId> = Vec::new();
+        let froms = self.py_from.get(&file).map(Vec::as_slice).unwrap_or(&[]);
+        for (_, module, _) in froms.iter().filter(|(_, _, o)| o == "*") {
+            let segs: Vec<String> = module.split('.').map(str::to_string).collect();
+            match self.py_split(file, &segs) {
+                Some((files, k)) if k == segs.len() => out.extend(files),
+                _ => return Vec::new(),
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// Go: the files of the package an import path names.
     pub(crate) fn go_package_files(&self, path: &str) -> Vec<FileId> {
         self.go_files(path)

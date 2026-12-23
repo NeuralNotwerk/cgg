@@ -54,6 +54,7 @@ pub mod entry_scoping;
 pub mod erb;
 pub mod everyday_calls;
 pub mod externals;
+pub mod externals_classes;
 pub mod externals_ffi;
 pub mod externals_handles;
 pub mod externals_handoffs;
