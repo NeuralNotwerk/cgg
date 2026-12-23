@@ -503,3 +503,32 @@ void no() { g(); }
         ]
     );
 }
+
+/// `details::make_unique` is the tree's own; `std::sort` and `ext::sort` are
+/// not `lib::sort`.
+#[test]
+fn a_qualified_name_std_has_too_is_found_by_its_path() {
+    assert_eq!(
+        edges(&[
+            (
+                "d.h",
+                r#"#pragma once
+namespace lib { namespace details { template <class T> T* make_unique(int) { return new T; } } }
+namespace lib { inline void sort(int) {} }
+"#
+            ),
+            (
+                "a.cpp",
+                r#"#include "d.h"
+struct Fm {};
+namespace lib { void go() { details::make_unique<Fm>(1); } }
+void out() { lib::sort(1); std::sort(1); ext::sort(1); }
+"#
+            )
+        ]),
+        [
+            "lib::go:3 -> lib::details::make_unique high",
+            "out:4 -> lib::sort high"
+        ]
+    );
+}

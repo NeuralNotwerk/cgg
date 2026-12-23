@@ -5055,7 +5055,7 @@ pub fn resolve(
                             &cpp_using,
                             match &resolved {
                                 Some(cids) => cids,
-                                None if capped > 0 => by_simple
+                                None if capped > 0 || cpp_std_namesake(r) => by_simple
                                     .get(&(lang.clone(), r.name.clone()))
                                     .map_or(&[][..], Vec::as_slice),
                                 None => &[],
@@ -16505,6 +16505,14 @@ fn try_resolve_ref(
     }
 
     None
+}
+
+/// Whether `A::f()` is written with a name `std` has too, outside `std`
+/// (`details::make_unique<T>()`): lookup by name set it aside, and its path
+/// may still place it.
+fn cpp_std_namesake(r: &RefRecord) -> bool {
+    r.receiver_hint.split("::").next() != Some("std")
+        && cgg_core::stdlib::stdlib_names("cpp").is_some_and(|s| s.contains(&*r.name))
 }
 
 /// Resolve a receiver's head segment to the crate it actually names,
