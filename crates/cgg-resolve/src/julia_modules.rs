@@ -698,11 +698,25 @@ pub fn settle(facts: &mut [FileFacts]) {
                     _ => continue,
                 };
                 // A type's name also calls the constructor Julia writes.
-                let doubtful = doubt
-                    || defs.iter().any(|(file, _)| {
-                        facts[*file].type_names.iter().any(|t| t == name)
-                    });
-                let defs: Vec<(FileId, u32)> = defs
+                let of_type = defs
+                    .iter()
+                    .any(|(file, _)| facts[*file].type_names.iter().any(|t| t == name));
+                let doubtful = doubt || of_type;
+                // An outer constructor calls that one or another method,
+                // not itself.
+                let itself = |&&(file, di): &&Def| {
+                    let d = &facts[file].definitions[di];
+                    file == fi && d.start_byte <= r.site_byte && r.site_byte < d.end_byte
+                };
+                let others: Vec<Def> = defs
+                    .iter()
+                    .filter(|d| !(of_type && itself(d)))
+                    .copied()
+                    .collect();
+                if others.is_empty() && !defs.is_empty() {
+                    continue;
+                }
+                let defs: Vec<(FileId, u32)> = others
                     .iter()
                     .map(|&(file, di)| {
                         (facts[file].file, facts[file].definitions[di].start_byte)
