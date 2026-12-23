@@ -289,23 +289,9 @@ impl<'a> Imported<'a> {
             return settled(own);
         }
         match file.language.as_str() {
-            "python" => {
-                let fm = self.file_mods(file);
-                let abs = fm.py_binding(name)?;
-                let segs: Vec<String> = abs.split('.').map(str::to_string).collect();
-                let (files, k) = self.modix().py_module_split(file.file, &segs)?;
-                if k + 1 != segs.len() {
-                    return None;
-                }
-                let mut found = files
-                    .into_iter()
-                    .map(|f| (f, segs[k].clone()))
-                    .filter(|c| classes.at.contains_key(c));
-                match (found.next(), found.next()) {
-                    (Some(one), None) => settled(one),
-                    _ => None,
-                }
-            }
+            "python" => self
+                .py_named(file, name, |k| classes.at.contains_key(k))
+                .and_then(settled),
             "javascript" | "typescript" => {
                 let fm = self.file_mods(file);
                 let (JsImportOf::Named(orig), target) = fm.js_binding(name)? else {
@@ -339,6 +325,68 @@ impl<'a> Imported<'a> {
                     (Some(one), None) => settled((*one, name.to_string())),
                     _ => None,
                 }
+            }
+            _ => None,
+        }
+    }
+
+    /// Python: the one file, and the name there, an import of `file` binds
+    /// `name` to: by name, or through `from m import *` of modules all the
+    /// tree's. `declared`: whether a file declares the name.
+    fn py_named(
+        &self,
+        file: &FileFacts,
+        name: &str,
+        declared: impl Fn(&(FileId, String)) -> bool,
+    ) -> Option<(FileId, String)> {
+        let fm = self.file_mods(file);
+        let (files, orig) = match fm.py_binding(name) {
+            Some(abs) => {
+                let segs: Vec<String> = abs.split('.').map(str::to_string).collect();
+                let (files, k) = self.modix().py_module_split(file.file, &segs)?;
+                if k + 1 != segs.len() {
+                    return None;
+                }
+                (files, segs[k].clone())
+            }
+            // Bound to something outside the tree, or never exported.
+            None if name.starts_with('_')
+                || self
+                    .view(file.file)
+                    .is_none_or(|v| v.ctx.binds.contains_key(name)) =>
+            {
+                return None;
+            }
+            None => (self.modix().py_star_files(file.file), name.to_string()),
+        };
+        let mut found = files
+            .into_iter()
+            .map(|f| (f, orig.clone()))
+            .filter(|k| declared(k));
+        let one = found.next()?;
+        found.next().is_none().then_some(one)
+    }
+
+    /// The function `name` that `from m import *` takes from another file:
+    /// see [`super::imported::CrossFile::star_function`].
+    pub(super) fn star_named(
+        &self,
+        file: &FileFacts,
+        name: &str,
+    ) -> Option<(FileId, u32)> {
+        let classes = self.classes();
+        if classes
+            .functions
+            .contains_key(&(file.file, name.to_string()))
+            || self.file_mods(file).py_binding(name).is_some()
+        {
+            return None;
+        }
+        let key = self.py_named(file, name, |k| classes.functions.contains_key(k))?;
+        match classes.functions[&key].as_slice() {
+            [one] => {
+                let d = &self.by_file.get(&key.0)?.definitions[*one];
+                Some((key.0, d.start_byte))
             }
             _ => None,
         }
@@ -575,6 +623,42 @@ impl<'a> Imported<'a> {
         self.inherited_from(&key, method, false)
     }
 
+    /// The one method `name` of an object of `class`: see
+    /// [`super::imported::CrossFile::method_at`]. `None` past a base that
+    /// is not the tree's, which could declare it first.
+    pub(super) fn declared_method(
+        &self,
+        class: ClassKey,
+        name: &str,
+    ) -> Option<(FileId, u32)> {
+        let classes = self.classes();
+        let mut seen: HashSet<ClassKey> = HashSet::new();
+        let mut queue: VecDeque<ClassKey> = VecDeque::from([class]);
+        while let Some(key) = queue.pop_front() {
+            if !seen.insert(key.clone()) || seen.len() > MAX_CLASSES {
+                continue;
+            }
+            let e = classes.at.get(&key).filter(|e| !e.ambiguous)?;
+            if let Some(defs) = e.methods.get(name) {
+                let f = self.by_file.get(&key.0)?;
+                let [one] = defs.as_slice() else { return None };
+                let d = &f.definitions[*one];
+                return (!is_property(&f.language, d)).then_some((key.0, d.start_byte));
+            }
+            if classes.declares(&key, name) {
+                return None;
+            }
+            for b in &e.bases {
+                match self.base(key.0, b) {
+                    Base::Tree(k) => queue.push_back(k),
+                    Base::Bare => {}
+                    Base::Library(_) | Base::Unknown => return None,
+                }
+            }
+        }
+        None
+    }
+
     /// What `name` of an in-tree class holds: see
     /// [`super::imported::CrossFile::member`].
     pub(super) fn class_member(
@@ -736,14 +820,9 @@ impl<'a> Imported<'a> {
         }
         match file.language.as_str() {
             "python" => {
-                let fm = self.file_mods(file);
-                let abs = fm.py_binding(name)?;
-                let segs: Vec<String> = abs.split('.').map(str::to_string).collect();
-                let (files, k) = self.modix().py_module_split(file.file, &segs)?;
-                match files.as_slice() {
-                    [one] if k + 1 == segs.len() => named(*one, &segs[k]),
-                    _ => None,
-                }
+                let (f, orig) = self
+                    .py_named(file, name, |k| self.classes().functions.contains_key(k))?;
+                named(f, &orig)
             }
             "javascript" | "typescript" => {
                 let fm = self.file_mods(file);

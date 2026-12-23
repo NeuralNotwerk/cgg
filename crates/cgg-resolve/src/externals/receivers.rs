@@ -140,6 +140,10 @@ pub(super) struct Receivers<'a> {
     params: RefCell<HashMap<usize, HashSet<String>>>,
     /// Call names that left the tree, with their `(line, byte)`.
     bucket: HashMap<&'a str, Vec<(u32, u32)>>,
+    /// The bases of each class the file declares, by qualified name.
+    class_bases: HashMap<&'a str, Vec<&'a [String]>>,
+    /// Java: the file has an `import static T.*`.
+    static_wildcard: bool,
     /// Values other in-tree files bind (`imported-receiver`), when the
     /// pass reads them for this file.
     cross: Option<&'a dyn CrossFile>,
@@ -195,6 +199,19 @@ impl<'a> Receivers<'a> {
             parent,
             locals,
             params: RefCell::new(HashMap::new()),
+            class_bases: {
+                let mut out: HashMap<&str, Vec<&[String]>> = HashMap::new();
+                for c in &facts.classes {
+                    out.entry(c.class_qn.as_str())
+                        .or_default()
+                        .push(&c.base_types);
+                }
+                out
+            },
+            static_wildcard: facts
+                .imports
+                .iter()
+                .any(|i| i.kind == "from-import" && i.alias == "*"),
             bucket,
             cross: None,
         }
@@ -327,11 +344,7 @@ impl<'a> Receivers<'a> {
             || matches!(name, "super" | "this")
             || !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
             // Any static import may be what supplies the name.
-            || self
-                .facts
-                .imports
-                .iter()
-                .any(|i| i.kind == "from-import" && i.alias == "*")
+            || self.static_wildcard
         {
             return None;
         }
@@ -340,6 +353,63 @@ impl<'a> Receivers<'a> {
             return None;
         }
         self.cross?.inherited_bare(self.facts, &owner, name)
+    }
+
+    /// The in-tree method a hand-off of a value's member names, where
+    /// [`crate::handoffs`], which runs before anything is typed, bound
+    /// none: through a variable or field of an in-tree class
+    /// (`svc::handle`, `self.svc.handle`), a name Python's `from m import
+    /// *` binds, Java's `Outer.this::m`, and a
+    /// Java constructor reference to a class of the package (`Task::new`).
+    pub(super) fn handoff_target(
+        &self,
+        ctx: &FileCtx,
+        u: &cgg_core::externals::ExternalUse,
+    ) -> Option<(FileId, u32)> {
+        let cross = self.cross.filter(|c| c.reads(self.lang))?;
+        if u.form == "callback-constructor" {
+            let (file, class) = cross.class(self.facts, &u.module)?;
+            return cross.method_at(self.facts, &class, Some(file), &u.module);
+        }
+        if u.form == "callback-argument" && self.lang == "python" {
+            let name = u.module.as_str();
+            let bound = self.by_target.contains_key(name)
+                || self.locals_of(name).iter().any(|l| {
+                    !l.param || (l.start_byte <= u.site_byte && u.site_byte < l.end_byte)
+                })
+                || self
+                    .levels(u.site_byte)
+                    .iter()
+                    .any(|&d| self.has_param(d, name));
+            return if bound {
+                None
+            } else {
+                cross.star_function(self.facts, name)
+            };
+        }
+        if u.form != "callback-path" {
+            return None;
+        }
+        if self.lang == "java"
+            && let Some(outer) = u.alias.strip_suffix(".this")
+        {
+            let class = outer.rsplit('.').next().unwrap_or(outer);
+            return cross.method_at(self.facts, class, None, &u.module);
+        }
+        let chain = parse_chain(self.lang, &u.alias)?;
+        let mut f = Follow {
+            rv: self,
+            ctx,
+            visited: HashSet::new(),
+            cross: self.cross,
+        };
+        let window = Span::Near((u.site_line, u.site_byte));
+        match f.chain_value(&chain, u.site_byte, window, 0)? {
+            Value::Tree(class, file) => {
+                cross.method_at(self.facts, &class, file, &u.module)
+            }
+            Value::Lib(_) | Value::Awaitable(_) => None,
+        }
     }
 
     /// Whether `this` at `byte` is an object of the class `owner` named by
@@ -362,10 +432,9 @@ impl<'a> Receivers<'a> {
         };
         class.rsplit('.').next() == Some(owner)
             && self
-                .facts
-                .classes
-                .iter()
-                .any(|c| c.class_qn == class && c.base_types == d.base_types)
+                .class_bases
+                .get(class)
+                .is_some_and(|v| v.contains(&d.base_types.as_slice()))
     }
 
     /// The type a site's receiver is declared with when no import binds

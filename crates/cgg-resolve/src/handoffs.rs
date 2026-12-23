@@ -42,6 +42,8 @@ const FORM_BARE: &str = "callback-argument";
 const FORM_OWN: &str = "callback-member";
 const FORM_PATH: &str = "callback-path";
 const FORM_NEW: &str = "callback-constructor";
+/// What opens the class of an own-member record in a class with no name.
+const AT_METHOD: char = '@';
 
 /// Languages whose module-scoped lookup [`crate::modules::FileModules`]
 /// judges: a hand-off through one of their imports is bound there, at
@@ -489,6 +491,21 @@ pub fn bind(
             let named: Vec<&&cgg_core::graph::CallableNode> =
                 own.iter().filter(|c| fits(form, &r.name, c)).collect();
             match form {
+                Form::Own
+                    if class_of
+                        .get(&(f.file, r.site_byte))
+                        .is_some_and(|c| c.starts_with(AT_METHOD)) =>
+                {
+                    // A class with no name: the method is given by where
+                    // it starts.
+                    let at = class_of[&(f.file, r.site_byte)][AT_METHOD.len_utf8()..]
+                        .parse::<u32>();
+                    if let Some(one) =
+                        named.iter().find(|c| at.as_ref() == Ok(&c.start_byte))
+                    {
+                        out.by_site.insert((f.file, r.site_byte), one.id);
+                    }
+                }
                 Form::Own => {
                     // The classes whose bodies hold the site: those of the
                     // members enclosing it, or, outside every callable (a

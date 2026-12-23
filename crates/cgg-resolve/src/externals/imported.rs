@@ -95,6 +95,21 @@ pub(super) trait CrossFile {
         bases_only: bool,
     ) -> Option<Origin>;
 
+    /// Where the one method `name` of the in-tree class `class` (as in
+    /// [`Self::member`]), its own or an in-tree base's, is declared: file
+    /// and first byte. `name` the class's own: its constructor.
+    fn method_at(
+        &self,
+        file: &FileFacts,
+        class: &str,
+        at: Option<FileId>,
+        name: &str,
+    ) -> Option<(FileId, u32)>;
+
+    /// Python: where the function `name` a file takes through `from m
+    /// import *`, and no other way, is declared.
+    fn star_function(&self, file: &FileFacts, name: &str) -> Option<(FileId, u32)>;
+
     /// [`Self::inherited`] for a Java call written bare in `class`, which
     /// a class around `class` could supply too.
     fn inherited_bare(
@@ -614,6 +629,20 @@ impl CrossFile for Imported<'_> {
         bases_only: bool,
     ) -> Option<Origin> {
         self.inherited_from(&self.class_at(file, class, at)?, method, bases_only)
+    }
+
+    fn method_at(
+        &self,
+        file: &FileFacts,
+        class: &str,
+        at: Option<FileId>,
+        name: &str,
+    ) -> Option<(FileId, u32)> {
+        self.declared_method(self.class_at(file, class, at)?, name)
+    }
+
+    fn star_function(&self, file: &FileFacts, name: &str) -> Option<(FileId, u32)> {
+        self.star_named(file, name)
     }
 
     fn inherited_bare(

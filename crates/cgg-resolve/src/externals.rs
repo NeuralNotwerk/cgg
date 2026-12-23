@@ -3409,7 +3409,25 @@ pub fn inventory(
                         // reads it (`crate::handoffs`); none, no hand-off.
                         let Some(target) = handoffs
                             .get(rec.file, u.site_byte)
+                            .or_else(|| {
+                                let (file, start) =
+                                    recv.as_ref()?.handoff_target(site_ctx, u)?;
+                                let of = spans.get(&file)?;
+                                let i = of.partition_point(|s| s.0 < start);
+                                match &of[i..] {
+                                    [one, rest @ ..]
+                                        if one.0 == start
+                                            && rest
+                                                .first()
+                                                .is_none_or(|r| r.0 != start) =>
+                                    {
+                                        Some(one.2)
+                                    }
+                                    _ => None,
+                                }
+                            })
                             .and_then(|id| graph.callables.get(&id))
+                            .filter(|t| t.simple_name == u.module)
                         else {
                             continue;
                         };

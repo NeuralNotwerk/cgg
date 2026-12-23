@@ -244,6 +244,10 @@ pub const HANDOFF_OWN: &str = "callback-member";
 /// `log_request::log_requests`); `ExternalUse::alias` holds that
 /// qualifier as written.
 pub const HANDOFF_PATH: &str = "callback-path";
+/// Opens the `ExternalUse::alias` of an own-member hand-off in a class
+/// with no name: the method's first byte follows.
+pub const HANDOFF_AT: &str = "@";
+
 /// `ExternalUse::form` of a constructor reference (Java `T::new`, Kotlin
 /// `::T`), named by its class: the only form whose callable is a
 /// constructor named like its class (`typeid(T)` hands over a type).
@@ -255,6 +259,47 @@ pub const HANDOFF_NEW: &str = "callback-constructor";
 pub struct HandoffNames<'a> {
     pub callables: std::collections::HashSet<&'a str>,
     pub imported: std::collections::HashSet<&'a str>,
+    /// Python: the file takes every name of some module (`from m import
+    /// *`), so any bare name may be one of its functions.
+    pub star_import: bool,
+    /// What the file declares or constructs an object in (`svc`,
+    /// `this.svc`; see [`object_names`]).
+    pub objects: std::collections::HashSet<&'a str>,
+}
+
+/// The variables, fields and typed parameters of a Python, JavaScript or
+/// TypeScript file, which may hold an object: a member handed over through one
+/// (`svc.handle`) may be a method of an in-tree class. Elsewhere a member
+/// of a value is written in a syntax of its own (Java `svc::handle`) or
+/// not read.
+pub fn object_names<'a>(
+    language: &str,
+    bindings: &'a [cgg_core::ReceiverBinding],
+    definitions: &'a [cgg_core::DefRecord],
+) -> std::collections::HashSet<&'a str> {
+    if !matches!(language, "python" | "javascript" | "typescript") {
+        return Default::default();
+    }
+    let mut out: std::collections::HashSet<&str> =
+        bindings.iter().map(|b| b.target.as_str()).collect();
+    // Parameters with a type (`svc: Svc`).
+    for d in definitions {
+        let mut parts = d.signature_hint.split(':');
+        let mut before = parts.next().unwrap_or("");
+        for after in parts {
+            let name = before.trim_end().trim_end_matches('?');
+            let start = name
+                .rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                .map_or(0, |i| {
+                    i + name[i..].chars().next().map_or(1, char::len_utf8)
+                });
+            if start < name.len() {
+                out.insert(&name[start..]);
+            }
+            before = after;
+        }
+    }
+    out
 }
 
 /// The local names a file's imports may bind, generously: every alias
@@ -849,6 +894,7 @@ fn callback_args(
                 p.explicit
                     || names.callables.contains(p.name)
                     || names.imported.contains(p.name)
+                    || names.star_import
                     || bare_names_cross_files(language)
             }
             Through::Path(q) => {
@@ -856,7 +902,9 @@ fn callback_args(
                     .split(['.', ':', '\\', '/'])
                     .find(|s| !s.is_empty())
                     .unwrap_or("");
+                let own = q.strip_prefix("self.").map(|m| format!("this.{m}"));
                 p.explicit
+                    || names.objects.contains(own.as_deref().unwrap_or(q))
                     || names.imported.contains(head)
                     || head.starts_with(|c: char| c.is_uppercase())
             }
@@ -885,6 +933,7 @@ fn callback_args(
     // field initializer) names the class the tree puts it in; the record
     // carries that class's name where the qualifier would go.
     let class = enclosing_class(call, src).unwrap_or("");
+    let js = matches!(language, "javascript" | "typescript");
     for (p, byte) in passed {
         let (form, alias) = match p.through {
             Through::Bare => (HANDOFF_BARE, class),
@@ -892,16 +941,48 @@ fn callback_args(
             Through::Path(q) => (HANDOFF_PATH, q),
             Through::New => (HANDOFF_NEW, ""),
         };
+        // A class with no name is no part of its methods' names: the
+        // record carries the method's own position.
+        let anonymous = (js && p.through == Through::Own && class.is_empty())
+            .then(|| anonymous_method(call, src, p.name))
+            .flatten()
+            .map(|at| format!("{HANDOFF_AT}{at}"));
         out.push(ExternalUse {
             kind: ExternalUseKind::CallbackArg,
             module: p.name.to_string(),
             symbol: symbol.to_string(),
-            alias: alias.to_string(),
+            alias: anonymous.unwrap_or_else(|| alias.to_string()),
             form: form.to_string(),
             site_line: call.start_position().row as u32 + 1,
             site_byte: byte,
         });
     }
+}
+
+/// JS/TS: the first byte of the one method `name` the class expression
+/// around `n` declares (`export default class { … }`, `return class { … }`).
+fn anonymous_method(n: Node, src: &[u8], name: &str) -> Option<usize> {
+    let mut cur = n.parent();
+    while let Some(p) = cur {
+        match p.kind() {
+            "class" | "class_declaration" | "abstract_class_declaration" => {
+                let body = p.child_by_field_name("body")?;
+                let mut c = body.walk();
+                let mut found = body.named_children(&mut c).filter(|m| {
+                    m.kind() == "method_definition"
+                        && node_is(m.child_by_field_name("name"), src, name)
+                });
+                let one = found.next()?;
+                return found.next().is_none().then(|| one.start_byte());
+            }
+            // `this` of a plain function is not the class's.
+            "function_declaration" | "function_expression" | "function" | "object" => {
+                return None;
+            }
+            _ => cur = p.parent(),
+        }
+    }
+    None
 }
 
 /// The name of the class, struct or object whose body holds `n`, nearest
@@ -2124,6 +2205,7 @@ mod tests {
         let names = HandoffNames {
             callables: callables.iter().copied().collect(),
             imported: imported.iter().copied().collect(),
+            ..Default::default()
         };
         extract(lang, &tree, src.as_bytes(), &names)
             .into_iter()
@@ -2605,7 +2687,7 @@ mod tests {
         let tree = parser.parse(src, None).unwrap();
         let names = HandoffNames {
             callables: ["a", "b"].into_iter().collect(),
-            imported: Default::default(),
+            ..Default::default()
         };
         let bytes: Vec<u32> = extract("python", &tree, src.as_bytes(), &names)
             .into_iter()
