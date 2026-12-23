@@ -63,7 +63,11 @@ pub(crate) fn component_bases(
     let text = tree_files?.read_text(&markup, MAX_MARKUP_BYTES)?;
     let mut bases: Vec<String> = text
         .lines()
-        .find_map(|l| l.trim_start_matches('\u{feff}').trim().strip_prefix("@inherits "))
+        .find_map(|l| {
+            l.trim_start_matches('\u{feff}')
+                .trim()
+                .strip_prefix("@inherits ")
+        })
         .map(|b| b.trim().to_string())
         .into_iter()
         .collect();

@@ -134,12 +134,7 @@ impl<'a> CsScope<'a> {
         names: &dyn Fn(&str) -> bool,
     ) -> Attribute {
         let at = |name: &str| {
-            self.named(
-                node.file,
-                node.start_byte,
-                Some(&node.qualified_name),
-                name,
-            )
+            self.named(node.file, node.start_byte, Some(&node.qualified_name), name)
         };
         let Some(path) = at(&format!("{verb}Attribute")).or_else(|| at(verb)) else {
             return Attribute::Outside;
@@ -245,13 +240,18 @@ pub(super) fn match_outside_overrides(
     for node in graph.callables.values() {
         if node.language == rule.language
             && node.simple_name.starts_with(prefix)
-            && idx.outside_overrides.contains(&(node.file, node.start_byte))
+            && idx
+                .outside_overrides
+                .contains(&(node.file, node.start_byte))
             && evidence.file_carries(&rule.id, &rule.language, node.file)
         {
             out.push(root(
                 rule,
                 node,
-                format!("overrides `{}` of a type outside the tree", node.simple_name),
+                format!(
+                    "overrides `{}` of a type outside the tree",
+                    node.simple_name
+                ),
             ));
         }
     }
