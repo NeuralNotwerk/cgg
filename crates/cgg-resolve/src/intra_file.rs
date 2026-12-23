@@ -140,6 +140,15 @@ fn bare_type_name(t: &str) -> &str {
 /// The receiver type a Kotlin extension declares, from its signature:
 /// `Preference` in `operator fun <T> Preference<Set<T>>.plusAssign(item: T)`.
 fn kotlin_extension_receiver<'s>(sig: &'s str, name: &str) -> Option<&'s str> {
+    let recv = kotlin_extension_receiver_path(sig, name)?;
+    recv.rsplit('.').next()
+}
+
+/// [`kotlin_extension_receiver`] with the path as written (`Outer.Inner`).
+pub(crate) fn kotlin_extension_receiver_path<'s>(
+    sig: &'s str,
+    name: &str,
+) -> Option<&'s str> {
     let at = sig.find("fun ")? + 4;
     let mut rest = sig[at..].trim_start();
     if rest.starts_with('<') {
@@ -162,8 +171,8 @@ fn kotlin_extension_receiver<'s>(sig: &'s str, name: &str) -> Option<&'s str> {
     }
     let recv = &rest[..rest.find(&format!(".{name}("))?];
     let recv = recv.split('<').next()?.trim().trim_end_matches('?');
-    let recv = recv.rsplit('.').next()?;
-    (!recv.is_empty() && recv.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    recv.split('.')
+        .all(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'))
         .then_some(recv)
 }
 
@@ -344,7 +353,7 @@ impl MemberReach {
         d: &DefRecord,
         site: u32,
     ) -> bool {
-        if d.variant == DefVariant::Constructor {
+        if d.variant == DefVariant::Constructor || d.is_nested_fn() {
             return true;
         }
         // A function a macro defines (gtest `TEST_F(Fixture, Name)`, an
@@ -854,6 +863,52 @@ fn rust_in_scope<'f>(
     local
 }
 
+/// The candidates left once the functions local to a block
+/// ([`FileFacts::local_functions`]) are judged by it. A bare name is the
+/// one of the innermost block holding the call, over any function outside
+/// it (Kotlin: that takes the arguments); a local whose block does not
+/// hold the call is nothing it can reach, and neither is one through a
+/// receiver, unless it is a Kotlin extension.
+fn by_block_scope<'f>(
+    facts: &FileFacts,
+    mut candidates: Vec<Candidate<'f>>,
+    rref: &cgg_core::RefRecord,
+    bare: bool,
+) -> Vec<Candidate<'f>> {
+    if facts.local_functions.is_empty() {
+        return candidates;
+    }
+    let kotlin = facts.language == "kotlin";
+    let scope = |d: &DefRecord| facts.local_functions.get(&d.start_byte).copied();
+    let site = rref.site_byte;
+    candidates.retain(|(_, d)| {
+        scope(d).is_none_or(|(from, to)| {
+            from <= site
+                && site < to
+                && (bare
+                    || kotlin
+                        && crate::cross_file::is_kotlin_extension(
+                            &d.signature_hint,
+                            &d.simple_name,
+                        ))
+                && !(kotlin
+                    && rref.arity.is_some_and(|n| {
+                        crate::type_hints::accepts_arity(d.arity_signature(), n)
+                            == Some(false)
+                    }))
+        })
+    });
+    let innermost = candidates
+        .iter()
+        .filter_map(|(_, d)| scope(d))
+        .map(|(_, to)| to)
+        .min();
+    if bare && innermost.is_some() {
+        candidates.retain(|(_, d)| scope(d).map(|(_, to)| to) == innermost);
+    }
+    candidates
+}
+
 /// Lua: where a `local` function's binding comes into scope, `None` for
 /// any other definition. `local function f` is in scope from its own
 /// start (its body may recurse); `local f = function … end` only after the
@@ -1330,12 +1385,16 @@ pub fn link_file_in(
             let Some(src_id) = src.or(module_src) else {
                 continue;
             };
-            let matches: Vec<u32> = facts
+            let matches: Vec<Candidate> = facts
                 .definitions
                 .iter()
                 .enumerate()
                 .filter(|(_, d)| d.simple_name == rref.name)
-                .map(|(i, _)| i as u32)
+                .map(|(i, d)| (i as u32, d))
+                .collect();
+            let matches: Vec<u32> = by_block_scope(facts, matches, rref, true)
+                .into_iter()
+                .map(|(i, _)| i)
                 .collect();
             let matches = match &rust_modules {
                 Some(m) => {
@@ -1469,6 +1528,62 @@ pub fn link_file_in(
                                 .strip_prefix(scope)
                                 .is_some_and(|r| r.starts_with('.')))
             });
+        }
+
+        // Scala, Swift, Dart: a function declared in another's body is
+        // called bare from inside that function only, where it hides
+        // everything of its name further out.
+        if candidates.iter().any(|(_, d)| d.is_nested_fn()) {
+            let bare = rref.receiver_hint.is_empty() && !rref.dot_call;
+            // The span the function is declared for, where the call is in it.
+            let around = |d: &DefRecord| {
+                d.nested_in
+                    .filter(|(a, b)| (*a..*b).contains(&rref.site_byte))
+                    .map(|(a, b)| b - a)
+            };
+            candidates.retain(|(_, d)| !d.is_nested_fn() || bare && around(d).is_some());
+            if let Some(nearest) = candidates.iter().filter_map(|(_, d)| around(d)).min()
+            {
+                candidates.retain(|(_, d)| around(d) == Some(nearest));
+            }
+        }
+
+        // A local may hold a function another returned: judged below.
+        if !locals.shadows_bare_call(rref) {
+            let bare = rref.receiver_hint.is_empty() && !rref.dot_call;
+            candidates = by_block_scope(facts, candidates, rref, bare);
+            // Kotlin: a local extension in scope is the nearest of its
+            // name. Certain on the very type it extends; else a member of
+            // the receiver's type may win over it.
+            if !bare
+                && let Some(src_id) = src
+                && let Some((i, d)) = candidates
+                    .iter()
+                    .find(|(_, d)| facts.local_functions.contains_key(&d.start_byte))
+            {
+                let on = kotlin_extension_receiver(&d.signature_hint, &d.simple_name);
+                let exact = !rref.weak_receiver_type
+                    && on.is_some_and(|t| {
+                        t == rref.receiver_hint
+                            || t == "String" && rref.receiver_hint == "\"\""
+                    });
+                out.edges.push(CallEdge {
+                    src: src_id,
+                    dst: def_ids[&(facts.file, *i)],
+                    site_line: rref.site_line,
+                    site_byte: rref.site_byte,
+                    confidence: if exact {
+                        Confidence::High
+                    } else {
+                        Confidence::Medium
+                    },
+                    via: Via::Direct,
+                    resolver: resolver_id.clone(),
+                    weight: 1,
+                    uncertain: (!exact).then_some(Uncertainty::GuessedType),
+                });
+                continue;
+            }
         }
 
         // A bare call through a parameter or local calls the value it
@@ -1771,6 +1886,19 @@ pub fn link_file_in(
                         doubt = false;
                     }
                 }
+            }
+            // Kotlin's classes and their bases are read by path across
+            // files (`kotlin_scope`), an enclosing class's members among
+            // them: left to cross-file. In a lambda the receiver is not
+            // shown, and the file's own candidate stays the guess, unless
+            // the file imports the name.
+            if doubt
+                && facts.language == "kotlin"
+                && (!rref.loose_self
+                    || facts.imports.iter().any(|i| i.alias == rref.name))
+            {
+                candidates.clear();
+                doubt = false;
             }
             member_doubt = doubt;
             methods_out_of_scope += (before - candidates.len()) as u32;
@@ -2727,15 +2855,20 @@ pub fn link_file_in(
             // alternative at `medium` (never `high`: which one is a matter
             // of configuration). A same-named body outside any conditional,
             // or two in one branch, is a real duplicate and stays
-            // ambiguous. `--fanout-cap 0` never guesses.
+            // ambiguous. `--fanout-cap 0` never guesses. Rust: one block
+            // declares a function name twice only under exclusive `#[cfg]`s.
             [(_, first), rest @ ..]
                 if (src.is_some() || module_src.is_some())
                     && fanout_cap > 0
-                    && PREPROC_ALTERNATIVE_LANGS.contains(&facts.language.as_str())
                     && rest
                         .iter()
                         .all(|(_, d)| d.qualified_name == first.qualified_name)
-                    && pairwise_preproc_exclusive(&candidates) =>
+                    && (PREPROC_ALTERNATIVE_LANGS.contains(&facts.language.as_str())
+                        && pairwise_preproc_exclusive(&candidates)
+                        || facts.language == "rust"
+                            && candidates.iter().all(|(_, d)| {
+                                facts.local_functions.contains_key(&d.start_byte)
+                            })) =>
             {
                 let src_id = src.or(module_src).expect("guarded above");
                 // A call inside one branch reaches only the alternative of
@@ -3045,11 +3178,14 @@ fn overloads_for_arity(
     } else {
         fits
     };
-    // Swift: then by the labels the call writes (WS28).
-    let labeled: Vec<u32> = if language == "swift" && !rref.arg_labels.is_empty() {
+    // Swift, Kotlin: then by the labels the call writes (WS28).
+    let labeled: Vec<u32> = if crate::type_hints::LABEL_LANGS.contains(&language)
+        && !rref.arg_labels.is_empty()
+    {
         fits.iter()
             .filter(|(_, d)| {
-                crate::type_hints::swift_accepts_labels(
+                crate::type_hints::accepts_labels(
+                    language,
                     &d.signature_hint,
                     &rref.arg_labels,
                 ) != Some(false)
@@ -4185,8 +4321,8 @@ mod tests {
     /// A bare call in a member reaches the members of its own type, the
     /// types enclosing it, its bases and imports — never those of an
     /// unrelated type of the same file, which bound `high` before 0.18.2.
-    /// Kotlin and Groovy keep it (a lambda with receiver or a closure
-    /// delegate may supply the receiver), and C++ (namespace functions
+    /// Groovy keeps it (a closure delegate may supply the receiver; Kotlin
+    /// only in a lambda), and C++ (namespace functions
     /// recorded like members, argument-dependent lookup), at medium.
     #[test]
     fn a_bare_call_reaches_only_members_in_scope() {
@@ -4201,7 +4337,7 @@ mod tests {
             ("ql", "::", None),
             ("fsharp", ".", None),
             ("powershell", ".", None),
-            ("kotlin", ".", Some(Confidence::Medium)),
+            ("kotlin", ".", None),
             ("groovy", ".", Some(Confidence::Medium)),
         ] {
             let q = |o: &str, n: &str| format!("{o}{sep}{n}");
@@ -4272,9 +4408,9 @@ mod tests {
         }
     }
 
-    /// A Kotlin extension's body sees its receiver's members; one of
-    /// another type is kept beside it as a guess (a lambda with receiver),
-    /// which makes the in-scope one a guess too.
+    /// A Kotlin extension's body sees its receiver's members; a name
+    /// another type of the file declares as well is left to cross-file,
+    /// which reads the receiver by its path.
     #[test]
     fn a_kotlin_extension_reaches_its_receiver_type() {
         assert_eq!(
@@ -4320,10 +4456,8 @@ mod tests {
             .iter()
             .map(|e| (e.site_byte, e.dst.as_u32(), e.confidence))
             .collect();
-        assert_eq!(
-            got,
-            vec![(110, 0, Confidence::Medium), (120, 1, Confidence::High)]
-        );
+        // `set` is `Other`'s too.
+        assert_eq!(got, vec![(120, 1, Confidence::High)]);
     }
 
     /// C++: an anonymous namespace is transparent, and a body a macro

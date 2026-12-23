@@ -251,6 +251,8 @@ const SCALA_SPEC: Spec = Spec {
         b("val_definition", &["pattern"], Scope::Decl),
         b("var_definition", &["pattern"], Scope::Decl),
         b("case_clause", &["pattern"], Scope::Own),
+        // `for (x <- xs)`, `for { x <- xs; y = x }`.
+        b1("enumerator", Scope::Decl),
     ],
     functions: &["function_definition", "lambda_expression"],
     blocks: &["block", "case_clause", "for_expression"],
@@ -345,9 +347,9 @@ const DART_SPEC: Spec = Spec {
         b("initialized_variable_definition", &["name"], Scope::Decl),
         b("initialized_identifier", &["name"], Scope::Decl),
         b("for_loop_parts", &["name"], Scope::Own),
+        b("for_statement", &["name"], Scope::Own),
         b("catch_parameters", &[""], Scope::Own),
-        // A local function names a value in its enclosing block (the
-        // plugin records no callable for it).
+        // A local function's name is in scope in its enclosing block.
         bp(
             "function_signature",
             &["name"],
@@ -4117,12 +4119,23 @@ fn scope_of(
         Scope::Own => Some(span(binder)),
         Scope::Enclosing => above.last().map(|(n, _)| span(*n)),
         Scope::Decl => {
-            let block = above
+            let at = above
                 .iter()
-                .rev()
-                .map(|(n, _)| *n)
-                .find(|n| spec.blocks.contains(&n.kind()) || is_fn(n))
-                .unwrap_or(func);
+                .rposition(|(n, _)| spec.blocks.contains(&n.kind()) || is_fn(n));
+            let mut block = at.map_or(func, |i| above[i].0);
+            // Swift: a statement the grammar does not read (`if try await
+            // f() {`) ends the `statements` before it, not the block.
+            if spec.blocks == SWIFT_SPEC.blocks
+                && block.kind() == "statements"
+                && let Some((body, _)) =
+                    at.and_then(|i| i.checked_sub(1)).map(|i| above[i])
+                && body.has_error()
+                && let Some(last) =
+                    body.named_child((body.named_child_count() as u32).saturating_sub(1))
+                && last.is_error()
+            {
+                block = body;
+            }
             // In scope after the declaration, not in its own initializer
             // (`let now = now();` calls the outer `now`); a local function
             // from its own start (it may recurse).

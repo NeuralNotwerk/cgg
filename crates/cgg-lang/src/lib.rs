@@ -37,6 +37,7 @@ pub mod http;
 pub mod inversify;
 pub mod jinja;
 pub mod jsp;
+pub mod jvm_config;
 pub mod keyed_objects;
 pub mod locals;
 pub mod lombok;
@@ -119,6 +120,10 @@ pub struct ExtractCtx<'a> {
     /// registration and not one. A user rule naming a verb cgg does not
     /// ship would be inert under that gate, which is what this widens.
     extra_verbs: &'a std::collections::HashSet<String>,
+
+    /// The user-authored framework rules themselves, for
+    /// [`Self::is_user_registrar`].
+    user_rules: &'a [cgg_core::frameworks::FrameworkRule],
 
     /// The language currently being extracted, or `""` for "any".
     ///
@@ -265,6 +270,39 @@ fn builtin_harness_verbs_for(
         .get(language)
 }
 
+/// Whether the call `context` is written the way a test harness's verbs
+/// are: bare or chained off another of them (`it`, `describe.only`), or
+/// through a harness receiver (`t.test`, `QUnit.test`, `Deno.test`).
+/// `re.test(s)` and `router.beforeEach(g)` are not.
+pub fn written_as_harness_call(language: &str, context: &str) -> bool {
+    let Some(verbs) = builtin_harness_verbs_for(language) else {
+        return false;
+    };
+    // A modifier (`each`, `skipIf`) is never the first verb: bare
+    // `each(xs, f)` is lodash's.
+    let mut segs = context.split('.').map(str::trim).peekable();
+    let js = matches!(language, "javascript" | "typescript");
+    if js
+        && segs
+            .peek()
+            .is_some_and(|s| cgg_core::frameworks::rules::HARNESS_RECEIVERS.contains(s))
+        && context.contains('.')
+    {
+        segs.next();
+    } else if js
+        && segs.peek().is_some_and(|s| {
+            cgg_core::frameworks::rules::HARNESS_CHAINED_ONLY.contains(s)
+        })
+    {
+        return false;
+    }
+    segs.all(|seg| {
+        verbs.contains(seg)
+            || (seg.bytes().any(|b| b.is_ascii_uppercase())
+                && verbs.contains(&seg.to_ascii_lowercase()))
+    })
+}
+
 /// The receiver-qualified registrars of one language (`lambda.run`),
 /// lowercased, with every unqualified verb of the language beside them.
 fn builtin_registrar_paths_for(
@@ -367,6 +405,14 @@ pub const WRAPPER_SITE_KIND: &str = "registrar-wrapper-site";
 /// declaring them ([`route_constant_in`]).
 pub const ROUTE_CONSTANT_KIND: &str = "route-constant";
 
+/// `ViewRef::kind` of a method written in a JS/TS object literal under a
+/// key a rule reads (`rules::OBJECT_MEMBERS`): `name` the member,
+/// `site_byte` its definition's first byte, `detail` one line per object
+/// around it, innermost first, `<key the object is the value of>\t<its
+/// own keys, comma-separated>`; the outermost object of a variable has
+/// the variable's name as its key, prefixed `=`.
+pub const OBJECT_MEMBER_KIND: &str = "object-member";
+
 /// The URL path the constant `name` holds in `text`, as a member of the
 /// object `owner` when it is one (`ROUTES` of `ROUTES.users`).
 pub fn route_constant_in(text: &str, owner: Option<&str>, name: &str) -> Option<String> {
@@ -419,6 +465,7 @@ impl<'a> ExtractCtx<'a> {
             externals: false,
             property_sites: false,
             extra_verbs,
+            user_rules: &[],
             language: "",
             test_file: false,
             template: false,
@@ -427,6 +474,38 @@ impl<'a> ExtractCtx<'a> {
             tree_files: None,
             mint_evidence: None,
         }
+    }
+
+    /// The same context, knowing the user's framework rules.
+    #[must_use]
+    pub fn with_user_rules(
+        self,
+        user_rules: &'a [cgg_core::frameworks::FrameworkRule],
+    ) -> Self {
+        Self { user_rules, ..self }
+    }
+
+    /// Whether a user rule of this file's language registers handlers
+    /// through a call written `context`: its verb, and its receiver where
+    /// the rule writes one. A plugin that mints closures for user rules
+    /// only asks this, so a rule of another language changes nothing.
+    pub fn is_user_registrar(&self, context: &str) -> bool {
+        if self.user_rules.is_empty() || self.template {
+            return false;
+        }
+        let context = context.to_ascii_lowercase();
+        self.user_rules
+            .iter()
+            .filter(|r| r.language == self.language)
+            .flat_map(|r| &r.registrars)
+            .any(|v| {
+                let v = cgg_core::frameworks::split_registrar_slot(v)
+                    .0
+                    .to_ascii_lowercase();
+                context
+                    .strip_suffix(v.as_str())
+                    .is_some_and(|head| head.is_empty() || head.ends_with(['.', ':']))
+            })
     }
 
     /// The same context, recording receiver-carrying value references
@@ -643,8 +722,8 @@ impl<'a> ExtractCtx<'a> {
     /// Whether `context` names a verb that the language's rules write only
     /// receiver-qualified (`app.entity`, never a bare `entity`) through a
     /// receiver none of them writes: `schema.Entity(…)` is not Durable
-    /// Functions' `df.app.entity(…)`. A user verb or a bare form of the
-    /// verb in any rule admits it as before.
+    /// Functions' `df.app.entity(…)`. A user verb, a bare form of the
+    /// verb in any rule, or a test harness's verb in a test file admits it.
     pub fn verb_needs_its_receiver(&self, context: &str) -> bool {
         let Some((paths, bare)) = builtin_registrar_paths_for(self.language) else {
             return false;
@@ -654,7 +733,12 @@ impl<'a> ExtractCtx<'a> {
             .next()
             .unwrap_or(context)
             .to_ascii_lowercase();
-        if bare.contains(&verb) || self.extra_verbs.contains(&verb) {
+        // In a test file a harness's hook is a harness's, whatever else the
+        // language's rules qualify (`router.beforeEach`).
+        let harness = self.test_file
+            && builtin_harness_verbs_for(self.language)
+                .is_some_and(|s| s.contains(&verb));
+        if bare.contains(&verb) || self.extra_verbs.contains(&verb) || harness {
             return false;
         }
         let tail = |p: &String| {
@@ -710,6 +794,7 @@ impl<'a> ExtractCtx<'a> {
             externals: false,
             property_sites: false,
             extra_verbs: no_extra_verbs(),
+            user_rules: &[],
             language: "",
             test_file: false,
             template: false,

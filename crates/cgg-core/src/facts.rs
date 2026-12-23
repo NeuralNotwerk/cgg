@@ -19,6 +19,12 @@ use std::path::PathBuf;
 use crate::graph::CallableKind;
 use crate::ids::FileId;
 
+/// The [`RefRecord::context`] of a Kotlin operator or infix use
+/// ([`FileFacts::operator_uses`]), which marks it while it is lent to the
+/// file's references for its receiver to be typed. For a value called like
+/// a function the value's name follows.
+pub const OPERATOR_USE_CONTEXT: &str = "<operator>";
+
 /// Sentinel `RefRecord::receiver_hint` value marking a function
 /// referenced as a *value* (passed by name to a registrar/callback)
 /// rather than called — Issue 4. The leading control char can never
@@ -65,6 +71,11 @@ pub const SQL_TRIGGER_ATTR: &str = "trigger";
 /// local to its `letfn` form, nested in the definition holding it, reached
 /// by a bare call in the form's scope and never from another file.
 pub const CLOJURE_LETFN_ATTR: &str = "letfn";
+
+/// The attribute of a function declared in another function's body (Scala,
+/// Swift, Dart), whose qualified name is its enclosing type's member's: only
+/// a bare call inside the function around it reaches it.
+pub const NESTED_FN_ATTR: &str = "nested-fn";
 
 /// The attribute of a Haskell type class instance's method or a class's
 /// default method: which body a call runs is chosen by the argument's
@@ -334,6 +345,12 @@ pub struct DefRecord {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub signature_hint: String,
 
+    /// The declared return type as the declaring file means it (a Kotlin
+    /// alias followed, a class by its path), set before type propagation
+    /// where the resolver can tell; the signature is read otherwise.
+    #[serde(skip)]
+    pub resolved_return: Option<String>,
+
     /// Language-native visibility (`"pub"`, `"public"`, `""`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub visibility: String,
@@ -433,13 +450,26 @@ pub struct DefRecord {
     /// TypeScript: the return type annotation as written (`Channel<T>`
     /// for `function f(): Channel<T>`, `Promise<Store>`), without the
     /// colon. A local assigned from a bare call of the function
-    /// (`const c = f()`) is typed from it. Empty when none is written and
-    /// in every other language. Not copied onto the graph.
+    /// (`const c = f()`) is typed from it. Scala: the return type written,
+    /// else the class a body that is one construction builds (`def make() =
+    /// new Db()`), which `signature_hint` stops short of. Empty when there is
+    /// none and in every other language. Not copied onto the graph.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub declared_return: String,
+
+    /// The block a function declared in another function's body
+    /// ([`NESTED_FN_ATTR`]) sits in: a bare call reaches it from inside
+    /// that span only. In-memory only.
+    #[serde(skip)]
+    pub nested_in: Option<(u32, u32)>,
 }
 
 impl DefRecord {
+    /// See [`NESTED_FN_ATTR`].
+    pub fn is_nested_fn(&self) -> bool {
+        self.attributes.iter().any(|a| a == NESTED_FN_ATTR)
+    }
+
     /// The signature whose parameter list says which argument counts the
     /// definition accepts: the merged prototype's when it gives defaults
     /// ([`DefRecord::declared_signature`]), else its own.
@@ -617,7 +647,9 @@ pub struct RefRecord {
     /// trailing closure — when any argument is labeled (WS28). Swift
     /// overloads are told apart by their labels as often as by their
     /// count (`init(count:)`, `init(data:)`); see
-    /// `type_hints::swift_accepts_labels`. Empty otherwise.
+    /// `type_hints::accepts_labels`. Kotlin: the same, a named argument's
+    /// name being its label, when the call names one or ends in a lambda.
+    /// Empty otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arg_labels: Vec<String>,
 
@@ -711,7 +743,8 @@ pub struct RefRecord {
     /// `char`, `u8`. A Rust type implementing one generic trait several
     /// times (`impl From<&str> for T`, `impl From<u8> for T`) is called
     /// through whichever impl the argument's type selects; this picks it.
-    /// `None` when unknown. Only the Rust plugin sets it.
+    /// `None` when unknown. The Rust plugin sets it, and the Kotlin one on
+    /// operator uses.
     ///
     /// Before type propagation it may instead hold
     /// [`ARG_VAR_PREFIX`]`<name>`: the argument is the variable (or
@@ -981,6 +1014,16 @@ pub struct FileFacts {
     /// local's would be (see [`ModuleType`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub module_types: Vec<ModuleType>,
+    /// Dart: the top-level types the file declares, of every kind (a class,
+    /// an enum, a typedef), so that a type name can be told from one an
+    /// import brings from outside the tree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared_types: Vec<String>,
+    /// Dart, Scala: the types the file itself writes for its values and calls,
+    /// taken before types other files declare are read into it. In-memory
+    /// only.
+    #[serde(skip)]
+    pub written_types: Vec<String>,
     /// Class fields (`StreamOutput* streams` on `Kernel`). The call is
     /// usually in another file from the declaration, so the propagator
     /// indexes these across the whole run and walks one `->` / `.` hop.
@@ -1019,9 +1062,10 @@ pub struct FileFacts {
     #[serde(skip)]
     pub receiver_bindings: Vec<crate::externals::ReceiverBinding>,
     /// Receivers type propagation rewrote, as (site_byte, call name,
-    /// receiver as written), in rewrite order. Read only by the externals
+    /// receiver as written), in rewrite order. Read by the externals
     /// pass, which needs the receiver as the source wrote it (`self._c`,
-    /// `app.router`) and whether the one it sees is a propagated type.
+    /// `app.router`) and whether the one it sees is a propagated type, and
+    /// by Kotlin's extension lookup for the latter.
     #[serde(skip)]
     pub written_receivers: Vec<(u32, String, String)>,
     /// Statements that control flow cannot reach.
@@ -1271,6 +1315,20 @@ pub struct FileFacts {
     /// by the resolver, which knows what the tree declares.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub renamed_classes: Vec<(String, String)>,
+
+    /// Named functions declared inside another function's body, by start
+    /// byte, with the span their name is visible in: the block around them
+    /// (Kotlin: from the declaration on). Kotlin and Rust, whose names for
+    /// them carry the type around them, not the function; empty of any
+    /// block that did not parse, where a type's members may look nested.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub local_functions: std::collections::BTreeMap<u32, (u32, u32)>,
+
+    /// Kotlin: calls written as syntax (`a + b`, `a[i]`, `useCase(x)`, `by
+    /// d`, `a shows b`), under the name of the function they would call.
+    /// Most are the language's own; `kotlin_operators` binds the rest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operator_uses: Vec<RefRecord>,
     /// `--module-scope-calls`: the synthetic `<module>` caller of the
     /// file's top-level references. Kept out of
     /// [`FileFacts::definitions`] on purpose: every reader of that list
@@ -1358,6 +1416,14 @@ pub struct FileFacts {
     /// with no `let` of its own falls back to, never takes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rust_pattern_locals: Vec<(String, u32)>,
+    /// Kotlin: the packages imported with `*`, which [`FileFacts::imports`]
+    /// writes like an import of one name. In-memory only.
+    #[serde(skip)]
+    pub star_imports: Vec<String>,
+    /// Rust: the calls (`site_byte`) through a variable declared with a
+    /// builtin type (`n: i32`), and that type. In-memory only.
+    #[serde(skip)]
+    pub rust_builtin_receivers: Vec<(u32, String)>,
     /// Rust: the byte spans of the file's `trait` bodies, so a member is
     /// known to be declared by a trait whatever variant it was recorded
     /// as (an `async fn` default method is `AsyncFunction`).
@@ -2137,6 +2203,8 @@ impl FileFacts {
             local_types: Vec::new(),
             assoc_call_locals: Vec::new(),
             module_types: Vec::new(),
+            declared_types: Vec::new(),
+            written_types: Vec::new(),
             field_types: Vec::new(),
             macro_aliases: Vec::new(),
             member_ptr_takes: Vec::new(),
@@ -2187,6 +2255,8 @@ impl FileFacts {
             member_aliases: Vec::new(),
             value_copies: Vec::new(),
             renamed_classes: Vec::new(),
+            operator_uses: Vec::new(),
+            local_functions: Default::default(),
             module_scope: None,
             attributed_containers: Vec::new(),
             markup_bindings: Vec::new(),
@@ -2200,6 +2270,8 @@ impl FileFacts {
             module_path: None,
             inline_modules: Vec::new(),
             rust_pattern_locals: Vec::new(),
+            star_imports: Vec::new(),
+            rust_builtin_receivers: Vec::new(),
             rust_trait_spans: Vec::new(),
             c_macro_directives: Vec::new(),
             c_macro_body_refs: Vec::new(),

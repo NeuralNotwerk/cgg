@@ -477,7 +477,7 @@ pub fn inheritance_fanout_named(
         if !INHERITANCE_LANGS.contains(&f.language.as_str()) {
             continue;
         }
-        for d in &f.definitions {
+        for d in f.definitions.iter().filter(|d| !d.is_nested_fn()) {
             let (Some(&id), Some(key)) = (
                 by_span.get(&(f.file, d.start_byte)),
                 hierarchy.def_key(f.file, d.start_byte),
@@ -1759,6 +1759,36 @@ pub(crate) fn kotlin_expect_of(
         .filter(|n| kotlin_platform_modifier(&n.signature_hint) == Some("actual"))
         .count();
     (decls.len() == 1 && actuals + 1 == nodes.len()).then_some(decls)
+}
+
+/// Kotlin Multiplatform: `cids` without the `actual`s whose common
+/// declaration is among them (the `expect`, or a member of an `expect`
+/// class, which writes no modifier): a call names the declaration, and
+/// each platform's body hangs off it by dispatch.
+pub(crate) fn without_kotlin_actuals(
+    graph: &Graph,
+    cids: Vec<CallableId>,
+) -> Vec<CallableId> {
+    let node = |c: &CallableId| graph.callables.get(c);
+    let actual = |c: &CallableId| {
+        node(c).is_some_and(|n| {
+            n.language == "kotlin"
+                && kotlin_platform_modifier(&n.signature_hint) == Some("actual")
+        })
+    };
+    let declared: std::collections::HashSet<&str> = cids
+        .iter()
+        .filter(|c| !actual(c))
+        .filter_map(node)
+        .map(|n| n.qualified_name.as_str())
+        .collect();
+    cids.iter()
+        .copied()
+        .filter(|c| {
+            !actual(c)
+                || node(c).is_none_or(|n| !declared.contains(n.qualified_name.as_str()))
+        })
+        .collect()
 }
 
 /// Kotlin Multiplatform: each `expect` declaration (or member of an
