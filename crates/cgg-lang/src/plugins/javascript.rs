@@ -654,7 +654,10 @@ impl<'a> JsWalker<'a> {
         for m in body.named_children(&mut c) {
             match m.kind() {
                 "public_field_definition" | "field_definition" => {
-                    let Some(name) = m.child_by_field_name("name") else {
+                    let Some(name) = m
+                        .child_by_field_name("name")
+                        .or_else(|| m.child_by_field_name("property"))
+                    else {
                         continue;
                     };
                     // `producer: ak.Producer`: `type_of` drops the namespace.
@@ -730,6 +733,16 @@ impl<'a> JsWalker<'a> {
                     }
                 }
                 _ => {}
+            }
+        }
+        // JavaScript writes no types: a field that only ever holds a `new
+        // A()` is as good as one declared `a: A`. A field definition that
+        // gives it another value took it out of `values` above.
+        if lang == "javascript" {
+            for (f, t) in std::mem::take(&mut values) {
+                if !fields.iter().any(|(have, _)| *have == f) {
+                    fields.push((f, t));
+                }
             }
         }
         if fields.is_empty() && values.is_empty() {

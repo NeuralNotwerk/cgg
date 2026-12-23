@@ -59,6 +59,40 @@ fn alias_parts<'t>(lang: &str, n: Node<'t>) -> Option<(Node<'t>, Node<'t>)> {
     }
 }
 
+/// The `(member, local name node)` pairs of a JS/TS `const { load, save: s }
+/// = this`: a method the object has, called bare through the local.
+fn own_members<'t>(lang: &str, n: Node<'t>) -> Vec<(Node<'t>, Node<'t>)> {
+    if !matches!(lang, "javascript" | "typescript") || n.kind() != "variable_declarator" {
+        return Vec::new();
+    }
+    let (Some(pattern), Some(value)) = (
+        n.child_by_field_name("name"),
+        n.child_by_field_name("value"),
+    ) else {
+        return Vec::new();
+    };
+    if pattern.kind() != "object_pattern" || value.kind() != "this" {
+        return Vec::new();
+    }
+    let mut c = pattern.walk();
+    pattern
+        .named_children(&mut c)
+        .filter_map(|p| match p.kind() {
+            "shorthand_property_identifier_pattern" => Some((p, p)),
+            "pair_pattern" => {
+                let key = p
+                    .child_by_field_name("key")
+                    .filter(|k| k.kind() == "property_identifier")?;
+                let local = p
+                    .child_by_field_name("value")
+                    .filter(|v| v.kind() == "identifier")?;
+                Some((key, local))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// `(head, member)` of a member read: `obj` and `load` in `obj.load`,
 /// `this.svc` and `load` in `this.svc.load`.
 fn head_member<'s>(lang: &str, value: Node, src: &'s [u8]) -> Option<(&'s str, &'s str)> {
@@ -88,6 +122,26 @@ fn head_member<'s>(lang: &str, value: Node, src: &'s [u8]) -> Option<(&'s str, &
         .then_some((h, m))
 }
 
+/// The binding a declaration made: the latest declaration of `name` at or
+/// before `at`, in scope after `end`, where its value ends.
+fn declared_at(
+    locals: &[LocalBinding],
+    name: &str,
+    at: usize,
+    end: usize,
+) -> Option<u32> {
+    locals
+        .iter()
+        .filter(|b| {
+            !b.param
+                && b.name == name
+                && b.decl_byte <= at as u32
+                && b.start_byte >= end as u32
+        })
+        .map(|b| b.decl_byte)
+        .max()
+}
+
 /// The member-read aliases of a file of `lang`, given its local bindings.
 pub fn collect(
     lang: &str,
@@ -114,6 +168,20 @@ pub fn collect(
                 }
             }
         }
+        for (key, local) in own_members(lang, n) {
+            let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).ok();
+            if let (Some(member), Some(name)) = (text(key), text(local))
+                && let Some(decl_byte) =
+                    declared_at(locals, name, local.start_byte(), n.end_byte())
+            {
+                out.push(MemberAlias {
+                    name: name.to_string(),
+                    head: "this".to_string(),
+                    member: member.to_string(),
+                    decl_byte,
+                });
+            }
+        }
         let Some((name_node, value)) = alias_parts(lang, n) else {
             continue;
         };
@@ -131,18 +199,8 @@ pub fn collect(
         if name.is_empty() || (name == member && !own) {
             continue;
         }
-        // The binding this declaration made: the latest declaration of
-        // the name at or before it, in scope after the value.
-        let at = name_node.start_byte() as u32;
-        let Some(binding) = locals
-            .iter()
-            .filter(|b| {
-                !b.param
-                    && b.name == name
-                    && b.decl_byte <= at
-                    && b.start_byte >= value.end_byte() as u32
-            })
-            .max_by_key(|b| b.decl_byte)
+        let Some(decl_byte) =
+            declared_at(locals, name, name_node.start_byte(), value.end_byte())
         else {
             continue;
         };
@@ -150,7 +208,7 @@ pub fn collect(
             name: name.to_string(),
             head: head.to_string(),
             member: member.to_string(),
-            decl_byte: binding.decl_byte,
+            decl_byte,
         });
     }
     out
@@ -221,5 +279,15 @@ mod tests {
             vec![t("load", "this", "load")]
         );
         assert!(aliases("go", "package p\nfunc g(){ v := x.Load() }").is_empty());
+        for lang in ["javascript", "typescript"] {
+            assert_eq!(
+                aliases(
+                    lang,
+                    "function g(){ const { load, save: s } = this; load(); s(); \
+                     const { other } = props; other(); }"
+                ),
+                vec![t("load", "this", "load"), t("s", "this", "save")]
+            );
+        }
     }
 }

@@ -132,6 +132,32 @@ fn liveness_adjacency(graph: &Graph, facts: &[FileFacts]) -> Adj {
     })
 }
 
+/// The functions of JS/TS module-level object literals (`js_objects`) that
+/// keep what they call alive though nothing is seen to call them: those of an
+/// object the file uses as a value, which whatever holds it calls by key, and
+/// those written as a property's value (`{ render: () => draw() }`). They
+/// stay findings of their own; that `draw` runs is not theirs to take away.
+fn table_functions(graph: &Graph, facts: &[FileFacts]) -> Vec<u32> {
+    let by_path: std::collections::HashSet<(cgg_core::FileId, u32)> = facts
+        .iter()
+        .flat_map(|f| {
+            crate::js_objects::reached_by_path(f)
+                .filter(|(_, by_path)| *by_path)
+                .map(|(start, _)| (f.file, start))
+        })
+        .collect();
+    graph
+        .callables
+        .values()
+        .enumerate()
+        .filter(|(_, c)| {
+            c.attributes.iter().any(|a| a == cgg_core::HELD_OBJECT_ATTR)
+                || by_path.contains(&(c.file, c.start_byte))
+        })
+        .map(|(i, _)| i as u32)
+        .collect()
+}
+
 /// Callee -> how many of its call sites lie in unreachable code (edges
 /// [`liveness_adjacency`] leaves out).
 fn unreachable_sites(
@@ -891,20 +917,26 @@ pub fn analyze(
     let lang_at = |i: u32| node_at(i).map(|nd| nd.language.clone()).unwrap_or_default();
 
     // --- Liveness: production roots, then production + test ----------------
-    let live_prod = adjacency.reachable_from(&root_set.production);
+    let tables = table_functions(graph, facts);
+    let with_tables = |roots: &[u32]| {
+        let mut seeds = roots.to_vec();
+        seeds.extend(&tables);
+        seeds.sort_unstable();
+        seeds.dedup();
+        seeds
+    };
+    let live_prod = adjacency.reachable_from(&with_tables(&root_set.production));
     let mut all_roots = root_set.production.clone();
     all_roots.extend_from_slice(&root_set.test);
     all_roots.sort_unstable();
-    let live_any = adjacency.reachable_from(&all_roots);
+    let live_any = adjacency.reachable_from(&with_tables(&all_roots));
     // Root coverage is measured from production roots and the tests the
     // built-in rules recognise — not from every test a framework harness
     // enters (see `RootSet::coverage_test`).
     let live_cov = {
         let mut seeds = root_set.production.clone();
         seeds.extend(&root_set.coverage_test);
-        seeds.sort_unstable();
-        seeds.dedup();
-        adjacency.reachable_from(&seeds)
+        adjacency.reachable_from(&with_tables(&seeds))
     };
 
     // --- Per-language root coverage ---------------------------------------
@@ -1519,7 +1551,12 @@ pub fn why_live(
 
     // Production roots first, so a proof from `main` always wins over a
     // proof from a test.
-    let prod = search(&adjacency, graph, &root_set.production);
+    let tables = table_functions(graph, facts);
+    let mut seeds = root_set.production.clone();
+    seeds.extend(&tables);
+    seeds.sort_unstable();
+    seeds.dedup();
+    let prod = search(&adjacency, graph, &seeds);
     let any = search(&adjacency, graph, &all_roots);
     let surfaces = TraitSurfaces::build(graph);
     let contracts = Contracts::build(graph, facts);
@@ -1534,7 +1571,10 @@ pub fn why_live(
         let ti = ti as u32;
         let node = &graph.callables[&target];
 
-        let (status, chosen) = if prod.2[ti as usize] {
+        // A table's function that nothing calls is itself a finding.
+        let only_seeded = prod.0[ti as usize] == u32::MAX
+            && root_set.production.binary_search(&ti).is_err();
+        let (status, chosen) = if prod.2[ti as usize] && !only_seeded {
             ("live", Some(&prod))
         } else if any.2[ti as usize] {
             ("test-live", Some(&any))
