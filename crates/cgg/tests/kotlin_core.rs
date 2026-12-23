@@ -884,3 +884,31 @@ fn an_import_names_a_member_of_an_object_that_did_not_parse() {
     only(&es, "q.f", "menu", &["p.menu medium"]);
     only(&es, "r.g", "menu", &[]);
 }
+
+#[test]
+fn a_lambda_is_no_groovy_closure() {
+    let es = edges(&graph(
+        &[
+            (
+                "Proj.java",
+                "package api;\nimport groovy.lang.Closure;\npublic interface Proj {\n\
+                 \x20 void deps(Closure c);\n  void run2(Runnable r);\n}\n",
+            ),
+            (
+                "Ext.kt",
+                "package dsl\nimport api.Proj\nclass Scope\n\
+                 fun Proj.deps(configuration: Scope.() -> Unit) {}\n",
+            ),
+            (
+                "u.kt",
+                "package u\nimport api.Proj\nimport dsl.deps\n\
+                 fun Proj.setup() { deps { } }\n\
+                 fun g(p: Proj) { p.deps { } }\nfun h(p: Proj) { p.run2 { } }\n",
+            ),
+        ],
+        &[],
+    ));
+    only(&es, "u.setup", "deps", &["dsl.deps high"]);
+    only(&es, "u.g", "deps", &["dsl.deps high"]);
+    only(&es, "u.h", "run2", &["api.Proj.run2 high"]);
+}

@@ -993,6 +993,22 @@ pub(crate) struct OverloadFit<'a> {
     arity: Option<u32>,
     signatures: Option<&'a HashMap<CallableId, &'a str>>,
     language: &'a str,
+    /// Kotlin: the call ends in a lambda (`f { … }`).
+    trailing_lambda: bool,
+}
+
+/// Whether the last parameter of a Java or Groovy method is a Groovy
+/// `Closure`: a class, to which no Kotlin lambda converts.
+fn ends_in_closure(sig: &str) -> bool {
+    let list = sig.rsplit_once('(').map_or("", |(_, l)| l);
+    let last = list.split(')').next().unwrap_or("");
+    let ty = last.rsplit(',').next().unwrap_or("").split_whitespace();
+    let words: Vec<&str> = ty.collect();
+    words.len() > 1
+        && words[..words.len() - 1].iter().any(|w| {
+            let head = w.split('<').next().unwrap_or(w);
+            head == "Closure" || head == "groovy.lang.Closure"
+        })
 }
 
 impl<'a> OverloadFit<'a> {
@@ -1000,6 +1016,7 @@ impl<'a> OverloadFit<'a> {
         arity: None,
         signatures: None,
         language: "",
+        trailing_lambda: false,
     };
 
     /// Read only in [`crate::intra_file::inherits_overloads`] languages.
@@ -1012,7 +1029,15 @@ impl<'a> OverloadFit<'a> {
             arity: arity.filter(|_| crate::intra_file::inherits_overloads(lang)),
             signatures: Some(signatures),
             language: lang,
+            trailing_lambda: false,
         }
+    }
+
+    /// With the call's argument labels ([`RefRecord::arg_labels`]).
+    fn labelled(mut self, labels: &[String]) -> Self {
+        self.trailing_lambda =
+            self.language == "kotlin" && labels.last().is_some_and(|l| l == "{");
+        self
     }
 
     /// Whether some member of `cids` can take the call (always, when the
@@ -1027,6 +1052,12 @@ impl<'a> OverloadFit<'a> {
                     .signatures
                     .and_then(|s| s.get(c).copied())
                     .unwrap_or(node.signature_hint.as_str());
+                if self.trailing_lambda
+                    && matches!(node.language.as_str(), "java" | "groovy")
+                    && ends_in_closure(sig)
+                {
+                    return false;
+                }
                 !crate::type_hints::rejects_arity(sig, n)
                     // Defaults only make arguments optional.
                     || crate::type_hints::override_inherits_defaults(self.language, sig)
@@ -11974,7 +12005,7 @@ fn try_resolve_ref(
             && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
             && cids.iter().any(|c| kotlin_extensions.ids.contains(c))
         {
-            let fit = OverloadFit::new(lang, r.arity, signatures);
+            let fit = OverloadFit::new(lang, r.arity, signatures).labelled(&r.arg_labels);
             let member = match &ty {
                 Named::Class(c) => kotlin_extensions
                     .scopes
@@ -12562,7 +12593,7 @@ fn try_resolve_ref(
         && (r.receiver_hint.is_empty() || r.receiver_hint == "this")
         && !r.dot_call
     {
-        let fit = OverloadFit::new(lang, r.arity, signatures);
+        let fit = OverloadFit::new(lang, r.arity, signatures).labelled(&r.arg_labels);
         match libix.resolve_scala_bare(caller_file, r, &|v| fit.any_fits(graph, v)) {
             Some(crate::modules::Scoped::Bound { cids, certain }) => {
                 *module_certain = certain;
@@ -12582,7 +12613,7 @@ fn try_resolve_ref(
     // class or one it inherits, found through the declared base chain
     // across files — never another class's `m` matched by name. Nothing
     // found there falls through (a base outside the tree).
-    let fit = OverloadFit::new(lang, r.arity, signatures);
+    let fit = OverloadFit::new(lang, r.arity, signatures).labelled(&r.arg_labels);
     if crate::intra_file::self_receiver_reaches_bases(lang, &r.receiver_hint)
         && let Some(caller) = caller_qn
         && let Some(member) = member_of_calling_class(
