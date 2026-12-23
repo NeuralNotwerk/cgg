@@ -8792,7 +8792,22 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
         }
         let base = self.env.clone();
-        let mut joined = base.clone();
+        // No case may match, unless one takes everything: `case _:` or
+        // `case name:` with no guard.
+        let takes_all = cases.iter().any(|case| {
+            case.child_by_field_name("guard").is_none()
+                && case
+                    .child_by_field_name("pattern")
+                    .or_else(|| first_named(*case))
+                    .is_some_and(|pattern| {
+                        let pattern = self.text(pattern).trim();
+                        !pattern.is_empty()
+                            && pattern.chars().all(|c| c.is_alphanumeric() || c == '_')
+                            && !pattern.starts_with(|c: char| c.is_ascii_digit())
+                            && !matches!(pattern, "None" | "True" | "False")
+                    })
+        });
+        let mut joined = (!takes_all).then(|| base.clone());
         for case in cases {
             self.env = base.clone();
             self.live = true;
@@ -8817,12 +8832,11 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
             if self.live {
                 let env = std::mem::take(&mut self.env);
-                joined = self.join_env(&joined, &env);
+                joined = self.join_opt(joined, env);
             }
         }
-        // No case may match, so the base path always falls through.
-        self.live = true;
-        self.env = joined;
+        self.live = joined.is_some();
+        self.env = joined.unwrap_or(base);
     }
 
     /// JavaScript's `switch`: a case is entered from the subject or from the

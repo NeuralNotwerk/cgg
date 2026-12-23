@@ -631,3 +631,124 @@ class Api {
     );
     assert_eq!(lines, ["through"]);
 }
+
+#[test]
+fn a_try_statement_is_executed() {
+    let lines = js(r#"
+function body() { try { run(source()); } catch (e) {} }
+function after() { let v; try { v = source(); } catch (e) { v = "k"; } run(v); }
+function thrown() { try { throw new Error(source()); } catch (e) { run(e.message); } }
+function pattern() { try { throw { a: source(), b: 1 }; } catch ({ a, b }) { run(a); } }
+function sibling() { try { throw { a: source(), b: 1 }; } catch ({ a, b }) { run(b); } }
+function unbound() { try { g(); } catch { run(source()); } }
+function last() { let v; try { g(); } finally { v = source(); } run(v); }
+function replaced() { let v; try { v = source(); } finally { v = "k"; } run(v); }
+function passing() { try { try { throw source(); } finally { g(); } } catch (e) { run(e); } }
+function fresh() { try { try { throw source(); } catch (e) { throw new Error("k"); } } catch (e) { run(e); } }
+function returned() { try { return source(); } finally { g(); } }
+function uses() { run(returned()); }
+function overruled() { try { return source(); } finally { return "k"; } }
+function safe() { run(overruled()); }
+"#);
+    assert_eq!(
+        lines,
+        [
+            "after", "body", "last", "passing", "pattern", "thrown", "unbound", "uses"
+        ]
+    );
+}
+
+#[test]
+fn a_switch_runs_its_cases_in_order() {
+    let lines = js(r#"
+function inside(k) { switch (k) { case 1: run(source()); } }
+function after(k) { let v; switch (k) { case 1: v = source(); break; default: v = "k"; } run(v); }
+function through(k) { let v; switch (k) { case 1: v = source(); case 2: run(v); } }
+function apart(k) { let v; switch (k) { case 1: v = source(); break; case 2: run(v); } }
+function covered(k) { let v = source(); switch (k) { case 1: v = "a"; break; default: v = "b"; } run(v); }
+function uncovered(k) { let v = source(); switch (k) { case 1: v = "a"; break; case 2: v = "b"; } run(v); }
+function default_first(k) { let v; switch (k) { default: v = source(); case 1: run(v); } }
+function next(ks) { for (const k of ks) { switch (k) { case 1: continue; default: run(source()); } } }
+function looped(ks) { let v = source(); for (;;) { switch (ks) { case 1: v = "a"; break; default: v = "b"; } run(v); } }
+function gives(k) { switch (k) { case 1: { return source(); } default: return "k"; } }
+function uses() { run(gives(1)); }
+function subject(k) { switch (source()) { case "a": run(k); } }
+"#);
+    assert_eq!(
+        lines,
+        [
+            "after",
+            "default_first",
+            "inside",
+            "next",
+            "through",
+            "uncovered",
+            "uses"
+        ]
+    );
+}
+
+#[test]
+fn an_awaited_answer_does_not_hold_the_options_it_was_asked_with() {
+    let lines = js(r#"
+async function options(api) { const r = await api.get({ timeout: source() }); run(r.id); }
+async function wrapped(api) { const r = await ask(api, { body: source() }); run(r.id); }
+async function ask(api, req) { return await api.get({ data: req.body }); }
+async function direct(api) { run(await api.decode(source())); }
+async function listed(api) { run(await api.join([source()])); }
+async function resolved() { run((await Promise.resolve({ a: source() })).a); }
+function not_awaited(api) { run(api.format({ a: source() })); }
+"#);
+    assert_eq!(lines, ["direct", "listed", "not_awaited", "resolved"]);
+}
+
+#[test]
+fn clean_fields_do_not_widen_a_large_object() {
+    let clean: String = (0..60).map(|n| format!("f{n}: 1, ")).collect();
+    let lines = js(&format!(
+        "function make() {{ return {{ {clean} secret: source() }}; }}\n\
+         function other() {{ run(make().f7); }}\n\
+         function secret() {{ run(make().secret); }}\n"
+    ));
+    assert_eq!(lines, ["secret"]);
+}
+
+#[test]
+fn a_python_match_with_a_catch_all_has_no_other_way_through() {
+    let body = r#"
+def source(): return "x"
+def sink(value): pass
+def wildcard(k):
+    v = source()
+    match k:
+        case 1: v = "a"
+        case _: v = "b"
+    sink(v)
+def named(k):
+    v = source()
+    match k:
+        case 1: v = "a"
+        case other: v = "b"
+    sink(v)
+def guarded(k):
+    v = source()
+    match k:
+        case 1: v = "a"
+        case other if other: v = "b"
+    sink(v)
+def partial(k):
+    v = source()
+    match k:
+        case 1: v = "a"
+        case None: v = "b"
+    sink(v)
+def leaves(k):
+    v = source()
+    match k:
+        case 1: v = "a"
+        case _: return
+    sink(v)
+"#;
+    let report = trace(&[("app.py", body)], &[], false);
+    assert_eq!(found(&report.findings), ["guarded", "partial"]);
+}

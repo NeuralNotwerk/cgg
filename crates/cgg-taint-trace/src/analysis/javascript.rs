@@ -250,6 +250,19 @@ pub(super) fn has_unsupported(root: Node<'_>) -> bool {
         if support(kind) == Support::Unsupported {
             return true;
         }
+        // A branch without braces (`else if` too) runs only as far as its
+        // expressions go.
+        if kind == "if_statement" {
+            let bare = |branch: Node<'_>| branch.kind() != "statement_block";
+            if node.child_by_field_name("consequence").is_some_and(bare)
+                || node
+                    .child_by_field_name("alternative")
+                    .and_then(|clause| clause.named_child(0))
+                    .is_some_and(bare)
+            {
+                return true;
+            }
+        }
         // `async` is an anonymous token, so the function node has to be
         // inspected for it.
         if matches!(

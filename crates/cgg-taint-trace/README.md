@@ -411,6 +411,11 @@ a computed key reads the whole value). A conditional expression (`c ? a :
 b`, and Python's `a if c else b`) is one of its branches: the condition is
 evaluated but its taint never reaches the value, so `ok ? "yes" : "no"`
 is clean whatever `ok` came from (explicit flows only, as elsewhere).
+A `try` statement runs its body, its `catch` (which receives what the body
+throws) and its `finally`; a `switch` runs its cases, falling through where
+no `break` stops them. An awaited call of a function outside the tree
+answers with what it was passed, but not with the options in an object
+literal's fields (`await api.get({ timeout })`).
 It also follows a function held by a variable (`const f = run`) or by an
 object literal (`table.go(v)`), the callbacks of a promise's `then` and of
 array methods (`forEach`, `map`, `filter`, `reduce`, …), `Promise.resolve`,
@@ -423,7 +428,9 @@ runtime node outside that set marks the report `complete: false` with a lossy
 `unsupported_construct` truncation row while supported paths in the same file
 keep flowing. Disclosed today (some of it is followed as said above, but not
 all of it): classes, `this`, `super`, `new`, imports and cross-module calls,
-spread, computed members, `switch`, loops, `try`, `async`/`await`, generators,
+spread, computed members, loops, `async`/`await`, generators, a branch without
+braces (`if (x) return y`, `else if`; its assignments and calls may be read,
+but not its `return` or an `else if` body),
 JSX/TSX, interface dispatch, accessors, decorators and class fields. Type-only
 syntax (annotations, `as`, aliases) is deliberately ignored and is not a loss.
 

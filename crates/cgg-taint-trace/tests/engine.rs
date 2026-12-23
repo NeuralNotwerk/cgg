@@ -2806,6 +2806,11 @@ fn javascript_unmodelled_runtime_constructs_all_disclose() {
         ("js", "function f() { return new Date(); }\n"),
         ("js", "import { a } from \"./a.js\";\nfunction f() {}\n"),
         ("jsx", "function f() { return <div />; }\n"),
+        ("js", "function f(x) { if (x) return 1; return 2; }\n"),
+        (
+            "js",
+            "function f(x) { if (x) { g(); } else if (g()) { h(); } }\n",
+        ),
         ("ts", "interface I { run(): void; }\nfunction f() {}\n"),
         ("js", "function f(x) { for (;;) { break; } }\n"),
         ("js", "async function f() { return 1; }\n"),
