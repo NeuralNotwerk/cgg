@@ -5823,14 +5823,19 @@ pub fn resolve(
                             candidates: ruby_guessed,
                         },
                     ));
-                } else if let Some(cids) = resolved.as_ref().filter(|cids| {
-                    in_ruby_spec && cids.len() > 1 && !one_method(graph, cids, fanout_cap)
+                } else if let Some(cids) = resolved.as_ref().filter(|_| {
+                    in_ruby_spec
+                        && confidence != Confidence::High
+                        && matches!(
+                            uncertain,
+                            Some(Uncertainty::NameOnly | Uncertainty::Candidates)
+                        )
                 }) {
-                    // An RSpec or Minitest block reads model attributes of
-                    // no known type (`user.username`), whose names several
-                    // classes define: no edge to each of them. The dead-code
-                    // pass still credits them, as it does a call of a file's
-                    // top level.
+                    // An RSpec or Minitest block reads attributes of values
+                    // of no known type (`status.mentions`), and a method of
+                    // the app with that name is mostly another class's: no
+                    // edge by the name alone. The dead-code pass still
+                    // credits it, as it does a call of a file's top level.
                     out.unresolved.push(AuditUnresolvedCall::new(
                         enclosing,
                         facts.file,
@@ -5838,7 +5843,7 @@ pub fn resolve(
                         r.site_byte,
                         r.name.clone(),
                         r.receiver_hint.clone(),
-                        UnresolvedReason::FanoutCapExceeded {
+                        UnresolvedReason::CandidatesInOtherFiles {
                             candidates: cids.len() as u32,
                         },
                     ));

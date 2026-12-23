@@ -432,11 +432,11 @@ fn a_spec_draws_no_edge_to_methods_by_a_common_name() {
     for (rel, body) in [
         (
             "feed.rb",
-            "class Feed\n  def owner; end\n  def title; end\n  def publish!; end\nend\nclass Post\n  def title; end\nend\n",
+            "class Feed\n  def owner; end\n  def title; end\n  def publish!; end\n  def initialize; end\nend\nclass Post\n  def title; end\nend\n",
         ),
         (
             "spec/feed_spec.rb",
-            "require \"rspec\"\nRSpec.describe Feed do\n  let(:owner) { 1 }\n  it \"x\" do\n    check(owner, thing.title)\n    thing.publish!\n  end\nend\n",
+            "require \"rspec\"\nRSpec.describe Feed do\n  let(:owner) { 1 }\n  it \"x\" do\n    check(owner, thing.title)\n    thing.publish!\n    Feed.new\n  end\nend\n",
         ),
     ] {
         let p = d.path().join(rel);
@@ -461,8 +461,7 @@ fn a_spec_draws_no_edge_to_methods_by_a_common_name() {
                 .unwrap()
         })
         .collect();
-    // A name only one method has is still a guess worth making.
-    assert_eq!(called, BTreeSet::from(["Feed::publish!"]), "{g:#}");
+    assert_eq!(called, BTreeSet::from(["Feed::initialize"]), "{g:#}");
 }
 
 /// A hash key in the first call of a `def` without parentheses is no typed

@@ -238,33 +238,47 @@ pub(super) fn extend(
                 })
             } else {
                 // A module nested beside the router is known by its last
-                // name there: innermost enclosing module first.
+                // name there: innermost enclosing module first. Any other
+                // is written in full, so a longer name that ends the same
+                // (`Phoenix.Router` for a test's own `Router`) must be of
+                // this file.
+                let here = |k: &str| {
+                    owners
+                        .by_name
+                        .get(k)
+                        .is_some_and(|o| o.members.iter().any(|n| n.file == f.file))
+                };
                 let mut at = get("within");
                 let near = loop {
                     if at.is_empty() || owners.by_name.contains_key(&v.name) {
                         break None;
                     }
                     let full = format!("{at}.{}", v.name);
-                    if let Some((k, _)) = owners.by_name.get_key_value(&full) {
+                    if let Some((k, _)) = owners.by_name.get_key_value(&full)
+                        && here(k)
+                    {
                         break Some(k.as_str());
                     }
                     at = at.rsplit_once('.').map_or("", |(outer, _)| outer);
                 };
-                near.or_else(|| owners.find(&v.name, '.'))
-                    .map_or_else(Vec::new, |o| {
-                        let mut hit = Vec::new();
-                        if !action.is_empty() {
-                            hit = owners.serving(o, &|n| takes(n, action, 2));
-                        }
-                        // Any other target is a plug: `init/1` prepares its
-                        // options and `call/2` serves the request.
-                        if hit.is_empty() {
-                            hit = owners.serving(o, &|n| {
-                                takes(n, "call", 2) || takes(n, "init", 1)
-                            });
-                        }
-                        hit
-                    })
+                near.or_else(|| {
+                    owners
+                        .find(&v.name, '.')
+                        .filter(|k| *k == v.name || here(k))
+                })
+                .map_or_else(Vec::new, |o| {
+                    let mut hit = Vec::new();
+                    if !action.is_empty() {
+                        hit = owners.serving(o, &|n| takes(n, action, 2));
+                    }
+                    // Any other target is a plug: `init/1` prepares its
+                    // options and `call/2` serves the request.
+                    if hit.is_empty() {
+                        hit = owners
+                            .serving(o, &|n| takes(n, "call", 2) || takes(n, "init", 1));
+                    }
+                    hit
+                })
             };
             for n in nearest(targets, &paths[&f.file], &paths) {
                 out.push(FrameworkEntry {
