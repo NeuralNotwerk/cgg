@@ -468,6 +468,13 @@ impl<'a> KtWalker<'a, '_> {
             return;
         }
 
+        if node
+            .children(&mut node.walk())
+            .any(|c| c.kind() == "wildcard_import")
+        {
+            self.facts.star_imports.push(ident.clone());
+        }
+
         // Check for alias: `import ... as Alias`
         let explicit_alias = node
             .children(&mut node.walk())

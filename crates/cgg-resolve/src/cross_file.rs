@@ -2308,7 +2308,18 @@ pub fn resolve(
         ..KotlinExtensions::default()
     };
     if facts.iter().any(|f| f.language == "kotlin") {
+        let packages: std::collections::HashSet<&str> = facts
+            .iter()
+            .filter(|f| f.language == "kotlin")
+            .flat_map(|f| f.packages.iter().map(String::as_str))
+            .collect();
         for f in facts.iter().filter(|f| f.language == "kotlin") {
+            let java = ["java.", "javax.", "android."];
+            if f.star_imports.iter().any(|p| {
+                !packages.contains(p.as_str()) && !java.iter().any(|j| p.starts_with(j))
+            }) {
+                kotlin_extensions.open_star.insert(f.file);
+            }
             kotlin_extensions
                 .typed_sites
                 .extend(f.written_receivers.iter().map(|(at, _, _)| (f.file, *at)));
@@ -7993,6 +8004,9 @@ pub(crate) struct KotlinExtensions {
     pub(crate) scopes: crate::kotlin_scope::KotlinScopes,
     /// The sites whose receiver type propagation rewrote to a value's type.
     typed_sites: std::collections::HashSet<(FileId, u32)>,
+    /// The files importing with `*` a package outside the tree that may
+    /// hold Kotlin functions: one may be an overload of any name.
+    open_star: std::collections::HashSet<FileId>,
 }
 
 impl KotlinExtensions {
@@ -13159,13 +13173,19 @@ fn try_resolve_ref(
                     }
                 }
             }
-            // Star imports come after the package. Not certain: one of a
-            // package outside the tree may bring an overload.
+            // Star imports come after the package.
             if !star.is_empty()
                 && (star.len() <= fanout_cap.max(1)
                     || one_method(graph, &star, fanout_cap))
             {
-                *by_name = true;
+                *module_certain = implicit == Reach::Closed
+                    && same.is_empty()
+                    && (star.len() == 1 || one_method(graph, &star, fanout_cap))
+                    && fit.any_fits(graph, &star)
+                    && !(r.loose_self && kotlin_extensions.scopes.some_member(&r.name))
+                    && !kotlin_extensions.open_star.contains(&caller_file)
+                    && cert.path(&star);
+                *by_name = !*module_certain;
                 return Some(star);
             }
         }
@@ -15830,8 +15850,8 @@ fn included_copies(
 }
 
 /// Per JVM language, the package-qualified names a package import can
-/// bring in: classes and Kotlin top-level functions. Empty for a language
-/// no file of which imports a whole package.
+/// bring in: classes. Empty for a language no file of which imports a whole
+/// package.
 fn jvm_declared_names(facts: &[FileFacts]) -> HashMap<&str, HashSet<&str>> {
     let mut out: HashMap<&str, HashSet<&str>> = facts
         .iter()
@@ -15852,6 +15872,10 @@ fn jvm_declared_names(facts: &[FileFacts]) -> HashMap<&str, HashSet<&str>> {
                 Some((owner, _)) if !f.packages.iter().any(|p| p == owner) => {
                     names.insert(owner);
                 }
+                // A Kotlin function gives way to a member of an implicit
+                // receiver: `try_resolve_ref` weighs it (step 1a-kotlin).
+                _ if f.language == "kotlin"
+                    && d.variant != cgg_core::DefVariant::Constructor => {}
                 _ => {
                     names.insert(qn);
                 }
@@ -17449,13 +17473,13 @@ mod tests {
                 site_byte: 60,
                 ..Default::default()
             }],
-            // An unrelated import so step-1d's `has_imports` gate is open —
-            // it never resolves "h" itself.
+            // A glob of a module the tree does not show whole: it may
+            // re-export any `pub` item, `x::c::h` included.
             vec![ImportRecord {
                 scope: None,
                 kind: "use".into(),
-                path: "x::a::unused".into(),
-                alias: "".into(),
+                path: "x::prelude::*".into(),
+                alias: "*".into(),
                 site_line: 1,
                 site_byte: 0,
             }],

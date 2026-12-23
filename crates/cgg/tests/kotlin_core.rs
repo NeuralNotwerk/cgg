@@ -744,7 +744,7 @@ fn an_import_of_one_name_opens_nothing_else_of_its_file() {
 }
 
 #[test]
-fn a_star_import_comes_after_the_package_and_before_nothing_else() {
+fn a_star_import_comes_after_the_package() {
     let es = in_any_order(&[
         ("a.kt", "package a\nfun top() {}\nfun two() {}\n"),
         (
@@ -754,7 +754,12 @@ fn a_star_import_comes_after_the_package_and_before_nothing_else() {
         ("y.kt", "package y\nclass K\n"),
         (
             "z.kt",
-            "package z\nimport b.*\nfun d1() { top() }\nfun d2() { K() }\n",
+            "package z\nimport b.*\nfun d1() { top() }\nfun d2() { K() }\n\
+             class E : Outside() { fun d3() { top() } }\n",
+        ),
+        (
+            "o.kt",
+            "package o\nimport b.*\nimport far.away.*\nfun o1() { top() }\n",
         ),
         (
             "c.kt",
@@ -765,8 +770,11 @@ fn a_star_import_comes_after_the_package_and_before_nothing_else() {
             "package x\nimport a.top\nimport b.*\nfun g1() { top() }\n",
         ),
     ]);
-    only(&es, "z.d1", "top", &["b.top medium"]);
-    only(&es, "z.d2", "K", &["b.K medium"]);
+    only(&es, "z.d1", "top", &["b.top high"]);
+    only(&es, "z.d2", "K", &["b.K high"]);
+    // `Outside` may have a member of the name, `far.away` an overload.
+    only(&es, "z.E.d3", "top", &["b.top medium"]);
+    only(&es, "o.o1", "top", &["b.top medium"]);
     only(&es, "a.e1", "top", &["a.top high"]);
     only(&es, "a.e2", "two", &["b.two medium"]);
     only(&es, "x.g1", "top", &["a.top high"]);
