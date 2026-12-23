@@ -261,7 +261,7 @@ Ranked by how many languages a gap affects, and by how wrong the resulting `high
 18. **The `--guess-unique-names` low band exists only for Rust.**
     - Evidence: `cross_file.rs:2687`. This is deliberate (CLAUDE.md), but no other language has an opt-in `low` recall path.
     - Effort **S** to generalise the gate. Generalising would need per-language guards like `unique_name_guess`'s.
-19. **Kivy, HCL, Verilog, VHDL and asm have no structural `high` beyond same-file names.**
+19. **Kivy, HCL, Verilog and asm have no structural `high` beyond same-file names.**
     - HCL's only `high` is wrong (hcl.md fixture c).
     - Verilog and asm never resolve cross-file.
     - Kivy owner matching is by bare class name (`ffi.rs:424-428`).
