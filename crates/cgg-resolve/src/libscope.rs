@@ -3392,7 +3392,22 @@ fn zig_return_type(sig: &str) -> Option<String> {
         }
     }
     let rest = sig[close? + 1..].trim().trim_end_matches('{').trim();
-    let mut t = rest.rsplit('!').next().unwrap_or(rest).trim();
+    let mut t = rest;
+    // `callconv(.c) T`, `align(4) T`, `linksection(".text") T`.
+    while let Some((word, _)) = t.split_once('(')
+        && matches!(
+            word.trim(),
+            "callconv" | "align" | "linksection" | "addrspace"
+        )
+    {
+        let mut depth = 0i32;
+        let end = t.char_indices().find(|&(_, c)| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            c == ')' && depth == 0
+        })?;
+        t = t[end.0 + 1..].trim_start();
+    }
+    t = t.rsplit('!').next().unwrap_or(t).trim();
     loop {
         let next = t
             .strip_prefix('?')
@@ -3424,6 +3439,11 @@ mod tests {
         assert_eq!(
             zig_return_type("pub fn init(n: u32) !IO").as_deref(),
             Some("IO")
+        );
+        assert_eq!(
+            zig_return_type("fn mul(a: Fe) callconv(.@\"inline\") align(f(4)) !Fe")
+                .as_deref(),
+            Some("Fe")
         );
         assert_eq!(
             zig_return_type("fn a(self: *T) ?*const x.Surface").as_deref(),

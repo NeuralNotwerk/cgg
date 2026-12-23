@@ -19294,7 +19294,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Fortran. The entry points are the single PROGRAM unit that becomes the executable's main, every procedure carrying a bind(c, name=\"...\") attribute (called from C, from a Python/ctypes driver, or through dlopen), and any procedure passed as an actual argument into a library solver's callback slot - a form Fortran expresses with no marker at all. cgg records PROGRAM, SUBROUTINE and FUNCTION identically - same variant, no attribute, no visibility - so it cannot tell the program unit from an ordinary subroutine, and it does not read the bind(c) attribute or the module's public/private statement. Grep for `^\\s*program ` and `bind(c` by hand; each PROGRAM found is one executable's main.",
+        gap: "cgg has no entry rules for Fortran. The entry points are the single PROGRAM unit that becomes the executable's main, every procedure carrying a bind(c, name=\"...\") attribute (called from C, from a Python/ctypes driver, or through dlopen), and any procedure passed as an actual argument into a library solver's callback slot - a form Fortran expresses with no marker at all. The dead-code report roots a named main program, but no entry node marks one, an unnamed main program is not a callable, and cgg does not read the bind(c) attribute or the module's public/private statement. Grep for `^\\s*program ` and `bind(c` by hand; each PROGRAM found is one executable's main.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },

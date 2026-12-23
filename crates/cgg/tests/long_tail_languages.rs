@@ -624,3 +624,30 @@ fn program_entries_are_roots() {
     let r = run(&files);
     assert_eq!(r.dead, ["q", "unused"]);
 }
+
+/// Zig: a local made from another local is typed through it, a plain
+/// assignment included, and past a `callconv(…)` before the return type.
+#[test]
+fn zig_locals_chain_through_locals() {
+    let fe = "pub const Fe = struct {\n\
+              \x20   pub fn mul(a: Fe, b: Fe) callconv(.@\"inline\") Fe { _ = b; return a; }\n\
+              \x20   pub fn sq(a: Fe) Fe { return a; }\n\
+              \x20   fn sqn(a: Fe, n: usize) Fe { _ = n; return a; }\n\
+              };\n";
+    let r = run(&[
+        (
+            "a.zig",
+            &format!(
+                "{fe}fn pow(a: Fe) void {{\n\
+                 \x20   var t0 = a.sq();\n\
+                 \x20   var t1 = t0.mul(a).sq();\n\
+                 \x20   t0 = t1.mul(a);\n\
+                 \x20   _ = t0.sqn(5);\n\
+                 }}\n"
+            ),
+        ),
+        ("b.zig", fe),
+    ]);
+    let sqn: Vec<&String> = r.edges.iter().filter(|e| e.contains("sqn")).collect();
+    assert_eq!(sqn, ["pow -> Fe.sqn high @a"]);
+}

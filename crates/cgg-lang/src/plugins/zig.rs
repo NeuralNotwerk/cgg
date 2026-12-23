@@ -828,6 +828,17 @@ impl<'a> ZigWalker<'a> {
         }
     }
 
+    /// The type recorded last before `at` for the local `name` of `caller`.
+    fn local_type(&self, name: &str, caller: usize, at: u32) -> Option<&str> {
+        let start = self.fns.get(caller)?.start;
+        self.facts
+            .local_types
+            .iter()
+            .rev()
+            .find(|t| t.var_name == name && start <= t.scope_byte && t.scope_byte < at)
+            .map(|t| t.type_name.as_str())
+    }
+
     /// A call shape whose first name may be a value: `t0.mul().sq()` with
     /// `t0: Fe` is `Fe.mul().sq()`. `None` for a value of unknown type.
     /// Zig lets no local shadow a declaration, so a name of the file's own
@@ -838,14 +849,10 @@ impl<'a> ZigWalker<'a> {
         if rest.starts_with('(') {
             return Some(shape.to_string());
         }
-        let f = self.fns.get(caller)?;
-        if let Some(t) =
-            self.facts.local_types.iter().rev().find(|t| {
-                t.var_name == head && f.start <= t.scope_byte && t.scope_byte < at
-            })
-        {
-            return Some(format!("{}{rest}", t.type_name));
+        if let Some(t) = self.local_type(head, caller, at) {
+            return Some(format!("{t}{rest}"));
         }
+        let f = self.fns.get(caller)?;
         if let Some((_, t)) = f.first_param.as_ref().filter(|(n, _)| n == head) {
             let t = self.type_from(t, f.container)?;
             return Some(format!("{t}{rest}"));
@@ -862,7 +869,23 @@ impl<'a> ZigWalker<'a> {
     /// (typed as that container), `T.m()` a function of container `T`.
     fn type_locals(&mut self) {
         let pending = std::mem::take(&mut self.pending);
-        for p in pending {
+        for mut p in pending {
+            // `t0.sq()` with `t0: Fe` is `Fe.sq()`.
+            if let PendingTy::Call {
+                method,
+                recv: Some(r),
+            } = &p.ty
+                && let Some(t) = self.local_type(r, p.caller, p.at)
+            {
+                p.ty = if t.contains('(') {
+                    PendingTy::Known(format!("{t}.{method}()"))
+                } else {
+                    PendingTy::Call {
+                        method: method.clone(),
+                        recv: Some(t.to_string()),
+                    }
+                };
+            }
             let ty = match p.ty {
                 PendingTy::Known(t) if t.contains('(') => {
                     match self.shape_of_local(&t, p.caller, p.at) {
