@@ -5,15 +5,16 @@ Each bullet says only what is left; finished items are deleted, and their
 record is `CHANGELOG.md` and the git history. When an item ships, delete
 its bullet here and describe it in `CHANGELOG.md`.
 
-The last round (0.22.0, 2026-12-22 to 12-23, `integrate/bugstomp`) worked
-through every item then listed as P0 or P1. It closed most, narrowed the
-rest to what is written below, and added the gaps it found on the way.
-Where its stages disagreed, the point was settled on a fixture. Bullets it
-did not touch rest on the audit of 2026-12-21 against 0.20.2 (`330d1204`):
-code at HEAD plus a pinning test or a fixture run for each. "The P0 round"
-in a bullet means the one released in 0.21.0.
+The last round (0.22.1, 2026-12-23, `integrate/0221`) worked through the
+bugs of Python, JavaScript/TypeScript and Java. It closed most, narrowed the
+rest to what is written below, and added the gaps it found on the way. The
+round before it (0.22.0, `integrate/bugstomp`) did the same for every item
+then listed as P0 or P1. Bullets neither round touched rest on the audit of
+2026-12-21 against 0.20.2 (`330d1204`): code at HEAD plus a pinning test or a
+fixture run for each. "The P0 round" in a bullet means the one released in
+0.21.0.
 Within each section the older bullets come first, most impactful first;
-the 0.22.0 round's additions follow them.
+the additions of the 0.22 rounds follow them.
 
 Versioning: a new grammar, parse mechanism or language is a minor release
 (`0.x.0`); a fix to an existing parser or resolver is a patch.
@@ -57,7 +58,7 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 
 | Release | Languages |
 | --- | --- |
-| 0.22.1 | Python, JavaScript/TypeScript, Java |
+| 0.22.1 | Python, JavaScript/TypeScript, Java (done) |
 | 0.22.2 | C#, Go, C and C++ |
 | 0.22.3 | Kotlin, Rust, PHP |
 | 0.22.4 | Swift, Dart, Scala |
@@ -113,7 +114,7 @@ found; what is left of the C++ construction item is P1.
 #### Wrong facts in the opt-in reports
 
 - `--externals`: Kotlin lowercase top-level imports name their own library
-- cgg-taint-trace misses common JavaScript value flows
+- cgg-taint-trace: JavaScript flows still missed (`try` and `switch` first)
 - Channels: Mount prefixes not read
 
 ### P2: features, long tail, measurement
@@ -540,19 +541,28 @@ many known vulnerabilities each one hides from the tracer.
   `DELETE`.
 - **Flask-AppBuilder `route_base` is not read**, so its `@expose` paths match
   clients only by their own segments.
-- **cgg-taint-trace misses common JavaScript value flows.** With `run(x)`
-  calling `cp.exec(x)` and `src()` returning `process.env.X`, no flow is
-  found for `[src()].forEach(v => run(v))`, `const f = run; f(src())`, a
-  promise resolved with `src()` and awaited or `.then`-ed, `tbl.go(src())`
-  through an object literal, a node-style callback `cb(null, src())`, or a
-  class field set in the constructor and read in a method. Python finds its
-  analogues except a module global, a field set in another method, and a
-  handler registered in another module's dict.
+- **cgg-taint-trace: JavaScript flows still missed.** Code in a `try` block
+  or a `switch` case; an outer variable a function or a callback assigns
+  (`let r; xs.forEach(v => { r = v }); run(r)`); a class field initialiser
+  (`x = src()`); a rejected promise's value in `.catch`; a method of an
+  in-tree class named like a container's (`reg.get("k")`; `fetch` works);
+  a field set by a base class's method, or from a parameter only another
+  caller supplies; a key one function puts in a module's object and another
+  reads. `try` and `switch` come first: they are the commonest, and are
+  disclosed as `unsupported_construct` today.
+- **cgg-taint-trace: flows no run can take, or through opaque objects.**
+  Branch conditions are ignored: a helper that adds a certificate only for
+  `https` taints the plain-HTTP configuration it also returns (9 of 13 new
+  findings in one repository). And an unresolved call's result carries its
+  arguments: a container named after an environment variable taints its
+  logs, a query by a request's id taints the rows' count.
 - **cgg-taint-trace: one origin per source selector and place.** A label
   carries no origin, so where two reads matched by one selector meet at a
-  sink only the first the analysis reached is shown, and which one depends
-  on pass order (documented in the README). Showing all needs an origin in
-  `Label::Real` or a witness list per label.
+  sink only the first the analysis reached is shown (documented in the
+  README). An origin in `Label::Real` multiplies the label sets against
+  `MAX_LABELS` (96) and changes how summaries and findings are keyed.
+  Smaller: a bounded list of witnesses beside each label, and one finding
+  for each at the sink.
 - **cgg-taint-trace: time before the engine.** On a tree with a large
   bundled script, parsing and `augment_dynamic_edges` (about 18 s of 30 s)
   cost more than the analysis.
@@ -607,9 +617,6 @@ Left for later releases:
 - **Spring Data JPA `@Modifying`.** A native `@Query` has no API group
   because the annotation reader does not read `@Modifying`, which marks a
   write.
-- **cgg-taint-trace SQL sinks inside driver callbacks.** mysql
-  `connection.query(…)` inside a `pool.getConnection(cb)` callback is not
-  traced (a closure limitation of the tracer, the same with a regex sink).
 - **Rolled-up JSON lists no unresolved records.** A rolled-up document
   carries `metrics.unresolved_calls` but not the records, which name
   callables the groups replaced; decide whether to map them onto groups.

@@ -8,6 +8,301 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.22.1] - 2026-12-23
+
+Bug fixes for Python, JavaScript, TypeScript and Java, the first of a series
+of patch releases that take two or three languages at a time. Fields, dicts,
+namespaces, object literals and base classes lead to the right function more
+often, and names that only look alike lead to wrong ones less often. Routes
+are named by every prefix they are mounted under. **Default graphs change in
+these languages**; a few changes reach others (see Compatibility).
+
+### Fixed
+
+- **A call to an inherited member that a class below overrides reaches the
+  inherited body too.** With `m` declared by `Base` in another file and
+  overridden by `Deep` beside `Sub`, `this.m()` in `Sub` linked to `Deep.m`
+  alone, and a bare `m()` did so at `high`. Both bodies are now linked, at
+  `medium`: JavaScript, TypeScript, Python, Ruby, PHP, Java, C#, Kotlin,
+  Scala, Groovy, Swift and Dart. In C#, a member that `new` hides is no
+  longer a callee of the base's call.
+- **JavaScript and TypeScript: a field the constructor builds is typed.**
+  `constructor() { this.a = new A() }` makes `this.a.run()` the `run` of
+  `A`, or of the base it inherits it from, at `high`; it was a by-name
+  `medium` fan-out. `A` is looked up through scopes and imports first, and
+  the call keeps its old reading when the class or the member is not found,
+  or the field is given anything else.
+- **JavaScript and TypeScript: a capitalised value is typed.**
+  `function g(Q: Other) { Q.f() }`, `const Q = new Other()` and
+  `const Q: Other = …` resolve as they do for a lower-case name.
+- **JavaScript and TypeScript: a class's static reached through a value that
+  hides the class is no longer `high`.** `N.f()` where `N` is a parameter, a
+  local or a pattern variable, or where the class `N` is nested out of
+  sight, is `medium`.
+- **TypeScript: a type written through a namespace is looked up.**
+  `const x: A.B`, a parameter of that type and `new A.B()` reach the class
+  the namespace holds, imported namespaces included. A type of an outside
+  library (`w: nsq.Writer`) no longer matches classes of the tree by name,
+  unless one of them implements it.
+- **JavaScript and TypeScript: a base class is followed through default,
+  renamed and re-exported imports**, `export *` and `module.exports = C`.
+  A call to an inherited member through `this`, `super` or a typed receiver
+  is `high` when every base on the way is known; it was `medium`.
+- **JavaScript and TypeScript: an override that calls `super.m()` in another
+  file does not take the call from the base method.**
+- **JS/TS: a member reached another way is the member it was read from.**
+  `const { list } = nest.users; list()`, `const save = api.save`, a call on
+  `require('./m').api` in one expression, and an importer of such a name bind
+  to the function the object literal, namespace or module holds, at `high`.
+  They were unresolved, or matched by name: `require('util').inspect(x)` was
+  linked to any `inspect` in the tree. A name that is reassigned, shadowed by
+  a parameter, or destructured with a default is not read this way.
+- **JS/TS: a key that only a spread brings is followed** (`{ ...a, ...b }`).
+  The last spread that has the key wins. An earlier one counts only when
+  every later one is known to lack it; otherwise the edge stays `medium`.
+- **JS/TS: shorthand methods nested in `module.exports = { api: { load() {} } }`
+  are found by path** at `high` instead of `medium` by name.
+- **JS/TS: a namespace or object member used only as a value is no longer
+  reported dead** (`export const toMarkdown = Parser.to`,
+  `register(api.load)`), and an importer calling `toMarkdown()` reaches
+  `Parser.to`.
+- **Vuex actions and mutations called by name are linked**:
+  `store.dispatch('user/login')`, `commit('SET_NAME')` in an action, and
+  `{ root: true }`, through the store's `modules`, imports and
+  `require.context`. `this.$store` is `medium`, and only when the tree has one
+  store outside tests. A name no module path leads to gets no edge.
+- **A handler factory that returns the call of a renamed import is followed.**
+  With `const make = require('./guard')`, `app.use('/a', guard())` had no
+  entry when `guard` returned `make(…)` and the function's own name was not
+  `make`.
+- **JS/TS: a call of a reassigned name is no longer certain.** With
+  `let f = api.load; f = stub; f()`, or a function declaration that is
+  assigned again, the edge to the first value is `medium` instead of `high`.
+  A name only cleared (`f = null`) or given the same value twice is unchanged.
+- **JS/TS: a call of an imported object's overwritten member is no longer
+  certain.** After `api.load = stub`, `api.load()` and
+  `const { load } = api; load()` are `medium`, in the file that writes it and
+  in every other file. A write in a test file counts for that file only. A
+  member written once, with its function in the same file, keeps its
+  confidence.
+- **JS/TS: a route is entered for the framework that owns its receiver.** In a
+  file using several routers (Express, Koa, Hono, Fastify, hapi, Elysia, oak,
+  h3, Restify, Polka), each registration got one entry per framework. The
+  variable's own constructor or type annotation now decides.
+- **A router mounted at several prefixes has a route at each.** Such a route
+  kept its local path. It now has one entry per mount, up to eight, in every
+  language whose mounts cgg reads. A router mounted inside a mounted router,
+  or at its root, is named by the whole path.
+- **JS/TS: a mount in another file covers only the router it names** when that
+  file builds several, so clients no longer link to both handlers.
+- **Fastify and hapi plugins registered under two prefixes** get both, and
+  hapi's `{ plugin, routes: { prefix } }` shorthand is read.
+- **Koa routes on a router of any name** (`users.get('/list', list)`) are
+  entries; before, only `router`, `api` and `app` were.
+- **Bare h3 routes** (`router.get('/x', defineEventHandler(f))`) are entries.
+- **JS/TS and Python clients whose base URL is a constant of another file**
+  (`` fetch(`${API_BASE}/users`) ``, `requests.get(f"{BASE_URL}/users")`)
+  link to the route at the whole path.
+- **AdonisJS `resource(…)`** enters only the actions that `only`, `except` and
+  `apiOnly` leave.
+- **Worker modules named by a computed path** (`path.join(__dirname, 'w.js')`,
+  `new URL('./w.js', import.meta.url)`, Piscina's `filename`, Bull's
+  `process(path)`) are followed, and a `parentPort.on('message', …)` handler is
+  an entry. A `worker_threads` `Worker` is no longer entered as BullMQ's.
+- **Nuxt and Nitro auto-imports**: calls of a project's own `server/utils`,
+  `composables` and `utils` functions link to them.
+- **SvelteKit actions given by name** (`actions = { out: logout }`) are
+  entries.
+- **False dead code in JS/TS**: functions used in a tagged template
+  (`` html`<b @click=${this._onClick}>` ``), the `beforeEach`, `play` and
+  `render` of a Storybook story, and the `routes` function of `remix.config`.
+- **A TypeScript array is no longer typed as its element.** With
+  `xs: Foo[]` as a parameter, `xs.get()` linked to `Foo.get` at `high`; so
+  did `Foo[] | null` and `Foo[][]`. A field, local or module binding of an
+  array or tuple type could reach the class by name, at `medium`. All of
+  them now read as `Array`, as `Array<Foo>` already did. A call on an
+  element (`for (const x of xs) x.get()`, `xs[0].get()`) keeps its edge.
+- **`--externals` no longer names an array's methods after the element's
+  library (TypeScript).** `ws: Weekday[]` with `ws.map(f)` was listed as
+  `Weekday.map` of the library `Weekday` is imported from; it is now
+  `Array.map` of the standard library.
+- **Python: a call on an instance reads the binding in scope.** `x()` on an
+  untyped `x` no longer binds `Foo.__call__` because another function's `x` is
+  a `Foo`. Annotated parameters (`def f(x: Foo): x()`) and `global` names now
+  do bind.
+- **Python: a bare call of a name the file never binds reaches no other
+  file.** With any import in the file, `set(x)` or an undefined `helper()`
+  bound at `medium` to whatever method or function of the tree had the name.
+  Files with a star import, a parse error, `globals()`, `exec(` or `%run`
+  keep the by-name reading.
+- **Python: import lists with comments are read whole.** The first name of
+  `from m import (  # noqa` was lost, so its calls were matched by name, often
+  to another module's function.
+- **Python: dicts of objects are read through loops, re-exports and names.**
+  `for a in AGENTS.values(): a.run()`, `a = AGENTS[k]; a.run()`, a dict
+  re-exported by a package's `__init__`, and a registrar argument with a
+  computed key (`add_node("x", AGENTS[pick()].run)`) reach the classes the
+  dict holds, at `medium`.
+- **Python: calls of a function held as a value have edges**, at `medium`:
+  dispatch tables of functions and bound methods (`COMMANDS[name](args)`,
+  `HOOKS.get(k)(x)`), `Api.load = load`, `SimpleNamespace(load=load)`, and a
+  parameter `__init__` stores in a field (`self.check()`), which reaches the
+  functions the tree passes for it. A function only a test passes is no callee
+  of the program's.
+- **Robyn: routes registered through a tree's own `add_route` are entries
+  again.** Since 0.22.0, a function building the tree's own `Route` class was
+  read as a wrapper of Starlette's `Route`, and calls to it were dropped.
+- **Python task labels name the task.** Every Celery task with
+  `retry_kwargs={"max_retries": 5}` shared one entry node called
+  `max_retries`; huey's `crontab(minute="0")`, `queue="slow"`, an argument in
+  rq's `enqueue(f, "…")` and APScheduler's trigger were labels too, and an rq
+  job given a URL had no entry. The label is now the `name=` (or
+  `actor_name=`, `task_id=`, `id=`), else the first positional string of the
+  decorator, else the function.
+- **marimo: only `@app.cell` is an entry.** `@app.function` and
+  `@app.class_definition` are called by name.
+- **Python: a route listing several methods serves those only**
+  (`@expose("/x", methods=["GET", "POST"])`, Flask, FastAPI `api_route`): it
+  no longer answers a client's `DELETE`.
+- **Python: a router mounted at several prefixes, one of them computed, is
+  named by those written** (`/v1/items`, `/v2/items`). It kept its local path.
+- **FastAPI: a path such as `:upload` is joined to its prefix as text**
+  (`/skills:upload`, not `/skills/:upload`).
+- **Python: a helper that mounts the router it is handed** is followed from
+  the files that import it.
+- **A Java or Groovy type name means the class its scopes give it.** `C.st()`
+  in a file that also declares `Outer.C`, unrelated to the caller, bound the
+  nested class at `high`; it binds the package's own `C`, and `Outer.C` only
+  inside `Outer` or a class that inherits it.
+- **A receiver no longer binds a method because a package or an enclosing
+  class has its name (Java, Groovy, Kotlin).** In package `query.filter`,
+  `filter.optimize(x)` bound the file's own `optimize` at `high`; so did a
+  call on an interface-typed value whose one implementation is nested in the
+  interface.
+- A value declared with a type its own file can place is `high`, whether the
+  type is imported, of the same package, or dotted (`E.X x; x.m()`). In Kotlin
+  only a dotted type is read this way.
+- A type read from another file, or one that only shares its name with a class
+  of the tree (`StringBuilder`, `Runnable`, a library's `HttpResponse`), no
+  longer binds that class (Java, Groovy).
+- `import a.b.*` is an on-demand import whatever the case of its last segment,
+  and `Outer<?>.Inner<T> x` is an `Outer.Inner` (Java).
+- A Java class that extends a Scala class finds the members its Java, Kotlin
+  or Groovy ancestors declare.
+- **Constants in Java and Kotlin route annotations.**
+  `@GetMapping(Paths.USERS)`, `@RequestMapping(Paths.API + "/v1")` and
+  constants built from constants are read, in this file or another, for the
+  method and the class prefix. A path with a constant cgg cannot read gives no
+  route; it used to give the literal tail alone.
+- `ViewModel`, `JavaPlugin` and the IntelliJ Platform's actions, extensions
+  and listeners are constructed by their host, so their constructors are no
+  dead code (Java, Kotlin).
+- `new C()` of a Java or Groovy class with no written constructor, and a
+  `provides … with C` naming one, is reported as
+  `class-without-explicit-init` instead of a missing candidate.
+- **`--externals` names more of what Python, JS/TS and Java call outside.**
+  All of it is `medium`, and the graph without the flag does not change:
+  - A method an in-tree class inherits from a library is that library's
+    (new evidence `inherited-member`: `self.save()` in `class
+    Note(models.Model)` is `Model.save`), when every base on the way is
+    known, no in-tree class declares or overrides it and the outside bases
+    are one library's.
+  - A field, and a call of a method or function, holds the library value its
+    in-tree class or signature declares (`def make(self) -> Hub`, then
+    `self.make().ping()`).
+  - `r = s.get(u); r.json()` on a `requests`, `httpx` or `aiohttp` session
+    is followed, `with` and `async with` included.
+  - Java types that only a wildcard import supplies are named (`import
+    java.sql.*; Connection c`) for 18 JDK packages, when one package alone
+    declares the type and the tree does not.
+  - Java `toString`, `equals` and `hashCode` on a member that returns the
+    library's own type (`path.getParent().toString()`), and Spring's
+    `UriComponents.encode()`, stay in the library.
+  - Bluebird's and Q's `then`, `catch` and `finally` are theirs on their own
+    promises, and koffi's `fn.async(…)` is a native exit.
+  - A name reassigned through its own operator (`p = p / "x"`, `p /= "x"`)
+    keeps its library.
+  - More documented members stay in their library: litestar `Request.app`,
+    Django `objects` and `session`, SQLAlchemy `c`, Phaser scene managers,
+    markdown-it, sinon, matrix-js-sdk, ProseMirror and others.
+- **`--externals` lists more callables handed to a library** in Python,
+  JS/TS and Java: through a variable, parameter or field of an in-tree class
+  (`assertThrows(E.class, reader::read)`, `hub.on(self.svc.handle)`), Java
+  `Outer.this::m` and same-package `T::new`, methods of JS/TS classes with
+  no name, and Python names one `from m import *` supplies.
+- **`--externals` no longer names a wrong library** for a Python receiver
+  annotated `Any`, `Final`, `Self` or `Mapped[…]` (it was `typing` or
+  SQLAlchemy); for a class attribute that only declares a field
+  (`models.JSONField()`); for what a Java collection, `Optional` or `Map`
+  hands back (`list.getFirst().run()` was `java.util`), or a Python `re`
+  match (`m.group(1).strip()`); or for a JS/TS or Java array of a library
+  type. In every language, a field handed over as `this.x` no longer lists a
+  free function of the same name.
+- **`cgg-taint-trace` follows common JavaScript and TypeScript value flows.**
+  A function held by a variable (`const f = run; f(v)`), the callbacks of
+  array methods and of a promise's `then`, `new Promise(executor)`, a callback
+  an in-tree function calls (`cb(null, v)`), and `new K(v)` of an in-tree
+  class with the fields its constructor sets, read by its methods and `get`
+  accessors.
+- **`cgg-taint-trace` follows state set in one function and read in another
+  (Python, JavaScript, TypeScript).** A module's global names, a field one
+  method assigns and another method of the class reads, and a Python function
+  stored in another module's mapping (`HANDLERS["go"] = deliver`). An object
+  made from the value (`self.db = create_engine(url)`) is not followed into
+  other methods.
+  Nothing is followed this way over a method matched by name alone.
+- **A tainted field no longer taints the whole JavaScript object in
+  `cgg-taint-trace`.** A value a method or constructor leaves in an object
+  taints reads of that field, not everything read from or made of the object.
+- `cgg-taint-trace` follows calls on objects an injector supplied (Inversify,
+  NestJS, Midway) as ordinary calls; it read them as calls that return
+  nothing.
+- A SQL sink in a driver callback written inside `new Promise(executor)` is
+  found by `cgg-taint-trace`.
+- A JavaScript method bound by a `high` edge returns what its body returns; a
+  tainted receiver alone no longer taints the result in `cgg-taint-trace`.
+
+### Changed
+
+- A tie between equally near copies of a Java or Groovy class gives a static
+  call every copy at `medium`, as it already did a construction. Kotlin
+  objects keep their `expect`/`actual` rule.
+
+### Performance
+
+PERFORMANCE_TBD
+
+### Compatibility
+
+- **JavaScript and TypeScript graphs change.** Over 28 repositories about
+  6,200 edges go from `medium` to `high`, 218 are new and 401 `medium` ones
+  go, nearly all by-name guesses on objects of a library or on a class the
+  receiver is not. Reading object members and `require` calls by path adds
+  about 1,650 edges over 46 repositories and removes 1,890 guesses. Calls of a
+  reassigned name move from `high` to `medium`, with the cause `candidates`.
+  Array methods on a `T[]` value count as standard-library calls, so the
+  `unresolved` count falls. Vuex edges carry the new resolver id
+  `cross-file:vuex`.
+- **Python graphs** lose `medium` edges from builtins and undefined names to
+  same-named methods, and gain `medium` edges marked `guessed-type`, with the
+  new resolver id `python-objects`.
+- **Java graphs change, and slightly Groovy, Kotlin and Scala**: many
+  `medium` edges become `high` and false edges to namesakes go. A few true
+  edges on untyped lambda parameters go too: they had bound only because a
+  package segment, or the method itself, has the parameter's name.
+- **Inherited members overridden below** (twelve languages): over 65
+  repositories, 13 `medium` edges are new and 20 go from `high` to `medium`.
+- **Entry nodes with new names and ids**: routes of routers mounted at several
+  prefixes or under a router that is itself mounted (one handler may have
+  several entry nodes), Java and Kotlin routes written with constants, and
+  Python tasks.
+- **`--externals`** gives no library to some sites it named wrongly, and has
+  the new evidence `inherited-member`.
+- **`cgg-taint-trace`** reports more flows on the same graph and drops some
+  false ones, so a stored list of findings changes. State reads are
+  `mutation` steps with the `tracer` binding. Tracing took 9% more CPU time
+  over 42 repositories; each stayed within the larger of 10% and one second.
+
 ## [0.22.0] - 2026-12-23
 
 Calls reach the right one of several same-named functions in many more
