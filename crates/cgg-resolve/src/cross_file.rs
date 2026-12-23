@@ -4566,8 +4566,9 @@ pub fn resolve(
                             .contains(&(n.language.clone(), n.qualified_name.clone()))
                     });
                 }
-                // Java, Kotlin, Groovy: a construction or a call through a
-                // written type name is the class's its scopes name.
+                // A Java or Groovy construction, and in Kotlin too a call
+                // through a written type name, is the class's its scopes
+                // name.
                 let class_call = base_links
                     .as_ref()
                     .filter(|_| matches!(lang.as_str(), "java" | "kotlin" | "groovy"))
@@ -4580,9 +4581,7 @@ pub fn resolve(
                             r,
                             locals.shadows_receiver_head(r)
                                 || retyped.contains(&(r.site_byte, r.name.as_str())),
-                            &by_owner_method,
                             &jvm_members,
-                            &bases_by_owner,
                         )
                     });
                 let named = class_call.as_ref().and_then(|c| {
@@ -9950,7 +9949,7 @@ fn jvm_members(graph: &Graph) -> JvmMembers<'_> {
     out
 }
 
-/// A construction (`new C(1)`, Kotlin `C(1)`) or a call through a type name
+/// A Java or Groovy construction (`new C(1)`) or a call through a type name
 /// (`C.make()`), and the class that name leads to from where it is written.
 struct ClassCall<'a> {
     graph: &'a Graph,
@@ -9966,31 +9965,29 @@ struct ClassCall<'a> {
 impl<'a> ClassCall<'a> {
     /// `None` when `r` is no such call (`outer.new Inner()` names a member
     /// of `outer`'s type). `hidden`: its receiver is a value.
-    #[allow(clippy::too_many_arguments)]
     fn read(
         graph: &'a Graph,
         links: &'a BaseLinks,
         caller: &'a cgg_core::CallableNode,
         r: &'a cgg_core::RefRecord,
         hidden: bool,
-        by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
         members: &'a JvmMembers<'a>,
-        bases_by_owner: &HashMap<(String, String), Vec<String>>,
     ) -> Option<Self> {
         if r.dot_call {
             return None;
         }
         let lang = caller.language.as_str();
         let receiver = r.receiver_hint.trim();
-        // Java and Kotlin record a construction as a bare call of the class,
-        // Groovy as a call on it.
-        let construction = if lang == "groovy" {
-            r.typed_receiver && crate::dispatch::type_stem(receiver) == r.name
-        } else {
-            receiver.is_empty()
+        // Java records a construction as a bare call of the class, which a
+        // call of a method named like one (`Tuple(a, b)`) is too; Groovy as
+        // a call on the class. `kotlin_scope` reads Kotlin's.
+        let construction = match lang {
+            "groovy" => {
+                r.typed_receiver && crate::dispatch::type_stem(receiver) == r.name
+            }
+            _ => r.constructs && receiver.is_empty(),
         };
-        // `Tuple(a, b)` calls a method: only `new` names a Java class.
-        if lang == "java" && construction && !r.constructs {
+        if receiver.is_empty() && !construction {
             return None;
         }
         let written = if receiver.is_empty() {
@@ -10003,28 +10000,6 @@ impl<'a> ClassCall<'a> {
             return None;
         }
         let own = links.def_key(caller.file, caller.start_byte);
-        // A method of that name the calling class has is what a bare call
-        // means.
-        if receiver.is_empty()
-            && !r.constructs
-            && let Some(own) = own.map(crate::class_scope::key_stem)
-            && by_owner_method
-                .get(&(lang.to_string(), own.to_string(), r.name.clone()))
-                .cloned()
-                .or_else(|| {
-                    resolve_via_bases(lang, own, &r.name, by_owner_method, bases_by_owner)
-                })
-                .is_some_and(|v| {
-                    v.iter().any(|c| {
-                        graph
-                            .callables
-                            .get(c)
-                            .is_some_and(|n| n.kind != CallableKind::Constructor)
-                    })
-                })
-        {
-            return None;
-        }
         Some(ClassCall {
             graph,
             links,
@@ -10075,10 +10050,6 @@ impl<'a> ClassCall<'a> {
                     });
                 }
                 found.extend(hit);
-            } else if lang == "kotlin" {
-                // A class is its constructor's node, and a function of its
-                // name beside it is a factory for it.
-                found.extend(of("", k));
             } else {
                 found.extend(of(k, self.name).into_iter().filter(|c| {
                     self.graph
@@ -10110,14 +10081,6 @@ impl<'a> ClassCall<'a> {
                 Some(v)
             }
             None => {
-                // The declaration a Kotlin Multiplatform call is compiled
-                // against; the platforms' `actual`s hang off it.
-                if let Some(decl) =
-                    crate::dispatch::kotlin_expect_of(self.graph, lang, &found)
-                {
-                    *certain = settled && !r.weak_receiver_type;
-                    return Some(decl);
-                }
                 // The rules for a receiver's class decide a tie of its
                 // members.
                 if !self.construction {
@@ -10144,12 +10107,7 @@ impl<'a> ClassCall<'a> {
     ) -> Option<Vec<CallableId>> {
         let namesake = |c: &CallableId| {
             let n = self.graph.callables.get(c)?;
-            let key = match self.links.def_key(n.file, n.start_byte) {
-                _ if n.kind == CallableKind::Constructor && n.language == "kotlin" => {
-                    n.qualified_name.as_str()
-                }
-                key => key?,
-            };
+            let key = self.links.def_key(n.file, n.start_byte)?;
             (crate::class_scope::key_stem(key) == self.name).then_some(key)
         };
         match &self.placed {
