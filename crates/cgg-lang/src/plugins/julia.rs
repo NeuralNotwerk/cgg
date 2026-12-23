@@ -192,6 +192,10 @@ impl<'a> JuliaWalker<'a> {
                     if n.kind() == "identifier" {
                         let name = self.text(n).to_string();
                         self.scopes.exports.push((name, n.start_byte() as u32));
+                    } else if n.kind() == "interpolation_expression" {
+                        self.scopes
+                            .exports
+                            .push((String::new(), n.start_byte() as u32));
                     }
                 }
                 return;
@@ -251,6 +255,13 @@ impl<'a> JuliaWalker<'a> {
                 {
                     let context = self.text(m).trim_start_matches('@').to_string();
                     self.capture_registrar(node, &context);
+                }
+                if node.named_children(&mut node.walk()).take(2).any(|m| {
+                    m.kind() == "macro_identifier" && self.text(m) == "@reexport"
+                }) {
+                    self.scopes
+                        .reexports
+                        .push((node.start_byte() as u32, node.end_byte() as u32));
                 }
                 self.walk_children(node);
                 return;
@@ -662,20 +673,22 @@ impl<'a> JuliaWalker<'a> {
     }
 
     /// `include("a.jl")`, `include(joinpath(@__DIR__, "d", "a.jl"))`: a
-    /// path written out whole, below the file's own directory.
+    /// path written out whole, below the file's own directory; an empty one
+    /// for `include(path)`.
     fn record_include(&mut self, node: Node) {
-        let args = node
+        if node
             .named_child(0)
-            .filter(|f| self.text(*f) == "include")
-            .and_then(|_| node.named_child(1))
-            .filter(|a| a.kind() == "argument_list" && a.named_child_count() == 1);
-        if let Some(path) = args
+            .is_none_or(|f| self.text(f) != "include")
+        {
+            return;
+        }
+        let path = node
+            .named_child(1)
+            .filter(|a| a.kind() == "argument_list" && a.named_child_count() == 1)
             .and_then(|a| a.named_child(0))
             .and_then(|p| self.literal_path(p))
-        {
-            let at = node.start_byte() as u32;
-            self.scopes.includes.push((path, at));
-        }
+            .unwrap_or_default();
+        self.scopes.includes.push((path, node.start_byte() as u32));
     }
 
     fn literal_path(&self, n: Node) -> Option<String> {
@@ -932,7 +945,7 @@ mod tests {
         let modules: Vec<&str> = s.modules.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(modules, ["A", "B"]);
         let paths: Vec<&str> = s.includes.iter().map(|(p, _)| p.as_str()).collect();
-        assert_eq!(paths, ["x.jl", "d/y.jl"]);
+        assert_eq!(paths, ["x.jl", "d/y.jl", "", ""]);
         let names: Vec<&str> = s.exports.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["f", "g"]);
         assert!(extract("f() = 1\n").julia_scopes.is_none());

@@ -800,10 +800,16 @@ pub struct JuliaScopes {
     /// In source order, so an enclosing module comes first.
     pub modules: Vec<JuliaModule>,
     /// The path each `include("x.jl")` names, and where it is written: the
-    /// file's code runs in the module around the `include`.
+    /// file's code runs in the module around the `include`. Empty for a
+    /// path that is not written out.
     pub includes: Vec<(String, u32)>,
-    /// The names each `export` lists, and where it is written.
+    /// The names each `export` lists, and where it is written. Empty for
+    /// one computed (`@eval export $name`).
     pub exports: Vec<(String, u32)>,
+    /// The span of each `@reexport using M`: what it brings in, the module
+    /// around it exports as well.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reexports: Vec<(u32, u32)>,
 }
 
 /// `module M … end` in a Julia file.

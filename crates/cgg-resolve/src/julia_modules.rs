@@ -10,7 +10,15 @@
 //! are the function's as well. The answer goes on the reference
 //! ([`FileFacts::ns_calls`]); a path that leads nowhere in the tree leaves
 //! the call as it was.
+//!
+//! A bare `f()` in a module's code is read there too: the module's own
+//! function or one an import names, then what the modules it is `using`
+//! export (`@reexport using` included). A name none of them holds is no
+//! function of the tree, unless the module `include`s or is `using`
+//! something the tree does not show. Code in no module keeps the reading by
+//! file.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -20,9 +28,9 @@ use cgg_core::{FileFacts, ImportRecord, JuliaScopes, NsCall, ids::FileId};
 /// followed.
 const MAX_DEPTH: u8 = 16;
 
-/// `include`s followed per Julia file of the tree, on average: files that
+/// Places a file's or a module's code is put in, on average: files that
 /// include each other's trees would otherwise repeat without end.
-const MAX_PLACES_PER_FILE: usize = 8;
+const MAX_PLACES_PER_REGION: usize = 8;
 
 /// A part of a file whose statements belong to one module: the body of a
 /// module it declares, or (`None`) what is outside them all.
@@ -42,11 +50,29 @@ struct Module<'a> {
     added: HashMap<&'a str, Vec<Def>>,
     imports: Vec<&'a ImportRecord>,
     exports: HashSet<&'a str>,
+    /// The imports it exports as well (`@reexport using M`).
+    reexports: Vec<&'a ImportRecord>,
+    /// It `include`s a file the tree does not show.
+    partial: bool,
     regions: Vec<Region>,
+}
+
+/// What a bare name is in a module.
+#[derive(Clone, PartialEq, Eq)]
+enum Bare {
+    /// A function's methods, and whether the reading is in doubt: a module
+    /// outside the tree has more of them, or the export is computed.
+    Found(Vec<Def>, bool),
+    /// No function of the tree.
+    Absent,
+    /// Something the tree does not show may bring it in.
+    Unknown,
 }
 
 struct Tree<'a> {
     facts: &'a [FileFacts],
+    /// The name of every module of the tree.
+    names: HashSet<&'a str>,
     /// The Julia files, by path.
     by_path: HashMap<PathBuf, usize>,
     modules: Vec<Module<'a>>,
@@ -56,6 +82,8 @@ struct Tree<'a> {
     /// Packages by name: the directory holding `src/`, and the module.
     packages: HashMap<&'a str, Vec<(PathBuf, usize)>>,
     places_left: usize,
+    /// A module that computes its exports counts as exporting each function.
+    computed_exports: Cell<bool>,
 }
 
 fn scopes(f: &FileFacts) -> &JuliaScopes {
@@ -63,6 +91,7 @@ fn scopes(f: &FileFacts) -> &JuliaScopes {
         modules: Vec::new(),
         includes: Vec::new(),
         exports: Vec::new(),
+        reexports: Vec::new(),
     };
     f.julia_scopes.as_deref().unwrap_or(&NONE)
 }
@@ -104,11 +133,20 @@ impl<'a> Tree<'a> {
             .collect();
         let mut t = Tree {
             facts,
+            names: files
+                .iter()
+                .flat_map(|&i| &scopes(&facts[i]).modules)
+                .map(|m| m.name.as_str())
+                .collect(),
             by_path: files.iter().map(|&i| (normal(&facts[i].path), i)).collect(),
             modules: Vec::new(),
             of_region: HashMap::new(),
             packages: HashMap::new(),
-            places_left: files.len() * MAX_PLACES_PER_FILE,
+            places_left: files
+                .iter()
+                .map(|&i| (1 + scopes(&facts[i]).modules.len()) * MAX_PLACES_PER_REGION)
+                .sum(),
+            computed_exports: Cell::new(false),
         };
         let included: HashSet<usize> = files
             .iter()
@@ -162,6 +200,12 @@ impl<'a> Tree<'a> {
                 .iter()
                 .filter(|i| module_at(f, i.site_byte) == within),
         );
+        m.reexports.extend(f.imports.iter().filter(|i| {
+            module_at(f, i.site_byte) == within
+                && s.reexports
+                    .iter()
+                    .any(|(from, to)| *from <= i.site_byte && i.site_byte < *to)
+        }));
         m.exports.extend(
             s.exports
                 .iter()
@@ -201,10 +245,12 @@ impl<'a> Tree<'a> {
             self.place((file, Some(mi)), child, depth);
         }
         for (path, at) in &s.includes {
-            if module_at(f, *at) == within
-                && let Some(to) = self.included_file(file, path)
-            {
-                self.place((to, None), module, depth + 1);
+            if module_at(f, *at) != within {
+                continue;
+            }
+            match self.included_file(file, path) {
+                Some(to) => self.place((to, None), module, depth + 1),
+                None => self.modules[module].partial = true,
             }
         }
     }
@@ -338,8 +384,92 @@ impl<'a> Tree<'a> {
             .filter(|i| i.kind == "using")
             .filter_map(move |i| {
                 let u = self.module_path(at, &i.path, depth + 1)?;
-                (u != at && self.modules[u].exports.contains(name)).then_some(u)
+                (u != at && self.exported(u, name, &mut HashSet::new())).then_some(u)
             })
+    }
+
+    /// Whether module `m` exports `name`, itself or by `@reexport`.
+    fn exported(&self, m: usize, name: &str, seen: &mut HashSet<usize>) -> bool {
+        if !seen.insert(m) {
+            return false;
+        }
+        let of = &self.modules[m];
+        of.exports.contains(name)
+            // `@eval export $name`: it may be any of its functions.
+            || self.computed_exports.get()
+                && of.exports.contains("")
+                && of.functions.contains_key(name)
+            || of.reexports.iter().any(|i| {
+                if i.kind != "using" {
+                    return i.alias == name;
+                }
+                self.module_path(m, &i.path, 0)
+                    .is_some_and(|u| self.exported(u, name, seen))
+            })
+    }
+
+    /// Whether an import of module `at` leads to a module that has the name
+    /// of one of the tree but that the tree does not lead to: what it brings
+    /// in is not known.
+    fn unclear(&self, at: usize, import: &ImportRecord) -> bool {
+        let path = match import.kind.as_str() {
+            "using" => import.path.as_str(),
+            "import-name" => match import.path.rsplit_once('.') {
+                Some((path, _)) => path,
+                None => return false,
+            },
+            _ => return false,
+        };
+        let last = path.rsplit('.').next().unwrap_or(path);
+        self.names.contains(last) && self.module_path(at, path, 0).is_none()
+    }
+
+    /// Whether everything that can bring a name into module `at` is read.
+    fn whole(&self, at: usize) -> bool {
+        let mut seen = HashSet::from([at]);
+        let mut open = vec![at];
+        while let Some(m) = open.pop() {
+            let of = &self.modules[m];
+            // What a used module imports reaches no further, except what it
+            // exports again.
+            let imports = if m == at { &of.imports } else { &of.reexports };
+            if of.partial || imports.iter().any(|i| self.unclear(m, i)) {
+                return false;
+            }
+            open.extend(
+                imports
+                    .iter()
+                    .filter(|i| i.kind == "using")
+                    .filter_map(|i| self.module_path(m, &i.path, 0))
+                    .filter(|u| seen.insert(*u)),
+            );
+        }
+        self.places_left > 0
+    }
+
+    /// The function a bare `name` is in code of module `at`.
+    fn bare(&self, at: usize, name: &str) -> Bare {
+        let mut computed = false;
+        let mut found = self.owner_of(at, name, 0);
+        if found.is_none() {
+            self.computed_exports.set(true);
+            found = self.owner_of(at, name, 0);
+            self.computed_exports.set(false);
+            computed = found.is_some();
+        }
+        if let Some((owner, own)) = found {
+            // `import Base: show` then `show(x) = …`: `Base` has more
+            // methods of it than the tree shows.
+            let outside = self.modules[owner].imports.iter().any(|i| {
+                matches!(i.kind.as_str(), "import-name" | "import") && i.alias == own
+            });
+            return Bare::Found(self.methods_of(owner, own), outside || computed);
+        }
+        if self.whole(at) {
+            Bare::Absent
+        } else {
+            Bare::Unknown
+        }
     }
 
     /// The module whose function `name` is inside module `at`, and the
@@ -439,6 +569,10 @@ impl<'a> Tree<'a> {
         else {
             return Vec::new();
         };
+        self.methods_of(owner, name)
+    }
+
+    fn methods_of(&self, owner: usize, name: &str) -> Vec<Def> {
         let m = &self.modules[owner];
         let mut out: Vec<Def> = m
             .functions
@@ -454,77 +588,154 @@ impl<'a> Tree<'a> {
     }
 }
 
-/// Settles the calls written through a module path in every Julia file.
+/// Whether a function around the byte `at` defines a function `name` in its
+/// body: the name is that local one in the whole body, before the
+/// definition too.
+fn local_function(f: &FileFacts, name: &str, at: u32) -> bool {
+    f.definitions
+        .iter()
+        .filter(|d| d.simple_name == name)
+        .any(|d| {
+            f.definitions.iter().any(|o| {
+                o.start_byte < d.start_byte
+                    && d.end_byte <= o.end_byte
+                    && o.start_byte <= at
+                    && at < o.end_byte
+            })
+        })
+}
+
+/// What `answers` of the places a file is included from agree on.
+fn agreed(mut answers: Vec<Bare>) -> Option<Bare> {
+    if answers.iter().any(|a| matches!(a, Bare::Found(..))) {
+        answers.retain(|a| matches!(a, Bare::Found(..)));
+    }
+    let first = answers.pop()?;
+    (first != Bare::Unknown && answers.iter().all(|a| *a == first)).then_some(first)
+}
+
+/// Settles the calls written through a module path, and the bare calls in a
+/// module's code, in every Julia file.
 pub fn settle(facts: &mut [FileFacts]) {
-    let dotted = |f: &FileFacts| {
-        f.language == "julia" && f.references.iter().any(|r| r.name.contains('.'))
-    };
     if !facts
         .iter()
         .any(|f| f.language == "julia" && f.julia_scopes.is_some())
-        || !facts.iter().any(dotted)
     {
         return;
     }
     let mut answers: Vec<(usize, usize, NsCall)> = Vec::new();
+    let mut base: Vec<(usize, usize)> = Vec::new();
     {
         let facts = &*facts;
+        let julia = || {
+            facts
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.language == "julia")
+        };
+        let defined: HashSet<&str> = julia()
+            .flat_map(|(_, f)| &f.definitions)
+            .map(|d| d.simple_name.as_str())
+            .collect();
+        let builtin = cgg_core::stdlib::stdlib_names("julia");
         let tree = Tree::build(facts);
-        for (fi, f) in facts.iter().enumerate().filter(|(_, f)| dotted(f)) {
+        let mut known: HashMap<(usize, &str), Bare> = HashMap::new();
+        for (fi, f) in julia() {
             let locals = crate::scope::FileLocals::build(f);
             for (ri, r) in f.references.iter().enumerate() {
-                let Some((path, name)) = r.name.rsplit_once('.') else {
-                    continue;
-                };
                 let plain = |s: &str| {
                     !s.is_empty()
                         && s.chars().all(|c| c.is_alphanumeric() || "_!.".contains(c))
                 };
-                let head = path.split('.').next().unwrap_or(path);
-                if !r.receiver_hint.is_empty()
-                    || !plain(path)
-                    || locals.binds(head, r.site_byte)
-                {
+                if !r.receiver_hint.is_empty() || !plain(&r.name) {
                     continue;
                 }
-                let within = module_at(f, r.site_byte);
-                let mut found: Vec<Vec<Def>> = tree
+                let head = r.name.split('.').next().unwrap_or(&r.name);
+                let places = tree
                     .of_region
-                    .get(&(fi, within))
-                    .into_iter()
-                    .flatten()
-                    .map(|&m| tree.methods(m, path, name))
-                    .filter(|d| !d.is_empty())
-                    .collect();
-                found.sort_unstable();
-                found.dedup();
-                // The places that include the file read the path apart.
-                let [defs] = found.as_slice() else {
-                    continue;
+                    .get(&(fi, module_at(f, r.site_byte)))
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let (name, answer) = if let Some((path, name)) = r.name.rsplit_once('.') {
+                    if locals.binds(head, r.site_byte) {
+                        continue;
+                    }
+                    let found = places
+                        .iter()
+                        .map(|&m| tree.methods(m, path, name))
+                        .filter(|d| !d.is_empty())
+                        .map(|d| Bare::Found(d, false))
+                        .collect();
+                    (name, agreed(found))
+                } else {
+                    let name = r.name.as_str();
+                    // Code in no module is a script's.
+                    if !defined.contains(name)
+                        || !places.iter().any(|&m| tree.modules[m].parent.is_some())
+                        || locals.binds(name, r.site_byte)
+                        || local_function(f, name, r.site_byte)
+                    {
+                        continue;
+                    }
+                    let found = places
+                        .iter()
+                        .map(|&m| {
+                            known
+                                .entry((m, name))
+                                .or_insert_with(|| tree.bare(m, name))
+                                .clone()
+                        })
+                        .collect();
+                    (name, agreed(found))
+                };
+                let (defs, doubt) = match answer {
+                    Some(Bare::Found(defs, doubt)) => (defs, doubt),
+                    Some(Bare::Absent) if builtin.is_some_and(|b| b.contains(name)) => {
+                        base.push((fi, ri));
+                        continue;
+                    }
+                    Some(Bare::Absent) => (Vec::new(), false),
+                    _ => continue,
                 };
                 // A type's name also calls the constructor Julia writes.
-                let doubtful = defs
+                let of_type = defs
                     .iter()
                     .any(|(file, _)| facts[*file].type_names.iter().any(|t| t == name));
-                let defs: Vec<(FileId, u32)> = defs
+                let doubtful = doubt || of_type;
+                // An outer constructor calls that one or another method,
+                // not itself.
+                let itself = |&&(file, di): &&Def| {
+                    let d = &facts[file].definitions[di];
+                    file == fi && d.start_byte <= r.site_byte && r.site_byte < d.end_byte
+                };
+                let others: Vec<Def> = defs
+                    .iter()
+                    .filter(|d| !(of_type && itself(d)))
+                    .copied()
+                    .collect();
+                if others.is_empty() && !defs.is_empty() {
+                    continue;
+                }
+                let defs: Vec<(FileId, u32)> = others
                     .iter()
                     .map(|&(file, di)| {
                         (facts[file].file, facts[file].definitions[di].start_byte)
                     })
                     .collect();
-                answers.push((
-                    fi,
-                    ri,
-                    NsCall {
-                        qn: r.name.clone(),
-                        defs,
-                        doubtful,
-                    },
-                ));
+                let qn = match places {
+                    [m, ..] if name == r.name => {
+                        format!("{}.{name}", tree.modules[*m].name)
+                    }
+                    _ => r.name.clone(),
+                };
+                answers.push((fi, ri, NsCall { qn, defs, doubtful }));
             }
         }
     }
     for (fi, ri, call) in answers {
         facts[fi].ns_calls.insert(ri, call);
+    }
+    for (fi, ri) in base {
+        facts[fi].dep_receivers.insert(ri, "Base".to_string());
     }
 }
