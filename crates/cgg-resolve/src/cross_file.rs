@@ -4830,6 +4830,23 @@ pub fn resolve(
                                     })
                             });
                         }
+                        // Inherited through another language's class, if at
+                        // all: a guess by name says nothing of it.
+                        let inherits_there = || {
+                            let own = caller_qn.and_then(owner_from_qn)?;
+                            bases_by_owner
+                                .get(&(lang.clone(), own.to_string()))?
+                                .iter()
+                                .any(|b| {
+                                    let b = b.trim_start_matches(OUTSIDE_BASE);
+                                    scope.is_foreign(facts.file, &lang, owner, b)
+                                })
+                                .then_some(())
+                        };
+                        if hint == "this" && !module_certain && inherits_there().is_some()
+                        {
+                            cids.clear();
+                        }
                         (!cids.is_empty()).then_some(cids)
                     }
                     (_, resolved) => resolved,
