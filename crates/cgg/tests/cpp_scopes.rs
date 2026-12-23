@@ -532,3 +532,33 @@ void out() { lib::sort(1); std::sort(1); ext::sort(1); }
         ]
     );
 }
+
+/// The class has a constructor of its name, and a member defined where only a
+/// `using namespace` places it.
+#[test]
+fn a_cast_keeps_the_path_it_writes() {
+    assert_eq!(
+        edges(&[
+            (
+                "b.h",
+                r#"#pragma once
+namespace N { class D : public Outside { public: D(int); void f(int n = 1); int g(); }; }
+"#
+            ),
+            (
+                "b.cpp",
+                r#"#include "b.h"
+using namespace N;
+int D::g() { return 1; }
+"#
+            ),
+            (
+                "a.cpp",
+                r#"#include "b.h"
+void go(Outside* o) { static_cast<N::D*>(o)->f(); }
+"#
+            )
+        ]),
+        ["go:2 -> N::D::f high"]
+    );
+}

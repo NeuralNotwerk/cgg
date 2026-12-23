@@ -16510,7 +16510,7 @@ fn try_resolve_ref(
 /// Whether `A::f()` is written with a name `std` has too, outside `std`
 /// (`details::make_unique<T>()`): lookup by name set it aside, and its path
 /// may still place it.
-fn cpp_std_namesake(r: &RefRecord) -> bool {
+fn cpp_std_namesake(r: &cgg_core::RefRecord) -> bool {
     r.receiver_hint.split("::").next() != Some("std")
         && cgg_core::stdlib::stdlib_names("cpp").is_some_and(|s| s.contains(&*r.name))
 }

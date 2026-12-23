@@ -626,8 +626,12 @@ fn read(tables: &Tables<'_>, f: &FileFacts) -> Settled {
     }
     for (i, callee) in calls {
         let r = &f.references[i];
-        // Most such types are what they say.
-        if r.typed_receiver && !tables.functions.contains_key(last_segment(callee)) {
+        // Most such types are what they say, a class's constructors being
+        // functions of its name.
+        let last = last_segment(callee);
+        if r.typed_receiver
+            && (tables.names.contains(last) || !tables.functions.contains_key(last))
+        {
             continue;
         }
         let v = tables.called(callee, &scope_at(r.site_byte), f, DEPTH);
