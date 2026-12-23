@@ -3311,7 +3311,7 @@ fn collect_classes(node: Node<'_>, source: &[u8], out: &mut HashMap<String, Clas
 
 struct Module {
     name: Rc<str>,
-    globals: HashSet<String>,
+    globals: BTreeSet<String>,
     functions: HashMap<String, CallableId>,
     imports: HashMap<String, String>,
     /// Names a plain Python `import` binds, with the module each denotes.
@@ -3325,7 +3325,7 @@ fn build_js_module(
     file: &ParsedFile,
     by_start: &HashMap<(FileId, usize), CallableId>,
 ) -> Module {
-    fn names(pattern: Node<'_>, source: &[u8], out: &mut HashSet<String>) {
+    fn names(pattern: Node<'_>, source: &[u8], out: &mut BTreeSet<String>) {
         match pattern.kind() {
             "identifier" | "shorthand_property_identifier_pattern" => {
                 out.extend(pattern.utf8_text(source).ok().map(str::to_string));
@@ -3349,7 +3349,7 @@ fn build_js_module(
         }
     }
     let source = &file.source;
-    let mut globals = HashSet::new();
+    let mut globals = BTreeSet::new();
     let mut functions = HashMap::new();
     for statement in children(file.tree.root_node()) {
         let statement = statement
@@ -3417,11 +3417,11 @@ fn build_module(
         return build_js_module(file_id, file, by_start);
     }
     let source = &file.source;
-    let mut globals = HashSet::new();
+    let mut globals = BTreeSet::new();
     let mut functions = HashMap::new();
     let mut imports = HashMap::new();
     let mut modules = HashMap::new();
-    fn targets(node: Node<'_>, source: &[u8], out: &mut HashSet<String>) {
+    fn targets(node: Node<'_>, source: &[u8], out: &mut BTreeSet<String>) {
         match node.kind() {
             "identifier" => {
                 if let Ok(name) = node.utf8_text(source) {
@@ -3436,7 +3436,7 @@ fn build_module(
             _ => {}
         }
     }
-    fn assignment(node: Node<'_>, source: &[u8], out: &mut HashSet<String>) {
+    fn assignment(node: Node<'_>, source: &[u8], out: &mut BTreeSet<String>) {
         if let Some(left) = node.child_by_field_name("left") {
             targets(left, source, out);
         }
@@ -3952,6 +3952,9 @@ fn python_module_files(
             let last = dotted.rsplit('.').next().unwrap_or(&dotted).to_string();
             out.entry(last).or_default().push((*id, dotted));
         }
+    }
+    for named in out.values_mut() {
+        named.sort_unstable();
     }
     out
 }
@@ -5904,7 +5907,7 @@ struct Frame<'e, 'a> {
     returns: Value,
     depth: usize,
     stack: Vec<CallableId>,
-    declared_globals: HashSet<String>,
+    declared_globals: BTreeSet<String>,
     nonlocals: HashSet<String>,
     assigned: HashSet<String>,
     written: BTreeSet<String>,
@@ -5988,7 +5991,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             returns: Value::default(),
             depth,
             stack: Vec::new(),
-            declared_globals: HashSet::new(),
+            declared_globals: BTreeSet::new(),
             nonlocals: HashSet::new(),
             assigned: HashSet::new(),
             written: BTreeSet::new(),
