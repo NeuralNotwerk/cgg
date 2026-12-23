@@ -2963,6 +2963,11 @@ pub fn resolve(
             let _sp_file = cgg_core::profile::span("xfile::per-file");
             let mut out = CrossFileOutput::default();
             let lang = facts.language.clone();
+            let mut built_fields: HashMap<&str, Vec<&cgg_core::BuiltField>> =
+                HashMap::new();
+            for b in &facts.built_fields {
+                built_fields.entry(b.field.as_str()).or_default().push(b);
+            }
             // PHP: `$this-><name>` of every property with a written type, or
             // built from an outside class.
             let php_typed_fields: std::collections::HashSet<&str> = facts
@@ -4845,13 +4850,22 @@ pub fn resolve(
                     .filter(|_| matches!(lang.as_str(), "javascript" | "typescript"))
                     .filter(|_| {
                         matches!(r.receiver_hint.as_str(), "this" | "super")
+                            || r.receiver_hint.starts_with("this.")
+                                && !built_fields.is_empty()
                             || cgg_core::looks_like_type_name(&r.receiver_hint)
                                 && !r.weak_receiver_type
                     })
                     .zip(base_links.as_ref())
                     .and_then(|(c, links)| {
-                        let on = &r.receiver_hint;
-                        js_base_member(graph, links, &by_owner_method, c, on, &r.name)
+                        let on = r.receiver_hint.as_str();
+                        let (on, built) = match on.strip_prefix("this.") {
+                            Some(field) => {
+                                (built_class(&built_fields, field, r.site_byte)?, true)
+                            }
+                            None => (on, false),
+                        };
+                        let members = &by_owner_method;
+                        js_member_of(graph, links, members, c, on, built, &r.name)
                     }) {
                     Some(c) => {
                         (external, refused_module, fanout_rec) = (None, None, None);
@@ -10282,13 +10296,15 @@ impl InheritedCall<'_> {
 /// class (`receiver` `this` or `super`) or of the class `receiver` names, when
 /// every base on the way is settled by the scope that wrote it and it is one
 /// method with a body (an interface's says nothing of what an unread base
-/// brings). `None` when the class declares it itself.
-fn js_base_member(
+/// brings). `None` when the class declares it itself, unless `receiver` is
+/// the class a field was `built` from, whose members no lookup has read.
+fn js_member_of(
     graph: &Graph,
     links: &BaseLinks,
     by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
     caller: CallableId,
     receiver: &str,
+    built: bool,
     name: &str,
 ) -> Option<CallableId> {
     let n = graph.callables.get(&caller)?;
@@ -10310,14 +10326,29 @@ fn js_base_member(
             .filter(|c| links.def_key(c.file, c.start_byte) == Some(key))
             .collect::<Vec<_>>()
     };
-    if receiver != "super" && !of(&on).is_empty() {
-        return None;
-    }
-    let base = links.nearest_settled(&n.language, &on, |k| !of(k).is_empty())?;
+    let declares = receiver != "super" && !of(&on).is_empty();
+    let base = match declares {
+        true if built => on,
+        true => return None,
+        false => links.nearest_settled(&n.language, &on, |k| !of(k).is_empty())?,
+    };
     match of(&base).as_slice() {
         [one] if !one.attributes.iter().any(|a| a == "abstract") => Some(one.id),
         _ => None,
     }
+}
+
+/// The class, as written, that the class around `site` builds its field
+/// `field` from ([`FileFacts::built_fields`], by field).
+fn built_class<'f>(
+    built: &HashMap<&str, Vec<&'f cgg_core::BuiltField>>,
+    field: &str,
+    site: u32,
+) -> Option<&'f str> {
+    let of = built.get(field)?.iter();
+    of.filter(|b| b.start_byte <= site && site < b.end_byte)
+        .max_by_key(|b| b.start_byte)
+        .map(|b| b.class.as_str())
 }
 
 /// (language, qualified name) -> the Java, Kotlin and Groovy callables
@@ -12162,6 +12193,12 @@ impl MemberFieldTypes {
                 };
                 if let Some(o) = def.and_then(|d| owner_from_qn(&d.qualified_name)) {
                     add(lang, o, field, &lt.type_name);
+                }
+            }
+            for b in &f.built_fields {
+                let def = starts.get(&b.start_byte);
+                if let Some(o) = def.and_then(|d| owner_from_qn(&d.qualified_name)) {
+                    add(lang, o, &b.field, &b.class);
                 }
             }
         }

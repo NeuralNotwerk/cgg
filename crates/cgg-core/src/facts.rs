@@ -959,6 +959,18 @@ pub struct TsHiding {
     pub names_type: bool,
 }
 
+/// A field a JavaScript/TypeScript class only ever gives a `new X()`
+/// ([`FileFacts::built_fields`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuiltField {
+    /// One of the class's methods, whose `this.<field>` it is.
+    pub start_byte: u32,
+    pub end_byte: u32,
+    pub field: String,
+    /// The class as written (`A`, `ns.A`).
+    pub class: String,
+}
+
 /// A module-level object literal of a JavaScript/TypeScript file and what
 /// its keys hold ([`FileFacts::js_objects`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1333,6 +1345,11 @@ pub struct FileFacts {
     /// [`Self::locals`] does not serve: it leaves some of these out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ts_hiding: Vec<TsHiding>,
+    /// JavaScript/TypeScript: the fields with no written type that a class
+    /// builds in its methods (`constructor() { this.a = new A() }`), per
+    /// method. What `A` is, the resolver looks up; a call through one it
+    /// cannot place keeps its reading by name.
+    pub built_fields: Vec<BuiltField>,
     /// JavaScript/TypeScript: the object literals bound at module level,
     /// whose functions are called through the binding (`api.load()`). Not
     /// recorded for a minified file.
@@ -2416,6 +2433,7 @@ impl FileFacts {
             dep_receivers: HashMap::new(),
             field_values: Vec::new(),
             ts_hiding: Vec::new(),
+            built_fields: Vec::new(),
             js_objects: Vec::new(),
             ns_hidden: HashMap::new(),
             ns_members: std::collections::HashSet::new(),

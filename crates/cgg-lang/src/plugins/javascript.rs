@@ -68,6 +68,7 @@ impl LanguagePlugin for JavaScriptPlugin {
         let mut w = JsWalker::new(value_position_ctx(ctx, source), source, &mut facts);
         w.walk(tree.root_node());
         let assigned = std::mem::take(&mut w.assigned_requires);
+        let built = std::mem::take(&mut w.built_fields);
         let mut out = facts;
         scope_assigned_requires(&mut out, &assigned, tree, source);
         push_package_name(&mut out, own_package, exported_as);
@@ -76,6 +77,7 @@ impl LanguagePlugin for JavaScriptPlugin {
         // imports. A minified file gets no scope evidence, as elsewhere.
         if crate::longest_line_bytes(source) <= crate::MINIFIED_LINE_BYTES {
             out.ts_hiding = super::ts_namespaces::hiding(tree.root_node(), source);
+            settle_built_fields(&mut out, built);
         }
         if ctx.deadcode_signals {
             out.unreachable =
@@ -425,6 +427,8 @@ pub(crate) struct JsWalker<'a> {
     /// assignments recorded: scoped after the walk to the local `x` they
     /// write, if any ([`scope_assigned_requires`]).
     pub(crate) assigned_requires: Vec<usize>,
+    /// Each field a class builds, with where ([`settle_built_fields`]).
+    pub(crate) built_fields: Vec<(cgg_core::BuiltField, Vec<u32>)>,
     /// Every name an assignment anywhere in the file writes (`x = …`,
     /// `x += …`, `[x] = …`): a module-level `let`/`var` constructed once
     /// and written again holds no one type ([`Self::finish_module_types`]).
@@ -533,6 +537,7 @@ impl<'a> JsWalker<'a> {
             minted_methods: std::collections::HashSet::new(),
             minted_paths: std::collections::HashSet::new(),
             assigned_requires: Vec::new(),
+            built_fields: Vec::new(),
             assigned_names: std::collections::HashSet::new(),
             expando_names: std::collections::HashSet::new(),
             constructed_module_types: Vec::new(),
@@ -649,7 +654,11 @@ impl<'a> JsWalker<'a> {
         let mut fields: Vec<(String, String)> = Vec::new();
         // Types read only where they come from outside the tree
         // (`cgg_core::FIELD_VALUE_SUFFIX`).
-        let mut values = constructed_fields(body, self.source);
+        let mut built = constructed_fields(body, self.source);
+        let mut values: std::collections::BTreeMap<String, String> = built
+            .iter()
+            .map(|(f, (t, _))| (f.clone(), t.clone()))
+            .collect();
         let mut c = body.walk();
         for m in body.named_children(&mut c) {
             match m.kind() {
@@ -662,6 +671,14 @@ impl<'a> JsWalker<'a> {
                     };
                     // `producer: ak.Producer`: `type_of` drops the namespace.
                     values.remove(self.text(name));
+                    // `a;` and `a = null;` leave the type to what a method
+                    // builds.
+                    if m.child_by_field_name("type").is_some()
+                        || m.child_by_field_name("value")
+                            .is_some_and(|v| !self.is_nothing(v))
+                    {
+                        built.remove(self.text(name));
+                    }
                     if let Some(q) = m.child_by_field_name("type").and_then(|a| {
                         let raw = self.text(a).trim_start_matches(':').trim();
                         qualified_type(raw).map(str::to_string)
@@ -735,6 +752,25 @@ impl<'a> JsWalker<'a> {
                 _ => {}
             }
         }
+        if !built.is_empty() {
+            let methods = self.facts.definitions[first_def..].iter().filter(|d| {
+                d.variant != DefVariant::StaticMethod
+                    && d.qualified_name
+                        .rsplit_once('.')
+                        .is_some_and(|(o, _)| o == owner)
+            });
+            for d in methods {
+                for (field, (class, sites)) in &built {
+                    let field = cgg_core::BuiltField {
+                        start_byte: d.start_byte,
+                        end_byte: d.end_byte,
+                        field: field.clone(),
+                        class: class.clone(),
+                    };
+                    self.built_fields.push((field, sites.clone()));
+                }
+            }
+        }
         if fields.is_empty() && values.is_empty() {
             return;
         }
@@ -777,6 +813,11 @@ impl<'a> JsWalker<'a> {
                 });
             }
         }
+    }
+
+    /// `null` or `undefined`.
+    fn is_nothing(&self, v: Node) -> bool {
+        matches!(v.kind(), "null" | "undefined") || self.text(v) == "undefined"
     }
 
     fn qn(&self, simple: &str) -> String {
@@ -3333,13 +3374,14 @@ fn qualified_type(raw: &str) -> Option<&str> {
 }
 
 /// The fields the methods of the class `body` assign a `new X()` and
-/// nothing else but `null` or `undefined`, with the class as written.
+/// nothing else but `null` or `undefined`, with the class as written and
+/// where each assignment is.
 fn constructed_fields(
     body: Node,
     source: &[u8],
-) -> std::collections::BTreeMap<String, String> {
+) -> std::collections::BTreeMap<String, (String, Vec<u32>)> {
     let text = |n: Node| n.utf8_text(source).unwrap_or("");
-    let mut fields: std::collections::BTreeMap<String, Option<String>> =
+    let mut fields: std::collections::BTreeMap<String, Option<(String, Vec<u32>)>> =
         std::collections::BTreeMap::new();
     let mut stack = vec![body];
     while let Some(n) = stack.pop() {
@@ -3390,13 +3432,14 @@ fn constructed_fields(
                         && (f.kind() == "identifier"
                             || qualified_type(text(*f)).is_some())
                 })
-                .map(|f| text(f).to_string());
+                .map(|f| (text(f).to_string(), vec![f.start_byte() as u32]));
             fields
                 .entry(text(prop).to_string())
-                .and_modify(|have| {
-                    if *have != ty {
-                        *have = None;
+                .and_modify(|have| match (have.as_mut(), &ty) {
+                    (Some((had, sites)), Some((now, site))) if had == now => {
+                        sites.extend(site)
                     }
+                    _ => *have = None,
                 })
                 .or_insert(ty);
         }
@@ -3405,6 +3448,37 @@ fn constructed_fields(
         .into_iter()
         .filter_map(|(f, t)| t.map(|t| (f, t)))
         .collect()
+}
+
+/// Keeps in [`FileFacts::built_fields`] the fields whose class is not the
+/// name of a parameter, a local or a nested declaration where it is
+/// constructed. For after [`FileFacts::ts_hiding`] is read.
+pub(crate) fn settle_built_fields(
+    facts: &mut FileFacts,
+    built: Vec<(cgg_core::BuiltField, Vec<u32>)>,
+) {
+    if built.is_empty() {
+        return;
+    }
+    let mut hidden: std::collections::HashMap<&str, Vec<(u32, u32)>> =
+        std::collections::HashMap::new();
+    for h in &facts.ts_hiding {
+        let spans = hidden.entry(h.name.as_str()).or_default();
+        spans.push((h.start_byte, h.end_byte));
+    }
+    let kept: Vec<cgg_core::BuiltField> = built
+        .into_iter()
+        .filter(|(f, sites)| {
+            let head = f.class.split('.').next().unwrap_or(&f.class);
+            !hidden.get(head).is_some_and(|spans| {
+                spans
+                    .iter()
+                    .any(|(s, e)| sites.iter().any(|at| s <= at && at < e))
+            })
+        })
+        .map(|(f, _)| f)
+        .collect();
+    facts.built_fields = kept;
 }
 
 /// Scope each `x = require('m')` assignment (`assigned`, indices into

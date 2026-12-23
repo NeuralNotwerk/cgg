@@ -68,6 +68,13 @@ enum Target {
     Module { spec: String, name: Option<String> },
 }
 
+impl Target {
+    fn is_module(&self, of: &str, named: Option<&str>) -> bool {
+        matches!(self, Target::Module { spec, name }
+            if spec == of && name.as_deref() == named)
+    }
+}
+
 /// The name context of one file.
 struct FileNames {
     language: String,
@@ -220,6 +227,8 @@ impl FileNames {
             _ => {}
         }
         let js = matches!(f.language.as_str(), "javascript" | "typescript");
+        // JS/TS names two functions import from two modules.
+        let mut twice: Vec<String> = Vec::new();
         for imp in &f.imports {
             let path = imp.path.trim();
             if js && matches!(imp.kind.as_str(), "local-export" | "re-export") {
@@ -298,13 +307,14 @@ impl FileNames {
                         if local == "*" {
                             names.wildcards.push(path.to_string());
                         } else if !local.is_empty() {
-                            names.singles.insert(
-                                local.to_string(),
-                                Target::Module {
-                                    spec: path.to_string(),
-                                    name: Some(orig.to_string()),
-                                },
-                            );
+                            let target = Target::Module {
+                                spec: path.to_string(),
+                                name: Some(orig.to_string()),
+                            };
+                            let had = names.singles.insert(local.to_string(), target);
+                            if js && had.is_some_and(|t| !t.is_module(path, Some(orig))) {
+                                twice.push(local.to_string());
+                            }
                         }
                     }
                 }
@@ -322,13 +332,14 @@ impl FileNames {
                     }
                     let alias = imp.alias.trim();
                     if !alias.is_empty() {
-                        names.singles.insert(
-                            alias.to_string(),
-                            Target::Module {
-                                spec: path.to_string(),
-                                name: None,
-                            },
-                        );
+                        let target = Target::Module {
+                            spec: path.to_string(),
+                            name: None,
+                        };
+                        let had = names.singles.insert(alias.to_string(), target);
+                        if js && had.is_some_and(|t| !t.is_module(path, None)) {
+                            twice.push(alias.to_string());
+                        }
                     } else if f.language == "python" {
                         names.plain_modules.push(path.to_string());
                     } else if matches!(f.language.as_str(), "dart" | "solidity") {
@@ -337,6 +348,9 @@ impl FileNames {
                 }
                 _ => {}
             }
+        }
+        for name in twice {
+            names.singles.remove(&name);
         }
         names
     }
@@ -1186,6 +1200,9 @@ impl Ctx<'_> {
                     let known = !named.is_empty() || !is_dart_path(spec);
                     let (found, all_read) = self.exported(&named, &rest.join("."));
                     return dart_res(found, known && all_read);
+                }
+                if js && rest[0] == DEFAULT && !is_js_path(spec) {
+                    return Res::Unresolved;
                 }
                 let named = files(spec);
                 return found(self.in_files(&named, &rest.join(".")))

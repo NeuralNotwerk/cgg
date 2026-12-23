@@ -219,3 +219,62 @@ fn an_override_calling_super_does_not_stand_in_for_the_base() {
     ]);
     assert_eq!(got, want);
 }
+
+#[test]
+fn a_field_the_constructor_builds_is_the_class_it_names() {
+    let got = edges(&[
+        (
+            "a.js",
+            "export class A { run() {} }\nexport default class Z { run() {} }\n",
+        ),
+        ("o.js", "export class A2 { run() {} }\n"),
+        (
+            "c.js",
+            "import { A } from './a';\nimport Zed from './a';\n\
+             class Sub extends A {}\n\
+             export class C {\n\
+             a;\n\
+             constructor() { this.a = new A(); this.z = new Zed(); this.s = new Sub(); }\n\
+             named() { this.a.run(); } def() { this.z.run(); }\n\
+             inherited() { this.s.run(); } }\n",
+        ),
+    ]);
+    let want = set(&[
+        "C.named -> A.run high",
+        "C.def -> Z.run high",
+        "C.inherited -> A.run high",
+    ]);
+    assert_eq!(got, want);
+}
+
+/// What the class cannot settle keeps the reading by name: two classes
+/// assigned, a value from elsewhere, a parameter hiding the class, and a
+/// class whose methods are written onto its prototype elsewhere.
+#[test]
+fn a_built_field_that_is_not_settled_keeps_its_by_name_reading() {
+    let classes = "class Foo { run() {} }\nclass Bar { run() {} }\n";
+    for ctor in [
+        "constructor() { this.b = new Foo(); this.b = new Bar(); }",
+        "constructor(b) { this.b = new Foo(); this.b = b; }",
+        "constructor(Foo) { this.b = new Foo(); }",
+        "b = make(); constructor() { this.b = new Foo(); }",
+    ] {
+        let c = format!("{classes}class C {{ {ctor}\n go() {{ this.b.run(); }} }}\n");
+        let got = edges(&[("c.js", &c)]);
+        let want = set(&["C.go -> Foo.run medium", "C.go -> Bar.run medium"]);
+        assert_eq!(got, want, "{ctor}");
+    }
+    let got = edges(&[
+        ("a.js", "function A() {}\nmodule.exports = A;\n"),
+        (
+            "am.js",
+            "const A = require('./a');\nA.prototype.run = function () {};\n",
+        ),
+        (
+            "c.js",
+            "class C { constructor() { const A = require('./a'); this.a = new A(); }\n\
+             go() { this.a.run(); } }\nmodule.exports = C;\n",
+        ),
+    ]);
+    assert!(got.contains("C.go -> run medium"), "{got:?}");
+}

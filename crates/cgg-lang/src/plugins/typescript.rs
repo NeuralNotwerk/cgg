@@ -80,6 +80,7 @@ impl LanguagePlugin for TypeScriptPlugin {
         );
         w.walk(tree.root_node());
         let assigned = std::mem::take(&mut w.assigned_requires);
+        let built = std::mem::take(&mut w.built_fields);
         let mut out = facts;
         super::javascript::scope_assigned_requires(&mut out, &assigned, tree, source);
         super::javascript::push_package_name(&mut out, own_package, exported_as);
@@ -87,6 +88,7 @@ impl LanguagePlugin for TypeScriptPlugin {
         mark_module_augmentations(&mut out, tree.root_node(), source);
         out.ts_scopes = super::ts_namespaces::scopes(tree.root_node(), source);
         out.ts_hiding = super::ts_namespaces::hiding(tree.root_node(), source);
+        super::javascript::settle_built_fields(&mut out, built);
         // Angular: injector-constructed classes, and the members their
         // templates call.
         super::angular::collect(tree, source, path, ctx.tree_files(), &mut out);
