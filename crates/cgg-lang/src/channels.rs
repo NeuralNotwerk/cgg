@@ -467,9 +467,16 @@ fn nth_string_arg(call: Node, src: &[u8], n: usize) -> Option<String> {
 /// `const chat = …`, `this.channel = …`, `{ chat: … }`.
 fn bound_name(call: Node, src: &[u8]) -> Option<String> {
     let mut n = call;
-    // `await x`, `(x)`.
+    // `await x`, `(x)`, `x as T`, `x!`.
     while let Some(p) = n.parent() {
-        if matches!(p.kind(), "await_expression" | "parenthesized_expression") {
+        if matches!(
+            p.kind(),
+            "await_expression"
+                | "parenthesized_expression"
+                | "as_expression"
+                | "satisfies_expression"
+                | "non_null_expression"
+        ) {
             n = p;
         } else {
             break;

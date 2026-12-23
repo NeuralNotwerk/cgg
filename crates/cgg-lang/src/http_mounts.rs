@@ -398,7 +398,8 @@ pub(crate) fn rust(whole: &str, constants: &Constants<'_>, out: &mut Vec<ViewRef
                 && let Some(f) = RUST_PATH.captures(arg)
                 && let Some(r) = rust_function(whole, args, &f)
             {
-                out.push(path.mark(r));
+                // Written in the scope, whose own mount adds the path.
+                out.push(r);
             }
             close = end;
         }

@@ -524,6 +524,26 @@ fn closure_within(node: Node) -> bool {
         && node.named_child(0).is_some_and(registrar::is_closure)
 }
 
+/// The end of the comment starting at byte `i` (`//`, `# `, `/* */`).
+fn comment_end(b: &[u8], i: usize) -> Option<usize> {
+    let next = b.get(i + 1);
+    let line = match b[i] {
+        b'/' if next == Some(&b'*') => {
+            let end = b[i + 2..].windows(2).position(|w| w == b"*/")?;
+            return Some(i + 2 + end + 2);
+        }
+        b'/' => next == Some(&b'/'),
+        b'#' => next == Some(&b' ') && (i == 0 || b[i - 1].is_ascii_whitespace()),
+        _ => false,
+    };
+    line.then(|| {
+        b[i..]
+            .iter()
+            .position(|c| *c == b'\n')
+            .map_or(b.len(), |n| i + n)
+    })
+}
+
 /// Index of the `)` matching the `(` at `open`, quotes skipped.
 pub(crate) fn matching_close(s: &str, open: usize) -> Option<usize> {
     let b = s.as_bytes();
@@ -541,6 +561,11 @@ pub(crate) fn matching_close(s: &str, open: usize) -> Option<usize> {
                 quote = None;
             }
         } else {
+            // `// the server's`: an apostrophe that opens no string.
+            if let Some(end) = comment_end(b, i) {
+                i = end;
+                continue;
+            }
             match ch {
                 b'"' | b'\'' | b'`' => quote = Some(ch),
                 b'(' | b'[' | b'{' => depth += 1,
@@ -565,7 +590,11 @@ pub(crate) fn split_top(s: &str, sep: char) -> Vec<&str> {
     let mut quote: Option<char> = None;
     let mut esc = false;
     let mut start = 0;
+    let mut resume = 0;
     for (i, ch) in s.char_indices() {
+        if i < resume {
+            continue;
+        }
         if let Some(q) = quote {
             if esc {
                 esc = false;
@@ -574,6 +603,10 @@ pub(crate) fn split_top(s: &str, sep: char) -> Vec<&str> {
             } else if ch == q {
                 quote = None;
             }
+            continue;
+        }
+        if let Some(end) = comment_end(s.as_bytes(), i) {
+            resume = end;
             continue;
         }
         match ch {

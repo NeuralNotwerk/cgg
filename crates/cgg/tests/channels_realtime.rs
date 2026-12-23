@@ -356,3 +356,55 @@ export default Hooks
         "{e:#?}"
     );
 }
+
+/// A channel joined on a computed topic, held in a cast field and pushed
+/// to through `?.`: the event reaches the one channel module handling it,
+/// and none when two do. A topic's written start still chooses.
+#[test]
+fn a_push_on_a_computed_topic_needs_one_handler() {
+    let e = channel_edges(&[
+        (
+            "lib/s.ex",
+            r#"defmodule AppWeb.UserSocket do
+  use Phoenix.Socket
+  channel "room:*", AppWeb.RoomChannel
+  channel "note:*", AppWeb.NoteChannel
+end
+
+defmodule AppWeb.RoomChannel do
+  use Phoenix.Channel
+  def handle_in("read", p, s), do: {:noreply, s}
+  def handle_in("ping", p, s), do: {:noreply, s}
+end
+
+defmodule AppWeb.NoteChannel do
+  use Phoenix.Channel
+  def handle_in("ping", p, s), do: {:noreply, s}
+end
+"#,
+        ),
+        (
+            "assets/a.ts",
+            r#"import {Socket} from 'phoenix';
+export class A {
+  join(topic) { this.channel = this.socket.channel(topic, {}) as Channel; }
+  read() { this.channel?.push('read', {}); }
+  ping() { this.channel?.push('ping', {}); }
+}
+export function lit(socket, id) {
+  const c = socket.channel(`note:${id}`, {});
+  c.push('ping', {});
+}
+"#,
+        ),
+    ]);
+    assert!(
+        has(&e, "read", "RoomChannel::handle_in@9", "phoenix-channel"),
+        "{e:#?}"
+    );
+    assert!(
+        has(&e, "lit", "NoteChannel::handle_in@15", "phoenix-channel"),
+        "{e:#?}"
+    );
+    assert_eq!(e.len(), 2, "{e:#?}");
+}
