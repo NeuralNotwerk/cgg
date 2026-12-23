@@ -1099,7 +1099,7 @@ impl Follow<'_, '_> {
     fn type_value(&mut self, raw: &str) -> Option<Value> {
         let lang = self.lang().to_string();
         let t = cgg_core::declared_type(&lang, raw)?;
-        let mut t = t.trim();
+        let mut t = cgg_core::js_array_type(&lang, t).unwrap_or(t).trim();
         for p in [
             "&mut ", "&", "*", "mut ", "dyn ", "impl ", "?", "^", "const ",
         ] {

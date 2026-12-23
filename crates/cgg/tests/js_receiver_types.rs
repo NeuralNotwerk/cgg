@@ -290,6 +290,9 @@ fn a_container_is_not_its_element() {
             format!("export function param(xs: {ty}) {{ xs.fetchIt(); }}\n"),
             format!("export function opt(xs?: {ty}) {{ xs.fetchIt(); }}\n"),
             format!("export const arrow = (xs: {ty}) => {{ xs.fetchIt(); }};\n"),
+            format!(
+                "export function cb(l: any) {{ l.on('x', (xs: {ty}) => {{ xs.fetchIt(); }}); }}\n"
+            ),
             format!("export class C {{ xs: {ty}; m() {{ this.xs.fetchIt(); }} }}\n"),
             format!(
                 "export class D {{ constructor(private xs: {ty}) {{}}\n\
@@ -364,4 +367,28 @@ fn an_element_of_a_container_keeps_its_edge() {
         "C.n -> Foo.fetchIt medium",
     ]);
     assert_eq!(edges(&[("a.ts", body)]), want);
+}
+
+/// `--externals`: an array of a library's type is no value of that type.
+#[test]
+fn an_array_of_a_library_type_is_not_the_library() {
+    let td = TempDir::new().unwrap();
+    fs::write(
+        td.path().join("a.ts"),
+        "import { Weekday } from 'some-lib';\n\
+         class C { ws: Weekday[] = []; m() { this.ws.map(g); } }\n\
+         function f(ws: Weekday[]) { ws.map(g); }\n\
+         function h(w: Weekday) { w.next(); }\n\
+         function g() {}\n",
+    )
+    .unwrap();
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .args(["--externals=all", "--no-graph"])
+        .arg(td.path())
+        .assert()
+        .success();
+    let text = String::from_utf8_lossy(&out.get_output().stdout).to_string();
+    assert!(text.contains("Weekday.next"), "{text}");
+    assert!(!text.contains("Weekday.map"), "{text}");
 }
