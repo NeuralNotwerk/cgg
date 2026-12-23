@@ -470,6 +470,10 @@ impl<'a> Walker<'a> {
             return;
         }
         for (i, name) in names.iter().enumerate() {
+            // `var x Shape = &square{}`: the plugin says what is built.
+            if matches!(declared, Some(GoType::Named(_))) && !values.is_empty() {
+                continue;
+            }
             if let Some(ty) = &declared {
                 let at = node.end_byte() as u32;
                 let source = GoExpr {
