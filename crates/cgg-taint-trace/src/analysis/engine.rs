@@ -61,6 +61,10 @@ const MAX_LABELS: usize = 96;
 /// dropping them. It projects to every label of the argument, flattened,
 /// and absorbs any suffix appended to it.
 const ALL_PATH: u32 = u32::MAX;
+/// Path id of `Label::Param` meaning "made of the whole parameter", which is
+/// not the parameter itself: it projects as the root does, but without the
+/// `held` labels of the argument's fields.
+const MADE_PATH: u32 = u32::MAX - 1;
 const MAX_FIELDS: usize = 48;
 const MAX_CALLABLES: usize = 8;
 const MAX_TYPES: usize = 4;
@@ -1247,6 +1251,21 @@ impl Taint {
         if label.is_held() && self.position(&label.marked(false)).is_ok() {
             return true;
         }
+        if let Label::Param {
+            index,
+            path: MADE_PATH,
+            ops,
+        } = *label
+            && self
+                .position(&Label::Param {
+                    index,
+                    path: 0,
+                    ops,
+                })
+                .is_ok()
+        {
+            return true;
+        }
         self.1
             && widenable(label)
                 .is_some_and(|(index, ops)| self.position(&anywhere(index, ops)).is_ok())
@@ -1416,6 +1435,25 @@ impl Taint {
         merged.extend(mine);
         self.0 = merged;
         true
+    }
+
+    /// Turns the labels of whole parameters into labels of what is made of
+    /// them.
+    fn made(&mut self) {
+        let root = |label: &Label| matches!(label, Label::Param { path: 0, .. });
+        if !self.0.iter().any(|(label, _)| root(label)) {
+            return;
+        }
+        for (label, _) in &mut self.0 {
+            if let Label::Param { path, .. } = label
+                && *path == 0
+            {
+                *path = MADE_PATH;
+            }
+        }
+        self.0.sort_by_key(|(label, _)| label.sort_key());
+        self.0.dedup_by(|later, first| later.0 == first.0);
+        drop_covered(&mut self.0);
     }
 
     /// Marks every source's label `held`.
@@ -1592,6 +1630,9 @@ impl Value {
 
     fn gathered(&self, held: bool) -> Taint {
         let mut out = self.taint.clone();
+        if !held {
+            out.made();
+        }
         for (field, taint) in &self.fields {
             if [AWAIT, ".__cause__", ".__context__"]
                 .iter()
@@ -2498,6 +2539,9 @@ impl Interner {
     }
 
     fn path_str(&self, id: u32) -> Rc<str> {
+        if id == MADE_PATH {
+            return Rc::from("");
+        }
         self.paths[id as usize].clone()
     }
 
@@ -2557,6 +2601,8 @@ impl Interner {
         if base == ALL_PATH {
             return ALL_PATH;
         }
+        // Below an object, what is made of it reads as the object does.
+        let base = if base == MADE_PATH { 0 } else { base };
         let mut key = self.path_parts[base as usize];
         let available = MAX_PATH_SEGMENTS - usize::from(key.len);
         let suffix = self.suffixes[suffix_id as usize];
@@ -7404,8 +7450,12 @@ impl<'e, 'a> Frame<'e, 'a> {
     }
 
     fn project(&self, value: &Value, path: u32, whole: bool) -> Taint {
-        let gather = if whole { Value::whole } else { Value::all };
-        if path == 0 || path == ALL_PATH {
+        let gather = if whole && path != MADE_PATH {
+            Value::whole
+        } else {
+            Value::all
+        };
+        if matches!(path, 0 | ALL_PATH | MADE_PATH) {
             return gather(value);
         }
         let suffix = self.e.interner.borrow().path_str(path);
@@ -12012,7 +12062,11 @@ impl<'e, 'a> Frame<'e, 'a> {
             // An argument stored whole keeps its fields apart, unless there
             // are too many to be worth it.
             let whole = taint.0.iter().all(|(label, _)| match label {
-                Label::Param { index, path: 0, .. } => bound
+                Label::Param {
+                    index,
+                    path: 0 | MADE_PATH,
+                    ..
+                } => bound
                     .get(usize::from(*index))
                     .and_then(Option::as_ref)
                     .is_none_or(|arg| arg.value.fields.len() <= MAX_STORED_FIELDS),
@@ -12028,6 +12082,14 @@ impl<'e, 'a> Frame<'e, 'a> {
             if !value.is_clean() {
                 value.types.clear();
                 value.callables.clear();
+                // A field of an object: it does not taint the whole object.
+                if *param == 0
+                    && receiver_method
+                    && !suffix.is_empty()
+                    && self.file.language.is_javascript_family()
+                {
+                    value = value.held();
+                }
                 self.bind_key(&format!("{key}{suffix}"), value, line, false);
             }
         }
@@ -12107,13 +12169,20 @@ impl<'e, 'a> Frame<'e, 'a> {
                         });
                         witness_concat(&witness_step(w, &step), suffix)
                     };
-                    if path == 0 && ops == 0 && whole {
+                    if matches!(path, 0 | MADE_PATH) && ops == 0 && whole {
+                        let made = path == MADE_PATH;
                         for (inner, inner_witness) in &arg.value.taint.0 {
                             out.taint.insert_with(*inner, || prefix_step(inner_witness));
                         }
                         for (field, field_taint) in &arg.value.fields {
+                            if made && field_taint.0.iter().all(|(l, _)| l.is_held()) {
+                                continue;
+                            }
                             let target = out.field_mut(field);
                             for (inner, inner_witness) in &field_taint.0 {
+                                if made && inner.is_held() {
+                                    continue;
+                                }
                                 target.insert_with(*inner, || prefix_step(inner_witness));
                             }
                         }
