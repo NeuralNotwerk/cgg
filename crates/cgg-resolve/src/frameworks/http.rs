@@ -248,6 +248,9 @@ struct Mount<'a> {
     bare: bool,
     /// A group whose path is computed: its routes have none known.
     computed: bool,
+    /// Go: only what is registered through the group's variable is under
+    /// it, whatever else its lines hold.
+    by_receiver: bool,
 }
 
 impl Mount<'_> {
@@ -334,6 +337,7 @@ fn mounts_of(f: &FileFacts) -> Vec<Mount<'_>> {
                 replaces: set("replaces"),
                 bare: set("bare"),
                 computed: set("computed"),
+                by_receiver: f.language == "go",
             }
         })
         // `app.use(cors, json)`: a first argument no file gives a path is
@@ -342,6 +346,27 @@ fn mounts_of(f: &FileFacts) -> Vec<Mount<'_>> {
             !(m.computed && (m.arg.is_some() || m.module.is_some() || m.from.is_some()))
         })
         .collect()
+}
+
+/// The mounts a registrar entry can be under: not a group whose variable is
+/// not the one registered through (`r.GET("/a", h); g := r.Group("/v1")`
+/// on one line).
+fn mounts_for<'m, 'a>(
+    ms: &'m [Mount<'a>],
+    e: &FrameworkEntry,
+) -> std::borrow::Cow<'m, [Mount<'a>]> {
+    let by = |s: &str| e.evidence.split_once(s);
+    let through = by("registered by `")
+        .or_else(|| by("handed to `"))
+        .and_then(|(_, to)| to.split_once(['.', '`', '(']))
+        .map(|(head, _)| head);
+    let other = |m: &Mount<'_>| {
+        m.by_receiver && m.holds(e.site_line) && m.var.is_some() && m.var != through
+    };
+    if through.is_none() || !ms.iter().any(other) {
+        return ms.into();
+    }
+    ms.iter().filter(|m| !other(m)).cloned().collect()
 }
 
 /// `path`, written at `line`, under the groups whose closures hold the
@@ -1166,6 +1191,7 @@ fn served_routes(
         }
         let line = e.site_line;
         let file_mounts = mounts.get(&e.file).map(Vec::as_slice).unwrap_or(&[]);
+        let file_mounts = &*mounts_for(file_mounts, e);
         // Under a group whose path is computed (`r.Group(conf.BaseUri(
         // "/api/v1"))`): the route's path is unknown, and a guess at it
         // links some other route's clients.
@@ -1380,6 +1406,7 @@ pub fn full_routes(facts: &[FileFacts], entries: &[FrameworkEntry]) -> Vec<Vec<S
             .replace("[action]", own);
         let line = e.site_line;
         let file_mounts = mounts.get(&e.file).map(Vec::as_slice).unwrap_or(&[]);
+        let file_mounts = &*mounts_for(file_mounts, e);
         if file_mounts
             .iter()
             .any(|m| m.computed && (m.encloses(line) || m.holds(line)))

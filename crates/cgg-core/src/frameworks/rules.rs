@@ -36682,7 +36682,8 @@ pub fn constructed_methods(id: &str, language: &str) -> &'static [&'static str] 
     match (id, language) {
         // An `http.Handler`.
         ("gorilla-mux" | "chi" | "httprouter", "go") => &["ServeHTTP"],
-        ("robfig-cron", "go") => &["Run"],
+        // A `cron.Job`, or the `cron.Schedule` of `c.Schedule(s, job)`.
+        ("robfig-cron", "go") => &["Run", "Next"],
         ("aspnet-startup", "csharp") => &[
             "Configure",
             "ConfigureServices",
@@ -37051,6 +37052,31 @@ pub const JS_ROUTER_MODULES: &[(&str, &str)] = &[
     ("oak", "oak"),
     ("@oak/oak", "oak"),
 ];
+
+/// Verbs several Go routers share: a registration through a receiver of a
+/// type of one rule's `detect` packages is not another rule's. `rule` is
+/// not `path`'s, and some other rule registering through `verb` is.
+pub fn go_receiver_is_anothers(id: &str, verb: &str, path: &str) -> bool {
+    let of = |s: &RuleSpec| {
+        s.detect.iter().any(|d| {
+            path.strip_prefix(d)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '.']))
+        })
+    };
+    static GO: std::sync::LazyLock<Vec<&RuleSpec>> = std::sync::LazyLock::new(|| {
+        SPECS.iter().filter(|s| s.language == "go").collect()
+    });
+    let mut go = GO.iter();
+    !go.clone().any(|s| s.id == id && (s.detect.is_empty() || of(s)))
+        && go.any(|s| {
+            s.id != id
+                && of(s)
+                && s.registrars.iter().any(|r| {
+                    let r = super::split_registrar_slot(r).0;
+                    r.rsplit('.').next().is_some_and(|v| v.eq_ignore_ascii_case(verb))
+                })
+        })
+}
 
 /// h3's functions that type a handler and return it: handed to a router
 /// (`router.get("/x", defineEventHandler(f))`), `f` is what is registered.

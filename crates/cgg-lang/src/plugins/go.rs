@@ -310,12 +310,10 @@ impl<'a> Walker<'a> {
         else {
             return;
         };
-        // `r.Match(methods, "/x", func(…) {…})`: the path comes second.
-        let route = if route.is_empty() {
-            super::registrar::path_argument(node, self.source).unwrap_or_default()
-        } else {
-            route
-        };
+        // `r.Match(methods, "/x", func(…) {…})`, `r.Method("GET", "/x",
+        // func(…) {…})`: the path comes second.
+        let route =
+            super::registrar::path_argument(node, self.source).unwrap_or(route);
         for closure in super::registrar::inline_closures(node) {
             let line = (closure.start_position().row as u32) + 1;
             let simple = format!("handler_at_{line}");

@@ -3910,6 +3910,74 @@ struct RegistrarIndex<'a> {
     origins: WrapperOrigins<'a>,
     /// The router variables of JS/TS files.
     routers: JsRouters,
+    /// The packages the receivers of Go registrar calls are of.
+    go_receivers: GoReceivers,
+}
+
+/// The import path of the type each Go registrar call's receiver has
+/// (`FileFacts::dep_receivers`), by file and verb: `(site, receiver as
+/// written, path)` in source order, the untyped ones with no path.
+#[derive(Default)]
+struct GoReceivers(HashMap<FileId, HashMap<String, Vec<GoReceiverSite>>>);
+
+type GoReceiverSite = (u32, String, Option<String>);
+
+impl GoReceivers {
+    fn build(facts: &[FileFacts], language: &str) -> Self {
+        if language != "go" {
+            return Self::default();
+        }
+        let read = |f: &FileFacts| {
+            // Only files whose calls are of two packages can mix them up.
+            let mut paths = f.dep_receivers.values();
+            let first = paths.next()?;
+            paths.find(|p| *p != first)?;
+            let mut sites: HashMap<String, Vec<GoReceiverSite>> = f
+                .references
+                .iter()
+                .filter(|r| {
+                    r.receiver_hint == VALUE_REF_HINT && r.context.contains('.')
+                })
+                .map(|r| (last_segment(&r.context).to_string(), Vec::new()))
+                .collect();
+            if sites.is_empty() {
+                return None;
+            }
+            let written: HashMap<(u32, &str), &str> = f
+                .written_receivers
+                .iter()
+                .map(|(at, name, w)| ((*at, name.as_str()), w.as_str()))
+                .collect();
+            for (i, r) in f.references.iter().enumerate() {
+                if r.value_ref || !r.context.is_empty() {
+                    continue;
+                }
+                if let Some(of) = sites.get_mut(&r.name) {
+                    let hint = written
+                        .get(&(r.site_byte, r.name.as_str()))
+                        .copied()
+                        .unwrap_or(&r.receiver_hint);
+                    let path = f.dep_receivers.get(&i).cloned();
+                    of.push((r.site_byte, hint.to_string(), path));
+                }
+            }
+            for of in sites.values_mut() {
+                of.sort_by_key(|(at, ..)| *at);
+            }
+            Some((f.file, sites))
+        };
+        Self(facts.par_iter().filter_map(read).collect())
+    }
+
+    /// The package of the receiver that the registrar call of `r` is
+    /// written on.
+    fn path_of(&self, f: &FileFacts, r: &cgg_core::RefRecord) -> Option<&str> {
+        let of = self.0.get(&f.file)?.get(last_segment(&r.context))?;
+        let receiver = r.context.rsplit_once('.')?.0;
+        let upto = of.partition_point(|(at, ..)| *at <= r.site_byte);
+        let (_, _, path) = of[..upto].iter().rev().find(|(_, w, _)| w == receiver)?;
+        path.as_deref()
+    }
 }
 
 /// The router variables of each JS/TS file (`cgg_lang::js_routers`), with
@@ -4325,6 +4393,7 @@ impl<'a> RegistrarIndex<'a> {
             held_by_locals,
             origins,
             routers: JsRouters::build(facts, language),
+            go_receivers: GoReceivers::build(facts, language),
         }
     }
 
@@ -7171,10 +7240,16 @@ fn match_registrars(
         {
             continue;
         }
+        // Go's routers share their verbs: a registration is the one's
+        // whose type the receiver has.
+        let go_path = regs.go_receivers.path_of(gf, gr);
+        let on_own_type =
+            go_path.is_some_and(|p| rule.detect.iter().any(|d| import_matches(p, d)));
         // A file another framework owns (Koa's `router.post`) is not this
         // rule's unless it imports this rule's framework too.
         let yields = rules::yields_in_files_importing(&rule.id, &rule.language);
         if !yields.is_empty()
+            && !on_own_type
             && gf.imports.iter().any(|i| {
                 yields
                     .iter()
@@ -7196,6 +7271,11 @@ fn match_registrars(
                 && rules::JS_ROUTER_MODULES
                     .iter()
                     .any(|(_, id)| *id == rule.id)
+        }) {
+            continue;
+        }
+        if go_path.is_some_and(|path| {
+            rules::go_receiver_is_anothers(&rule.id, last_segment(&gr.context), path)
         }) {
             continue;
         }
