@@ -394,6 +394,7 @@ impl<'a> KtWalker<'a, '_> {
         self.facts.type_aliases.push(cgg_core::MacroAlias {
             name,
             replacement: target,
+            scope: String::new(),
         });
     }
 

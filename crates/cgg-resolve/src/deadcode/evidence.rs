@@ -26,25 +26,32 @@ use crate::names::owner_from_qn;
 /// cannot be used to rule a candidate out.
 const SELF_HINTS: &[&str] = &["self", "Self", "this", "cls", "super"];
 
+/// A language and a name as that language compares it.
+type Named<'a> = (&'a str, std::borrow::Cow<'a, str>);
+
+fn named<'a>(language: &'a str, name: &'a str) -> Named<'a> {
+    (language, crate::case_fold::key(language, name))
+}
+
 /// Unresolved call sites indexed for name correlation.
 #[derive(Debug)]
 pub(crate) struct UnresolvedIndex<'a> {
     /// From `graph.unresolved`, which the audit reconciliation pass has
     /// already stripped of anything that later resolved — so every entry
     /// here is genuinely unresolved.
-    by_name: HashMap<(&'a str, &'a str), Vec<&'a AuditUnresolvedCall>>,
+    by_name: HashMap<Named<'a>, Vec<&'a AuditUnresolvedCall>>,
     /// Parallel to `by_name`: each site's receiver hint reduced to the
     /// type name it could be (`a.b.Foo` -> `Foo`), or `None` when it is
     /// not type-shaped (a variable, an expression). Computed once per
     /// site, not once per finding that shares its name.
-    hint_types: HashMap<(&'a str, &'a str), Vec<Option<&'a str>>>,
+    hint_types: HashMap<Named<'a>, Vec<Option<&'a str>>>,
     /// From `AuditFileRecord::external_calls` only.
     ///
     /// Deliberately *not* from `stdlib_calls`: `new`, `len`, `push`,
     /// `clone`, `map` and friends would name-match a large fraction of
     /// any codebase and drown the signal. cgg's own run has 1275 stdlib
     /// hits against 308 unresolved.
-    external_by_name: HashMap<(&'a str, &'a str), u32>,
+    external_by_name: HashMap<Named<'a>, u32>,
 }
 
 impl<'a> UnresolvedIndex<'a> {
@@ -57,11 +64,10 @@ impl<'a> UnresolvedIndex<'a> {
                 .unwrap_or("")
         };
 
-        let mut by_name: HashMap<(&str, &str), Vec<&AuditUnresolvedCall>> =
-            HashMap::new();
+        let mut by_name: HashMap<Named<'a>, Vec<&AuditUnresolvedCall>> = HashMap::new();
         for u in &graph.unresolved {
             by_name
-                .entry((lang_of(&u.file), u.name.as_str()))
+                .entry(named(lang_of(&u.file), &u.name))
                 .or_default()
                 .push(u);
         }
@@ -79,15 +85,15 @@ impl<'a> UnresolvedIndex<'a> {
                         .then_some(stem)
                     })
                     .collect();
-                (*k, types)
+                (k.clone(), types)
             })
             .collect();
 
-        let mut external_by_name: HashMap<(&str, &str), u32> = HashMap::new();
+        let mut external_by_name: HashMap<Named<'a>, u32> = HashMap::new();
         for fa in file_audits {
             for u in &fa.external_calls {
                 *external_by_name
-                    .entry((fa.language.as_str(), u.name.as_str()))
+                    .entry(named(&fa.language, &u.name))
                     .or_insert(0) += 1;
             }
         }
@@ -102,7 +108,7 @@ impl<'a> UnresolvedIndex<'a> {
     /// How many genuinely unresolved call sites use this simple name.
     pub(crate) fn sites_named(&self, language: &str, name: &str) -> u32 {
         self.by_name
-            .get(&(language, name))
+            .get(&named(language, name))
             .map_or(0, |v| v.len() as u32)
     }
 
@@ -119,7 +125,7 @@ impl<'a> UnresolvedIndex<'a> {
         contradicts: &dyn Fn(Option<&str>) -> bool,
         can_reach: &dyn Fn(&AuditUnresolvedCall) -> bool,
     ) -> Vec<Evidence> {
-        let key = (node.language.as_str(), node.simple_name.as_str());
+        let key = named(&node.language, &node.simple_name);
         let mut out = Vec::new();
 
         let Some(sites) = self.by_name.get(&key) else {

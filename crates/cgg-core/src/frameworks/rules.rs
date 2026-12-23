@@ -2784,6 +2784,25 @@ const HTTP_PHOENIX_CONN_TEST: &[HttpCall] = &[
     hc("options", HIs("OPTIONS"), 2, 3),
 ];
 
+/// Rails integration and request tests, and `Rack::Test`.
+const HTTP_RACK_TEST: &[HttpCall] = &[
+    hc("get", HIs("GET"), 1, 4),
+    hc("post", HIs("POST"), 1, 4),
+    hc("put", HIs("PUT"), 1, 4),
+    hc("patch", HIs("PATCH"), 1, 4),
+    hc("delete", HIs("DELETE"), 1, 4),
+    hc("head", HIs("HEAD"), 1, 4),
+];
+
+/// Rules whose routes also serve a format extension on the last segment
+/// (Rails' implicit `(.:format)`: `/users/1.json` is `/users/:id`).
+pub const HTTP_FORMAT_RULES: &[&str] = &["rails"];
+
+/// Rules whose annotations a client proxy interface carries too: an
+/// abstract method no class of the tree implements, on a type with no
+/// path of its own, is such a client's.
+pub const HTTP_PROXY_RULES: &[&str] = &["jakarta-rs"];
+
 const fn http(
     language: &'static str,
     detect: &'static [&'static str],
@@ -2905,6 +2924,13 @@ pub const HTTP_CLIENTS: &[HttpClient] = &[
         ],
         &["*"],
         HTTP_LOWER_VERBS,
+    ),
+    // Rails request and integration tests (`get "/users"`).
+    http(
+        "ruby",
+        &["*rails_helper", "*spec_helper", "*test_helper", "rack/test"],
+        &[""],
+        HTTP_RACK_TEST,
     ),
     // PHP: Guzzle, Symfony HttpClient, Laravel's `Http` facade, and the
     // Laravel / Symfony test clients (`$this->getJson('/api/x')`).
@@ -19237,7 +19263,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Bazel. Starlark is called by the build tool, not by anything in the tree: the entry points are the `implementation = _foo_impl` functions passed to rule(...), aspect(...), repository_rule(...), module_extension(...) and transition(...), the `init =` constructor passed to provider(...), the `resolve_fn`/`toolchain` hooks, and every macro invoked from a BUILD or BUILD.bazel file. The implementation function is named in argument position, which cgg does not record as a reference, so each `_impl(ctx)` reads as unreferenced; and `BUILD`/`BUCK` files (detected by name) hold only top-level rule calls, which belong to no callable. Grep for `implementation =` and read every BUILD file by hand.",
+        gap: "cgg has no entry rules for Bazel. Starlark is called by the build tool, not by anything in the tree: the entry points are the `implementation = _foo_impl` functions passed to rule(...), aspect(...), repository_rule(...), module_extension(...) and transition(...), the `init =` constructor passed to provider(...), the `resolve_fn`/`toolchain` hooks, and every macro invoked from a BUILD or BUILD.bazel file. The implementation function named in argument position is recorded as a reference, so `_impl(ctx)` is not reported dead, but no entry node names the rule that runs it; and `BUILD`/`BUCK` files (detected by name) hold only top-level rule calls, which belong to no callable. Grep for `implementation =` and read every BUILD file by hand.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -19285,7 +19311,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for VHDL, and hardware has no caller: the simulator or synthesizer elaborates one top-level entity and drives its ports. The entry points are that entity - the one no other architecture instantiates - the testbench entity, which is recognisable by having no port list at all, the processes inside each architecture, which cgg does not extract (a procedure called only from a process body therefore reads as unreferenced), and anything bound through a configuration declaration or a VHPI/foreign attribute. cgg does record entities, architectures and subprograms, and treats an architecture's `of <entity>` as a reference, so entities with no incoming edge are the candidate tops. Read those and each testbench's stimulus process by hand.",
+        gap: "cgg mints no entry nodes for VHDL, and hardware has no caller: the simulator or synthesizer elaborates one top-level entity and drives its ports. Processes, architectures and testbenches (entities without ports) are roots of the dead-code report. A design top that has ports is not told apart from an unused entity: an entity with no incoming edge is a candidate top, and which one is built is the project file's or the constraint file's to say. Subprograms bound through a VHPI/foreign attribute, and resolution functions named in a subtype, are not seen as called.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },

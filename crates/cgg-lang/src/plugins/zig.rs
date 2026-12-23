@@ -75,9 +75,9 @@ fn import_member(text: &str) -> Option<(&str, &str)> {
 struct ZigWalker<'a> {
     source: &'a [u8],
     facts: &'a mut FileFacts,
-    /// Containers being walked, innermost last: `(path, body start)`;
-    /// an anonymous one (a generic's `return struct { … }`, a struct
-    /// declared in a function) has an empty path.
+    /// Containers being walked, innermost last: `(path, body start)`,
+    /// the path their members are named by (see
+    /// [`ZigWalker::member_path`]).
     containers: Vec<(String, u32)>,
     /// `const Self = @This();`: `(container body start, name)`, with
     /// `u32::MAX` for the file.
@@ -123,6 +123,8 @@ fn declared_names(n: Node, src: &[u8], out: &mut std::collections::HashSet<Strin
 /// A function of the file, for typing locals from what it returns.
 struct ZigFn {
     name: String,
+    /// `Pool.init`, or the bare name at file level.
+    qualified: String,
     start: u32,
     /// Body start of the container it is declared in; `None` at file
     /// level.
@@ -213,8 +215,10 @@ impl<'a> ZigWalker<'a> {
                                 peel_type(p.child_by_field_name("type")?, self.source)?;
                             Some((self.text(n).to_string(), t))
                         });
+                    let qualified = self.member_path(&name);
                     self.fns.push(ZigFn {
                         name: name.clone(),
+                        qualified: qualified.clone(),
                         start: node.start_byte() as u32,
                         container: self.containers.last().map(|(_, s)| *s),
                         ret: node
@@ -229,8 +233,12 @@ impl<'a> ZigWalker<'a> {
                     );
                     self.facts.definitions.push(DefRecord {
                         simple_name: name.clone(),
-                        qualified_name: name,
-                        variant: DefVariant::FreeFunction,
+                        qualified_name: qualified,
+                        variant: if self.containers.is_empty() {
+                            DefVariant::FreeFunction
+                        } else {
+                            DefVariant::InherentMethod
+                        },
                         start_line: sl,
                         end_line: el,
                         start_byte: node.start_byte() as u32,
@@ -250,14 +258,23 @@ impl<'a> ZigWalker<'a> {
             k if CONTAINERS.contains(&k) => {
                 // A container that is not a named declaration's value
                 // (`return struct { … }`): its methods are its own.
+                let path = self.member_path("");
+                // The type a function returns is the one its name leads to.
+                let returned = self.in_fn()
+                    && node
+                        .parent()
+                        .is_some_and(|p| p.kind() == "return_expression");
                 self.facts.type_spans.push(cgg_core::TypeSpan {
-                    name: String::new(),
+                    name: if returned {
+                        path.clone()
+                    } else {
+                        String::new()
+                    },
                     start_byte: node.start_byte() as u32,
                     end_byte: node.end_byte() as u32,
                     ..Default::default()
                 });
-                self.containers
-                    .push((String::new(), node.start_byte() as u32));
+                self.containers.push((path, node.start_byte() as u32));
                 self.walk_children(node);
                 self.containers.pop();
                 return;
@@ -470,6 +487,23 @@ impl<'a> ZigWalker<'a> {
         });
     }
 
+    /// What `name`, declared here, is called: `Tree.Node.name` in nested
+    /// containers. A struct a function returns or declares is named by the
+    /// function (`fn List(comptime T: type) type { return struct { fn
+    /// append … }; }` declares `List.append`), any other anonymous one
+    /// (an empty `name`) by what is around it.
+    fn member_path(&self, name: &str) -> String {
+        let around = match self.fn_stack.last() {
+            Some(&f) if self.in_fn() => self.fns[f].qualified.as_str(),
+            _ => self.containers.last().map_or("", |(p, _)| p.as_str()),
+        };
+        match (around, name) {
+            ("", n) => n.to_string(),
+            (a, "") => a.to_string(),
+            (a, n) => format!("{a}.{n}"),
+        }
+    }
+
     /// Directly in a function body (not in a container nested in one).
     fn in_fn(&self) -> bool {
         self.fn_stack.last().is_some_and(|&f| {
@@ -501,14 +535,7 @@ impl<'a> ZigWalker<'a> {
         };
         let start = value.start_byte() as u32;
         if CONTAINERS.contains(&value.kind()) {
-            // Inside a function a named struct is local to it: anonymous
-            // here (still the container of its own methods).
-            let path = match (in_fn, self.containers.last()) {
-                (true, _) => String::new(),
-                (false, Some((p, _))) if !p.is_empty() => format!("{p}.{name}"),
-                (false, Some(_)) => String::new(),
-                (false, None) => name,
-            };
+            let path = self.member_path(&name);
             self.facts.type_spans.push(cgg_core::TypeSpan {
                 name: path.clone(),
                 start_byte: start,
@@ -548,20 +575,18 @@ impl<'a> ZigWalker<'a> {
                 .any(|c| c.kind() == "builtin_identifier" && self.text(c) == "@This");
         if is_this && !in_fn {
             let (key, path, span) = match self.containers.last() {
-                Some((p, s)) => {
-                    let end = self
+                Some((_, s)) => {
+                    let of = self
                         .facts
                         .type_spans
                         .iter()
                         .rev()
-                        .find(|t| t.start_byte == *s)
-                        .map_or(*s, |t| t.end_byte);
-                    let path = if p.is_empty() {
-                        String::new()
-                    } else {
-                        format!("{p}.{name}")
+                        .find(|t| t.start_byte == *s);
+                    let path = match of {
+                        Some(t) if !t.name.is_empty() => format!("{}.{name}", t.name),
+                        _ => String::new(),
                     };
-                    (*s, path, (*s, end))
+                    (*s, path, (*s, of.map_or(*s, |t| t.end_byte)))
                 }
                 None => (u32::MAX, name.clone(), (0, self.source.len() as u32)),
             };
@@ -654,12 +679,13 @@ impl<'a> ZigWalker<'a> {
                         ) else {
                             return;
                         };
-                        if obj.kind() != "identifier" {
+                        // `Pool.init()`, `mod.Pool.init()`.
+                        let Some(recv) = peel_type(obj, self.source) else {
                             return;
-                        }
+                        };
                         PendingTy::Call {
                             method: self.text(m).to_string(),
-                            recv: Some(self.text(obj).to_string()),
+                            recv: Some(recv),
                         }
                     }
                     _ => return,
@@ -1081,6 +1107,55 @@ mod tests {
             vec!["Pool", "Tree", "Tree.Self"],
             "{:?}",
             f.type_spans
+        );
+    }
+
+    /// Container members are named by their container's path: nested ones,
+    /// the struct a type function returns and one declared in a function
+    /// by what is around them. File-level functions stay bare.
+    #[test]
+    fn members_are_named_by_their_container() {
+        let f = extract(
+            "fn top() void {}\n\
+             const Tree = struct {\n\
+             \x20   fn grow() void {}\n\
+             \x20   const Node = union(enum) { fn free() void {} };\n\
+             \x20   x: struct { fn anon() void {} },\n\
+             };\n\
+             fn List(comptime T: type) type {\n\
+             \x20   return struct {\n\
+             \x20       const Self = @This();\n\
+             \x20       fn append(self: *Self, v: T) void {}\n\
+             \x20       const Iter = struct { fn next() void {} };\n\
+             \x20   };\n\
+             }\n\
+             fn run() void { const S = struct { fn cb() void {} }; S.cb(); }\n\
+             test { const H = struct { fn hit() void {} }; H.hit(); }\n",
+        );
+        let defs: Vec<(&str, bool)> = f
+            .definitions
+            .iter()
+            .map(|d| {
+                (
+                    d.qualified_name.as_str(),
+                    d.variant == DefVariant::InherentMethod,
+                )
+            })
+            .collect();
+        assert_eq!(
+            defs,
+            vec![
+                ("top", false),
+                ("Tree.grow", true),
+                ("Tree.Node.free", true),
+                ("Tree.anon", true),
+                ("List", false),
+                ("List.append", true),
+                ("List.Iter.next", true),
+                ("run", false),
+                ("run.S.cb", true),
+                ("H.hit", true),
+            ]
         );
     }
 }

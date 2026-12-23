@@ -320,6 +320,7 @@ impl<'a> QlWalker<'a> {
                 self.facts.type_aliases.push(MacroAlias {
                     name: name.to_string(),
                     replacement: target,
+                    scope: String::new(),
                 });
             }
         }

@@ -189,6 +189,9 @@ impl ZigBind {
 /// A library's exported namespace: name → the callables it denotes.
 type Namespace = HashMap<String, Vec<CallableId>>;
 
+/// The spans of one Zig file's containers, by path.
+type ZigSpans<'a> = HashMap<&'a str, Vec<(u32, u32)>>;
+
 /// Whole-tree index, built once per run.
 #[derive(Debug, Default)]
 pub(crate) struct LibIndex<'a> {
@@ -228,7 +231,13 @@ pub(crate) struct LibIndex<'a> {
     zig_top: HashMap<FileId, HashMap<&'a str, Vec<CallableId>>>,
     /// Zig: file → its named container types (`Outer.Inner`, a
     /// `@This()` alias) and their body spans (WS14b).
-    zig_types: HashMap<FileId, Vec<(&'a str, u32, u32)>>,
+    zig_types: HashMap<FileId, ZigSpans<'a>>,
+    /// The containers of each Zig file and the functions declaring some,
+    /// smallest first: what a type name is looked up through, from the
+    /// inside out.
+    zig_around: HashMap<FileId, Vec<(&'a str, u32, u32)>>,
+    /// The span of every container of each Zig file.
+    zig_containers: HashMap<FileId, Vec<(u32, u32)>>,
     /// Zig: `(file, container body span)` → the callables declared
     /// directly in that container, by simple name.
     zig_members: HashMap<(FileId, u32, u32), HashMap<&'a str, Vec<CallableId>>>,
@@ -1882,13 +1891,39 @@ impl<'a> LibIndex<'a> {
             if f.type_spans.is_empty() {
                 continue;
             }
+            self.zig_containers.insert(
+                f.file,
+                f.type_spans
+                    .iter()
+                    .map(|t| (t.start_byte, t.end_byte))
+                    .collect(),
+            );
             let named: Vec<(&'a str, u32, u32)> = f
                 .type_spans
                 .iter()
                 .filter(|t| !t.name.is_empty())
                 .map(|t| (t.name.as_str(), t.start_byte, t.end_byte))
                 .collect();
-            self.zig_types.insert(f.file, named);
+            let mut around: Vec<(&'a str, u32, u32)> = named.clone();
+            // A container declared in a function is in scope there.
+            let parents: HashSet<&str> = named
+                .iter()
+                .filter_map(|(n, _, _)| n.rsplit_once('.').map(|(p, _)| p))
+                .collect();
+            for c in by_file.get(&f.file).into_iter().flatten() {
+                if parents.contains(c.qualified_name.as_str()) {
+                    around.push((c.qualified_name.as_str(), c.start_byte, c.end_byte));
+                }
+            }
+            around.sort_by_key(|(_, s, e)| (e - s, *s));
+            self.zig_around.insert(f.file, around);
+            let types = self.zig_types.entry(f.file).or_default();
+            for (n, s, e) in named {
+                let spans = types.entry(n).or_default();
+                if !spans.contains(&(s, e)) {
+                    spans.push((s, e));
+                }
+            }
             for t in f.type_spans.iter().filter(|t| !t.decls.is_empty()) {
                 let slot = self
                     .zig_decls
@@ -2129,6 +2164,11 @@ impl<'a> LibIndex<'a> {
                 }
             };
         }
+        // `@This().f()`: the container written around the call.
+        if rh.trim_end_matches(['(', ')']) == "@This" {
+            let segs = [rh.to_string()];
+            return self.zig_member_call(file, &segs, &r.name, Some(r.site_byte), 0);
+        }
         if let Some(open) = rh.find('(') {
             return self.zig_generic_call(
                 file,
@@ -2227,7 +2267,19 @@ impl<'a> LibIndex<'a> {
         if depth > 4 {
             return None;
         }
-        let members = match self.zig_type(file, segs, site, site, 0)? {
+        let ty = self.zig_type(file, segs, site, site, 0)?;
+        self.zig_member_of(ty, name, &segs.join("."), depth)
+    }
+
+    /// The member `name` of `ty`, written `recv` at the call.
+    fn zig_member_of(
+        &self,
+        ty: ZigTy,
+        name: &str,
+        recv: &str,
+        depth: u8,
+    ) -> Option<Scoped> {
+        let members = match ty {
             ZigTy::External(m) => return Some(Scoped::External(m)),
             ZigTy::File(g) => self.zig_top.get(&g)?.get(name)?,
             ZigTy::Container(g, s, e) => {
@@ -2242,7 +2294,7 @@ impl<'a> LibIndex<'a> {
                             Some(value) => {
                                 self.zig_alias_call(g, (s, e), value, depth + 1)
                             }
-                            None => Some(Scoped::Refused(segs.join("."))),
+                            None => Some(Scoped::Refused(recv.to_string())),
                         };
                     }
                 }
@@ -2395,33 +2447,12 @@ impl<'a> LibIndex<'a> {
             let &(fs, _) = self.zig_spans.get(f)?;
             let ty = if ret == "@This" {
                 // The container around the function, else its file.
-                let around = self
-                    .zig_types
-                    .get(&fg)
-                    .into_iter()
-                    .flatten()
-                    .filter(|(_, s, e)| *s <= fs && fs < *e)
-                    .min_by_key(|(_, s, e)| (e - s, *s))
-                    .map(|&(_, s, e)| ZigTy::Container(fg, s, e));
-                around.unwrap_or(ZigTy::File(fg))
+                self.zig_type(fg, &["@This()".to_string()], Some(fs), None, 0)?
             } else {
                 let rsegs: Vec<String> = ret.split('.').map(str::to_string).collect();
                 self.zig_type(fg, &rsegs, Some(fs), None, 0)?
             };
-            let members = match ty {
-                ZigTy::External(m) => return Some(Scoped::External(m)),
-                ZigTy::File(h) => self.zig_top.get(&h)?.get(name)?,
-                ZigTy::Container(h, s, e) => {
-                    self.zig_members.get(&(h, s, e))?.get(name)?
-                }
-            };
-            return match members.as_slice() {
-                [_] => Some(Scoped::Bound {
-                    cids: members.clone(),
-                    certain: true,
-                }),
-                _ => None,
-            };
+            return self.zig_member_of(ty, name, callee, depth);
         }
         let Some(&(fs, fe)) = self.zig_spans.get(f) else {
             return refused();
@@ -2429,16 +2460,17 @@ impl<'a> LibIndex<'a> {
         // The containers the function returns: those in its body not
         // nested in another container of it.
         let inside: Vec<(u32, u32)> = self
-            .zig_members
-            .keys()
-            .filter(|(h, s, e)| *h == g && fs <= *s && *e <= fe)
-            .map(|&(_, s, e)| (s, e))
-            .chain(
-                self.zig_decls
-                    .keys()
-                    .filter(|(h, s, e)| *h == g && fs <= *s && *e <= fe)
-                    .map(|&(_, s, e)| (s, e)),
-            )
+            .zig_containers
+            .get(&g)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&(s, e)| {
+                fs <= s
+                    && e <= fe
+                    && (self.zig_members.contains_key(&(g, s, e))
+                        || self.zig_decls.contains_key(&(g, s, e)))
+            })
             .collect();
         let outer = |(s, e): (u32, u32)| {
             !inside
@@ -2484,6 +2516,20 @@ impl<'a> LibIndex<'a> {
             return None;
         }
         let (head, rest) = segs.split_first()?;
+        if head.starts_with("@This") {
+            let site = site?;
+            let inner = self
+                .zig_containers
+                .get(&file)
+                .into_iter()
+                .flatten()
+                .filter(|(s, e)| *s <= site && site < *e)
+                .min_by_key(|(s, e)| e - s);
+            return Some(match inner {
+                Some(&(s, e)) => ZigTy::Container(file, s, e),
+                None => ZigTy::File(file),
+            });
+        }
         if let Some(bind) = self.zig_bind(file, head, bind_site) {
             let (g, path) = match bind {
                 ZigBind::Alias(path) => {
@@ -2513,17 +2559,25 @@ impl<'a> LibIndex<'a> {
         let types = self.zig_types.get(&file)?;
         let joined = segs.join(".");
         let find = |name: &str| {
-            types
+            let spans = types.get(name)?;
+            if let [(s, e)] = spans.as_slice() {
+                return Some(ZigTy::Container(file, *s, *e));
+            }
+            // Several blocks each declare one: the one the call is in.
+            let site = site.or(bind_site)?;
+            spans
                 .iter()
-                .find(|(n, _, _)| *n == name)
-                .map(|&(_, s, e)| ZigTy::Container(file, s, e))
+                .filter(|(s, e)| *s <= site && site < *e)
+                .min_by_key(|(s, e)| e - s)
+                .map(|&(s, e)| ZigTy::Container(file, s, e))
         };
         if let Some(site) = site {
-            let mut around: Vec<&(&str, u32, u32)> = types
-                .iter()
-                .filter(|(_, s, e)| *s <= site && site < *e)
-                .collect();
-            around.sort_by_key(|(_, s, e)| (e - s, *s));
+            let around = self
+                .zig_around
+                .get(&file)
+                .into_iter()
+                .flatten()
+                .filter(|(_, s, e)| *s <= site && site < *e);
             for (n, _, _) in around {
                 if let Some(t) = find(&format!("{n}.{joined}")) {
                     return Some(t);

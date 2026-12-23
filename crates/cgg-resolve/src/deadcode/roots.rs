@@ -854,7 +854,10 @@ pub(crate) fn discover_with(
         linked
             .iter()
             .map(|l| ((l.to_string(), u.name.clone()), u))
-            .chain(std::iter::once(((lang, u.name.clone()), u)))
+            .chain(std::iter::once({
+                let name = crate::case_fold::key(&lang, &u.name).into_owned();
+                ((lang, name), u)
+            }))
             .collect::<Vec<_>>()
     }) {
         match by_site.entry(key) {
@@ -873,7 +876,8 @@ pub(crate) fn discover_with(
             if node.synthetic {
                 continue;
             }
-            let key = (node.language.clone(), node.simple_name.clone());
+            let name = crate::case_fold::key(&node.language, &node.simple_name);
+            let key = (node.language.clone(), name.into_owned());
             if let Some(u) = by_site.get(&key)
                 && (!vendored.contains(&u.file)
                     || u.file == node.file
@@ -1332,6 +1336,32 @@ pub(crate) fn discover_with(
                 format!("a method of `{m}`, declared outside the tree"),
                 &mut seen,
             );
+            continue;
+        }
+
+        // The simulator (or the hardware) elaborates these and runs them.
+        if lang == "vhdl"
+            && let Some((kind, rule, why)) =
+                node.attributes.iter().find_map(|a| match a.as_str() {
+                    cgg_core::VHDL_PROCESS_ATTR => Some((
+                        RootKind::LifecycleCallback,
+                        "vhdl:process",
+                        "run by the simulator",
+                    )),
+                    cgg_core::VHDL_ARCHITECTURE_ATTR => Some((
+                        RootKind::LifecycleCallback,
+                        "vhdl:architecture",
+                        "elaborated with its entity",
+                    )),
+                    cgg_core::VHDL_TESTBENCH_ATTR => Some((
+                        RootKind::TestEntry,
+                        "vhdl:testbench",
+                        "an entity without ports, simulated as the top",
+                    )),
+                    _ => None,
+                })
+        {
+            set.push(graph, *id, kind, rule, why.to_string(), &mut seen);
             continue;
         }
 

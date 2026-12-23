@@ -46,6 +46,8 @@ use regex::Regex;
 use tree_sitter::Node;
 
 use crate::channels::{CALL_KIND, callee_path, import_has_prefix, verb_in};
+use crate::http_mounts::{self, MountPath};
+use crate::http_paths::Constants;
 use crate::plugins::registrar;
 
 /// The protocol HTTP requests are recorded under.
@@ -55,6 +57,16 @@ pub const SPACE: &str = "route";
 /// `ViewRef::kind` of a class-level route prefix (`name` the prefix as
 /// written, `detail` `class=<simple name>`).
 pub const PREFIX_KIND: &str = "http-prefix";
+
+/// `ViewRef::kind` of the prefix a project's own route attribute stands
+/// for (`class ApiV1Attribute : RouteAttribute` built with its base's
+/// `"api/v1/[controller]"`; a Spring `@RequestMapping("/api")
+/// @interface ApiV1`): `name` the prefix, `detail` `class=<name used>`.
+pub const PREFIX_ATTRIBUTE_KIND: &str = "http-prefix-attribute";
+/// `ViewRef::kind` of a controller with no prefix of its own that carries
+/// annotations no table names: `name` them, comma-separated, `detail`
+/// `class=<simple name>`.
+pub const PREFIX_USE_KIND: &str = "http-prefix-use";
 
 /// `ViewRef::kind` of a method of a declarative HTTP client interface
 /// (`HTTP_CLIENT_INTERFACE_MARKERS`, or any interface in a Retrofit or
@@ -130,6 +142,8 @@ static CLASS_ANNOTATION_WORDS: LazyLock<regex::bytes::Regex> = LazyLock::new(|| 
     let words: Vec<String> = HTTP_PREFIX_ANNOTATIONS
         .iter()
         .chain(HTTP_CLIENT_INTERFACE_MARKERS)
+        // A controller whose prefix is an attribute of the project's own.
+        .chain(&["ApiController", "ControllerBase", "RouteAttribute"])
         .map(|w| regex::escape(w))
         .collect();
     regex::bytes::Regex::new(&words.join("|")).unwrap()
@@ -205,6 +219,8 @@ pub fn collect(
     let mut out = Vec::new();
     let mut sites = Vec::new();
     let valid = std::str::from_utf8(src).ok();
+    let whole = valid.unwrap_or("");
+    let constants = Constants::new(language, whole, &facts.locals);
     let annotated = ANNOTATED_LANGS.contains(&language);
     let class_like = crate::KindTable::new(&tree.language(), is_class_like);
     let call_or_creation = crate::KindTable::new(&tree.language(), |k| {
@@ -214,7 +230,14 @@ pub fn collect(
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
         if annotated && class_like.has(node) {
-            class_prefix_and_clients(language, node, src, declarative_import, &mut out);
+            class_prefix_and_clients(
+                language,
+                node,
+                src,
+                declarative_import,
+                &constants,
+                &mut out,
+            );
         }
         if (!clients.is_empty() || swift_session)
             && call_or_creation.has(node)
@@ -227,10 +250,9 @@ pub fn collect(
         }
         crate::push_named_children(&mut stack, node, &mut cursor);
     }
-    let whole = valid.unwrap_or("");
     for site in &sites {
         if swift_session && site.verb == "URL" && site.receiver.is_none() {
-            if let Some(path) = url_of_args(site, whole) {
+            if let Some(path) = url_of_args(site, whole, &constants) {
                 let scope = &whole[site.func.0..site.func.1.min(whole.len())];
                 let method = SWIFT_HTTP_METHOD
                     .captures(scope)
@@ -247,7 +269,7 @@ pub fn collect(
             if !receiver_ok(c, site) {
                 continue;
             }
-            if let Some(r) = request_of(call, site, whole) {
+            if let Some(r) = request_of(call, site, whole, &constants) {
                 out.push(r);
                 break;
             }
@@ -319,12 +341,17 @@ fn matching_open(s: &str) -> Option<usize> {
     None
 }
 
-fn request_of(call: &HttpCall, site: &Site, whole: &str) -> Option<ViewRef> {
+fn request_of(
+    call: &HttpCall,
+    site: &Site,
+    whole: &str,
+    constants: &Constants<'_>,
+) -> Option<ViewRef> {
     let n = site.args.len();
     if n < call.min_args as usize || n > call.max_args as usize || site.has_closure {
         return None;
     }
-    let path = url_of_args(site, whole)?;
+    let path = url_of_args(site, whole, constants)?;
     let method = match call.method {
         HttpMethodFrom::Is(m) => m,
         HttpMethodFrom::Args(default) => {
@@ -341,6 +368,7 @@ fn is_class_like(kind: &str) -> bool {
         "class_declaration"
             | "interface_declaration"
             | "abstract_class_declaration"
+            | "annotation_type_declaration"
             | "object_declaration"
             | "class_definition"
             | "trait_definition"
@@ -496,8 +524,28 @@ fn closure_within(node: Node) -> bool {
         && node.named_child(0).is_some_and(registrar::is_closure)
 }
 
+/// The end of the comment starting at byte `i` (`//`, `# `, `/* */`).
+fn comment_end(b: &[u8], i: usize) -> Option<usize> {
+    let next = b.get(i + 1);
+    let line = match b[i] {
+        b'/' if next == Some(&b'*') => {
+            let end = b[i + 2..].windows(2).position(|w| w == b"*/")?;
+            return Some(i + 2 + end + 2);
+        }
+        b'/' => next == Some(&b'/'),
+        b'#' => next == Some(&b' ') && (i == 0 || b[i - 1].is_ascii_whitespace()),
+        _ => false,
+    };
+    line.then(|| {
+        b[i..]
+            .iter()
+            .position(|c| *c == b'\n')
+            .map_or(b.len(), |n| i + n)
+    })
+}
+
 /// Index of the `)` matching the `(` at `open`, quotes skipped.
-fn matching_close(s: &str, open: usize) -> Option<usize> {
+pub(crate) fn matching_close(s: &str, open: usize) -> Option<usize> {
     let b = s.as_bytes();
     let mut depth = 0i32;
     let mut i = open;
@@ -513,6 +561,11 @@ fn matching_close(s: &str, open: usize) -> Option<usize> {
                 quote = None;
             }
         } else {
+            // `// the server's`: an apostrophe that opens no string.
+            if let Some(end) = comment_end(b, i) {
+                i = end;
+                continue;
+            }
             match ch {
                 b'"' | b'\'' | b'`' => quote = Some(ch),
                 b'(' | b'[' | b'{' => depth += 1,
@@ -531,13 +584,17 @@ fn matching_close(s: &str, open: usize) -> Option<usize> {
 }
 
 /// Split `s` on `sep` at nesting depth 0, quotes skipped.
-fn split_top(s: &str, sep: char) -> Vec<&str> {
+pub(crate) fn split_top(s: &str, sep: char) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut quote: Option<char> = None;
     let mut esc = false;
     let mut start = 0;
+    let mut resume = 0;
     for (i, ch) in s.char_indices() {
+        if i < resume {
+            continue;
+        }
         if let Some(q) = quote {
             if esc {
                 esc = false;
@@ -546,6 +603,10 @@ fn split_top(s: &str, sep: char) -> Vec<&str> {
             } else if ch == q {
                 quote = None;
             }
+            continue;
+        }
+        if let Some(end) = comment_end(s.as_bytes(), i) {
+            resume = end;
             continue;
         }
         match ch {
@@ -569,14 +630,17 @@ static URL_KEY: LazyLock<Regex> = LazyLock::new(|| {
 
 /// The request path of a call's arguments: the first argument that reads
 /// as a URL, else a `url:`/`uri:` option, else a variable holding one.
-fn url_of_args(site: &Site, whole: &str) -> Option<String> {
+fn url_of_args(site: &Site, whole: &str, constants: &Constants<'_>) -> Option<String> {
     for a in &site.args {
         let v = strip_label(a);
         if v.starts_with('{') || v.starts_with('[') {
             continue;
         }
-        if let Some(p) = template_of(v, 0).and_then(|t| client_path(&t, true)) {
-            return Some(p);
+        match template_of(v, 0).and_then(|t| based(v, t, site, constants)) {
+            Some(Based::Path(p)) => return Some(p),
+            // Another service's address, whatever the arguments after it.
+            Some(Based::Elsewhere) => return None,
+            None => {}
         }
     }
     for a in &site.args {
@@ -584,22 +648,69 @@ fn url_of_args(site: &Site, whole: &str) -> Option<String> {
             let rest = &a[m.end()..];
             let value = split_top(rest, ',')[0];
             let value = value.trim().trim_end_matches(['}', ')']).trim();
-            if let Some(p) = template_of(value, 0)
-                .or_else(|| var_template(value, site, whole))
-                .and_then(|t| client_path(&t, true))
-            {
-                return Some(p);
+            let found = match template_of(value, 0) {
+                Some(t) => based(value, t, site, constants),
+                None => var_template(value, site, whole)
+                    .and_then(|(v, t)| based(&v, t, site, constants)),
+            };
+            match found {
+                Some(Based::Path(p)) => return Some(p),
+                Some(Based::Elsewhere) => return None,
+                None => {}
             }
         }
     }
     for a in &site.args {
         let v = strip_label(a);
-        if let Some(p) = var_template(v, site, whole).and_then(|t| client_path(&t, true))
-        {
-            return Some(p);
+        let found = match var_template(v, site, whole) {
+            Some((v, t)) => based(&v, t, site, constants),
+            // A constant holding the whole URL (`this.usersUrl`).
+            None => constants
+                .base(v, site.site_byte as usize)
+                .and_then(|t| client_path(&t, true))
+                .map(Based::Path),
+        };
+        match found {
+            Some(Based::Path(p)) => return Some(p),
+            Some(Based::Elsewhere) => return None,
+            None => {}
         }
     }
     None
+}
+
+/// What a URL behind a named base names.
+enum Based {
+    Path(String),
+    /// The base is a public host: another service's.
+    Elsewhere,
+}
+
+/// The key path of the template `t` of `expr`, its leading computed part
+/// (`${BASE}/users`, `BASE + "/users"`) read from the constant the file
+/// gives that name, when it does.
+fn based(expr: &str, t: String, site: &Site, constants: &Constants<'_>) -> Option<Based> {
+    if let Some(rest) = t.strip_prefix("{}") {
+        let mut e = expr.trim();
+        // `new URL(BASE + "/x")`, `fmt.Sprintf(…)`: what is wrapped.
+        while e.ends_with(')')
+            && let Some(open) = matching_open(e)
+            && URL_WRAPPERS.contains(&receiver_last(e[..open].trim()))
+        {
+            e = split_top(&e[open + 1..e.len() - 1], ',')[0].trim();
+        }
+        if let Some(base) = constants.base(e, site.site_byte as usize) {
+            let url = format!("{base}{rest}");
+            let host = url
+                .split_once("://")
+                .map(|(_, r)| r.split('/').next().unwrap_or(r));
+            if host.is_some_and(is_public_host) {
+                return Some(Based::Elsewhere);
+            }
+            return client_path(&url, true).map(Based::Path);
+        }
+    }
+    client_path(&t, true).map(Based::Path)
 }
 
 /// An argument's value without a label (`string: x`, `url = x`,
@@ -628,8 +739,9 @@ fn strip_label(a: &str) -> &str {
 }
 
 /// A variable's value: the last `name = …` / `name := …` written in the
-/// enclosing function before the call, else the first in the file.
-fn var_template(expr: &str, site: &Site, whole: &str) -> Option<String> {
+/// enclosing function before the call, else the first in the file; as
+/// written, and as a template.
+fn var_template(expr: &str, site: &Site, whole: &str) -> Option<(String, String)> {
     let name = expr.trim();
     let name = name
         .strip_prefix("this.")
@@ -656,7 +768,10 @@ fn var_template(expr: &str, site: &Site, whole: &str) -> Option<String> {
                 .then(|| assigned_value(whole, name, false))
                 .flatten()
         })
-        .and_then(|v| template_of(&v, 1))
+        .and_then(|v| {
+            let t = template_of(&v, 1)?;
+            Some((v, t))
+        })
 }
 
 /// The value assigned to `name` in `text` (last assignment when `last`).
@@ -1237,7 +1352,7 @@ fn annotation_path_with(args: &str, keep_braces: bool) -> Option<String> {
     None
 }
 
-fn join_paths(prefix: &str, path: &str) -> String {
+pub(crate) fn join_paths(prefix: &str, path: &str) -> String {
     let p = prefix.trim_end_matches('/');
     let s = path.trim_start_matches('/');
     match (p.is_empty(), s.is_empty()) {
@@ -1247,6 +1362,58 @@ fn join_paths(prefix: &str, path: &str) -> String {
     }
 }
 
+/// The prefix an annotation's first argument (or its `path`/`value`) names
+/// through constants of the file (`@RequestMapping(BASE + "/users")`).
+fn constant_prefix(args: &str, at: usize, constants: &Constants<'_>) -> Option<String> {
+    let value = match PATH_KEY.find(args) {
+        Some(m) => &args[m.end()..],
+        None => args,
+    };
+    let value = split_top(value, ',')[0].trim().trim_end_matches('}').trim();
+    if !value.contains(['+', '$']) && value.contains(['"', '\'', '`']) {
+        // One literal: `annotation_path` reads it.
+        return None;
+    }
+    let p = MountPath::read_relative(value, at, constants)?;
+    (!p.open && !p.text.is_empty()).then_some(p.text)
+}
+
+static BASE_ARGUMENT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r":\s*base\s*\(").unwrap());
+
+/// The prefix a C# route attribute of the project's own hands its base
+/// (`class ApiV1Attribute : RouteAttribute`, `: base(ApiBase)`), when
+/// every constructor hands the same.
+fn attribute_prefix(
+    language: &str,
+    class: Node,
+    src: &[u8],
+    name: &str,
+    header: &str,
+    constants: &Constants<'_>,
+) -> Option<String> {
+    if language != "csharp" || !name.ends_with("Attribute") {
+        return None;
+    }
+    let bases = header.rsplit_once(':')?.1;
+    bases
+        .split(',')
+        .any(|b| receiver_last(b.trim()) == "RouteAttribute")
+        .then_some(())?;
+    let body = text(class, src);
+    let mut found = None;
+    for m in BASE_ARGUMENT.find_iter(body) {
+        let close = matching_close(body, m.end() - 1)?;
+        let arg = split_top(&body[m.end()..close], ',')[0];
+        let p = MountPath::read_relative(arg, class.start_byte(), constants)?;
+        if p.open || found.as_ref().is_some_and(|f| *f != p.text) {
+            return None;
+        }
+        found = Some(p.text);
+    }
+    found
+}
+
 /// A class's route prefix (recorded for the linker) and, for a
 /// declarative client interface, each mapped method as a request.
 fn class_prefix_and_clients(
@@ -1254,6 +1421,7 @@ fn class_prefix_and_clients(
     class: Node,
     src: &[u8],
     declarative_import: bool,
+    constants: &Constants<'_>,
     out: &mut Vec<ViewRef>,
 ) {
     let Some(name) = class.child_by_field_name("name").or_else(|| {
@@ -1286,7 +1454,9 @@ fn class_prefix_and_clients(
         if !HTTP_PREFIX_ANNOTATIONS.contains(&ann.as_str()) {
             continue;
         }
-        let Some(p) = annotation_path(args) else {
+        let Some(p) =
+            constant_prefix(args, start, constants).or_else(|| annotation_path(args))
+        else {
             continue;
         };
         // Spring's `@Controller("name")` names a bean; Micronaut's
@@ -1306,6 +1476,7 @@ fn class_prefix_and_clients(
         // the method's own path; a client path compares `{}`.
         let named = chosen
             .filter(|_| jvm)
+            .filter(|args| constant_prefix(args, start, constants).is_none())
             .and_then(|args| annotation_path_with(args, true))
             .unwrap_or_else(|| prefix.clone());
         out.push(ViewRef {
@@ -1314,6 +1485,45 @@ fn class_prefix_and_clients(
             site_line: name.start_position().row as u32 + 1,
             site_byte: name.start_byte() as u32,
             detail: format!("class={class_name}"),
+        });
+    } else if anns
+        .iter()
+        .any(|(a, _)| a == "ApiController" || a == "RestController")
+        || class_name.ends_with("Controller")
+    {
+        let own: Vec<&str> = anns
+            .iter()
+            .map(|(a, _)| a.as_str())
+            .filter(|a| !HTTP_PREFIX_ANNOTATIONS.contains(a))
+            .collect();
+        if !own.is_empty() && matches!(language, "csharp" | "java" | "kotlin") {
+            out.push(ViewRef {
+                kind: PREFIX_USE_KIND.into(),
+                name: own.join(","),
+                site_line: name.start_position().row as u32 + 1,
+                site_byte: name.start_byte() as u32,
+                detail: format!("class={class_name}"),
+            });
+        }
+    }
+    if let Some(p) =
+        attribute_prefix(language, class, src, &class_name, header, constants).or_else(
+            || {
+                // `@RequestMapping("/api") public @interface ApiV1 {}`.
+                (class.kind() == "annotation_type_declaration" && !prefix.is_empty())
+                    .then(|| prefix.clone())
+            },
+        )
+    {
+        out.push(ViewRef {
+            kind: PREFIX_ATTRIBUTE_KIND.into(),
+            name: p,
+            site_line: name.start_position().row as u32 + 1,
+            site_byte: name.start_byte() as u32,
+            detail: format!(
+                "class={}",
+                class_name.strip_suffix("Attribute").unwrap_or(&class_name)
+            ),
         });
     }
     if jvm && let Some(body) = body {
@@ -1452,23 +1662,27 @@ pub const MOUNT_KIND: &str = "http-mount";
 
 static MOUNT_CALL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*(use|Use|Group|group|MapGroup|Route|route|Mount|mount|Party|scope|Scope|namespace|Namespace|Prefix|prefix)\s*\("#,
+        r#"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*(use|Use|Group|group|MapGroup|Route|route|Mount|mount|PathPrefix|Party|scope|Scope|namespace|Namespace|Prefix|prefix)\s*\("#,
     )
     .unwrap()
 });
-/// Laravel: `Route::prefix('api')->middleware(…)->group(…)` and
-/// `Route::group(['prefix' => 'api'], …)`; the prefix written without its
-/// leading `/`.
-static PHP_PREFIX_GROUP: LazyLock<Regex> = LazyLock::new(|| {
+/// A mount whose path starts at a name (`app.use(BASE + '/x', r)`).
+static COMPUTED_MOUNT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"prefix\(\s*['"]/?([^'"\s$]*)['"]\s*\)(?:\s*->\s*\w+\s*\([^()]*\))*\s*->\s*group\s*\("#,
+        r"\.\s*(?:use|Use|Group|group|MapGroup|Route|route|Mount|mount|PathPrefix|Party)\s*\(\s*[A-Za-z_$`]",
     )
     .unwrap()
 });
-static PHP_GROUP_ARRAY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"::group\(\s*\[[^\]]*['"]prefix['"]\s*=>\s*['"]/?([^'"\s$]*)['"]"#)
-        .unwrap()
-});
+/// Laravel: `Route::prefix('api')->middleware(…)->group(…)`.
+static PHP_PREFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bprefix\s*\(").unwrap());
+/// Laravel: `Route::group(['middleware' => […], 'prefix' => 'api'], …)`.
+static PHP_GROUP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"::group\s*\(").unwrap());
+static PHP_PREFIX_KEY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"^\s*['"]prefix['"]\s*=>"#).unwrap());
+static PHP_CHAINED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*->\s*(\w+)\s*\(").unwrap());
 /// A group handed a routes file (`->group(base_path('routes/api.php'))`).
 static PHP_GROUP_FILE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"^\s*(?:base_path\(\s*)?['"]([^'"]+\.php)['"]"#).unwrap()
@@ -1480,42 +1694,29 @@ static PY_PREFIXED_ROUTER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^[ \t]*([A-Za-z_]\w*)\s*(?::\s*[\w.\[\]]+\s*)?=\s*(?:[\w.]*\.)?(?:APIRouter|Blueprint|Router)\s*\(")
         .unwrap()
 });
-static NEST_GLOBAL_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"\.setGlobalPrefix\(\s*['"`]/?([^'"`\s]+?)/?['"`]"#).unwrap()
-});
+static NEST_GLOBAL_PREFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\.setGlobalPrefix\s*\(").unwrap());
 static NEST_URI_VERSION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"\.enableVersioning\(\s*\{[^}]*?defaultVersion\s*:\s*['"`](\w+)['"`]"#)
         .unwrap()
 });
-/// A module-level string constant: `NAME = "/x"` or `NAME: str = "/x"`.
-static PY_STR_CONST: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?m)^([A-Za-z_]\w*)\s*(?::\s*\w+\s*)?=\s*["'](/[^"'\s{}]*)["']\s*$"#)
-        .unwrap()
-});
-static PY_PREFIX_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(?:url_)?prefix\s*=\s*([A-Za-z_]\w*)\s*(?:[,)]|$)").unwrap()
-});
+static PY_PREFIX_KW: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*(?:url_)?prefix\s*=[^=]").unwrap());
 
-/// The `prefix=`/`url_prefix=` an argument list writes: a literal path,
-/// or the name of a string constant the file assigns once at module level.
-fn py_prefix(whole: &str, args: &str) -> Option<String> {
-    if let Some(p) = PY_PREFIX_KW.captures(args) {
-        return Some(p[1].to_string());
+/// The `prefix=`/`url_prefix=` an argument list writes at byte `at`.
+fn py_prefix(args: &str, at: usize, constants: &Constants<'_>) -> Option<MountPath> {
+    let arg = split_top(args, ',')
+        .into_iter()
+        .find(|a| PY_PREFIX_KW.is_match(a))?;
+    let value = arg[arg.find('=')? + 1..].trim();
+    if matches!(value, "None" | "\"\"" | "''") {
+        return None;
     }
-    let name = PY_PREFIX_NAME.captures(args)?;
-    let mut values = PY_STR_CONST
-        .captures_iter(whole)
-        .filter(|c| c[1] == name[1])
-        .map(|c| c[2].to_string());
-    let v = values.next()?;
-    values.next().is_none().then_some(v)
+    MountPath::read(value, at, constants)
 }
 
 static PY_INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\.\s*(?:include_router|register_blueprint)\s*\(").unwrap()
-});
-static PY_PREFIX_KW: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"\b(?:url_)?prefix\s*=\s*["'](/[^"'\s{}]*)["']"#).unwrap()
 });
 static ASSIGNED_TO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -1523,13 +1724,13 @@ static ASSIGNED_TO: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-static IDENT: LazyLock<Regex> =
+pub(crate) static IDENT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$").unwrap());
 
 /// Lines (1-based) of `src[from..]` where `name.<member>(` is written,
 /// stopping at the next reassignment of `name` when `from` follows its
 /// binding.
-fn uses_of(whole: &str, from: usize, name: &str) -> Vec<u32> {
+pub(crate) fn uses_of(whole: &str, from: usize, name: &str) -> Vec<u32> {
     let Ok(use_re) = Regex::new(&format!(
         r"(?:^|[^\w$.]){}\s*\.\s*[\w$]+\s*\(",
         regex::escape(name)
@@ -1601,11 +1802,11 @@ fn decorated_lines(whole: &str, lines: Vec<u32>) -> Vec<u32> {
     out.dedup();
     out
 }
-fn line_at(whole: &str, byte: usize) -> u32 {
+pub(crate) fn line_at(whole: &str, byte: usize) -> u32 {
     whole[..byte.min(whole.len())].matches('\n').count() as u32 + 1
 }
 
-fn is_closure_text(args: &str) -> bool {
+pub(crate) fn is_closure_text(args: &str) -> bool {
     ["func(", "func (", "function", "=>", "lambda", "->", " do"]
         .iter()
         .any(|t| args.contains(t))
@@ -1618,28 +1819,37 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
         return;
     };
     let mut out = Vec::new();
+    let constants = Constants::new(language, whole, &facts.locals);
     // Block scopes and includes, whose paths need not start with `/`.
     match language {
         "ruby" | "elixir" if whole.contains("scope") || whole.contains("namespace") => {
-            block_scopes(language, whole, &mut out);
+            block_scopes(language, whole, &constants, &mut out);
         }
-        "python" if whole.contains("include") => django_includes(whole, &mut out),
+        "python" if whole.contains("include") => {
+            django_includes(whole, &constants, &mut out);
+        }
+        "rust" => http_mounts::rust(whole, &constants, &mut out),
+        "kotlin" => http_mounts::kotlin(whole, &constants, &mut out),
         _ => {}
     }
-    if matches!(language, "javascript" | "typescript") && whole.contains("prefix") {
-        register_prefixes(whole, &mut out);
+    if matches!(language, "javascript" | "typescript") {
+        if whole.contains("prefix") {
+            http_mounts::registered(whole, &constants, &mut out);
+        }
+        if facts.imports.iter().any(|i| i.path.contains("koa-mount")) {
+            http_mounts::koa_mount(whole, &constants, &mut out);
+        }
     }
     if !whole.contains("(\"/")
         && !whole.contains("('/")
         && !whole.contains("(`/")
         && !whole.contains("prefix")
         && !whole.contains("GlobalPrefix")
+        && !COMPUTED_MOUNT.is_match(whole)
     {
         facts.view_refs.extend(out);
         return;
     }
-    let mut vars: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
     // (start, receiver, path, `(` offset)
     let mut calls: Vec<(usize, String, String, usize)> = Vec::new();
     for c in MOUNT_CALL.captures_iter(whole) {
@@ -1652,33 +1862,26 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
             all.end() - 1,
         ));
     }
-    for c in PHP_PREFIX_GROUP.captures_iter(whole) {
-        let all = c.get(0).expect("match");
-        let prefix = format!("/{}", &c[1]);
-        let open = all.end() - 1;
-        php_group(whole, all.start(), &prefix, open, &mut out);
+    if language == "php" {
+        php_groups(whole, &constants, &mut out);
     }
-    for c in PHP_GROUP_ARRAY.captures_iter(whole) {
-        let all = c.get(0).expect("match");
-        let prefix = format!("/{}", &c[1]);
-        let open = all.start() + whole[all.start()..].find('(').unwrap_or(0);
-        php_group(whole, all.start(), &prefix, open, &mut out);
-    }
-    let mut py_routers: std::collections::BTreeMap<String, String> = Default::default();
+    let mut py_routers: std::collections::BTreeSet<String> = Default::default();
     for m in PY_PREFIXED_ROUTER.captures_iter(whole) {
         let all = m.get(0).expect("match");
         let open = all.end() - 1;
         let Some(close) = matching_close(whole, open) else {
             continue;
         };
-        let Some(prefix) = py_prefix(whole, &whole[open + 1..close]) else {
+        let Some(prefix) = py_prefix(&whole[open + 1..close], open, &constants) else {
             continue;
         };
         let var = m[1].to_string();
         let lines = uses_of(whole, close, &var);
         let start = m.get(1).expect("name").start();
-        out.push(mount_ref(whole, start, &prefix, None, &lines, None));
-        py_routers.insert(var, prefix);
+        let mut r = mount_ref(whole, start, "", None, &lines, None);
+        r.detail.push_str(&format!("\nvar={var}"));
+        out.push(prefix.mark(r));
+        py_routers.insert(var);
     }
     // `app.include_router(r, prefix="/x")`, and `outer.include_router(r)`
     // where `outer` is a router of this file built with its own prefix.
@@ -1692,12 +1895,8 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
             .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
             .next()
             .unwrap_or("");
-        let own = py_prefix(whole, args).unwrap_or_default();
-        let prefix = match py_routers.get(receiver) {
-            Some(outer) => join_paths(outer, &own),
-            None => own,
-        };
-        if prefix.is_empty() {
+        let own = py_prefix(args, open, &constants).unwrap_or_default();
+        if own == MountPath::default() && !py_routers.contains(receiver) {
             continue;
         }
         let first = split_top(args, ',').first().map(|s| s.trim()).unwrap_or("");
@@ -1706,18 +1905,19 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
         }
         let head = first.split('.').next().unwrap_or(first);
         let lines = uses_of(whole, 0, head);
-        out.push(mount_ref(
-            whole,
-            m.start(),
-            &prefix,
-            None,
-            &lines,
-            Some(first),
-        ));
+        let mut r = mount_ref(whole, m.start(), "", None, &lines, Some(first));
+        r.detail.push_str(&format!("\non={receiver}"));
+        out.push(own.mark(r));
     }
-    if let Some(g) = NEST_GLOBAL_PREFIX.captures(whole) {
-        let all = g.get(0).expect("match");
-        let mut prefix = format!("/{}", &g[1]);
+    if let Some(all) = NEST_GLOBAL_PREFIX.find(whole)
+        && let Some(close) = matching_close(whole, all.end() - 1)
+        && let p =
+            constants.path(split_top(&whole[all.end()..close], ',')[0], all.start())
+        && !p.open
+        && !p.text.trim_matches('/').is_empty()
+        && !p.text.contains(char::is_whitespace)
+    {
+        let mut prefix = format!("/{}", p.text.trim_matches('/'));
         if let Some(v) = NEST_URI_VERSION.captures(whole)
             && whole[v.get(0).expect("match").start()..].contains("VersioningType.URI")
         {
@@ -1740,65 +1940,63 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
         let var = ASSIGNED_TO
             .captures(&whole[line_start..start])
             .map(|c| c[1].to_string());
-        // The first argument a literal path, or (for a group verb) a
-        // computed one, whose routes then have no path the linker knows.
-        let Some(path) = literal_path(parts.first().copied().unwrap_or("")) else {
-            let first = parts.first().map_or("", |a| a.trim());
-            // A computed path: a name or call, never a number or other
-            // literal (`m.group(1)`, `m.group("name")` read a regex match).
-            let computed_arg = first
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$');
-            if GROUP_VERBS.contains(&verb.as_str()) && computed_arg {
-                if closure {
-                    let end = line_at(whole, close);
-                    let mut r = mount_ref(whole, start, "", Some(end), &[], None);
-                    r.detail.push_str("\ncomputed=1");
-                    out.push(r);
-                } else if let Some(var) = var {
-                    // Only the lines registering a route through it.
-                    let lines: Vec<u32> = uses_of(whole, close, &var)
-                        .into_iter()
-                        .filter(|l| registers_route(whole, *l, &var))
-                        .collect();
-                    if lines.is_empty() {
-                        continue;
-                    }
-                    let mut r = mount_ref(whole, start, "", None, &lines, None);
-                    r.detail.push_str("\ncomputed=1");
-                    out.push(r);
-                }
-            }
+        // The first argument a path the file writes, or (for a group verb)
+        // one computed whole, whose routes have no path the linker knows.
+        let first = parts.first().map_or("", |a| a.trim());
+        let group = GROUP_VERBS.contains(&verb.as_str());
+        let Some(path) = MountPath::read(first, start, &constants) else {
             continue;
         };
-        let prefix = match vars.get(&recv) {
-            Some(p) => join_paths(p, &path),
-            None => path.clone(),
+        let unknown = path.open && path.text.is_empty();
+        // A mount names its path with a constant, never a call.
+        if unknown && !group && path.name.is_none() {
+            continue;
+        }
+        let mark = |r: ViewRef| {
+            let mut r = path.mark(r);
+            r.detail.push_str(&format!("\non={recv}"));
+            if unknown {
+                r.detail.push_str("\ncomputed=1");
+            }
+            r
         };
         if closure {
+            if unknown && !group {
+                continue;
+            }
             let end = line_at(whole, close);
-            out.push(mount_ref(whole, start, &prefix, Some(end), &[], None));
+            out.push(mark(mount_ref(whole, start, "", Some(end), &[], None)));
             continue;
         }
         if let Some(var) = var {
-            let lines = uses_of(whole, close, &var);
-            vars.insert(var, prefix.clone());
-            out.push(mount_ref(whole, start, &prefix, None, &lines, None));
+            if unknown && !group {
+                continue;
+            }
+            let mut lines = uses_of(whole, close, &var);
+            if unknown {
+                // Only the lines registering a route through it.
+                lines.retain(|l| registers_route(whole, *l, &var));
+                if lines.is_empty() {
+                    continue;
+                }
+            }
+            let mut r = mark(mount_ref(whole, start, "", None, &lines, None));
+            r.detail.push_str(&format!("\nvar={var}"));
+            out.push(r);
             continue;
         }
-        let arg = parts.get(1).map(|s| s.trim()).unwrap_or("");
-        if parts.len() == 2 && IDENT.is_match(arg) {
-            let head = arg.split('.').next().unwrap_or(arg);
-            let lines = uses_of(whole, 0, head);
-            out.push(mount_ref(whole, start, &prefix, None, &lines, Some(arg)));
-        } else if parts.len() == 2
-            && let Some(module) = required_module(arg)
-        {
-            // `app.use('/api', require('./routes/api'))`.
-            let mut r = mount_ref(whole, start, &prefix, None, &[], None);
-            r.detail = format!("module={module}");
-            out.push(r);
+        // The router is the last argument: middleware sits before it, and
+        // Koa's `r.allowedMethods()` after.
+        let Some(arg) = parts
+            .iter()
+            .skip(1)
+            .map(|a| a.trim())
+            .rfind(|a| !a.is_empty() && !a.ends_with(".allowedMethods()"))
+        else {
+            continue;
+        };
+        if let Some(r) = http_mounts::mounted(whole, start, arg) {
+            out.push(mark(r));
         }
     }
     facts.view_refs.extend(out);
@@ -1806,8 +2004,13 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
 
 /// The relative module an argument loads in place: `require('./x')`,
 /// `import('./x')`, nothing else.
-fn required_module(arg: &str) -> Option<String> {
+pub(crate) fn required_module(arg: &str) -> Option<String> {
     let a = arg.trim();
+    // `require('./x').default`, `require('./x').router`.
+    let a = match a.rsplit_once(").") {
+        Some((head, member)) if IDENT.is_match(member) => &a[..head.len() + 1],
+        _ => a,
+    };
     let rest = a
         .strip_prefix("require")
         .or_else(|| a.strip_prefix("import"))?
@@ -1851,7 +2054,12 @@ static PATH_OPTION: LazyLock<Regex> = LazyLock::new(|| {
 /// `path:` option, else the first argument (a string, or a symbol read as
 /// its name); a scope naming only a module or a name prefix (`scope
 /// module: :v1`) adds no path. A Rails namespace's symbol is its path.
-fn block_scopes(language: &str, whole: &str, out: &mut Vec<ViewRef>) {
+fn block_scopes(
+    language: &str,
+    whole: &str,
+    constants: &Constants<'_>,
+    out: &mut Vec<ViewRef>,
+) {
     let lines: Vec<&str> = whole.lines().collect();
     for c in BLOCK_SCOPE.captures_iter(whole) {
         let verb = &c[2];
@@ -1874,14 +2082,41 @@ fn block_scopes(language: &str, whole: &str, out: &mut Vec<ViewRef>) {
         } else {
             literal_text(first)
         };
-        let Some(path) = path else { continue };
-        // An optional segment (`scope "(:locale)"`) is served with and
-        // without it; a computed one is unknown.
-        if path.contains(['(', ')', ' ']) || path.contains("#{") {
-            continue;
-        }
-        let path = format!("/{}", path.trim_matches('/'));
-        if path == "/" {
+        // A computed path (`scope "/#{x}/y"`, `scope @prefix`): what is
+        // under it has only its end known.
+        let computed = (path.is_none()
+            && first.starts_with(['"', '@'])
+            && !PATH_OPTION.is_match(args))
+        .then(|| MountPath::read_relative(first, 0, constants))
+        .flatten();
+        let path = match computed {
+            Some(p) if p.open => p,
+            Some(p) => MountPath {
+                text: format!("/{}", p.text.trim_matches('/')),
+                ..p
+            },
+            None => {
+                let Some(path) = path else { continue };
+                // Rails' optional segment (`scope "(:locale)"`): the routes
+                // are served with and without it.
+                let optional = path
+                    .trim_matches('/')
+                    .strip_prefix('(')
+                    .and_then(|p| p.strip_suffix(')'))
+                    .map(|p| p.trim_matches('/').to_string())
+                    .filter(|p| !p.is_empty());
+                let text = optional.as_deref().unwrap_or(&path);
+                if text.contains(['(', ')', ' ']) {
+                    continue;
+                }
+                MountPath {
+                    text: format!("/{}", text.trim_matches('/')),
+                    optional: optional.is_some(),
+                    ..MountPath::default()
+                }
+            }
+        };
+        if path.text == "/" {
             continue;
         }
         let indent = c.get(1).expect("indent").as_str();
@@ -1895,14 +2130,8 @@ fn block_scopes(language: &str, whole: &str, out: &mut Vec<ViewRef>) {
             })
         });
         let Some((end_idx, _)) = end else { continue };
-        out.push(mount_ref(
-            whole,
-            start + indent.len(),
-            &path,
-            Some(end_idx as u32 + 1),
-            &[],
-            None,
-        ));
+        let end = Some(end_idx as u32 + 1);
+        out.push(path.mark(mount_ref(whole, start + indent.len(), "", end, &[], None)));
     }
 }
 
@@ -1912,24 +2141,55 @@ fn block_scopes(language: &str, whole: &str, out: &mut Vec<ViewRef>) {
 /// written in place covers its lines, and a name is the router whose
 /// registrations it holds (`include(router.urls)`) or an imported urlconf
 /// module (`arg=`).
-static DJANGO_INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"\b(?:path|re_path|url)\s*\(\s*[rRuU]?(?:"([^"]*)"|'([^']*)')\s*,\s*include\s*\("#)
-        .unwrap()
-});
+static DJANGO_ROUTE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(?:path|re_path|url)\s*\(").unwrap());
 
-fn django_includes(whole: &str, out: &mut Vec<ViewRef>) {
-    for c in DJANGO_INCLUDE.captures_iter(whole) {
-        let all = c.get(0).expect("match");
-        let raw = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
-        let pat = raw.trim_start_matches('^').trim_end_matches('$');
-        if pat.contains(['(', ')', '[', ']', '?', '*', '+', '\\', '|', '{', '}', ' ']) {
+fn django_includes(whole: &str, constants: &Constants<'_>, out: &mut Vec<ViewRef>) {
+    for m in DJANGO_ROUTE.find_iter(whole) {
+        let Some(end) = matching_close(whole, m.end() - 1) else {
+            continue;
+        };
+        let args = split_top(&whole[m.end()..end], ',');
+        let Some(included) = args
+            .get(1)
+            .filter(|a| a.trim_start().starts_with("include"))
+        else {
+            continue;
+        };
+        let start = m.start();
+        let raw = args[0].trim();
+        let prefix = match raw
+            .trim_start_matches(['r', 'R', 'u', 'U'])
+            .trim_matches(|c| c == '"' || c == '\'')
+        {
+            pat if literal_text(raw.trim_start_matches(['r', 'R', 'u', 'U']))
+                .is_some() =>
+            {
+                let pat = pat.trim_start_matches('^').trim_end_matches('$');
+                if pat.contains([
+                    '(', ')', '[', ']', '?', '*', '+', '\\', '|', '{', '}', ' ',
+                ]) {
+                    continue;
+                }
+                MountPath {
+                    text: format!("/{}", pat.trim_matches('/')),
+                    ..MountPath::default()
+                }
+            }
+            _ => {
+                let Some(mut p) = MountPath::read_relative(raw, start, constants) else {
+                    continue;
+                };
+                if !p.open {
+                    p.text = format!("/{}", p.text.trim_matches('/'));
+                }
+                p
+            }
+        };
+        if prefix.text == "/" && !prefix.open {
             continue;
         }
-        let prefix = format!("/{}", pat.trim_matches('/'));
-        if prefix == "/" {
-            continue;
-        }
-        let open = all.end() - 1;
+        let open = m.end() + args[0].len() + 1 + included.find('(').unwrap_or(0);
         let Some(close) = matching_close(whole, open) else {
             continue;
         };
@@ -1939,20 +2199,13 @@ fn django_includes(whole: &str, out: &mut Vec<ViewRef>) {
         if let Some(t) = first.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
             first = split_top(t, ',').first().map_or("", |s| s.trim());
         }
-        let start = all.start();
         if first.starts_with('[') {
             let list_open = open + 1 + whole[open + 1..].find('[').unwrap_or(0);
             let Some(list_close) = matching_close(whole, list_open) else {
                 continue;
             };
-            out.push(mount_ref(
-                whole,
-                start,
-                &prefix,
-                Some(line_at(whole, list_close)),
-                &[],
-                None,
-            ));
+            let end = Some(line_at(whole, list_close));
+            out.push(prefix.mark(mount_ref(whole, start, "", end, &[], None)));
         } else if let Some(module) = literal_text(first) {
             if module.is_empty()
                 || !module
@@ -1961,121 +2214,28 @@ fn django_includes(whole: &str, out: &mut Vec<ViewRef>) {
             {
                 continue;
             }
-            let mut r = mount_ref(whole, start, &prefix, None, &[], None);
+            let mut r = mount_ref(whole, start, "", None, &[], None);
             r.detail = format!("file={}.py", module.replace('.', "/"));
-            out.push(r);
+            out.push(prefix.mark(r));
         } else if IDENT.is_match(first) {
             let head = first.split('.').next().unwrap_or(first);
             let lines = uses_of(whole, 0, head);
-            out.push(mount_ref(whole, start, &prefix, None, &lines, Some(first)));
+            out.push(prefix.mark(mount_ref(whole, start, "", None, &lines, Some(first))));
         }
     }
-}
-
-/// Fastify `app.register(plugin, { prefix: "/v1" })` and hapi
-/// `server.register(plugin, { routes: { prefix: "/v1" } })`: the plugin's
-/// routes are served under the prefix. The plugin is a name (followed
-/// through its import), a `require`/`import` of a relative module, or a
-/// function written in place.
-static REGISTER_CALL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\.\s*register\s*\(").unwrap());
-static PREFIX_OPTION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"\bprefix\s*:\s*["'`](/[^"'`$\s]*)["'`]"#).unwrap());
-
-fn register_prefixes(whole: &str, out: &mut Vec<ViewRef>) {
-    // What every `register(…)` of the file loads, prefixed or not.
-    let registered: Vec<&str> = REGISTER_CALL
-        .find_iter(whole)
-        .filter_map(|m| whole[m.end()..].split([',', ')']).next())
-        .map(str::trim)
-        .collect();
-    for m in REGISTER_CALL.find_iter(whole) {
-        let open = m.end() - 1;
-        let Some(close) = matching_close(whole, open) else {
-            continue;
-        };
-        let parts = split_top(&whole[open + 1..close], ',');
-        if parts.len() < 2 {
-            continue;
-        }
-        let Some(p) = PREFIX_OPTION
-            .captures(parts[1..].join(",").as_str())
-            .map(|c| c[1].to_string())
-        else {
-            continue;
-        };
-        let first = parts[0].trim();
-        let start = whole[..m.start()]
-            .rfind(|c: char| {
-                !(c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '.')
-            })
-            .map_or(0, |i| i + 1);
-        if is_closure_text(first) {
-            out.push(mount_ref(
-                whole,
-                start,
-                &p,
-                Some(line_at(whole, close)),
-                &[],
-                None,
-            ));
-        } else if let Some(module) = required_module(first) {
-            let mut r = mount_ref(whole, start, &p, None, &[], None);
-            r.detail = format!("module={module}");
-            out.push(r);
-        } else if IDENT.is_match(first) {
-            let head = first.split('.').next().unwrap_or(first);
-            let lines = uses_of(whole, 0, head);
-            out.push(mount_ref(whole, start, &p, None, &lines, Some(first)));
-            // A plugin function of this file, registered once: its routes
-            // are under the prefix.
-            if registered.iter().filter(|n| **n == first).count() == 1
-                && let Some((from, to)) = function_span(whole, first)
-            {
-                out.push(mount_ref(
-                    whole,
-                    from,
-                    &p,
-                    Some(line_at(whole, to)),
-                    &[],
-                    None,
-                ));
-            }
-        }
-    }
-}
-
-/// The byte span of the one JS/TS function `name` declares in the file
-/// (`async function v1(app) { … }`, `const v1 = async (app) => { … }`),
-/// through its body's closing brace.
-fn function_span(whole: &str, name: &str) -> Option<(usize, usize)> {
-    let name = regex::escape(name);
-    let decl = Regex::new(&format!(
-        r"(?m)^\s*(?:export\s+(?:default\s+)?)?(?:(?:async\s+)?function\s+{name}\s*\(|(?:const|let|var)\s+{name}\s*(?::[^=\n]+)?=\s*(?:async\s*)?(?:function\b[^(\n]*)?\()"
-    ))
-    .ok()?;
-    let mut found = decl.find_iter(whole);
-    let m = found.next()?;
-    if found.next().is_some() {
-        return None;
-    }
-    let params = matching_close(whole, m.end() - 1)?;
-    // The body, past a return type or an arrow; an expression body
-    // (`=> app.get(…)`) has no brace before its first call.
-    let tail = whole.get(params + 1..)?;
-    let brace = tail.find('{')?;
-    if tail[..brace].contains([';', '(']) {
-        return None;
-    }
-    let end = matching_close(whole, params + 1 + brace)?;
-    let from = m.start() + m.as_str().len() - m.as_str().trim_start().len();
-    Some((from, end))
 }
 
 /// Verbs that open a route group, whose path, when computed, leaves the
 /// routes under it with none the linker knows.
 const GROUP_VERBS: &[&str] = &[
-    "Group", "group", "MapGroup", "Party", "Route", "Prefix", "prefix",
+    "Group",
+    "group",
+    "MapGroup",
+    "PathPrefix",
+    "Party",
+    "Route",
+    "Prefix",
+    "prefix",
 ];
 
 /// Whether line `line` (1-based) calls an HTTP route verb through `var`
@@ -2102,31 +2262,65 @@ fn registers_route(whole: &str, line: u32, var: &str) -> bool {
     })
 }
 
-/// A first argument that is one literal path (`"/api"`, `'/{node}/x'`),
-/// nothing interpolated.
-fn literal_path(arg: &str) -> Option<String> {
-    let a = arg.trim();
-    let q = a.chars().next()?;
-    if !matches!(q, '"' | '\'' | '`') || a.len() < 2 || !a.ends_with(q) {
-        return None;
+/// Laravel prefix groups: a prefix handed down a call chain
+/// ([`PHP_PREFIX`]) or in a group's options ([`PHP_GROUP`]), around a
+/// closure or a routes file.
+fn php_groups(whole: &str, constants: &Constants<'_>, out: &mut Vec<ViewRef>) {
+    // A prefix is written with or without its leading `/`.
+    let read = |expr: &str, at: usize| {
+        let mut p = MountPath::read_relative(expr, at, constants)?;
+        if !p.open {
+            p.text = format!("/{}", p.text.trim_matches('/'));
+        }
+        (p.open || p.text != "/").then_some(p)
+    };
+    for m in PHP_PREFIX.find_iter(whole) {
+        let Some(mut close) = matching_close(whole, m.end() - 1) else {
+            continue;
+        };
+        let Some(prefix) = read(&whole[m.end()..close], m.start()) else {
+            continue;
+        };
+        while let Some(c) = PHP_CHAINED.captures(&whole[close + 1..]) {
+            let open = close + c.get(0).expect("match").end();
+            if &c[1] == "group" {
+                php_group(whole, m.start(), &prefix, open, out);
+                break;
+            }
+            match matching_close(whole, open) {
+                Some(end) => close = end,
+                None => break,
+            }
+        }
     }
-    let inner = &a[1..a.len() - 1];
-    if !inner.starts_with('/')
-        || inner.contains(q)
-        || inner.contains('$')
-        || inner.contains("#{")
-        || inner.chars().any(char::is_whitespace)
-    {
-        return None;
+    for m in PHP_GROUP.find_iter(whole) {
+        let open = m.end() - 1;
+        let Some(close) = matching_close(whole, open) else {
+            continue;
+        };
+        let options = split_top(&whole[open + 1..close], ',')[0].trim();
+        let Some(options) = options
+            .strip_prefix('[')
+            .or_else(|| options.strip_prefix("array("))
+        else {
+            continue;
+        };
+        if let Some(entry) = split_top(&options[..options.len().saturating_sub(1)], ',')
+            .into_iter()
+            .find(|e| PHP_PREFIX_KEY.is_match(e))
+            && let Some((_, value)) = entry.split_once("=>")
+            && let Some(prefix) = read(value, m.start())
+        {
+            php_group(whole, m.start(), &prefix, open, out);
+        }
     }
-    Some(inner.to_string())
 }
 
 /// A Laravel prefix group: its closure, or the routes file it loads.
 fn php_group(
     whole: &str,
     start: usize,
-    prefix: &str,
+    prefix: &MountPath,
     open: usize,
     out: &mut Vec<ViewRef>,
 ) {
@@ -2134,24 +2328,21 @@ fn php_group(
         return;
     };
     let args = &whole[open + 1..close];
-    let last = split_top(args, ',').last().copied().unwrap_or("");
+    let last = split_top(args, ',')
+        .into_iter()
+        .rfind(|a| !a.trim().is_empty())
+        .unwrap_or("");
     if is_closure_text(last) {
-        out.push(mount_ref(
-            whole,
-            start,
-            prefix,
-            Some(line_at(whole, close)),
-            &[],
-            None,
-        ));
+        let end = Some(line_at(whole, close));
+        out.push(prefix.mark(mount_ref(whole, start, "", end, &[], None)));
     } else if let Some(f) = PHP_GROUP_FILE.captures(last) {
-        let mut r = mount_ref(whole, start, prefix, None, &[], None);
+        let mut r = mount_ref(whole, start, "", None, &[], None);
         r.detail = format!("file={}", &f[1]);
-        out.push(r);
+        out.push(prefix.mark(r));
     }
 }
 
-fn mount_ref(
+pub(crate) fn mount_ref(
     whole: &str,
     start: usize,
     prefix: &str,
@@ -2469,7 +2660,7 @@ mod tests {
         let src = "import requests\nBASE = 'http://h'\ndef f(i):\n    return requests.get(f\"{BASE}/items/{i}\").json()\n\ndef g(x):\n    url = BASE + \"/items\"\n    return requests.post(url, json=x)\n";
         assert_eq!(
             keys("python", src, &["requests"]),
-            vec!["GET items/{}", "POST items"]
+            vec!["GET /items/{}", "POST /items"]
         );
     }
 
@@ -2602,6 +2793,10 @@ mod tests {
             vec![
                 ("/api".to_string(), "closure_end=10".to_string()),
                 ("/v2".to_string(), "closure_end=5".to_string()),
+                (
+                    "/:locale".to_string(),
+                    "closure_end=9\noptional=1".to_string()
+                ),
             ]
         );
         let ex = "scope \"/api\", AppWeb do\n  get \"/u\", C, :u\nend\nscope \"/\", AppWeb do\nend\n";
