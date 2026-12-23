@@ -2674,9 +2674,23 @@ pub fn link_file_in(
                 // A receiver that is a type is never the candidate's own
                 // name: `new Foo()` in a class with a method named `Foo`
                 // does not call that method.
+                // On the JVM a segment further out is a package
+                // (`filter.f()` in package `query.filter`) or a class whose
+                // nested class the member is in, neither of which the
+                // receiver calls it on; but Kotlin's `C.f()` reaches a
+                // companion object, `C.Factory.f`.
+                let jvm = matches!(facts.language.as_str(), "java" | "groovy");
+                let kotlin = facts.language == "kotlin";
                 candidates.retain(|(_, d)| {
+                    if jvm {
+                        return false;
+                    }
                     let mut segs: Vec<&str> =
                         d.qualified_name.split([':', '.']).collect();
+                    if kotlin {
+                        return rh.starts_with(char::is_uppercase)
+                            && segs.iter().rev().nth(2) == Some(&rh);
+                    }
                     if rref.typed_receiver {
                         segs.pop();
                     }
