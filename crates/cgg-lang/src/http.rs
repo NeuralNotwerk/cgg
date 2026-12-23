@@ -359,7 +359,51 @@ fn request_of(
         }
         HttpMethodFrom::Chain => method_in_chain(&site.chain).unwrap_or("GET"),
     };
-    Some(call_ref(site, method, &path))
+    let mut out = call_ref(site, method, &path);
+    // `${API_BASE}/users` with the base of another file: the path alone
+    // stays the key, and the pipeline reads the base ([`BASE_FIELD`]).
+    if matches!(constants.language, "javascript" | "typescript")
+        && !path.starts_with('/')
+        && let Some(name) = base_name(site, whole)
+    {
+        out.detail.push_str(&format!("\n{BASE_FIELD}{name}"));
+    }
+    Some(out)
+}
+
+/// Detail line of a JS/TS client request naming the constant its URL
+/// starts at, which its file gives no value.
+pub const BASE_FIELD: &str = "base=";
+/// Detail line of the same request once that constant is read: the path
+/// with the base written out.
+pub const BASED_FIELD: &str = "based=";
+
+/// The name a request's URL starts with: `BASE` of `` `${BASE}/x` `` and
+/// of `cfg.BASE + "/x"`, written as an argument, a `url:` option or a
+/// variable.
+fn base_name(site: &Site, whole: &str) -> Option<String> {
+    static LEADING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:`\$\{\s*([A-Za-z_$][\w$.]*)\s*\}|([A-Za-z_$][\w$.]*)\s*\+)")
+            .unwrap()
+    });
+    let named = |v: &str| {
+        let c = LEADING.captures(v.trim())?;
+        Some(c.get(1).or(c.get(2))?.as_str().to_string())
+    };
+    site.args.iter().find_map(|a| {
+        let mut v = strip_label(a);
+        if v.starts_with('{') {
+            v = split_top(&v[URL_KEY.find(v)?.end()..], ',')[0].trim();
+        }
+        named(v).or_else(|| named(&var_template(v, site, whole)?.0))
+    })
+}
+
+/// The path a request naming `path` after a base of value `base` asks
+/// for; `None` for another service's.
+pub fn based_path(base: &str, path: &str) -> Option<String> {
+    client_path(&format!("{}/{path}", base.trim_end_matches('/')), true)
+        .filter(|p| p.starts_with('/'))
 }
 
 fn is_class_like(kind: &str) -> bool {

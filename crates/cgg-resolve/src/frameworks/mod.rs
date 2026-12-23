@@ -3405,6 +3405,41 @@ fn match_file_routes(
                 }
             }
         }
+        // An action that is a function of the module by name
+        // (`{ out: logout }`).
+        for (_, var) in router.action_objects.iter().filter(|(st, _)| *st == stem) {
+            for m in f
+                .js_objects
+                .iter()
+                .filter(|o| o.path == *var)
+                .flat_map(|o| &o.members)
+            {
+                let cgg_core::JsMemberValue::Name(local) = &m.value else {
+                    continue;
+                };
+                for id in by_file.get(&(f.file, local.as_str())).into_iter().flatten() {
+                    let Some(c) = graph.callables.get(id) else {
+                        continue;
+                    };
+                    out.push(FrameworkEntry {
+                        framework: rule.id.clone(),
+                        kind: rule.kind,
+                        shape: EntryShape::ModulePath,
+                        route: if m.name == "default" {
+                            format!("POST {route}")
+                        } else {
+                            format!("POST {route}?/{}", m.name)
+                        },
+                        target: *id,
+                        target_name: c.qualified_name.clone(),
+                        evidence: format!("{path} exports `{var}`"),
+                        file: c.file,
+                        site_line: c.start_line,
+                        node: rule.node,
+                    });
+                }
+            }
+        }
         let default_local = default_export_name(f);
         for export in exports.iter() {
             let name = if *export == "default" {
@@ -3478,7 +3513,7 @@ fn match_object_members(
     if tables.is_empty() {
         return;
     }
-    let mut wanted: BTreeMap<(FileId, u32), String> = BTreeMap::new();
+    let mut wanted: BTreeMap<(FileId, u32), (String, bool)> = BTreeMap::new();
     for f in facts.iter().filter(|f| f.language == rule.language) {
         let carries = evidence.file_carries(&rule.id, &rule.language, f.file);
         for v in &f.view_refs {
@@ -3487,6 +3522,9 @@ fn match_object_members(
             }
             let levels = object_levels(&v.detail);
             let hit = tables.iter().find_map(|m| {
+                if m.in_config.is_some_and(|name| !is_config_file(f, name)) {
+                    return None;
+                }
                 if !m.members.is_empty() && !m.members.contains(&v.name.as_str()) {
                     return None;
                 }
@@ -3501,15 +3539,16 @@ fn match_object_members(
                     (levels.get(at + 1)?, levels[at].0)
                 };
                 let placed = options.1.iter().any(|k| *k != key && m.beside.contains(k));
-                (placed || (m.evidence_suffices && carries)).then_some(key)
+                (placed || m.in_config.is_some() || (m.evidence_suffices && carries))
+                    .then_some((key, m.in_config.is_some()))
             });
-            if let Some(key) = hit {
+            if let Some((key, config)) = hit {
                 let evidence = if key == v.name {
                     format!("`{key}` of an options object")
                 } else {
                     format!("`{}` under `{key}` of an options object", v.name)
                 };
-                wanted.insert((f.file, v.site_byte), evidence);
+                wanted.insert((f.file, v.site_byte), (evidence, config));
             }
         }
     }
@@ -3520,12 +3559,16 @@ fn match_object_members(
         if node.synthetic || node.language != rule.language {
             continue;
         }
-        let Some(evidence) = wanted.get(&(node.file, node.start_byte)) else {
+        let Some((evidence, config)) = wanted.get(&(node.file, node.start_byte)) else {
             continue;
         };
         out.push(FrameworkEntry {
             framework: rule.id.clone(),
-            kind: rule.kind,
+            kind: if *config {
+                TrustKind::Lifecycle
+            } else {
+                rule.kind
+            },
             shape: EntryShape::BaseType,
             route: String::new(),
             target: *id,
@@ -3533,9 +3576,34 @@ fn match_object_members(
             evidence: evidence.clone(),
             file: node.file,
             site_line: node.start_line,
-            node: rule.node,
+            node: rule.node && !config,
         });
     }
+}
+
+/// Whether `f` is the configuration file `name` (`remix.config` for
+/// `remix.config.js`).
+fn is_config_file(f: &FileFacts, name: &str) -> bool {
+    f.path.file_stem().and_then(|s| s.to_str()) == Some(name)
+}
+
+/// Whether the `resource(…)` call handing over `r` serves `action`, by the
+/// `only`, `except` and `apiOnly` chained on it.
+fn serves_action(f: &FileFacts, r: &cgg_core::RefRecord, action: &str) -> bool {
+    f.view_refs
+        .iter()
+        .filter(|v| {
+            v.kind == cgg_lang::RESOURCE_ACTIONS_KIND && v.site_byte <= r.site_byte
+        })
+        .filter(|v| {
+            let end = v.detail.lines().next().and_then(|l| l.parse().ok());
+            end.is_some_and(|end: u32| r.site_byte < end)
+        })
+        .all(|v| match v.name.as_str() {
+            "only" => v.detail.lines().skip(1).any(|a| a == action),
+            "except" => v.detail.lines().skip(1).all(|a| a != action),
+            _ => !rules::RESOURCE_FORM_ACTIONS.contains(&action),
+        })
 }
 
 /// The local name of a JS/TS module's default export, from its export
@@ -3791,6 +3859,73 @@ struct RegistrarIndex<'a> {
     /// The registrar calls registrar wrappers make on behalf of their
     /// callers ([`WrapperOrigins`]).
     origins: WrapperOrigins<'a>,
+    /// The router variables of JS/TS files.
+    routers: JsRouters,
+}
+
+/// The router variables of each JS/TS file (`cgg_lang::js_routers`), with
+/// the bindings that tell two of one name apart.
+#[derive(Default)]
+struct JsRouters(HashMap<FileId, (Vec<JsRouter>, crate::scope::FileLocals)>);
+
+struct JsRouter {
+    name: String,
+    at: u32,
+    id: String,
+    param: bool,
+}
+
+impl JsRouters {
+    /// The files of `language`; a wrapper's registrar may be in a file of
+    /// the other JS language.
+    fn build(facts: &[FileFacts], language: &str) -> Self {
+        if twin_language(language).is_none() {
+            return Self::default();
+        }
+        let read = |f: &FileFacts| {
+            let routers: Vec<JsRouter> = f
+                .view_refs
+                .iter()
+                .filter(|v| v.kind == cgg_lang::js_routers::JS_ROUTER_KIND)
+                .map(|v| {
+                    let mut lines = v.detail.lines();
+                    JsRouter {
+                        name: v.name.clone(),
+                        at: v.site_byte,
+                        id: lines.next().unwrap_or("").to_string(),
+                        param: lines.next().is_some(),
+                    }
+                })
+                .collect();
+            (!routers.is_empty())
+                .then(|| (f.file, (routers, crate::scope::FileLocals::build(f))))
+        };
+        Self(facts.par_iter().filter_map(read).collect())
+    }
+
+    /// The rule whose router the registrar call of `r` is written through.
+    fn of(&self, f: &FileFacts, r: &cgg_core::RefRecord) -> Option<&str> {
+        let (routers, locals) = self.0.get(&f.file)?;
+        let head = receiver_head(&r.context);
+        if head.is_empty() {
+            return None;
+        }
+        let scope = locals.binding_decl_at(head, r.site_byte);
+        let mut ids = routers
+            .iter()
+            .filter(|v| v.name == head)
+            .filter(|v| match &scope {
+                // Declared there, a parameter of it, or assigned to it.
+                Some(b) => {
+                    v.at == b.decl
+                        || locals.binding_at(head, v.at) == Some((b.start, b.end))
+                }
+                None => !v.param && !locals.binds(head, v.at),
+            })
+            .map(|v| v.id.as_str());
+        let first = ids.next()?;
+        ids.all(|id| id == first).then_some(first)
+    }
 }
 
 /// Whether the local holding handler value `r` was set from a call of
@@ -4135,6 +4270,7 @@ impl<'a> RegistrarIndex<'a> {
             by_verb,
             held_by_locals,
             origins,
+            routers: JsRouters::build(facts, language),
         }
     }
 
@@ -6448,6 +6584,11 @@ fn foreign_receiver(
     if head.is_empty() {
         return false;
     }
+    binds_from(f, head, modules)
+}
+
+/// Whether an import from one of `modules` binds the name `head` in `f`.
+fn binds_from(f: &FileFacts, head: &str, modules: &[&str]) -> bool {
     f.imports.iter().any(|i| {
         modules.contains(&i.path.as_str())
             && i.alias.split(',').any(|n| {
@@ -6993,6 +7134,28 @@ fn match_registrars(
         {
             continue;
         }
+        // Of the JS/TS routers sharing their verbs, the one whose module
+        // built the receiver.
+        let router = regs.routers.of(gf, gr);
+        if router.is_some_and(|r| {
+            r != rule.id
+                && rules::JS_ROUTER_MODULES
+                    .iter()
+                    .any(|(_, id)| *id == rule.id)
+        }) {
+            continue;
+        }
+        let not_from = rules::bare_registrar_is_not_from(&rule.id, &rule.language);
+        if !not_from.is_empty() && binds_from(gf, &gr.context, not_from) {
+            continue;
+        }
+        let own_router = router.is_some_and(|r| r == rule.id);
+        if !own_router
+            && rules::verbs_need_own_router(&rule.id, &rule.language)
+            && !names_receiver(rule, &r.context)
+        {
+            continue;
+        }
         // A package-function registrar (`lambda.Start`) is the rule's only
         // through the rule's own import.
         if rules::registrars_through_own_import_only(&rule.id, &rule.language)
@@ -7326,6 +7489,7 @@ fn match_registrars(
             if AMBIGUOUS_VERBS.iter().any(|v| v.eq_ignore_ascii_case(verb))
                 && r.route.is_empty()
                 && !receiverless
+                && !own_router
                 && !names_receiver(rule, &r.context)
                 && !(rules::routeless_in_framework_files(&rule.id, &rule.language)
                     && carries
@@ -7560,7 +7724,7 @@ fn match_registrars(
                 let named = rule.methods.iter().map(String::as_str);
                 let named = named
                     .chain(constructed.iter().copied())
-                    .chain(actions.iter().copied())
+                    .chain(actions.iter().copied().filter(|a| serves_action(f, r, a)))
                     .map(|m| (m, None));
                 for (m, member) in
                     public.iter().map(|(m, id)| (*m, Some(*id))).chain(named)
@@ -8058,9 +8222,23 @@ fn resolve_module_path(graph: &Graph, from: FileId, raw: &str) -> Option<FileId>
     }
 
     let has_ext = norm.extension().is_some();
+    // The compiled name of a TypeScript module (`./w.js` of `w.ts`).
+    let source = norm
+        .extension()
+        .and_then(|e| match e.to_str()? {
+            "js" => Some("ts"),
+            "mjs" => Some("mts"),
+            "cjs" => Some("cts"),
+            _ => None,
+        })
+        .map(|e| norm.with_extension(e));
+    let mut compiled = None;
     for f in graph.files.values() {
         if f.path == norm {
             return Some(f.id);
+        }
+        if source.as_ref() == Some(&f.path) {
+            compiled = Some(f.id);
         }
         if !has_ext {
             for ext in ["js", "mjs", "cjs", "ts", "tsx", "py", "rb"] {
@@ -8070,7 +8248,7 @@ fn resolve_module_path(graph: &Graph, from: FileId, raw: &str) -> Option<FileId>
             }
         }
     }
-    None
+    compiled
 }
 
 /// A visibility keyword that is itself the trust boundary.

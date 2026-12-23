@@ -21,6 +21,7 @@
 //! explicit that the resolver ordering is load-bearing; a second copy of
 //! it would drift from this one silently.
 
+mod auto_imports;
 pub mod cli;
 pub mod emit;
 // Public: a library caller naming `--rollup-by` needs to name a
@@ -932,6 +933,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     // Route mounts and groups, joined to the routes under them.
                     if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
                         cgg_lang::http::collect_mounts(lang, &bytes, &mut f);
+                        if matches!(lang, "javascript" | "typescript") {
+                            cgg_lang::js_routers::collect(&bytes, &mut f);
+                        }
                     }
                     // Calls that send SQL to a database
                     // (`cgg_lang::sql_text`): labels in the default
@@ -1018,6 +1022,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             })
             .collect();
         route_constants::settle(&mut all);
+        auto_imports::settle(&mut all);
     }
 
     // A C-family prototype and its out-of-line body are one function.
@@ -4668,7 +4673,7 @@ fn nested_callable(
 fn synthesize_entry_nodes(
     graph: &mut Graph,
     entries: &[cgg_core::frameworks::FrameworkEntry],
-    full_routes: &[Option<String>],
+    full_routes: &[Vec<String>],
     stable_ids: &mut StableIds,
 ) {
     use cgg_core::frameworks::FRAMEWORK_ENTRY_SENTINEL;
@@ -4685,75 +4690,92 @@ fn synthesize_entry_nodes(
         if !entry.node {
             continue;
         }
-        // Named by the whole path where the tree states it
-        // (`frameworks::http::full_routes`).
-        let qn = match full_routes.get(i).cloned().flatten() {
-            Some(route) => cgg_core::frameworks::FrameworkEntry {
-                route,
-                ..entry.clone()
-            }
-            .node_name(),
-            None => entry.node_name(),
+        // Named by the whole path where the tree states it, once for each
+        // place a router is mounted (`frameworks::http::full_routes`).
+        let names: Vec<String> = match full_routes.get(i) {
+            Some(routes) if !routes.is_empty() => routes
+                .iter()
+                .map(|route| {
+                    cgg_core::frameworks::FrameworkEntry {
+                        route: route.clone(),
+                        ..entry.clone()
+                    }
+                    .node_name()
+                })
+                .collect(),
+            _ => vec![entry.node_name()],
         };
-        let node_id = if let Some(&id) = node_ids.get(&qn) {
-            id
-        } else {
-            let file_id = *sentinel.get_or_insert_with(|| {
-                let fid = stable_ids.file(FRAMEWORK_ENTRY_SENTINEL);
-                graph.add_file(sentinel_file(
-                    fid,
-                    FRAMEWORK_ENTRY_SENTINEL,
-                    "framework-entry",
-                ))
-            });
-            let language = graph
-                .callables
-                .get(&entry.target)
-                .map(|c| c.language.clone())
-                .unwrap_or_default();
-            // Synthetic and deduped by qualified name just above.
-            let id =
-                stable_ids.callable(&language, FRAMEWORK_ENTRY_SENTINEL, None, &qn, "");
-            let simple = qn.rsplit("::").next().unwrap_or(&qn).to_string();
-            graph.add_callable(CallableNode {
-                id,
-                qualified_name: qn.clone(),
-                simple_name: simple,
-                kind: CallableKind::Function,
-                language,
-                file: file_id,
-                start_line: 0,
-                end_line: 0,
-                start_byte: 0,
-                end_byte: 0,
-                signature_hint: String::new(),
-                visibility: String::new(),
-                // The evidence rides on the node so a reader who has only
-                // the graph can still see which marker produced it.
-                attributes: vec!["framework-entry".to_string(), entry.evidence.clone()],
-                synthetic: true,
-                trait_impl_target: None,
-                framework_entry: Some(entry.kind),
-                ..Default::default()
-            });
-            node_ids.insert(qn, id);
-            id
-        };
-        edges.push(CallEdge {
-            src: node_id,
-            dst: entry.target,
-            site_line: entry.site_line,
-            site_byte: 0,
-            confidence: Confidence::Low,
-            via: Via::FrameworkEntry(entry.framework.clone()),
-            resolver: if entry.shape == cgg_core::frameworks::EntryShape::HandlerFactory {
-                factory_resolver.clone()
+        for qn in names {
+            let node_id = if let Some(&id) = node_ids.get(&qn) {
+                id
             } else {
-                resolver.clone()
-            },
-            weight: 1,
-            uncertain: None,
-        });
+                let file_id = *sentinel.get_or_insert_with(|| {
+                    let fid = stable_ids.file(FRAMEWORK_ENTRY_SENTINEL);
+                    graph.add_file(sentinel_file(
+                        fid,
+                        FRAMEWORK_ENTRY_SENTINEL,
+                        "framework-entry",
+                    ))
+                });
+                let language = graph
+                    .callables
+                    .get(&entry.target)
+                    .map(|c| c.language.clone())
+                    .unwrap_or_default();
+                // Synthetic and deduped by qualified name just above.
+                let id = stable_ids.callable(
+                    &language,
+                    FRAMEWORK_ENTRY_SENTINEL,
+                    None,
+                    &qn,
+                    "",
+                );
+                let simple = qn.rsplit("::").next().unwrap_or(&qn).to_string();
+                graph.add_callable(CallableNode {
+                    id,
+                    qualified_name: qn.clone(),
+                    simple_name: simple,
+                    kind: CallableKind::Function,
+                    language,
+                    file: file_id,
+                    start_line: 0,
+                    end_line: 0,
+                    start_byte: 0,
+                    end_byte: 0,
+                    signature_hint: String::new(),
+                    visibility: String::new(),
+                    // The evidence rides on the node so a reader who has only
+                    // the graph can still see which marker produced it.
+                    attributes: vec![
+                        "framework-entry".to_string(),
+                        entry.evidence.clone(),
+                    ],
+                    synthetic: true,
+                    trait_impl_target: None,
+                    framework_entry: Some(entry.kind),
+                    ..Default::default()
+                });
+                node_ids.insert(qn, id);
+                id
+            };
+            edges.push(CallEdge {
+                src: node_id,
+                dst: entry.target,
+                site_line: entry.site_line,
+                site_byte: 0,
+                confidence: Confidence::Low,
+                via: Via::FrameworkEntry(entry.framework.clone()),
+                resolver: if entry.shape
+                    == cgg_core::frameworks::EntryShape::HandlerFactory
+                {
+                    factory_resolver.clone()
+                } else {
+                    resolver.clone()
+                },
+                weight: 1,
+                uncertain: None,
+            });
+        }
     }
     for e in edges {
         graph.add_edge(e);

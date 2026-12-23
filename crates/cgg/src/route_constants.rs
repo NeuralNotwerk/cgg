@@ -1,6 +1,7 @@
 //! Routes a registration names through a constant of another file:
 //! `r.GET(routes.Users, h)`, `app.get(USERS, h)` with `USERS` imported;
-//! and the prefix a mount is written with (`app.use(API + "/x", r)`).
+//! the prefix a mount is written with (`app.use(API + "/x", r)`); and the
+//! base of a JS/TS client's URL (`` fetch(`${API}/users`) ``).
 //!
 //! The extractor reads one file, so it records the constant's name at the
 //! call ([`cgg_lang::ROUTE_CONSTANT_KIND`]); [`settle`] finds the files
@@ -194,6 +195,20 @@ fn mount_constant(v: &cgg_core::facts::ViewRef) -> Option<(&str, &str)> {
     Some((of("constant=")?, of("tail=").unwrap_or("")))
 }
 
+/// The constant a JS/TS client request's URL starts at, and the path after
+/// it, when this file gives the constant no value.
+fn client_base(f: &FileFacts, v: &cgg_core::facts::ViewRef) -> Option<(String, String)> {
+    if v.kind != cgg_lang::channels::CALL_KIND || family(&f.language) != "javascript" {
+        return None;
+    }
+    let name = v
+        .detail
+        .lines()
+        .find_map(|l| l.strip_prefix(cgg_lang::http::BASE_FIELD))?;
+    let (_, path) = v.name.split_once(' ')?;
+    Some((name.to_string(), path.to_string()))
+}
+
 /// Route every registration, and place every mount, that names a constant
 /// of another file.
 ///
@@ -202,7 +217,9 @@ fn mount_constant(v: &cgg_core::facts::ViewRef) -> Option<(&str, &str)> {
 pub(crate) fn settle(facts: &mut [&mut FileFacts]) {
     if !facts.iter().any(|f| {
         f.view_refs.iter().any(|v| {
-            v.kind == cgg_lang::ROUTE_CONSTANT_KIND || mount_constant(v).is_some()
+            v.kind == cgg_lang::ROUTE_CONSTANT_KIND
+                || mount_constant(v).is_some()
+                || client_base(f, v).is_some()
         })
     }) {
         return;
@@ -221,14 +238,21 @@ pub(crate) fn settle(facts: &mut [&mut FileFacts]) {
         }
     }
     let mut texts: HashMap<usize, Option<String>> = HashMap::new();
-    let mut memo: HashMap<(usize, Option<String>, String), Option<String>> =
+    type Read = fn(&str, Option<&str>, &str) -> Option<String>;
+    let mut memo: HashMap<(usize, Option<String>, String, bool), Option<String>> =
         HashMap::new();
-    // The value of the constant `name` as file `i` means it.
-    let mut read = |i: usize, f: &FileFacts, name: &str| -> Option<String> {
+    // The value of the constant `name` as file `i` means it: a route, or
+    // the `base` of a client's URL.
+    let mut read = |i: usize, f: &FileFacts, name: &str, base: bool| -> Option<String> {
+        let read: Read = if base {
+            cgg_lang::base_constant_in
+        } else {
+            cgg_lang::route_constant_in
+        };
         let home = home(f, name)?;
         let mut value: Option<String> = None;
         for at in candidates(f, i, &home, &modules, &by_last) {
-            let key = (at, home.owner.clone(), home.name.clone());
+            let key = (at, home.owner.clone(), home.name.clone(), base);
             let here = memo.entry(key).or_insert_with(|| {
                 let text = texts.entry(at).or_insert_with(|| {
                     let bytes = std::fs::read(&facts[at].path).ok()?;
@@ -237,11 +261,7 @@ pub(crate) fn settle(facts: &mut [&mut FileFacts]) {
                         .then(|| String::from_utf8(bytes).ok())
                         .flatten()
                 });
-                cgg_lang::route_constant_in(
-                    text.as_deref()?,
-                    home.owner.as_deref(),
-                    &home.name,
-                )
+                read(text.as_deref()?, home.owner.as_deref(), &home.name)
             });
             if let Some(here) = here {
                 if value.as_ref().is_some_and(|v| v != here) {
@@ -255,14 +275,30 @@ pub(crate) fn settle(facts: &mut [&mut FileFacts]) {
     let mut routes: Vec<(usize, Vec<Call>)> = Vec::new();
     // `(file, view ref, path)` of each mount whose prefix is now known.
     let mut mounts: Vec<(usize, usize, String)> = Vec::new();
+    // `(file, view ref, path)` of each request whose base is now known.
+    let mut requests: Vec<(usize, usize, String)> = Vec::new();
     for (i, f) in facts.iter().enumerate() {
         let mut calls = Vec::new();
         let mut known: HashMap<&str, Option<String>> = HashMap::new();
+        let mut bases: HashMap<String, Option<String>> = HashMap::new();
         for (at, v) in f.view_refs.iter().enumerate() {
             if let Some((name, tail)) = mount_constant(v) {
-                if let Some(value) = known.entry(name).or_insert_with(|| read(i, f, name))
+                if let Some(value) =
+                    known.entry(name).or_insert_with(|| read(i, f, name, false))
                 {
                     mounts.push((i, at, format!("{value}{tail}")));
+                }
+                continue;
+            }
+            if let Some((name, path)) = client_base(f, v) {
+                let base = bases
+                    .entry(name)
+                    .or_insert_with_key(|name| read(i, f, name, true));
+                if let Some(p) = base
+                    .as_ref()
+                    .and_then(|b| cgg_lang::http::based_path(b, &path))
+                {
+                    requests.push((i, at, p));
                 }
                 continue;
             }
@@ -280,7 +316,7 @@ pub(crate) fn settle(facts: &mut [&mut FileFacts]) {
             let value = if own.is_empty() {
                 known
                     .entry(v.name.as_str())
-                    .or_insert_with(|| read(i, f, &v.name))
+                    .or_insert_with(|| read(i, f, &v.name, false))
                     .clone()
             } else {
                 Some(own.to_string())
@@ -310,6 +346,10 @@ pub(crate) fn settle(facts: &mut [&mut FileFacts]) {
             })
             .collect();
         v.detail = known.join("\n");
+    }
+    for (i, at, path) in requests {
+        let detail = &mut facts[i].view_refs[at].detail;
+        detail.push_str(&format!("\n{}{path}", cgg_lang::http::BASED_FIELD));
     }
     for (i, calls) in routes {
         let f = &mut *facts[i];

@@ -254,10 +254,17 @@ pub(crate) fn registered(whole: &str, constants: &Constants<'_>, out: &mut Vec<V
             let one = one.trim();
             // `{ plugin: X, routes: { prefix } }`.
             let (plugin, own) = if one.starts_with('{') {
-                let Some(p) = PLUGIN_OPTION.find(one) else {
-                    continue;
-                };
-                (crate::http_paths::statement(&one[p.end()..]), one)
+                match PLUGIN_OPTION.find(one) {
+                    Some(p) => (crate::http_paths::statement(&one[p.end()..]), one),
+                    // `{ plugin, routes: { prefix } }`.
+                    None if split_top(one[1..].trim_end_matches('}'), ',')
+                        .iter()
+                        .any(|k| k.trim() == "plugin") =>
+                    {
+                        ("plugin", one)
+                    }
+                    None => continue,
+                }
             } else {
                 (one, "")
             };
@@ -299,7 +306,7 @@ pub(crate) fn koa_mount(whole: &str, constants: &Constants<'_>, out: &mut Vec<Vi
 
 static ROUTER_OPTIONS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?m)^\s*(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*(?::[^=\n]+)?=\s*(?:new\s+)?(?:[\w$]+\.)*[\w$]*Router\s*(?:<[^>(]*>)?\(",
+        r"(?m)^\s*(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*(?::[^=\n]+)?=\s*(?:(?:new\s+)?(?:[\w$]+\.)*[\w$]*Router|new\s+(?:Hono|OpenAPIHono|Elysia)|express)\s*(?:<[^(;]*>)?\(",
     )
     .unwrap()
 });
@@ -340,10 +347,17 @@ pub(crate) fn own_prefixes(
             }
         }
     }
-    if !whole.contains("prefix") && !whole.contains(".routes()") {
+    let prefixed = whole.contains("prefix") || whole.contains(".routes()");
+    if !prefixed
+        && !["Router", "Hono", "Elysia"]
+            .iter()
+            .any(|w| whole.contains(w))
+    {
         return;
     }
     let mut routers: Vec<&str> = Vec::new();
+    // Routers with no prefix of their own, each with where it is built.
+    let mut plain: Vec<(usize, &str)> = Vec::new();
     for c in ROUTER_OPTIONS.captures_iter(whole) {
         let all = c.get(0).expect("match");
         let name = c.get(1).expect("name");
@@ -361,9 +375,12 @@ pub(crate) fn own_prefixes(
             )
         {
             own(name.start(), name.as_str(), p);
+        } else {
+            plain.push((name.start(), name.as_str()));
         }
     }
-    for c in PREFIX_SET.captures_iter(whole) {
+    let set = prefixed.then(|| PREFIX_SET.captures_iter(whole));
+    for c in set.into_iter().flatten() {
         let (all, name) = (c.get(0).expect("match"), c.get(1).expect("name"));
         if routers.contains(&name.as_str())
             && let Some(close) = close_of(whole, all.end() - 1)
@@ -372,6 +389,18 @@ pub(crate) fn own_prefixes(
         {
             own(name.start(), name.as_str(), p);
         }
+    }
+    // Of several, a mount in another file may name one: each is recorded
+    // for its lines, so that its neighbours are left alone.
+    if routers.len() > 1 {
+        for (at, var) in plain {
+            let mut r = mount_ref(whole, at, "", None, &uses_of(whole, 0, var), None);
+            r.detail.push_str(&format!("\nvar={var}\nrouter=1"));
+            out.push(r);
+        }
+    }
+    if !prefixed {
+        return;
     }
     for c in ROUTES_MOUNT.captures_iter(whole) {
         let start = c.get(1).expect("receiver").start();
