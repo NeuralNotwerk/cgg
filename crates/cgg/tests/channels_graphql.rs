@@ -283,11 +283,14 @@ impl QueryRoot {
         ),
     ]);
     for (route, handler) in [
-        ("Query.books", "handler_at_9"),
+        ("Query.books", "resolvers.Query.books"),
         ("Query.authors", "listAuthors"),
-        ("Query.book", "book"),
-        ("Mutation.addBook", "handler_at_16"),
-        ("Subscription.bookAdded", "handler_at_19"),
+        ("Query.book", "resolvers.Query.book"),
+        ("Mutation.addBook", "resolvers.Mutation.addBook"),
+        (
+            "Subscription.bookAdded",
+            "resolvers.Subscription.bookAdded.subscribe",
+        ),
         ("Query.recipe", "recipe"),
         ("Mutation.addRecipe", "createRecipe"),
         ("Query.userList", "resolve_user_list"),
@@ -391,15 +394,23 @@ def run(client: Client):
 "#,
         ),
     ]);
-    assert!(r.linked("Books", "handler_at_9"), "{:#?}", r.edges); // books
-    assert!(r.linked("Books", "book"), "{:#?}", r.edges);
+    assert!(r.linked("Books", "resolvers.Query.books"), "{:#?}", r.edges); // books
+    assert!(r.linked("Books", "resolvers.Query.book"), "{:#?}", r.edges);
     assert!(r.linked("Books", "listAuthors"), "{:#?}", r.edges);
-    assert!(r.linked("Books", "handler_at_16"), "{:#?}", r.edges); // addBook
+    assert!(
+        r.linked("Books", "resolvers.Mutation.addBook"),
+        "{:#?}",
+        r.edges
+    ); // addBook
     // A document imported from another file, through a root fragment.
     assert!(r.linked("Users", "resolve_user_list"), "{:#?}", r.edges);
     assert!(r.linked("Users", "best_shelf"), "{:#?}", r.edges);
     // Python client to a TypeScript server and a Python server.
-    assert!(r.linked("client.run", "handler_at_9"), "{:#?}", r.edges);
+    assert!(
+        r.linked("client.run", "resolvers.Query.books"),
+        "{:#?}",
+        r.edges
+    );
     assert!(
         r.linked("client.run", "CreateUser.mutate"),
         "{:#?}",

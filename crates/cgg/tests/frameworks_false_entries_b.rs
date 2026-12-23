@@ -141,9 +141,12 @@ fn a_worker_runtime_enters_only_the_default_export_and_durable_objects() {
         .filter(|e| e.contains("::cloudflare-workers::"))
         .collect();
     assert!(cf.iter().any(|e| e.ends_with("-> Room.fetch")), "{v:#?}");
-    assert!(cf.iter().any(|e| e.ends_with("-> scheduled")), "{v:#?}");
+    assert!(
+        cf.iter().any(|e| e.ends_with("-> worker.scheduled")),
+        "{v:#?}"
+    );
     assert_eq!(
-        cf.iter().filter(|e| e.ends_with("-> fetch")).count(),
+        cf.iter().filter(|e| e.ends_with("-> worker.fetch")).count(),
         1,
         "{v:#?}"
     );

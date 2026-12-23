@@ -3761,7 +3761,8 @@ class Service {
     }
 
     // WS22 gap 8: a class field holding a function is a method of the
-    // class; a field holding data, and an object-literal property, are not.
+    // class; a field holding data is not. A function of a module-level object
+    // literal goes by the object's name.
     #[test]
     fn class_field_functions_are_methods() {
         let f = extract(
@@ -3789,10 +3790,10 @@ class Service {
             "{got:?}"
         );
         assert!(
-            !got.iter()
-                .any(|g| g.0 == "P.state" || g.0.ends_with(".h") || g.0 == "h"),
+            !got.iter().any(|g| g.0 == "P.state" || g.0 == "h"),
             "{got:?}"
         );
+        assert!(got.iter().any(|g| g.0 == "o.h"), "{got:?}");
     }
 
     fn extract_test_file(src: &str, test_file: bool) -> FileFacts {

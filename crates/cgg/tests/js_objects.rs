@@ -65,11 +65,10 @@ fn callables(files: &[(&str, &str)]) -> Vec<String> {
 
 /// `name confidence` of every dead-code finding.
 fn dead(files: &[(&str, &str)]) -> BTreeSet<String> {
-    let doc = graph(files, &["--dead-code", "--dead-code-confidence", "low"]);
-    let findings = doc["findings"]
-        .as_array()
-        .or_else(|| doc["dead_code"]["findings"].as_array())
-        .expect("findings");
+    let args =
+        "--dead-code --dead-code-confidence low --dead-code-format json --no-graph";
+    let doc = graph(files, &args.split(' ').collect::<Vec<_>>());
+    let findings = doc["findings"].as_array().expect("findings");
     findings
         .iter()
         .map(|f| {

@@ -3226,6 +3226,17 @@ fn match_file_routes(
                 .push(*id);
         }
     }
+    // Members of module-level objects, by where they start.
+    let member_at: HashMap<(FileId, u32), CallableId> = graph
+        .callables
+        .iter()
+        .filter(|(_, c)| {
+            !router.action_objects.is_empty()
+                && c.language == rule.language
+                && !c.synthetic
+        })
+        .map(|(id, c)| ((c.file, c.start_byte), *id))
+        .collect();
     let dirs_of_files: Vec<String> = facts
         .iter()
         .filter(|f| f.language == rule.language)
@@ -3372,15 +3383,9 @@ fn match_file_routes(
                 {
                     continue;
                 }
-                let ids = by_file.get(&(f.file, v.name.as_str()));
-                for id in ids.into_iter().flatten() {
-                    let Some(c) = graph
-                        .callables
-                        .get(id)
-                        .filter(|c| c.start_byte == v.site_byte)
-                    else {
-                        continue;
-                    };
+                if let Some(id) = member_at.get(&(f.file, v.site_byte))
+                    && let Some(c) = graph.callables.get(id)
+                {
                     out.push(FrameworkEntry {
                         framework: rule.id.clone(),
                         kind: rule.kind,
