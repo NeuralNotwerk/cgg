@@ -19,13 +19,17 @@
 //! A key that something may replace is settled by neither: what the resolver
 //! then finds by name is a guess ([`functions`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use cgg_core::graph::{Confidence, Graph, Uncertainty, Via};
+use cgg_core::ids::{CallableId, FileId};
 use cgg_core::{
     DefRecord, DefVariant, FileFacts, JsFunctionForm, JsMember, JsMemberValue, JsObject,
     JsRead, NsCall, RefRecord,
 };
 
+use crate::factories::TopLevelBinding;
+use crate::modules::ModuleIndex;
 use crate::ts_namespaces::{FileView, imports_name, plain_ident};
 
 /// Names followed from key to key (`{ users }`, `{ list: users.all }`)
@@ -248,6 +252,187 @@ impl<'a> Reads<'a> {
             (segs, site) = (path, read.site_byte);
         }
         None
+    }
+}
+
+/// Marks the calls of a name the file gives more than one value, and those of
+/// a member of an import that it writes ([`FileFacts::js_rewritten`]). Reads
+/// the calls as written, so it goes before anything rewrites them.
+pub fn mark_rewritten(facts: &mut FileFacts) {
+    if facts.js_writes.is_empty() {
+        return;
+    }
+    let f = &*facts;
+    let view = FileView::of(std::slice::from_ref(f), 0);
+    // What each name holds, by its scope, and each member of an import.
+    type Scope = Option<(u32, u32)>;
+    let mut names: HashMap<(&str, Scope), Vec<&str>> = HashMap::new();
+    let mut members: HashMap<&str, usize> = HashMap::new();
+    for w in &f.js_writes {
+        let head = w.path.split('.').next().unwrap_or("");
+        let Ok(scope) = view.binding(head, w.site_byte) else {
+            continue;
+        };
+        if head.len() == w.path.len() {
+            let values = names.entry((head, scope)).or_default();
+            if w.value.is_empty() || !values.contains(&w.value.as_str()) {
+                values.push(&w.value);
+            }
+        } else if scope.is_none() {
+            *members.entry(&w.path).or_default() += 1;
+        }
+    }
+    names.retain(|_, values| values.len() > 1);
+    let reads = Reads::of(f);
+    let rewritten = |r: &RefRecord| -> Option<bool> {
+        if r.value_ref || r.property_read {
+            return None;
+        }
+        let recv = r.receiver_hint.as_str();
+        if recv.is_empty() {
+            if r.dot_call {
+                return None;
+            }
+            let scope = view.binding(&r.name, r.site_byte).ok()?;
+            if names.contains_key(&(r.name.as_str(), scope)) {
+                return Some(false);
+            }
+        }
+        if members.is_empty() {
+            return None;
+        }
+        let mut segs: Vec<&str> = match recv {
+            "" => Vec::new(),
+            _ => recv
+                .split('.')
+                .map(|s| s.trim().trim_end_matches(['!', '?']))
+                .collect(),
+        };
+        segs.push(&r.name);
+        let (segs, _) = reads.expand(&view, segs, r.site_byte)?;
+        (2..=segs.len())
+            .find_map(|n| members.get(segs[..n].join(".").as_str()))
+            .map(|writes| *writes == 1)
+    };
+    let marked: HashMap<u32, bool> = f
+        .references
+        .iter()
+        .filter_map(|r| Some((r.site_byte, rewritten(r)?)))
+        .collect();
+    facts.js_rewritten = marked;
+}
+
+/// The functions held by a member that a file importing it writes
+/// (`api.load = stub`), whoever calls the member. A test's stub is gone when
+/// the test is, so tests' writes do not count.
+pub(crate) fn overwritten(
+    graph: &Graph,
+    facts: &[FileFacts],
+    modix: &ModuleIndex<'_>,
+) -> Vec<CallableId> {
+    let mut out = Vec::new();
+    for f in facts {
+        let mut writes = f
+            .js_writes
+            .iter()
+            .filter(|w| w.path.contains('.'))
+            .peekable();
+        if writes.peek().is_none()
+            || cgg_core::classify_test_file(&f.path, &f.language).is_some()
+        {
+            continue;
+        }
+        let view = FileView::of(std::slice::from_ref(f), 0);
+        for w in writes {
+            let (head, _) = w.path.split_once('.').unwrap_or_default();
+            if view.binding(head, w.site_byte) != Ok(None) {
+                continue;
+            }
+            let held = modix.js_import_member(f.file, &w.path);
+            out.extend(held.into_iter().filter(|id| {
+                let node = graph.callables.get(id);
+                // The writer's own function is the definition.
+                node.is_some_and(|c| c.file != f.file)
+            }));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Marks every call of a member that may be one of `written`, functions
+/// another file overwrites: the calls through a receiver.
+fn mark_overwritten(graph: &Graph, facts: &mut [FileFacts], written: &[CallableId]) {
+    let written: HashSet<&CallableId> = written.iter().collect();
+    let mut sites: HashMap<FileId, HashSet<u32>> = HashMap::new();
+    for e in &graph.edges {
+        if e.confidence == Confidence::High
+            && written.contains(&e.dst)
+            && let Some(src) = graph.callables.get(&e.src)
+        {
+            sites.entry(src.file).or_default().insert(e.site_byte);
+        }
+    }
+    for f in facts {
+        let Some(sites) = sites.get(&f.file) else {
+            continue;
+        };
+        let through = f.references.iter().enumerate().filter(|(i, r)| {
+            sites.contains(&r.site_byte)
+                && !r.value_ref
+                && (!r.receiver_hint.is_empty() || f.js_through.contains_key(i))
+        });
+        let calls: Vec<u32> = through.map(|(_, r)| r.site_byte).collect();
+        f.js_rewritten.extend(calls.into_iter().map(|s| (s, false)));
+    }
+}
+
+/// Takes the certainty off what [`mark_rewritten`] marked, and off the calls
+/// of a member another file overwrites (`written`): a call of a name or
+/// member that holds more than one value may reach any of them.
+pub fn demote_rewritten(
+    graph: &mut Graph,
+    facts: &mut [FileFacts],
+    written: &[CallableId],
+    top_level: &mut [&mut Vec<TopLevelBinding>],
+) {
+    if !written.is_empty() {
+        mark_overwritten(graph, facts, written);
+    }
+    let marked: HashMap<FileId, &HashMap<u32, bool>> = facts
+        .iter()
+        .filter(|f| !f.js_rewritten.is_empty())
+        .map(|f| (f.file, &f.js_rewritten))
+        .collect();
+    if marked.is_empty() {
+        return;
+    }
+    let sites: HashSet<u32> = marked.values().flat_map(|m| m.keys().copied()).collect();
+    let callables = &graph.callables;
+    let file_of = |id: &CallableId| callables.get(id).map(|c| c.file);
+    let open = |file: FileId, site: u32, dst: &CallableId| {
+        marked
+            .get(&file)
+            .and_then(|m| m.get(&site))
+            .is_some_and(|defines| !defines || file_of(dst) != Some(file))
+    };
+    for e in &mut graph.edges {
+        if e.confidence == Confidence::High
+            && e.via == Via::Direct
+            && sites.contains(&e.site_byte)
+            && file_of(&e.src).is_some_and(|f| open(f, e.site_byte, &e.dst))
+        {
+            e.confidence = Confidence::Medium;
+            e.uncertain = Some(Uncertainty::Candidates);
+        }
+    }
+    for t in top_level.iter_mut().flat_map(|v| v.iter_mut()) {
+        if t.confidence == Confidence::High
+            && t.targets.iter().any(|dst| open(t.file, t.site_byte, dst))
+        {
+            t.confidence = Confidence::Medium;
+        }
     }
 }
 

@@ -448,6 +448,9 @@ pub struct CrossFileOutput {
     /// (`crate::cpp_scope`). The driver removes them; `edges` holds the
     /// member.
     pub retracted: Vec<(CallableId, CallableId, u32)>,
+    /// JavaScript/TypeScript: the functions a file other than their own puts
+    /// another value in the place of (`crate::js_objects::overwritten`).
+    pub overwritten: Vec<CallableId>,
 }
 
 /// The caller is a block of a Ruby spec (`it "x" do … end`), minted as a
@@ -490,6 +493,37 @@ fn call_operator_names(lang: &str) -> &'static [&'static str] {
         "ruby" => &["call"],
         _ => &[],
     }
+}
+
+/// The call operator an instance of `ty` runs, its own or an inherited
+/// one; in Python the calling file's when it declares a class of that name.
+fn call_operator_of(
+    graph: &Graph,
+    file: FileId,
+    lang: &str,
+    ty: &str,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    bases_by_owner: &HashMap<(String, String), Vec<String>>,
+) -> Option<Vec<CallableId>> {
+    call_operator_names(lang).iter().find_map(|op| {
+        let own = by_owner_method
+            .get(&(lang.to_string(), ty.to_string(), (*op).to_string()))
+            .filter(|v| !v.is_empty());
+        match own {
+            Some(v) => {
+                let here: Vec<CallableId> = v
+                    .iter()
+                    .copied()
+                    .filter(|c| {
+                        lang == "python"
+                            && graph.callables.get(c).is_some_and(|n| n.file == file)
+                    })
+                    .collect();
+                Some(if here.is_empty() { v.clone() } else { here })
+            }
+            None => resolve_via_bases(lang, ty, op, by_owner_method, bases_by_owner),
+        }
+    })
 }
 
 /// [`push_bare_base`], reading `b` in the scope of the file that wrote it.
@@ -2963,6 +2997,11 @@ pub fn resolve(
             let _sp_file = cgg_core::profile::span("xfile::per-file");
             let mut out = CrossFileOutput::default();
             let lang = facts.language.clone();
+            let mut built_fields: HashMap<&str, Vec<&cgg_core::BuiltField>> =
+                HashMap::new();
+            for b in &facts.built_fields {
+                built_fields.entry(b.field.as_str()).or_default().push(b);
+            }
             // PHP: `$this-><name>` of every property with a written type, or
             // built from an outside class.
             let php_typed_fields: std::collections::HashSet<&str> = facts
@@ -3009,36 +3048,9 @@ pub fn resolve(
                 .map(|cr| rust_own_module(facts, cr));
             let rust_inline = crate::rust_modules::RustModules::build(facts);
 
-            // Variable -> its inferred type, for resolving a call *on an
-            // instance* (`agent("prompt")` → `Agent.__call__`). A name
-            // bound to two different types in one file is dropped rather
-            // than guessed at: the whole point of this lookup is that the
-            // receiver is known.
-            let mut var_types: HashMap<String, String> = HashMap::new();
-            {
-                let mut conflicted: std::collections::HashSet<&str> =
-                    std::collections::HashSet::new();
-                for lt in &facts.local_types {
-                    // An untyped entry only ends a Go variable's scope; a
-                    // `<local>` one only marks a shadowed package name.
-                    if lt.type_name.is_empty()
-                        || lt.type_name.starts_with('<')
-                        || conflicted.contains(lt.var_name.as_str())
-                    {
-                        continue;
-                    }
-                    match var_types.get(&lt.var_name) {
-                        Some(prev) if prev != &lt.type_name => {
-                            conflicted.insert(lt.var_name.as_str());
-                            var_types.remove(&lt.var_name);
-                        }
-                        Some(_) => {}
-                        None => {
-                            var_types.insert(lt.var_name.clone(), lt.type_name.clone());
-                        }
-                    }
-                }
-            }
+            // The type of a variable called like a function (`agent("prompt")`
+            // → `Agent.__call__`).
+            let instances = crate::scope::InstanceTypes::build(facts);
 
             // Normalize imports into lookup tables:
             //   imported_simple_name -> candidate qualified_names.
@@ -4563,22 +4575,15 @@ pub fn resolve(
                     // `agent("x")` → `Agent.__call__`), the one reading a
                     // value binding has.
                     let call_op: Option<Vec<CallableId>> =
-                        var_types.get(&r.name).and_then(|ty| {
-                            call_operator_names(&lang).iter().find_map(|op| {
-                                by_owner_method
-                                    .get(&(lang.clone(), ty.clone(), (*op).to_string()))
-                                    .filter(|v| !v.is_empty())
-                                    .cloned()
-                                    .or_else(|| {
-                                        resolve_via_bases(
-                                            &lang,
-                                            ty,
-                                            op,
-                                            &by_owner_method,
-                                            &bases_by_owner,
-                                        )
-                                    })
-                            })
+                        instances.at(&r.name, r.site_byte, locals).and_then(|ty| {
+                            call_operator_of(
+                                graph,
+                                facts.file,
+                                &lang,
+                                ty,
+                                &by_owner_method,
+                                &bases_by_owner,
+                            )
                         });
                     if let (Some(cids), Some(src)) = (call_op, enclosing) {
                         for cid in cids {
@@ -4686,7 +4691,7 @@ pub fn resolve(
                 }
                 let _sp_ref = cgg_core::profile::span("xfile::resolve-ref");
                 let mut capped = 0u32;
-                let mut no_ctor = false;
+                let mut no_ctor;
                 let mut fanout_rec: Option<Vec<CallableId>> = None;
                 let mut external: Option<String> = None;
                 let mut refused_module: Option<String> = None;
@@ -4732,21 +4737,37 @@ pub fn resolve(
                     .as_ref()
                     .filter(|_| matches!(lang.as_str(), "java" | "kotlin" | "groovy"))
                     .and_then(|links| {
-                        let caller = graph.callables.get(&enclosing?)?;
+                        let kind = if retyped.contains(&(r.site_byte, r.name.as_str())) {
+                            if r.weak_receiver_type || r.retyped_receiver {
+                                Receiver::Value
+                            } else {
+                                Receiver::Typed
+                            }
+                        } else if locals.shadows_receiver_head(r) {
+                            Receiver::Value
+                        } else {
+                            Receiver::Written
+                        };
                         ClassCall::read(
                             graph,
                             links,
-                            caller,
+                            (&lang, facts.file),
+                            enclosing.and_then(|c| graph.callables.get(&c)),
                             r,
-                            locals.shadows_receiver_head(r)
-                                || retyped.contains(&(r.site_byte, r.name.as_str())),
+                            kind,
                             &jvm_members,
                         )
                     });
                 let named = class_call.as_ref().and_then(|c| {
                     c.members(r, fanout_cap, &mut capped, &mut module_certain)
                 });
-                let settled = named.is_some() || capped > 0;
+                // `new C()` of a class that writes no constructor.
+                no_ctor = named.is_none()
+                    && capped == 0
+                    && class_call
+                        .as_ref()
+                        .is_some_and(ClassCall::constructs_silently);
+                let settled = named.is_some() || capped > 0 || no_ctor;
                 let resolved = anchored
                     .or(named)
                     .or_else(|| {
@@ -4781,7 +4802,7 @@ pub fn resolve(
                             &known_owners,
                             &stub_ids,
                             &signatures,
-                            &var_types,
+                            &instances,
                             caller_qn,
                             enclosing,
                             fanout_cap,
@@ -4865,6 +4886,23 @@ pub fn resolve(
                                     })
                             });
                         }
+                        // Inherited through another language's class, if at
+                        // all: a guess by name says nothing of it.
+                        let inherits_there = || {
+                            let own = caller_qn.and_then(owner_from_qn)?;
+                            bases_by_owner
+                                .get(&(lang.clone(), own.to_string()))?
+                                .iter()
+                                .any(|b| {
+                                    let b = b.trim_start_matches(OUTSIDE_BASE);
+                                    scope.is_foreign(facts.file, &lang, owner, b)
+                                })
+                                .then_some(())
+                        };
+                        if hint == "this" && !module_certain && inherits_there().is_some()
+                        {
+                            cids.clear();
+                        }
                         (!cids.is_empty()).then_some(cids)
                     }
                     (_, resolved) => resolved,
@@ -4888,6 +4926,39 @@ pub fn resolve(
                         .settle(cids, &mut module_certain)
                     }),
                     _ => resolved,
+                };
+                // JS/TS `this.m()`, `super.m()` and `q.m()` with `q: Base`:
+                // the base's own member, by where the module that wrote each
+                // base imports it from.
+                let resolved = match enclosing
+                    .filter(|_| matches!(lang.as_str(), "javascript" | "typescript"))
+                    .filter(|_| {
+                        matches!(r.receiver_hint.as_str(), "this" | "super")
+                            || r.receiver_hint.starts_with("this.")
+                                && !built_fields.is_empty()
+                            || cgg_core::looks_like_type_name(&r.receiver_hint)
+                                && !r.weak_receiver_type
+                    })
+                    .zip(base_links.as_ref())
+                    .and_then(|(c, links)| {
+                        let on = r.receiver_hint.as_str();
+                        let (on, built) = match on.strip_prefix("this.") {
+                            Some(field) => {
+                                (built_class(&built_fields, field, r.site_byte)?, true)
+                            }
+                            None => (on, false),
+                        };
+                        let members = &by_owner_method;
+                        js_member_of(graph, links, members, c, on, built, &r.name)
+                    }) {
+                    Some(c) => {
+                        (external, refused_module, fanout_rec) = (None, None, None);
+                        (no_ctor, by_name, instance_guess) = (false, false, false);
+                        capped = 0;
+                        module_certain = true;
+                        Some(vec![c])
+                    }
+                    None => resolved,
                 };
                 // A TypeScript namespace member, settled by scope
                 // (`ts_namespaces::settle`): the definitions it names, or
@@ -5319,7 +5390,7 @@ pub fn resolve(
                                     &known_owners,
                                     &stub_ids,
                                     &signatures,
-                                    &var_types,
+                                    &instances,
                                     caller_qn,
                                     enclosing,
                                     fanout_cap,
@@ -6342,6 +6413,7 @@ pub fn resolve(
     }
     // Vuex actions and mutations called by name.
     crate::vuex::link(facts, &modix, &callables_by_span, &mut out);
+    out.overwritten = crate::js_objects::overwritten(graph, facts, &modix);
     // A hidden function goes only where the member that hides it came in.
     if !out.retracted.is_empty() {
         let replaced: std::collections::HashSet<(CallableId, u32)> =
@@ -6467,6 +6539,7 @@ pub fn resolve(
                 || crate::intra_file::self_receiver_reaches_bases(lang, "this")
                 || BARE_MEMBER_DISPATCH_LANGS.contains(&lang)
                 || SELF_SITE_ONLY_LANGS.contains(&lang)
+                || lang == "php"
         });
         let retracted: std::collections::HashSet<(CallableId, CallableId, u32)> =
             out.retracted.iter().copied().collect();
@@ -6546,6 +6619,95 @@ pub fn resolve(
                     src,
                     dst: o,
                     site_line: d.site_line,
+                    site_byte: site,
+                    confidence: Confidence::Medium,
+                    via: Via::Direct,
+                    resolver: resolver.clone(),
+                    weight: 1,
+                    uncertain: Some(cgg_core::graph::Uncertainty::Candidates),
+                });
+            }
+        }
+        // A call the linker of one file left on an override below the
+        // calling class, whose own (inherited) member is another file's.
+        let below = calls_left_below(
+            graph,
+            facts,
+            graph
+                .edges
+                .iter()
+                .filter(|e| !retracted.contains(&(e.src, e.dst, e.site_byte)))
+                .chain(out.edges.iter()),
+            &by_owner_method,
+            &derived_by_any_base,
+        );
+        for b in below {
+            let (src, dst, site) = b.key;
+            let Some(caller) = graph.callables.get(&src) else {
+                continue;
+            };
+            let lang = caller.language.as_str();
+            let fit = OverloadFit::new(lang, b.arity, &signatures);
+            let found = resolve_via_bases_fitting(
+                lang,
+                &b.own,
+                &b.name,
+                &by_owner_method,
+                &bases_by_owner,
+                |v| fit.any_fits(graph, v),
+            )
+            .and_then(|cids| {
+                InheritedCall {
+                    graph,
+                    lang,
+                    links: base_links.as_ref(),
+                    cpp: &cpp_bases,
+                    cs: &cs_types,
+                    caller: src,
+                    receiver: b.receiver,
+                    method: &b.name,
+                    bases_by_owner: &bases_by_owner,
+                    by_owner_method: &by_owner_method,
+                }
+                .settle(cids, &mut false)
+            })
+            .and_then(|cids| nearest_class_copies(graph, &cids, caller.file));
+            let bodies: Vec<&cgg_core::graph::CallableNode> = found
+                .iter()
+                .flatten()
+                .filter(|c| fit.any_fits(graph, &[**c]))
+                .filter_map(|c| graph.callables.get(c))
+                .filter(|n| !n.attributes.iter().any(|a| a == "abstract"))
+                .collect();
+            // Only a declaration above: the overrides hold every body.
+            if bodies.is_empty() && found.is_some() {
+                continue;
+            }
+            // The member hides, not overrides, the inherited one.
+            if !bodies.is_empty()
+                && !bodies.iter().any(|n| dispatched_member(graph, n, &[dst]))
+            {
+                out.retracted.push(b.key);
+            } else {
+                out.demoted.push(b.key);
+            }
+            let overrides = if bodies.len() + b.overrides.len() <= fanout_cap {
+                b.overrides
+            } else {
+                Vec::new()
+            };
+            for to in bodies.iter().map(|n| n.id).chain(overrides) {
+                if bodies.is_empty()
+                    || to == src
+                    || out.retracted.contains(&(src, to, site))
+                    || !present.insert((src, to, site))
+                {
+                    continue;
+                }
+                out.edges.push(CallEdge {
+                    src,
+                    dst: to,
+                    site_line: b.site_line,
                     site_byte: site,
                     confidence: Confidence::Medium,
                     via: Via::Direct,
@@ -6887,6 +7049,112 @@ fn self_call_doubts<'e>(
         }
     }
     out
+}
+
+/// A `self`/`this` or bare call bound to an override below the calling
+/// class ([`calls_left_below`]).
+struct LeftBelow<'f> {
+    key: (CallableId, CallableId, u32),
+    site_line: u32,
+    /// The calling class, by bare name, and what the call names.
+    own: String,
+    name: String,
+    receiver: &'f str,
+    arity: Option<u32>,
+    /// Every override below the calling class.
+    overrides: Vec<CallableId>,
+}
+
+/// The calls on the calling object bound to a method of a class derived from
+/// the calling one, which does not declare the member itself: what it
+/// inherits runs on a plain instance, and the file with the call may not
+/// hold it. C++ is read by scope (`cpp_scope`) already.
+fn calls_left_below<'f, 'e>(
+    graph: &Graph,
+    facts: &'f [FileFacts],
+    edges: impl Iterator<Item = &'e CallEdge>,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    derived_by_base: &HashMap<(String, String), Vec<String>>,
+) -> Vec<LeftBelow<'f>> {
+    let mut left: Vec<LeftBelow<'f>> = Vec::new();
+    let mut below: HashMap<(&str, &str, &str), Vec<CallableId>> = HashMap::new();
+    for e in edges.filter(|e| matches!(e.via, Via::Direct)) {
+        let (Some(src), Some(dst)) =
+            (graph.callables.get(&e.src), graph.callables.get(&e.dst))
+        else {
+            continue;
+        };
+        let lang = src.language.as_str();
+        let (Some(own), Some(owner)) = (
+            owner_from_qn(&src.qualified_name),
+            owner_from_qn(&dst.qualified_name),
+        ) else {
+            continue;
+        };
+        let name = dst.simple_name.as_str();
+        let of = |o: &str| (lang.to_string(), o.to_string());
+        // `new Deep()` in `Sub` is no call on the calling object.
+        if own == owner
+            || dst.kind == CallableKind::Constructor
+            || name == owner
+            || src.file != dst.file
+            || lang != dst.language
+            || lang == "cpp"
+            || !derived_by_base.contains_key(&of(own))
+            || by_owner_method.contains_key(&(of(own).0, of(own).1, name.to_string()))
+        {
+            continue;
+        }
+        let overrides = below.entry((lang, own, name)).or_insert_with(|| {
+            overrides_below(lang, &[own], name, by_owner_method, derived_by_base)
+        });
+        if !overrides.contains(&e.dst) {
+            continue;
+        }
+        left.push(LeftBelow {
+            key: (e.src, e.dst, e.site_byte),
+            site_line: e.site_line,
+            own: own.to_string(),
+            name: name.to_string(),
+            receiver: "",
+            arity: None,
+            overrides: overrides_seen_from(graph, src.file, overrides.clone()),
+        });
+    }
+    if left.is_empty() {
+        return left;
+    }
+    // The calls among them that are on the calling object.
+    let mut sites: HashMap<(FileId, u32, &str), &'f cgg_core::RefRecord> = HashMap::new();
+    let files: std::collections::HashSet<FileId> = left
+        .iter()
+        .filter_map(|l| graph.callables.get(&l.key.0).map(|n| n.file))
+        .collect();
+    for f in facts.iter().filter(|f| files.contains(&f.file)) {
+        let lang = f.language.as_str();
+        for r in &f.references {
+            let on_self =
+                crate::intra_file::self_receiver_reaches_bases(lang, &r.receiver_hint)
+                    || lang == "php" && r.receiver_hint == "this"
+                    || lang == "scala" && r.receiver_hint == "this"
+                    || BARE_MEMBER_DISPATCH_LANGS.contains(&lang)
+                        && r.receiver_hint.is_empty()
+                        && !r.dot_call
+                        && !r.path_receiver;
+            if on_self && !r.value_ref {
+                sites.insert((f.file, r.site_byte, r.name.as_str()), r);
+            }
+        }
+    }
+    left.retain_mut(|l| {
+        let file = graph.callables.get(&l.key.0).map(|n| n.file);
+        let site = file.and_then(|f| sites.get(&(f, l.key.2, l.name.as_str())));
+        if let Some(r) = site {
+            (l.receiver, l.arity) = (r.receiver_hint.as_str(), r.arity);
+        }
+        site.is_some()
+    });
+    left
 }
 
 /// The views of one file a call site's imports differ between, when the
@@ -10309,6 +10577,65 @@ impl InheritedCall<'_> {
     }
 }
 
+/// The member `name` of the nearest base that declares it, of `caller`'s own
+/// class (`receiver` `this` or `super`) or of the class `receiver` names, when
+/// every base on the way is settled by the scope that wrote it and it is one
+/// method with a body (an interface's says nothing of what an unread base
+/// brings). `None` when the class declares it itself, unless `receiver` is
+/// the class a field was `built` from, whose members no lookup has read.
+fn js_member_of(
+    graph: &Graph,
+    links: &BaseLinks,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    caller: CallableId,
+    receiver: &str,
+    built: bool,
+    name: &str,
+) -> Option<CallableId> {
+    let n = graph.callables.get(&caller)?;
+    let own = links.def_key(n.file, n.start_byte);
+    let on = match receiver {
+        "this" | "super" => own?.to_string(),
+        _ => match links.place(&n.language, n.file, own, &n.qualified_name, receiver) {
+            Placed::Classes(mut keys) if keys.len() == 1 => keys.remove(0),
+            _ => return None,
+        },
+    };
+    let of = |key: &str| {
+        let stem = crate::class_scope::key_stem(key);
+        by_owner_method
+            .get(&(n.language.clone(), stem.to_string(), name.to_string()))
+            .into_iter()
+            .flatten()
+            .filter_map(|c| graph.callables.get(c))
+            .filter(|c| links.def_key(c.file, c.start_byte) == Some(key))
+            .collect::<Vec<_>>()
+    };
+    let declares = receiver != "super" && !of(&on).is_empty();
+    let base = match declares {
+        true if built => on,
+        true => return None,
+        false => links.nearest_settled(&n.language, &on, |k| !of(k).is_empty())?,
+    };
+    match of(&base).as_slice() {
+        [one] if !one.attributes.iter().any(|a| a == "abstract") => Some(one.id),
+        _ => None,
+    }
+}
+
+/// The class, as written, that the class around `site` builds its field
+/// `field` from ([`FileFacts::built_fields`], by field).
+fn built_class<'f>(
+    built: &HashMap<&str, Vec<&'f cgg_core::BuiltField>>,
+    field: &str,
+    site: u32,
+) -> Option<&'f str> {
+    let of = built.get(field)?.iter();
+    of.filter(|b| b.start_byte <= site && site < b.end_byte)
+        .max_by_key(|b| b.start_byte)
+        .map(|b| b.class.as_str())
+}
+
 /// (language, qualified name) -> the Java, Kotlin and Groovy callables
 /// carrying it.
 type JvmMembers<'a> = HashMap<(&'a str, &'a str), Vec<CallableId>>;
@@ -10328,34 +10655,49 @@ fn jvm_members(graph: &Graph) -> JvmMembers<'_> {
     out
 }
 
+/// What the receiver of a [`ClassCall`] is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Receiver {
+    /// A type name as written, or none.
+    Written,
+    /// The type a declaration around the call gives a value.
+    Typed,
+    /// A value whose type is a guess, or another file wrote.
+    Value,
+}
+
 /// A Java or Groovy construction (`new C(1)`) or a call through a type name
-/// (`C.make()`), and the class that name leads to from where it is written.
+/// (`C.make()`) or on a value declared with one (`C c; c.run()`), and the
+/// class that name leads to from where it is written.
 struct ClassCall<'a> {
     graph: &'a Graph,
     links: &'a BaseLinks,
-    caller: &'a cgg_core::CallableNode,
+    lang: &'a str,
+    file: FileId,
     /// The type as written, without its path.
     name: &'a str,
     construction: bool,
+    receiver: Receiver,
     placed: Placed,
     members: &'a JvmMembers<'a>,
 }
 
 impl<'a> ClassCall<'a> {
     /// `None` when `r` is no such call (`outer.new Inner()` names a member
-    /// of `outer`'s type). `hidden`: its receiver is a value.
+    /// of `outer`'s type). A method of an anonymous class may inherit the
+    /// type it writes, so a name out of scope there proves nothing.
     fn read(
         graph: &'a Graph,
         links: &'a BaseLinks,
-        caller: &'a cgg_core::CallableNode,
+        (lang, file): (&'a str, FileId),
+        caller: Option<&'a cgg_core::CallableNode>,
         r: &'a cgg_core::RefRecord,
-        hidden: bool,
+        kind: Receiver,
         members: &'a JvmMembers<'a>,
     ) -> Option<Self> {
         if r.dot_call {
             return None;
         }
-        let lang = caller.language.as_str();
         let receiver = r.receiver_hint.trim();
         // Java records a construction as a bare call of the class, which a
         // call of a method named like one (`Tuple(a, b)`) is too; Groovy as
@@ -10375,25 +10717,42 @@ impl<'a> ClassCall<'a> {
             receiver
         };
         let name = crate::dispatch::type_stem(written);
-        if !cgg_core::looks_like_type_name(name) || !construction && hidden {
+        let anonymous =
+            caller.is_some_and(|c| links.in_anonymous_class(file, c.start_byte));
+        if !cgg_core::looks_like_type_name(name)
+            || !construction && kind == Receiver::Value
+            || anonymous && kind == Receiver::Typed
+            // A Kotlin property's type may be another file's to read: only
+            // a path one class of the tree has.
+            || lang == "kotlin"
+                && kind == Receiver::Typed
+                && !links.sole_path(lang, written)
+        {
             return None;
         }
-        let own = links.def_key(caller.file, caller.start_byte);
+        let own = caller.and_then(|c| links.def_key(file, c.start_byte));
+        let site = caller.map_or("", |c| &c.qualified_name);
+        let placed = match links.place(lang, file, own, site, written) {
+            Placed::Elsewhere if anonymous => Placed::Unknown,
+            p => p,
+        };
         Some(ClassCall {
             graph,
             links,
-            caller,
+            lang,
+            file,
             name,
             construction,
-            placed: links.place(lang, caller.file, own, &caller.qualified_name, written),
+            receiver: kind,
+            placed,
             members,
         })
     }
 
     /// The class's constructors, or its members of the name called: its
     /// own, else the nearest supertype's. Copies of the class narrow to the
-    /// nearest (constructors to all of them, when several are as near), and
-    /// only the one beside the caller, in its own source root, is `certain`.
+    /// nearest (to all of them, when several are as near), and only the one
+    /// beside the caller, in its own source root, is `certain`.
     fn members(
         &self,
         r: &cgg_core::RefRecord,
@@ -10404,7 +10763,7 @@ impl<'a> ClassCall<'a> {
         let Placed::Classes(keys) = &self.placed else {
             return None;
         };
-        let lang = self.caller.language.as_str();
+        let lang = self.lang;
         let of = |owner: &str, name: &str| -> Vec<CallableId> {
             let qn = if owner.is_empty() {
                 name.to_string()
@@ -10446,7 +10805,7 @@ impl<'a> ClassCall<'a> {
             *certain = settled && !found.is_empty() && !r.weak_receiver_type;
             return (!found.is_empty()).then_some(found);
         }
-        let near = nearest_class_copies(self.graph, &found, self.caller.file);
+        let near = nearest_class_copies(self.graph, &found, self.file);
         let dir = |f: Option<FileId>| {
             f.and_then(|f| self.graph.files.get(&f))
                 .and_then(|f| f.path.parent())
@@ -10456,13 +10815,16 @@ impl<'a> ClassCall<'a> {
                 *certain = settled
                     && !r.weak_receiver_type
                     && one_file(&v)
-                    && dir(v.first().and_then(file_of)) == dir(Some(self.caller.file));
+                    && dir(v.first().and_then(file_of)) == dir(Some(self.file));
                 Some(v)
             }
             None => {
                 // The rules for a receiver's class decide a tie of its
-                // members.
-                if !self.construction {
+                // members on a value, and which of Kotlin's `expect` and
+                // `actual` declarations an object's member is.
+                if !self.construction
+                    && (self.receiver == Receiver::Typed || lang == "kotlin")
+                {
                     return None;
                 }
                 let files: std::collections::BTreeSet<_> =
@@ -10474,6 +10836,14 @@ impl<'a> ClassCall<'a> {
                 Some(found)
             }
         }
+    }
+
+    /// A construction of the one class its scopes name, which declares no
+    /// constructor there is a callable for.
+    fn constructs_silently(&self) -> bool {
+        self.construction
+            && self.lang != "kotlin"
+            && matches!(&self.placed, Placed::Classes(k) if k.len() == 1)
     }
 
     /// What the lookups by bare name found, without the members of another
@@ -12153,6 +12523,12 @@ impl MemberFieldTypes {
                     add(lang, o, field, &lt.type_name);
                 }
             }
+            for b in &f.built_fields {
+                let def = starts.get(&b.start_byte);
+                if let Some(o) = def.and_then(|d| owner_from_qn(&d.qualified_name)) {
+                    add(lang, o, &b.field, &b.class);
+                }
+            }
         }
         Self { by_owner }
     }
@@ -12275,6 +12651,15 @@ impl DelegateeKeep<'_> {
         if rust && fields.is_some() {
             return true;
         }
+        // JS/TS: an override that calls `super.m()` in another file hands
+        // nothing over. The receiver may be an instance of the base, or of
+        // another class that inherits `m`.
+        if matches!(lang, "javascript" | "typescript")
+            && fa.file != de.file
+            && self.descends(lang, &a, &b)
+        {
+            return true;
+        }
         // Elsewhere, and for every inherited delegatee, the receiver must
         // name the delegatee's side and not the facade's class: a newtype
         // wrapper and a controller holding a collaborator look alike (a
@@ -12310,27 +12695,9 @@ impl DelegateeKeep<'_> {
             })
     }
 
-    /// Whether the delegatee's class is an ancestor of the facade's (the
-    /// facade calls `super.m()`), and another class inherits `m` from it
-    /// without overriding it (a Dart mixin, a Python mixin or base class
-    /// used by several classes): a receiver of that class runs the
-    /// delegatee itself.
-    fn inherited_unchanged<'s>(
-        &'s self,
-        lang: &str,
-        facade: &str,
-        delegatee: &str,
-        m: &str,
-    ) -> Option<Vec<&'s str>> {
+    /// Whether `delegatee` is among the ancestors of `facade` (depth 8).
+    fn descends(&self, lang: &str, facade: &str, delegatee: &str) -> bool {
         let key = |o: &str| (lang.to_string(), o.to_string());
-        let declares = |o: &str| {
-            self.by_owner_method.contains_key(&(
-                lang.to_string(),
-                o.to_string(),
-                m.to_string(),
-            ))
-        };
-        // The delegatee's class among the facade's ancestors (depth 8).
         let mut seen: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         let mut frontier = vec![facade.to_string()];
@@ -12352,7 +12719,30 @@ impl DelegateeKeep<'_> {
             }
             frontier = next;
         }
-        if !found {
+        found
+    }
+
+    /// Whether the delegatee's class is an ancestor of the facade's (the
+    /// facade calls `super.m()`), and another class inherits `m` from it
+    /// without overriding it (a Dart mixin, a Python mixin or base class
+    /// used by several classes): a receiver of that class runs the
+    /// delegatee itself.
+    fn inherited_unchanged<'s>(
+        &'s self,
+        lang: &str,
+        facade: &str,
+        delegatee: &str,
+        m: &str,
+    ) -> Option<Vec<&'s str>> {
+        let key = |o: &str| (lang.to_string(), o.to_string());
+        let declares = |o: &str| {
+            self.by_owner_method.contains_key(&(
+                lang.to_string(),
+                o.to_string(),
+                m.to_string(),
+            ))
+        };
+        if !self.descends(lang, facade, delegatee) {
             return None;
         }
         let heirs: Vec<&str> = self
@@ -12707,7 +13097,7 @@ fn try_resolve_ref(
     known_owners: &std::collections::HashSet<(String, String)>,
     stub_ids: &std::collections::HashSet<CallableId>,
     signatures: &HashMap<CallableId, &str>,
-    var_types: &HashMap<String, String>,
+    instances: &crate::scope::InstanceTypes,
     caller_qn: Option<&str>,
     // The callable the call is written in.
     caller_id: Option<CallableId>,
@@ -12779,6 +13169,9 @@ fn try_resolve_ref(
     // (`LibIndex::resolve_zig`).
     zig_certain: &mut bool,
 ) -> Option<Vec<CallableId>> {
+    if heads.never_bound(r) {
+        return None;
+    }
     let copy_scope = CopyScope {
         caller_file,
         file_pkgs,
@@ -16042,22 +16435,15 @@ fn try_resolve_ref(
         // `agent` is an object enters `type(agent).__call__`. In the
         // audited service this was the single most load-bearing edge
         // in the system and it was invisible.
-        if let Some(ty) = var_types.get(&r.name) {
-            for call_op in call_operator_names(lang) {
-                if let Some(cids) = by_owner_method.get(&(
-                    lang.to_string(),
-                    ty.clone(),
-                    (*call_op).to_string(),
-                )) && !cids.is_empty()
-                {
-                    return Some(cids.clone());
-                }
-                if let Some(cids) =
-                    resolve_via_bases(lang, ty, call_op, by_owner_method, bases_by_owner)
-                {
-                    return Some(cids);
-                }
-            }
+        if let Some(ty) = instances.at(&r.name, r.site_byte, &heads.locals) {
+            return call_operator_of(
+                graph,
+                caller_file,
+                lang,
+                ty,
+                by_owner_method,
+                bases_by_owner,
+            );
         }
     }
 

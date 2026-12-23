@@ -4,7 +4,9 @@
 
 use std::collections::HashSet;
 
-use cgg_core::{FileFacts, JsRead, TsHiding, TsMemberKind, TsScope, TsScopeMember};
+use cgg_core::{
+    FileFacts, JsRead, JsWrite, TsHiding, TsMemberKind, TsScope, TsScopeMember,
+};
 use tree_sitter::Node;
 
 fn text<'s>(n: Node, source: &'s [u8]) -> &'s str {
@@ -217,23 +219,39 @@ fn member(
 /// scope in. What the file or a namespace declares directly is not here.
 ///
 /// The names bound to a member of what the module names go to
-/// [`FileFacts::js_reads`] from the same walk.
+/// [`FileFacts::js_reads`] from the same walk, and what the file writes
+/// again to [`FileFacts::js_writes`].
 pub(crate) fn hiding(root: Node, source: &[u8], facts: &mut FileFacts) {
     let heads = module_heads(facts);
+    let own: HashSet<&str> = own_heads(facts)
+        .map(|p| p.split('.').next().unwrap_or(p))
+        .collect();
     let mut h = Hiding {
         source,
         out: Vec::new(),
         heads: &heads,
+        own: &own,
         reads: Vec::new(),
+        writes: Vec::new(),
         assigned: HashSet::new(),
         vars: HashSet::new(),
         in_namespace: false,
     };
     h.walk(root, None, None);
-    let (out, mut reads, assigned) = (h.out, h.reads, h.assigned);
+    let (out, mut reads, writes, assigned) = (h.out, h.reads, h.writes, h.assigned);
     reads.retain(|r| !assigned.contains(r.name.as_str()));
+    let writes = writes
+        .into_iter()
+        .filter(|(path, ..)| path.contains('.') || assigned.contains(path))
+        .map(|(path, site_byte, value)| JsWrite {
+            path: path.split_whitespace().collect(),
+            site_byte,
+            value: value.to_string(),
+        })
+        .collect();
     facts.ts_hiding = out;
     facts.js_reads = reads;
+    facts.js_writes = writes;
 }
 
 /// The names whose members the resolver can look up: the file's object
@@ -280,6 +298,9 @@ pub(crate) fn keep_own_value_reads(facts: &mut FileFacts) {
 
 type Span = (u32, u32);
 
+/// A value written in more bytes than this is not compared with another.
+const MAX_WRITTEN_VALUE: usize = 80;
+
 fn span(n: Node) -> Span {
     (n.start_byte() as u32, n.end_byte() as u32)
 }
@@ -288,7 +309,11 @@ struct Hiding<'s> {
     source: &'s [u8],
     out: Vec<TsHiding>,
     heads: &'s HashSet<String>,
+    /// The heads that are the file's own objects and namespaces.
+    own: &'s HashSet<&'s str>,
     reads: Vec<JsRead>,
+    /// Path, place and value of each write ([`JsWrite`]).
+    writes: Vec<(&'s str, u32, &'s str)>,
     /// The names an assignment writes, or a second `var` of the scope.
     assigned: HashSet<&'s str>,
     vars: HashSet<(&'s str, Option<Span>)>,
@@ -378,6 +403,46 @@ impl<'s> Hiding<'s> {
                         path.push(text(key, self.source).to_string());
                         self.read_pattern(to, path, site_byte, scope, depth + 1);
                     }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Records the write of `value` to `path`; one that only clears it
+    /// (`f = null`) puts nothing else there.
+    fn write(&mut self, path: &'s str, at: Node, value: Option<Node>) {
+        let value = value.map(super::js_objects::unwrap);
+        if value.is_some_and(|v| {
+            matches!(v.kind(), "null" | "undefined" | "false")
+                || text(v, self.source) == "void 0"
+        }) {
+            return;
+        }
+        let value = value
+            .filter(|v| {
+                matches!(
+                    v.kind(),
+                    "identifier" | "member_expression" | "call_expression"
+                ) && v.byte_range().len() <= MAX_WRITTEN_VALUE
+            })
+            .map_or("", |v| text(v, self.source));
+        self.writes.push((path, at.start_byte() as u32, value));
+    }
+
+    /// An assignment to a name, or to a member of what the file imports. Its
+    /// own objects' members are `js_objects`' to doubt.
+    fn assignment(&mut self, left: Node, value: Option<Node>) {
+        match left.kind() {
+            "identifier" => {
+                self.write(text(left, self.source), left, value);
+            }
+            "member_expression" => {
+                if let Some(p) = super::js_objects::path_of(left, self.source)
+                    && self.heads.contains(p[0])
+                    && !self.own.contains(p[0])
+                {
+                    self.write(text(left, self.source), left, value);
                 }
             }
             _ => {}
@@ -512,8 +577,11 @@ impl<'s> Hiding<'s> {
                 return;
             }
             "function_declaration" | "generator_function_declaration" => {
-                if let (Some(b), Some(name)) = (block, n.child_by_field_name("name")) {
-                    self.add(name, b, false);
+                if let Some(name) = n.child_by_field_name("name") {
+                    if let Some(b) = block {
+                        self.add(name, b, false);
+                    }
+                    self.write(text(name, self.source), n, None);
                 }
                 self.parameters(n);
                 (function, block) = (Some(span(n)), Some(span(n)));
@@ -560,13 +628,38 @@ impl<'s> Hiding<'s> {
                 };
                 let mut c = n.walk();
                 for d in n.named_children(&mut c) {
+                    if let (Some(name), Some(v)) = (
+                        d.child_by_field_name("name"),
+                        d.child_by_field_name("value"),
+                    ) && name.kind() == "identifier"
+                    {
+                        self.write(text(name, self.source), d, Some(v));
+                    }
                     // `const { A } = require('./a')` binds the module's
                     // own: an import record says so.
-                    if let Some(name) = d.child_by_field_name("name")
-                        && !d
-                            .child_by_field_name("value")
-                            .is_some_and(|v| self.loads_module(v))
+                    let value = d.child_by_field_name("value");
+                    let Some(name) = d.child_by_field_name("name") else {
+                        continue;
+                    };
+                    if let Some(v) = value.filter(|v| self.loads_module(*v)) {
+                        // `const { users } = require('./a').api` is that
+                        // member; `const { A } = …` may be a class.
+                        if v.kind() == "member_expression" {
+                            if !self.binds_capital(name) {
+                                self.pattern(name, at.as_slice());
+                            }
+                            self.read(d, at);
+                        }
+                        continue;
+                    }
+                    // `const C = class { … }` names a class.
+                    if name.kind() == "identifier"
+                        && value.is_some_and(|v| v.kind() == "class")
                     {
+                        for &s in at.as_slice() {
+                            self.add(name, s, true);
+                        }
+                    } else {
                         self.pattern(name, at.as_slice());
                         self.read(d, at);
                     }
@@ -584,6 +677,7 @@ impl<'s> Hiding<'s> {
             "assignment_expression" | "augmented_assignment_expression" => {
                 if let Some(l) = n.child_by_field_name("left") {
                     self.written(l);
+                    self.assignment(l, n.child_by_field_name("right"));
                 }
             }
             _ => {}
@@ -591,11 +685,24 @@ impl<'s> Hiding<'s> {
         self.children(n, function, block);
     }
 
+    /// Whether a name written in the declared `pattern` starts with a
+    /// capital.
+    fn binds_capital(&self, pattern: Node) -> bool {
+        text(pattern, self.source)
+            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .any(|w| w.starts_with(char::is_uppercase))
+    }
+
     fn loads_module(&self, v: Node) -> bool {
-        let v = match v.kind() {
-            "await_expression" => v.named_child(0).unwrap_or(v),
-            _ => v,
-        };
+        let mut v = v;
+        // `await import('m')`, `require('m').A`, `(await import('m')).A`.
+        while let Some(inner) = match v.kind() {
+            "await_expression" | "parenthesized_expression" => v.named_child(0),
+            "member_expression" => v.child_by_field_name("object"),
+            _ => None,
+        } {
+            v = inner;
+        }
         v.kind() == "call_expression"
             && v.child_by_field_name("function")
                 .is_some_and(|f| matches!(text(f, self.source), "require" | "import"))

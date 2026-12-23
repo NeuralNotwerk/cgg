@@ -2674,13 +2674,49 @@ pub fn link_file_in(
                 // A receiver that is a type is never the candidate's own
                 // name: `new Foo()` in a class with a method named `Foo`
                 // does not call that method.
+                // On the JVM a segment further out is a package
+                // (`filter.f()` in package `query.filter`) or a class whose
+                // nested class the member is in, neither of which the
+                // receiver calls it on; but Kotlin's `C.f()` reaches a
+                // companion object, `C.Factory.f`.
+                let jvm = matches!(facts.language.as_str(), "java" | "groovy");
+                let kotlin = facts.language == "kotlin";
                 candidates.retain(|(_, d)| {
+                    if jvm {
+                        return false;
+                    }
                     let mut segs: Vec<&str> =
                         d.qualified_name.split([':', '.']).collect();
+                    if kotlin {
+                        return rh.starts_with(char::is_uppercase)
+                            && segs.iter().rev().nth(2) == Some(&rh);
+                    }
                     if rref.typed_receiver {
                         segs.pop();
                     }
                     segs.contains(&rh)
+                });
+            }
+            // JVM: `C.f()` in a file that declares `Outer.C` means that
+            // class only inside `Outer`. Elsewhere `C` is an inherited, an
+            // imported or a package's class: cross-file reads the scopes.
+            if matches!(facts.language.as_str(), "java" | "groovy" | "kotlin")
+                && !rref.weak_receiver_type
+                && let Some(caller) = enclosing
+            {
+                let caller_qn = facts.definitions[caller].qualified_name.as_str();
+                candidates.retain(|(_, d)| {
+                    crate::names::split_last_segment(&d.qualified_name)
+                        .filter(|(owner, _)| {
+                            owner_from_qn(&d.qualified_name) == Some(rh)
+                                && owner.ends_with(rh)
+                        })
+                        .and_then(|(owner, _)| owner.rsplit_once('.'))
+                        .is_none_or(|(scope, _)| {
+                            caller_qn
+                                .strip_prefix(scope)
+                                .is_some_and(|r| r.is_empty() || r.starts_with('.'))
+                        })
                 });
             }
         }

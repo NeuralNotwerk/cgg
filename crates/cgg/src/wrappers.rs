@@ -7,7 +7,7 @@
 //! read as a call of the registrar. A wrapper of a wrapper only shows in
 //! that second reading, so the pipeline repeats up to [`MAX_DEPTH`] times.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cgg_core::{DefVariant, FileFacts};
 use cgg_lang::{WrapperCalls, WrapperTarget};
@@ -40,11 +40,47 @@ fn last(path: &str) -> &str {
     path.rsplit(['.', ':']).next().unwrap_or(path)
 }
 
+/// Whether `registrar`, written in `f`, constructs a class the tree itself
+/// declares (`self.routes.append(Route(method, path, h))` in a framework's
+/// own router): a class some framework also has, which `f` does not import
+/// from it. Its construction registers nothing.
+fn constructs_own_class<'a>(
+    classes: &mut Option<HashSet<(&'static str, &'a str)>>,
+    facts: &[Option<&'a FileFacts>],
+    f: &FileFacts,
+    registrar: &str,
+) -> bool {
+    // Go's exported functions are capitalized as well.
+    if f.language == "go"
+        || registrar.contains(['.', ':'])
+        || !registrar.starts_with(|c: char| c.is_uppercase())
+    {
+        return false;
+    }
+    let Some(fam) = family(&f.language) else {
+        return false;
+    };
+    classes
+        .get_or_insert_with(|| {
+            facts
+                .iter()
+                .flatten()
+                .filter_map(|f| Some((family(&f.language)?, f)))
+                .flat_map(|(fam, f)| {
+                    f.classes.iter().map(move |c| (fam, last(&c.class_qn)))
+                })
+                .collect()
+        })
+        .contains(&(fam, registrar))
+        && !cgg_resolve::frameworks::imports_a_framework_with(f, registrar)
+}
+
 /// The wrappers one name stands for, by language family.
 fn collect<'a>(
     facts: &[Option<&'a FileFacts>],
 ) -> HashMap<(&'static str, &'a str), Vec<Wrapper<'a>>> {
     let mut out: HashMap<(&'static str, &str), Vec<Wrapper>> = HashMap::new();
+    let mut classes: Option<HashSet<(&'static str, &str)>> = None;
     for (i, f) in facts.iter().enumerate() {
         let Some(f) = f else { continue };
         let Some(fam) = family(&f.language) else {
@@ -70,6 +106,9 @@ fn collect<'a>(
                 continue;
             }
             if !cgg_resolve::frameworks::forwards_to_a_router(f, &v.detail) {
+                continue;
+            }
+            if constructs_own_class(&mut classes, facts, f, &v.detail) {
                 continue;
             }
             let (owner, name) = v.name.rsplit_once("::").unwrap_or(("", &v.name));

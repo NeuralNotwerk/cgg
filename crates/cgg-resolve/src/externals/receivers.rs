@@ -19,12 +19,14 @@ use std::collections::{HashMap, HashSet};
 
 use cgg_core::audit::{AuditFileRecord, AuditUnresolvedCall};
 use cgg_core::externals::{ExternalEvidence, ExternalKind, ReceiverBinding};
+use cgg_core::ids::FileId;
 use cgg_core::stdlib::{
     LIBRARY_LOAD_APIS, RECEIVER_DATA_FUNCTIONS, RECEIVER_ELEMENT_ACCESSORS,
     RECEIVER_FACTORY_FUNCTIONS, RECEIVER_PAYLOAD_MEMBERS, RECEIVER_PLAIN_DATA_METHODS,
-    RECEIVER_TYPE_PRESERVING_OPERATORS, TypePreservingOperator,
-    is_receiver_context_manager, is_receiver_object_method,
-    is_receiver_passthrough_method, is_receiver_universal_method,
+    RECEIVER_TYPE_PRESERVING_OPERATORS, TypePreservingOperator, is_js_promise_library,
+    is_js_promise_method, is_receiver_context_manager, is_receiver_library_object_method,
+    is_receiver_object_method, is_receiver_passthrough_method, is_receiver_typed_method,
+    is_receiver_universal_method, returns_js_library_promise,
 };
 use cgg_core::{FileFacts, LocalBinding, RefRecord};
 
@@ -108,10 +110,16 @@ pub(super) struct Origin {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Value {
+pub(super) enum Value {
     Lib(Origin),
-    /// An object of an in-tree type: only its fields can be followed.
-    Tree(String),
+    /// An object of an in-tree type, by its simple name and the file
+    /// declaring it (`None`: whatever the name means in the file read):
+    /// its fields, its methods' declared results and the methods it
+    /// inherits from a library are followed.
+    Tree(String, Option<FileId>),
+    /// What an `async` function of the tree returns: the value inside,
+    /// once awaited.
+    Awaitable(Box<Value>),
 }
 
 /// The per-file view the follower reads.
@@ -132,6 +140,13 @@ pub(super) struct Receivers<'a> {
     params: RefCell<HashMap<usize, HashSet<String>>>,
     /// Call names that left the tree, with their `(line, byte)`.
     bucket: HashMap<&'a str, Vec<(u32, u32)>>,
+    /// The bases of each class the file declares, by qualified name.
+    class_bases: HashMap<&'a str, Vec<&'a [String]>>,
+    /// JS/TS: from each byte on, whether `this` is another object than the
+    /// enclosing class's (`function () { this.x }`), sorted.
+    this_rebound: Vec<(u32, bool)>,
+    /// Java: the file has an `import static T.*`.
+    static_wildcard: bool,
     /// Values other in-tree files bind (`imported-receiver`), when the
     /// pass reads them for this file.
     cross: Option<&'a dyn CrossFile>,
@@ -187,6 +202,20 @@ impl<'a> Receivers<'a> {
             parent,
             locals,
             params: RefCell::new(HashMap::new()),
+            class_bases: {
+                let mut out: HashMap<&str, Vec<&[String]>> = HashMap::new();
+                for c in &facts.classes {
+                    out.entry(c.class_qn.as_str())
+                        .or_default()
+                        .push(&c.base_types);
+                }
+                out
+            },
+            this_rebound: this_scopes(facts),
+            static_wildcard: facts
+                .imports
+                .iter()
+                .any(|i| i.kind == "from-import" && i.alias == "*"),
             bucket,
             cross: None,
         }
@@ -230,9 +259,11 @@ impl<'a> Receivers<'a> {
         if r.is_some_and(|r| r.value_ref || r.property_read) {
             return None;
         }
-        // A method every value has belongs to no one library.
+        // A method every value has belongs to no one library, except a
+        // promise library's own `then` (judged on the value, below).
         let tail = c.name.rsplit(['.', ':']).next().unwrap_or(&c.name);
-        if is_receiver_universal_method(self.lang, tail) {
+        let promise_method = js(self.lang) && is_js_promise_method(tail);
+        if is_receiver_universal_method(self.lang, tail) && !promise_method {
             return None;
         }
         let written = self.as_written(c, r).unwrap_or(hint);
@@ -243,18 +274,14 @@ impl<'a> Receivers<'a> {
             return self.operator_receiver(ctx, c, written, cross);
         };
         // `equals`/`toString` on what a member or a call handed back (a
-        // getter's `String`), not on a declared value or its own field.
-        if is_receiver_object_method(self.lang, tail) {
-            let own = usize::from(matches!(chain.head.as_str(), "this" | "self"));
-            let members = chain
-                .links
-                .iter()
-                .filter(|l| matches!(l, Link::Member(_)))
-                .count();
-            if members > own || chain.links.iter().any(|l| !matches!(l, Link::Member(_)))
-            {
-                return None;
-            }
+        // getter's `String`), not on a declared value or its own field:
+        // the library's only when each of those members is known to
+        // return the library's own objects (`path.getParent()`).
+        let own = usize::from(matches!(chain.head.as_str(), "this" | "self"));
+        let handed_back = is_receiver_object_method(self.lang, tail)
+            .then(|| chain.links.get(own..).unwrap_or(&[]));
+        if handed_back.is_some_and(|l| l.first() == Some(&Link::Call)) {
+            return None;
         }
         if chain.new {
             return None;
@@ -266,11 +293,152 @@ impl<'a> Receivers<'a> {
             cross: if cross { self.cross } else { None },
         };
         let window = (c.site_line, c.site_byte);
-        let v = f.chain_value(&chain, c.site_byte, Span::Near(window), 0)?;
+        // `super.m()`, Python's `super().m()`: the enclosing class's bases.
+        let bases_only = chain.head == "super"
+            && match self.lang {
+                "python" => chain.links == [Link::Call],
+                _ => chain.links.is_empty(),
+            };
+        let v = if bases_only {
+            Value::Tree(self.owner_at(c.site_byte)?, None)
+        } else {
+            f.chain_value(&chain, c.site_byte, Span::Near(window), 0)?
+        };
         match v {
-            Value::Lib(o) if !o.path.is_empty() => Some(o),
+            Value::Lib(o) if !o.path.is_empty() => {
+                if promise_method && !holds_library_promise(&o) {
+                    return None;
+                }
+                if handed_back.is_some_and(|links| {
+                    links.iter().any(|l| match l {
+                        Link::Member(m) => {
+                            !(is_receiver_library_object_method(
+                                self.lang, &o.library, &o.module, m,
+                            ) || cgg_core::stdlib::is_receiver_library_member(
+                                self.lang, &o.library, m,
+                            ))
+                        }
+                        Link::Call => false,
+                        Link::Index => true,
+                    })
+                }) {
+                    return None;
+                }
+                Some(o)
+            }
+            Value::Tree(class, file) if !promise_method => {
+                let on_self =
+                    bases_only || (chain.head == "this" && chain.links.is_empty());
+                if on_self && !self.in_own_class(c.site_byte, &class) {
+                    return None;
+                }
+                f.cross?
+                    .inherited(self.facts, &class, file, tail, bases_only)
+            }
             _ => None,
         }
+    }
+
+    /// Java: the origin of a bare call no import binds (`refresh()`), a
+    /// method the class around it inherits from a library.
+    pub(super) fn bare_origin(&self, c: &AuditUnresolvedCall) -> Option<Origin> {
+        let name = c.name.as_str();
+        if self.lang != "java"
+            || !name.starts_with(char::is_lowercase)
+            || matches!(name, "super" | "this")
+            || !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+            // Any static import may be what supplies the name.
+            || self.static_wildcard
+        {
+            return None;
+        }
+        let owner = self.owner_at(c.site_byte)?;
+        if !self.in_own_class(c.site_byte, &owner) {
+            return None;
+        }
+        self.cross?.inherited_bare(self.facts, &owner, name)
+    }
+
+    /// The in-tree method a hand-off of a value's member names, where
+    /// [`crate::handoffs`], which runs before anything is typed, bound
+    /// none: through a variable or field of an in-tree class
+    /// (`svc::handle`, `self.svc.handle`), a name Python's `from m import
+    /// *` binds, Java's `Outer.this::m`, and a
+    /// Java constructor reference to a class of the package (`Task::new`).
+    pub(super) fn handoff_target(
+        &self,
+        ctx: &FileCtx,
+        u: &cgg_core::externals::ExternalUse,
+    ) -> Option<(FileId, u32)> {
+        let cross = self.cross.filter(|c| c.reads(self.lang))?;
+        if u.form == "callback-constructor" {
+            let (file, class) = cross.class(self.facts, &u.module)?;
+            return cross.method_at(self.facts, &class, Some(file), &u.module);
+        }
+        if u.form == "callback-argument" && self.lang == "python" {
+            let name = u.module.as_str();
+            let bound = self.by_target.contains_key(name)
+                || self.locals_of(name).iter().any(|l| {
+                    !l.param || (l.start_byte <= u.site_byte && u.site_byte < l.end_byte)
+                })
+                || self
+                    .levels(u.site_byte)
+                    .iter()
+                    .any(|&d| self.has_param(d, name));
+            return if bound {
+                None
+            } else {
+                cross.star_function(self.facts, name)
+            };
+        }
+        if u.form != "callback-path" {
+            return None;
+        }
+        if self.lang == "java"
+            && let Some(outer) = u.alias.strip_suffix(".this")
+        {
+            let class = outer.rsplit('.').next().unwrap_or(outer);
+            return cross.method_at(self.facts, class, None, &u.module);
+        }
+        let chain = parse_chain(self.lang, &u.alias)?;
+        let mut f = Follow {
+            rv: self,
+            ctx,
+            visited: HashSet::new(),
+            cross: self.cross,
+        };
+        let window = Span::Near((u.site_line, u.site_byte));
+        match f.chain_value(&chain, u.site_byte, window, 0)? {
+            Value::Tree(class, file) => {
+                cross.method_at(self.facts, &class, file, &u.module)
+            }
+            Value::Lib(_) | Value::Awaitable(_) => None,
+        }
+    }
+
+    /// Whether `this` at `byte` is an object of the class `owner` named by
+    /// the enclosing method, not of an anonymous class written in it: a
+    /// Java method record carries the bases of the class it is really in.
+    fn in_own_class(&self, byte: u32, owner: &str) -> bool {
+        if self.lang != "java" {
+            return true;
+        }
+        let Some(d) = self.innermost_def(byte) else {
+            return false;
+        };
+        let d = &self.facts.definitions[d];
+        let Some(class) = d
+            .qualified_name
+            .strip_suffix(d.simple_name.as_str())
+            .map(|q| q.trim_end_matches('.'))
+        else {
+            return false;
+        };
+        class.rsplit('.').next() == Some(owner)
+            && self
+                .class_bases
+                .get(class)
+                .is_some_and(|v| v.contains(&d.base_types.as_slice()))
     }
 
     /// The type a site's receiver is declared with when no import binds
@@ -295,8 +463,8 @@ impl<'a> Receivers<'a> {
         };
         let window = Span::Near((c.site_line, c.site_byte));
         match f.chain_value(&chain, c.site_byte, window, 0)? {
-            Value::Tree(t) => Some(t),
-            Value::Lib(_) => None,
+            Value::Tree(t, _) => Some(t),
+            Value::Lib(_) | Value::Awaitable(_) => None,
         }
     }
 
@@ -349,10 +517,39 @@ impl<'a> Receivers<'a> {
             visited: HashSet::new(),
             cross,
         };
-        match f.field_value(owner, field, 0)? {
+        match f.own_field_value(owner, field, 0)? {
             Value::Lib(o) if !o.path.is_empty() => Some(o),
             _ => None,
         }
+    }
+
+    /// The value a member of one of this file's types holds: a field, as
+    /// [`Self::member_value`] reads it, in-tree types included.
+    pub(super) fn field(
+        &self,
+        ctx: &FileCtx,
+        owner: &str,
+        field: &str,
+        cross: &dyn CrossFile,
+    ) -> Option<Value> {
+        let mut f = Follow {
+            rv: self,
+            ctx,
+            visited: HashSet::new(),
+            cross: Some(cross),
+        };
+        f.own_field_value(owner, field, 0)
+    }
+
+    /// The value a declared type of this file names.
+    pub(super) fn declared_value(&self, ctx: &FileCtx, ty: &str) -> Option<Value> {
+        let mut f = Follow {
+            rv: self,
+            ctx,
+            visited: HashSet::new(),
+            cross: None,
+        };
+        f.type_value(ty)
     }
 
     fn innermost_def(&self, byte: u32) -> Option<usize> {
@@ -387,6 +584,12 @@ impl<'a> Receivers<'a> {
             .entry(def)
             .or_insert_with(|| self.param_names(def))
             .contains(name)
+    }
+
+    /// Whether `this` at `byte` is not an object of the enclosing class.
+    fn this_is_rebound(&self, byte: u32) -> bool {
+        let i = self.this_rebound.partition_point(|&(from, _)| from <= byte);
+        i > 0 && self.this_rebound[i - 1].1
     }
 
     /// The simple name of the type whose method holds `byte`.
@@ -504,6 +707,28 @@ enum Span {
     Near((u32, u32)),
 }
 
+/// JavaScript or TypeScript.
+fn js(lang: &str) -> bool {
+    matches!(lang, "javascript" | "typescript")
+}
+
+/// Whether a followed value is a promise of a library that defines its
+/// own (`Promise.map(…)` of bluebird, `d.promise` of a `Q.defer()`): a
+/// promise made or declared as one, or the result of a call that returns
+/// one.
+fn holds_library_promise(o: &Origin) -> bool {
+    if !is_js_promise_library(&o.library) {
+        return false;
+    }
+    match o.path.last() {
+        Some(p) if p.ends_with("(…)") => {
+            returns_js_library_promise(&o.library, last_segment(p))
+        }
+        Some(p) => p == "promise" || o.path.len() == 1,
+        None => false,
+    }
+}
+
 struct Follow<'p, 'a> {
     rv: &'p Receivers<'a>,
     ctx: &'p FileCtx<'p>,
@@ -527,11 +752,16 @@ impl Follow<'_, '_> {
         if depth > MAX_DEPTH {
             return None;
         }
+        if chain.head == "this" && self.rv.this_is_rebound(at) {
+            return None;
+        }
         let (value, rest): (Value, &[Link]) = if chain.head == "this" {
             let owner = self.rv.owner_at(at)?;
-            (Value::Tree(owner), &chain.links[..])
+            (Value::Tree(owner, None), &chain.links[..])
         } else if let Some(v) = self.import_root(chain, at, span) {
             v
+        } else if let Some(v) = self.tree_root(chain, at) {
+            (v, &chain.links[1..])
         } else if chain.new {
             return None;
         } else if let Some(v) = self.name_value(&chain.head, at, depth) {
@@ -542,6 +772,49 @@ impl Follow<'_, '_> {
             return None;
         };
         self.apply_links(value, rest, span, depth)
+    }
+
+    /// A chain opening with a call of the tree's own: an object of an
+    /// in-tree class (`Repo()`, `new Repo()`), or what a function, or a
+    /// Java method of the enclosing class, declares it returns.
+    fn tree_root(&mut self, chain: &Chain, at: u32) -> Option<Value> {
+        let cross = self.cross?;
+        let lang = self.rv.lang;
+        if chain.links.first() != Some(&Link::Call) || !cross.reads(lang) {
+            return None;
+        }
+        let head = chain.head.as_str();
+        if self
+            .ctx
+            .binds
+            .get(head)
+            .is_some_and(|b| b.class != Class::Internal)
+        {
+            return None;
+        }
+        if chain.new || (lang == "python" && head.starts_with(char::is_uppercase)) {
+            if self.bound_locally(head, at) {
+                return None;
+            }
+            let (file, class) = cross.class(self.rv.facts, head)?;
+            return Some(Value::Tree(class, Some(file)));
+        }
+        if lang == "java" {
+            let owner = self.rv.owner_at(at)?;
+            if !self.rv.in_own_class(at, &owner) {
+                return None;
+            }
+            return cross.member(self.rv.facts, &owner, None, head, true);
+        }
+        if self
+            .rv
+            .levels(at)
+            .iter()
+            .any(|&d| self.rv.has_param(d, head))
+        {
+            return None;
+        }
+        cross.function_result(self.rv.facts, head)
     }
 
     /// A chain headed by a name another in-tree file binds: imported
@@ -584,17 +857,27 @@ impl Follow<'_, '_> {
         // The links after the head (or after the import root's own
         // construction or call).
         let mut last_member: Option<String> = None;
+        let mut result_read = false;
         for (i, link) in rest.iter().enumerate() {
+            // The call of an in-tree method, whose result was read off
+            // its declaration at the member.
+            if std::mem::take(&mut result_read) {
+                last_member = None;
+                continue;
+            }
             let called = rest.get(i + 1) == Some(&Link::Call);
             value = match (value, link) {
-                // A method of the program's own type returns the program's
-                // value; only a field is followed.
-                (Value::Tree(_), Link::Member(_)) if called => return None,
-                (Value::Tree(owner), Link::Member(m)) => {
-                    last_member = Some(m.clone());
-                    self.field_value(&owner, m, depth + 1)?
+                // A method of the program's own type holds what it
+                // declares it returns.
+                (Value::Tree(owner, file), Link::Member(m)) if called => {
+                    result_read = true;
+                    self.cross?.member(self.rv.facts, &owner, file, m, true)?
                 }
-                (Value::Tree(_), _) => return None,
+                (Value::Tree(owner, file), Link::Member(m)) => {
+                    last_member = Some(m.clone());
+                    self.field_value(&owner, file, m, depth + 1)?
+                }
+                (Value::Tree(..) | Value::Awaitable(_), _) => return None,
                 (Value::Lib(mut o), Link::Member(m)) => {
                     // A member of a module (`x = np.linalg`) is the
                     // module's; one of a value has a type of its own.
@@ -620,13 +903,31 @@ impl Follow<'_, '_> {
                 }
                 (Value::Lib(mut o), Link::Call) => {
                     let name = last_member.take()?;
-                    let library_object =
-                        cgg_core::stdlib::is_receiver_library_object_method(
+                    // `Session.get` of a value made or declared a `Session`.
+                    let own_method = match o.path.as_slice() {
+                        [ty, _] => is_receiver_typed_method(
                             self.rv.lang,
                             &o.library,
+                            last_segment(ty),
                             &name,
-                        );
-                    if (returns_data(self.rv.lang, &name) && !library_object)
+                        ),
+                        _ => false,
+                    };
+                    let library_object = own_method
+                        || is_receiver_library_object_method(
+                            self.rv.lang,
+                            &o.library,
+                            &o.module,
+                            &name,
+                        )
+                        || (js(self.rv.lang)
+                            && returns_js_library_promise(&o.library, &name)
+                            && {
+                                let mut before = o.clone();
+                                before.path.pop();
+                                holds_library_promise(&before)
+                            });
+                    if (returns_data(self.rv.lang, &o.library, &name) && !library_object)
                         || !self.rv.left_tree(&name, span)
                     {
                         return None;
@@ -712,7 +1013,11 @@ impl Follow<'_, '_> {
             && !type_head
             && members.len() == 1
             && RECEIVER_DATA_FUNCTIONS.contains(&callee))
-            || ((members.len() >= 2 || type_head) && returns_data(lang, callee))
+            || ((members.len() >= 2 || type_head)
+                && returns_data(lang, &library, callee)
+                && !(members.len() == 1
+                    && (is_receiver_typed_method(lang, &library, &chain.head, callee)
+                        || js(lang) && returns_js_library_promise(&library, callee))))
         {
             return None;
         }
@@ -941,7 +1246,7 @@ impl Follow<'_, '_> {
         }
         if IMPLICIT_THIS.contains(&lang) {
             let owner = rv.owner_at(at)?;
-            return self.field_value(&owner, name, depth + 1);
+            return self.field_value(&owner, None, name, depth + 1);
         }
         None
     }
@@ -972,7 +1277,17 @@ impl Follow<'_, '_> {
         let Value::Lib(o) = &origin else { return None };
         let lang = self.rv.lang;
         for b in later {
-            let chain = parse_chain(lang, &b.value)?;
+            // `p = p / "x"`, `p /= "x"`: an operator its type defines to
+            // return the type.
+            let Some(chain) = parse_chain(lang, &b.value) else {
+                if b.declared.is_empty()
+                    && b.byte >= first.end_byte
+                    && self.reassigned_by_operator(name, o, &b.value)
+                {
+                    continue;
+                }
+                return None;
+            };
             if chain.new
                 || chain.head != name
                 || !b.declared.is_empty()
@@ -994,14 +1309,68 @@ impl Follow<'_, '_> {
         Some(origin)
     }
 
+    /// Whether `value` is `name OP …` (`p / "x"`, `p.parent / "x"`), `name`
+    /// holding `o`, through a `RECEIVER_TYPE_PRESERVING_OPERATORS` row of
+    /// `o`'s type.
+    fn reassigned_by_operator(&self, name: &str, o: &Origin, value: &str) -> bool {
+        let lang = self.rv.lang;
+        if !has_operator_rows(lang) {
+            return false;
+        }
+        let Some((left, ops)) = split_operators(value) else {
+            return false;
+        };
+        let Some(chain) = parse_chain(lang, &left) else {
+            return false;
+        };
+        let Some((row, _)) = preserving_row(lang, o) else {
+            return false;
+        };
+        !chain.new
+            && chain.head == name
+            && same_type_suffix(row, &chain.links)
+            && ops.iter().all(|op| row.operators.contains(&op.as_str()))
+            && row.needs_import.is_none_or(|(n, module)| {
+                self.ctx
+                    .binds
+                    .get(n)
+                    .is_some_and(|b| b.module.starts_with(module))
+            })
+    }
+
     fn param_value(&mut self, def: usize, name: &str) -> Option<Value> {
         let ty = self.rv.param_type(def, name)?;
         self.type_value(&ty)
     }
 
+    /// The value a field of an in-tree type holds, read in this file, else
+    /// where the type or the in-tree base it inherits the field from is
+    /// declared.
+    fn field_value(
+        &mut self,
+        owner: &str,
+        file: Option<FileId>,
+        field: &str,
+        depth: u32,
+    ) -> Option<Value> {
+        if file.is_none_or(|f| f == self.rv.facts.file) {
+            let key = format!("this.{field}");
+            let recorded = self
+                .rv
+                .by_target
+                .get(key.as_str())
+                .is_some_and(|v| v.iter().any(|b| b.owner == owner));
+            let v = self.own_field_value(owner, field, depth);
+            if v.is_some() || recorded {
+                return v;
+            }
+        }
+        self.cross?.member(self.rv.facts, owner, file, field, false)
+    }
+
     /// The value a field of an in-tree type holds: its declared type, or
-    /// the one value every assignment of it gives it.
-    fn field_value(&mut self, owner: &str, field: &str, depth: u32) -> Option<Value> {
+    /// the one value every assignment of it in this file gives it.
+    fn own_field_value(&mut self, owner: &str, field: &str, depth: u32) -> Option<Value> {
         if depth > MAX_DEPTH {
             return None;
         }
@@ -1060,6 +1429,26 @@ impl Follow<'_, '_> {
                 continue;
             }
             let v = self.binding_value(b, depth + 1)?;
+            let declares = |is: &dyn Fn(&str) -> bool| match &v {
+                Value::Lib(o) => o
+                    .path
+                    .last()
+                    .is_some_and(|p| is(last_segment(p).trim_end_matches("(…)"))),
+                _ => false,
+            };
+            // Python: a class attribute may only declare what an object's
+            // attribute holds (`payload = models.JSONField()`).
+            if rv.lang == "python"
+                && let Value::Lib(o) = &v
+                && rv.owner_at(b.byte).as_deref() != Some(owner)
+                && !declares(&cgg_core::stdlib::is_python_relation_field)
+                && (declares(&cgg_core::stdlib::is_python_field_declaration)
+                    || self
+                        .cross
+                        .is_none_or(|c| c.declares_fields(rv.facts, owner, &o.library)))
+            {
+                return None;
+            }
             match &agreed {
                 None => agreed = Some(v),
                 Some(a) if *a == v => {}
@@ -1088,7 +1477,10 @@ impl Follow<'_, '_> {
         };
         let saved = self.visited.clone();
         if let Some(v) = self.chain_value(&chain, b.byte, span, depth) {
-            return Some(v);
+            return Some(match v {
+                Value::Awaitable(v) if b.value.starts_with("await ") => *v,
+                v => v,
+            });
         }
         self.visited = saved;
         self.same_type_member_value(&chain, b.byte, span, depth)
@@ -1122,6 +1514,12 @@ impl Follow<'_, '_> {
                 }
                 return None;
             }
+            // An array (`Hub[]`, `Map<K, V>[]`) is the language's own.
+            if matches!(lang.as_str(), "java" | "javascript" | "typescript")
+                && t.ends_with(']')
+            {
+                return None;
+            }
             let outer = t.split(['<', '[']).next().unwrap_or("").trim();
             if outer.is_empty() || outer.contains(['(', '{', '|', ' ', ',']) {
                 return None;
@@ -1141,9 +1539,15 @@ impl Follow<'_, '_> {
                 Class::System => ExternalKind::System,
                 _ => ExternalKind::ThirdParty,
             };
+            let library = library_of(&lang, &b.module, b.class);
+            let exported = self.ctx.members.get(head).map_or(last, String::as_str);
+            let named = if segs.len() == 1 { exported } else { last };
+            if cgg_core::stdlib::is_receiver_opaque_type(&lang, &library, named) {
+                return None;
+            }
             return Some(Value::Lib(Origin {
                 kind,
-                library: library_of(&lang, &b.module, b.class),
+                library,
                 module: b.module.clone(),
                 evidence: ExternalEvidence::TypedReceiver,
                 path: vec![if segs.len() == 1 {
@@ -1153,9 +1557,27 @@ impl Follow<'_, '_> {
                 }],
             }));
         }
+        // Java: a type a whole-package import supplies.
+        if segs.len() == 1
+            && !self.ctx.binds.contains_key(head)
+            && let Some((module, class)) = self.ctx.wildcard_type(head)
+        {
+            let kind = match class {
+                Class::Stdlib => ExternalKind::Stdlib,
+                Class::System => ExternalKind::System,
+                _ => ExternalKind::ThirdParty,
+            };
+            return Some(Value::Lib(Origin {
+                kind,
+                library: library_of(&lang, &module, class),
+                module,
+                evidence: ExternalEvidence::TypedReceiver,
+                path: vec![last.to_string()],
+            }));
+        }
         // Any other one-word type is the program's (or unknown): only the
         // fields this file records for a type of that name are followed.
-        (segs.len() == 1).then(|| Value::Tree(last.to_string()))
+        (segs.len() == 1).then(|| Value::Tree(last.to_string(), None))
     }
 }
 
@@ -1298,35 +1720,45 @@ impl Follow<'_, '_> {
             let value = self.chain_value(&prefix, at, span, depth);
             self.visited = saved;
             let Some(Value::Lib(o)) = value else { continue };
-            let Some(first) = o.path.first() else {
+            let Some((row, ty)) = preserving_row(lang, &o) else {
                 continue;
             };
-            let ty = last_segment(first);
-            let Some(row) = RECEIVER_TYPE_PRESERVING_OPERATORS.iter().find(|r| {
-                r.lang == lang && r.library == o.library && r.types.contains(&ty)
-            }) else {
-                continue;
-            };
-            let same = |m: &str| row.same_type_members.contains(&m);
-            let path_ok = o.path[1..].iter().all(|p| same(p.trim_end_matches("(…)")));
-            let mut suffix_ok = true;
-            let mut prev_member = false;
-            for l in suffix {
-                match l {
-                    Link::Member(m) if same(m) => prev_member = true,
-                    Link::Call if prev_member => prev_member = false,
-                    _ => {
-                        suffix_ok = false;
-                        break;
-                    }
-                }
-            }
-            if path_ok && suffix_ok {
+            if same_type_suffix(row, suffix) {
                 return Some((o.clone(), row, ty.to_string()));
             }
         }
         None
     }
+}
+
+/// The `RECEIVER_TYPE_PRESERVING_OPERATORS` row of the type `o` is a value
+/// of, and that type: every member it was followed through returns it.
+fn preserving_row<'o>(
+    lang: &str,
+    o: &'o Origin,
+) -> Option<(&'static TypePreservingOperator, &'o str)> {
+    let ty = last_segment(o.path.first()?);
+    let row = RECEIVER_TYPE_PRESERVING_OPERATORS
+        .iter()
+        .find(|r| r.lang == lang && r.library == o.library && r.types.contains(&ty))?;
+    o.path[1..]
+        .iter()
+        .all(|p| row.same_type_members.contains(&p.trim_end_matches("(…)")))
+        .then_some((row, ty))
+}
+
+/// Whether `links` are members of the row's type, called or read, that
+/// return the type.
+fn same_type_suffix(row: &TypePreservingOperator, links: &[Link]) -> bool {
+    let mut prev_member = false;
+    links.iter().all(|l| match l {
+        Link::Member(m) if row.same_type_members.contains(&m.as_str()) => {
+            prev_member = true;
+            true
+        }
+        Link::Call => std::mem::take(&mut prev_member),
+        _ => false,
+    })
 }
 
 /// Whether a `RECEIVER_TYPE_PRESERVING_OPERATORS` row of `lang` lists
@@ -1483,7 +1915,7 @@ fn entered(lang: &str, mut o: Origin) -> Option<Origin> {
     if !(cm.ends_with("(…)") || constructed) {
         return None;
     }
-    is_receiver_context_manager(lang, last_segment(cm)).then_some(o)
+    is_receiver_context_manager(lang, &o.library, last_segment(cm)).then_some(o)
 }
 
 /// Languages whose parameters are written name first, then `: Type`
@@ -1550,15 +1982,18 @@ fn module_alias(lang: &str, module: &str, head: &str) -> bool {
 pub(super) fn chain_leaves_library(
     lang: &str,
     library: &str,
+    module: &str,
     qual: &str,
     name: &str,
     module_binding: bool,
 ) -> bool {
-    if is_receiver_universal_method(lang, name) {
+    let promises = js(lang) && is_js_promise_library(library);
+    let promise_method = promises && is_js_promise_method(name);
+    if is_receiver_universal_method(lang, name) && !promise_method {
         return true;
     }
     let Some(chain) = parse_chain(lang, qual) else {
-        return false;
+        return promise_method;
     };
     let mut members = 0usize;
     let mut calls = 0usize;
@@ -1587,8 +2022,22 @@ pub(super) fn chain_leaves_library(
                     && module_binding
                     && members <= 1
                     && !chain.head.starts_with(char::is_uppercase);
-                let data = if module_call {
+                let data = if promise_method
+                    && !returns_js_library_promise(library, callee)
+                    && chain.links[i + 1..].iter().all(|l| *l != Link::Call)
+                    && !matches!(chain.links.last(), Some(Link::Member(m)) if m == "promise")
+                {
+                    // `Promise.promisify(f).then`: no promise of its own.
+                    true
+                } else if module_call {
                     RECEIVER_DATA_FUNCTIONS.contains(&callee)
+                } else if (promises && is_js_promise_method(callee))
+                    || (calls > 0
+                        && is_receiver_library_object_method(
+                            lang, library, module, callee,
+                        ))
+                {
+                    false
                 } else {
                     RECEIVER_PLAIN_DATA_METHODS.contains(&callee)
                         || is_receiver_universal_method(lang, callee)
@@ -1640,6 +2089,34 @@ pub(super) fn is_library_load(lang: &str, segments: &[&str]) -> bool {
         })
 }
 
+/// The spans a file's `this` scopes give (see
+/// `cgg_core::ReceiverBinding::target`), as the byte each reading starts
+/// at. Scopes nest and never cross.
+fn this_scopes(facts: &FileFacts) -> Vec<(u32, bool)> {
+    let mut scopes: Vec<(u32, u32, bool)> = facts
+        .receiver_bindings
+        .iter()
+        .filter(|b| b.target == "this")
+        .map(|b| (b.byte, b.end_byte, b.value == "function"))
+        .collect();
+    scopes.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+    let mut out: Vec<(u32, bool)> = Vec::new();
+    let mut open: Vec<(u32, bool)> = Vec::new();
+    let close = |open: &mut Vec<(u32, bool)>, out: &mut Vec<(u32, bool)>, to: u32| {
+        while let Some(&(end, _)) = open.last().filter(|(end, _)| *end <= to) {
+            open.pop();
+            out.push((end, open.last().is_some_and(|o| o.1)));
+        }
+    };
+    for (start, end, rebound) in scopes {
+        close(&mut open, &mut out, start);
+        out.push((start, rebound));
+        open.push((end, rebound));
+    }
+    close(&mut open, &mut out, u32::MAX);
+    out
+}
+
 /// A value that is an import (`require("m")`, `import("m")`).
 fn is_import_call(v: &str) -> bool {
     [
@@ -1656,13 +2133,14 @@ fn is_import_call(v: &str) -> bool {
 /// Whether a method's result is the program's data rather than another
 /// object of the library: an element or payload accessor (`q.get()`,
 /// `r.json()`, `resp.getBody()`).
-fn returns_data(lang: &str, name: &str) -> bool {
+fn returns_data(lang: &str, library: &str, name: &str) -> bool {
     if is_receiver_passthrough_method(lang, name) {
         return false;
     }
     if RECEIVER_ELEMENT_ACCESSORS.contains(&name)
         || RECEIVER_PAYLOAD_MEMBERS.contains(&name)
         || is_receiver_universal_method(lang, name)
+        || cgg_core::stdlib::is_library_element_accessor(lang, library, name)
     {
         return true;
     }

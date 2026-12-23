@@ -30,6 +30,7 @@ pub mod rollup;
 
 // Private: consumers reach these types through the re-exports below, and
 // the modules themselves have no out-of-crate callers.
+mod annotation_routes;
 mod deadcode;
 pub mod externals_report;
 mod options;
@@ -829,28 +830,6 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     // in a side channel no resolver reads.
                     if ctx.externals {
                         let _s = cgg_core::profile::span("parse::externals");
-                        // No hand-offs in a minified file: every name
-                        // is a letter or two, so they would name
-                        // anything (value references skip them too).
-                        let names = if not_minified {
-                            cgg_lang::externals::HandoffNames {
-                                callables: f
-                                    .definitions
-                                    .iter()
-                                    .map(|d| d.simple_name.as_str())
-                                    .collect(),
-                                imported: cgg_lang::externals::import_names(&f.imports),
-                            }
-                        } else {
-                            Default::default()
-                        };
-                        let mut uses = cgg_lang::externals::extract(
-                            &f.language,
-                            &out.tree,
-                            &bytes,
-                            &names,
-                        );
-                        f.external_uses.append(&mut uses);
                         // What receivers hold: the pass follows a
                         // call's receiver back to the library call or
                         // type bound to it. Not in a minified bundle,
@@ -862,6 +841,35 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                                 &bytes,
                             );
                         }
+                        // No hand-offs in a minified file: every name
+                        // is a letter or two, so they would name
+                        // anything (value references skip them too).
+                        let names = if not_minified {
+                            cgg_lang::externals::HandoffNames {
+                                callables: f
+                                    .definitions
+                                    .iter()
+                                    .map(|d| d.simple_name.as_str())
+                                    .collect(),
+                                imported: cgg_lang::externals::import_names(&f.imports),
+                                star_import: f.language == "python"
+                                    && f.imports.iter().any(|i| i.alias == "*"),
+                                objects: cgg_lang::externals::object_names(
+                                    &f.language,
+                                    &f.receiver_bindings,
+                                    &f.definitions,
+                                ),
+                            }
+                        } else {
+                            Default::default()
+                        };
+                        let mut uses = cgg_lang::externals::extract(
+                            &f.language,
+                            &out.tree,
+                            &bytes,
+                            &names,
+                        );
+                        f.external_uses.append(&mut uses);
                     }
                     // `--property-edges` outside Python: getters and
                     // the member reads that run them (Python's plugin
@@ -1023,6 +1031,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             .collect();
         route_constants::settle(&mut all);
         auto_imports::settle(&mut all);
+        annotation_routes::settle(&mut all);
     }
 
     // A C-family prototype and its out-of-line body are one function.
@@ -1482,6 +1491,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // `Span::Status(st)` / `Cmd::Run { opts }`: a workspace enum variant's
     // binding takes the payload type the variant declares.
     cgg_resolve::type_hints::settle_rust_variant_bindings(&mut all_facts);
+    // JS/TS calls of a name or member written more than once, as written.
+    all_facts
+        .par_iter_mut()
+        .for_each(cgg_resolve::js_objects::mark_rewritten);
     // `const f = obj.load; f()` is `obj.load()` (JS/TS, Go, Swift, Dart):
     // rewritten before propagation, so the receiver is typed like any other.
     all_facts
@@ -1720,7 +1733,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let components = cgg_resolve::components::ComponentRoots::from_paths(
         outcome.candidates.iter().map(|c| c.path.as_path()),
     );
-    let cf_out = {
+    let mut cf_out = {
         let _s = cgg_core::profile::span("resolve::cross-file");
         cgg_resolve::cross_file::resolve(
             &graph,
@@ -1750,6 +1763,19 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             }
         }
     }
+
+    cgg_resolve::js_objects::demote_rewritten(
+        &mut graph,
+        &mut all_facts,
+        &cf_out.overwritten,
+        &mut [&mut intra_top_level, &mut cf_out.top_level],
+    );
+    // Python calls of what a dict, an attribute or a stored parameter
+    // holds, where no resolver bound the call.
+    intra_top_level.extend({
+        let _s = cgg_core::profile::span("resolve::py-objects");
+        cgg_resolve::py_objects::emit(&mut graph, &all_facts, &def_ids)
+    });
 
     // Handler factories (`app.get("/x", makeHandler(db))`): which
     // in-tree function each such call binds to, read now, while the

@@ -42,16 +42,16 @@ use cgg_lang::angularjs::field;
 use cgg_lang::channels::CALL_KIND;
 use cgg_lang::http::{
     METHOD_KIND, MOUNT_KIND, PREFIX_ATTRIBUTE_KIND, PREFIX_KIND, PREFIX_USE_KIND,
-    PROTOCOL, client_path, evidence_method, key_segments, method_word, route_parts,
-    server_segments,
+    PROTOCOL, client_path, evidence_method, evidence_methods, key_segments, method_word,
+    route_parts, server_segments,
 };
 
 /// Most handlers one exact client key may reach.
 pub const CAP: usize = 5;
 
 struct Route {
-    /// `None`: any method.
-    method: Option<&'static str>,
+    /// The methods served; empty for any.
+    methods: Vec<&'static str>,
     /// The path starts at a part the tree does not write (a mount under a
     /// configured prefix): `segs` is what follows, and no client's path is
     /// known to be the whole of it.
@@ -147,9 +147,31 @@ const HTTP_FORMATS: &[&str] = &["json", "xml", "html", "csv", "js", "rss", "atom
 /// The start of a path whose first part is unknown: nothing joins in front.
 const OPEN: char = '\u{1}';
 
+/// The start of a path joined to what mounts it as text, with no slash.
+const GLUED: char = '\u{2}';
+
+/// `path` as the framework of `e` joins it. FastAPI adds a route's path to
+/// its router's prefix as text: `APIRouter(prefix="/skills")` and
+/// `@r.post(":upload")` serve `/skills:upload`.
+fn as_joined(e: &FrameworkEntry, path: &str) -> String {
+    if e.framework == "fastapi" && path.starts_with(':') {
+        format!("{GLUED}{path}")
+    } else {
+        path.to_string()
+    }
+}
+
 fn join(prefix: &str, path: &str) -> String {
     if path.starts_with(OPEN) {
         return path.to_string();
+    }
+    if let Some(text) = path.strip_prefix(GLUED) {
+        let p = prefix.trim_end_matches('/');
+        return if p.is_empty() {
+            path.to_string()
+        } else {
+            format!("{p}{text}")
+        };
     }
     let p = prefix.trim_end_matches('/');
     let s = path.trim_start_matches('/');
@@ -194,6 +216,7 @@ fn class_prefixes_of(facts: &[FileFacts]) -> BTreeMap<(FileId, &str), &str> {
 }
 
 /// A route mount or group the source writes ([`MOUNT_KIND`]).
+#[derive(Clone)]
 struct Mount<'a> {
     /// Starts with [`OPEN`] when what comes first is not known.
     prefix: String,
@@ -1079,7 +1102,7 @@ fn served_routes(
         if !HTTP_ROUTE_VERBS.contains(&verb_lc.as_str()) {
             continue;
         }
-        let mut path = path.trim().to_string();
+        let mut path = as_joined(e, path.trim());
         let mut method = verb_method(&verb_lc);
         // Go 1.22 `"GET /items/{id}"`.
         if let Some((m, rest)) = path.split_once(' ')
@@ -1100,7 +1123,15 @@ fn served_routes(
                 .map(|head| head.rsplit([':', '.']).next().unwrap_or(head))
                 .and_then(|m| method_word(m).filter(|w| w.eq_ignore_ascii_case(m)));
         }
-        if method.is_none() {
+        // `methods=["GET", "POST"]`: those and no other. Python only.
+        let several = if method.is_none()
+            && files.get(&e.file).is_some_and(|(_, _, l)| *l == "python")
+        {
+            evidence_methods(&e.evidence)
+        } else {
+            Vec::new()
+        };
+        if method.is_none() && several.is_empty() {
             method = evidence_method(&e.evidence)
                 .or_else(|| declared.get(&e.target).copied())
                 .or_else(|| {
@@ -1115,7 +1146,7 @@ fn served_routes(
                 });
         }
         let own = e.target_name.rsplit(['.', ':', '#']).next().unwrap_or("");
-        if method.is_none() && own != e.target_name {
+        if method.is_none() && several.is_empty() && own != e.target_name {
             // A class-based view's member named for a method (`get`,
             // `post`), or a responder named `on_<method>[_suffix]`
             // (`on_get`, `on_post_collection`), serves that method alone,
@@ -1227,11 +1258,12 @@ fn served_routes(
         let local_lines = own_lines.filter(|_| strict);
         for full in fulls {
             let open = full.starts_with(OPEN);
-            let Some(segs) = server_segments(full.trim_start_matches(OPEN)) else {
+            let Some(segs) = server_segments(full.trim_start_matches([OPEN, GLUED]))
+            else {
                 continue;
             };
             out.push(Route {
-                method,
+                methods: method.map_or_else(|| several.clone(), |m| vec![m]),
                 open,
                 segs,
                 format: HTTP_FORMAT_RULES.contains(&e.framework.as_str()),
@@ -1343,7 +1375,7 @@ pub fn full_routes(facts: &[FileFacts], entries: &[FrameworkEntry]) -> Vec<Vec<S
             .unwrap_or("");
         let own = e.target_name.rsplit(['.', ':', '#']).next().unwrap_or("");
         let controller = owner.strip_suffix("Controller").unwrap_or(owner);
-        let in_class = join(prefix, path)
+        let in_class = join(prefix, &as_joined(e, path))
             .replace("[controller]", controller)
             .replace("[action]", own);
         let line = e.site_line;
@@ -1389,13 +1421,18 @@ pub fn full_routes(facts: &[FileFacts], entries: &[FrameworkEntry]) -> Vec<Vec<S
         let swap = some(&outside.swap);
         let also = some(&outside.also);
         let only = some(&outside.only);
+        // A Python router is named by the places the tree writes, whatever
+        // others it does not.
+        let python = by_file.get(&e.file).is_some_and(|f| f.language == "python");
         if let Some(s) = only.as_ref().or(also.as_ref().xor(swap.as_ref()))
+                && let written = s.iter().any(|p| !p.is_empty() && !p.starts_with(OPEN))
                 // Mounted at no prefix as well (by a test, say), it is named
                 // by the prefix, as in one file.
                 && let top = outermost(
                     s.iter()
                         .map(String::as_str)
-                        .filter(|p| !p.is_empty() || s.len() == 1),
+                        .filter(|p| !p.is_empty() || s.len() == 1)
+                        .filter(|p| !(python && written && p.starts_with(OPEN))),
                 )
                 && !top.is_empty()
                 && !(top.len() > 1 && outside.mixed.contains(&e.file))
@@ -1414,6 +1451,11 @@ pub fn full_routes(facts: &[FileFacts], entries: &[FrameworkEntry]) -> Vec<Vec<S
         // its registration writes it.
         if fulls.iter().any(|f| f.starts_with(OPEN)) {
             return None;
+        }
+        for full in &mut fulls {
+            if full.starts_with(GLUED) {
+                full.remove(0);
+            }
         }
         if let [one] = &fulls[..]
             && one == path
@@ -1443,6 +1485,13 @@ pub fn full_routes(facts: &[FileFacts], entries: &[FrameworkEntry]) -> Vec<Vec<S
 /// sigil, arguments or qualifier (`GET` of `@javax.ws.rs.GET`), when it
 /// is a bare word; a moved entry's "(on `Iface.m`)" tail dropped.
 fn marker_verb(evidence: &str) -> Option<String> {
+    // A path written with a constant nothing read is not the class's own.
+    if cgg_lang::jvm_constants::route_annotation_args(evidence)
+        .and_then(cgg_lang::jvm_constants::path_parts)
+        .is_some()
+    {
+        return None;
+    }
     let evidence = match evidence.rsplit_once(" (on `") {
         Some((head, _)) if moved_from(evidence).is_some() => head,
         _ => evidence,
@@ -1482,9 +1531,12 @@ fn rebound(f: Option<&&FileFacts>, mounts: &[&Mount<'_>]) -> bool {
 fn outermost<'a>(set: impl Iterator<Item = &'a str> + Clone) -> Vec<&'a str> {
     let extends = |outer: &str, inner: &str| {
         let (o, i) = (outer.trim_end_matches('/'), inner.trim_end_matches('/'));
+        let glued = i.starts_with(GLUED);
+        let i = i.trim_start_matches(GLUED);
         o != i
             && o.ends_with(i)
-            && (i.is_empty()
+            && (glued
+                || i.is_empty()
                 || i.starts_with('/')
                 || o[..o.len() - i.len()].ends_with('/'))
     };
@@ -1696,8 +1748,9 @@ pub fn edges(
                     {
                         continue;
                     }
-                    if let (Some(a), Some(b)) = (method, r.method)
-                        && a != b
+                    if let Some(m) = method
+                        && !r.methods.is_empty()
+                        && !r.methods.contains(&m)
                     {
                         continue;
                     }
@@ -1767,8 +1820,8 @@ pub fn edges(
             for &i in &matched {
                 let r = &routes[i];
                 registrations.insert(match (exact, owner(r)) {
-                    (false, Some(own)) => (Some((own, &r.segs)), None, r.method),
-                    _ => (None, Some(r.registration), r.method),
+                    (false, Some(own)) => (Some((own, &r.segs)), None, &r.methods),
+                    _ => (None, Some(r.registration), &r.methods),
                 });
                 by_registration
                     .entry(r.registration)
@@ -1780,7 +1833,7 @@ pub fn edges(
             let answers: BTreeSet<&BTreeSet<CallableId>> =
                 by_registration.values().collect();
             let uncertain = (answers.len() > 1).then_some(Uncertainty::Candidates);
-            let methodless = matched.iter().any(|&i| routes[i].method.is_none());
+            let methodless = matched.iter().any(|&i| routes[i].methods.is_empty());
             if registrations.len() > if exact && !methodless { CAP } else { 1 } {
                 continue;
             }

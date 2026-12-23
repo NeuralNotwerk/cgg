@@ -1425,15 +1425,420 @@ pub const RECEIVER_FACTORY_FUNCTIONS: &[(&str, &str, &[&str])] = &[
 /// (`resp.json()`, `req.query`); these are not: SQLAlchemy's
 /// `Session.query(…)` returns a `Query`, so `db.query(T).filter(c).all()`
 /// stays SQLAlchemy's. Only when the receiver is already that library's.
-pub const RECEIVER_LIBRARY_OBJECT_METHODS: &[(&str, &str, &[&str])] =
-    &[("python", "sqlalchemy", &["query"])];
+///
+/// The Java rows also say which members keep `toString`, `equals`,
+/// `hashCode` and `compareTo` the library's: a getter elsewhere may hand
+/// back a `String`, `Path.getParent()` never does. Spring's
+/// `UriComponents.encode()` returns a `UriComponents`; `build()` is left
+/// out, since `build(Object...)` returns a `java.net.URI`.
+pub const RECEIVER_LIBRARY_OBJECT_METHODS: &[(&str, &str, &[&str])] = &[
+    ("python", "sqlalchemy", &["query"]),
+    ("java", "org.springframework.web.util", &["encode"]),
+    (
+        "java",
+        "java.nio.file",
+        &[
+            "getParent",
+            "getRoot",
+            "getFileName",
+            "resolve",
+            "resolveSibling",
+            "relativize",
+            "normalize",
+            "toAbsolutePath",
+            "toRealPath",
+            "subpath",
+        ],
+    ),
+    (
+        "java",
+        "java.io",
+        &["getParentFile", "getAbsoluteFile", "getCanonicalFile"],
+    ),
+    (
+        "java",
+        "java.math",
+        &[
+            "abs",
+            "add",
+            "divide",
+            "mod",
+            "movePointLeft",
+            "movePointRight",
+            "multiply",
+            "negate",
+            "pow",
+            "remainder",
+            "round",
+            "setScale",
+            "stripTrailingZeros",
+            "subtract",
+        ],
+    ),
+    ("java", "java.net", &["toURI", "toURL"]),
+    (
+        "java",
+        "java.time",
+        &[
+            "atStartOfDay",
+            "atZone",
+            "minus",
+            "minusDays",
+            "minusHours",
+            "minusMinutes",
+            "minusMonths",
+            "minusSeconds",
+            "minusWeeks",
+            "minusYears",
+            "plus",
+            "plusDays",
+            "plusHours",
+            "plusMinutes",
+            "plusMonths",
+            "plusSeconds",
+            "plusWeeks",
+            "plusYears",
+            "toInstant",
+            "toLocalDate",
+            "toLocalDateTime",
+            "toLocalTime",
+            "truncatedTo",
+        ],
+    ),
+];
 
-/// Whether `name`, called on a `library` value in `lang`, returns another
-/// of that library's objects (`RECEIVER_LIBRARY_OBJECT_METHODS`).
-pub fn is_receiver_library_object_method(lang: &str, library: &str, name: &str) -> bool {
+/// Whether `name`, called on a value of `module` (a module or package of
+/// `library`) in `lang`, returns another of that library's objects
+/// (`RECEIVER_LIBRARY_OBJECT_METHODS`). A row names a library, or one
+/// package of it.
+pub fn is_receiver_library_object_method(
+    lang: &str,
+    library: &str,
+    module: &str,
+    name: &str,
+) -> bool {
     RECEIVER_LIBRARY_OBJECT_METHODS
         .iter()
+        .any(|(l, lib, names)| {
+            *l == lang
+                && names.contains(&name)
+                && (*lib == library
+                    || module.strip_prefix(lib).is_some_and(|r| r.starts_with('.')))
+        })
+}
+
+/// Methods of one type of a library whose result is that library's own
+/// object although the name is one of `RECEIVER_ELEMENT_ACCESSORS`, by
+/// `(language, library, types, methods)`: `requests.Session.get` returns a
+/// `Response`, while `get` on another `requests` value (`r.headers.get`)
+/// returns a string. A type is matched as the value was made or declared
+/// (`requests.Session()`, `requests.session()`, `s: Session`).
+pub const RECEIVER_TYPED_METHODS: &[(&str, &str, &[&str], &[&str])] = &[
+    ("python", "requests", &["Session", "session"], &["get"]),
+    ("python", "httpx", &["Client", "AsyncClient"], &["get"]),
+    ("python", "aiohttp", &["ClientSession"], &["get"]),
+    ("java", "java.nio", &["Paths"], &["get"]),
+];
+
+/// Whether `method` of a `ty` of `library` returns the library's own
+/// object (`RECEIVER_TYPED_METHODS`).
+pub fn is_receiver_typed_method(
+    lang: &str,
+    library: &str,
+    ty: &str,
+    method: &str,
+) -> bool {
+    RECEIVER_TYPED_METHODS
+        .iter()
+        .any(|(l, lib, types, methods)| {
+            *l == lang
+                && *lib == library
+                && types.contains(&ty)
+                && methods.contains(&method)
+        })
+}
+
+/// JavaScript promise libraries whose promises carry their own `then`,
+/// `catch` and `finally`, by `(library, calls that return no promise)`: a
+/// call of the library, or of a method of one of its promises, returns a
+/// promise of the library's own unless it is one of those.
+const JS_PROMISE_LIBRARIES: &[(&str, &[&str])] = &[
+    (
+        "bluebird",
+        &[
+            "promisify",
+            "promisifyAll",
+            "method",
+            "defer",
+            "pending",
+            "value",
+            "reason",
+            "inspect",
+            "isFulfilled",
+            "isRejected",
+            "isPending",
+            "isCancelled",
+            "is",
+            "noConflict",
+            "getNewLibraryCopy",
+            "config",
+            "done",
+            "cancel",
+            "toString",
+            "toJSON",
+        ],
+    ),
+    (
+        "q",
+        &[
+            "denodeify",
+            "nfbind",
+            "nbind",
+            "fbind",
+            "async",
+            "promised",
+            "defer",
+            "inspect",
+            "isPromise",
+            "isPromiseAlike",
+            "isFulfilled",
+            "isRejected",
+            "isPending",
+            "getUnhandledReasons",
+            "noConflict",
+            "done",
+            "nextTick",
+            "makeNodeResolver",
+            "toString",
+        ],
+    ),
+];
+
+/// The promise methods a `JS_PROMISE_LIBRARIES` library defines itself.
+pub fn is_js_promise_method(name: &str) -> bool {
+    matches!(name, "then" | "catch" | "finally")
+}
+
+/// Whether calling `callee` (a function of `library`, or a method of one
+/// of its promises) returns a promise of `library`'s own
+/// (`JS_PROMISE_LIBRARIES`).
+pub fn returns_js_library_promise(library: &str, callee: &str) -> bool {
+    JS_PROMISE_LIBRARIES
+        .iter()
+        .any(|(lib, other)| *lib == library && !other.contains(&callee))
+}
+
+/// Whether `library` is one of `JS_PROMISE_LIBRARIES`.
+pub fn is_js_promise_library(library: &str) -> bool {
+    JS_PROMISE_LIBRARIES.iter().any(|(lib, _)| *lib == library)
+}
+
+/// More of `RECEIVER_ELEMENT_ACCESSORS`, by library: methods whose result
+/// is what the program put in the container, or a string.
+const RECEIVER_LIBRARY_ELEMENT_ACCESSORS: &[(&str, &str, &[&str])] = &[
+    (
+        "python",
+        "re",
+        &[
+            "group",
+            "groups",
+            "groupdict",
+            "findall",
+            "split",
+            "sub",
+            "expand",
+        ],
+    ),
+    (
+        "java",
+        "java.util",
+        &[
+            "getFirst",
+            "getLast",
+            "removeFirst",
+            "removeLast",
+            "pollFirst",
+            "pollLast",
+            "peekFirst",
+            "peekLast",
+            "takeFirst",
+            "takeLast",
+            "firstElement",
+            "lastElement",
+            "nextElement",
+            "previous",
+            "push",
+            "put",
+            "putIfAbsent",
+            "computeIfAbsent",
+            "computeIfPresent",
+            "compute",
+            "merge",
+            "replace",
+            "getKey",
+            "getValue",
+            "setValue",
+            "firstKey",
+            "lastKey",
+            "ceiling",
+            "floor",
+            "higher",
+            "ceilingKey",
+            "floorKey",
+            "higherKey",
+            "lowerKey",
+            "orElse",
+            "orElseGet",
+            "orElseThrow",
+            "getNow",
+            "resultNow",
+            "reduce",
+            "getProperty",
+            "setProperty",
+            "getString",
+            "getObject",
+            "group",
+            "nextLine",
+            "nextToken",
+        ],
+    ),
+];
+
+/// Whether `name` of a value of `library` hands back an element
+/// (`RECEIVER_LIBRARY_ELEMENT_ACCESSORS`).
+pub fn is_library_element_accessor(lang: &str, library: &str, name: &str) -> bool {
+    RECEIVER_LIBRARY_ELEMENT_ACCESSORS
+        .iter()
         .any(|(l, lib, names)| *l == lang && *lib == library && names.contains(&name))
+}
+
+/// Methods every object of `lang` has, whichever class it extends: Java's
+/// `Object`. A class that extends a library's and calls one of them
+/// inherits it from the language.
+pub fn is_root_object_method(lang: &str, name: &str) -> bool {
+    lang == "java"
+        && (JVM_OBJECT_METHODS[..3].contains(&name)
+            || matches!(
+                name,
+                "getClass" | "notify" | "notifyAll" | "wait" | "clone" | "finalize"
+            ))
+}
+
+/// Names a library exports for annotations that say nothing of the class a
+/// value has: `Any` may be anything, `Self` is the class around it, a
+/// `TypedDict` is a `dict`, and SQLAlchemy's `Mapped[str]` reads as a
+/// `str`.
+const RECEIVER_OPAQUE_TYPES: &[(&str, &[&str], &[&str])] = &[
+    (
+        "python",
+        &["typing", "typing_extensions"],
+        &[
+            "Any",
+            "Self",
+            "ClassVar",
+            "Final",
+            "Annotated",
+            "Literal",
+            "LiteralString",
+            "TypeVar",
+            "Type",
+            "Callable",
+            "Union",
+            "Optional",
+            "Required",
+            "NotRequired",
+            "NoReturn",
+            "Never",
+            "TypedDict",
+        ],
+    ),
+    (
+        "python",
+        &["sqlalchemy"],
+        &["Mapped", "DynamicMapped", "WriteOnlyMapped"],
+    ),
+];
+
+/// Whether `ty` of `library` is one of `RECEIVER_OPAQUE_TYPES`.
+pub fn is_receiver_opaque_type(lang: &str, library: &str, ty: &str) -> bool {
+    RECEIVER_OPAQUE_TYPES.iter().any(|(l, libs, types)| {
+        *l == lang && libs.contains(&library) && types.contains(&ty)
+    })
+}
+
+/// Python: a field declaration whose attribute, read on an object, is the
+/// library's own relation manager (Django's `ManyToManyField`).
+pub fn is_python_relation_field(callee: &str) -> bool {
+    callee.ends_with("ManyToManyField")
+}
+
+/// Python: calls that declare a field of the class whose body holds them
+/// (`x = field(default_factory=list)`, `attr.ib()`, `Field(…)`,
+/// `Column(…)`): an object's attribute of that name is a plain value,
+/// never the declaration.
+pub fn is_python_field_declaration(callee: &str) -> bool {
+    matches!(
+        callee,
+        "field" | "ib" | "attrib" | "mapped_column" | "relationship"
+    ) || ["Field", "Column", "Property"]
+        .iter()
+        .any(|suffix| callee.ends_with(suffix))
+}
+
+static JAVA_PACKAGES: &str = include_str!("stdlib/java_packages.txt");
+
+/// Whether the JDK package `package` declares the public type `name`;
+/// `None` for a package `java_packages.txt` does not list.
+pub fn java_package_declares(package: &str, name: &str) -> Option<bool> {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<
+        std::collections::HashMap<&'static str, std::collections::HashSet<&'static str>>,
+    > = OnceLock::new();
+    TABLE
+        .get_or_init(|| {
+            JAVA_PACKAGES
+                .lines()
+                .filter(|l| !l.starts_with('#'))
+                .filter_map(|l| {
+                    let mut words = l.split_whitespace();
+                    Some((words.next()?, words.collect()))
+                })
+                .collect()
+        })
+        .get(package)
+        .map(|types| types.contains(name))
+}
+
+/// Base types that give a class no method of their own to call, by
+/// language: a class naming one inherits nothing through it (Python's
+/// typing markers, Java's interfaces with no default method). The
+/// `--externals` pass reads an inherited method's library past them.
+const METHODLESS_BASES: &[(&str, &[&str])] = &[
+    ("python", &["object", "ABC", "Generic", "Protocol"]),
+    (
+        "java",
+        &[
+            "Object",
+            "Serializable",
+            "Cloneable",
+            "Comparable",
+            "Runnable",
+            "Callable",
+            "AutoCloseable",
+            "Closeable",
+            "Flushable",
+            "Externalizable",
+            "EventListener",
+            "RandomAccess",
+        ],
+    ),
+];
+
+/// Whether `base` is one of `METHODLESS_BASES` in `lang`.
+pub fn is_methodless_base(lang: &str, base: &str) -> bool {
+    METHODLESS_BASES
+        .iter()
+        .any(|(l, names)| *l == lang && names.contains(&base))
 }
 
 /// Members (read, never called) of a library's values that hold another
@@ -1450,14 +1855,61 @@ pub const RECEIVER_LIBRARY_MEMBERS: &[(&str, &str, &[&str])] = &[
     ("python", "aiohttp", &["router"]),
     ("python", "asyncio", &["stdin", "stdout", "stderr"]),
     ("python", "requests", &["headers", "cookies"]),
-    ("python", "httpx", &["headers", "cookies", "url", "request"]),
-    ("python", "starlette", &["headers", "cookies", "url", "app"]),
-    ("python", "temporalio", &["client"]),
+    (
+        "python",
+        "httpx",
+        &["headers", "cookies", "url", "request", "params"],
+    ),
+    (
+        "python",
+        "starlette",
+        &["headers", "cookies", "url", "app", "query_params"],
+    ),
+    // `Request.app` is the `Litestar`, the rest `litestar.datastructures`.
+    (
+        "python",
+        "litestar",
+        &["app", "headers", "url", "query_params", "stores"],
+    ),
+    (
+        "python",
+        "django",
+        &["objects", "session", "headers", "GET", "POST", "FILES"],
+    ),
+    ("python", "sqlalchemy", &["c", "columns", "url", "dialect"]),
+    ("python", "dagster", &["log", "instance", "dagster_run"]),
+    (
+        "python",
+        "temporalio",
+        &["client", "workflow_service", "data_converter"],
+    ),
     (
         "python",
         "discord",
-        &["response", "followup", "interaction", "channel", "guild"],
+        &[
+            "response",
+            "followup",
+            "interaction",
+            "channel",
+            "guild",
+            "message",
+            "author",
+            "user",
+        ],
     ),
+    ("python", "aiogram", &["message"]),
+    ("python", "openpyxl", &["active"]),
+    (
+        "python",
+        "hvac",
+        &["auth", "secrets", "sys", "kv", "v1", "v2"],
+    ),
+    ("python", "twisted", &["transport"]),
+    ("python", "tenacity", &["outcome"]),
+    ("python", "janus", &["sync_q", "async_q"]),
+    ("python", "locust", &["client"]),
+    ("python", "aws_cdk", &["connections", "role"]),
+    ("typescript", "aws-cdk-lib", &["connections", "role"]),
     ("python", "openai", OPENAI_RESOURCES),
     ("javascript", "openai", OPENAI_RESOURCES),
     ("typescript", "openai", OPENAI_RESOURCES),
@@ -1471,8 +1923,30 @@ pub const RECEIVER_LIBRARY_MEMBERS: &[(&str, &str, &[&str])] = &[
         "axios",
         &["interceptors", "request", "response"],
     ),
+    // A deferred's promise.
+    ("javascript", "bluebird", &["promise"]),
+    ("typescript", "bluebird", &["promise"]),
+    ("javascript", "q", &["promise"]),
+    ("typescript", "q", &["promise"]),
     ("javascript", "chai", &["*"]),
     ("typescript", "chai", &["*"]),
+    ("javascript", "sinon", SINON_MEMBERS),
+    ("typescript", "sinon", SINON_MEMBERS),
+    ("javascript", "jscodeshift", &["jscodeshift"]),
+    ("typescript", "jscodeshift", &["jscodeshift"]),
+    ("javascript", "phaser", PHASER_MEMBERS),
+    ("typescript", "phaser", PHASER_MEMBERS),
+    ("javascript", "markdown-it", MARKDOWN_IT_MEMBERS),
+    ("typescript", "markdown-it", MARKDOWN_IT_MEMBERS),
+    ("javascript", "express", &["app"]),
+    ("typescript", "express", &["app"]),
+    ("typescript", "matrix-js-sdk", &["client", "currentState"]),
+    ("typescript", "prosemirror-state", &["tr", "selection"]),
+    (
+        "typescript",
+        "prosemirror-model",
+        &["content", "type", "parent", "schema"],
+    ),
     ("typescript", "@angular/forms", &["control", "root"]),
     ("typescript", "kysely", &["schema", "fn", "dynamic"]),
     ("go", "net/http", &["Header"]),
@@ -1491,6 +1965,19 @@ pub const RECEIVER_LIBRARY_MEMBERS: &[(&str, &str, &[&str])] = &[
     ),
     ("groovy", "com.lesfurets.jenkins", &["helper"]),
 ];
+
+/// A sandbox's `assert`, and the calls a spy recorded.
+const SINON_MEMBERS: &[&str] =
+    &["assert", "firstCall", "secondCall", "thirdCall", "lastCall"];
+
+/// What a `Phaser.Scene` holds: its plugins and the game's managers.
+const PHASER_MEMBERS: &[&str] = &[
+    "add", "anims", "cameras", "events", "game", "input", "keyboard", "load", "main",
+    "make", "physics", "scale", "scene", "sound", "textures", "time", "tweens",
+];
+
+/// A parser's chains, their rulers and the renderer.
+const MARKDOWN_IT_MEMBERS: &[&str] = &["core", "block", "inline", "ruler", "renderer"];
 
 /// The resource objects of an OpenAI client.
 const OPENAI_RESOURCES: &[&str] = &[
@@ -1547,11 +2034,48 @@ pub const RECEIVER_CONTEXT_MANAGERS: &[(&str, &[&str])] = &[(
     ],
 )];
 
-/// Whether `name` is one of `RECEIVER_CONTEXT_MANAGERS` in `lang`.
-pub fn is_receiver_context_manager(lang: &str, name: &str) -> bool {
+/// HTTP clients and requests that enter as an object of their own
+/// library, by `(language, library, names)`: `requests.Session` and
+/// `Response`, `httpx.Client` and `aiohttp.ClientSession` enter as
+/// themselves, `httpx.stream(…)` and aiohttp's `session.get(…)` as the
+/// response.
+const RECEIVER_LIBRARY_CONTEXT_MANAGERS: &[(&str, &str, &[&str])] = &[
+    (
+        "python",
+        "requests",
+        &[
+            "Session", "session", "get", "post", "put", "patch", "delete", "head",
+            "options", "request",
+        ],
+    ),
+    ("python", "httpx", &["Client", "AsyncClient", "stream"]),
+    (
+        "python",
+        "aiohttp",
+        &[
+            "ClientSession",
+            "get",
+            "post",
+            "put",
+            "patch",
+            "delete",
+            "head",
+            "options",
+            "request",
+            "ws_connect",
+        ],
+    ),
+];
+
+/// Whether `name`, called on `library` in `lang`, is one of
+/// `RECEIVER_CONTEXT_MANAGERS` or `RECEIVER_LIBRARY_CONTEXT_MANAGERS`.
+pub fn is_receiver_context_manager(lang: &str, library: &str, name: &str) -> bool {
     RECEIVER_CONTEXT_MANAGERS
         .iter()
         .any(|(l, names)| *l == lang && names.contains(&name))
+        || RECEIVER_LIBRARY_CONTEXT_MANAGERS
+            .iter()
+            .any(|(l, lib, names)| *l == lang && *lib == library && names.contains(&name))
 }
 
 /// A binary operator a library type defines to return a value of that
@@ -4809,6 +5333,9 @@ pub const LIBRARY_SYMBOL_LOOKUPS: &[(&str, &[SymbolLookup])] = &[
 /// JNA `Function`'s `invoke…`, a Ruby `Fiddle::Function#call`), per
 /// language.
 pub const LIBRARY_SYMBOL_INVOKERS: &[(&str, &[&str])] = &[
+    // koffi: `fn.async(args, callback)` calls `fn` on a worker thread.
+    ("javascript", &["async"]),
+    ("typescript", &["async"]),
     ("go", &["Call"]),
     (
         "java",

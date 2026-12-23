@@ -25802,7 +25802,9 @@ pub const SPECS: &[RuleSpec] = &[
         detect: &["marimo"],
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: &["cell", "function", "class_definition"],
+        // `@app.function` and `@app.class_definition` are called by name,
+        // from other cells and other files: ordinary code.
+        attributes: &["cell"],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
@@ -36165,11 +36167,47 @@ pub fn host_constructs(id: &str, language: &str) -> bool {
                 | "spring-context"
                 | "quartz"
                 | "aws-lambda"
-                | "gcp-functions",
+                | "gcp-functions"
+                | "androidx-lifecycle"
+                | "bukkit"
+                | "intellij-platform",
             "java" | "kotlin"
         ) | ("kotest", "kotlin")
             | ("aspnet-filters" | "aspnet-middleware", "csharp")
     )
+}
+
+/// Of a [`host_constructs`] row whose `base_types` mix classes the host
+/// constructs with classes the program does (a `CommandExecutor` passed to
+/// `setExecutor`, a `ViewModelProvider.Factory`, a `BukkitRunnable`): the
+/// former. `None` for a row whose bases are all the host's.
+pub fn host_constructed_of(id: &str) -> Option<&'static [&'static str]> {
+    match id {
+        // The default factory, or Hilt, builds one from its class.
+        "androidx-lifecycle" => Some(&["ViewModel", "AndroidViewModel"]),
+        // `main:` of `plugin.yml`.
+        "bukkit" => Some(&["JavaPlugin"]),
+        // `<action>`, `<extensions>` and listeners of `plugin.xml`.
+        "intellij-platform" => Some(&[
+            "AnAction",
+            "DumbAwareAction",
+            "ToggleAction",
+            "ToolWindowFactory",
+            "ProjectActivity",
+            "StartupActivity",
+            "Configurable",
+            "SearchableConfigurable",
+            "LocalInspectionTool",
+            "IntentionAction",
+            "PsiElementBaseIntentionAction",
+            "CompletionContributor",
+            "LineMarkerProvider",
+            "Annotator",
+            "ApplicationActivationListener",
+            "BulkFileListener",
+        ]),
+        _ => None,
+    }
 }
 
 /// Test harnesses whose base types count only where the file naming one
@@ -37146,13 +37184,23 @@ pub fn registrars_through_own_import_only(id: &str, language: &str) -> bool {
 
 /// Registrar verbs whose string arguments are not routes: wsgiref's
 /// `make_server("localhost", 8000, app)` names the host it binds, and the
-/// app serves every path.
+/// app serves every path. RQ's `enqueue(f, "http://…")` passes the string to
+/// `f`, and APScheduler's `add_job(f, "cron")` names a trigger.
 pub fn registrar_strings_are_not_routes(
     id: &str,
     language: &str,
 ) -> &'static [&'static str] {
     match (id, language) {
         ("py-wsgiref", "python") => &["make_server"],
+        ("rq", "python") => &[
+            "enqueue",
+            "enqueue_call",
+            "enqueue_at",
+            "enqueue_in",
+            "enqueue_many",
+            "schedule",
+        ],
+        ("apscheduler", "python") => &["add_job", "add_listener"],
         _ => &[],
     }
 }

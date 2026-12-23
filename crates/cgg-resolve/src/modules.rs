@@ -1699,6 +1699,16 @@ impl<'a> ModuleIndex<'a> {
             .any(|id| self.js_object_functions.get(id) == Some(&true))
     }
 
+    /// What `api.load` is in `m`, `api` one of its imports.
+    pub(crate) fn js_import_member(&self, m: FileId, path: &str) -> Vec<CallableId> {
+        let mut segs: Vec<String> = path.split('.').map(str::to_string).collect();
+        let name = segs.pop().unwrap_or_default();
+        let Some((head, rest)) = segs.split_first() else {
+            return Vec::new();
+        };
+        self.js_follow_import(m, head, rest, false, &name, 0, &mut HashSet::new())
+    }
+
     /// `import { x as local } from 'spec'` (or a default / namespace
     /// import) in `m`, followed to what `spec` exports.
     #[allow(clippy::too_many_arguments)]
@@ -3560,6 +3570,24 @@ impl ModuleIndex<'_> {
         segs: &[String],
     ) -> Option<(Vec<FileId>, usize)> {
         self.py_split(caller, segs)
+    }
+
+    /// Python: the files whose names `file` takes whole (`from m import
+    /// *`); empty when one such module is not the tree's, which could
+    /// supply any name.
+    pub(crate) fn py_star_files(&self, file: FileId) -> Vec<FileId> {
+        let mut out: Vec<FileId> = Vec::new();
+        let froms = self.py_from.get(&file).map(Vec::as_slice).unwrap_or(&[]);
+        for (_, module, _) in froms.iter().filter(|(_, _, o)| o == "*") {
+            let segs: Vec<String> = module.split('.').map(str::to_string).collect();
+            match self.py_split(file, &segs) {
+                Some((files, k)) if k == segs.len() => out.extend(files),
+                _ => return Vec::new(),
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Go: the files of the package an import path names.

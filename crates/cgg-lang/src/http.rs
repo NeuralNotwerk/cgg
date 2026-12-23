@@ -269,13 +269,42 @@ pub fn collect(
             if !receiver_ok(c, site) {
                 continue;
             }
-            if let Some(r) = request_of(call, site, whole, &constants) {
+            if let Some(mut r) = request_of(call, site, whole, &constants) {
+                if language == "python"
+                    && let Some(name) = imported_base(site, &constants, &facts.imports)
+                {
+                    r.detail.push_str(&format!("\n{BASE_FIELD}{name}"));
+                }
                 out.push(r);
                 break;
             }
         }
     }
     facts.view_refs.extend(out);
+}
+
+/// The base a Python request's URL starts with when another file declares
+/// it (`requests.get(f"{BASE_URL}/users")`).
+fn imported_base(
+    site: &Site,
+    constants: &Constants<'_>,
+    imports: &[ImportRecord],
+) -> Option<String> {
+    let first = strip_label(site.args.first()?);
+    template_of(first, 0)?.strip_prefix("{}")?;
+    let name = constants
+        .path_from(first, site.site_byte as usize)
+        .filter(|n| n.split('.').all(|s| !s.is_empty() && s != "self"))?;
+    let head = name.split('.').next()?;
+    imports
+        .iter()
+        .any(|i| {
+            i.path == head
+                || i.alias
+                    .split(',')
+                    .any(|a| a.rsplit(" as ").next().is_some_and(|l| l.trim() == head))
+        })
+        .then_some(name)
 }
 
 fn call_ref(site: &Site, method: &str, path: &str) -> ViewRef {
@@ -371,7 +400,7 @@ fn request_of(
     Some(out)
 }
 
-/// Detail line of a JS/TS client request naming the constant its URL
+/// Detail line of a Python or JS/TS client request naming the constant its URL
 /// starts at, which its file gives no value.
 pub const BASE_FIELD: &str = "base=";
 /// Detail line of the same request once that constant is read: the path
@@ -1278,6 +1307,33 @@ pub fn evidence_method(evidence: &str) -> Option<&'static str> {
     method_word(&c[1])
 }
 
+static EVIDENCE_METHOD_LIST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\bmethods\s*=\s*(?:\[([^\]()]*)\]|\(([^()\[\]]*)\)|\{([^{}()]*)\})"#)
+        .unwrap()
+});
+
+/// The methods a Python route marker lists (`methods=["GET", "POST"]`),
+/// when it names more than one and every one of them is written out.
+pub fn evidence_methods(evidence: &str) -> Vec<&'static str> {
+    let Some(c) = EVIDENCE_METHOD_LIST.captures(evidence) else {
+        return Vec::new();
+    };
+    let list = c
+        .get(1)
+        .or(c.get(2))
+        .or(c.get(3))
+        .map_or("", |m| m.as_str());
+    let mut out = Vec::new();
+    for item in list.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+        match method_word(item) {
+            Some(m) if !out.contains(&m) => out.push(m),
+            Some(_) => {}
+            None => return Vec::new(),
+        }
+    }
+    if out.len() < 2 { Vec::new() } else { out }
+}
+
 /// An HTTP method named by `w` (`post`, `.Post`, `MethodPost`,
 /// `HttpMethod.POST`), uppercase.
 pub fn method_word(w: &str) -> Option<&'static str> {
@@ -1458,6 +1514,15 @@ fn attribute_prefix(
     found
 }
 
+/// Whether the argument `value` of the class annotation `ann` is no path:
+/// Spring's `@Controller("name")` names a bean, Micronaut's
+/// `@Client("svc")` a service id.
+pub fn names_a_bean(ann: &str, jvm: bool, value: &str) -> bool {
+    (ann == "Controller" && jvm || ann == "Client" || ann == "FeignClient")
+        && !value.starts_with('/')
+        && !value.contains("://")
+}
+
 /// A class's route prefix (recorded for the linker) and, for a
 /// declarative client interface, each mapped method as a request.
 fn class_prefix_and_clients(
@@ -1498,17 +1563,24 @@ fn class_prefix_and_clients(
         if !HTTP_PREFIX_ANNOTATIONS.contains(&ann.as_str()) {
             continue;
         }
-        let Some(p) =
-            constant_prefix(args, start, constants).or_else(|| annotation_path(args))
-        else {
+        let own = constant_prefix(args, start, constants);
+        if own.is_none()
+            && matches!(language, "java" | "kotlin")
+            && crate::jvm_constants::path_parts(args).is_some()
+        {
+            out.push(ViewRef {
+                kind: crate::jvm_constants::PREFIX_CONSTANT_KIND.into(),
+                name: args.clone(),
+                site_line: name.start_position().row as u32 + 1,
+                site_byte: name.start_byte() as u32,
+                detail: format!("class={class_name}\nannotation={ann}"),
+            });
+            break;
+        }
+        let Some(p) = own.or_else(|| annotation_path(args)) else {
             continue;
         };
-        // Spring's `@Controller("name")` names a bean; Micronaut's
-        // `@Client("svc")` a service id.
-        if (ann == "Controller" && jvm || ann == "Client" || ann == "FeignClient")
-            && !p.starts_with('/')
-            && !p.contains("://")
-        {
+        if names_a_bean(ann, jvm, &p) {
             continue;
         }
         prefix = p;
@@ -1704,6 +1776,11 @@ fn jaxrs_methods(body: Node, src: &[u8], out: &mut Vec<ViewRef>) {
 /// `enableVersioning` sets a URI `defaultVersion`).
 pub const MOUNT_KIND: &str = "http-mount";
 
+/// `ViewRef::kind` of a Python function that mounts a router it is handed
+/// (`def mount(app, r): app.include_router(r, prefix="/v1")`), for the files
+/// that import it ([`helper_mounts`]).
+pub const MOUNT_HELPER_KIND: &str = "http-mount-helper";
+
 static MOUNT_CALL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*(use|Use|Group|group|MapGroup|Route|route|Mount|mount|PathPrefix|basePath|Party|scope|Scope|namespace|Namespace|Prefix|prefix)\s*\("#,
@@ -1748,6 +1825,111 @@ static PY_DEF: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^([ \t]*)(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(").unwrap()
 });
 
+/// The function around an include whose router is a parameter, for the
+/// files that import it: its name, its parameters, and which of them are the
+/// router and the application, one per line. None when it is no parameter or
+/// the function is no module's own.
+fn py_mount_helper(
+    whole: &str,
+    at: usize,
+    receiver: &str,
+    router: &str,
+) -> Option<String> {
+    let line = whole[..at].rfind('\n').map_or(0, |i| i + 1);
+    let def = PY_DEF.captures_iter(&whole[..line]).last()?;
+    if !def[1].is_empty() || !whole[line..].starts_with([' ', '\t']) {
+        return None;
+    }
+    // Still inside it: nothing at the margin since its signature.
+    let open = def.get(0).expect("match").end() - 1;
+    let close = matching_close(whole, open)?;
+    let body = whole.get(close..line)?;
+    if body
+        .lines()
+        .skip(1)
+        .any(|l| l.starts_with(|c: char| !c.is_whitespace() && c != '#'))
+    {
+        return None;
+    }
+    let params: Vec<&str> = split_top(&whole[open + 1..close], ',')
+        .into_iter()
+        .map(|p| p.split([':', '=']).next().unwrap_or(p).trim())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if !params.contains(&router) {
+        return None;
+    }
+    let receiver = if params.contains(&receiver) {
+        receiver
+    } else {
+        ""
+    };
+    Some(format!(
+        "helper={}\nparams={}\nrouter={router}\nreceiver={receiver}",
+        &def[2],
+        params.join(",")
+    ))
+}
+
+/// What the calls of the mounting helper `helper` ([`MOUNT_HELPER_KIND`])
+/// mount in the Python file `whole`, which calls it `name`.
+pub fn helper_mounts(whole: &str, name: &str, helper: &ViewRef) -> Vec<ViewRef> {
+    let get = |k: &str| helper.detail.lines().find_map(|l| l.strip_prefix(k));
+    let (Some(params), Some(router)) = (get("params="), get("router=")) else {
+        return Vec::new();
+    };
+    let params: Vec<&str> = params.split(',').collect();
+    let receiver = get("receiver=").unwrap_or("");
+    let Ok(call) =
+        Regex::new(&format!(r"(?m)(?:^|[^\w.])({})\s*\(", regex::escape(name)))
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for c in call.captures_iter(whole) {
+        let at = c.get(1).expect("name").start();
+        let open = c.get(0).expect("match").end() - 1;
+        let line = whole[..at].rfind('\n').map_or(0, |i| i + 1);
+        if whole[line..at].trim_start().starts_with(['#', '"', '\''])
+            || whole[line..at].trim_end().ends_with("def")
+        {
+            continue;
+        }
+        let Some(close) = matching_close(whole, open) else {
+            continue;
+        };
+        let args = split_top(&whole[open + 1..close], ',');
+        let Some(passed) = passed_for(&args, &params, router) else {
+            continue;
+        };
+        let head = passed.split('.').next().unwrap_or(passed);
+        let lines = uses_of(whole, 0, head);
+        let mut r = mount_ref(whole, at, &helper.name, None, &lines, Some(passed));
+        if let Some(on) = passed_for(&args, &params, receiver) {
+            r.detail.push_str(&format!("\non={on}"));
+        }
+        for flag in ["bare=1", "replaces=1", "open=1"] {
+            if helper.detail.lines().any(|l| l == flag) {
+                r.detail.push_str(&format!("\n{flag}"));
+            }
+        }
+        out.push(r);
+    }
+    out
+}
+
+/// The name a call's arguments pass for the parameter `name`.
+fn passed_for<'a>(args: &[&'a str], params: &[&str], name: &str) -> Option<&'a str> {
+    let at = params.iter().position(|p| *p == name)?;
+    args.iter()
+        .find_map(|a| {
+            let (k, v) = a.split_once('=')?;
+            (k.trim() == name).then(|| v.trim())
+        })
+        .or_else(|| args.get(at).map(|a| a.trim()).filter(|a| !a.contains('=')))
+        .filter(|a| IDENT.is_match(a))
+}
+
 /// When the router an include at `at` names is a parameter of the function
 /// around it, that function's calls in the file: where each is, and what it
 /// passes for the receiver and for the router. None when it is no parameter
@@ -1780,16 +1962,7 @@ fn py_helper_calls<'a>(
             continue;
         };
         let args = split_top(&whole[c.end()..close], ',');
-        let passed = |i: usize| {
-            let keyword = |a: &&'a str| {
-                let (k, v) = a.split_once('=')?;
-                (k.trim() == params[i]).then(|| v.trim())
-            };
-            args.iter()
-                .find_map(keyword)
-                .or_else(|| args.get(i).map(|a| a.trim()).filter(|a| !a.contains('=')))
-                .filter(|a| IDENT.is_match(a))
-        };
+        let passed = |i: usize| passed_for(&args, &params, params[i]);
         if let Some(r) = passed(of_router) {
             let on = of_receiver.and_then(passed).unwrap_or(receiver);
             let start = c.start() + whole[c.start()..c.end()].find(&def[2]).unwrap_or(0);
@@ -2044,6 +2217,22 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
         let first = split_top(args, ',').first().map(|s| s.trim()).unwrap_or("");
         if !IDENT.is_match(first) {
             continue;
+        }
+        if let Some(helper) = py_mount_helper(whole, m.start(), receiver, first) {
+            let mut r = mount_ref(whole, m.start(), "", None, &[], None);
+            r.kind = MOUNT_HELPER_KIND.into();
+            r.detail = helper;
+            if own == MountPath::default() {
+                r.detail.push_str("\nbare=1");
+            } else if m.as_str().contains("register_blueprint") {
+                r.detail.push_str("\nreplaces=1");
+            }
+            // A prefix the helper is handed is the caller's to say.
+            let prefix = MountPath {
+                name: None,
+                ..own.clone()
+            };
+            out.push(prefix.mark(r));
         }
         // A helper that mounts its parameter mounts what each call hands it.
         let sites = py_helper_calls(whole, m.start(), receiver, first)
@@ -2583,6 +2772,28 @@ mod tests {
             &[],
             b"def f(client):\n    return client.get('/x')\n"
         ));
+    }
+
+    #[test]
+    fn several_methods_are_read_only_when_all_are_written() {
+        let of = super::evidence_methods;
+        assert_eq!(
+            of(r#"expose("/x", methods=["GET", "post"])"#),
+            ["GET", "POST"]
+        );
+        assert_eq!(
+            of(r#"route("/x", methods=("PUT", "DELETE",))"#),
+            ["PUT", "DELETE"]
+        );
+        assert_eq!(of(r#"route("/x", methods={"GET", "PUT"})"#), ["GET", "PUT"]);
+        for one in [
+            r#"route("/x", methods=["GET"])"#,
+            r#"route("/x", methods=["GET", EXTRA])"#,
+            r#"route("/x", methods=METHODS)"#,
+            r#"route("/x")"#,
+        ] {
+            assert!(of(one).is_empty(), "{one}");
+        }
     }
 
     #[test]

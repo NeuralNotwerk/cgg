@@ -65,6 +65,12 @@ struct Index<'a> {
 /// A file's calls being settled.
 pub(crate) struct FileView<'a> {
     file: usize,
+    bindings: Bindings<'a>,
+}
+
+/// What a file binds inside its functions and blocks
+/// ([`FileFacts::ts_hiding`]), by name.
+pub(crate) struct Bindings<'a> {
     hiding: HashMap<&'a str, Vec<Hides>>,
 }
 
@@ -121,8 +127,31 @@ fn is_function(d: &DefRecord) -> bool {
 
 impl<'a> FileView<'a> {
     pub(crate) fn of(facts: &'a [FileFacts], file: usize) -> Self {
+        FileView {
+            file,
+            bindings: Bindings::of(&facts[file]),
+        }
+    }
+
+    /// [`Bindings::binding`].
+    pub(crate) fn binding(
+        &self,
+        name: &str,
+        site: u32,
+    ) -> Result<Option<(u32, u32)>, ()> {
+        self.bindings.binding(name, site)
+    }
+
+    /// [`Bindings::hidden`].
+    pub(crate) fn hidden(&self, name: &str, site: u32, as_type: bool) -> bool {
+        self.bindings.hidden(name, site, as_type)
+    }
+}
+
+impl<'a> Bindings<'a> {
+    pub(crate) fn of(facts: &'a FileFacts) -> Self {
         let mut hiding: HashMap<&'a str, Vec<Hides>> = HashMap::new();
-        for h in &facts[file].ts_hiding {
+        for h in &facts.ts_hiding {
             hiding.entry(h.name.as_str()).or_default().push(Hides {
                 start: h.start_byte,
                 end: h.end_byte,
@@ -141,7 +170,22 @@ impl<'a> FileView<'a> {
                 open.push(i);
             }
         }
-        FileView { file, hiding }
+        Bindings { hiding }
+    }
+
+    /// The innermost binding of `name` around `at`, as an index among
+    /// those of the name, and whether it is a value and no class; `None`
+    /// when the name is the file's there.
+    pub(crate) fn innermost(&self, name: &str, at: u32) -> Option<(usize, bool)> {
+        let v = self.hiding.get(name)?;
+        let mut i = v.partition_point(|h| h.start <= at).checked_sub(1);
+        while let Some(k) = i {
+            if at < v[k].end {
+                return Some((k, !v[k].names_type));
+            }
+            i = v[k].outer;
+        }
+        None
     }
 
     /// The span of the one binding that hides `name` at `site`; `None` when

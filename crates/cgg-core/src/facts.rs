@@ -722,9 +722,9 @@ pub struct RefRecord {
     /// for a parameter `pubsub pubsub.PublishSubscriber`. The new head is
     /// the type's package, never a local of the same name (a parameter is
     /// not in scope in the signature its type is written in) (WS27).
-    /// C#: the type was written in another file (a method's declared
-    /// return type, an inherited field's type), so this file's namespaces
-    /// and `using`s do not say which type of that name it is.
+    /// C#, Java, Groovy: the type was written in another file (a method's
+    /// declared return type, an inherited field's type), so this file's
+    /// scopes and imports do not say which type of that name it is.
     /// In-memory only.
     #[serde(skip)]
     pub retyped_receiver: bool,
@@ -959,6 +959,18 @@ pub struct TsHiding {
     pub names_type: bool,
 }
 
+/// A field a JavaScript/TypeScript class only ever gives a `new X()`
+/// ([`FileFacts::built_fields`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuiltField {
+    /// One of the class's methods, whose `this.<field>` it is.
+    pub start_byte: u32,
+    pub end_byte: u32,
+    pub field: String,
+    /// The class as written (`A`, `ns.A`).
+    pub class: String,
+}
+
 /// A module-level object literal of a JavaScript/TypeScript file and what
 /// its keys hold ([`FileFacts::js_objects`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -983,6 +995,20 @@ pub struct JsObject {
     /// it has spreads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub written: Vec<String>,
+}
+
+/// A write that may put another function where a call of the name or member
+/// goes: an assignment, or the initialiser of a name the file assigns as
+/// well ([`FileFacts::js_writes`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsWrite {
+    /// `f`, or `api.load` where the file imports `api`.
+    pub path: String,
+    pub site_byte: u32,
+    /// What is written, where that is a name, a member or a call short
+    /// enough to compare; else empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub value: String,
 }
 
 /// A name a JavaScript/TypeScript file binds to a member of something the
@@ -1407,6 +1433,11 @@ pub struct FileFacts {
     /// [`Self::locals`] does not serve: it leaves some of these out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ts_hiding: Vec<TsHiding>,
+    /// JavaScript/TypeScript: the fields with no written type that a class
+    /// builds in its methods (`constructor() { this.a = new A() }`), per
+    /// method. What `A` is, the resolver looks up; a call through one it
+    /// cannot place keeps its reading by name.
+    pub built_fields: Vec<BuiltField>,
     /// JavaScript/TypeScript: the object literals bound at module level,
     /// whose functions are called through the binding (`api.load()`). Not
     /// recorded for a minified file.
@@ -1417,6 +1448,16 @@ pub struct FileFacts {
     /// minified file, nor for a name the file assigns again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub js_reads: Vec<JsRead>,
+    /// JavaScript/TypeScript: every write to a name the file assigns, and to
+    /// a member of what it imports. Not recorded for a minified file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub js_writes: Vec<JsWrite>,
+    /// JavaScript/TypeScript: the calls, by site byte, of a name or member
+    /// that holds more than one value; `true` where the one write to the
+    /// member may be its definition, which a target in this file then is.
+    /// In-memory only.
+    #[serde(skip)]
+    pub js_rewritten: HashMap<u32, bool>,
     /// JavaScript/TypeScript: Vuex stores and the actions and mutations
     /// called by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1471,6 +1512,9 @@ pub struct FileFacts {
     /// Python only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyed_objects: Vec<KeyedObject>,
+    /// What only the Python resolver passes read (see [`PyFacts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub py: Option<Box<PyFacts>>,
     /// Lua: the dotted paths under a host global
     /// ([`crate::stdlib::LUA_HOST_GLOBALS`]) this file writes, as written
     /// less a leading `_G.` (`kong.db` for `kong.db = DB.new()`,
@@ -1602,8 +1646,9 @@ pub struct FileFacts {
     /// with no `let` of its own falls back to, never takes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rust_pattern_locals: Vec<(String, u32)>,
-    /// Kotlin: the packages imported with `*`, which [`FileFacts::imports`]
-    /// writes like an import of one name. In-memory only.
+    /// Kotlin, Java, Groovy: the packages and types imported with `*` (not
+    /// `import static`), which [`FileFacts::imports`] writes like an import
+    /// of one name. In-memory only.
     #[serde(skip)]
     pub star_imports: Vec<String>,
     /// Rust: the calls (`site_byte`) through a variable declared with a
@@ -2226,6 +2271,87 @@ pub enum VhdlSite {
     ProcedureOrComponent,
 }
 
+/// Python: how the file reads the dicts it or another file builds, the
+/// functions it hands to constructors, and which names it binds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PyFacts {
+    /// Names some function declares `global`.
+    pub globals: Vec<String>,
+    /// Bare names the file calls and binds nowhere: no import, definition,
+    /// assignment, parameter or other target. Empty in a file that may
+    /// bind names cgg does not see (`from x import *`, `globals()`).
+    pub unbound_calls: Vec<String>,
+    /// Calls of what a dict holds (`HOOKS[name](x)`, `HOOKS.get(name)(x)`,
+    /// `{"load": f}["load"]()`): the site's byte and line, and the entry
+    /// written as a subscript.
+    pub entry_calls: Vec<(u32, u32, String)>,
+    /// Names bound to an entry of a dict.
+    pub entry_names: Vec<EntryName>,
+    /// Fields an `__init__` stores one of its parameters in.
+    pub param_fields: Vec<ParamField>,
+    /// Functions named in a constructor's arguments.
+    pub handed: Vec<HandedFunction>,
+    /// Which functions a call through a dict entry or a stored parameter
+    /// reaches. Filled by the resolver.
+    #[serde(skip)]
+    pub targets: Vec<HeldTarget>,
+}
+
+/// A name bound to an entry of a dict (`agent = AGENTS[name]`, `for a in
+/// AGENTS.values()`, `for k, a in AGENTS.items()`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryName {
+    pub name: String,
+    /// The entry as a subscript; any key is `_`.
+    pub entry: String,
+    /// Where the name's scope starts: the `start_byte` of its
+    /// [`LocalBinding`] when it has one.
+    pub start_byte: u32,
+    /// Where the loop or comprehension ends, which bounds the name where
+    /// no binding is recorded (module level).
+    pub end_byte: u32,
+}
+
+/// `self.check = check` in an `__init__` taking `check`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParamField {
+    pub class_qn: String,
+    pub field: String,
+    pub param: String,
+    /// Its place among the parameters, `self` not counted; `None` when it
+    /// is passed by name only.
+    pub index: Option<u32>,
+    /// The name its default writes, or nothing.
+    pub default: String,
+}
+
+/// One argument of a constructor call that may name a function:
+/// `Runner(do_check, other=self.on_other)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandedFunction {
+    /// The class as written (`Runner`, `jobs.Runner`).
+    pub class: String,
+    /// The parameter it is passed for: by name, or by place.
+    pub keyword: String,
+    pub index: u32,
+    pub value: String,
+    pub value_byte: u32,
+    /// The class whose body the call is written in, for a `self.` value.
+    pub owner: String,
+}
+
+/// A function a call through a held value may reach.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldTarget {
+    pub site_byte: u32,
+    pub site_line: u32,
+    /// The name the call is written with.
+    pub name: String,
+    /// The function's file and [`DefRecord::start_byte`].
+    pub file: FileId,
+    pub start_byte: u32,
+}
+
 /// One value of a dict the file builds: `AGENTS = {"writer": Writer()}`,
 /// `self.agents["editor"] = Editor()`. A call through the dict
 /// (`AGENTS[name].run()`) reaches the classes of its values.
@@ -2238,6 +2364,15 @@ pub struct KeyedObject {
     pub key: Option<String>,
     /// The class constructed there; empty when the value may be anything.
     pub class: String,
+    /// The function or method the value names, when it is no object:
+    /// `load`, `mod.load`, `self.load`, or `run` with [`Self::method_of`].
+    pub value: String,
+    /// The class whose method `value` is (`writer.run`).
+    pub method_of: String,
+    pub value_byte: u32,
+    /// Read as an attribute (`Api.load = f`, `SimpleNamespace(load=f)`),
+    /// not by subscript.
+    pub member: bool,
     /// The span the name means this dict in: the module, the function, or
     /// for `self.x` the class.
     pub start_byte: u32,
@@ -2510,8 +2645,11 @@ impl FileFacts {
             dep_receivers: HashMap::new(),
             field_values: Vec::new(),
             ts_hiding: Vec::new(),
+            built_fields: Vec::new(),
             js_objects: Vec::new(),
             js_reads: Vec::new(),
+            js_writes: Vec::new(),
+            js_rewritten: HashMap::new(),
             js_value_reads: Vec::new(),
             js_through: HashMap::new(),
             vuex: None,
@@ -2523,6 +2661,7 @@ impl FileFacts {
             zig_type_results: Vec::new(),
             vhdl: None,
             keyed_objects: Vec::new(),
+            py: None,
             host_global_writes: Vec::new(),
             import_lists: Vec::new(),
             member_aliases: Vec::new(),

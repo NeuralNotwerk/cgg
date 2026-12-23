@@ -331,6 +331,14 @@ pub enum ExternalEvidence {
     /// `d = Path.cwd() / name`, then `d.mkdir()`), the left operand a value
     /// of that type followed like the other receivers. Never `high`.
     OperatorResultReceiver,
+    /// The method is inherited: the receiver is an object of an in-tree
+    /// class (`self`, `super()`, a value declared or constructed as one)
+    /// that neither declares the method nor inherits it from an in-tree
+    /// base, and whose only bases outside the tree are one library's
+    /// (`class Repo(orm.Repository)`, then `self.find_by(…)`). The symbol
+    /// names the library's class (`Repository.find_by`). Never `high`: the
+    /// library may inherit the method from another in turn.
+    InheritedMember,
     /// The receiver is a handle on a library loaded at run time from a
     /// literal name (`lib = ctypes.CDLL("libfoo.so")`, then
     /// `lib.foo_init()`), or a symbol looked up by a literal name in one
@@ -380,6 +388,7 @@ impl ExternalEvidence {
             | ExternalEvidence::CallResultReceiver
             | ExternalEvidence::ImportedReceiver
             | ExternalEvidence::OperatorResultReceiver
+            | ExternalEvidence::InheritedMember
             | ExternalEvidence::LoadedLibraryReceiver
             | ExternalEvidence::ChainHead
             | ExternalEvidence::NamePrefix
@@ -405,6 +414,7 @@ impl ExternalEvidence {
             ExternalEvidence::CallResultReceiver => "call-result-receiver",
             ExternalEvidence::ImportedReceiver => "imported-receiver",
             ExternalEvidence::OperatorResultReceiver => "operator-result-receiver",
+            ExternalEvidence::InheritedMember => "inherited-member",
             ExternalEvidence::LoadedLibraryReceiver => "loaded-library-receiver",
             ExternalEvidence::ChainHead => "chain-head",
             ExternalEvidence::NamePrefix => "name-prefix",
@@ -491,7 +501,11 @@ pub struct ExternalUse {
 pub struct ReceiverBinding {
     /// The name bound, as one key: a plain name (`conn`), or `this.x` for
     /// a member of the enclosing type, whichever way it is written
-    /// (`self.x`, `this.x`, `@x`, `$this->x`, a field declaration).
+    /// (`self.x`, `this.x`, `@x`, `$this->x`, a field declaration), or
+    /// `this.m()` for what calling a TypeScript method declares it returns
+    /// (`declared`). `this` itself is no binding but a scope, `byte` to
+    /// `end_byte`, inside a JS/TS class: `value` `function` where `this`
+    /// is another object, `class` where it is a nested class's.
     pub target: String,
     /// The value, whitespace-collapsed, every argument list written
     /// `(…)` and every index `[…]`; empty when the binding has none (a

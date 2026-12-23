@@ -347,6 +347,100 @@ impl FileLocals {
     }
 }
 
+/// The types a file's variables hold, for calling one (`agent("x")` enters
+/// `Agent.__call__`). A name bound in a function is read from that
+/// function's own bindings and annotations, any other from the module's; a
+/// name bound to two different types is dropped rather than guessed at.
+#[derive(Debug, Default)]
+pub(crate) struct InstanceTypes {
+    /// By name and the end of the binding's scope.
+    local: HashMap<(String, u32), Option<String>>,
+    outside: HashMap<String, Option<String>>,
+    /// Annotated parameters: the function's span and the type, by name.
+    params: HashMap<String, Vec<(u32, u32, String)>>,
+    /// Python: the plugin records each binding with its declaration.
+    scoped: bool,
+}
+
+impl InstanceTypes {
+    pub(crate) fn build(facts: &FileFacts) -> Self {
+        let mut out = InstanceTypes {
+            scoped: facts.language == "python",
+            ..Default::default()
+        };
+        fn add<K: std::hash::Hash + Eq>(
+            map: &mut HashMap<K, Option<String>>,
+            key: K,
+            ty: &str,
+        ) {
+            map.entry(key)
+                .and_modify(|t| {
+                    if t.as_deref() != Some(ty) {
+                        *t = None;
+                    }
+                })
+                .or_insert_with(|| Some(ty.to_string()));
+        }
+        let mut ends: HashMap<(&str, u32), u32> = HashMap::new();
+        let globals: &[String] = facts.py.as_ref().map_or(&[], |p| &p.globals);
+        if out.scoped {
+            for b in facts.locals.iter().filter(|b| !globals.contains(&b.name)) {
+                ends.insert((&b.name, b.decl_byte), b.end_byte);
+            }
+            for d in &facts.definitions {
+                if !d.signature_hint.contains(':') {
+                    continue;
+                }
+                for (_, name, ty) in crate::type_hints::collect_param_types(d, "python") {
+                    if cgg_core::stdlib::PY_OPEN_TYPES.contains(&ty.as_str()) {
+                        continue;
+                    }
+                    out.params.entry(name).or_default().push((
+                        d.start_byte,
+                        d.end_byte,
+                        ty,
+                    ));
+                }
+            }
+        }
+        for t in &facts.local_types {
+            // An untyped entry only ends a Go variable's scope; a
+            // `<local>` one only marks a shadowed package name.
+            if t.type_name.is_empty() || t.type_name.starts_with('<') {
+                continue;
+            }
+            match ends.get(&(t.var_name.as_str(), t.scope_byte)) {
+                Some(end) => {
+                    add(&mut out.local, (t.var_name.clone(), *end), &t.type_name)
+                }
+                None => add(&mut out.outside, t.var_name.clone(), &t.type_name),
+            }
+        }
+        out
+    }
+
+    /// The type `name` holds at `site`.
+    pub(crate) fn at(&self, name: &str, site: u32, locals: &FileLocals) -> Option<&str> {
+        if self.scoped
+            && let Some(b) = locals.binding_decl_at(name, site)
+        {
+            if let Some(t) = self.local.get(&(name.to_string(), b.end)) {
+                return t.as_deref();
+            }
+            if b.param {
+                return self
+                    .params
+                    .get(name)?
+                    .iter()
+                    .filter(|(s, e, _)| *s <= b.decl && b.decl < *e)
+                    .min_by_key(|(s, e, _)| e - s)
+                    .map(|(_, _, t)| t.rsplit('.').next().unwrap_or(t));
+            }
+        }
+        self.outside.get(name)?.as_deref()
+    }
+}
+
 /// For each unresolved call of `facts`'s file, whether its receiver is
 /// headed by a parameter or local in scope at the site
 /// ([`FileLocals::shadows_receiver_head`] on the reference behind it):

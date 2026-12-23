@@ -330,7 +330,9 @@ impl ClassHierarchy {
                     .entry((lang.to_string(), owner.to_string()))
                     .or_default();
                 for b in list {
-                    let s = type_stem(b);
+                    let s = links
+                        .and_then(|l| l.renamed(file, b))
+                        .unwrap_or_else(|| type_stem(b));
                     // Keep a base whose short name IS the owner's
                     // (`class Container extends Impl::Container`): it is a
                     // different class, and dropping it ends the chain.
