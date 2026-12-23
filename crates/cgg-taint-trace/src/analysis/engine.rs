@@ -861,6 +861,12 @@ enum Label {
         /// none did. Nonzero only in the `--report-sanitized` pass, where a
         /// sanitizer marks a label instead of dropping it.
         cut: u16,
+        /// Whether the label came through state one function left for another
+        /// or an object under construction. Such a label stays at its own
+        /// access path: it is dropped where an object is taken as a whole
+        /// ([`Value::all`]), so one tainted option does not taint what an
+        /// application object holding it later gives.
+        held: bool,
     },
     Param {
         index: u16,
@@ -870,6 +876,19 @@ enum Label {
 }
 
 impl Label {
+    fn is_held(&self) -> bool {
+        matches!(self, Self::Real { held: true, .. })
+    }
+
+    /// The label with its `held` mark set to `mark`; a parameter's label has
+    /// none.
+    fn marked(mut self, mark: bool) -> Self {
+        if let Self::Real { held, .. } = &mut self {
+            *held = mark;
+        }
+        self
+    }
+
     /// Integer key with the same order as the derived enum/field order.
     #[inline]
     fn sort_key(self) -> u128 {
@@ -880,12 +899,14 @@ impl Label {
                 state,
                 partner,
                 cut,
+                held,
             } => {
                 (u128::from(rule) << 48)
                     | (u128::from(source) << 32)
                     | (u128::from(cut) << 16)
                     | (u128::from(state) << 8)
-                    | u128::from(partner)
+                    | (u128::from(partner) << 1)
+                    | u128::from(held)
             }
             Self::Param { index, path, ops } => {
                 (1 << 127)
@@ -1223,6 +1244,9 @@ impl Taint {
     }
 
     fn covers(&self, label: &Label) -> bool {
+        if label.is_held() && self.position(&label.marked(false)).is_ok() {
+            return true;
+        }
         self.1
             && widenable(label)
                 .is_some_and(|(index, ops)| self.position(&anywhere(index, ops)).is_ok())
@@ -1251,6 +1275,16 @@ impl Taint {
             },
         };
         self.0.insert(at, (label, witness()));
+        // The unmarked label, sorted just before, says everything the held
+        // one does.
+        if matches!(label, Label::Real { held: false, .. })
+            && self
+                .0
+                .get(at + 1)
+                .is_some_and(|(next, _)| *next == label.marked(true))
+        {
+            self.0.remove(at + 1);
+        }
         if let Label::Param {
             index,
             path: ALL_PATH,
@@ -1352,7 +1386,11 @@ impl Taint {
                     continue;
                 }
                 fresh += 1;
-                slow |= is_anywhere(label);
+                slow |= is_anywhere(label)
+                    || (matches!(label, Label::Real { .. })
+                        && mine
+                            .peek()
+                            .is_some_and(|(next, _)| *next == label.marked(true)));
             }
         }
         if fresh == 0 {
@@ -1378,6 +1416,14 @@ impl Taint {
         merged.extend(mine);
         self.0 = merged;
         true
+    }
+
+    /// Marks every source's label `held`.
+    fn hold(&mut self) {
+        for (label, _) in &mut self.0 {
+            *label = label.marked(true);
+        }
+        self.0.dedup_by(|later, first| later.0 == first.0);
     }
 
     fn same_labels(&self, other: &Taint) -> bool {
@@ -1531,17 +1577,53 @@ impl Value {
     /// Every label the value carries, except what a coroutine only yields
     /// once awaited (the coroutine object itself holds no data) and the
     /// exceptions an exception chains (`str(error)` is its own message).
+    ///
+    /// A `held` label of a field is left out: what is made of the whole object
+    /// is not known to hold that field ([`Value::whole`] keeps it).
     fn all(&self) -> Taint {
+        self.gathered(false)
+    }
+
+    /// `all` with the `held` labels of the fields too: what a sink given the
+    /// object is given.
+    fn whole(&self) -> Taint {
+        self.gathered(true)
+    }
+
+    fn gathered(&self, held: bool) -> Taint {
         let mut out = self.taint.clone();
         for (field, taint) in &self.fields {
-            if ![AWAIT, ".__cause__", ".__context__"]
+            if [AWAIT, ".__cause__", ".__context__"]
                 .iter()
                 .any(|detached| field.starts_with(detached))
             {
+                continue;
+            }
+            // The elements of a list are what the list is made of.
+            let element = field
+                .strip_prefix('[')
+                .and_then(|rest| rest.strip_suffix(']'))
+                .is_some_and(|key| {
+                    key == "*" || key.bytes().all(|byte| byte.is_ascii_digit())
+                });
+            if held || element || !taint.0.iter().any(|(label, _)| label.is_held()) {
                 out.union(taint);
+            } else {
+                let mut taint = taint.clone();
+                taint.retain(|label| !label.is_held());
+                out.union(&taint);
             }
         }
         out
+    }
+
+    /// The value with every source's label marked `held`.
+    fn held(mut self) -> Self {
+        let fields = self.fields.iter_mut().map(|(_, taint)| taint);
+        for taint in std::iter::once(&mut self.taint).chain(fields) {
+            taint.hold();
+        }
+        self
     }
 
     /// `all` plus what awaiting the value would produce, for callees that
@@ -2080,7 +2162,7 @@ fn same_env(left: &Env, right: &Env) -> bool {
 /// each argument's projection along a parameter path once it is asked for.
 struct Actuals<'b> {
     bound: &'b [Option<ArgVal>],
-    projections: FxHashMap<(u16, u32), Taint>,
+    projections: FxHashMap<(u16, u32, bool), Taint>,
 }
 
 #[derive(Clone, Default)]
@@ -2615,7 +2697,7 @@ fn ancestors(key: &str) -> Vec<&str> {
 /// unknown key's; the whole value when `field` is `None`.
 fn field_taint(value: &Value, field: Option<&str>) -> Taint {
     let Some(field) = field else {
-        return value.all();
+        return value.whole();
     };
     let mut out = value.taint.clone();
     for (path, taint) in &value.fields {
@@ -4518,6 +4600,7 @@ impl<'a> Engine<'a> {
             state,
             partner,
             cut,
+            held,
         } = label
         else {
             return Some(label);
@@ -4532,6 +4615,7 @@ impl<'a> Engine<'a> {
                 state: state + 1,
                 partner,
                 cut,
+                held,
             }),
             Op::Sanitize(sanitizer) => {
                 let stops = self.rules.sanitizers[usize::from(sanitizer)]
@@ -4558,6 +4642,7 @@ impl<'a> Engine<'a> {
                         state,
                         partner,
                         cut: sanitizer + 1,
+                        held,
                     })
                 } else {
                     Some(label)
@@ -5966,6 +6051,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                             state: 0,
                             partner: *partner,
                             cut: 0,
+                            held: false,
                         },
                         witness_step(&None, &step),
                     );
@@ -6010,6 +6096,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                             state: 0,
                             partner: *partner,
                             cut: 0,
+                            held: false,
                         },
                         witness_step(&None, &step),
                     );
@@ -6056,7 +6143,9 @@ impl<'e, 'a> Frame<'e, 'a> {
             );
             self.e.carried.set(true);
             let slot = self.env.entry(key.clone()).or_default();
-            slot.taint.union(&taint.with_step(&step));
+            let mut taint = taint.with_step(&step);
+            taint.hold();
+            slot.taint.union(&taint);
             self.seeded.insert(key);
         }
     }
@@ -6487,7 +6576,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             format!("read from module global {name}"),
         );
         self.e.carried.set(true);
-        Some(value.with_step(&step))
+        Some(value.with_step(&step).held())
     }
 
     /// Whether `root` is not this function's own name, so that it denotes
@@ -6647,6 +6736,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                         state: 0,
                         partner: *partner,
                         cut: 0,
+                        held: false,
                     },
                     witness_step(&None, &step),
                 );
@@ -6657,7 +6747,7 @@ impl<'e, 'a> Frame<'e, 'a> {
     fn global_sink(&mut self, key: &str, value: &Value, line: u32) {
         let candidates = self.global_candidates(key);
         let mut entries = Vec::new();
-        let taint = value.all();
+        let taint = value.whole();
         for &index in &self.e.global_sinks {
             let selector = &self.e.rules.sinks[usize::from(index)];
             if !candidates
@@ -7313,12 +7403,13 @@ impl<'e, 'a> Frame<'e, 'a> {
         out
     }
 
-    fn project(&self, value: &Value, path: u32) -> Taint {
+    fn project(&self, value: &Value, path: u32, whole: bool) -> Taint {
+        let gather = if whole { Value::whole } else { Value::all };
         if path == 0 || path == ALL_PATH {
-            return value.all();
+            return gather(value);
         }
         let suffix = self.e.interner.borrow().path_str(path);
-        self.project_value(value, &suffix).all()
+        gather(&self.project_value(value, &suffix))
     }
 
     fn element(&self, value: &Value) -> Value {
@@ -7707,6 +7798,16 @@ impl<'e, 'a> Frame<'e, 'a> {
         ) && let Some(inner) = first_named(node)
         {
             node = self.unparenthesized(inner);
+        }
+        // `given if given else Client()`, `given or Client()`.
+        if matches!(
+            node.kind(),
+            "conditional_expression"
+                | "ternary_expression"
+                | "boolean_operator"
+                | "binary_expression"
+        ) {
+            return children(node).into_iter().any(|side| self.made_by(side));
         }
         // `make(x).member` and `make(x).open()` are the object's too.
         let mut head = node;
@@ -9359,6 +9460,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                         state: 0,
                         partner: *partner,
                         cut: 0,
+                        held: false,
                     },
                     witness_step(&None, &step),
                 );
@@ -10105,7 +10207,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 let Some(arg) = args.at(position) else {
                     continue;
                 };
-                let taint = arg.value.all();
+                let taint = arg.value.whole();
                 if taint.is_empty() {
                     continue;
                 }
@@ -10282,6 +10384,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                             state: 0,
                             partner: *partner,
                             cut: 0,
+                            held: false,
                         },
                         witness_step(&None, &step),
                     );
@@ -10309,6 +10412,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                         state: 0,
                         partner: *partner,
                         cut: 0,
+                        held: false,
                     },
                     witness_step(&None, &step),
                 );
@@ -11025,6 +11129,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                                     state: 0,
                                     partner: *partner,
                                     cut: 0,
+                                    held: false,
                                 },
                                 witness_step(&None, &step),
                             );
@@ -11932,7 +12037,8 @@ impl<'e, 'a> Frame<'e, 'a> {
             let Some(Some(arg)) = bound.get(index) else {
                 continue;
             };
-            let taint = self.projection(&mut actuals, arg, hit.key.param, hit.key.path);
+            let taint =
+                self.projection(&mut actuals, arg, hit.key.param, hit.key.path, true);
             if taint.is_empty() {
                 continue;
             }
@@ -11965,11 +12071,12 @@ impl<'e, 'a> Frame<'e, 'a> {
         arg: &ArgVal,
         index: u16,
         path: u32,
+        whole: bool,
     ) -> &'p Taint {
         actuals
             .projections
-            .entry((index, path))
-            .or_insert_with(|| self.project(&arg.value, path))
+            .entry((index, path, whole))
+            .or_insert_with(|| self.project(&arg.value, path, whole))
     }
 
     fn substitute(
@@ -12018,7 +12125,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                         }
                         continue;
                     }
-                    let projected = self.projection(actuals, arg, index, path);
+                    let projected = self.projection(actuals, arg, index, path, false);
                     for (inner, inner_witness) in &projected.0 {
                         let composed = match *inner {
                             Label::Param {
