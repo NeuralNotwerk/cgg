@@ -280,7 +280,8 @@ impl Index<'_> {
             return None;
         }
         if depth == path.len() || *budget == 0 {
-            return Some(Binding::Blocked);
+            // Past a guessed include, no answer is as good as none.
+            return (!rooted).then_some(Binding::Blocked);
         }
         *budget -= 1;
         path[depth] = file;
@@ -488,6 +489,19 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
                     Some(Binding::Function(_) | Binding::Several(_) | Binding::Blocked)
                 )
             };
+            // A macro around a call in the body: `unlikely(f(x))` still
+            // makes the call when it evaluates all it is given.
+            let hides = |name: &str| {
+                is_macro(name)
+                    && !index.lookup(file, site.site_byte, name).is_some_and(|b| {
+                        b.functions().iter().any(|o| {
+                            let m = &macros[o.0][o.1];
+                            !m.params.is_empty()
+                                && (0..m.params.len() as u32)
+                                    .all(|i| evaluates_argument(m, i))
+                        })
+                    })
+            };
             let start = refs.len();
             for &id in binding.functions() {
                 let calls = cache.entry(id).or_insert_with(|| {
@@ -499,7 +513,7 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
                 });
                 for (name, scope, outer) in calls {
                     if (scope.is_empty() && is_macro(name))
-                        || outer.iter().any(|p| is_macro(p))
+                        || outer.iter().any(|p| hides(p))
                         || refs[start..]
                             .iter()
                             .any(|r| r.name == *name && r.receiver_hint == *scope)

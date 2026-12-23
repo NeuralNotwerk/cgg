@@ -100,9 +100,12 @@ impl CppTables {
         self.base_names.extend(slot.iter().cloned());
     }
 
-    /// Whether the run says anything of a type of this bare name.
+    /// Whether the run says anything of a type of this bare name, or it is
+    /// spelled like a macro a declaration was misread around
+    /// (`LIB_NAMESPACE_BEGIN namespace n {`).
     pub(crate) fn names_type(&self, name: &str) -> bool {
-        self.by_name.contains_key(name)
+        (name.contains('_') && !name.contains(char::is_lowercase))
+            || self.by_name.contains_key(name)
             || self.aliases.contains_key(name)
             || self.scopes.contains(name)
     }

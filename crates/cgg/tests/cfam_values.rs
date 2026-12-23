@@ -169,11 +169,18 @@ class Zone { public: void z(){} };
 using Zone = Data;
 #endif
 void zone(Zone& q) { q.z(); }
+namespace o { using Data = ::Data; }
+template <class I> void size(I i) { using Data = typename I::type; }
+void local() { using Table = Data; Table t; t.go(); }
+void other(Table& t, Data& d) { t.out(d); d.go(); }
 "#;
     assert_eq!(
         edges(&[("a.cpp", src)]),
         [
             "Table::out:5 -> Data::go high",
+            "local:15 -> Data::go high",
+            "other:16 -> Data::go high",
+            "other:16 -> Table::out high",
             "plain:6 -> n::Node::go high",
             "zone:12 -> Zone::z medium guessed-type",
         ]
@@ -281,6 +288,23 @@ fn a_macro_of_several_branches_reaches_each() {
             "b:5 -> t1 medium preprocessor",
         ]
     );
+}
+
+/// `unlikely(f(x))` in a macro's body still calls `f`; a macro that drops
+/// its argument does not.
+#[test]
+fn a_call_a_transparent_macro_wraps_in_a_body_is_made() {
+    let src = "#ifdef G\n#define unlikely(x) __builtin_expect(!!(x), 0)\n#else\n\
+               #define unlikely(x) !!(x)\n#endif\n#define DROP(x) 0\n\
+               int valid(int n) { return n; }\nint gone(int n) { return n; }\n\
+               #define GET(n) { if (unlikely(!valid(n))) return 1; DROP(gone(n)); }\n\
+               int f(int n) { GET(n); return 0; }\n";
+    let e = edges(&[("a.c", src)]);
+    assert!(
+        e.contains(&"f:10 -> valid medium preprocessor".to_string()),
+        "{e:?}"
+    );
+    assert!(!e.iter().any(|x| x.contains("gone")), "{e:?}");
 }
 
 #[test]

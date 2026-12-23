@@ -389,6 +389,7 @@ impl<'a> CppWalker<'a> {
                     node.child_by_field_name("type"),
                 ) {
                     self.record_type_alias(
+                        node,
                         self.text(n).to_string(),
                         self.text(t).to_string(),
                     );
@@ -406,6 +407,7 @@ impl<'a> CppWalker<'a> {
                 ) && d.kind() == "type_identifier"
                 {
                     self.record_type_alias(
+                        node,
                         self.text(d).to_string(),
                         self.text(t).to_string(),
                     );
@@ -948,15 +950,21 @@ impl<'a> CppWalker<'a> {
         }
     }
 
-    fn record_type_alias(&mut self, name: String, target: String) {
+    fn record_type_alias(&mut self, at: Node, name: String, target: String) {
         let target = target.split_whitespace().collect::<Vec<_>>().join(" ");
         if name.is_empty() || target.is_empty() || name == target {
             return;
         }
+        let mut scope = self.scope.join("::");
+        if in_function_body(at)
+            && let Some(f) = self.facts.definitions.last()
+        {
+            scope = format!("{scope}::{}()", f.simple_name);
+        }
         self.facts.type_aliases.push(MacroAlias {
             name,
             replacement: target,
-            scope: self.scope.join("::"),
+            scope,
         });
     }
 

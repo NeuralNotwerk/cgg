@@ -1860,7 +1860,8 @@ pub struct MacroAlias {
     pub name: String,
     /// Replacement tokens as written, whitespace-collapsed.
     pub replacement: String,
-    /// C++ type alias: the namespaces and classes it is declared in.
+    /// C++ type alias: the namespaces and classes it is declared in, then
+    /// `f()` for one written in the body of `f`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub scope: String,
 }

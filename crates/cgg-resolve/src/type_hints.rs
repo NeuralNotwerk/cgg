@@ -809,15 +809,24 @@ fn alias_index_of(all_facts: &[FileFacts], language: &str) -> HashMap<String, St
         }
         for a in &facts.type_aliases {
             if let Some(declared) = class_scopes.get(a.name.as_str()) {
-                let scope = crate::cpp_scope::named_scopes(&a.scope);
-                let same = declared.contains(&scope);
-                if let Some(stem) = alias_stem(&a.replacement).filter(|_| !same) {
+                let stem = alias_stem(&a.replacement);
+                if stem.as_ref() == Some(&a.name) {
+                    // `using Holder = ::Holder;`
+                    continue;
+                }
+                let (scope, local) = match a.scope.strip_suffix("()") {
+                    Some(f) => (f, true),
+                    None => (a.scope.as_str(), false),
+                };
+                let scope = crate::cpp_scope::named_scopes(scope);
+                let same = !local && declared.contains(&scope);
+                if let Some(stem) = stem.filter(|_| !same) {
                     let within = scope.rsplit("::").next().unwrap_or("");
                     rivals
                         .entry(format!("{within}::{}", a.name))
                         .or_insert(stem);
                 }
-                if same || !is_class(&scope) {
+                if same || !(local || is_class(&scope)) {
                     rivals.insert(a.name.clone(), a.name.clone());
                 }
                 continue;
@@ -867,14 +876,14 @@ fn alias_index_of(all_facts: &[FileFacts], language: &str) -> HashMap<String, St
 /// What a C++ type `ty`, written inside `caller`, names through
 /// [`type_alias_index`], and whether that is a guess. An alias sharing its
 /// name with a class of another scope is entered as `Scope::Name` and read
-/// from inside that scope only; one a class may stand for (the arms of an
+/// from inside that scope, a function included, only; one a class may stand for (the arms of an
 /// `#if`, or another namespace's) is entered as itself.
 fn cpp_alias_target<'a>(
     aliases: &'a HashMap<String, String>,
     ty: &str,
     caller: Option<&str>,
 ) -> Option<(&'a str, bool)> {
-    let scoped = caller.into_iter().flat_map(|qn| qn.rsplit("::").skip(1));
+    let scoped = caller.into_iter().flat_map(|qn| qn.rsplit("::"));
     scoped
         .map(|scope| scope.split('<').next().unwrap_or(scope))
         .find_map(|scope| aliases.get(&format!("{scope}::{ty}")))
