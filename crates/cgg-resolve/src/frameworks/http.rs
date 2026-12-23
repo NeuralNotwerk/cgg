@@ -1302,6 +1302,8 @@ pub fn full_routes(facts: &[FileFacts], entries: &[FrameworkEntry]) -> Vec<Vec<S
         return vec![Vec::new(); entries.len()];
     }
     let outside = mounted_prefixes(facts, &mounts, true);
+    let by_file: BTreeMap<FileId, &FileFacts> =
+        facts.iter().map(|f| (f.file, f)).collect();
     let routes_of = |e: &FrameworkEntry| -> Option<Vec<String>> {
         if e.kind != TrustKind::Network {
             return None;
@@ -1370,7 +1372,11 @@ pub fn full_routes(facts: &[FileFacts], entries: &[FrameworkEntry]) -> Vec<Vec<S
             vec![grouped]
         } else {
             match outermost(at.iter().map(String::as_str)) {
-                top if top.is_empty() => vec![own],
+                top if top.is_empty()
+                    || top.len() > 1 && rebound(by_file.get(&e.file), &named) =>
+                {
+                    vec![own]
+                }
                 top => top.into_iter().map(str::to_string).collect(),
             }
         };
@@ -1450,6 +1456,24 @@ fn marker_verb(evidence: &str) -> Option<String> {
     let verb = key.rsplit('.').next()?;
     (!verb.is_empty() && verb.chars().all(|c| c.is_alphanumeric() || c == '_'))
         .then(|| verb.to_string())
+}
+
+/// Whether several functions of the file bind a name `mounts` mount, each
+/// its own router (the `bp` of every test function): which mount is of
+/// which router is not known.
+fn rebound(f: Option<&&FileFacts>, mounts: &[&Mount<'_>]) -> bool {
+    f.is_some_and(|f| {
+        mounts.iter().filter_map(|m| m.arg).any(|arg| {
+            let mut scopes = f
+                .locals
+                .iter()
+                .filter(|l| l.name == arg)
+                .map(|l| (l.start_byte, l.end_byte));
+            scopes
+                .next()
+                .is_some_and(|first| scopes.any(|other| other != first))
+        })
+    })
 }
 
 /// The prefixes of `set` no other one extends at its front (`/api/users`

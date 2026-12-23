@@ -154,6 +154,23 @@ fn every_mount_of_a_routes_file_names_its_routes() {
     );
 }
 
+/// Each function builds a router of its own: a route is at no mount of its
+/// neighbour's.
+#[test]
+fn routers_of_two_functions_do_not_share_their_mounts() {
+    let js = "const express = require('express');\nconst app = express();\n\
+              function a() {\n  const r = express.Router();\n  r.get('/one', one);\n  app.use('/a', r);\n}\n\
+              function b() {\n  const r = express.Router();\n  r.get('/two', two);\n  app.use('/b', r);\n}\n\
+              function one(q, s) {}\nfunction two(q, s) {}\n";
+    let py = "import flask\napp = flask.Flask(__name__)\n\
+              def a():\n    bp = flask.Blueprint('a', __name__)\n    @bp.route('/one')\n    def one(): ...\n    app.register_blueprint(bp, url_prefix='/a')\n\
+              def b():\n    bp = flask.Blueprint('b', __name__)\n    @bp.route('/two')\n    def two(): ...\n    app.register_blueprint(bp, url_prefix='/b')\n";
+    let got = edges(&[("a.js", js), ("b.py", py)]);
+    for wrong in ["/b/one", "/a/two"] {
+        assert!(!got.iter().any(|e| e.contains(wrong)), "{wrong}: {got:#?}");
+    }
+}
+
 /// A router mounted at the root of one that is itself under a prefix is at
 /// that prefix only.
 #[test]
