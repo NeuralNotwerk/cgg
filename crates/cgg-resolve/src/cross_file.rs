@@ -4381,6 +4381,7 @@ pub fn resolve(
                 let mut module_certain = false;
                 let mut by_name = false;
                 let mut instance_guess = false;
+                let mut zig_certain = false;
                 let super_recv = is_super_receiver(&lang, &r.receiver_hint);
                 // Rust: `super::f()`, `super::super::x::f()`, `self::f()` and
                 // `crate::x::f()` name one path, read from the module the
@@ -4472,6 +4473,7 @@ pub fn resolve(
                             components,
                             &mut by_name,
                             &mut instance_guess,
+                            &mut zig_certain,
                         )
                     })
                     .and_then(|cids| {
@@ -4505,6 +4507,7 @@ pub fn resolve(
                         let cids = modix.definitions_at(&ns.qn, &ns.defs);
                         (external, refused_module, fanout_rec) = (None, None, None);
                         (no_ctor, by_name, instance_guess) = (false, false, false);
+                        zig_certain = false;
                         capped = 0;
                         module_certain = cids.len() == 1;
                         if cids.is_empty() {
@@ -4903,6 +4906,7 @@ pub fn resolve(
                                     &mut n2,
                                     &mut None,
                                     components,
+                                    &mut false,
                                     &mut false,
                                     &mut false,
                                 )
@@ -5317,13 +5321,7 @@ pub fn resolve(
                             // A(T) else B(T);`) is a same-named one.
                             && (lang != "zig"
                                 || r.receiver_hint.is_empty()
-                                || matches!(
-                                    libix.resolve_zig(facts.file, r),
-                                    Some(crate::modules::Scoped::Bound {
-                                        certain: true,
-                                        ..
-                                    })
-                                )) =>
+                                || zig_certain) =>
                     {
                         Confidence::High
                     }
@@ -11444,6 +11442,9 @@ fn try_resolve_ref(
     // Set when the call bound through the type of a module-level
     // instance that may be written again (a Python module global).
     instance_guess: &mut bool,
+    // Set when a Zig call bound where its imports and types lead
+    // (`LibIndex::resolve_zig`).
+    zig_certain: &mut bool,
 ) -> Option<Vec<CallableId>> {
     let copy_scope = CopyScope {
         caller_file,
@@ -11956,6 +11957,7 @@ fn try_resolve_ref(
             crate::modules::Scoped::Bound { cids, certain }
             | crate::modules::Scoped::Instance { cids, certain } => {
                 *module_certain = certain && cids.len() == 1;
+                *zig_certain = *module_certain;
                 return Some(cids);
             }
             crate::modules::Scoped::External(module) => {
