@@ -5041,6 +5041,26 @@ pub fn resolve(
                     }
                     other => other,
                 };
+                // Zig: through a module, a function of that module's file
+                // before a same-named member of some container.
+                let resolved = match resolved {
+                    Some(cids) if lang == "zig" && !module_certain && cids.len() > 1 => {
+                        let own: Vec<CallableId> = module_aliases
+                            .get(r.receiver_hint.as_str())
+                            .into_iter()
+                            .flat_map(|m| {
+                                cids.iter().copied().filter(|c| {
+                                    graph
+                                        .callables
+                                        .get(c)
+                                        .is_some_and(|n| zig_file_function(graph, n, m))
+                                })
+                            })
+                            .collect();
+                        Some(if own.is_empty() { cids } else { own })
+                    }
+                    other => other,
+                };
                 // Solidity: importing a file brings its contracts, libraries
                 // and free functions into scope, not a library's functions —
                 // those are called as `L.f(x)` or through `using L for T`.
@@ -5280,7 +5300,21 @@ pub fn resolve(
                     // (`CertainCtx`) — through a receiver whose type is
                     // known, not guessed (`RefRecord::weak_receiver_type`).
                     Some(cids)
-                        if cids.len() == 1 && module_certain && !r.weak_receiver_type =>
+                        if cids.len() == 1
+                            && module_certain
+                            && !r.weak_receiver_type
+                            // Zig: a type is where its imports lead; one
+                            // they do not lead to (`const Worker = if (c)
+                            // A(T) else B(T);`) is a same-named one.
+                            && (lang != "zig"
+                                || r.receiver_hint.is_empty()
+                                || matches!(
+                                    libix.resolve_zig(facts.file, r),
+                                    Some(crate::modules::Scoped::Bound {
+                                        certain: true,
+                                        ..
+                                    })
+                                )) =>
                     {
                         Confidence::High
                     }
@@ -5333,6 +5367,10 @@ pub fn resolve(
                                                     !file_mods
                                                         .uncertain_includes
                                                         .contains(&n.file)
+                                                        && (lang != "zig"
+                                                            || zig_file_function(
+                                                                graph, n, target,
+                                                            ))
                                                         && alias_owns_callee(
                                                             lang.as_str(),
                                                             target,
@@ -8687,8 +8725,12 @@ fn bare_qn_lookup(
     by_simple: &HashMap<(String, String), Vec<CallableId>>,
     reexports: &HashMap<(String, String), String>,
     qn_collisions: &std::collections::HashSet<(String, String)>,
+    zig_packages: &std::collections::HashSet<String>,
 ) -> BareQn {
-    if !qn_collisions.contains(&(lang.to_string(), name.to_string())) {
+    // Zig: only a file's own functions are named bare, and the module the
+    // alias leads to must be that file.
+    let zig = lang == "zig";
+    if !zig && !qn_collisions.contains(&(lang.to_string(), name.to_string())) {
         return match lookup_with_reexports(lang, name, by_qn, reexports) {
             Some(cid) => BareQn::Found(vec![cid]),
             None => BareQn::Missing,
@@ -8703,7 +8745,7 @@ fn bare_qn_lookup(
                     graph
                         .callables
                         .get(c)
-                        .is_some_and(|n| n.qualified_name == name)
+                        .is_some_and(|n| zig || n.qualified_name == name)
                 })
                 .collect()
         })
@@ -8715,6 +8757,36 @@ fn bare_qn_lookup(
             module_files.push(m.replace('.', "/"));
             module_files.push(m);
         }
+    }
+    if zig {
+        // The module's own functions, before the members of its containers
+        // (`log.err`, which `log.zig` aliases out of the struct `scoped`
+        // returns).
+        let (own, members): (Vec<CallableId>, Vec<CallableId>) =
+            copies.iter().copied().partition(|c| {
+                graph
+                    .callables
+                    .get(c)
+                    .is_some_and(|n| n.qualified_name == name)
+            });
+        if let Some(cids) = [&own, &members]
+            .into_iter()
+            .find_map(|set| narrow_copies(graph, set, caller_file, &module_files, true))
+        {
+            return BareQn::Found(cids);
+        }
+        // An alias the module lookup lost (`zls.Analyser` re-exporting
+        // `analysis.zig`): the one function of the name, a guess — unless
+        // the tree has that module, which then declares no such function.
+        let known = modules.iter().any(|m| {
+            m.rsplit(['.', '/'])
+                .next()
+                .is_some_and(|m| zig_packages.contains(m))
+        });
+        return match copies.as_slice() {
+            [_] if !known => BareQn::Found(copies),
+            _ => BareQn::Missing,
+        };
     }
     match narrow_copies(graph, &copies, caller_file, &module_files, false) {
         Some(cids) => BareQn::Found(cids),
@@ -10508,6 +10580,24 @@ pub(crate) fn narrow_by_labels(
         })
         .collect();
     if fits.is_empty() { cids } else { fits }
+}
+
+/// Whether `n` is a file-level function of the Zig file the import
+/// `module` names (`@import("tracy")`, `@import("../tracy.zig")`), or its
+/// last member does (`const stdx = vsr.stdx;`).
+fn zig_file_function(
+    graph: &Graph,
+    n: &cgg_core::graph::CallableNode,
+    module: &str,
+) -> bool {
+    let module = module.strip_suffix(".zig").unwrap_or(module);
+    let base = module.rsplit(['/', '.']).next().unwrap_or(module);
+    n.qualified_name == n.simple_name
+        && graph
+            .files
+            .get(&n.file)
+            .and_then(|f| f.path.file_stem())
+            .is_some_and(|s| s == base)
 }
 
 /// A JVM import registers the last segment of what precedes the
@@ -12512,6 +12602,7 @@ fn try_resolve_ref(
                     by_simple,
                     reexports,
                     qn_collisions,
+                    zig_packages,
                 ) {
                     BareQn::Found(cids) => return Some(cids),
                     BareQn::Ambiguous => return None,
@@ -13006,6 +13097,7 @@ fn try_resolve_ref(
                     by_simple,
                     reexports,
                     qn_collisions,
+                    zig_packages,
                 ) {
                     BareQn::Found(cids) => return Some(cids),
                     BareQn::Ambiguous => return None,

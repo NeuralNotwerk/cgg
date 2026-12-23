@@ -1874,6 +1874,19 @@ fn propagate_file_types(
                 for (_, _, ty) in &mut v {
                     *ty = zig_peel_type(ty).to_string();
                 }
+                // `self: anytype`, `self: *const Header` with `Header` a
+                // type parameter: an instance of the container around it,
+                // as `self` is by convention.
+                v.retain(|(_, name, ty)| {
+                    let head = ty.split(['.', '(']).next().unwrap_or(ty);
+                    name != "self"
+                        || head == "@This"
+                        || facts
+                            .type_spans
+                            .iter()
+                            .any(|t| t.name.rsplit('.').next() == Some(head))
+                        || facts.imports.iter().any(|i| i.alias == head)
+                });
             }
             v
         })
@@ -2234,10 +2247,11 @@ fn propagate_file_types(
         if rref.typed_receiver {
             continue;
         }
-        // (In QL `self`, `Self` and `cls` are ordinary variables.)
+        // (In QL `self`, `Self` and `cls` are ordinary variables; in Zig
+        // `self` is a parameter with a written type.)
         let ql_names = facts.language == "ql";
         if rh.is_empty()
-            || (rh == "self" && !ql_names)
+            || (rh == "self" && !ql_names && !zig)
             || (rh == "Self" && !ql_names)
             || (rh == "cls" && !ql_names)
             || rh == "this"

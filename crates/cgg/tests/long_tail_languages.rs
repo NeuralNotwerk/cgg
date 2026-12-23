@@ -286,3 +286,119 @@ fn solidity_modifiers_fallback_and_receive() {
         );
     }
 }
+
+// --- Zig ---------------------------------------------------------------
+
+/// A call through `self`, a type, `@This()`, a nested container and a
+/// struct a type function returns reaches that container's function and no
+/// other of the name, `high`.
+#[test]
+fn zig_members_are_called_through_their_container() {
+    let r = run(&[
+        (
+            "main.zig",
+            "const other = @import(\"other.zig\");\n\
+             pub const Point = struct {\n\
+             \x20   const Self = @This();\n\
+             \x20   pub fn init() Point { return .{}; }\n\
+             \x20   pub fn scale(self: *Self) void { self.norm(); Self.norm(self); @This().norm(self); }\n\
+             \x20   fn norm(self: *Self) void { _ = self; }\n\
+             \x20   pub const Inner = struct {\n\
+             \x20       pub fn go(self: *Inner) void { self.norm(); }\n\
+             \x20       fn norm(self: *@This()) void { _ = self; }\n\
+             \x20   };\n\
+             };\n\
+             pub fn List(comptime T: type) type {\n\
+             \x20   return struct {\n\
+             \x20       const Self = @This();\n\
+             \x20       pub fn append(self: *Self, v: T) void { _ = v; self.norm(); }\n\
+             \x20       fn norm(self: anytype) void { _ = self; }\n\
+             \x20   };\n\
+             }\n\
+             const Action = struct {\n\
+             \x20   fn run(self: *Point) void { self.norm(); }\n\
+             \x20   fn norm() void {}\n\
+             };\n\
+             pub fn main() void {\n\
+             \x20   var p = Point.init();\n\
+             \x20   p.scale();\n\
+             \x20   var i = Point.Inner{};\n\
+             \x20   i.go();\n\
+             \x20   var q = other.Point.init();\n\
+             \x20   q.absent();\n\
+             \x20   const S = struct { fn cb() void {} };\n\
+             \x20   S.cb();\n\
+             \x20   Action.run(&p);\n\
+             }\n",
+        ),
+        (
+            "other.zig",
+            "pub const Point = struct {\n\
+             \x20   pub fn init() Point { return .{}; }\n\
+             \x20   pub fn norm(self: Point) void { _ = self; }\n\
+             };\n\
+             pub fn absent() void {}\n",
+        ),
+    ]);
+    let calls: Vec<&String> = r
+        .edges
+        .iter()
+        .filter(|e| !e.contains("<framework-entry>"))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "Action.run -> Point.norm high @main",
+            "List.append -> List.norm high @main",
+            "Point.Inner.go -> Point.Inner.norm high @main",
+            "Point.scale -> Point.norm high @main",
+            "Point.scale -> Point.norm high @main",
+            "Point.scale -> Point.norm high @main",
+            "main -> Action.run high @main",
+            "main -> Point.Inner.go high @main",
+            "main -> Point.init high @main",
+            "main -> Point.init high @other",
+            "main -> Point.scale high @main",
+            "main -> main.S.cb high @main",
+        ]
+    );
+}
+
+/// Two blocks each declaring a struct of one name: a call binds the one of
+/// its own block. A type that is only decided at compile time (`const W =
+/// if (c) a.W else b.W;`) is a same-named one at most, never `high`.
+#[test]
+fn zig_same_named_containers_are_told_apart() {
+    let r = run(&[
+        (
+            "t.zig",
+            "test \"a\" { const H = struct { const Self = @This();\n\
+             \x20   fn hit(self: *Self) void { self.rec(); }\n\
+             \x20   fn rec(self: *Self) void { _ = self; } }; _ = H; }\n\
+             test \"b\" { const H = struct { const Self = @This();\n\
+             \x20   fn hit2(self: *Self) void { self.rec(); }\n\
+             \x20   fn rec(self: *Self) void { _ = self; } }; _ = H; }\n",
+        ),
+        (
+            "u.zig",
+            "const m = @import(\"m.zig\");\n\
+             const Worker = if (m.fast) m.A else m.B;\n\
+             pub fn main() void { _ = Worker.init(); }\n",
+        ),
+        (
+            "pool.zig",
+            "pub const Worker = struct { pub fn init() void {} };\n",
+        ),
+        ("m.zig", "pub const fast = true;\n"),
+    ]);
+    let of = |src: &str| -> Vec<&String> {
+        r.edges.iter().filter(|e| e.starts_with(src)).collect()
+    };
+    assert_eq!(of("H.hit ->"), ["H.hit -> H.rec high @t"]);
+    assert_eq!(of("H.hit2 ->"), ["H.hit2 -> H.rec high @t"]);
+    assert!(
+        !of("main ->").iter().any(|e| e.contains(" high ")),
+        "{:?}",
+        r.edges
+    );
+}
