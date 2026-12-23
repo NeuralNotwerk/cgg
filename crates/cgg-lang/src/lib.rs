@@ -434,6 +434,12 @@ pub fn route_constant_in(text: &str, owner: Option<&str>, name: &str) -> Option<
     value.starts_with('/').then_some(value)
 }
 
+/// The base URL the Python constant `name` holds in `text`, `{}` standing
+/// for each part the file does not write.
+pub fn url_base_in(text: &str, name: &str) -> Option<String> {
+    http_paths::Constants::new("python", text, &[]).base(name, 0)
+}
+
 /// What a call of a registrar wrapper stands for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WrapperTarget {

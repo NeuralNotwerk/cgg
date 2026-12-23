@@ -42,8 +42,8 @@ use cgg_lang::angularjs::field;
 use cgg_lang::channels::CALL_KIND;
 use cgg_lang::http::{
     METHOD_KIND, MOUNT_KIND, PREFIX_ATTRIBUTE_KIND, PREFIX_KIND, PREFIX_USE_KIND,
-    PROTOCOL, client_path, evidence_method, key_segments, method_word, route_parts,
-    server_segments,
+    PROTOCOL, client_path, evidence_method, evidence_methods, key_segments, method_word,
+    route_parts, server_segments,
 };
 
 /// Most handlers one exact client key may reach.
@@ -147,9 +147,31 @@ const HTTP_FORMATS: &[&str] = &["json", "xml", "html", "csv", "js", "rss", "atom
 /// The start of a path whose first part is unknown: nothing joins in front.
 const OPEN: char = '\u{1}';
 
+/// The start of a path joined to what mounts it as text, with no slash.
+const GLUED: char = '\u{2}';
+
+/// `path` as the framework of `e` joins it. FastAPI adds a route's path to
+/// its router's prefix as text: `APIRouter(prefix="/skills")` and
+/// `@r.post(":upload")` serve `/skills:upload`.
+fn as_joined(e: &FrameworkEntry, path: &str) -> String {
+    if e.framework == "fastapi" && path.starts_with(':') {
+        format!("{GLUED}{path}")
+    } else {
+        path.to_string()
+    }
+}
+
 fn join(prefix: &str, path: &str) -> String {
     if path.starts_with(OPEN) {
         return path.to_string();
+    }
+    if let Some(text) = path.strip_prefix(GLUED) {
+        let p = prefix.trim_end_matches('/');
+        return if p.is_empty() {
+            path.to_string()
+        } else {
+            format!("{p}{text}")
+        };
     }
     let p = prefix.trim_end_matches('/');
     let s = path.trim_start_matches('/');
@@ -194,6 +216,7 @@ fn class_prefixes_of(facts: &[FileFacts]) -> BTreeMap<(FileId, &str), &str> {
 }
 
 /// A route mount or group the source writes ([`MOUNT_KIND`]).
+#[derive(Clone)]
 struct Mount<'a> {
     /// Starts with [`OPEN`] when what comes first is not known.
     prefix: String,
@@ -936,7 +959,7 @@ fn served_routes(
         if !HTTP_ROUTE_VERBS.contains(&verb_lc.as_str()) {
             continue;
         }
-        let mut path = path.trim().to_string();
+        let mut path = as_joined(e, path.trim());
         let mut method = verb_method(&verb_lc);
         // Go 1.22 `"GET /items/{id}"`.
         if let Some((m, rest)) = path.split_once(' ')
@@ -957,7 +980,15 @@ fn served_routes(
                 .map(|head| head.rsplit([':', '.']).next().unwrap_or(head))
                 .and_then(|m| method_word(m).filter(|w| w.eq_ignore_ascii_case(m)));
         }
-        if method.is_none() {
+        // `methods=["GET", "POST"]`: one route for each. Python only.
+        let several = if method.is_none()
+            && files.get(&e.file).is_some_and(|(_, _, l)| *l == "python")
+        {
+            evidence_methods(&e.evidence)
+        } else {
+            Vec::new()
+        };
+        if method.is_none() && several.is_empty() {
             method = evidence_method(&e.evidence)
                 .or_else(|| declared.get(&e.target).copied())
                 .or_else(|| {
@@ -972,7 +1003,7 @@ fn served_routes(
                 });
         }
         let own = e.target_name.rsplit(['.', ':', '#']).next().unwrap_or("");
-        if method.is_none() && own != e.target_name {
+        if method.is_none() && several.is_empty() && own != e.target_name {
             // A class-based view's member named for a method (`get`,
             // `post`), or a responder named `on_<method>[_suffix]`
             // (`on_get`, `on_post_collection`), serves that method alone,
@@ -1084,20 +1115,26 @@ fn served_routes(
         let local_lines = own_lines.filter(|_| strict);
         for full in fulls {
             let open = full.starts_with(OPEN);
-            let Some(segs) = server_segments(full.trim_start_matches(OPEN)) else {
+            let Some(segs) = server_segments(full.trim_start_matches([OPEN, GLUED]))
+            else {
                 continue;
             };
-            out.push(Route {
+            let methods = if several.is_empty() {
+                vec![method]
+            } else {
+                several.iter().copied().map(Some).collect()
+            };
+            out.extend(methods.into_iter().map(|method| Route {
                 method,
                 open,
-                segs,
+                segs: segs.clone(),
                 format: HTTP_FORMAT_RULES.contains(&e.framework.as_str()),
                 target: e.target,
                 registration: (e.file, e.site_line),
                 local_dir: local_dir.clone(),
                 local_lines,
                 own_lines,
-            });
+            }));
         }
     }
     out
@@ -1141,13 +1178,11 @@ fn file_routed(e: &FrameworkEntry) -> Option<(&str, &str)> {
 /// registration (`r.Group("/api", …)`, `namespace :api do`), the one
 /// group variable it registers through (`v1 := r.Group("/v1")`) and the
 /// one routes file group loading its file (`include("app.urls")`) joined
-/// in front. `None` where nothing is joined, or where a prefix is
+/// in front. Empty where nothing is joined, or where a prefix is
 /// ambiguous (a router mounted by name is also served as written) or
-/// computed.
-pub fn full_routes(
-    facts: &[FileFacts],
-    entries: &[FrameworkEntry],
-) -> Vec<Option<String>> {
+/// computed. A Python file that other files mount at several prefixes has
+/// one route under each.
+pub fn full_routes(facts: &[FileFacts], entries: &[FrameworkEntry]) -> Vec<Vec<String>> {
     let prefixes = class_prefixes_of(facts);
     let mut class_prefixes: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for ((_, class), prefix) in &prefixes {
@@ -1159,91 +1194,119 @@ pub fn full_routes(
         .filter(|(_, m)| !m.is_empty())
         .collect();
     if prefixes.is_empty() && mounts.is_empty() {
-        return vec![None; entries.len()];
+        return vec![Vec::new(); entries.len()];
     }
     let outside = mounted_prefixes(facts, &mounts);
-    entries
+    // The same without the mounts tests write, for the Python files that
+    // have several.
+    let mut by_program: Option<FilePrefixes> = None;
+    let python: BTreeSet<FileId> = facts
         .iter()
-        .map(|e| {
-            if e.kind != TrustKind::Network {
+        .filter(|f| f.language == "python")
+        .map(|f| f.file)
+        .collect();
+    let tests: BTreeSet<FileId> = facts
+        .iter()
+        .filter(|f| f.language == "python" && mounts.contains_key(&f.file))
+        .filter(|f| {
+            cgg_core::testfile::classify_test_file(
+                Path::new(f.path_below_root().as_ref()),
+                "python",
+            )
+            .is_some()
+        })
+        .map(|f| f.file)
+        .collect();
+    let mut route_of = |e: &FrameworkEntry| -> Option<Vec<String>> {
+        if e.kind != TrustKind::Network {
+            return None;
+        }
+        // A verb marker with no path of its own (`@GET`, `@PostMapping`)
+        // serves its class's prefix.
+        let head;
+        let (verb, path) = match route_parts(&e.route) {
+            Some(parts) => parts,
+            None if e.route.is_empty() && e.shape == EntryShape::Attribute => {
+                head = marker_verb(&e.evidence)?;
+                (head.as_str(), "")
+            }
+            None => return None,
+        };
+        // `route("GET /x")` (Go 1.22, a JS route object): the prefix
+        // goes in front of the path.
+        let (method, path) = match path.split_once(' ') {
+            Some((m, p)) if p.starts_with('/') && method_word(m) == Some(m) => {
+                (Some(m), p)
+            }
+            _ => (None, path),
+        };
+        // `forward` hands a path to another plug: no route a client's
+        // call names, but its own scope is part of its path.
+        if verb != "forward"
+            && !HTTP_ROUTE_VERBS
+                .contains(&verb.rsplit('.').next()?.to_ascii_lowercase().as_str())
+        {
+            return None;
+        }
+        let owner = owner_last(&e.target_name);
+        let prefix = prefixes
+            .get(&(e.file, owner))
+            .copied()
+            .or_else(|| declared_prefix(&e.evidence, &class_prefixes))
+            .unwrap_or("");
+        let own = e.target_name.rsplit(['.', ':', '#']).next().unwrap_or("");
+        let controller = owner.strip_suffix("Controller").unwrap_or(owner);
+        // Under a prefix the tree does not write, the route is named as
+        // its registration writes it.
+        let named = |full: String| -> Option<String> {
+            let full = full.trim_start_matches(GLUED);
+            if full.starts_with(OPEN) || full == path {
                 return None;
             }
-            // A verb marker with no path of its own (`@GET`, `@PostMapping`)
-            // serves its class's prefix.
-            let head;
-            let (verb, path) = match route_parts(&e.route) {
-                Some(parts) => parts,
-                None if e.route.is_empty() && e.shape == EntryShape::Attribute => {
-                    head = marker_verb(&e.evidence)?;
-                    (head.as_str(), "")
-                }
-                None => return None,
-            };
-            // `route("GET /x")` (Go 1.22, a JS route object): the prefix
-            // goes in front of the path.
-            let (method, path) = match path.split_once(' ') {
-                Some((m, p)) if p.starts_with('/') && method_word(m) == Some(m) => {
-                    (Some(m), p)
-                }
-                _ => (None, path),
-            };
-            // `forward` hands a path to another plug: no route a client's
-            // call names, but its own scope is part of its path.
-            if verb != "forward"
-                && !HTTP_ROUTE_VERBS
-                    .contains(&verb.rsplit('.').next()?.to_ascii_lowercase().as_str())
-            {
-                return None;
-            }
-            let owner = owner_last(&e.target_name);
-            let prefix = prefixes
-                .get(&(e.file, owner))
-                .copied()
-                .or_else(|| declared_prefix(&e.evidence, &class_prefixes))
-                .unwrap_or("");
-            let own = e.target_name.rsplit(['.', ':', '#']).next().unwrap_or("");
-            let controller = owner.strip_suffix("Controller").unwrap_or(owner);
-            let mut full = join(prefix, path)
-                .replace("[controller]", controller)
-                .replace("[action]", own);
-            let line = e.site_line;
-            let file_mounts = mounts.get(&e.file).map(Vec::as_slice).unwrap_or(&[]);
-            if file_mounts
-                .iter()
-                .any(|m| m.computed && (m.encloses(line) || m.holds(line)))
-            {
-                return None;
-            }
-            // The whole path in this file, when one holds all the others;
-            // an optional scope is not part of the name.
-            let grouped = in_groups(file_mounts, line, full.clone()).swap_remove(0);
-            let at = paths_in_file(file_mounts, line, full.clone(), MOUNT_DEPTH);
-            let has_own = file_mounts.iter().any(|m| m.own && m.holds(line));
-            // The router's own prefix, all that is certain of a router
-            // mounted at several places.
-            let named: Vec<&Mount<'_>> =
-                file_mounts.iter().filter(|m| m.names(line)).collect();
-            let own = file_mounts
-                .iter()
-                .find(|m| m.own && m.holds(line))
-                .filter(|_| !named.iter().any(|m| m.open() || m.replaces))
-                .map_or_else(|| grouped.clone(), |m| join(&m.prefix, &grouped));
-            let in_class = full;
-            full = if file_mounts.iter().any(|m| m.optional && m.encloses(line)) {
-                grouped
-            } else {
-                only_outermost(at.iter().map(String::as_str)).map_or(own, str::to_string)
-            };
-            // Then the file's own: the routes file a group loads, else the
-            // one place another file mounts it.
-            let within = !named.is_empty() || file_mounts.iter().any(|m| m.holds(line));
-            let router = outside.router_at(e.file, line);
-            let some =
-                |set| Some(prefixes_at(set, e.file, router)).filter(|s| !s.is_empty());
-            let swap = some(&outside.swap);
-            let also = some(&outside.also);
-            let only = some(&outside.only);
-            if let Some(s) = only.as_ref().or(also.as_ref().xor(swap.as_ref()))
+            let slash = if full.starts_with('/') { "" } else { "/" };
+            let method = method.map_or(String::new(), |m| format!("{m} "));
+            Some(format!("{verb}(\"{method}{slash}{full}\")"))
+        };
+        let mut full = join(prefix, &as_joined(e, path))
+            .replace("[controller]", controller)
+            .replace("[action]", own);
+        let line = e.site_line;
+        let file_mounts = mounts.get(&e.file).map(Vec::as_slice).unwrap_or(&[]);
+        if file_mounts
+            .iter()
+            .any(|m| m.computed && (m.encloses(line) || m.holds(line)))
+        {
+            return None;
+        }
+        // The whole path in this file, when one holds all the others;
+        // an optional scope is not part of the name.
+        let grouped = in_groups(file_mounts, line, full.clone()).swap_remove(0);
+        let at = paths_in_file(file_mounts, line, full.clone(), MOUNT_DEPTH);
+        let has_own = file_mounts.iter().any(|m| m.own && m.holds(line));
+        // The router's own prefix, all that is certain of a router
+        // mounted at several places.
+        let by_name: Vec<&Mount<'_>> =
+            file_mounts.iter().filter(|m| m.names(line)).collect();
+        let own = file_mounts
+            .iter()
+            .find(|m| m.own && m.holds(line))
+            .filter(|_| !by_name.iter().any(|m| m.open() || m.replaces))
+            .map_or_else(|| grouped.clone(), |m| join(&m.prefix, &grouped));
+        let in_class = full;
+        full = if file_mounts.iter().any(|m| m.optional && m.encloses(line)) {
+            grouped
+        } else {
+            only_outermost(at.iter().map(String::as_str)).map_or(own, str::to_string)
+        };
+        // Then the file's own: the routes file a group loads, else the
+        // one place another file mounts it.
+        let within = !by_name.is_empty() || file_mounts.iter().any(|m| m.holds(line));
+        let router = outside.router_at(e.file, line);
+        let some = |set| Some(prefixes_at(set, e.file, router)).filter(|s| !s.is_empty());
+        let swap = some(&outside.swap);
+        let also = some(&outside.also);
+        let only = some(&outside.only);
+        if let Some(s) = only.as_ref().or(also.as_ref().xor(swap.as_ref()))
                 // Mounted at no prefix as well (by a test, say), it is named
                 // by the prefix, as in one file.
                 && let Some(p) = only_outermost(
@@ -1252,28 +1315,49 @@ pub fn full_routes(
                         .filter(|p| !p.is_empty() || s.len() == 1),
                 )
                 && !(within && p.starts_with(OPEN))
-            {
-                if has_own && only.is_none() && swap.is_some() {
-                    full = in_groups(file_mounts, line, in_class).swap_remove(0);
+        {
+            if has_own && only.is_none() && swap.is_some() {
+                full = in_groups(file_mounts, line, in_class).swap_remove(0);
+            }
+            full = join(p, &full);
+        } else if python.contains(&e.file) && by_name.is_empty() {
+            // Several other files' prefixes: a route under each the
+            // program itself mounts it at.
+            let program = by_program.get_or_insert_with(|| {
+                let own = mounts
+                    .iter()
+                    .filter(|(f, _)| !tests.contains(f))
+                    .map(|(f, ms)| (*f, ms.clone()))
+                    .collect();
+                mounted_prefixes(facts, &own)
+            });
+            let some =
+                |set| Some(prefixes_at(set, e.file, router)).filter(|s| !s.is_empty());
+            let (also, swap) = (some(&program.also), some(&program.swap));
+            let only = some(&program.only);
+            if let Some(s) = only.as_ref().or(also.as_ref().xor(swap.as_ref())) {
+                let at = outermost(
+                    s.iter()
+                        .map(String::as_str)
+                        .filter(|p| !p.is_empty() && !p.starts_with(OPEN)),
+                );
+                if !at.is_empty() {
+                    if has_own && only.is_none() && swap.is_some() {
+                        full = in_groups(file_mounts, line, in_class).swap_remove(0);
+                    }
+                    return Some(
+                        at.into_iter()
+                            .filter_map(|p| named(join(p, &full)))
+                            .collect(),
+                    );
                 }
-                full = join(p, &full);
             }
-            // Under a prefix the tree does not write, the route is named as
-            // its registration writes it.
-            if full.starts_with(OPEN) {
-                return None;
-            }
-            if full == path {
-                return None;
-            }
-            if !full.starts_with('/') {
-                full.insert(0, '/');
-            }
-            if let Some(m) = method {
-                full = format!("{m} {full}");
-            }
-            Some(format!("{verb}(\"{full}\")"))
-        })
+        }
+        named(full).map(|n| vec![n])
+    };
+    entries
+        .iter()
+        .map(|e| route_of(e).unwrap_or_default())
         .collect()
 }
 
@@ -1299,15 +1383,27 @@ fn marker_verb(evidence: &str) -> Option<String> {
 /// The one prefix of `set` no other one extends at its front (`/api/users`
 /// over the `/users` it was composed from), if there is exactly one.
 fn only_outermost<'a>(set: impl Iterator<Item = &'a str> + Clone) -> Option<&'a str> {
+    let top = outermost(set);
+    (top.len() == 1).then(|| top[0])
+}
+
+/// The prefixes of `set` no other one extends at its front.
+fn outermost<'a>(set: impl Iterator<Item = &'a str> + Clone) -> Vec<&'a str> {
     let extends = |outer: &str, inner: &str| {
         let (o, i) = (outer.trim_end_matches('/'), inner.trim_end_matches('/'));
+        let glued = i.starts_with(GLUED);
+        let i = i.trim_start_matches(GLUED);
         o != i
             && o.ends_with(i)
-            && (i.starts_with('/') || o[..o.len() - i.len()].ends_with('/'))
+            && (glued || i.starts_with('/') || o[..o.len() - i.len()].ends_with('/'))
     };
-    let mut top = set.clone().filter(|p| !set.clone().any(|q| extends(q, p)));
-    let first = top.next()?;
-    top.all(|p| p == first).then_some(first)
+    let mut top: Vec<&str> = set
+        .clone()
+        .filter(|p| !set.clone().any(|q| extends(q, p)))
+        .collect();
+    top.sort_unstable();
+    top.dedup();
+    top
 }
 
 /// How many leading directories two `/`-separated paths share.

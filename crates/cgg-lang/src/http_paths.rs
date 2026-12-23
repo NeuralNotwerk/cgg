@@ -82,6 +82,20 @@ impl<'a> Constants<'a> {
         out
     }
 
+    /// The name `expr` starts with (`BASE` of `f"{BASE}/x"`), when this file
+    /// gives it no value.
+    pub(crate) fn path_from(&self, expr: &str, at: usize) -> Option<String> {
+        let term = split(expr, self.concatenation()).first()?.trim();
+        let first = literal(term, self.language)
+            .unwrap_or_else(|| vec![Piece::Unknown(name_of(term))])
+            .into_iter()
+            .find(|p| !matches!(p, Piece::Text(t) if t.is_empty()))?;
+        match first {
+            Piece::Unknown(Some(name)) if self.value(&name, at).is_none() => Some(name),
+            _ => None,
+        }
+    }
+
     /// What the names `expr` starts with stand for (`BASE` of
     /// `` `${BASE}/x` `` and `BASE + "/x"`, `BASE + id` of
     /// `BASE + id + "/x"`), when the file gives the first one value: its
