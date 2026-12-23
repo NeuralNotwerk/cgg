@@ -2750,7 +2750,8 @@ know](#adding-a-framework-cgg-does-not-know).
   `UFUNCTION(…)`) are rewritten same-length before parsing; nothing else is preprocessed.
   A call written in a function-like macro's replacement list is linked
   from each invocation's caller at `medium` (resolver `c-macro-body`),
-  not expanded
+  not expanded. Which `#if` branch is compiled is not known: a macro or
+  function defined in several links to each, at `medium`
 - Type inference is partial — handles parameters, constructors, return types,
   and (opt-in via `--dynamic-dispatch`) dispatch to known implementors and
   overrides: Rust traits, C++ virtuals, class inheritance in Python, Java, C#,
