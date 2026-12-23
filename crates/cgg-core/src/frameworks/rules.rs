@@ -34921,6 +34921,16 @@ pub fn fields_for(id: &str, language: &str) -> &'static [&'static str] {
         .map_or(NONE, |(_, _, x)| *x)
 }
 
+/// Whether some type of a Go framework has a handler field of this name.
+pub fn names_go_handler_field(field: &str) -> bool {
+    HANDLER_FIELDS.iter().any(|(_, language, fields)| {
+        *language == "go"
+            && fields
+                .iter()
+                .any(|f| f.split_once('.').is_some_and(|(_, n)| n == field))
+    })
+}
+
 /// Whether a Go framework calls what is written into `field` of `ty`, a
 /// type of the package `path`; `None` for a type not known.
 pub fn is_go_handler_field(path: &str, ty: Option<&str>, field: &str) -> bool {

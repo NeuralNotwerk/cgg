@@ -511,6 +511,9 @@ impl<'a> Walker<'a> {
                     {
                         let calls =
                             matches!(value.kind(), "func_literal" | "call_expression")
+                                && cgg_core::frameworks::rules::names_go_handler_field(
+                                    self.text(field),
+                                )
                                 && self
                                     .made_nearby(owner)
                                     .is_some_and(|ty| self.is_handler_field(&ty, field));
