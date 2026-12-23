@@ -2693,7 +2693,7 @@ pub fn link_file_in(
                     }
                     if cpp {
                         return crate::names::split_last_segment(&d.qualified_name)
-                            .is_some_and(|(owner, _)| same_type_prefix(owner, rh));
+                            .is_some_and(|(owner, _)| cpp_same_class(owner, rh));
                     }
                     let mut segs: Vec<&str> =
                         d.qualified_name.split([':', '.']).collect();
@@ -3442,6 +3442,19 @@ fn misparsed_scope(d: &DefRecord) -> Option<&str> {
 /// by qualified lookup through the enclosing one.
 fn without_anonymous(qn: &str) -> String {
     qn.replace("(anonymous)::", "")
+}
+
+/// Whether the C++ receiver type can be the class `owner`. An owner written
+/// with template arguments is one specialization, and takes only a receiver
+/// written with the same: `formatter<View>{}.format()` in
+/// `formatter<Uuid>::format` is not itself.
+fn cpp_same_class(owner: &str, receiver: &str) -> bool {
+    let args = |p: &str| match p.find('<') {
+        Some(i) if p.ends_with('>') => p[i..].to_string(),
+        _ => String::new(),
+    };
+    let own = args(owner);
+    (own.is_empty() || own == args(receiver)) && same_type_prefix(owner, receiver)
 }
 
 /// Whether two owner prefixes name the same type: equal, or equal once
@@ -4909,6 +4922,21 @@ mod tests {
             .map(|e| (e.site_byte, e.dst.as_u32()))
             .collect();
         assert_eq!(got, vec![(55, 2)]);
+    }
+
+    #[test]
+    fn a_cpp_receiver_type_is_a_class_by_its_path() {
+        for (owner, receiver, same) in [
+            ("detail::Vec", "lib::detail::Vec<int>", true),
+            ("(anonymous)::Vec", "Vec", true),
+            ("Sel::Null", "Sel", false),
+            ("Moc::Job", "Pool::Job", false),
+            ("fmt::formatter<Uuid>", "fmt::formatter<View>", false),
+            ("fmt::formatter<Uuid>", "fmt::formatter", false),
+            ("fmt::formatter<Uuid>", "fmt::formatter<Uuid>", true),
+        ] {
+            assert_eq!(cpp_same_class(owner, receiver), same, "{owner} {receiver}");
+        }
     }
 
     #[test]
