@@ -87,6 +87,24 @@ pub(crate) fn route(
     None
 }
 
+/// The name `let(:user) { … }` gives its block, in a test file.
+pub(crate) fn memoized_helper(
+    ctx: &crate::ExtractCtx<'_>,
+    call: Node,
+    context: &str,
+    source: &[u8],
+) -> Option<String> {
+    if !ctx.test_file
+        || !cgg_core::frameworks::rules::RUBY_MEMOIZED_HELPERS.contains(&context)
+    {
+        return None;
+    }
+    match positional(call).first() {
+        Some(name) => literal(*name, source),
+        None => Some("subject".to_string()),
+    }
+}
+
 fn text<'s>(n: Node, source: &'s [u8]) -> &'s str {
     n.utf8_text(source).unwrap_or("")
 }

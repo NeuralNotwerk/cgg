@@ -57,8 +57,10 @@ impl LanguagePlugin for RubyPlugin {
             loose_self: false,
             vis: Vec::new(),
             named_vis: Vec::new(),
+            memoized: HashSet::new(),
         };
         w.walk(tree.root_node());
+        w.drop_memoized_calls();
         w.apply_named_vis();
         crate::constructed_locals::record("ruby", tree.root_node(), source, &mut facts);
         if super::rails_routes::is_routes_file(path) {
@@ -81,6 +83,8 @@ struct RubyWalker<'a> {
     /// Per-run extraction switches; see `crate::ExtractCtx`.
     ctx: crate::ExtractCtx<'a>,
     dsl: super::ruby_blocks::FileDsl,
+    /// Names the test file's `let`s define.
+    memoized: HashSet<String>,
     facts: &'a mut FileFacts,
     scope: Vec<String>,
     /// `class X < Y` superclasses **and** `include M` mixins of the
@@ -169,6 +173,20 @@ impl<'a> RubyWalker<'a> {
             }
             _ => {}
         }
+    }
+
+    /// A bare `user` in a file with `let(:user) { … }` is that block's
+    /// value, never some class's `user` method.
+    fn drop_memoized_calls(&mut self) {
+        if self.memoized.is_empty() {
+            return;
+        }
+        let memoized = std::mem::take(&mut self.memoized);
+        self.facts.references.retain(|r| {
+            !(r.receiver_hint.is_empty()
+                && r.context.is_empty()
+                && memoized.contains(&r.name))
+        });
     }
 
     /// A bare identifier that is not a variable in scope: Ruby calls the
@@ -662,6 +680,14 @@ impl<'a> RubyWalker<'a> {
         if let Some(route) =
             super::ruby_blocks::route(&self.ctx, self.dsl, node, &context, self.source)
         {
+            if let Some(name) = super::ruby_blocks::memoized_helper(
+                &self.ctx,
+                node,
+                &context,
+                self.source,
+            ) {
+                self.memoized.insert(name);
+            }
             if let Some(block) = super::registrar::trailing_block(node) {
                 self.mint_handler(node, block, &context, &route);
             }

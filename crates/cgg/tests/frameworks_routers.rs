@@ -423,3 +423,25 @@ fn roda_and_padrino_blocks_are_routes() {
     let s = run(&[("app/controllers/cart.rb", padrino)]);
     assert!(s.entries.is_empty(), "{:?}", s.entries);
 }
+
+/// A `let` value and an attribute of no known type share their names with
+/// methods of the app; a spec must not keep those alive.
+#[test]
+fn a_spec_does_not_reach_methods_by_a_common_name() {
+    let s = run(&[
+        ("Gemfile", "gem \"rspec\"\n"),
+        (
+            "app/feed.rb",
+            "class Feed\n  def owner; end\n  def title; end\n  def publish!; end\nend\nclass Post\n  def title; end\nend\n",
+        ),
+        (
+            "spec/feed_spec.rb",
+            "RSpec.describe Feed do\n  let(:owner) { 1 }\n  it \"x\" do\n    check(owner, thing.title)\n    thing.publish!\n  end\nend\n\ndef check(*); end\n",
+        ),
+    ]);
+    for dead in ["Feed::owner", "Feed::title", "Post::title"] {
+        assert!(s.dead.contains(dead), "{dead} {:?}", s.dead);
+    }
+    // A name only one method has is still a guess worth making.
+    assert!(!s.dead.contains("Feed::publish!"), "{:?}", s.dead);
+}

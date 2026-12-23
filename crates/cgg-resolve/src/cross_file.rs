@@ -4308,6 +4308,24 @@ pub fn resolve(
                 let caller_qn = enclosing
                     .and_then(|id| graph.callables.get(&id))
                     .map(|c| c.qualified_name.as_str());
+                // An RSpec or Minitest block reads model attributes and
+                // `let` values of no known type (`user.username`), whose
+                // names several classes define: spread over them, a spec
+                // would keep any method of the name alive. It binds a name
+                // only one callable has, and refuses the rest as capped.
+                let fanout_cap = if lang == "ruby"
+                    && graph
+                        .files
+                        .get(&facts.file)
+                        .is_some_and(|f| f.test_role.is_some())
+                    && enclosing
+                        .and_then(|id| graph.callables.get(&id))
+                        .is_some_and(|c| c.attributes.iter().any(|a| a == "synthetic"))
+                {
+                    fanout_cap.min(1)
+                } else {
+                    fanout_cap
+                };
 
                 // A bare call through a parameter or local (`cb()`,
                 // `debug("x")` after `const debug = makeDebug()`) calls

@@ -35385,6 +35385,20 @@ pub fn container_constructors_only(id: &str, language: &str) -> bool {
     )
 }
 
+/// RSpec, Capybara, test-prof and Minitest::Spec calls that define a
+/// method of the example group: `let(:user) { … }` is what a bare `user`
+/// in its examples calls.
+pub const RUBY_MEMOIZED_HELPERS: &[&str] = &[
+    "let",
+    "let!",
+    "subject",
+    "subject!",
+    "let_it_be",
+    "let_it_be!",
+    "given",
+    "given!",
+];
+
 /// Whether a test harness injects its block verbs as globals, and how
 /// strongly a tree's evidence for it names the runner.
 ///
