@@ -401,6 +401,95 @@ public class AN { [AvaloniaTest] public void A() { } [AvaloniaTheory] public voi
     );
 }
 
+/// `[ValueSource]` sits on a parameter and names a member of the test's own
+/// class, or of the type it gives.
+#[test]
+fn nunit_value_sources_name_the_members_that_feed_a_parameter() {
+    check(
+        &[(
+            "N.cs",
+            r##"using NUnit.Framework;
+public class VT {
+ [Test] public void A([ValueSource("Sizes")] int n, [Values(1, 2)] int m, [ValueSource(nameof(Names))] string s) { }
+ [Test] public void B([ValueSource(typeof(Src), nameof(Src.Rows))] int n) { }
+ public static IEnumerable Sizes() => null; public static IEnumerable Names() => null; public static IEnumerable Spare() => null; }
+public class Src { public static IEnumerable Rows() => null; public static IEnumerable Sizes() => null; }
+"##,
+        )],
+        &[
+            "test::nunit-runner -> VT.A",
+            "test::nunit-runner -> VT.B",
+            "test::nunit-runner -> VT.Sizes",
+            "test::nunit-runner -> VT.Names",
+            "test::nunit-runner -> Src.Rows",
+        ],
+        &[],
+        &["VT.Spare", "Src.Sizes"],
+    );
+}
+
+/// An attribute under `#if` is the member's in the builds that take that
+/// branch, in whichever branch it stands.
+#[test]
+fn attributes_under_a_condition_count() {
+    check(
+        &[(
+            "N.cs",
+            r##"using NUnit.Framework;
+public class CT {
+#if NET8_0
+ [Test]
+#else
+ [Explicit]
+#endif
+ public void A() { }
+#if NET8_0
+ [Explicit]
+#else
+ [Test]
+#endif
+ public void B() { }
+#if NET8_0
+ [Explicit]
+#endif
+ public void C() { } }
+"##,
+        )],
+        &["test::nunit-runner -> CT.A", "test::nunit-runner -> CT.B"],
+        &[],
+        &["CT.C"],
+    );
+}
+
+/// WCF calls the class implementing an operation contract; a `ClientBase`
+/// proxy of the same interface sends the request, and a contract nothing
+/// serves enters nothing.
+#[test]
+fn wcf_operations_enter_the_service_and_not_its_proxy() {
+    check(
+        &[(
+            "S.cs",
+            r##"using System.ServiceModel;
+[ServiceContract] public interface ICalc { [OperationContract] int Add(int a, int b); int Local(); }
+public class Calc : ICalc { public int Add(int a, int b) => a + b; public int Local() => 1; }
+public class CalcClient : ClientBase<ICalc>, ICalc { public int Add(int a, int b) => Channel.Add(a, b); public int Local() => 2; }
+public class CalcSoap : System.Web.Services.Protocols.SoapHttpClientProtocol, ICalc { public int Add(int a, int b) => 0; public int Local() => 3; }
+[ServiceContract] public class Direct { [OperationContract(IsOneWay = true)] public void Ping() { } public void Spare() { } }
+[ServiceContract] public interface IRemote { [OperationContract] int Far(); }
+public class RemoteClient : ClientBase<IRemote>, IRemote { public int Far() => Channel.Far(); }
+[System.ServiceModel.ServiceContractAttribute()] public interface IGen { [System.ServiceModel.OperationContractAttribute(Action = "u")] int Gen(); }
+public class Mock : IGen { public int Gen() => 1; }
+"##,
+        )],
+        &[
+            "network::wcf::Calc.Add -> Calc.Add",
+            "network::wcf::Direct.Ping -> Direct.Ping",
+        ],
+        &[],
+        &["Direct.Spare"],
+    );
+}
+
 /// The rows are the named type's, the display name the test class's.
 #[test]
 fn mstest_dynamic_data_names_its_rows_and_display_name() {

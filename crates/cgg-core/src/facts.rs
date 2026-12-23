@@ -270,6 +270,56 @@ pub const DYN_MEMBERS_OF: &str = "members-of";
 /// `isSize()` or `setSize(…)` may be what runs.
 pub const DYN_BEAN_PROPERTY: &str = "bean-property";
 
+/// C#: which property each accessor of a file belongs to, and the property
+/// names the file writes, `--dead-code` only. An accessor's node is named
+/// for its keyword (`A.get`), and the default graph draws no edge for a
+/// property read, so this is what tells an accessor something may run from
+/// one nothing names. By name alone: the receiver's type is not read.
+/// Suppression-only, like [`DynUse`]; never an edge.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PropertyUses {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accessors: Vec<PropertyAccessor>,
+    /// Names read (`x.Size`, `{ Size: 3 }`, `nameof(Size)`), sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<String>,
+    /// Names assigned (`x.Size = 3`, `new X { Size = 3 }`), sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub written: Vec<String>,
+}
+
+impl PropertyUses {
+    pub fn is_empty(&self) -> bool {
+        self.accessors.is_empty() && self.read.is_empty() && self.written.is_empty()
+    }
+}
+
+/// One accessor of [`PropertyUses::accessors`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PropertyAccessor {
+    /// Where its definition starts ([`DefRecord::start_byte`]).
+    pub start_byte: u32,
+    /// The property's or event's name; [`INDEXER_NAME`] for an indexer's.
+    pub property: String,
+    pub runs_on: AccessorUse,
+}
+
+/// The uses of its property that run an accessor.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccessorUse {
+    /// A `get` with a body.
+    Read,
+    /// A `set` or `init` with a body.
+    Write,
+    /// One without a body (`{ get; set; }`), which holds no code apart from
+    /// the property it declares, or an event's `add`/`remove`.
+    Any,
+}
+
+/// The name [`PropertyUses`] gives an indexer (`this[int i]`).
+pub const INDEXER_NAME: &str = "this[]";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DynUse {
     /// The identifier-shaped literal.
@@ -1215,6 +1265,10 @@ pub struct FileFacts {
     /// Suppression-only; never becomes an edge.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dyn_uses: Vec<DynUse>,
+    /// C# property names used and the accessors they may run
+    /// (`--dead-code` only). Suppression-only; never becomes an edge.
+    #[serde(default, skip_serializing_if = "PropertyUses::is_empty")]
+    pub property_uses: PropertyUses,
     /// Callables named where no edge can be drawn (macro arguments,
     /// attribute strings). Suppression-only; never becomes an edge.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2609,6 +2663,7 @@ impl FileFacts {
             member_ptr_takes: Vec::new(),
             exports: Vec::new(),
             dyn_uses: Vec::new(),
+            property_uses: PropertyUses::default(),
             name_mentions: Vec::new(),
             external_uses: Vec::new(),
             receiver_bindings: Vec::new(),

@@ -40,6 +40,7 @@ pub mod cli;
 pub mod cli_surface;
 pub mod confidence;
 pub mod cpp_classes;
+pub mod cs_accessors;
 pub mod cs_project_usings;
 pub mod cs_scopes;
 pub mod csharp_di;

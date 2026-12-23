@@ -9170,6 +9170,26 @@ fn redirect_abstract_entries(
             list.push(e.dst);
         }
     }
+    // The bases of the overriding members' classes, where a rule tells its
+    // client proxies by them.
+    let proxied = |e: &FrameworkEntry| {
+        graph.callables.get(&e.target).map_or(&[][..], |n| {
+            rules::client_proxy_bases(&e.framework, &n.language)
+        })
+    };
+    let base_types: HashMap<(FileId, u32), &[String]> =
+        if entries.iter().any(|e| !proxied(e).is_empty()) {
+            facts
+                .iter()
+                .flat_map(|f| {
+                    f.definitions
+                        .iter()
+                        .map(|d| ((f.file, d.start_byte), d.base_types.as_slice()))
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
     let mut out = Vec::with_capacity(entries.len());
     let mut roots: Vec<(String, CallableId)> = Vec::new();
     for e in entries.drain(..) {
@@ -9185,10 +9205,27 @@ fn redirect_abstract_entries(
         // No implementation in the tree (a proxy the framework generates,
         // a contract implemented elsewhere): the declaration stays a root
         // mark, with no entry node standing on a body that is not there.
-        let Some(list) = overrides.get(&e.target) else {
+        let proxy_bases = proxied(&e);
+        let is_proxy = |id: &CallableId| {
+            graph
+                .callables
+                .get(id)
+                .and_then(|n| base_types.get(&(n.file, n.start_byte)))
+                .is_some_and(|bases| {
+                    bases.iter().any(|b| proxy_bases.contains(&dotnet::bare(b)))
+                })
+        };
+        let list: Vec<CallableId> = overrides
+            .get(&e.target)
+            .into_iter()
+            .flatten()
+            .filter(|id| proxy_bases.is_empty() || !is_proxy(id))
+            .copied()
+            .collect();
+        if list.is_empty() {
             out.push(FrameworkEntry { node: false, ..e });
             continue;
-        };
+        }
         let label = format!("{test}{}:{}", e.framework, e.shape.slug());
         if !roots.iter().any(|(l, id)| *id == e.target && *l == label) {
             roots.push((label, e.target));

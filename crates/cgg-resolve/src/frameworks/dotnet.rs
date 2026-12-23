@@ -26,7 +26,7 @@ const FILE_END: u32 = u32::MAX;
 
 /// A type's name with no namespace, type arguments or constructor
 /// arguments.
-fn bare(written: &str) -> &str {
+pub(super) fn bare(written: &str) -> &str {
     let w = written.split(['<', '(']).next().unwrap_or(written).trim();
     w.rsplit('.').next().unwrap_or(w)
 }

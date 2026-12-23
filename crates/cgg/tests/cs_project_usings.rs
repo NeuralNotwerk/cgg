@@ -233,3 +233,86 @@ fn a_projects_usings_reach_the_message_channels() {
     assert!(linked("global using MediatR;"));
     assert!(!linked(""));
 }
+
+const TEST: (&str, &str) = (
+    "t/A.cs",
+    "public class A { [TestMethod] public void Works() {} }\n",
+);
+
+fn enters_mstest(project: &[(&str, &str)]) -> bool {
+    let mut files = project.to_vec();
+    files.push(TEST);
+    detected(&files).contains("mstest (test, 1 entry)")
+}
+
+/// A package's build files open its namespaces: MSTest's in the project
+/// that references it and, as they are `buildTransitive`, in the projects
+/// referencing that one.
+#[test]
+fn a_packages_usings_reach_the_projects_that_have_it() {
+    let project = |sdk: &str, implicit: &str, items: &str| {
+        format!(
+            "<Project Sdk=\"{sdk}\"><PropertyGroup><ImplicitUsings>{implicit}\
+             </ImplicitUsings></PropertyGroup><ItemGroup>{items}</ItemGroup></Project>"
+        )
+    };
+    let net = "Microsoft.NET.Sdk";
+    let mstest = "<PackageReference Include=\"MSTest.TestFramework\"/>";
+    let private =
+        "<PackageReference Include=\"MSTest.TestFramework\" PrivateAssets=\"all\"/>";
+    let own = |p: String| enters_mstest(&[("t/t.csproj", &p)]);
+    assert!(own(project(net, "enable", mstest)));
+    assert!(own(project(net, "enable", private)));
+    assert!(own(project("MSTest.Sdk/3.8.0", "enable", "")));
+    assert!(!own(project(net, "disable", mstest)));
+    assert!(!own(project(net, "enable", "")));
+
+    let far = |t: &str, m: &str, u: &str| {
+        enters_mstest(&[
+            ("t/t.csproj", &project(net, "enable", t)),
+            ("m/m.csproj", &project(net, "enable", m)),
+            ("u/u.csproj", &project(net, "disable", u)),
+        ])
+    };
+    let to_m = r#"<ProjectReference Include="..\m\m.csproj"/>"#;
+    let to_u = r#"<ProjectReference Include="..\u\u.csproj"/>"#;
+    let unlinked =
+        r#"<ProjectReference Include="..\u\u.csproj" ReferenceOutputAssembly="false"/>"#;
+    assert!(far(to_u, "", mstest));
+    assert!(far(to_m, to_u, mstest));
+    assert!(!far("", to_u, mstest));
+    assert!(!far(to_u, "", private));
+    assert!(!far(unlinked, "", mstest));
+}
+
+/// `_ViewImports.cshtml` opens its `@using`s in the views beside and below
+/// it, up to its project, and in no source file.
+#[test]
+fn view_imports_reach_the_views_below_them() {
+    let view = "@{ T.Go(); }\n";
+    let got = edges(&[
+        (TOOLS.0, TOOLS.1),
+        (
+            "lib/O.cs",
+            "namespace O { public static class T { public static void Go() {} } }\n",
+        ),
+        ("web/web.csproj", "<Project/>"),
+        ("web/Views/_ViewImports.cshtml", "\u{feff}@using N\n"),
+        ("web/Views/Home/Index.cshtml", view),
+        ("web/Views/Top.cshtml", view),
+        ("web/Views/C.cs", "class C { void M() { T.Go(); } }\n"),
+        ("web/Pages/Aside.cshtml", view),
+        ("web/Views/sub/sub.csproj", "<Project/>"),
+        ("web/Views/sub/Far.cshtml", view),
+    ]);
+    let high: BTreeSet<&str> = got
+        .iter()
+        .filter(|(_, d, c)| d == "N.T.Go" && c == "high")
+        .map(|(f, _, _)| f.as_str())
+        .collect();
+    assert_eq!(
+        high,
+        BTreeSet::from(["web/Views/Home/Index.cshtml", "web/Views/Top.cshtml"]),
+        "{got:?}"
+    );
+}

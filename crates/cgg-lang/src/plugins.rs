@@ -13,6 +13,7 @@ pub mod cmake;
 mod conditionals;
 pub mod cpp;
 pub mod csharp;
+pub(crate) mod csharp_properties;
 pub mod dart;
 pub mod dynuse;
 pub mod elixir;
