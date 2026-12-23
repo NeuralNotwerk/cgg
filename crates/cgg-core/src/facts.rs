@@ -2145,6 +2145,75 @@ pub struct PyFacts {
     /// assignment, parameter or other target. Empty in a file that may
     /// bind names cgg does not see (`from x import *`, `globals()`).
     pub unbound_calls: Vec<String>,
+    /// Calls of what a dict holds (`HOOKS[name](x)`, `HOOKS.get(name)(x)`,
+    /// `{"load": f}["load"]()`): the site's byte and line, and the entry
+    /// written as a subscript.
+    pub entry_calls: Vec<(u32, u32, String)>,
+    /// Names bound to an entry of a dict.
+    pub entry_names: Vec<EntryName>,
+    /// Fields an `__init__` stores one of its parameters in.
+    pub param_fields: Vec<ParamField>,
+    /// Functions named in a constructor's arguments.
+    pub handed: Vec<HandedFunction>,
+    /// Which functions a call through a dict entry or a stored parameter
+    /// reaches. Filled by the resolver.
+    #[serde(skip)]
+    pub targets: Vec<HeldTarget>,
+}
+
+/// A name bound to an entry of a dict (`agent = AGENTS[name]`, `for a in
+/// AGENTS.values()`, `for k, a in AGENTS.items()`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryName {
+    pub name: String,
+    /// The entry as a subscript; any key is `_`.
+    pub entry: String,
+    /// Where the name's scope starts: the `start_byte` of its
+    /// [`LocalBinding`] when it has one.
+    pub start_byte: u32,
+    /// Where the loop or comprehension ends, which bounds the name where
+    /// no binding is recorded (module level).
+    pub end_byte: u32,
+}
+
+/// `self.check = check` in an `__init__` taking `check`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParamField {
+    pub class_qn: String,
+    pub field: String,
+    pub param: String,
+    /// Its place among the parameters, `self` not counted; `None` when it
+    /// is passed by name only.
+    pub index: Option<u32>,
+    /// The name its default writes, or nothing.
+    pub default: String,
+}
+
+/// One argument of a constructor call that may name a function:
+/// `Runner(do_check, other=self.on_other)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandedFunction {
+    /// The class as written (`Runner`, `jobs.Runner`).
+    pub class: String,
+    /// The parameter it is passed for: by name, or by place.
+    pub keyword: String,
+    pub index: u32,
+    pub value: String,
+    pub value_byte: u32,
+    /// The class whose body the call is written in, for a `self.` value.
+    pub owner: String,
+}
+
+/// A function a call through a held value may reach.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldTarget {
+    pub site_byte: u32,
+    pub site_line: u32,
+    /// The name the call is written with.
+    pub name: String,
+    /// The function's file and [`DefRecord::start_byte`].
+    pub file: FileId,
+    pub start_byte: u32,
 }
 
 /// One value of a dict the file builds: `AGENTS = {"writer": Writer()}`,
@@ -2159,6 +2228,15 @@ pub struct KeyedObject {
     pub key: Option<String>,
     /// The class constructed there; empty when the value may be anything.
     pub class: String,
+    /// The function or method the value names, when it is no object:
+    /// `load`, `mod.load`, `self.load`, or `run` with [`Self::method_of`].
+    pub value: String,
+    /// The class whose method `value` is (`writer.run`).
+    pub method_of: String,
+    pub value_byte: u32,
+    /// Read as an attribute (`Api.load = f`, `SimpleNamespace(load=f)`),
+    /// not by subscript.
+    pub member: bool,
     /// The span the name means this dict in: the module, the function, or
     /// for `self.x` the class.
     pub start_byte: u32,

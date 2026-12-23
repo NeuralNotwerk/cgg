@@ -392,6 +392,9 @@ impl InstanceTypes {
                     continue;
                 }
                 for (_, name, ty) in crate::type_hints::collect_param_types(d, "python") {
+                    if cgg_core::stdlib::PY_OPEN_TYPES.contains(&ty.as_str()) {
+                        continue;
+                    }
                     out.params.entry(name).or_default().push((
                         d.start_byte,
                         d.end_byte,

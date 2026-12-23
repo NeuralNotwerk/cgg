@@ -1746,6 +1746,13 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         }
     }
 
+    // Python calls of what a dict, an attribute or a stored parameter
+    // holds, where no resolver bound the call.
+    intra_top_level.extend({
+        let _s = cgg_core::profile::span("resolve::py-objects");
+        cgg_resolve::py_objects::emit(&mut graph, &all_facts, &def_ids)
+    });
+
     // Handler factories (`app.get("/x", makeHandler(db))`): which
     // in-tree function each such call binds to, read now, while the
     // graph holds exactly what the call-site resolvers bound, and which

@@ -96,11 +96,15 @@ impl LanguagePlugin for PythonPlugin {
             registrar_aliases: std::collections::HashMap::new(),
             bound_names: BTreeSet::new(),
             globals: BTreeSet::new(),
+            py: cgg_core::PyFacts::default(),
+            assigns_members: false,
         };
         walker.walk(tree.root_node());
         let local_classes = std::mem::take(&mut walker.function_local_classes);
         let bound_names = std::mem::take(&mut walker.bound_names);
         let globals = std::mem::take(&mut walker.globals);
+        let py = std::mem::take(&mut walker.py);
+        let assigns_members = walker.assigns_members;
         let mut out = facts;
         apply_curried_decorators(&mut out, tree.root_node(), source, ctx.tree_files());
         // A module binding bound again anywhere (a second module-level
@@ -146,24 +150,32 @@ impl LanguagePlugin for PythonPlugin {
         // `__all__` is Python's explicit export list; a name in it is
         // public API even when nothing in the package references it.
         out.exports = py_dunder_all(tree, source);
-        let py = cgg_core::PyFacts {
+        let mut py = cgg_core::PyFacts {
             globals: globals.into_iter().collect(),
             unbound_calls: if binds_only_what_it_shows(ctx, path, tree, source) {
                 unbound_calls(&out, &bound_names)
             } else {
                 Vec::new()
             },
+            ..py
         };
+        retain_scoped_value_refs(&mut out);
+        type_keyed_handlers(&mut out, tree.root_node(), source);
+        crate::keyed_objects::record(
+            &mut out,
+            tree.root_node(),
+            source,
+            &|v| {
+                (v.kind() == "call")
+                    .then(|| constructor_type(v.child_by_field_name("function")?, source))
+                    .flatten()
+            },
+            assigns_members,
+        );
+        keep_nameable(&mut py, &out);
         if py != cgg_core::PyFacts::default() {
             out.py = Some(Box::new(py));
         }
-        retain_scoped_value_refs(&mut out);
-        type_keyed_handlers(&mut out, tree.root_node(), source);
-        crate::keyed_objects::record(&mut out, tree.root_node(), source, &|v| {
-            (v.kind() == "call")
-                .then(|| constructor_type(v.child_by_field_name("function")?, source))
-                .flatten()
-        });
         out
     }
 }
@@ -374,6 +386,10 @@ struct Walker<'a> {
     bound_names: BTreeSet<String>,
     /// Names a `global` statement declares.
     globals: BTreeSet<String>,
+    /// Dict entries read, parameters stored and functions handed over.
+    py: cgg_core::PyFacts,
+    /// Some `Api.load = f` writes an attribute of another object.
+    assigns_members: bool,
 }
 
 impl<'a> Walker<'a> {
@@ -394,6 +410,9 @@ impl<'a> Walker<'a> {
             self.capture_property_reads(node);
         }
         self.note_bound_names(node, kind);
+        if matches!(kind, "for_statement" | "for_in_clause") {
+            self.note_entry_loop(node);
+        }
         match kind {
             "class_definition" => {
                 let name = node
@@ -520,13 +539,18 @@ impl<'a> Walker<'a> {
                     // The callee is not a plain name —
                     // `ConfigAttribute[timedelta](...)` is a subscript,
                     // and a call on any other expression lands here too.
-                    // Nothing names the *callee*, but the arguments are
+                    // Nothing names the *callee* (what a dict holds is
+                    // read by the resolver), but the arguments are
                     // still references, and flask's two `_make_timedelta`
                     // definitions were reported dead on exactly this
                     // shape. An empty context matches no registrar verb,
                     // which is the right answer for an unnameable callee.
-                    None => String::new(),
+                    None => {
+                        self.note_entry_call(node);
+                        String::new()
+                    }
                 };
+                self.note_handed(node);
                 // A callable handed to an *ordinary* call — click's
                 // `callback=`, SQLAlchemy's `event.listen`,
                 // `staticmethod(...)` — is a real reference that no
@@ -545,6 +569,203 @@ impl<'a> Walker<'a> {
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    /// `HOOKS[name](x)`, `HOOKS.get(name)(x)`, `{"load": f}["load"]()`.
+    fn note_entry_call(&mut self, call: Node) {
+        let Some(func) = call.child_by_field_name("function") else {
+            return;
+        };
+        if let Some(entry) = entry_text(func, self.source) {
+            self.py.entry_calls.push((
+                call.start_byte() as u32,
+                call.start_position().row as u32 + 1,
+                entry,
+            ));
+        }
+    }
+
+    /// `for a in AGENTS.values()` and `for k, a in AGENTS.items()`, in a
+    /// loop or a comprehension.
+    fn note_entry_loop(&mut self, node: Node) {
+        let (Some(left), Some(mut right)) = (
+            node.child_by_field_name("left"),
+            node.child_by_field_name("right"),
+        ) else {
+            return;
+        };
+        let after = right.end_byte() as u32;
+        // `list(AGENTS.values())` holds the same objects.
+        while right.kind() == "call"
+            && right.child_by_field_name("function").is_some_and(|f| {
+                matches!(self.text(f), "list" | "tuple" | "sorted" | "reversed")
+            })
+            && let Some(inner) = right
+                .child_by_field_name("arguments")
+                .and_then(|a| a.named_child(0))
+        {
+            right = inner;
+        }
+        let Some(f) = right
+            .child_by_field_name("function")
+            .filter(|f| right.kind() == "call" && f.kind() == "attribute")
+        else {
+            return;
+        };
+        let (Some(dict), Some(method)) = (
+            f.child_by_field_name("object"),
+            f.child_by_field_name("attribute"),
+        ) else {
+            return;
+        };
+        let target = match (self.text(method), left.kind()) {
+            ("values", "identifier") => Some(left),
+            ("items", "pattern_list" | "tuple_pattern") => left.named_child(1),
+            _ => None,
+        };
+        let Some(target) = target.filter(|t| t.kind() == "identifier") else {
+            return;
+        };
+        if !is_dotted(dict) {
+            return;
+        }
+        // A comprehension's variables hold all over it, a loop's from the
+        // value on.
+        let (start, end) = match node.parent() {
+            Some(p) if node.kind() == "for_in_clause" => (p.start_byte(), p.end_byte()),
+            _ => (after as usize, node.end_byte()),
+        };
+        self.py.entry_names.push(cgg_core::EntryName {
+            name: self.text(target).to_string(),
+            entry: format!("{}[_]", self.text(dict)),
+            start_byte: start as u32,
+            end_byte: end as u32,
+        });
+    }
+
+    /// `agent = AGENTS[name]`, `agent = AGENTS.get(name)`.
+    fn note_entry_local(&mut self, assign: Node, left: Node, right: Node) {
+        if left.kind() != "identifier" {
+            return;
+        }
+        if let Some(entry) = entry_text(right, self.source) {
+            self.py.entry_names.push(cgg_core::EntryName {
+                name: self.text(left).to_string(),
+                entry,
+                start_byte: assign.end_byte() as u32,
+                end_byte: assign.end_byte() as u32,
+            });
+        }
+    }
+
+    /// `self.check = check` where `check` is a parameter of the
+    /// `__init__` around it.
+    fn note_param_field(&mut self, left: Node, field: &str, param: &str) {
+        if !self.scope.last().is_some_and(|s| s == "__init__")
+            || self.scope_is_class.iter().rev().nth(1) != Some(&true)
+        {
+            return;
+        }
+        let Some(params) = std::iter::successors(left.parent(), |n| n.parent())
+            .find(|n| n.kind() == "function_definition")
+            .and_then(|f| f.child_by_field_name("parameters"))
+        else {
+            return;
+        };
+        let mut c = params.walk();
+        let mut index = 0u32;
+        let mut by_place = true;
+        for p in params.named_children(&mut c) {
+            let name = p
+                .child_by_field_name("name")
+                .or_else(|| (p.kind() == "identifier").then_some(p))
+                .or_else(|| p.named_child(0));
+            match p.kind() {
+                "keyword_separator" | "list_splat_pattern" => {
+                    by_place = false;
+                    continue;
+                }
+                "identifier"
+                | "typed_parameter"
+                | "default_parameter"
+                | "typed_default_parameter" => {}
+                _ => continue,
+            }
+            // `*args: T`, `**kw: T`.
+            if name.is_some_and(|n| n.kind() != "identifier") {
+                by_place = false;
+                continue;
+            }
+            if name.is_some_and(|n| self.text(n) == param) {
+                // `self` is the first.
+                let Some(place) = index.checked_sub(1) else {
+                    return;
+                };
+                let default = p
+                    .child_by_field_name("value")
+                    .filter(|v| v.kind() == "identifier")
+                    .map(|v| self.text(v).to_string())
+                    .unwrap_or_default();
+                self.py.param_fields.push(cgg_core::ParamField {
+                    class_qn: self.scope[..self.scope.len() - 1].join("."),
+                    field: field.to_string(),
+                    param: param.to_string(),
+                    index: by_place.then_some(place),
+                    default,
+                });
+                return;
+            }
+            index += 1;
+        }
+    }
+
+    /// The names and members in the arguments of `Runner(do_check,
+    /// other=self.on_other)`.
+    fn note_handed(&mut self, call: Node) {
+        let (Some(func), Some(args)) = (
+            call.child_by_field_name("function"),
+            call.child_by_field_name("arguments"),
+        ) else {
+            return;
+        };
+        if constructor_type(func, self.source).is_none() || !is_dotted(func) {
+            return;
+        }
+        let owner = self
+            .scope_is_class
+            .iter()
+            .rposition(|c| *c)
+            .map(|i| self.scope[..=i].join("."))
+            .unwrap_or_default();
+        let mut c = args.walk();
+        for (i, a) in args
+            .named_children(&mut c)
+            .filter(|a| a.kind() != "comment")
+            .enumerate()
+        {
+            let (keyword, value) = match a.kind() {
+                "keyword_argument" => (
+                    a.child_by_field_name("name")
+                        .map(|n| self.text(n).to_string())
+                        .unwrap_or_default(),
+                    a.child_by_field_name("value"),
+                ),
+                // What follows `*args` has no known place.
+                "list_splat" => return,
+                _ => (String::new(), Some(a)),
+            };
+            let Some(value) = value.filter(|v| is_dotted(*v)) else {
+                continue;
+            };
+            self.py.handed.push(cgg_core::HandedFunction {
+                class: self.text(func).to_string(),
+                keyword,
+                index: i as u32,
+                value: self.text(value).to_string(),
+                value_byte: value.start_byte() as u32,
+                owner: owner.clone(),
+            });
+        }
     }
 
     /// Records the names `node` binds ([`Self::bound_names`]). A name
@@ -1326,6 +1547,7 @@ impl<'a> Walker<'a> {
                     .find(|n| matches!(n.kind(), "function_definition" | "lambda"))
                     .is_none_or(|f| python_binding_count(f, &target, self.source) > 0);
                 if bound_here {
+                    self.note_param_field(left, &field, &target);
                     if let Some(fields) = self.class_callable_fields.last_mut() {
                         fields.insert(field.clone(), None);
                     }
@@ -1526,6 +1748,9 @@ impl<'a> Walker<'a> {
         let (Some(left), Some(right)) = (left, right) else {
             return;
         };
+        self.assigns_members |=
+            crate::keyed_objects::member_target(left, self.source).is_some();
+        self.note_entry_local(assign, left, right);
         self.record_container_local(node, left, right);
         self.record_self_container_field(left, right);
         self.record_annotated_local(node, assign, left, right);
@@ -2081,6 +2306,89 @@ fn binds_only_what_it_shows(
             .any(|w| text.contains(w))
 }
 
+/// `a`, `a.b`, `a.b.c`.
+fn is_dotted(n: Node) -> bool {
+    match n.kind() {
+        "identifier" => true,
+        "attribute" => n.child_by_field_name("object").is_some_and(is_dotted),
+        _ => false,
+    }
+}
+
+/// A dict entry, as `HOOKS["load"]` with any key but a plain string
+/// written `_`: a subscript, `HOOKS.get(key)`, or a subscript of a dict
+/// written in place.
+fn entry_text(n: Node, source: &[u8]) -> Option<String> {
+    let (dict, key) = match n.kind() {
+        "subscript" => {
+            if n.named_child_count() != 2 {
+                return None;
+            }
+            (
+                n.child_by_field_name("value")?,
+                n.child_by_field_name("subscript")?,
+            )
+        }
+        "call" => {
+            let f = n
+                .child_by_field_name("function")
+                .filter(|f| f.kind() == "attribute")?;
+            if f.child_by_field_name("attribute")?.utf8_text(source).ok()? != "get" {
+                return None;
+            }
+            (
+                f.child_by_field_name("object")?,
+                n.child_by_field_name("arguments")?.named_child(0)?,
+            )
+        }
+        _ => return None,
+    };
+    let dict = if dict.kind() == "dictionary" {
+        crate::keyed_objects::inline_dict(dict)
+    } else if is_dotted(dict) {
+        dict.utf8_text(source).ok()?.to_string()
+    } else {
+        return None;
+    };
+    // A number indexes a list, a slice makes one.
+    if matches!(
+        key.kind(),
+        "integer" | "unary_operator" | "slice" | "keyword_argument"
+    ) {
+        return None;
+    }
+    let key = plain_string(key, source)
+        .filter(|k| !k.contains(['"', '\\', '[', ']', ':', ',']))
+        .map_or("_".to_string(), |k| format!("\"{k}\""));
+    Some(format!("{dict}[{key}]"))
+}
+
+/// Drops what cannot name a dict or a function: an entry of a dict the
+/// file neither builds nor imports, an argument that is no definition or
+/// import of the file.
+fn keep_nameable(py: &mut cgg_core::PyFacts, facts: &FileFacts) {
+    if py.entry_calls.is_empty() && py.entry_names.is_empty() && py.handed.is_empty() {
+        return;
+    }
+    let named = crate::keyed_objects::named_functions(facts);
+    let built: BTreeSet<&str> = facts
+        .keyed_objects
+        .iter()
+        .map(|o| o.container.as_str())
+        .collect();
+    let head = |s: &str| s.split('.').next().unwrap_or(s).to_string();
+    let known = |entry: &str| {
+        let dict = entry.split('[').next().unwrap_or(entry);
+        built.contains(dict) || named.contains(head(dict).as_str())
+    };
+    py.entry_calls.retain(|(_, _, e)| known(e));
+    py.entry_names.retain(|n| known(&n.entry));
+    py.handed.retain(|h| {
+        let v = head(&h.value);
+        (v == "self" && h.value != "self") || named.contains(v.as_str())
+    });
+}
+
 /// [`cgg_core::PyFacts::unbound_calls`].
 fn unbound_calls(facts: &FileFacts, bound: &BTreeSet<String>) -> Vec<String> {
     let mut imported: BTreeSet<&str> = BTreeSet::new();
@@ -2121,11 +2429,24 @@ fn unbound_calls(facts: &FileFacts, bound: &BTreeSet<String>) -> Vec<String> {
     names.into_iter().map(str::to_string).collect()
 }
 
+/// An import statement on one line, its comments gone: `from m import (  #
+/// noqa: E402` opens a list whose first name is on the next line.
+fn plain_import(text: &str) -> String {
+    let words: Vec<&str> = text
+        .lines()
+        .flat_map(|l| l.split('#').next().unwrap_or(l).split_whitespace())
+        .filter(|w| *w != "\\")
+        .collect();
+    words.join(" ").replace(" import(", " import (")
+}
+
 /// Every import an `import` statement makes, as [`parse_import`] reads
 /// one: `import os, flask` imports two modules and `import a as x, b as
 /// y` two aliases, each its own `(kind, path, alias)`. A `from` import
 /// is one record whatever it names (its items stay one list).
 fn parse_imports(text: &str) -> Vec<(String, String, String)> {
+    let plain = plain_import(text);
+    let text = plain.as_str();
     if !text.starts_with("from ")
         && let Some(rest) = text.strip_prefix("import ")
         && rest.contains(',')

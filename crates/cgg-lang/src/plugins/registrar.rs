@@ -2540,6 +2540,35 @@ fn value_record(
     }
 }
 
+/// Python `AGENTS[pick(state)].run`, a method of a dict's entry under a
+/// key an expression computes: written with the key as `_`, which any
+/// entry may answer.
+fn computed_entry_text(language: &str, arg: Node, source: &[u8]) -> Option<String> {
+    if language != "python" || arg.kind() != "attribute" {
+        return None;
+    }
+    let entry = arg
+        .child_by_field_name("object")
+        .filter(|o| o.kind() == "subscript")?;
+    let key = entry.child_by_field_name("subscript")?;
+    if !matches!(
+        key.kind(),
+        "call" | "binary_operator" | "conditional_expression" | "attribute" | "subscript"
+    ) {
+        return None;
+    }
+    let dict = entry
+        .child_by_field_name("value")
+        .filter(|v| matches!(v.kind(), "identifier" | "attribute"))?;
+    Some(format!(
+        "{}[_].{}",
+        dict.utf8_text(source).ok()?,
+        arg.child_by_field_name("attribute")?
+            .utf8_text(source)
+            .ok()?
+    ))
+}
+
 // One over clippy's argument threshold: the handler factories joined the
 // records this descent already collected.
 #[allow(clippy::too_many_arguments)]
@@ -3177,7 +3206,8 @@ fn collect_value_refs(
     let Ok(text) = arg.utf8_text(source) else {
         return;
     };
-    let text = text.trim();
+    let computed_entry = computed_entry_text(ctx.language, arg, source);
+    let text = computed_entry.as_deref().unwrap_or(text).trim();
     if text.is_empty() || text.len() > 200 {
         return;
     }

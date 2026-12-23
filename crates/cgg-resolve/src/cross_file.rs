@@ -492,6 +492,34 @@ fn call_operator_names(lang: &str) -> &'static [&'static str] {
     }
 }
 
+/// The call operator an instance of `ty` runs, its own or an inherited
+/// one: the calling file's when it declares a class of that name.
+fn call_operator_of(
+    graph: &Graph,
+    file: FileId,
+    lang: &str,
+    ty: &str,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    bases_by_owner: &HashMap<(String, String), Vec<String>>,
+) -> Option<Vec<CallableId>> {
+    call_operator_names(lang).iter().find_map(|op| {
+        let own = by_owner_method
+            .get(&(lang.to_string(), ty.to_string(), (*op).to_string()))
+            .filter(|v| !v.is_empty());
+        match own {
+            Some(v) => {
+                let here: Vec<CallableId> = v
+                    .iter()
+                    .copied()
+                    .filter(|c| graph.callables.get(c).is_some_and(|n| n.file == file))
+                    .collect();
+                Some(if here.is_empty() { v.clone() } else { here })
+            }
+            None => resolve_via_bases(lang, ty, op, by_owner_method, bases_by_owner),
+        }
+    })
+}
+
 /// [`push_bare_base`], reading `b` in the scope of the file that wrote it.
 fn push_scoped_base(
     slot: &mut Vec<String>,
@@ -4486,21 +4514,14 @@ pub fn resolve(
                     // value binding has.
                     let call_op: Option<Vec<CallableId>> =
                         instances.at(&r.name, r.site_byte, locals).and_then(|ty| {
-                            call_operator_names(&lang).iter().find_map(|op| {
-                                by_owner_method
-                                    .get(&(lang.clone(), ty.to_string(), (*op).to_string()))
-                                    .filter(|v| !v.is_empty())
-                                    .cloned()
-                                    .or_else(|| {
-                                        resolve_via_bases(
-                                            &lang,
-                                            ty,
-                                            op,
-                                            &by_owner_method,
-                                            &bases_by_owner,
-                                        )
-                                    })
-                            })
+                            call_operator_of(
+                                graph,
+                                facts.file,
+                                &lang,
+                                ty,
+                                &by_owner_method,
+                                &bases_by_owner,
+                            )
                         });
                     if let (Some(cids), Some(src)) = (call_op, enclosing) {
                         for cid in cids {
@@ -15964,21 +15985,14 @@ fn try_resolve_ref(
         // audited service this was the single most load-bearing edge
         // in the system and it was invisible.
         if let Some(ty) = instances.at(&r.name, r.site_byte, &heads.locals) {
-            for call_op in call_operator_names(lang) {
-                if let Some(cids) = by_owner_method.get(&(
-                    lang.to_string(),
-                    ty.to_string(),
-                    (*call_op).to_string(),
-                )) && !cids.is_empty()
-                {
-                    return Some(cids.clone());
-                }
-                if let Some(cids) =
-                    resolve_via_bases(lang, ty, call_op, by_owner_method, bases_by_owner)
-                {
-                    return Some(cids);
-                }
-            }
+            return call_operator_of(
+                graph,
+                caller_file,
+                lang,
+                ty,
+                by_owner_method,
+                bases_by_owner,
+            );
         }
     }
 
