@@ -5230,7 +5230,7 @@ impl<'a> Engine<'a> {
             let is_unit = |nested: Node<'_>| {
                 self.by_start.contains_key(&(file_id, nested.start_byte()))
             };
-            scan_unit(node, is_module, file.language, &is_unit, &mut |candidate| {
+            let mut visit = |candidate: Node<'_>, up: Option<Node<'_>>| {
                 match candidate.kind() {
                     "global_statement" => {
                         writes_globals = true;
@@ -5333,7 +5333,7 @@ impl<'a> Engine<'a> {
                                     registry_files.push(owner);
                                 }
                             }
-                            let called = candidate.parent().is_some_and(|parent| {
+                            let called = up.is_some_and(|parent| {
                                 file.language.lower(parent) == FlowKind::Call
                                     && callee_node(parent) == Some(candidate)
                             });
@@ -5433,7 +5433,7 @@ impl<'a> Engine<'a> {
                         }
                         if (self.global_sources.is_empty()
                             && self.global_sinks.is_empty())
-                            || candidate.parent().is_some_and(|parent| {
+                            || up.is_some_and(|parent| {
                                 matches!(
                                     file.language.lower(parent),
                                     FlowKind::Field | FlowKind::Index
@@ -5514,7 +5514,8 @@ impl<'a> Engine<'a> {
                     }
                     _ => {}
                 }
-            });
+            };
+            scan_unit(node, is_module, file.language, &is_unit, &mut visit);
             source[position] |= is_source;
             sink[position] |= is_sink;
             if let Some(class) = class {
@@ -5799,17 +5800,19 @@ fn destructured_paths(
 
 /// Visits nodes of one unit, skipping nested definitions (they are separate
 /// units) but entering lambdas, which may have no callable of their own, and
-/// JavaScript closures `is_unit` knows no unit for.
+/// JavaScript closures `is_unit` knows no unit for. `visit` is handed each
+/// node's parent too, which `Node::parent` finds by a walk from the root.
 fn scan_unit(
     node: Node<'_>,
     module: bool,
     language: AnalysisLanguage,
     is_unit: &dyn Fn(Node<'_>) -> bool,
-    visit: &mut dyn FnMut(Node<'_>),
+    visit: &mut dyn FnMut(Node<'_>, Option<Node<'_>>),
 ) {
     fn walk(
         node: Node<'_>,
-        visit: &mut dyn FnMut(Node<'_>),
+        visit: &mut dyn FnMut(Node<'_>, Option<Node<'_>>),
+        parent: Option<Node<'_>>,
         root: bool,
         module: bool,
         language: AnalysisLanguage,
@@ -5830,13 +5833,13 @@ fn scan_unit(
         if module && !root && kind == FlowKind::DecoratedDefinition {
             return;
         }
-        visit(node);
+        visit(node, parent);
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            walk(child, visit, false, module, language, is_unit);
+            walk(child, visit, Some(node), false, module, language, is_unit);
         }
     }
-    walk(node, visit, true, module, language, is_unit);
+    walk(node, visit, node.parent(), true, module, language, is_unit);
 }
 
 // ---------------------------------------------------------------------------
@@ -11895,7 +11898,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         .map(|node| {
             let mut generator = false;
             let language = self.e.files[&function.file].language;
-            scan_unit(node, false, language, &|_| true, &mut |inner| {
+            scan_unit(node, false, language, &|_| true, &mut |inner, _| {
                 generator |= inner.kind() == "yield";
             });
             if generator {
