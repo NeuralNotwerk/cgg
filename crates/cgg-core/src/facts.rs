@@ -985,6 +985,20 @@ pub struct JsObject {
     pub written: Vec<String>,
 }
 
+/// A write that may put another function where a call of the name or member
+/// goes: an assignment, or the initialiser of a name the file assigns as
+/// well ([`FileFacts::js_writes`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsWrite {
+    /// `f`, or `api.load` where the file imports `api`.
+    pub path: String,
+    pub site_byte: u32,
+    /// What is written, where that is a name, a member or a call short
+    /// enough to compare; else empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub value: String,
+}
+
 /// A name a JavaScript/TypeScript file binds to a member of something the
 /// module names: `const { list } = nest.users`, `const save = api.save`,
 /// `const { users: u } = require('./nest').nest`
@@ -1417,6 +1431,16 @@ pub struct FileFacts {
     /// minified file, nor for a name the file assigns again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub js_reads: Vec<JsRead>,
+    /// JavaScript/TypeScript: every write to a name the file assigns, and to
+    /// a member of what it imports. Not recorded for a minified file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub js_writes: Vec<JsWrite>,
+    /// JavaScript/TypeScript: the calls, by site byte, of a name or member
+    /// that holds more than one value; `true` where the one write to the
+    /// member may be its definition, which a target in this file then is.
+    /// In-memory only.
+    #[serde(skip)]
+    pub js_rewritten: HashMap<u32, bool>,
     /// JavaScript/TypeScript: Vuex stores and the actions and mutations
     /// called by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2512,6 +2536,8 @@ impl FileFacts {
             ts_hiding: Vec::new(),
             js_objects: Vec::new(),
             js_reads: Vec::new(),
+            js_writes: Vec::new(),
+            js_rewritten: HashMap::new(),
             js_value_reads: Vec::new(),
             js_through: HashMap::new(),
             vuex: None,

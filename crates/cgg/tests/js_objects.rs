@@ -730,3 +730,87 @@ fn of_several_spreads_the_last_to_carry_the_name_is_meant() {
     let got = edges(&files("export * from 'lib';\nexport function size() {}\n"));
     has(&got, &["a -> never medium", "u -> never medium"]);
 }
+
+const SHARED: (&str, &str) = (
+    "api.js",
+    "function load() {}\n\
+     const api = { load, save() {} };\n\
+     module.exports = { api, load };\n",
+);
+
+#[test]
+fn a_member_of_an_import_that_is_written_is_not_certain() {
+    for use_file in ["use.js", "use.ts"] {
+        let got = edges(&[
+            SHARED,
+            (
+                use_file,
+                "import { api } from './api';\n\
+                 function stub() {}\n\
+                 function direct() { api.load = stub; api.load(); }\n\
+                 function read() { const { load: l } = api; l(); }\n\
+                 function other() { api.save(); }\n\
+                 function hidden(api) { api.save = stub; }\n",
+            ),
+        ]);
+        has(
+            &got,
+            &[
+                "direct -> load medium",
+                "read -> load medium",
+                "other -> api.save high",
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_name_given_two_values_is_not_certain() {
+    for use_file in ["use.js", "use.ts"] {
+        let got = edges(&[
+            SHARED,
+            (
+                use_file,
+                "import { api, load } from './api';\n\
+                 function stub() {}\n\
+                 function swapped() {}\n\
+                 swapped = stub;\n\
+                 function member() { let f = api.load; f = stub; f(); }\n\
+                 function arrow() { let g = () => {}; g = stub; g(); }\n\
+                 function named() { swapped(); }\n\
+                 function cleared() { let h = api.save; h(); h = null; }\n\
+                 function inner() { let i = api.save; { let i = 1; i = 2; } i(); }\n",
+            ),
+        ]);
+        has(
+            &got,
+            &[
+                "member -> load medium",
+                "arrow -> g medium",
+                "named -> swapped medium",
+                "cleared -> api.save high",
+                "inner -> api.save high",
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_name_or_export_written_once_stays_certain() {
+    let got = edges(&[
+        (
+            "lib.js",
+            "exports.a = function () {};\n\
+             module.exports.b = () => {};\n\
+             let late = () => {};\n\
+             function own() { late(); }\n\
+             function done() { late = null; }\n",
+        ),
+        (
+            "use.js",
+            "const lib = require('./lib');\n\
+             function u() { lib.a(); lib.b(); }\n",
+        ),
+    ]);
+    has(&got, &["u -> a high", "u -> b high", "own -> late high"]);
+}
