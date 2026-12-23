@@ -248,6 +248,17 @@ fn is_member(c: &CallableNode, scope_of: &FileScope) -> bool {
         && !scope_of.packages.iter().any(|p| p == k)
 }
 
+/// Whether `this.m` can name `c`: something a class or object holds, never
+/// a free function of the same name (`this.onTick`, a field that a base
+/// class in another file declares).
+fn is_own_member(c: &CallableNode, scope_of: &FileScope) -> bool {
+    is_member(c, scope_of)
+        || (c.language != "python"
+            && container(c).is_some_and(|k| {
+                !k.is_empty() && !scope_of.packages.iter().any(|p| p == k)
+            }))
+}
+
 /// A container's last segment: the class name a qualified container
 /// (`pkg.Outer.Inner`, `ns::T`) ends with.
 fn last_segment(q: &str) -> &str {
@@ -470,7 +481,11 @@ pub fn bind(
     // Whether the callable `id` is one the record at `site` can name.
     let fits_at = |site: &(FileId, u32), name: &str, id: &CallableId| {
         forms.get(site).is_some_and(|&form| {
-            graph.callables.get(id).is_some_and(|t| fits(form, name, t))
+            graph.callables.get(id).is_some_and(|t| {
+                fits(form, name, t)
+                    && (form != Form::Own
+                        || is_own_member(t, scopes.get(&t.file).unwrap_or(&no_scope)))
+            })
         })
     };
 

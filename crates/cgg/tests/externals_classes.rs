@@ -516,3 +516,27 @@ class Main {
     .collect();
     assert_eq!(got, want);
 }
+
+#[test]
+fn a_field_inherited_from_another_file_is_no_function() {
+    let ts = [
+        ("base.ts", "export class Base { protected onTick = 3; }\n"),
+        (
+            "app.ts",
+            r#"import { Hub } from "signalhub";
+import { Base } from "./base";
+export function onTick() {}
+export class App extends Base {
+  go(hub: Hub) {
+    hub.on(this.onTick);
+    hub.on(onTick);
+  }
+}
+"#,
+        ),
+    ];
+    assert_eq!(
+        handoffs(&ts, "app.ts"),
+        BTreeSet::from([(7, "onTick".to_string())])
+    );
+}
