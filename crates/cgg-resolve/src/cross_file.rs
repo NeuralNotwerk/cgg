@@ -16566,6 +16566,13 @@ fn js_through_call(
     modix: &crate::modules::ModuleIndex<'_>,
     file_mods: &crate::modules::FileModules,
 ) -> Option<(Vec<CallableId>, Confidence)> {
+    if let Some(cids) = modix.js_own_path(facts.file, receiver, name) {
+        let confidence = match cids.len() {
+            1 => Confidence::High,
+            _ => Confidence::Medium,
+        };
+        return Some((cids, confidence));
+    }
     let call = cgg_core::RefRecord {
         name: name.to_string(),
         receiver_hint: receiver.to_string(),

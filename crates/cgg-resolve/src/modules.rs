@@ -1447,25 +1447,80 @@ impl<'a> ModuleIndex<'a> {
                 let id = self.js_function_at.get(&(m, start)).copied();
                 id.into_iter().collect()
             }
-            Some(Found::Path(written)) => {
-                let mut written: Vec<String> =
-                    written.into_iter().map(str::to_string).collect();
-                let Some(last) = written.pop() else {
-                    return Vec::new();
-                };
-                let ids = self.js_lookup(m, &written, &last, depth + 1, seen);
-                if !ids.is_empty() {
-                    return ids;
+            Some(Found::Path(written)) => self.js_written(m, &written, depth, seen),
+            Some(Found::Spread(written)) => {
+                for path in &written {
+                    let ids = self.js_written(m, path, depth, seen);
+                    if !ids.is_empty() {
+                        return ids;
+                    }
+                    if !self.js_import_lacks(m, path) {
+                        break;
+                    }
                 }
-                let (head, rest) = match written.split_first() {
-                    Some((h, r)) => (h.as_str(), r),
-                    None => (last.as_str(), [].as_slice()),
-                };
-                let value = written.is_empty();
-                self.js_follow_import(m, head, rest, value, &last, depth, seen)
+                Vec::new()
             }
             None => Vec::new(),
         }
+    }
+
+    /// The function the path `written` names at the level of `m`: its own,
+    /// or an import's.
+    fn js_written(
+        &self,
+        m: FileId,
+        written: &[&str],
+        depth: u8,
+        seen: &mut HashSet<(FileId, String)>,
+    ) -> Vec<CallableId> {
+        let Some((last, path)) = written.split_last() else {
+            return Vec::new();
+        };
+        let path: Vec<String> = path.iter().map(|s| s.to_string()).collect();
+        let ids = self.js_lookup(m, &path, last, depth + 1, seen);
+        if !ids.is_empty() {
+            return ids;
+        }
+        let (head, rest) = match path.split_first() {
+            Some((h, r)) => (h.as_str(), r),
+            None => (*last, [].as_slice()),
+        };
+        self.js_follow_import(m, head, rest, path.is_empty(), last, depth, seen)
+    }
+
+    /// Whether `path`, which names nothing callable, is `ns.name` with
+    /// `import * as ns` of a module of the tree that has no export `name`.
+    fn js_import_lacks(&self, m: FileId, path: &[&str]) -> bool {
+        let [ns, name] = path else {
+            return false;
+        };
+        let Some((files, None)) = self.js_import_of(m, ns) else {
+            return false;
+        };
+        let [t] = files.as_slice() else {
+            return false;
+        };
+        // What an `export *` of a dependency brings is unknown.
+        !self.js_unknown_default(*t)
+            && !self.js_defines_somewhere(*t, name)
+            && self.js_exports.get(t).is_none_or(|ex| {
+                ex.star.is_empty()
+                    && !ex.local.iter().any(|(e, _)| e == name)
+                    && !ex.named.iter().any(|(e, _, _)| e == name)
+            })
+    }
+
+    /// The function a path through the object literals of `m` leads to.
+    pub(crate) fn js_own_path(
+        &self,
+        m: FileId,
+        receiver: &str,
+        name: &str,
+    ) -> Option<Vec<CallableId>> {
+        let path: Vec<String> = receiver.split('.').map(str::to_string).collect();
+        self.js_objects.get(&m).filter(|o| o.has(&path[0]))?;
+        let ids = self.js_object_member(m, &path, name, 0, &mut HashSet::new());
+        (!ids.is_empty() && !self.js_replaceable(&ids)).then_some(ids)
     }
 
     /// The object literal at `(file, path)`.

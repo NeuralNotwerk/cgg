@@ -46,6 +46,9 @@ pub(crate) enum Found<'a> {
     /// What the module calls by this path: the head a name the file
     /// declares or imports, not one of its objects.
     Path(Vec<&'a str>),
+    /// The first of these paths to lead anywhere, those before it being
+    /// known not to: what is spread into an object, last first.
+    Spread(Vec<Vec<&'a str>>),
 }
 
 impl<'a> Objects<'a> {
@@ -81,27 +84,31 @@ impl<'a> Objects<'a> {
     }
 
     /// Where `rest` leads through what is spread into the object `path`,
-    /// which has no key `rest[0]` of its own: the last spread to carry it,
-    /// when those after it are known not to.
+    /// which has no key `rest[0]` of its own: the last spread to carry it.
     fn spread(&self, path: &str, rest: &[&'a str], hops: u8) -> Option<Found<'a>> {
         let o = self.by_path.get(path)?;
         let key = rest.first()?;
         if hops >= MAX_HOPS || o.written.iter().any(|w| w == key) {
             return None;
         }
+        let mut found: Vec<Vec<&'a str>> = Vec::new();
         for base in o.spreads.iter().rev() {
-            let base = base.as_deref()?;
+            let Some(base) = base.as_deref() else { break };
             if self.lacks(base, key) {
                 continue;
             }
             let mut segs: Vec<&'a str> = base.split('.').collect();
+            let own = self.has(segs[0]);
             segs.extend(rest);
-            return match self.has(segs[0]) {
-                true => self.follow_at(segs[0], &segs[1..], hops + 1),
-                false => Some(Found::Path(segs)),
-            };
+            if own && found.is_empty() {
+                return self.follow_at(segs[0], &segs[1..], hops + 1);
+            }
+            found.push(segs);
+            if own {
+                break;
+            }
         }
-        None
+        (!found.is_empty()).then_some(Found::Spread(found))
     }
 
     /// Where the keys `rest` lead from the object `path`; `None` when a key
@@ -166,9 +173,10 @@ pub(crate) fn option_methods(f: &FileFacts) -> impl Iterator<Item = u32> + '_ {
         .iter()
         .flat_map(|o| &o.members)
         .filter_map(|m| match m.value {
-            JsMemberValue::Function { start, form } if form == JsFunctionForm::Option => {
-                Some(start)
-            }
+            JsMemberValue::Function {
+                start,
+                form: JsFunctionForm::Option,
+            } => Some(start),
             _ => None,
         })
 }
@@ -354,12 +362,11 @@ impl<'a> Settler<'a> {
         segs.push(r.name.as_str());
         let written = r.site_byte;
         if segs[0] == "this" {
-            let found = self
-                .defs
-                .around(written)
-                .and_then(|start| self.this_of.get(&start))
-                .and_then(|path| objects.follow(path, &segs[1..]));
-            return self.found(found?, written, false);
+            let start = self.defs.around(written)?;
+            let path = *self.this_of.get(&start)?;
+            segs[0] = path;
+            let found = objects.follow(path, &segs[1..])?;
+            return self.found(found, &segs, written, false);
         }
         let count = segs.len();
         let (segs, site) = self.reads.expand(view, segs, written)?;
@@ -383,11 +390,24 @@ impl<'a> Settler<'a> {
             }
             _ => None,
         };
-        self.found(found?, site, read)
+        self.found(found?, &segs, site, read)
     }
 
-    fn found(&self, found: Found<'_>, site: u32, read: bool) -> Option<Settled> {
+    /// The call of what the path `segs`, written at `site`, was found to
+    /// lead to.
+    fn found(
+        &self,
+        found: Found<'_>,
+        segs: &[&str],
+        site: u32,
+        read: bool,
+    ) -> Option<Settled> {
         match found {
+            // Which spread carries it is for the module lookup to say.
+            Found::Spread(_) => {
+                let (name, receiver) = segs.split_last()?;
+                Some(Settled::Through(receiver.join("."), name.to_string()))
+            }
             Found::Function(start) => self.defs.call(start),
             Found::Path(path) => {
                 match named(self.file, &self.defs, &self.view, &path, site)? {

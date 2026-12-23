@@ -160,16 +160,29 @@ fn action_object(
     if !passed {
         return None;
     }
-    let mut n = f;
+    let (key, object) = holder(f)?;
+    // `logout: { root: true, handler(ctx) {…} }`: the key above.
+    let object = match text(key, source) {
+        "handler" => holder(object).map_or(object, |(_, o)| o),
+        _ => object,
+    };
+    Some(object.start_byte() as u32)
+}
+
+/// The key a value (or the function `key() {…}`) is under, through calls
+/// it is an argument of, and the object literal the key is in.
+fn holder(value: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
+    let mut n = value;
+    let mut key = n.child_by_field_name("name");
     loop {
         let p = n.parent()?;
         match p.kind() {
-            "object" => return Some(p.start_byte() as u32),
-            "pair" | "arguments" | "call_expression" | "parenthesized_expression" => {
-                n = p
-            }
+            "object" => return Some((key?, p)),
+            "pair" => key = p.child_by_field_name("key"),
+            "arguments" | "call_expression" | "parenthesized_expression" => {}
             _ => return None,
         }
+        n = p;
     }
 }
 

@@ -695,3 +695,38 @@ fn a_member_used_only_as_a_value_is_live() {
         &["u -> Parser.to high", "u -> api.save high"],
     );
 }
+
+#[test]
+fn of_several_spreads_the_last_to_carry_the_name_is_meant() {
+    let files = |checks: &'static str| {
+        [
+            (
+                "schemas.ts",
+                "export function never() {}\nexport function size() {}\n",
+            ),
+            ("checks.ts", checks),
+            (
+                "z.ts",
+                "import * as s from './schemas';\n\
+                 import * as c from './checks';\n\
+                 export const z = { ...s, ...c };\n\
+                 function a() { z.never(); }\n\
+                 function b() { z.size(); }\n",
+            ),
+            (
+                "use.ts",
+                "import { z } from './z';\n\
+                 export function u() { z.never(); z.size(); }\n",
+            ),
+        ]
+    };
+    let got = edges(&files("export function size() {}\n"));
+    has(
+        &got,
+        &["a -> never high", "b -> size high", "u -> never high"],
+    );
+    assert_eq!(from(&got, "b").len(), 1, "{got:?}");
+    // What the later module exports is not all known.
+    let got = edges(&files("export * from 'lib';\nexport function size() {}\n"));
+    has(&got, &["a -> never medium", "u -> never medium"]);
+}
