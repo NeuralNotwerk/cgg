@@ -1732,11 +1732,18 @@ impl Value {
             .binary_search_by(|(field, _)| field.as_str().cmp(path))
         {
             Ok(index) => &mut self.fields[index].1,
-            Err(_) if self.fields.len() >= MAX_FIELDS => {
-                note(Cap::Fields);
-                &mut self.taint
-            }
-            Err(index) => {
+            Err(mut index) => {
+                if self.fields.len() >= MAX_FIELDS {
+                    // A clean field makes room before the value widens.
+                    let Some(clean) =
+                        self.fields.iter().position(|(_, taint)| taint.is_empty())
+                    else {
+                        note(Cap::Fields);
+                        return &mut self.taint;
+                    };
+                    self.fields.remove(clean);
+                    index -= usize::from(clean < index);
+                }
                 self.fields
                     .insert(index, (path.to_string(), Taint::default()));
                 &mut self.fields[index].1
@@ -5913,6 +5920,8 @@ struct Frame<'e, 'a> {
     written: BTreeSet<String>,
     module_level: bool,
     loop_depth: usize,
+    /// Enclosing `switch` statements, which a `break` leaves.
+    switch_depth: usize,
     /// False once the current path has left by return, raise, break or
     /// continue: the statements that follow it do not run.
     live: bool,
@@ -5997,6 +6006,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             written: BTreeSet::new(),
             module_level: function.is_none(),
             loop_depth: 0,
+            switch_depth: 0,
             live: true,
             exits: Vec::new(),
             try_depth: 0,
@@ -7670,7 +7680,13 @@ impl<'e, 'a> Frame<'e, 'a> {
                         exception.join(&value);
                     }
                 }
-                if let Some(active) = self.active.last().cloned() {
+                // JavaScript chains nothing by itself (`{ cause: e }` is an
+                // argument) and has no bare `throw`.
+                let active = self
+                    .active
+                    .last()
+                    .filter(|_| node.kind() != "throw_statement");
+                if let Some(active) = active.cloned() {
                     if explicit {
                         // Raised while handling: chained as the context.
                         exception.field_mut(".__context__").union(&active.all());
@@ -7728,6 +7744,9 @@ impl<'e, 'a> Frame<'e, 'a> {
             FlowKind::If => self.exec_if(node),
             FlowKind::Try => self.exec_try(node),
             FlowKind::With => self.exec_with(node),
+            FlowKind::Match if node.kind() == "switch_statement" => {
+                self.exec_switch(node)
+            }
             FlowKind::Match => self.exec_match(node),
             FlowKind::Noop | FlowKind::Ignored => {}
             _ => {
@@ -8218,7 +8237,8 @@ impl<'e, 'a> Frame<'e, 'a> {
     /// Whether an enclosing construct still needs an exit of this kind.
     fn wanted(&self, kind: &ExitKind) -> bool {
         match kind {
-            ExitKind::Break | ExitKind::Continue => self.loop_depth > 0,
+            ExitKind::Break => self.loop_depth + self.switch_depth > 0,
+            ExitKind::Continue => self.loop_depth > 0,
             ExitKind::Raise(_) => self.try_depth > 0,
             ExitKind::Return => self.finally_depth > 0,
         }
@@ -8474,10 +8494,15 @@ impl<'e, 'a> Frame<'e, 'a> {
         let mut finally = None;
         for child in children(node) {
             match child.kind() {
-                "block" if body.is_none() => body = Some(child),
-                "except_clause" | "except_group_clause" => handlers.push(child),
+                "block" | "statement_block" if body.is_none() => body = Some(child),
+                "except_clause" | "except_group_clause" | "catch_clause" => {
+                    handlers.push(child);
+                }
                 "else_clause" => else_clause = Some(child),
-                "finally_clause" => finally = Some(child),
+                "finally_clause" => {
+                    // JavaScript's names its block; Python's runs as it is.
+                    finally = child.child_by_field_name("body").or(Some(child));
+                }
                 _ => {}
             }
         }
@@ -8598,6 +8623,15 @@ impl<'e, 'a> Frame<'e, 'a> {
 
     fn exec_handler_clauses(&mut self, handler: Node<'a>, exception: &Value) {
         let line = line_of(handler);
+        if handler.kind() == "catch_clause" {
+            if let Some(parameter) = handler.child_by_field_name("parameter") {
+                self.bind(parameter, exception.clone(), line);
+            }
+            if let Some(body) = handler.child_by_field_name("body") {
+                self.exec(body);
+            }
+            return;
+        }
         let alias = handler.child_by_field_name("alias");
         for child in children(handler) {
             if Some(child) == alias {
@@ -8789,6 +8823,59 @@ impl<'e, 'a> Frame<'e, 'a> {
         // No case may match, so the base path always falls through.
         self.live = true;
         self.env = joined;
+    }
+
+    /// JavaScript's `switch`: a case is entered from the subject or from the
+    /// end of the case above it, and a `break` leaves the statement.
+    fn exec_switch(&mut self, node: Node<'a>) {
+        if let Some(subject) = node.child_by_field_name("value") {
+            self.eval(subject);
+        }
+        let cases = node
+            .child_by_field_name("body")
+            .map(children)
+            .unwrap_or_default();
+        let mark = self.exits.len();
+        let base = self.env.clone();
+        let mut has_default = false;
+        let mut above: Option<Env> = None;
+        self.switch_depth += 1;
+        for case in cases {
+            let test = match case.kind() {
+                "switch_case" => case.child_by_field_name("value"),
+                "switch_default" => {
+                    has_default = true;
+                    None
+                }
+                _ => continue,
+            };
+            self.env = base.clone();
+            self.live = true;
+            if let Some(test) = test {
+                self.eval(test);
+            }
+            if let Some(above) = above.take() {
+                self.env = self.join_env(&self.env, &above);
+            }
+            for statement in children(case) {
+                if Some(statement) != test {
+                    self.exec(statement);
+                }
+            }
+            above = self.live.then(|| std::mem::take(&mut self.env));
+        }
+        self.switch_depth -= 1;
+        // With no `default`, no case may match.
+        let mut after = if has_default {
+            above
+        } else {
+            self.join_opt(above, base.clone())
+        };
+        for exit in self.take_exits(mark, |kind| matches!(kind, ExitKind::Break)) {
+            after = self.join_opt(after, exit.env);
+        }
+        self.live = after.is_some();
+        self.env = after.unwrap_or(base);
     }
 
     fn bind_pattern(&mut self, node: Node<'a>, value: Value, line: u32) {
@@ -10458,6 +10545,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                     self.bind_key(&key, value, line, false);
                 }
             }
+            let awaited = self.is_awaited(call);
             let made = if self.seeded_receiver(receiver_node) {
                 // An unknown method of the handler itself (`self.render()`,
                 // `self.get_current_user()`) does not return the request
@@ -10472,6 +10560,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                     method,
                     &args,
                     &callee_value,
+                    awaited,
                     line,
                     &mut entries,
                 )
@@ -10504,6 +10593,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                     method,
                     args,
                     &callee_value,
+                    awaited,
                     line,
                     &mut entries,
                 )
@@ -12511,12 +12601,21 @@ impl<'e, 'a> Frame<'e, 'a> {
         value.fields.retain(|(_, taint)| !taint.is_empty());
     }
 
+    /// Whether a JavaScript call is the operand of an `await`.
+    fn is_awaited(&self, call: Node<'a>) -> bool {
+        self.file.language.is_javascript_family()
+            && call
+                .parent()
+                .is_some_and(|parent| parent.kind() == "await_expression")
+    }
+
     fn unknown_call(
         &mut self,
         written: &str,
         method: Option<&'a str>,
         args: &CallArgs,
         callee_value: &Value,
+        awaited: bool,
         line: u32,
         entries: &mut Vec<Entry>,
     ) -> Value {
@@ -12538,6 +12637,21 @@ impl<'e, 'a> Frame<'e, 'a> {
         {
             return value;
         }
+        // What an awaited call settles to is an answer: the options it was
+        // given (`{ headers, timeout }`) are not in it.
+        let answered;
+        let args = if awaited {
+            let mut own = args.clone();
+            for arg in &mut own.positional {
+                arg.value
+                    .fields
+                    .retain(|(field, _)| !field.starts_with('.') && !is_named_key(field));
+            }
+            answered = own;
+            &answered
+        } else {
+            args
+        };
         let leaf = written.rsplit('.').next().unwrap_or(written);
         let class = if javascript {
             None

@@ -150,17 +150,10 @@ pub(super) fn support(kind: &str) -> Support {
         | "import_specifier"
         | "spread_element"
         | "subscript_expression"
-        | "switch_statement"
-        | "switch_body"
-        | "switch_case"
-        | "switch_default"
         | "for_statement"
         | "for_in_statement"
         | "while_statement"
         | "do_statement"
-        | "try_statement"
-        | "catch_clause"
-        | "finally_clause"
         | "await_expression"
         | "generator_function_declaration"
         | "generator_function"
@@ -191,6 +184,13 @@ pub(super) fn support(kind: &str) -> Support {
         | "break_statement"
         | "continue_statement"
         | "if_statement"
+        | "switch_statement"
+        | "switch_body"
+        | "switch_case"
+        | "switch_default"
+        | "try_statement"
+        | "catch_clause"
+        | "finally_clause"
         | "empty_statement"
         | "debugger_statement"
         | "identifier"
@@ -492,7 +492,7 @@ mod classifier_tests {
         assert_eq!(support("property_identifier"), Support::Modeled);
         assert_eq!(support("comment"), Support::Ignored);
         assert_eq!(support("type_annotation"), Support::Ignored);
-        assert_eq!(support("switch_statement"), Support::Unsupported);
+        assert_eq!(support("switch_statement"), Support::Modeled);
         assert_eq!(support("jsx_self_closing_element"), Support::Unsupported);
         assert_eq!(support("jsx_expression"), Support::Unsupported);
         assert_eq!(support("a_kind_from_no_grammar"), Support::Unsupported);
@@ -505,7 +505,7 @@ mod classifier_tests {
         let clean = b"function relay(value: string): string { return value; }\n";
         let parsed = pool.parse("typescript", clean).expect("TypeScript parse");
         assert!(!has_unsupported(parsed.tree.root_node()));
-        let dirty = b"function f(x: number) { switch (x) { case 1: break; } }\n";
+        let dirty = b"function f(x: number) { while (x) { break; } }\n";
         let parsed = pool.parse("typescript", dirty).expect("TypeScript parse");
         assert!(has_unsupported(parsed.tree.root_node()));
         let as_only = b"function f(v: unknown) { return v as string; }\n";
