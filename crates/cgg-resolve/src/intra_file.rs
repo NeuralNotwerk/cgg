@@ -2687,13 +2687,24 @@ pub fn link_file_in(
                 // Nor is a C++ `s.look()` a member of the nested `Sel::Null`,
                 // but `ns::Vec<T>`, written or declared, is the owner `Vec`.
                 let cpp = facts.language == "cpp";
+                let owner = |d: &DefRecord| {
+                    crate::names::split_last_segment(&d.qualified_name)
+                        .map_or(String::new(), |(o, _)| o.to_string())
+                };
+                // Beside the member of the plain `Vec`, `Vec<T>::push` is its
+                // definition outside the class, not a specialization's.
+                let primary = cpp
+                    && candidates.iter().any(|(_, d)| {
+                        !d.qualified_name.contains('<') && cpp_same_class(&owner(d), rh)
+                    });
                 candidates.retain(|(_, d)| {
                     if owner_only {
                         return false;
                     }
                     if cpp {
-                        return crate::names::split_last_segment(&d.qualified_name)
-                            .is_some_and(|(owner, _)| cpp_same_class(owner, rh));
+                        let owner = owner(d);
+                        return cpp_same_class(&owner, rh)
+                            || primary && same_type_prefix(&owner, rh);
                     }
                     let mut segs: Vec<&str> =
                         d.qualified_name.split([':', '.']).collect();

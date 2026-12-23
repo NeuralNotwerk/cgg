@@ -571,6 +571,15 @@ fn a_nested_classs_member_is_not_the_outer_classs() {
          void g(Vec<int> v) { v.push(1); }\n",
     )]);
     assert_eq!(es, ["f -> Sel::Null::look medium", "g -> Vec::push high"]);
+    // A member declared in the class and defined outside it is both nodes.
+    let es = edges(&[(
+        "r.cpp",
+        "namespace { template <class P> struct Impl { bool go(int a); };\n\
+         template <class P> bool Impl<P>::go(int a) { return true; } }\n\
+         template <class P> bool top(int a) { return Impl<P>().go(a); }\n",
+    )]);
+    let tops: Vec<_> = es.iter().filter(|e| e.starts_with("top")).collect();
+    assert!(tops.iter().any(|e| e.contains("Impl<P>::go")), "{es:?}");
     // `this->Pool::Job::run()` is the base's, not the caller's own.
     let es = edges(&[
         (
