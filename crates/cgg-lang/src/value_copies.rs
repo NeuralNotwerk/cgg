@@ -5,9 +5,9 @@
 //!
 //! Only a value taken as it is counts: a member of the calling object or a
 //! bare name, through what keeps its type (parentheses, Kotlin `!!` and `?:
-//! return`, Swift `!`, C# and TypeScript `!`, a Rust `&` or `.clone()`, a
-//! Go `&` or `*`). In Go the member may be any variable's (`x := s.db`). A
-//! local with a written type is that type's and is not recorded.
+//! return`, Swift `!`, C# and TypeScript `!`, a Rust `&` or `.clone()`). A
+//! local with a written type is that type's and is not recorded. Go's are
+//! [`crate::go_values`]'s.
 
 use cgg_core::{LocalBinding, ValueCopy};
 use tree_sitter::{Node, Tree};
@@ -33,7 +33,6 @@ fn lang_of(lang: &str) -> Option<Lang> {
         ),
         "python" => (&["assignment"], "self."),
         "rust" => (&["let_declaration"], "self."),
-        "go" => (&["short_var_declaration", "var_spec"], ""),
         "php" => (&["assignment_expression"], "$this->"),
         "scala" => (
             &["val_definition", "var_definition", "case_clause"],
@@ -278,24 +277,6 @@ fn declared<'t>(
                 out.push((name, Value::Expr(value)));
             }
         }
-        "go" => {
-            if field("type").is_some() {
-                return;
-            }
-            let names: Vec<Node> = match field("left") {
-                Some(l) => l.named_children(&mut c).collect(),
-                None => n.children_by_field_name("name", &mut c).collect(),
-            };
-            let Some(values) = field("right").or_else(|| field("value")) else {
-                return;
-            };
-            if names.len() == values.named_child_count() {
-                let mut vc = values.walk();
-                for (name, v) in names.into_iter().zip(values.named_children(&mut vc)) {
-                    out.push((name, Value::Expr(v)));
-                }
-            }
-        }
         // `plan match { case p => … }`: a pattern that is only a name is the
         // value matched.
         "scala" if n.kind() == "case_clause" => {
@@ -445,14 +426,6 @@ fn source_of(lang: &str, this: &str, value: Node, src: &[u8]) -> Option<String> 
                     v.child_by_field_name("attribute"),
                 );
             }
-            // `x := s.db`, `x := s.store.db`, `x := &s.db`, `x := *p`: a
-            // Go value may be read through any variable's fields.
-            ("go", "unary_expression")
-                if matches!(v.child(0).map(|o| o.kind()), Some("&" | "*")) =>
-            {
-                v.child_by_field_name("operand")?
-            }
-            ("go", "selector_expression") => return go_field_path(v, src),
             ("rust", "reference_expression") => v.child_by_field_name("value")?,
             ("rust", "field_expression") => {
                 return member(
@@ -481,21 +454,6 @@ fn source_of(lang: &str, this: &str, value: Node, src: &[u8]) -> Option<String> 
         };
     }
     None
-}
-
-/// `s.store.db`, when every segment is a plain name.
-fn go_field_path(v: Node, src: &[u8]) -> Option<String> {
-    let mut at = v;
-    while at.kind() == "selector_expression" {
-        at = at.child_by_field_name("operand")?;
-    }
-    (at.kind() == "identifier").then(|| {
-        v.utf8_text(src)
-            .unwrap_or("")
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect()
-    })
 }
 
 /// Kotlin: `n` is inside the lambda of a scope function that gives it

@@ -2617,6 +2617,20 @@ pub const GO_PREDECLARED_TYPES: &[&str] = &[
     "uintptr",
 ];
 
+/// Go packages of generic functions, whose results are what the caller
+/// handed in (`slices.MaxFunc(items, less)` is an item).
+pub const GO_GENERIC_PACKAGES: &[&str] = &[
+    "cmp",
+    "github.com/samber/lo",
+    "github.com/samber/lo/parallel",
+    "github.com/samber/mo",
+    "golang.org/x/exp/maps",
+    "golang.org/x/exp/slices",
+    "iter",
+    "maps",
+    "slices",
+];
+
 /// Go's predeclared functions: `x := make(…)`, `p := new(T)` call no
 /// function of the calling package (WS27).
 pub const GO_BUILTIN_FUNCS: &[&str] = &[

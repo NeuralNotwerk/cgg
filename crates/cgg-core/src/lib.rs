@@ -62,6 +62,7 @@ pub use facts::{
     DYN_BEAN_PROPERTY, DYN_MEMBERS_OF, DYN_MODULE_LOADERS, DefRecord, DefVariant, DynUse,
     EntryName, ExportRecord, FIELD_VALUE_SUFFIX, FORTRAN_PROGRAM_ATTR, FRIEND_ATTR,
     FieldType, FieldValue, FileFacts, FnMacro, FunctionReturn, GENERATED_OWNER_ATTR,
+    GoExpr, GoFacts, GoHead, GoReceiver, GoStep, GoType, GoValue,
     HASKELL_TYPECLASS_MEMBER_ATTR, HDL_TESTBENCH_ATTR, HELD_OBJECT_ATTR, HandedFunction,
     HandlerFactory, HeldTarget, ImportList, ImportRecord, InlineModule, JsFunctionForm,
     JsMember, JsMemberValue, JsObject, JsRead, JsWrite, JuliaModule, JuliaScopes,

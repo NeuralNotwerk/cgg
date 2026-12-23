@@ -1,11 +1,13 @@
-//! Go receivers read through struct fields: `s.db.Get()`, `x := s.db;
-//! x.Get()`.
+//! Go receivers whose type the source writes elsewhere: `s.db.Get()`,
+//! `x := s.db; x.Get()`, `s.c.Copy().Run()`, `s.items[i].Run()`.
 //!
-//! Go is statically typed, and a field's type is written once, in its
-//! struct. [`GoTypes`] indexes every package of the run once (its structs'
-//! fields and embedded types, its methods, its functions' result types,
-//! its variables), so a call through a chain of fields binds to the one
-//! method the compiler would pick, wherever that is declared.
+//! Go is statically typed, and the type of a field or of a result is
+//! written once, where it is declared. [`GoTypes`] indexes every package of
+//! the run once (its structs' fields and embedded types, its methods, the
+//! result types, its variables), so a call through a chain of fields, calls
+//! and elements binds to the one method the compiler would pick, wherever
+//! that is declared. The chains, and what each local holds, are the
+//! plugin's (`FileFacts::go`, `cgg_lang::go_values`).
 //!
 //! The head of the chain (`s`) is typed by the ordinary propagation
 //! ([`crate::type_hints`]): [`open`] adds a probe reference for it,
@@ -17,8 +19,12 @@
 //! read the same way.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use cgg_core::{FieldValue, FileFacts, NsCall, RefRecord, ids::FileId};
+use cgg_core::{
+    FieldValue, FileFacts, GoExpr, GoHead, GoStep, GoType, GoValue, NsCall, RefRecord,
+    ids::FileId,
+};
 
 use crate::modules::{go_import_names, go_result_type};
 use crate::spans::SpanIndex;
@@ -34,19 +40,25 @@ type ProbeKey = (String, Option<u32>, Option<(u32, u32)>);
 const EMBED_DEPTH: usize = 6;
 /// Copies and aliases followed one after another.
 const HOPS: usize = 8;
+/// Steps followed from one head.
+const MAX_STEPS: usize = 64;
 /// The name of a probe reference; no Go call has it.
 const PROBE: &str = "\u{0}go-field";
 
 /// A type as written, and the file whose imports it is written in.
-type Written = (String, FileId);
+type Written = (Arc<GoType>, FileId);
+/// A type's name as written, and the same.
+type Name = (String, FileId);
 
 #[derive(Debug, Default)]
 struct Decl {
-    /// Field → type, empty for a type with no methods of its own (a map, a
-    /// function). `None` when two declarations disagree (build tags).
+    /// Field → type. `None` when two declarations disagree (build tags).
     fields: HashMap<String, Option<Written>>,
-    embeds: Vec<Written>,
-    alias: Option<Written>,
+    embeds: Vec<Name>,
+    alias: Option<Name>,
+    /// `X` of `type A X`, for one that is no struct: `A` has the fields
+    /// and elements of `X`, and none of its methods.
+    underlying: Option<Written>,
 }
 
 #[derive(Debug, Default)]
@@ -58,10 +70,16 @@ struct Package {
     methods: HashMap<String, HashMap<String, Vec<At>>>,
     /// Function → its declarations.
     functions: HashMap<String, Vec<At>>,
-    /// Function → its first result's type.
-    results: HashMap<String, Written>,
     /// Package-level variable → its type; `None` when several disagree.
-    vars: HashMap<String, Option<Written>>,
+    vars: HashMap<String, Option<(Var, FileId)>>,
+}
+
+/// What a package-level variable's declaration says of its type.
+#[derive(Debug, PartialEq, Eq)]
+enum Var {
+    /// `T`, or the call it is made by (`F()`).
+    Text(String),
+    Written(Arc<GoType>),
 }
 
 /// Every Go package of the run.
@@ -75,6 +93,8 @@ pub struct GoTypes {
     by_dir: HashMap<String, Vec<(Vec<String>, usize)>>,
     /// The `go.mod` module paths of the tree.
     modules: HashSet<String>,
+    /// The result types of a function or method that says any.
+    results: HashMap<At, Arc<GoType>>,
     /// Every method name of the tree.
     method_names: HashSet<String>,
     /// File → its imports: `(path, alias)`, and whether a `go.mod` covers
@@ -83,13 +103,26 @@ pub struct GoTypes {
 }
 
 /// What a type expression names.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Ty {
     /// A named type of a package of the tree.
     Tree(usize, String),
     /// A dependency's type: import path, and the type's name (empty when
     /// only its origin is known: a field of another dependency's type).
-    Dep(String, String),
+    Dep(String, String, Inner),
+    /// A type written out: a slice, a function, an anonymous struct.
+    Open(Arc<GoType>, FileId),
+}
+
+/// Whether what a dependency's value holds is the dependency's too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Inner {
+    Own,
+    /// Its members are; its elements may be anything's (`lo.Filter(xs, f)`
+    /// gives a slice of what `xs` has).
+    Members,
+    /// `atomic.Pointer[T]`: `Load` gives a `T`.
+    Unknown,
 }
 
 /// A member of a type, found the way Go selects it.
@@ -178,6 +211,18 @@ impl GoTypes {
             out.imports
                 .insert(f.file, (imports, !f.packages.is_empty()));
             out.packages[p].add(f);
+            match &f.go {
+                Some(go) => {
+                    out.results.extend(go.results.iter().map(|(at, rs)| {
+                        ((f.file, *at), Arc::new(GoType::Func(rs.clone())))
+                    }))
+                }
+                None => out.results.extend(f.definitions.iter().filter_map(|d| {
+                    let first = GoType::Named(go_result_type(&d.signature_hint)?);
+                    let ty = Arc::new(GoType::Func(vec![first]));
+                    Some(((f.file, d.start_byte), ty))
+                })),
+            }
         }
         let methods = out.packages.iter().flat_map(|p| p.methods.values());
         out.method_names = methods.flat_map(|m| m.keys().cloned()).collect();
@@ -265,6 +310,21 @@ impl GoTypes {
     /// What `text` names in `file`: `T`, `pkg.T`, or the first result of
     /// `f()` or `pkg.F()`.
     fn read(&self, text: &str, file: FileId) -> Option<Ty> {
+        let Some(f) = text.strip_suffix("()") else {
+            return self.named(text, file);
+        };
+        let function = match f.split_once('.') {
+            None => self.function(&[*self.package_of.get(&file)?], f)?,
+            Some((q, f)) => match self.qualifier(file, q)? {
+                Import::Tree(ps) => self.function(&ps, f)?,
+                Import::Dep(path) => return dep_function(path),
+            },
+        };
+        self.step(function, &GoStep::Call(0))
+    }
+
+    /// The type `text` (`T`, `pkg.T`) names in `file`.
+    fn named(&self, text: &str, file: FileId) -> Option<Ty> {
         let mut text = text.to_string();
         let mut file = file;
         for _ in 0..HOPS {
@@ -273,32 +333,132 @@ impl GoTypes {
                 Some((q, name)) => match self.qualifier(file, q)? {
                     Import::Tree(ps) => (ps, name),
                     Import::Dep(path) => {
-                        // What a dependency's function returns may be any
-                        // package's.
-                        let ty = if name.ends_with(')') { "" } else { name };
-                        return Some(Ty::Dep(path, ty.to_string()));
+                        return Some(Ty::Dep(path, name.to_string(), Inner::Own));
                     }
                 },
             };
-            let next = if let Some(f) = name.strip_suffix("()") {
-                let p = self.sole(&scope, |p| p.results.contains_key(f))?;
-                self.packages[p].results.get(f)?.clone()
-            } else {
-                let p = self.sole(&scope, |p| {
-                    p.types.contains_key(name) || p.methods.contains_key(name)
-                })?;
-                match self.packages[p]
-                    .types
-                    .get(name)
-                    .and_then(|d| d.alias.as_ref())
-                {
-                    Some(alias) => alias.clone(),
-                    None => return Some(Ty::Tree(p, name.to_string())),
-                }
-            };
-            (text, file) = next;
+            let p = self.sole(&scope, |p| p.declares(name))?;
+            match self.packages[p]
+                .types
+                .get(name)
+                .and_then(|d| d.alias.as_ref())
+            {
+                Some(alias) => (text, file) = alias.clone(),
+                None => return Some(Ty::Tree(p, name.to_string())),
+            }
         }
         None
+    }
+
+    /// A type as `file` writes it.
+    fn written(&self, ty: &Arc<GoType>, file: FileId) -> Option<Ty> {
+        match &**ty {
+            GoType::Named(n) => self.named(n, file),
+            GoType::Inst(n) => Some(match self.named(n, file)? {
+                Ty::Dep(path, name, _) => Ty::Dep(path, name, Inner::Unknown),
+                ty => ty,
+            }),
+            GoType::Unknown => None,
+            _ => Some(Ty::Open(ty.clone(), file)),
+        }
+    }
+
+    /// The function `name` of one of the packages, as its results.
+    fn function(&self, ps: &[usize], name: &str) -> Option<Ty> {
+        let p = self.sole(ps, |p| p.functions.contains_key(name))?;
+        self.results_of(self.packages[p].functions.get(name)?)
+    }
+
+    /// The type of the variable `name` of one of the packages.
+    fn var(&self, ps: &[usize], name: &str) -> Option<Ty> {
+        let p = self.sole(ps, |p| p.vars.contains_key(name))?;
+        match self.packages[p].vars.get(name)?.as_ref()? {
+            (Var::Text(text), file) => self.read(text, *file),
+            (Var::Written(ty), file) => self.written(ty, *file),
+        }
+    }
+
+    /// What the declarations of one function (several under build tags)
+    /// agree it returns.
+    fn results_of(&self, defs: &[At]) -> Option<Ty> {
+        let first = self.results.get(defs.first()?)?;
+        defs[1..]
+            .iter()
+            .all(|d| self.results.get(d) == Some(first))
+            .then(|| Ty::Open(first.clone(), defs[0].0))
+    }
+
+    /// The type under a named one, through `type A B; type B []T`.
+    fn underlying(&self, mut p: usize, mut t: String) -> Option<Ty> {
+        for _ in 0..HOPS {
+            let (ty, file) = self.packages[p].types.get(&t)?.underlying.as_ref()?;
+            match self.written(ty, *file)? {
+                Ty::Tree(np, nt) => (p, t) = (np, nt),
+                ty => return Some(ty),
+            }
+        }
+        None
+    }
+
+    /// The type whose declaration gives `t` its fields and embedded types:
+    /// itself, or `B` of `type A B`. A dependency's is its path.
+    fn shape(&self, p: usize, t: &str) -> Result<(usize, String), String> {
+        let mut at = (p, t.to_string());
+        for _ in 0..HOPS {
+            let under = self.packages[at.0].types.get(&at.1);
+            let Some((ty, file)) = under.and_then(|d| d.underlying.as_ref()) else {
+                break;
+            };
+            match self.written(ty, *file) {
+                Some(Ty::Tree(p, t)) => at = (p, t),
+                Some(Ty::Dep(path, ..)) => return Err(path),
+                _ => break,
+            }
+        }
+        Ok(at)
+    }
+
+    /// What `step` gives of a value of type `ty`.
+    fn step(&self, ty: Ty, step: &GoStep) -> Option<Ty> {
+        let (ty, file) = match ty {
+            Ty::Dep(path, _, inner) => {
+                let own = match step {
+                    GoStep::Field(_) | GoStep::Call(_) => inner != Inner::Unknown,
+                    _ => inner == Inner::Own,
+                };
+                return own.then(|| Ty::Dep(path, String::new(), inner));
+            }
+            Ty::Tree(p, t) => match step {
+                GoStep::Field(f) => {
+                    return match self.member(p, &t, f)? {
+                        Member::Field((ty, file)) => self.written(&ty, file),
+                        Member::Dep(path) => {
+                            Some(Ty::Dep(path, String::new(), Inner::Members))
+                        }
+                        Member::Method { defs, .. } => self.results_of(&defs),
+                    };
+                }
+                _ => match self.underlying(p, t)? {
+                    Ty::Open(ty, file) => (ty, file),
+                    ty => return self.step(ty, step),
+                },
+            },
+            Ty::Open(ty, file) => (ty, file),
+        };
+        let part = match (&*ty, step) {
+            (GoType::Struct(fields), GoStep::Field(f)) => {
+                fields.iter().find(|(n, _)| n == f).map(|(_, t)| t)?
+            }
+            (GoType::Func(results), GoStep::Call(i)) => results.get(*i as usize)?,
+            // `f[int](x)`: an instantiation.
+            (GoType::Func(_), GoStep::Index) => return Some(Ty::Open(ty, file)),
+            (GoType::List(e), GoStep::Index | GoStep::RangeSecond) => e,
+            (GoType::Map(kv), GoStep::Index | GoStep::RangeSecond) => &kv.1,
+            (GoType::Map(kv), GoStep::RangeFirst) => &kv.0,
+            (GoType::Chan(e), GoStep::Receive | GoStep::RangeFirst) => e,
+            _ => return None,
+        };
+        self.written(&Arc::new(part.clone()), file)
     }
 
     /// The member `name` of a type: the shallowest one, through embedded
@@ -313,14 +473,30 @@ impl GoTypes {
         let mut hidden = false;
         for _ in 0..EMBED_DEPTH {
             let mut found: Option<Member> = None;
-            for (p, t) in &level {
-                let pkg = &self.packages[*p];
-                let field = pkg.types.get(t).and_then(|d| d.fields.get(name));
-                let method = pkg.methods.get(t).and_then(|m| m.get(name));
+            // A type and the one its fields are written in.
+            let shapes: Vec<_> = level.iter().map(|(p, t)| self.shape(*p, t)).collect();
+            for ((p, t), shape) in level.iter().zip(&shapes) {
+                let decl = shape
+                    .as_ref()
+                    .ok()
+                    .and_then(|(p, t)| self.packages[*p].types.get(t));
+                let field = decl.and_then(|d| d.fields.get(name));
+                let methods = |p: usize, t: &str| {
+                    let m = self.packages[p].methods.get(t)?.get(name)?;
+                    Some((p, t.to_string(), m))
+                };
+                let method = methods(*p, t).or_else(|| {
+                    // An interface's methods are its underlying type's.
+                    let (p, t) = shape.as_ref().ok()?;
+                    let of = decl?.underlying.as_ref()?;
+                    (*of.0 == GoType::Interface)
+                        .then(|| methods(*p, t))
+                        .flatten()
+                });
                 let one = match (method, field) {
-                    (Some(defs), _) => Member::Method {
-                        package: *p,
-                        owner: t.clone(),
+                    (Some((package, owner, defs)), _) => Member::Method {
+                        package,
+                        owner,
                         defs: defs.clone(),
                         certain: !hidden,
                     },
@@ -337,23 +513,29 @@ impl GoTypes {
             }
             hidden = unseen || dep.is_some();
             let mut next = Vec::new();
-            for (p, t) in &level {
+            for shape in &shapes {
+                let (p, t) = match shape {
+                    Ok(at) => at,
+                    // `type A pkg.B`.
+                    Err(path) => {
+                        dep.get_or_insert(path.clone());
+                        continue;
+                    }
+                };
                 let Some(decl) = self.packages[*p].types.get(t) else {
-                    // A type that is no struct cgg read fields of
-                    // (`type A B`): it may have fields after all.
                     continue;
                 };
                 for (text, file) in &decl.embeds {
-                    match self.read(text, *file) {
+                    match self.named(text, *file) {
                         Some(Ty::Tree(p, t)) => {
                             if seen.insert((p, t.clone())) {
                                 next.push((p, t));
                             }
                         }
-                        Some(Ty::Dep(path, _)) => {
+                        Some(Ty::Dep(path, ..)) => {
                             dep.get_or_insert(path);
                         }
-                        None => unseen = true,
+                        _ => unseen = true,
                     }
                 }
             }
@@ -408,7 +590,7 @@ impl GoTypes {
                     continue;
                 };
                 for (text, file) in &decl.embeds {
-                    match self.read(text, *file) {
+                    match self.named(text, *file) {
                         Some(Ty::Tree(p, t)) => {
                             if !seen.insert((p, t.clone())) {
                                 continue;
@@ -422,11 +604,11 @@ impl GoTypes {
                             });
                             next.push((p, t));
                         }
-                        Some(Ty::Dep(path, t)) => out.push(Embedded {
+                        Some(Ty::Dep(path, t, _)) => out.push(Embedded {
                             path: format!("{path}.{t}"),
                             file: *file,
                         }),
-                        None => {}
+                        _ => {}
                     }
                 }
             }
@@ -435,25 +617,24 @@ impl GoTypes {
         out
     }
 
-    /// The type `fields` lead to from `ty`.
-    fn walk(&self, mut ty: Ty, fields: &[String]) -> Option<Ty> {
-        for field in fields {
-            ty = match &ty {
-                // A dependency's field is of its own or its dependencies'
-                // types.
-                Ty::Dep(path, _) => Ty::Dep(path.clone(), String::new()),
-                Ty::Tree(p, t) => match self.member(*p, t, field)? {
-                    Member::Field((text, file)) => self.read(&text, file)?,
-                    Member::Dep(path) => Ty::Dep(path, String::new()),
-                    Member::Method { .. } => return None,
-                },
-            };
-        }
-        Some(ty)
+    /// The type `steps` lead to from `ty`.
+    fn walk(&self, ty: Ty, steps: &[GoStep]) -> Option<Ty> {
+        steps.iter().try_fold(ty, |ty, s| self.step(ty, s))
     }
 }
 
+/// What a dependency's function returns, unless it returns what it is
+/// given.
+fn dep_function(path: String) -> Option<Ty> {
+    (!cgg_core::stdlib::GO_GENERIC_PACKAGES.contains(&path.as_str()))
+        .then(|| Ty::Dep(path, String::new(), Inner::Members))
+}
+
 impl Package {
+    fn declares(&self, ty: &str) -> bool {
+        self.types.contains_key(ty) || self.methods.contains_key(ty)
+    }
+
     /// The first file, in id order, that gives type `t` a field, an
     /// embedded type or a method.
     fn declared_in(&self, t: &str) -> Option<FileId> {
@@ -470,12 +651,27 @@ impl Package {
             self.types.entry(a.name.clone()).or_default().alias =
                 Some((a.replacement.clone(), f.file));
         }
+        let go = f.go.as_deref();
+        for (name, ty) in go.iter().flat_map(|g| &g.underlying) {
+            self.types.entry(name.clone()).or_default().underlying =
+                Some((Arc::new(ty.clone()), f.file));
+        }
+        let written: HashMap<(&str, &str), &GoType> = go
+            .iter()
+            .flat_map(|g| &g.fields)
+            .map(|(t, field, ty)| ((t.as_str(), field.as_str()), ty))
+            .collect();
         for ft in &f.field_types {
             let decl = self.types.entry(ft.owner.clone()).or_default();
-            let new = Some((ft.type_name.clone(), f.file));
+            let ty = match written.get(&(ft.owner.as_str(), ft.field.as_str())) {
+                Some(ty) => (*ty).clone(),
+                None if ft.type_name.is_empty() => GoType::Unknown,
+                None => GoType::Named(ft.type_name.clone()),
+            };
+            let new = Some((Arc::new(ty), f.file));
             match decl.fields.get_mut(&ft.field) {
                 Some(old) => {
-                    if old.as_ref().is_none_or(|(t, _)| *t != ft.type_name) {
+                    if old.as_ref().map(|(t, _)| t) != new.as_ref().map(|(t, _)| t) {
                         *old = None;
                     }
                 }
@@ -516,30 +712,31 @@ impl Package {
                         .entry(name.to_string())
                         .or_default()
                         .push((f.file, d.start_byte));
-                    if let Some(t) = go_result_type(&d.signature_hint) {
-                        self.results.insert(name.to_string(), (t, f.file));
-                    }
                 }
                 _ => {}
             }
         }
-        for m in &f.module_types {
-            let new = Some((m.type_name.clone(), f.file));
-            match self.vars.get_mut(&m.var_name) {
+        let made = f.module_types.iter();
+        let made = made.map(|m| (&m.var_name, Var::Text(m.type_name.clone())));
+        let written = go.iter().flat_map(|g| &g.vars);
+        let written = written.map(|(n, ty)| (n, Var::Written(Arc::new(ty.clone()))));
+        for (name, var) in made.chain(written) {
+            let new = Some((var, f.file));
+            match self.vars.get_mut(name) {
                 Some(old) if *old != new => *old = None,
                 Some(_) => {}
                 None => {
-                    self.vars.insert(m.var_name.clone(), new);
+                    self.vars.insert(name.clone(), new);
                 }
             }
         }
     }
 }
 
-/// A value and the fields read from it.
+/// A value and what is read from it.
 struct Chain {
     head: Head,
-    fields: Vec<String>,
+    steps: Vec<GoStep>,
 }
 
 enum Head {
@@ -563,7 +760,7 @@ enum Handler {
 /// What [`open`] found, for [`settle`].
 #[derive(Default)]
 pub(crate) struct Chains {
-    /// The calls whose receiver leads through fields, by reference index.
+    /// The calls whose receiver is a chain, by reference index.
     calls: Vec<(usize, Chain)>,
     /// One for each of `FileFacts::field_values`.
     values: Vec<Option<Handed>>,
@@ -571,8 +768,8 @@ pub(crate) struct Chains {
     before: usize,
 }
 
-/// Finds the calls written through fields, and adds a probe reference for
-/// each chain's head.
+/// Finds the calls whose receiver is a chain, and adds a probe reference
+/// for each chain's head that is typed by its declaration.
 pub(crate) fn open(facts: &mut FileFacts, types: &GoTypes) -> Chains {
     let mut out = Chains {
         before: facts.references.len(),
@@ -581,30 +778,42 @@ pub(crate) fn open(facts: &mut FileFacts, types: &GoTypes) -> Chains {
     if facts.language != "go" || types.is_empty() {
         return out;
     }
-    let mut copies: HashMap<&str, Vec<&cgg_core::ValueCopy>> = HashMap::new();
-    for c in &facts.value_copies {
-        copies.entry(c.name.as_str()).or_default().push(c);
+    let mut values: HashMap<&str, Vec<&GoValue>> = HashMap::new();
+    let mut receivers: HashMap<(u32, u32), &GoExpr> = HashMap::new();
+    if let Some(go) = &facts.go {
+        for v in &go.values {
+            values.entry(v.name.as_str()).or_default().push(v);
+        }
+        for r in &go.receivers {
+            receivers.insert((r.site_byte, r.len), &r.value);
+        }
     }
     if facts.field_values.is_empty()
-        && !facts.references.iter().any(|r| candidate(&copies, r))
+        && !facts.references.iter().any(|r| candidate(&values, r))
     {
         return out;
     }
     let mut opener = Opener {
         facts,
         types,
-        copies,
+        values,
         locals: crate::scope::FileLocals::build(facts),
         spans: SpanIndex::build(&facts.definitions),
         probes: HashMap::new(),
         added: Vec::new(),
     };
     for (i, r) in facts.references.iter().enumerate() {
-        if candidate(&opener.copies, r)
-            && let Some(head) =
-                opener.follow(&r.receiver_hint, r.site_byte, r.site_line, false)
+        if !candidate(&opener.values, r) {
+            continue;
+        }
+        let receiver = dotted(&r.receiver_hint).or_else(|| {
+            let key = (r.site_byte, r.receiver_hint.len() as u32);
+            receivers.get(&key).map(|e| (*e).clone())
+        });
+        if let Some(chain) =
+            receiver.and_then(|e| opener.follow(e, r.site_byte, r.site_line, false))
         {
-            out.calls.push((i, head));
+            out.calls.push((i, chain));
         }
     }
     for v in &facts.field_values {
@@ -615,19 +824,31 @@ pub(crate) fn open(facts: &mut FileFacts, types: &GoTypes) -> Chains {
     out
 }
 
-/// Whether [`open`] looks into a reference: one through a field, or
-/// through a local copying a value.
-fn candidate(copies: &HashMap<&str, Vec<&cgg_core::ValueCopy>>, r: &RefRecord) -> bool {
+/// Whether [`open`] looks into a reference: one through more than a name,
+/// or through a local that says what it holds.
+fn candidate(values: &HashMap<&str, Vec<&GoValue>>, r: &RefRecord) -> bool {
     !r.typed_receiver
         && !r.property_read
-        && (r.receiver_hint.contains('.')
-            || copies.contains_key(r.receiver_hint.as_str()))
+        && (r.receiver_hint.contains(['.', '(', '['])
+            || values.contains_key(r.receiver_hint.as_str()))
+}
+
+/// `s.store.db`, read as a name and its fields.
+fn dotted(receiver: &str) -> Option<GoExpr> {
+    let mut segs = receiver.split('.');
+    if !receiver.split('.').all(is_plain_ident) {
+        return None;
+    }
+    Some(GoExpr {
+        head: GoHead::Name(segs.next()?.to_string()),
+        steps: segs.map(|s| GoStep::Field(s.to_string())).collect(),
+    })
 }
 
 struct Opener<'a> {
     facts: &'a FileFacts,
     types: &'a GoTypes,
-    copies: HashMap<&'a str, Vec<&'a cgg_core::ValueCopy>>,
+    values: HashMap<&'a str, Vec<&'a GoValue>>,
     locals: crate::scope::FileLocals,
     spans: SpanIndex,
     /// One probe for each name, function and binding: what it is typed as
@@ -637,64 +858,102 @@ struct Opener<'a> {
 }
 
 impl Opener<'_> {
-    /// The chain `receiver` is at `at`, back through the locals that copy
-    /// a value. `short`: also one that is a name alone, or a package's
-    /// variable.
+    /// The chain `receiver` is at `at`, back through the locals that say
+    /// what they hold. `short`: also one that is a name alone, or a
+    /// package's variable.
     fn follow(
         &mut self,
-        receiver: &str,
+        receiver: GoExpr,
         mut at: u32,
         site_line: u32,
         short: bool,
     ) -> Option<Chain> {
-        let mut segs: Vec<&str> = receiver.split('.').collect();
-        if !segs.iter().all(|s| is_plain_ident(s)) {
-            return None;
-        }
-        for _ in 0..HOPS {
-            let bound = self.locals.binding_decl_at(segs[0], at);
-            let Some(copy) = self.copies.get(segs[0]).and_then(|cs| {
-                cs.iter()
-                    .filter(|c| c.start_byte <= at && at < c.end_byte)
-                    .max_by_key(|c| c.start_byte)
-                    .filter(|c| {
-                        bound.as_ref().is_some_and(|b| {
-                            b.decl == c.decl_byte && b.start == c.start_byte
-                        })
-                    })
-            }) else {
-                break;
+        let GoExpr {
+            mut head,
+            mut steps,
+        } = receiver;
+        let mut moved = false;
+        let (name, bound) = loop {
+            let name = match head {
+                GoHead::Name(name) => name,
+                GoHead::Type(ty) => {
+                    return Some(Chain {
+                        head: Head::Known(
+                            self.types.written(&Arc::new(ty), self.facts.file)?,
+                        ),
+                        steps,
+                    });
+                }
             };
-            segs.splice(..1, copy.source.split('.'));
-            at = copy.value_byte;
-        }
-        if segs.len() < 2 && !short {
+            let bound = self.locals.binding_decl_at(&name, at);
+            let value = bound.as_ref().and_then(|b| {
+                self.values
+                    .get(name.as_str())?
+                    .iter()
+                    .filter(|v| {
+                        v.decl_byte == b.decl
+                            && b.start <= v.start_byte
+                            && v.start_byte <= at
+                            && at < v.end_byte
+                    })
+                    .max_by_key(|v| v.start_byte)
+            });
+            let Some(v) = value.filter(|v| {
+                v.value_byte < at && v.source.steps.len() + steps.len() <= MAX_STEPS
+            }) else {
+                break (name, bound);
+            };
+            head = v.source.head.clone();
+            steps.splice(0..0, v.source.steps.iter().cloned());
+            at = v.value_byte;
+            moved = true;
+        };
+        if steps.is_empty() && !short {
             return None;
         }
-        let bound = self.locals.binding_decl_at(segs[0], at);
-        let mut fields: Vec<String> = segs[1..].iter().map(|s| s.to_string()).collect();
-        // `pkg.Var.field.M()`. (`pkg.Var.M()` is `modules::resolve_go`'s.)
-        if bound.is_none()
-            && let Some(Import::Tree(ps)) = self.types.qualifier(self.facts.file, segs[0])
-        {
-            if fields.is_empty()
-                || !short && fields.len() < 2 && segs.len() == receiver.split('.').count()
-            {
-                return None;
+        // A binding is its function's: `s.c` outside every one is not one.
+        if bound.is_none() {
+            // `pkg.Var.M()` is `modules::resolve_go`'s.
+            let long = short || moved || steps.len() > 1;
+            match self.types.qualifier(self.facts.file, &name) {
+                Some(import) => {
+                    if !long || steps.is_empty() {
+                        return None;
+                    }
+                    let GoStep::Field(member) = steps.remove(0) else {
+                        return None;
+                    };
+                    let head = match import {
+                        Import::Tree(ps) => {
+                            self.package_member(&ps, &member, &mut steps)?
+                        }
+                        Import::Dep(path)
+                            if matches!(steps.first(), Some(GoStep::Call(_))) =>
+                        {
+                            steps.remove(0);
+                            dep_function(path)?
+                        }
+                        Import::Dep(path) => Ty::Dep(path, String::new(), Inner::Members),
+                    };
+                    return Some(Chain {
+                        head: Head::Known(head),
+                        steps,
+                    });
+                }
+                None => {
+                    if let Some(p) = self.types.package_of.get(&self.facts.file)
+                        && let Some(ty) = self.package_member(&[*p], &name, &mut steps)
+                    {
+                        return Some(Chain {
+                            head: Head::Known(ty),
+                            steps,
+                        });
+                    }
+                }
             }
-            let types = self.types;
-            let var = fields.remove(0);
-            let ty = types
-                .sole(&ps, |p| p.vars.contains_key(&var))
-                .and_then(|p| types.packages[p].vars.get(&var)?.as_ref())
-                .and_then(|(text, file)| types.read(text, *file))?;
-            return Some(Chain {
-                head: Head::Known(ty),
-                fields,
-            });
         }
         let key = (
-            segs[0].to_string(),
+            name.clone(),
             enclosing_def(self.facts, &self.spans, at).map(|d| d.start_byte),
             bound.map(|b| (b.decl, b.start)),
         );
@@ -702,7 +961,7 @@ impl Opener<'_> {
         let probe = *self.probes.entry(key).or_insert_with(|| {
             added.push(RefRecord {
                 name: PROBE.to_string(),
-                receiver_hint: segs[0].to_string(),
+                receiver_hint: name,
                 site_line,
                 site_byte: at,
                 ..RefRecord::default()
@@ -711,8 +970,36 @@ impl Opener<'_> {
         });
         Some(Chain {
             head: Head::Probe(probe),
-            fields,
+            steps,
         })
+    }
+
+    /// The type of a package's variable, function, or (`T(x)`, whose call
+    /// it takes off `steps`) type.
+    fn package_member(
+        &self,
+        ps: &[usize],
+        name: &str,
+        steps: &mut Vec<GoStep>,
+    ) -> Option<Ty> {
+        if let Some(ty) = self
+            .types
+            .function(ps, name)
+            .or_else(|| self.types.var(ps, name))
+        {
+            return Some(ty);
+        }
+        let call = steps.iter().position(|s| *s != GoStep::Index)?;
+        if steps[call] != GoStep::Call(0) {
+            return None;
+        }
+        let p = self.types.sole(ps, |p| p.declares(name))?;
+        steps.drain(..=call);
+        let alias = self.types.packages[p].types.get(name);
+        match alias.and_then(|d| d.alias.as_ref()) {
+            Some((text, file)) => self.types.named(text, *file),
+            None => Some(Ty::Tree(p, name.to_string())),
+        }
     }
 
     /// What a field and the function written into it lead to. `None` for a
@@ -741,17 +1028,17 @@ impl Opener<'_> {
                 Some(Import::Tree(ps)) => Handler::Function(functions(&ps)?),
                 Some(Import::Dep(_)) => return None,
                 None if types.method_names.contains(&v.name) => Handler::Method(
-                    self.follow(&v.through, v.site_byte, v.site_line, true)?,
+                    self.follow(dotted(&v.through)?, v.site_byte, v.site_line, true)?,
                 ),
                 None => return None,
             }
         };
         let owner = if v.assigned {
-            self.follow(&v.owner, v.site_byte, v.site_line, true)?
+            self.follow(dotted(&v.owner)?, v.site_byte, v.site_line, true)?
         } else {
             Chain {
                 head: Head::Known(types.read(&v.owner, file)?),
-                fields: Vec::new(),
+                steps: Vec::new(),
             }
         };
         Some(Handed { owner, value })
@@ -783,7 +1070,7 @@ pub(crate) fn settle(facts: &mut FileFacts, types: &GoTypes, chains: Chains) {
             Head::Probe(p) => heads[p].clone(),
             Head::Known(ty) => Some(ty),
         };
-        types.walk(head?, &c.fields)
+        types.walk(head?, &c.steps)
     };
     let mut handed = chains.values.into_iter();
     facts.field_values.retain_mut(|v| {
@@ -800,7 +1087,8 @@ pub(crate) fn settle(facts: &mut FileFacts, types: &GoTypes, chains: Chains) {
                 _ => None,
             },
         };
-        let (Some(targets), Some(Ty::Dep(path, ty))) = (targets, follow(h.owner)) else {
+        let (Some(targets), Some(Ty::Dep(path, ty, _))) = (targets, follow(h.owner))
+        else {
             return false;
         };
         v.owner = format!("{path}.{ty}");
@@ -810,8 +1098,9 @@ pub(crate) fn settle(facts: &mut FileFacts, types: &GoTypes, chains: Chains) {
     let mut read: HashMap<String, Option<Ty>> = HashMap::new();
     let mut calls = chains.calls.into_iter().peekable();
     for i in 0..facts.references.len() {
-        let ty = match calls.next_if(|(at, _)| *at == i) {
-            Some((_, chain)) => follow(chain),
+        let chain = calls.next_if(|(at, _)| *at == i);
+        let ty = match chain.and_then(|(_, chain)| follow(chain)) {
+            Some(ty) => Some(ty),
             // A receiver the propagation typed (`s *Server`, `x := f()`).
             None => {
                 let r = &facts.references[i];
@@ -846,7 +1135,7 @@ impl GoTypes {
         let r = &mut facts.references[i];
         let mut weak = false;
         let hint = match ty {
-            Ty::Dep(path, name) => {
+            Ty::Dep(path, name, _) => {
                 let hint = (!name.is_empty()).then(|| {
                     let bound = self
                         .imports
@@ -858,6 +1147,37 @@ impl GoTypes {
                 });
                 facts.dep_receivers.insert(i, path);
                 hint
+            }
+            Ty::Open(ty, file) => {
+                let GoType::Struct(fields) = &*ty else {
+                    return;
+                };
+                if fields.iter().any(|(n, _)| *n == r.name) {
+                    // `tt.run()` runs the function the field holds.
+                    if !r.value_ref {
+                        facts
+                            .ns_calls
+                            .insert(i, NsCall::new(r.name.clone(), vec![]));
+                    }
+                    return;
+                }
+                // A method of the one embedded type that has it.
+                let embedded = fields.iter().filter_map(|(field, ty)| {
+                    let (GoType::Named(n) | GoType::Inst(n)) = ty else {
+                        return None;
+                    };
+                    (n.rsplit('.').next() == Some(field.as_str()))
+                        .then(|| self.named(n, file))
+                        .flatten()
+                });
+                let mut has = embedded.filter(|ty| match ty {
+                    Ty::Tree(p, t) => self.member(*p, t, &r.name).is_some(),
+                    _ => true,
+                });
+                if let (Some(ty), None) = (has.next(), has.next()) {
+                    self.bind(facts, i, ty);
+                }
+                return;
             }
             Ty::Tree(p, t) => match self.member(p, &t, &r.name) {
                 Some(Member::Method {
