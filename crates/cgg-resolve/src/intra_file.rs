@@ -2715,7 +2715,7 @@ pub fn link_file_in(
                         .is_none_or(|(scope, _)| {
                             caller_qn
                                 .strip_prefix(scope)
-                                .is_some_and(|r| r.starts_with('.'))
+                                .is_some_and(|r| r.is_empty() || r.starts_with('.'))
                         })
                 });
             }
