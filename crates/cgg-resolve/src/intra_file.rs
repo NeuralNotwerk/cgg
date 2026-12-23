@@ -1021,6 +1021,17 @@ fn is_async_method(d: &DefRecord) -> bool {
         .is_some_and(|owner| owner.starts_with(|c: char| c.is_uppercase()))
 }
 
+/// The scope declaring the class a constructor makes: `p.Outer` for Java's
+/// `p.Outer.C.C` and for Kotlin's `p.Outer.C`, whose class is its own
+/// constructor. `None` at the top of the default package.
+fn jvm_class_scope<'q>(language: &str, constructor_qn: &'q str) -> Option<&'q str> {
+    let class = match language {
+        "kotlin" => constructor_qn,
+        _ => constructor_qn.rsplit_once('.')?.0,
+    };
+    Some(class.rsplit_once('.')?.0)
+}
+
 /// Languages whose class records ([`FileFacts::classes`]) list every
 /// class a file declares with all its bases: a class with no recorded
 /// base has none, so a `self` call in it reaches no other class of the
@@ -2031,6 +2042,29 @@ pub fn link_file_in(
                 let m = m.replace("::", ".");
                 m == written || aliased.as_deref() == Some(&m) || m.ends_with(&nested)
             });
+        }
+
+        // Java, Kotlin: a bare construction reaches a class declared in a
+        // scope around it. A class nested in another one of the file is
+        // reached only by inheriting it, which the cross-file resolver reads.
+        if rref.receiver_hint.is_empty()
+            && !rref.dot_call
+            && matches!(facts.language.as_str(), "java" | "kotlin")
+            && let Some(caller) = enclosing
+        {
+            let caller_qn = facts.definitions[caller].qualified_name.as_str();
+            let before = candidates.len();
+            candidates.retain(|(_, d)| {
+                d.variant != DefVariant::Constructor
+                    || jvm_class_scope(&facts.language, &d.qualified_name).is_none_or(
+                        |scope| {
+                            caller_qn
+                                .strip_prefix(scope)
+                                .is_some_and(|r| r.is_empty() || r.starts_with('.'))
+                        },
+                    )
+            });
+            methods_out_of_scope += (before - candidates.len()) as u32;
         }
 
         // Julia: a module's bare names are its own and those its `using`

@@ -1679,9 +1679,15 @@ impl Read {
                 }
             }
             for d in &f.definitions {
-                let Some((prefix, _)) =
-                    crate::names::split_last_segment(&d.qualified_name)
-                else {
+                // A Spock feature's name can hold dots of its own.
+                let quoted = d
+                    .qualified_name
+                    .strip_suffix(d.simple_name.as_str())
+                    .filter(|_| d.simple_name.contains('.'))
+                    .and_then(|q| q.strip_suffix('.'));
+                let Some(prefix) = quoted.or_else(|| {
+                    crate::names::split_last_segment(&d.qualified_name).map(|(p, _)| p)
+                }) else {
                     continue;
                 };
                 let php_namespace = (f.language == "php")

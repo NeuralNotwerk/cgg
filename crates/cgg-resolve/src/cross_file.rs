@@ -9662,6 +9662,14 @@ impl<'a> ClassCall<'a> {
                 Some(v)
             }
             None => {
+                // The declaration a Kotlin Multiplatform call is compiled
+                // against; the platforms' `actual`s hang off it.
+                if let Some(decl) =
+                    crate::dispatch::kotlin_expect_of(self.graph, lang, &found)
+                {
+                    *certain = settled && !r.weak_receiver_type;
+                    return Some(decl);
+                }
                 let files: std::collections::BTreeSet<_> =
                     found.iter().filter_map(file_of).collect();
                 if files.len() > fanout_cap {

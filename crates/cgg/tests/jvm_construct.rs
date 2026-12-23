@@ -158,6 +158,35 @@ fn a_java_member_type_comes_first() {
     );
 }
 
+/// A class nested beside the caller, in the same file, is not in scope.
+#[test]
+fn a_nested_class_of_the_same_file_is_not_in_scope() {
+    edges(
+        &[
+            PC,
+            (
+                "p/U.java",
+                "package p;\nclass Outer { static class C { C(int a) {} } }\nclass U { void m() { new C(1); } }\nclass V extends Outer { void m() { new C(1); } }\nclass W { void m() { class L { L(int a) {} } new L(1); } }\n",
+            ),
+        ],
+        &[
+            "p.U.m -> p.C.C high",
+            "p.V.m -> p.Outer.C.C high",
+            "p.W.m -> p.W.L.L high",
+        ],
+    );
+    edges(
+        &[
+            ("p/C.kt", "package p\nclass C(a: Int)\n"),
+            (
+                "p/U.kt",
+                "package p\nclass Outer {\n    class C(a: Int)\n    fun n() {\n        C(1)\n    }\n}\nclass U {\n    fun m() {\n        C(1)\n    }\n}\n",
+            ),
+        ],
+        &["p.Outer.n -> p.Outer.C high", "p.U.m -> p.C high"],
+    );
+}
+
 /// Two source roots declare `p.C`: the one in the caller's own root, else
 /// the nearest or, where none is nearer, both.
 #[test]
@@ -229,7 +258,7 @@ fn java_constructor_forms() {
             "p.U.m -> p.C.C high",
         ],
     );
-    // No constructor is written: no edge, and no record of it.
+    // No constructor is written: no edge, and the one record of the site.
     let bare = ("p/C.java", "package p;\nclass C { void x() {} }\n");
     let u = (
         "p/U.java",
@@ -237,7 +266,7 @@ fn java_constructor_forms() {
     );
     let (got, unresolved) = run(&[bare, u], &[], false);
     assert!(
-        got.is_empty() && unresolved.is_empty(),
+        got.is_empty() && unresolved == ["C"],
         "{got:?} {unresolved:?}"
     );
     edges(&[bare, QC, u], &[]);
@@ -330,5 +359,65 @@ fn kotlin_and_groovy_read_the_same_order() {
             "p.U.m -> p.C high",
             "p.U.n -> p.O.C high",
         ],
+    );
+}
+
+/// A Spock feature's name holds dots; its class is still the spec.
+#[test]
+fn a_spock_feature_reads_its_specs_scopes() {
+    edges(
+        &[
+            (
+                "p/G.groovy",
+                "package p\nclass G { static int go(int a) { a } }\n",
+            ),
+            (
+                "p/GSpec.groovy",
+                "package p\nclass GSpec extends spock.lang.Specification {\n    void 'G.go returns 1. always'() {\n        expect:\n        G.go(1) == 1\n    }\n}\n",
+            ),
+        ],
+        &["p.GSpec.G.go returns 1. always -> p.G.go high"],
+    );
+}
+
+/// A Kotlin Multiplatform class: the platform's own `actual` beside the
+/// caller, else the `expect` declaration.
+#[test]
+fn a_kotlin_expect_class_is_constructed_once() {
+    let (got, _) = run(
+        &[
+            (
+                "src/commonMain/p/B.kt",
+                "package p\nexpect class B(a: Int)\n",
+            ),
+            (
+                "src/jvmMain/p/B.kt",
+                "package p\nactual class B actual constructor(a: Int)\n",
+            ),
+            (
+                "src/jsMain/p/B.kt",
+                "package p\nactual class B actual constructor(a: Int)\n",
+            ),
+            ("src/jvmMain/p/J.kt", "package p\nfun j() {\n    B(1)\n}\n"),
+            (
+                "src/commonTest/p/T.kt",
+                "package p\nfun t() {\n    B(1)\n}\n",
+            ),
+        ],
+        &[],
+        true,
+    );
+    for want in [
+        "p.t -> src/commonMain/p/B.kt:p.B high",
+        "p.j -> src/jvmMain/p/B.kt:p.B high",
+    ] {
+        assert!(got.contains(want), "{got:#?}");
+    }
+    assert_eq!(
+        got.iter()
+            .filter(|e| e.starts_with("p.t ") || e.starts_with("p.j "))
+            .count(),
+        2,
+        "{got:#?}"
     );
 }
