@@ -1863,7 +1863,7 @@ pub const RECEIVER_LIBRARY_MEMBERS: &[(&str, &str, &[&str])] = &[
     (
         "python",
         "starlette",
-        &["headers", "cookies", "url", "app", "query_params", "state"],
+        &["headers", "cookies", "url", "app", "query_params"],
     ),
     // `Request.app` is the `Litestar`, the rest `litestar.datastructures`.
     (
