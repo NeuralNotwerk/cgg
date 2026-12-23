@@ -38,6 +38,7 @@ mod http_mounts;
 mod http_paths;
 pub mod inversify;
 pub mod jinja;
+pub mod js_routers;
 pub mod jsp;
 pub mod jvm_config;
 pub mod keyed_objects;
@@ -426,12 +427,30 @@ pub const GEM_KIND: &str = "gem-dependency";
 /// the variable's name as its key, prefixed `=`.
 pub const OBJECT_MEMBER_KIND: &str = "object-member";
 
+/// `ViewRef::kind` of the actions a chained `only`, `except` or `apiOnly`
+/// leaves a JS/TS `router.resource(…)`: `name` that verb, `site_byte` the
+/// first byte of the `resource` call's arguments, `detail` their end, then
+/// the actions named, one a line.
+pub const RESOURCE_ACTIONS_KIND: &str = "resource-actions";
+
 /// The URL path the constant `name` holds in `text`, as a member of the
 /// object `owner` when it is one (`ROUTES` of `ROUTES.users`).
 pub fn route_constant_in(text: &str, owner: Option<&str>, name: &str) -> Option<String> {
     let value = channels::string_constant(text, name)
         .or_else(|| channels::object_constant(text, owner?, name))?;
     value.starts_with('/').then_some(value)
+}
+
+/// The URL or URL path a JS/TS module gives the constant a client's
+/// requests start at, as [`route_constant_in`] finds it; a default
+/// (`process.env.API || "http://localhost/api"`) counts.
+pub fn base_constant_in(text: &str, owner: Option<&str>, name: &str) -> Option<String> {
+    channels::string_constant(text, name)
+        .or_else(|| channels::object_constant(text, owner?, name))
+        .or_else(|| {
+            http_paths::Constants::new("typescript", text, &[]).base(name, text.len())
+        })
+        .filter(|v| v.starts_with('/') || v.contains("://"))
 }
 
 /// What a call of a registrar wrapper stands for.
