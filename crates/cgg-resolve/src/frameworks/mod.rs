@@ -870,6 +870,26 @@ impl Detection {
             }
         }
 
+        // A gem the Gemfile or gemspec declares: Bundler requires it for the
+        // whole tree, so it activates the rule. It is no file's own evidence.
+        // A gem's own development dependency (Rails, to test against) says
+        // only which harness runs its tests.
+        for f in facts.iter().filter(|f| f.language == "ruby") {
+            for v in f.view_refs.iter().filter(|v| v.kind == cgg_lang::GEM_KIND) {
+                for r in all.iter().filter(|r| r.language == "ruby") {
+                    if !r.detect.contains(&v.name)
+                        || (!v.detail.is_empty() && r.kind != TrustKind::Test)
+                    {
+                        continue;
+                    }
+                    let key = (r.id.clone(), r.language.clone());
+                    imported_rules.insert(key.clone());
+                    beyond_path.insert(key.clone());
+                    *hits.entry(key).or_default() += 1;
+                }
+            }
+        }
+
         let path_only: Vec<(String, String, FileId)> = file_hits
             .iter()
             .filter(|(id, lang, _)| {
@@ -988,6 +1008,22 @@ impl Detection {
             for f in facts.iter().filter(|f| f.language == r.language) {
                 let path = normalize_path(&f.path_below_root());
                 if paths.iter().any(|g| path_matches(&path, g)) {
+                    file_hits.insert((r.id.clone(), r.language.clone(), f.file));
+                }
+            }
+        }
+
+        for r in all {
+            let calls = rules::evidence_calls_for(&r.id, &r.language);
+            if calls.is_empty() || !hits.contains_key(&(r.id.clone(), r.language.clone()))
+            {
+                continue;
+            }
+            for f in facts.iter().filter(|f| f.language == r.language) {
+                if f.references
+                    .iter()
+                    .any(|x| calls.contains(&x.name.as_str()))
+                {
                     file_hits.insert((r.id.clone(), r.language.clone(), f.file));
                 }
             }
@@ -6519,6 +6555,11 @@ fn match_registrars(
         {
             let is_value = r.receiver_hint == VALUE_REF_HINT || r.value_ref;
             let is_string = r.receiver_hint == STRING_REF_HINT;
+            if rules::handlers_are_blocks(&rule.id, &rule.language)
+                && !is_minted_ref(f, r)
+            {
+                continue;
+            }
             let verb = r
                 .context
                 .rsplit(['.', ':', '-', '>'])

@@ -61,6 +61,7 @@ pub mod r;
 mod rails_routes;
 pub(crate) mod registrar;
 pub mod ruby;
+mod ruby_blocks;
 pub mod rust;
 mod rust_macro;
 pub mod scala;

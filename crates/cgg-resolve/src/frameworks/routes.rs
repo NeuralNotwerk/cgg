@@ -157,11 +157,8 @@ fn nearest<'g>(
     router: &str,
     paths: &HashMap<FileId, String>,
 ) -> Vec<&'g CallableNode> {
-    let near = |n: &CallableNode| {
-        paths
-            .get(&n.file)
-            .map_or(0, |p| shared_dirs(p, router))
-    };
+    let near =
+        |n: &CallableNode| paths.get(&n.file).map_or(0, |p| shared_dirs(p, router));
     let best = nodes.iter().map(|n| near(n)).max().unwrap_or(0);
     nodes.into_iter().filter(|n| near(n) == best).collect()
 }
@@ -191,16 +188,19 @@ pub(super) fn extend(
     let mut read: HashMap<FileId, Vec<(u32, u32)>> = HashMap::new();
     let mut out: Vec<FrameworkEntry> = Vec::new();
     for f in facts {
-        for v in f.view_refs.iter().filter(|v| v.kind == cgg_lang::ROUTE_KIND) {
+        for v in f
+            .view_refs
+            .iter()
+            .filter(|v| v.kind == cgg_lang::ROUTE_KIND)
+        {
             let get = |k: &str| field(&v.detail, k).unwrap_or("");
             let rule = get("rule");
             if !carries(rule, &f.language, f.file) {
                 continue;
             }
-            read.entry(f.file).or_default().push((
-                v.site_line,
-                get("end").parse().unwrap_or(v.site_line),
-            ));
+            read.entry(f.file)
+                .or_default()
+                .push((v.site_line, get("end").parse().unwrap_or(v.site_line)));
             if v.name.is_empty() {
                 continue;
             }
@@ -250,20 +250,21 @@ pub(super) fn extend(
                     }
                     at = at.rsplit_once('.').map_or("", |(outer, _)| outer);
                 };
-                near.or_else(|| owners.find(&v.name, '.')).map_or_else(Vec::new, |o| {
-                    let mut hit = Vec::new();
-                    if !action.is_empty() {
-                        hit = owners.serving(o, &|n| takes(n, action, 2));
-                    }
-                    // Any other target is a plug: `init/1` prepares its
-                    // options and `call/2` serves the request.
-                    if hit.is_empty() {
-                        hit = owners.serving(o, &|n| {
-                            takes(n, "call", 2) || takes(n, "init", 1)
-                        });
-                    }
-                    hit
-                })
+                near.or_else(|| owners.find(&v.name, '.'))
+                    .map_or_else(Vec::new, |o| {
+                        let mut hit = Vec::new();
+                        if !action.is_empty() {
+                            hit = owners.serving(o, &|n| takes(n, action, 2));
+                        }
+                        // Any other target is a plug: `init/1` prepares its
+                        // options and `call/2` serves the request.
+                        if hit.is_empty() {
+                            hit = owners.serving(o, &|n| {
+                                takes(n, "call", 2) || takes(n, "init", 1)
+                            });
+                        }
+                        hit
+                    })
             };
             for n in nearest(targets, &paths[&f.file], &paths) {
                 out.push(FrameworkEntry {

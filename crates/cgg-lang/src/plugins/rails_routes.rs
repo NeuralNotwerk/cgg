@@ -154,6 +154,22 @@ impl<'t> Reader<'_, 't> {
         }
     }
 
+    /// A `to:` that names an action: `"c#a"`, `:a`, and the endpoint
+    /// `Admin::CController.action(:a)` builds, which skips the scope's
+    /// module.
+    fn endpoint(&self, n: Node) -> Option<String> {
+        if n.kind() != "call" {
+            return self.literal(n);
+        }
+        let of = |f: &str| n.child_by_field_name(f);
+        if self.text(of("method")?) != "action" {
+            return None;
+        }
+        let class = self.text(of("receiver")?).trim_start_matches("::");
+        let action = self.literal(of("arguments")?.named_child(0)?)?;
+        Some(format!("/{}#{action}", class.strip_suffix("Controller")?))
+    }
+
     /// A literal or a list of them (`:index`, `[:a, :b]`, `%i[a b]`).
     fn literals(&self, n: Node) -> Option<Vec<String>> {
         if matches!(n.kind(), "array" | "symbol_array" | "string_array") {
@@ -340,7 +356,7 @@ impl<'t> Reader<'_, 't> {
                 let to = args
                     .get("to")
                     .or_else(|| args.positional.first().copied())
-                    .and_then(|t| self.literal(t));
+                    .and_then(|t| self.endpoint(t));
                 let mut s = scope.clone();
                 if let Some(res) = &scope.resource {
                     s.path = res.collection.clone();
@@ -566,7 +582,7 @@ impl<'t> Reader<'_, 't> {
             _ => {}
         }
         let to = args.get("to");
-        let to_text = to.and_then(|t| self.literal(t));
+        let to_text = to.and_then(|t| self.endpoint(t));
         // `to: redirect("/y")`, `to: RackApp`: the tree serves nothing by name.
         let served = to.is_none() || to_text.is_some();
         let paths: Vec<(String, bool, Option<Node<'t>>)> = args
@@ -582,7 +598,7 @@ impl<'t> Reader<'_, 't> {
             .collect();
         for (written, symbol, value) in paths {
             let (to, served) = match value {
-                Some(v) => (self.literal(v), self.literal(v).is_some()),
+                Some(v) => (self.endpoint(v), self.endpoint(v).is_some()),
                 None => (to_text.clone(), served),
             };
             // `get "profile/show"` alone is `profile#show`.
@@ -796,7 +812,10 @@ static SINGULARS: LazyLock<Inflections> = LazyLock::new(|| {
         ("(tive)s$", "${1}"),
         ("(hive)s$", "${1}"),
         ("([^f])ves$", "${1}fe"),
-        ("(analy|ba|diagno|parenthe|progno|synop|the)(?:sis|ses)$", "${1}sis"),
+        (
+            "(analy|ba|diagno|parenthe|progno|synop|the)(?:sis|ses)$",
+            "${1}sis",
+        ),
         ("([ti])a$", "${1}um"),
         ("(n)ews$", "${1}ews"),
         ("(ss)$", "${1}"),
@@ -815,13 +834,10 @@ fn inflect(word: &str, rules: &Inflections) -> String {
     if UNCOUNTABLE.is_match(word) {
         return word.to_string();
     }
-    rules
-        .iter()
-        .find(|(re, _)| re.is_match(word))
-        .map_or_else(
-            || word.to_string(),
-            |(re, to)| re.replace(word, *to).into_owned(),
-        )
+    rules.iter().find(|(re, _)| re.is_match(word)).map_or_else(
+        || word.to_string(),
+        |(re, to)| re.replace(word, *to).into_owned(),
+    )
 }
 
 fn pluralize(word: &str) -> String {
@@ -849,7 +865,9 @@ pub(crate) fn gems(path: &Path, root: Node, source: &[u8]) -> Vec<ViewRef> {
             && (if spec {
                 matches!(
                     m,
-                    "add_dependency" | "add_runtime_dependency" | "add_development_dependency"
+                    "add_dependency"
+                        | "add_runtime_dependency"
+                        | "add_development_dependency"
                 )
             } else {
                 m == "gem" && n.child_by_field_name("receiver").is_none()
@@ -865,7 +883,11 @@ pub(crate) fn gems(path: &Path, root: Node, source: &[u8]) -> Vec<ViewRef> {
                 name: gem.trim_matches(['"', '\'']).to_string(),
                 site_line: n.start_position().row as u32 + 1,
                 site_byte: n.start_byte() as u32,
-                detail: String::new(),
+                detail: if m == "add_development_dependency" {
+                    "development".to_string()
+                } else {
+                    String::new()
+                },
             });
         }
         let mut c = n.walk();
@@ -908,11 +930,15 @@ mod tests {
             ]
         );
         assert_eq!(
-            routes("resources :a, :b, only: %i[index]\nresources :c, except: [:new, :edit, :create, :update, :destroy, :show]"),
+            routes(
+                "resources :a, :b, only: %i[index]\nresources :c, except: [:new, :edit, :create, :update, :destroy, :show]"
+            ),
             ["get /a a#index", "get /b b#index", "get /c c#index"]
         );
         assert_eq!(
-            routes("resource :profile, only: :show\nresource :day, only: :show, controller: 'x/day'"),
+            routes(
+                "resource :profile, only: :show\nresource :day, only: :show, controller: 'x/day'"
+            ),
             ["get /profile profiles#show", "get /day x/day#show"]
         );
         assert!(routes("resources :a, only: []").is_empty());
@@ -976,6 +1002,7 @@ with_options controller: 'w' do |o|
   o.get 'e', action: :e
 end
 client.get 'f', to: 'p#f'
+match '*x', to: Auth::GateController.action(:check), via: :all
 api_version module: 'Api::V1', path: { value: 'api/v1' } do
   get 'g', to: 'p#g'
 end
@@ -991,6 +1018,7 @@ end
                 "get  #",
                 "get  #",
                 "get /e w#e",
+                "match /*x Auth::Gate#check",
                 "get /g Api::V1/p#g",
             ]
         );

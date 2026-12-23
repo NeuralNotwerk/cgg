@@ -234,14 +234,15 @@ impl Reader<'_> {
         let path = match positional.first() {
             Some(p) if p.kind() == "string" => self.string(*p),
             // `match _, to: NotFound`.
-            Some(p) if name == "match" && self.text(*p) == "_" => {
-                Some("/*".to_string())
-            }
+            Some(p) if name == "match" && self.text(*p) == "_" => Some("/*".to_string()),
             _ => None,
         };
         let Some(path) = path else { return false };
         let expand = |m: String| {
-            if options.get("alias").is_some_and(|a| self.text(*a) == "false") {
+            if options
+                .get("alias")
+                .is_some_and(|a| self.text(*a) == "false")
+            {
                 return m;
             }
             let mut full = scope.alias.clone();
@@ -259,14 +260,21 @@ impl Reader<'_> {
             return false;
         };
         if name == "resources" {
-            self.resources(node, &path, &module, expand(module.clone()), &options, scope);
+            self.resources(
+                node,
+                &path,
+                &module,
+                expand(module.clone()),
+                &options,
+                scope,
+            );
             return true;
         }
         let path = join(&scope.path, &path);
         let module = expand(module);
         let action = positional
             .get(2)
-            .filter(|a| name != "forward" && a.kind() == "atom")
+            .filter(|a| a.kind() == "atom")
             .map(|a| self.text(*a).trim_start_matches(':').to_string())
             .unwrap_or_default();
         for v in &verbs {
@@ -284,7 +292,9 @@ impl Reader<'_> {
         options: &HashMap<String, Node>,
         scope: &Scope,
     ) {
-        let singleton = options.get("singleton").is_some_and(|s| self.text(*s) == "true");
+        let singleton = options
+            .get("singleton")
+            .is_some_and(|s| self.text(*s) == "true");
         let param = options
             .get("param")
             .and_then(|p| self.string(*p))

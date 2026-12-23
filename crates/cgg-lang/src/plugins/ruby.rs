@@ -48,6 +48,7 @@ impl LanguagePlugin for RubyPlugin {
         let mut facts = FileFacts::new(file, path.to_path_buf(), "ruby");
         let mut w = RubyWalker {
             ctx: *ctx,
+            dsl: super::ruby_blocks::FileDsl::of(path, source),
             source,
             facts: &mut facts,
             scope: Vec::new(),
@@ -79,6 +80,7 @@ struct RubyWalker<'a> {
     source: &'a [u8],
     /// Per-run extraction switches; see `crate::ExtractCtx`.
     ctx: crate::ExtractCtx<'a>,
+    dsl: super::ruby_blocks::FileDsl,
     facts: &'a mut FileFacts,
     scope: Vec<String>,
     /// `class X < Y` superclasses **and** `include M` mixins of the
@@ -655,6 +657,16 @@ impl<'a> RubyWalker<'a> {
         // 'photos#index'`. The target is a string, so nothing here
         // becomes an edge — only an entry node, once a rule supplies
         // the premise that Rails invokes it.
+        // A block DSL's arguments (`let(:user)`, `task seed: :env`) name no
+        // handler; its block is one.
+        if let Some(route) =
+            super::ruby_blocks::route(&self.ctx, self.dsl, node, &context, self.source)
+        {
+            if let Some(block) = super::registrar::trailing_block(node) {
+                self.mint_handler(node, block, &context, &route);
+            }
+            return;
+        }
         let extra = super::registrar::capture(&self.ctx, node, self.source, &context);
         extra.into_facts(self.facts);
         self.extract_inline_handler(node, &context);
@@ -760,53 +772,57 @@ impl<'a> RubyWalker<'a> {
             return;
         };
         for closure in super::registrar::inline_closures(node) {
-            let line = (closure.start_position().row as u32) + 1;
-            let simple = format!("handler_at_{line}");
-            let qn = self.qn(&simple);
-            self.facts.definitions.push(DefRecord {
-                simple_name: simple.clone(),
-                qualified_name: qn,
-                variant: DefVariant::NamedClosure,
-                start_line: line,
-                end_line: (closure.end_position().row as u32) + 1,
-                start_byte: closure.start_byte() as u32,
-                end_byte: closure.end_byte() as u32,
-                signature_hint: super::extract_signature(self.text(closure)),
-                visibility: String::new(),
-                attributes: vec!["synthetic".to_string()],
-                ..Default::default()
-            });
-            self.facts.references.push(RefRecord {
-                loose_self: self.loose_self,
-                property_read: false,
-                arg_labels: Vec::new(),
-                arg_type: None,
-                from_macro_arg: false,
-                path_receiver: false,
-                dot_call: false,
-                arrow: false,
-                macro_call: false,
-                invocant: false,
-                implicit_receiver: false,
-                not_def: None,
-                arity: None,
-                value_ref: false,
-                paren_less: false,
-                typed_receiver: false,
-                weak_receiver_type: false,
-                name: simple,
-                receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
-                site_line: line,
-                site_byte: closure.start_byte() as u32,
-                context: context.to_string(),
-                route: route.clone(),
-                kwargs: Vec::new(),
-                retyped_receiver: false,
-                receiver_module: None,
-                name_arg: super::registrar::name_arg_of(node, self.source),
-                slot: String::new(),
-            });
+            self.mint_handler(node, closure, context, &route);
         }
+    }
+
+    fn mint_handler(&mut self, node: Node, closure: Node, context: &str, route: &str) {
+        let line = (closure.start_position().row as u32) + 1;
+        let simple = format!("handler_at_{line}");
+        let qn = self.qn(&simple);
+        self.facts.definitions.push(DefRecord {
+            simple_name: simple.clone(),
+            qualified_name: qn,
+            variant: DefVariant::NamedClosure,
+            start_line: line,
+            end_line: (closure.end_position().row as u32) + 1,
+            start_byte: closure.start_byte() as u32,
+            end_byte: closure.end_byte() as u32,
+            signature_hint: super::extract_signature(self.text(closure)),
+            visibility: String::new(),
+            attributes: vec!["synthetic".to_string()],
+            ..Default::default()
+        });
+        self.facts.references.push(RefRecord {
+            loose_self: self.loose_self,
+            property_read: false,
+            arg_labels: Vec::new(),
+            arg_type: None,
+            from_macro_arg: false,
+            path_receiver: false,
+            dot_call: false,
+            arrow: false,
+            macro_call: false,
+            invocant: false,
+            implicit_receiver: false,
+            not_def: None,
+            arity: None,
+            value_ref: false,
+            paren_less: false,
+            typed_receiver: false,
+            weak_receiver_type: false,
+            name: simple,
+            receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
+            site_line: line,
+            site_byte: closure.start_byte() as u32,
+            context: context.to_string(),
+            route: route.to_string(),
+            kwargs: Vec::new(),
+            retyped_receiver: false,
+            receiver_module: None,
+            name_arg: super::registrar::name_arg_of(node, self.source),
+            slot: String::new(),
+        });
     }
 }
 

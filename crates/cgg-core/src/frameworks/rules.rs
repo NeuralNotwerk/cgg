@@ -10230,16 +10230,21 @@ pub const SPECS: &[RuleSpec] = &[
         id: "hanami",
         language: "ruby",
         kind: TrustKind::Network,
-        detect: &["hanami"],
+        detect: &[
+            "hanami",
+            "hanami-action",
+            "hanami-controller",
+            "hanami-router",
+        ],
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
         registrars: NONE,
-        base_types: NONE,
-        methods: NONE,
+        base_types: &["Hanami::Action"],
+        methods: &["handle", "call"],
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Hanami. The HTTP entry point is the #handle(request, response) method of each Hanami::Action subclass (Hanami 2, under app/actions/) or the #call(params) method of each Hanami::Action (Hanami 1, under apps/*/controllers/), selected by the get/post/put/patch/delete calls in config/routes.rb which name their action as a symbol string. Note Hanami 2 autoloads via Zeitwerk, so action files carry no require line and detection usually fires only from `require \"hanami\"` in config/app.rb — read config/routes.rb and app/actions/ by hand.",
+        gap: "cgg enters the `handle` method of each Hanami::Action subclass (Hanami 2) and the `call` of each class including Hanami::Action (Hanami 1). The routes in config/routes.rb, which name an action by its container key (`to: \"books.show\"`), are not read, so entries carry no path.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -10251,12 +10256,20 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &[
+            "route",
+            "get",
+            "post",
+            "is",
+            "root",
+            "hash_branch",
+            "hash_path",
+        ],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Roda. Every route lives inside the `route do |r| ... end` block of the Roda subclass and is dispatched by r.get / r.post / r.on / r.is / r.root against the request object, so each handler is an anonymous nested block with no name for cgg to link. Named surfaces exist only if the app loads the multi_route or hash_branches plugins (`route(\"name\") do |r|`, `hash_branch(\"prefix\")`) — read the route block, and any hash_branch/route definitions, by hand.",
+        gap: "cgg enters the `route` block of a Roda class and the r.root/r.is/r.get/r.post, hash_branch and hash_path blocks in the same file, with the path the matchers around them spell out. A block in another file, to which the request object is passed, is not entered.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -10276,12 +10289,12 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: &["config/apps.rb"],
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &["get", "post", "put", "patch", "delete", "options", "head"],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Padrino. Entry points are the get/post/put/delete blocks nested inside `controllers :name do ... end` in app/controllers/*.rb — Sinatra-style, but two blocks deep, so the handler bodies are anonymous. Detection is also unreliable: Padrino apps boot through `Bundler.require` in config/boot.rb, and cgg only records a receiver-less `require`, so a literal `require \"padrino-core\"` may be absent everywhere. Read app/controllers/ and config/apps.rb by hand.",
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -10290,15 +10303,15 @@ pub const SPECS: &[RuleSpec] = &[
         language: "ruby",
         kind: TrustKind::Cli,
         detect: &["rake"],
-        detect_paths: NONE,
+        detect_paths: &["Rakefile", "*.rake"],
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &["task", "multitask"],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Rake. Every `task :name do ... end` and `namespace :ns do ... end` block in Rakefile and lib/tasks/*.rake is a CLI entry point invoked as `rake ns:name`, and the bodies are anonymous blocks with no name to link. Detection is also blunted: a `Rakefile` (detected as Ruby by its name) and `.rake` files conventionally carry no `require \"rake\"` line, so the rule fires only off some other .rb that requires rake. Enumerate Rakefile and lib/tasks/*.rake by hand.",
+        gap: "cgg enters each `task`/`multitask` block of a Rakefile, a .rake file or a file requiring rake, by the name `rake` takes it (`db:seed`). `file`, `directory` and `rule` blocks, and tasks a library defines (`RSpec::Core::RakeTask.new`), are not entered.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -18845,7 +18858,10 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &[
+            "test", "it", "specify", "before", "after", "let", "subject", "setup",
+            "teardown",
+        ],
         base_types: &[
             "Minitest::Test",
             "Minitest::Spec",
@@ -18871,16 +18887,49 @@ pub const SPECS: &[RuleSpec] = &[
         id: "rspec",
         language: "ruby",
         kind: TrustKind::Test,
-        detect: &["rspec", "rspec/core", "spec_helper", "rails_helper"],
+        detect: &[
+            "rspec",
+            "rspec/core",
+            "rspec-core",
+            "rspec-rails",
+            "spec_helper",
+            "rails_helper",
+        ],
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &[
+            "it",
+            "specify",
+            "example",
+            "focus",
+            "scenario",
+            "fit",
+            "fspecify",
+            "fexample",
+            "xit",
+            "xspecify",
+            "xexample",
+            "before",
+            "after",
+            "around",
+            "prepend_before",
+            "append_before",
+            "prepend_after",
+            "append_after",
+            "let",
+            "let!",
+            "subject",
+            "subject!",
+            "background",
+            "given",
+            "given!",
+        ],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg cannot enumerate RSpec examples. Every example is an anonymous block passed to it/specify/example inside a describe/context, and the surrounding before/after/around/let/let!/subject/shared_examples blocks are anonymous too — none has a name a call graph can anchor to. Matching `it` tree-wide would mint one node per example (over a thousand spec files in cgg's corpus) and still name none of them usefully, so cgg declines. The calls inside those blocks still count, so what a spec calls does not read as dead; read *_spec.rb, spec/support/**.rb and the rails_helper/spec_helper config blocks to enumerate the examples.",
+        gap: "cgg enters each example, hook, let and subject block of a spec file; `describe`, `context` and shared example groups only hold them. Blocks in files that are not test files by name (spec/support) and in RSpec.configure are not entered.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -33193,6 +33242,8 @@ pub fn harness_globals_rank(id: &str, language: &str) -> u8 {
     match (id, language) {
         ("jest" | "mocha" | "vitest", "javascript" | "typescript") => 2,
         ("js-test-globals", "javascript" | "typescript") => 1,
+        // `.rspec` requires the helper for every spec file.
+        ("rspec" | "minitest", "ruby") => 2,
         _ => 0,
     }
 }
@@ -34625,6 +34676,24 @@ pub fn registrars_bare_only(id: &str, language: &str) -> bool {
     matches!((id, language), ("ktor", "kotlin"))
 }
 
+/// Rules whose handlers are only ever the call's block: a name among the
+/// arguments (`let(:user)`, `task seed: :env`, `get :index do`) is data.
+pub fn handlers_are_blocks(id: &str, language: &str) -> bool {
+    matches!(
+        (id, language),
+        ("rspec" | "minitest" | "rake" | "roda" | "padrino", "ruby")
+    )
+}
+
+/// Calls that mark a file as a detected rule's, though nothing in it names
+/// the framework: a Padrino controller file opens `App.controllers :x do`.
+pub fn evidence_calls_for(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("padrino", "ruby") => &["controllers", "controller"],
+        _ => NONE,
+    }
+}
+
 /// Rules whose handlers are only ever positional arguments: a value
 /// passed under an option key or label is not one of their handlers.
 pub fn handlers_are_positional(id: &str, language: &str) -> bool {
@@ -34680,7 +34749,7 @@ pub fn test_files_need_evidence(id: &str, language: &str) -> bool {
                 | "hertz"
                 | "httprouter",
             "go"
-        ) | ("rails" | "sinatra" | "grape", "ruby")
+        ) | ("rails" | "sinatra" | "grape" | "padrino" | "roda", "ruby")
             | ("laravel" | "codeigniter", "php")
             | ("axum" | "salvo", "rust")
             | ("aiohttp", "python")
@@ -34779,13 +34848,10 @@ pub const POSIX_SIGNALS: &[&str] = &[
 pub fn detect_bases(rule_id: &str, language: &str) -> &'static [&'static str] {
     match (rule_id, language) {
         ("grape", "ruby") => &["Grape::API", "Grape::API::Instance"],
-        // A modular app, and Padrino's, which subclasses Sinatra's: the
-        // class's file carries the evidence a `require` would.
-        ("sinatra", "ruby") => &[
-            "Sinatra::Base",
-            "Sinatra::Application",
-            "Padrino::Application",
-        ],
+        // A modular app: the class's file carries the evidence a `require`
+        // would.
+        ("sinatra", "ruby") => &["Sinatra::Base", "Sinatra::Application"],
+        ("padrino", "ruby") => &["Padrino::Application"],
         _ => &[],
     }
 }
