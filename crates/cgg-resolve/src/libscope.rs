@@ -15,6 +15,7 @@
 //! declared an `expect`. Every lookup is keyed by file and name; nothing
 //! here is built from a list of names.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -71,6 +72,11 @@ struct DartFile {
     /// its parts), resolved once when the index is built.
     library: Option<FileId>,
     library_files: Vec<FileId>,
+    /// Whether a part it names is not in the tree.
+    missing_part: bool,
+    /// [`LibIndex::dart_outside_type`] of each name asked: a file writes the
+    /// same few types over and over.
+    outside: Mutex<HashMap<String, Option<String>>>,
 }
 
 /// A Scala type declaration (WS14b).
@@ -346,7 +352,7 @@ impl<'a> LibIndex<'a> {
                             df.imports.iter().filter(|d| d.prefix == prefix).peekable();
                         named.peek().is_some()
                             && named.all(|d| {
-                                matches!(self.target_of(lib, d), Target::External(_))
+                                matches!(*self.target_of(lib, d), Target::External(_))
                             })
                     })
                 }
@@ -549,16 +555,23 @@ impl<'a> LibIndex<'a> {
         }
         for f in &files {
             let lib_files = ix.dart_library_files_uncached(*f);
+            let missing_part = ix.dart_files.get(f).is_some_and(|df| {
+                df.parts
+                    .iter()
+                    .any(|p| !matches!(ix.dart_target(*f, p), Target::File(_)))
+            });
             if let Some(df) = ix.dart_files.get_mut(f) {
                 df.library_files = lib_files;
+                df.missing_part = missing_part;
             }
         }
     }
 
-    fn target_of(&self, from: FileId, d: &Directive) -> Target {
-        d.target
-            .clone()
-            .unwrap_or_else(|| self.dart_target(from, &d.uri))
+    fn target_of<'d>(&self, from: FileId, d: &'d Directive) -> Cow<'d, Target> {
+        match &d.target {
+            Some(t) => Cow::Borrowed(t),
+            None => Cow::Owned(self.dart_target(from, &d.uri)),
+        }
     }
 
     /// Where `uri`, written in `from`, leads.
@@ -633,10 +646,10 @@ impl<'a> LibIndex<'a> {
     }
 
     /// The files of library `lib`: itself and its parts.
-    fn dart_library_files(&self, lib: FileId) -> Vec<FileId> {
+    fn dart_library_files(&self, lib: FileId) -> Cow<'_, [FileId]> {
         match self.dart_files.get(&lib) {
-            Some(df) if !df.library_files.is_empty() => df.library_files.clone(),
-            _ => self.dart_library_files_uncached(lib),
+            Some(df) if !df.library_files.is_empty() => Cow::Borrowed(&df.library_files),
+            _ => Cow::Owned(self.dart_library_files_uncached(lib)),
         }
     }
 
@@ -686,7 +699,7 @@ impl<'a> LibIndex<'a> {
         if depth > MAX_DEPTH || !seen.insert(lib) {
             return;
         }
-        for f in self.dart_library_files(lib) {
+        for &f in self.dart_library_files(lib).iter() {
             if let Some(top) = self.dart_top.get(&f) {
                 let mut names: Vec<(&&str, &Vec<CallableId>)> = top.iter().collect();
                 names.sort_by_key(|(n, _)| **n);
@@ -706,7 +719,7 @@ impl<'a> LibIndex<'a> {
             return;
         };
         for e in &df.exports {
-            if let Target::File(t) = self.target_of(lib, e) {
+            if let Target::File(t) = *self.target_of(lib, e) {
                 let both = |n: &str| allow(n) && e.allows(n);
                 self.dart_collect(t, ns, seen, &both, depth + 1);
             }
@@ -727,8 +740,8 @@ impl<'a> LibIndex<'a> {
         let Some(df) = self.dart_files.get(&lib) else {
             return false;
         };
-        df.exports.iter().any(|e| match self.target_of(lib, e) {
-            Target::File(t) => self.dart_exports_outside(t, seen, depth + 1),
+        df.exports.iter().any(|e| match &*self.target_of(lib, e) {
+            Target::File(t) => self.dart_exports_outside(*t, seen, depth + 1),
             _ => true,
         })
     }
@@ -753,14 +766,10 @@ impl<'a> LibIndex<'a> {
             return Some(true);
         }
         let df = self.dart_files.get(&lib)?;
-        let missing_part = df
-            .parts
-            .iter()
-            .any(|p| !matches!(self.dart_target(lib, p), Target::File(_)));
-        let mut known = !missing_part;
+        let mut known = !df.missing_part;
         for e in df.exports.iter().filter(|e| e.allows(name)) {
-            match self.target_of(lib, e) {
-                Target::File(t) => match self.dart_provides_type(t, name, seen) {
+            match &*self.target_of(lib, e) {
+                Target::File(t) => match self.dart_provides_type(*t, name, seen) {
                     Some(true) => return Some(true),
                     Some(false) => {}
                     None => known = false,
@@ -782,6 +791,21 @@ impl<'a> LibIndex<'a> {
         {
             return None;
         }
+        let memo = &self.dart_files.get(&file)?.outside;
+        if let Ok(memo) = memo.lock()
+            && let Some(known) = memo.get(name)
+        {
+            return known.clone();
+        }
+        let origin = self.dart_type_origin(file, name);
+        if let Ok(mut memo) = memo.lock() {
+            memo.insert(name.to_string(), origin.clone());
+        }
+        origin
+    }
+
+    /// [`Self::dart_outside_type`], read from the imports.
+    fn dart_type_origin(&self, file: FileId, name: &str) -> Option<String> {
         let lib = self.dart_library_of(file);
         if self.dart_provides_type(lib, name, &mut HashSet::new())? {
             return None;
@@ -796,14 +820,14 @@ impl<'a> LibIndex<'a> {
             if !d.prefix.is_empty() || !d.allows(name) {
                 continue;
             }
-            match self.target_of(lib, d) {
+            match &*self.target_of(lib, d) {
                 Target::File(t) => {
-                    if self.dart_provides_type(t, name, &mut HashSet::new())? {
+                    if self.dart_provides_type(*t, name, &mut HashSet::new())? {
                         return None;
                     }
                 }
                 Target::External(u) => {
-                    external.get_or_insert(u);
+                    external.get_or_insert_with(|| u.clone());
                 }
                 Target::Unknown => return None,
             }
@@ -836,7 +860,7 @@ impl<'a> LibIndex<'a> {
             // Another part of the same library.
             let lib = self.dart_library_of(file);
             let mut own: Vec<CallableId> = Vec::new();
-            for f in self.dart_library_files(lib) {
+            for &f in self.dart_library_files(lib).iter() {
                 if let Some(cids) =
                     self.dart_top.get(&f).and_then(|t| t.get(r.name.as_str()))
                 {
@@ -864,9 +888,9 @@ impl<'a> LibIndex<'a> {
                 if !d.allows(&r.name) {
                     continue;
                 }
-                match self.target_of(import_file, d) {
+                match &*self.target_of(import_file, d) {
                     Target::File(t) => {
-                        let (ns, outside) = self.dart_namespace(t);
+                        let (ns, outside) = self.dart_namespace(*t);
                         if let Some(cids) = ns.get(r.name.as_str()) {
                             if !found.contains(cids) {
                                 found.push(cids.clone());
@@ -876,7 +900,7 @@ impl<'a> LibIndex<'a> {
                         }
                     }
                     Target::External(u) => {
-                        external.get_or_insert(u);
+                        external.get_or_insert_with(|| u.clone());
                     }
                     Target::Unknown => unknown = true,
                 }
@@ -924,7 +948,7 @@ impl<'a> LibIndex<'a> {
         let mut unknown = false;
         let mut first_ws: Option<String> = None;
         for d in &prefixed {
-            match self.target_of(import_file, d) {
+            match &*self.target_of(import_file, d) {
                 Target::File(t) => {
                     first_ws.get_or_insert_with(|| d.uri.clone());
                     if rh != head {
@@ -935,7 +959,7 @@ impl<'a> LibIndex<'a> {
                     if !d.allows(&r.name) {
                         continue;
                     }
-                    let (ns, outside) = self.dart_namespace(t);
+                    let (ns, outside) = self.dart_namespace(*t);
                     if let Some(cids) = ns.get(r.name.as_str()) {
                         if !found.contains(cids) {
                             found.push(cids.clone());
@@ -945,7 +969,7 @@ impl<'a> LibIndex<'a> {
                     }
                 }
                 Target::External(u) => {
-                    external.get_or_insert(u);
+                    external.get_or_insert_with(|| u.clone());
                 }
                 Target::Unknown => unknown = true,
             }

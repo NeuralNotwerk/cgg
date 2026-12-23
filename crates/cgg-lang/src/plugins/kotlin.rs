@@ -708,6 +708,7 @@ impl<'a> KtWalker<'a, '_> {
             _ => (recv, false),
         };
         let bare_call = recv.is_empty() || implicit_receiver;
+        let arity = call_arity(node);
         let context = if bare_call {
             name.clone()
         } else {
@@ -722,8 +723,11 @@ impl<'a> KtWalker<'a, '_> {
             implicit_receiver,
             typed_receiver,
             loose_self: bare_call && self.in_lambda,
-            arity: call_arity(node),
-            arg_labels: call_labels(node, self.source),
+            arity,
+            arg_labels: match arity {
+                Some(_) => call_labels(node, self.source),
+                None => Vec::new(),
+            },
             ..Default::default()
         });
         // A registration call (Ktor's `get("/x") { … }`, `onCallReceive
@@ -1353,9 +1357,6 @@ fn call_arity(call: Node) -> Option<u32> {
 /// positional one, `{` for a trailing lambda; empty when it has neither a
 /// name nor a trailing lambda, or a spread.
 fn call_labels(call: Node, source: &[u8]) -> Vec<String> {
-    if call_arity(call).is_none() {
-        return Vec::new();
-    }
     let mut out: Vec<String> = Vec::new();
     for suffix in call.named_children(&mut call.walk()) {
         if suffix.kind() != "call_suffix" {

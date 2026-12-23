@@ -34,6 +34,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use cgg_core::FileFacts;
 use cgg_core::ids::FileId;
@@ -100,6 +101,20 @@ struct FileNames {
     /// Dart: the tree's files `exports` and `parts` name, and whether each
     /// path into the tree among them was found.
     onward: (Vec<usize>, bool),
+    /// Dart: [`Ctx::dart_reach`] and [`Ctx::dart_view`], read once: every
+    /// name looked up in the file walks the same libraries.
+    reach: OnceLock<(Vec<usize>, bool)>,
+    view: OnceLock<DartView>,
+}
+
+/// Where a Dart file looks a name up.
+struct DartView {
+    /// The files of its library.
+    library: Vec<usize>,
+    /// What those import from the tree.
+    imported: Vec<usize>,
+    /// Whether every file named on the way was found.
+    known: bool,
 }
 
 fn last_segment(path: &str) -> &str {
@@ -139,6 +154,8 @@ impl FileNames {
             parts: Vec::new(),
             unnamed_library: false,
             onward: (Vec::new(), true),
+            reach: OnceLock::new(),
+            view: OnceLock::new(),
         };
         match f.language.as_str() {
             "java" | "kotlin" | "csharp" => {
@@ -857,6 +874,16 @@ impl Ctx<'_> {
     /// what those import, `export`s followed. Outside the tree when every
     /// import could be read and none of the tree's declares it.
     fn resolve_dart(&self, names: &FileNames, w: &str) -> Res {
+        let view = names.view.get_or_init(|| self.dart_view(names));
+        let own = self.in_files(&view.library, w);
+        if !own.is_empty() {
+            return Res::Found(own);
+        }
+        let (found, all_read) = self.exported(&view.imported, w);
+        dart_res(found, view.known && all_read)
+    }
+
+    fn dart_view(&self, names: &FileNames) -> DartView {
         let mut library = vec![names.idx];
         let mut known = !names.unnamed_library;
         let mut i = 0;
@@ -875,10 +902,6 @@ impl Ctx<'_> {
             }
             i += 1;
         }
-        let own = self.in_files(&library, w);
-        if !own.is_empty() {
-            return Res::Found(own);
-        }
         let mut imported: Vec<usize> = Vec::new();
         for n in library.iter().filter_map(|f| self.files[*f].as_ref()) {
             for spec in &n.wildcards {
@@ -887,27 +910,60 @@ impl Ctx<'_> {
                 imported.extend(files);
             }
         }
-        let (found, all_read) = self.exported(imported, w);
-        dart_res(found, known && all_read)
+        imported.sort_unstable();
+        imported.dedup();
+        DartView {
+            library,
+            imported,
+            known,
+        }
     }
 
-    /// The declarations of `w` the Dart libraries `queue` offer, `export`s
-    /// followed, and whether every file on the way was read.
-    fn exported(&self, mut queue: Vec<usize>, w: &str) -> (Vec<String>, bool) {
+    /// The files whose declarations the Dart library `file` offers, `export`s
+    /// followed, sorted, and whether every file on the way was read.
+    fn dart_reach(&self, file: usize) -> (Vec<usize>, bool) {
         let mut seen: HashSet<usize> = HashSet::new();
-        let mut found = Vec::new();
+        let mut queue = vec![file];
         let mut known = true;
         while let Some(f) = queue.pop() {
             if !seen.insert(f) {
                 continue;
             }
-            found.extend(self.in_files(&[f], w));
-            let Some(n) = self.files[f].as_ref() else {
-                continue;
-            };
-            known &= n.onward.1;
-            queue.extend(&n.onward.0);
+            if let Some(n) = self.files[f].as_ref() {
+                known &= n.onward.1;
+                queue.extend(&n.onward.0);
+            }
         }
+        let mut files: Vec<usize> = seen.into_iter().collect();
+        files.sort_unstable();
+        (files, known)
+    }
+
+    /// The declarations of `w` the Dart libraries `from` offer, `export`s
+    /// followed, and whether every file on the way was read.
+    fn exported(&self, from: &[usize], w: &str) -> (Vec<String>, bool) {
+        let reaches: Vec<&(Vec<usize>, bool)> = from
+            .iter()
+            .filter_map(|f| {
+                let n = self.files[*f].as_ref()?;
+                Some(n.reach.get_or_init(|| self.dart_reach(*f)))
+            })
+            .collect();
+        let known = reaches.iter().all(|(_, known)| *known);
+        let named = self.table.by_stem.get(key_stem(w));
+        let mut found: Vec<String> = named
+            .into_iter()
+            .flatten()
+            .filter(|key| {
+                key.split_once('#').is_some_and(|(file, path)| {
+                    path == w
+                        && file.parse::<usize>().is_ok_and(|file| {
+                            reaches.iter().any(|(r, _)| r.binary_search(&file).is_ok())
+                        })
+                })
+            })
+            .cloned()
+            .collect();
         found.sort();
         (found, known)
     }
@@ -976,7 +1032,7 @@ impl Ctx<'_> {
                 if lang == "dart" {
                     let named = files(spec);
                     let known = !named.is_empty() || !is_dart_path(spec);
-                    let (found, all_read) = self.exported(named, &rest.join("."));
+                    let (found, all_read) = self.exported(&named, &rest.join("."));
                     return dart_res(found, known && all_read);
                 }
                 return found(self.in_files(&files(spec), &rest.join(".")))

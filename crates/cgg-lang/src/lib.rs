@@ -711,25 +711,26 @@ impl<'a> ExtractCtx<'a> {
     /// is no registration, and minting its closure would move its calls
     /// off their caller.
     pub fn bare_registrars_allowed(&self, imports: &[cgg_core::ImportRecord]) -> bool {
-        let mut any_rule = false;
-        for spec in cgg_core::frameworks::rules::SPECS {
-            if spec.language != self.language
-                || !cgg_core::frameworks::rules::registrars_bare_only(
+        // Asked at every bare call: the table is read once per language.
+        type Prefixes = std::collections::HashMap<&'static str, Vec<&'static str>>;
+        static BARE_ONLY: std::sync::OnceLock<Prefixes> = std::sync::OnceLock::new();
+        let bare_only = BARE_ONLY.get_or_init(|| {
+            let mut out = Prefixes::new();
+            for spec in cgg_core::frameworks::rules::SPECS {
+                if cgg_core::frameworks::rules::registrars_bare_only(
                     spec.id,
                     spec.language,
-                )
-            {
-                continue;
+                ) {
+                    out.entry(spec.language).or_default().extend(spec.detect);
+                }
             }
-            any_rule = true;
-            if imports
+            out
+        });
+        bare_only.get(self.language).is_none_or(|prefixes| {
+            imports
                 .iter()
-                .any(|i| spec.detect.iter().any(|d| i.path.starts_with(d)))
-            {
-                return true;
-            }
-        }
-        !any_rule
+                .any(|i| prefixes.iter().any(|d| i.path.starts_with(d)))
+        })
     }
 
     /// Whether `context` names a verb that the language's rules write only
