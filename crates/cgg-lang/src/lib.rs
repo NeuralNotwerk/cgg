@@ -442,15 +442,23 @@ pub fn route_constant_in(text: &str, owner: Option<&str>, name: &str) -> Option<
     value.starts_with('/').then_some(value)
 }
 
-/// The URL or URL path a JS/TS module gives the constant a client's
-/// requests start at, as [`route_constant_in`] finds it; a default
+/// The URL or URL path the module `text` gives the constant a client's
+/// requests start at, as [`route_constant_in`] finds it, `{}` standing for
+/// each part the file does not write; a default
 /// (`process.env.API || "http://localhost/api"`) counts.
-pub fn base_constant_in(text: &str, owner: Option<&str>, name: &str) -> Option<String> {
+pub fn base_constant_in(
+    language: &str,
+    text: &str,
+    owner: Option<&str>,
+    name: &str,
+) -> Option<String> {
+    let constants = http_paths::Constants::new(language, text, &[]);
+    if language == "python" {
+        return constants.base(name, 0);
+    }
     channels::string_constant(text, name)
         .or_else(|| channels::object_constant(text, owner?, name))
-        .or_else(|| {
-            http_paths::Constants::new("typescript", text, &[]).base(name, text.len())
-        })
+        .or_else(|| constants.base(name, text.len()))
         .filter(|v| v.starts_with('/') || v.contains("://"))
 }
 
@@ -681,6 +689,11 @@ impl<'a> ExtractCtx<'a> {
     #[must_use]
     pub fn for_template(self, template: bool) -> Self {
         Self { template, ..self }
+    }
+
+    /// Whether the file is a view template ([`Self::for_template`]).
+    pub(crate) fn is_template(&self) -> bool {
+        self.template
     }
 
     /// Whether a call written as `context` (`Lambda.run`, `app.get`) is a

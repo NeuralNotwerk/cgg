@@ -8,6 +8,11 @@
 //! that name can mean, reads the constant there and routes the call's
 //! references with it. Nothing is guessed: files that disagree on the
 //! value, or a value that is no URL path, leave the call route-less.
+//!
+//! Python also names two things of another file this way: the base of a
+//! client's URL (`requests.get(f"{BASE_URL}/users")`), and the helper a
+//! router is handed to (`mount(app, router)`), whose mount then stands at
+//! each call.
 
 use std::collections::{HashMap, HashSet};
 
@@ -195,10 +200,109 @@ fn mount_constant(v: &cgg_core::facts::ViewRef) -> Option<(&str, &str)> {
     Some((of("constant=")?, of("tail=").unwrap_or("")))
 }
 
-/// The constant a JS/TS client request's URL starts at, and the path after
+/// Mount, in each Python file that calls a helper of another file which
+/// mounts its parameter, what the call hands it.
+fn settle_mount_helpers(facts: &mut [&mut FileFacts]) {
+    let mut helpers: HashMap<String, Vec<(usize, cgg_core::facts::ViewRef)>> =
+        HashMap::new();
+    for (i, f) in facts.iter().enumerate() {
+        for v in &f.view_refs {
+            if v.kind == cgg_lang::http::MOUNT_HELPER_KIND
+                && let Some(name) =
+                    v.detail.lines().find_map(|l| l.strip_prefix("helper="))
+            {
+                helpers
+                    .entry(name.to_string())
+                    .or_default()
+                    .push((i, v.clone()));
+            }
+        }
+    }
+    if helpers.is_empty() {
+        return;
+    }
+    // Whether the module `path` of an import in `f` may be file `at`.
+    let modules: HashMap<usize, Vec<String>> = helpers
+        .values()
+        .flatten()
+        .map(|(i, _)| (*i, module_of(facts[*i])))
+        .collect();
+    let names =
+        |at: usize, spec: &[String]| !spec.is_empty() && modules[&at].ends_with(spec);
+    let mut found: Vec<(usize, Vec<cgg_core::facts::ViewRef>)> = Vec::new();
+    for (i, f) in facts
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.language == "python")
+    {
+        // `(what the file calls it, helper)`.
+        let mut called: Vec<(String, usize, &cgg_core::facts::ViewRef)> = Vec::new();
+        for imp in &f.imports {
+            let spec = segments(&imp.path);
+            for item in imp.alias.split(',').map(str::trim) {
+                let (orig, local) = item
+                    .split_once(" as ")
+                    .map_or((item, item), |(o, l)| (o.trim(), l.trim()));
+                if imp.kind == "from-import"
+                    && let Some(here) = helpers.get(orig)
+                {
+                    called.extend(
+                        here.iter()
+                            .filter(|(at, _)| *at != i && names(*at, &spec))
+                            .map(|(at, v)| (local.to_string(), *at, v)),
+                    );
+                    continue;
+                }
+                // `import setup`, `from app import setup`: `setup.mount(…)`.
+                let mut module = spec.clone();
+                if imp.kind == "from-import" {
+                    module.push(fold(orig));
+                }
+                let local = if local.is_empty() {
+                    imp.path.trim()
+                } else {
+                    local
+                };
+                for (name, here) in &helpers {
+                    called.extend(
+                        here.iter()
+                            .filter(|(at, _)| *at != i && names(*at, &module))
+                            .map(|(at, v)| (format!("{local}.{name}"), *at, v)),
+                    );
+                }
+            }
+        }
+        if called.is_empty() {
+            continue;
+        }
+        called
+            .sort_by(|a, b| (&a.0, a.1, a.2.site_byte).cmp(&(&b.0, b.1, b.2.site_byte)));
+        called.dedup_by_key(|c| (c.0.clone(), c.1, c.2.site_byte));
+        let Some(text) = std::fs::read(&f.path)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+        else {
+            continue;
+        };
+        let mounts: Vec<_> = called
+            .iter()
+            // A name two files answer to is neither's.
+            .filter(|(name, at, _)| !called.iter().any(|(n, b, _)| n == name && b != at))
+            .flat_map(|(name, _, v)| cgg_lang::http::helper_mounts(&text, name, v))
+            .collect();
+        if !mounts.is_empty() {
+            found.push((i, mounts));
+        }
+    }
+    for (i, mounts) in found {
+        facts[i].view_refs.extend(mounts);
+    }
+}
+
+/// The constant a client request's URL starts at, and the path after
 /// it, when this file gives the constant no value.
-fn client_base(f: &FileFacts, v: &cgg_core::facts::ViewRef) -> Option<(String, String)> {
-    if v.kind != cgg_lang::channels::CALL_KIND || family(&f.language) != "javascript" {
+fn client_base(v: &cgg_core::facts::ViewRef) -> Option<(String, String)> {
+    if v.kind != cgg_lang::channels::CALL_KIND {
         return None;
     }
     let name = v
@@ -215,11 +319,12 @@ fn client_base(f: &FileFacts, v: &cgg_core::facts::ViewRef) -> Option<(String, S
 /// Costs nothing where no call does. Each candidate file is read once and
 /// each constant looked up once per file, whatever number of calls name it.
 pub(crate) fn settle(facts: &mut [&mut FileFacts]) {
+    settle_mount_helpers(facts);
     if !facts.iter().any(|f| {
         f.view_refs.iter().any(|v| {
             v.kind == cgg_lang::ROUTE_CONSTANT_KIND
                 || mount_constant(v).is_some()
-                || client_base(f, v).is_some()
+                || client_base(v).is_some()
         })
     }) {
         return;
@@ -238,17 +343,11 @@ pub(crate) fn settle(facts: &mut [&mut FileFacts]) {
         }
     }
     let mut texts: HashMap<usize, Option<String>> = HashMap::new();
-    type Read = fn(&str, Option<&str>, &str) -> Option<String>;
     let mut memo: HashMap<(usize, Option<String>, String, bool), Option<String>> =
         HashMap::new();
     // The value of the constant `name` as file `i` means it: a route, or
     // the `base` of a client's URL.
     let mut read = |i: usize, f: &FileFacts, name: &str, base: bool| -> Option<String> {
-        let read: Read = if base {
-            cgg_lang::base_constant_in
-        } else {
-            cgg_lang::route_constant_in
-        };
         let home = home(f, name)?;
         let mut value: Option<String> = None;
         for at in candidates(f, i, &home, &modules, &by_last) {
@@ -261,7 +360,17 @@ pub(crate) fn settle(facts: &mut [&mut FileFacts]) {
                         .then(|| String::from_utf8(bytes).ok())
                         .flatten()
                 });
-                read(text.as_deref()?, home.owner.as_deref(), &home.name)
+                let (text, owner) = (text.as_deref()?, home.owner.as_deref());
+                if base {
+                    cgg_lang::base_constant_in(
+                        &facts[at].language,
+                        text,
+                        owner,
+                        &home.name,
+                    )
+                } else {
+                    cgg_lang::route_constant_in(text, owner, &home.name)
+                }
             });
             if let Some(here) = here {
                 if value.as_ref().is_some_and(|v| v != here) {
@@ -275,8 +384,9 @@ pub(crate) fn settle(facts: &mut [&mut FileFacts]) {
     let mut routes: Vec<(usize, Vec<Call>)> = Vec::new();
     // `(file, view ref, path)` of each mount whose prefix is now known.
     let mut mounts: Vec<(usize, usize, String)> = Vec::new();
-    // `(file, view ref, path)` of each request whose base is now known.
-    let mut requests: Vec<(usize, usize, String)> = Vec::new();
+    // `(file, view ref, path)` of each request whose base is now known, the
+    // path `None` for another service's.
+    let mut requests: Vec<(usize, usize, Option<String>)> = Vec::new();
     for (i, f) in facts.iter().enumerate() {
         let mut calls = Vec::new();
         let mut known: HashMap<&str, Option<String>> = HashMap::new();
@@ -290,15 +400,12 @@ pub(crate) fn settle(facts: &mut [&mut FileFacts]) {
                 }
                 continue;
             }
-            if let Some((name, path)) = client_base(f, v) {
+            if let Some((name, path)) = client_base(v) {
                 let base = bases
                     .entry(name)
                     .or_insert_with_key(|name| read(i, f, name, true));
-                if let Some(p) = base
-                    .as_ref()
-                    .and_then(|b| cgg_lang::http::based_path(b, &path))
-                {
-                    requests.push((i, at, p));
+                if let Some(b) = base {
+                    requests.push((i, at, cgg_lang::http::based_path(b, &path)));
                 }
                 continue;
             }
@@ -347,9 +454,16 @@ pub(crate) fn settle(facts: &mut [&mut FileFacts]) {
             .collect();
         v.detail = known.join("\n");
     }
-    for (i, at, path) in requests {
-        let detail = &mut facts[i].view_refs[at].detail;
-        detail.push_str(&format!("\n{}{path}", cgg_lang::http::BASED_FIELD));
+    // Last first, so that dropping one moves no other.
+    for (i, at, path) in requests.into_iter().rev() {
+        let refs = &mut facts[i].view_refs;
+        if let Some(path) = path {
+            refs[at]
+                .detail
+                .push_str(&format!("\n{}{path}", cgg_lang::http::BASED_FIELD));
+        } else if facts[i].language == "python" {
+            facts[i].view_refs.remove(at);
+        }
     }
     for (i, calls) in routes {
         let f = &mut *facts[i];
