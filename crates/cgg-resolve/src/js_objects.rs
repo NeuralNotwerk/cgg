@@ -15,7 +15,8 @@
 use std::collections::HashMap;
 
 use cgg_core::{
-    DefRecord, DefVariant, FileFacts, JsMember, JsMemberValue, JsObject, NsCall,
+    DefRecord, DefVariant, FileFacts, JsFunctionForm, JsMember, JsMemberValue, JsObject,
+    NsCall,
 };
 
 use crate::ts_namespaces::{FileView, imports_name, plain_ident};
@@ -111,6 +112,21 @@ pub(crate) fn functions(f: &FileFacts) -> impl Iterator<Item = (u32, bool)> + '_
         })
 }
 
+/// The start of each function the file's objects hold, and whether it is one
+/// only a call through the object reaches: `save: () => {…}`, where a
+/// method (`save() {…}`) is a candidate for a call by name too.
+pub(crate) fn reached_by_path(f: &FileFacts) -> impl Iterator<Item = (u32, bool)> + '_ {
+    f.js_objects
+        .iter()
+        .flat_map(|o| &o.members)
+        .filter_map(|m| match m.value {
+            JsMemberValue::Function { start, form } => {
+                Some((start, form != JsFunctionForm::Method))
+            }
+            _ => None,
+        })
+}
+
 /// What a call is to become.
 enum Settled {
     Call(NsCall),
@@ -132,10 +148,8 @@ pub fn settle(facts: &mut FileFacts) {
         let mut this_of: HashMap<u32, &str> = HashMap::new();
         for o in &f.js_objects {
             for m in &o.members {
-                if let JsMemberValue::Function {
-                    start,
-                    arrow: false,
-                } = m.value
+                if let JsMemberValue::Function { start, form } = m.value
+                    && form != JsFunctionForm::Arrow
                 {
                     this_of.insert(start, o.path.as_str());
                 }

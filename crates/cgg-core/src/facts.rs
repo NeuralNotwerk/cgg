@@ -978,12 +978,22 @@ pub struct JsMember {
     pub doubtful: bool,
 }
 
+/// How a [`JsMember`]'s function is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JsFunctionForm {
+    /// `save() {…}`.
+    Method,
+    /// `save: function () {…}`.
+    Expression,
+    /// `save: () => {…}`: `this` is not the object.
+    Arrow,
+}
+
 /// What a [`JsMember`] holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JsMemberValue {
-    /// The function defined at `start` ([`DefRecord::start_byte`]). In an
-    /// arrow function `this` is not the object.
-    Function { start: u32, arrow: bool },
+    /// The function defined at `start` ([`DefRecord::start_byte`]).
+    Function { start: u32, form: JsFunctionForm },
     /// A name or a dotted path of the module (`{ dep }`, `{ run: m.dep }`).
     Name(String),
     /// Another object literal: the [`JsObject`] of the longer path.

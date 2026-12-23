@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use cgg_core::{JsMember, JsMemberValue, JsObject};
+use cgg_core::{JsFunctionForm, JsMember, JsMemberValue, JsObject};
 use tree_sitter::Node;
 
 /// Object literals nested deeper than this are not read.
@@ -246,7 +246,11 @@ impl Reader<'_> {
             self.out.names.insert(start, full.to_string());
             JsMemberValue::Function {
                 start,
-                arrow: f.kind() == "arrow_function",
+                form: match f.kind() {
+                    "method_definition" => JsFunctionForm::Method,
+                    "arrow_function" => JsFunctionForm::Arrow,
+                    _ => JsFunctionForm::Expression,
+                },
             }
         };
         match m.kind() {
