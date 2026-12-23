@@ -74,6 +74,9 @@ const MAX_MUTATIONS: usize = 256;
 const MAX_PATH_SEGMENTS: usize = 4;
 const MAX_UNIT_PASSES: usize = 12;
 const MAX_OVERRIDES: usize = 16;
+/// Fields an argument a callee stores keeps apart; with more, the object
+/// stored is tainted as a whole.
+const MAX_STORED_FIELDS: usize = 16;
 const MAX_INDEXED: usize = 16;
 const RECEIVER: usize = usize::MAX;
 /// Position of a `**mapping` argument, whose keys are not known statically.
@@ -2184,6 +2187,9 @@ struct Summary {
     /// It calls something a parameter holds, itself or in a function it
     /// calls: only a caller that knows the argument sees what runs.
     invokes: bool,
+    /// Some `return` yields a tainted value itself, not only an object an
+    /// unresolved call made of one (`Frame::made_by`).
+    plain: bool,
 }
 
 impl Summary {
@@ -2351,7 +2357,9 @@ impl Summary {
     fn absorb(&mut self, other: &Summary) -> bool {
         let invokes = other.invokes && !self.invokes;
         self.invokes |= invokes;
-        let mut changed = invokes | self.ret.join(&other.ret);
+        let plain = other.plain && !self.plain;
+        self.plain |= plain;
+        let mut changed = invokes | plain | self.ret.join(&other.ret);
         for param in &other.widened_mutations {
             changed |= self.widen_mutation_param(*param);
         }
@@ -3469,6 +3477,7 @@ fn yields_its_argument(written: &str, javascript: bool) -> bool {
                 | "set"
                 | "dict"
                 | "sorted"
+                | "re.sub"
                 | "json.loads"
                 | "json.dumps"
                 | "copy.copy"
@@ -5424,6 +5433,7 @@ impl<'a> Engine<'a> {
                     widened_mutations: frame.out.widened_mutations,
                     hits: frame.out.hits,
                     invokes: self.invokes.get(),
+                    plain: frame.plain,
                 }
             }
             Unit::Module(file_id) => {
@@ -5705,6 +5715,8 @@ struct Frame<'e, 'a> {
     given: HashMap<String, bool>,
     /// The last unresolved call whose arguments were tainted.
     maker: Option<usize>,
+    /// `Summary::plain`.
+    plain: bool,
     /// Names this frame to the cap recorder while it lives.
     _caps: CapGuard,
 }
@@ -5765,6 +5777,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             seeded: HashSet::new(),
             given: HashMap::new(),
             maker: None,
+            plain: false,
             _caps: caps,
         }
     }
@@ -7380,9 +7393,10 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
             FlowKind::Augment => self.exec_augmented(node),
             FlowKind::Return => {
-                let value = first_named(node)
-                    .map(|value| self.eval(value))
-                    .unwrap_or_default();
+                let returned = first_named(node);
+                let value = returned.map(|value| self.eval(value)).unwrap_or_default();
+                self.plain |=
+                    !value.is_clean() && !returned.is_some_and(|node| self.made_by(node));
                 self.on_return(value, line_of(node));
                 self.publish_state();
                 self.leave(ExitKind::Return);
@@ -7613,8 +7627,10 @@ impl<'e, 'a> Frame<'e, 'a> {
             } else {
                 self.bind(left, value.clone(), line);
             }
-            let built = self.made_by(right);
-            self.give(left, built);
+            if !value.is_clean() {
+                let built = self.made_by(right);
+                self.give(left, built);
+            }
             if self.lower(left) == FlowKind::Name && self.lower(right) == FlowKind::Name {
                 self.alias(self.text(left), self.text(right));
             }
@@ -7622,8 +7638,8 @@ impl<'e, 'a> Frame<'e, 'a> {
         value
     }
 
-    /// Records that `target` is assigned here, `built` when to an object
-    /// an unresolved call built.
+    /// Records that `target` is assigned a tainted value here, `built` when
+    /// it is an object an unresolved call built.
     fn give(&mut self, target: Node<'a>, built: bool) {
         match self.lower(target) {
             FlowKind::Name | FlowKind::Field | FlowKind::Index => {
@@ -7639,6 +7655,21 @@ impl<'e, 'a> Frame<'e, 'a> {
         }
     }
 
+    /// Whether a call of `target` yields only what unresolved calls make:
+    /// it is out of the tree, or returns nothing else.
+    fn may_make_object(&self, target: &Target) -> bool {
+        match target {
+            Target::External(_) => true,
+            Target::Function(id) => self
+                .e
+                .summaries
+                .borrow()
+                .get(id)
+                .is_some_and(|summary| !summary.plain && !summary.ret.is_clean()),
+            _ => false,
+        }
+    }
+
     /// Whether an unresolved call of `names` had a source's value to make its
     /// result of: in an argument, or as the function called itself (a
     /// factory that such a call made).
@@ -7648,9 +7679,9 @@ impl<'e, 'a> Frame<'e, 'a> {
             .iter()
             .chain(args.keywords.iter().map(|(_, arg)| arg))
             .chain(&args.dsplat)
-            .any(|arg| arg.value.all().holds_real());
+            .any(|arg| !arg.value.is_clean());
         let javascript = self.file.language.is_javascript_family();
-        (given || called.all().holds_real())
+        (given || !called.is_clean())
             && !names
                 .iter()
                 .any(|name| yields_its_argument(name, javascript))
@@ -10173,7 +10204,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         };
         if plans
             .iter()
-            .all(|plan| matches!(plan.callee.target, Target::External(_)))
+            .all(|plan| self.may_make_object(&plan.callee.target))
             && self.makes_object(&names, &args, &callee_value)
         {
             self.maker = Some(call.id());
@@ -11845,6 +11876,9 @@ impl<'e, 'a> Frame<'e, 'a> {
                 &step,
                 true,
             );
+            if value.fields.len() > MAX_STORED_FIELDS {
+                value = Value::from_taint(value.all());
+            }
             if !value.is_clean() {
                 value.types.clear();
                 value.callables.clear();

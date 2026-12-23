@@ -453,3 +453,90 @@ class Worker:
 "#;
     assert_eq!(py(&[("app.py", app)]), ["go"]);
 }
+
+#[test]
+fn an_object_made_of_a_tainted_value_is_not_state() {
+    // `create_engine(url)` holds the address; what the engine later returns
+    // is not it. A value in another form is still the value.
+    let app = r#"
+import json
+from db import create_engine, session_maker
+from base import source, sink
+
+
+class App:
+    def init(self):
+        self.url = source()
+        self.engine = create_engine(source())
+        factory = session_maker(source())
+        self.session = factory()
+        self.port = self.engine.stream.readline().strip()
+        self.body = json.loads(source())
+
+    def url_use(self):
+        sink(self.url)
+
+    def body_use(self):
+        sink(self.body)
+
+    def engine_use(self):
+        sink(self.engine.query("k"))
+
+    def session_use(self):
+        sink(self.session)
+
+    def port_use(self):
+        sink(self.port)
+
+    def handed_on(self):
+        sink(describe(self))
+"#;
+    assert_eq!(py(&[("app.py", app)]), ["body_use", "url_use"]);
+    let lines = js(r#"
+const client = open(source());
+const text = JSON.parse(source());
+function made() { run(client.query("k")); }
+function parsed() { run(text); }
+class App {
+    init() { this.url = source(); this.db = new Client(source()); }
+    url() { run(this.url); }
+    db() { run(this.db.query("k")); }
+    whole() { run(describe(this)); }
+}
+"#);
+    assert_eq!(lines, ["parsed", "url"]);
+}
+
+#[test]
+fn an_object_stored_whole_keeps_its_fields_apart() {
+    let lines = js(r#"
+class Holder {
+    constructor(props) { this.props = props; }
+    get value() { return this.props.value; }
+    get other() { return this.props.other; }
+}
+function field() { run(new Holder({ value: source(), other: "k" }).props.value); }
+function getter() { const h = new Holder({ value: source(), other: "k" }); run(h.value); }
+function siblingField() { const h = new Holder({ value: source(), other: "k" }); run(h.props.other); }
+function siblingGetter() { const h = new Holder({ value: source(), other: "k" }); run(h.other); }
+"#);
+    assert_eq!(lines, ["field", "getter"]);
+    let app = r#"
+from base import source, sink
+
+
+class Holder:
+    def __init__(self, props):
+        self.props = props
+
+
+def item():
+    sink(Holder({"a": source(), "b": "k"}).props["a"])
+
+
+def sibling():
+    held = Holder({"a": source(), "b": "k"})
+    sink(held.props["b"])
+"#;
+    assert_eq!(py(&[("app.py", app)]), ["item"]);
+}
