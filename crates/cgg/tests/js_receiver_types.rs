@@ -278,3 +278,90 @@ fn a_built_field_that_is_not_settled_keeps_its_by_name_reading() {
     ]);
     assert!(got.contains("C.go -> run medium"), "{got:?}");
 }
+
+/// `Foo[]` is an array, not a `Foo`, however it is written and wherever it
+/// is declared. (`fetchIt` has one definition, so a receiver of unknown
+/// type would reach it by name.)
+#[test]
+fn a_container_is_not_its_element() {
+    let foo = "export class Foo { fetchIt() {} }\n";
+    let sources = |ty: &str| {
+        [
+            format!("export function param(xs: {ty}) {{ xs.fetchIt(); }}\n"),
+            format!("export function opt(xs?: {ty}) {{ xs.fetchIt(); }}\n"),
+            format!("export const arrow = (xs: {ty}) => {{ xs.fetchIt(); }};\n"),
+            format!("export class C {{ xs: {ty}; m() {{ this.xs.fetchIt(); }} }}\n"),
+            format!(
+                "export class D {{ constructor(private xs: {ty}) {{}}\n\
+                 m() {{ this.xs.fetchIt(); }} }}\n"
+            ),
+            format!(
+                "export function local() {{ const xs: {ty} = mk(); xs.fetchIt(); }}\n"
+            ),
+        ]
+    };
+    for ty in [
+        "Foo[]",
+        "Foo[] | null",
+        "Foo[][]",
+        "Pick<Foo, 'fetchIt'>[]",
+        "readonly Foo[]",
+        "[Foo, number]",
+        "Array<Foo>",
+        "ReadonlyArray<Foo>",
+        "Set<Foo>",
+        "Map<string, Foo>",
+        "Promise<Foo>",
+    ] {
+        for body in sources(ty) {
+            assert_eq!(
+                edges(&[("a.ts", &format!("{foo}{body}"))]),
+                set(&[]),
+                "{body}"
+            );
+            let import = format!("import {{ Foo }} from './a';\n{body}");
+            assert_eq!(
+                edges(&[("a.ts", foo), ("b.ts", &import)]),
+                set(&[]),
+                "{body}"
+            );
+        }
+    }
+    for ty in ["Foo", "Foo | null"] {
+        for body in sources(ty) {
+            let got = edges(&[("a.ts", &format!("{foo}{body}"))]);
+            assert_eq!(got.len(), 1, "{body}: {got:?}");
+            assert!(
+                got.iter().all(|e| e.ends_with("-> Foo.fetchIt high")),
+                "{got:?}"
+            );
+        }
+    }
+}
+
+/// What is taken out of a container still reaches its class.
+#[test]
+fn an_element_of_a_container_keeps_its_edge() {
+    let body = "export class Foo { fetchIt() {} }\n\
+         function forOf(xs: Foo[]) { for (const x of xs) x.fetchIt(); }\n\
+         function each(xs: Foo[]) { xs.forEach(x => x.fetchIt()); }\n\
+         function index(xs: Foo[]) { xs[0].fetchIt(); }\n\
+         function local(xs: Foo[]) { const x: Foo = xs[0]; x.fetchIt(); }\n\
+         function indexed(x: Foo['a']) { x.fetchIt(); }\n\
+         function mapped(xs: Map<string, Foo>) { xs.get('a').fetchIt(); }\n\
+         async function bound(p: Promise<Foo>) { const x = await p; x.fetchIt(); }\n\
+         class C { xs: Foo[]; m() { for (const x of this.xs) x.fetchIt(); }\n\
+         n() { this.xs[0].fetchIt(); } }\n";
+    let want = set(&[
+        "forOf -> Foo.fetchIt medium",
+        "each -> Foo.fetchIt medium",
+        "index -> Foo.fetchIt medium",
+        "local -> Foo.fetchIt high",
+        "indexed -> Foo.fetchIt high",
+        "mapped -> Foo.fetchIt medium",
+        "bound -> Foo.fetchIt medium",
+        "C.m -> Foo.fetchIt medium",
+        "C.n -> Foo.fetchIt medium",
+    ]);
+    assert_eq!(edges(&[("a.ts", body)]), want);
+}
