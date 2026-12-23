@@ -1,5 +1,7 @@
 # perl
 
+> After 0.21.0 (2026-12-23): a package's subs and closures carry the bases it names (`use parent`, `use base`, `@ISA`, `extends`, `with`, `use Mojo::Base 'X'`), so rules can match them: a `Mojolicious::Plugin`'s `register` (rule `mojolicious-plugin`), a `Plack::Middleware`/`Plack::Component`'s `call` and `prepare_app`, and a `Catalyst::Controller`'s `begin`, `auto` and `end` are lifecycle roots or entries. Test: `crates/cgg/tests/frameworks_perl_r_julia_ps.rs`.
+>
 > 0.17.1 (`integrate/0171`, 2026-12-08): in a file declaring several packages a `use` imports into the package in force, up to the next `package` or the end of a `package P { … }` block (scoped imports, §07). Evidence: `crates/cgg/tests/scoped_imports.rs` and fixtures under `target/scratch/fx0171docs/sc/`.
 >
 > Re-checked against 0.17.0 (2026-12-08): no Perl plugin change; Perl is NA for the 0.16.1 scoped imports, and since 0.17.0 `-t json` edges below `high` carry an `uncertain` cause. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
@@ -284,8 +286,8 @@ Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "perl"` 
 | --- | --- | --- | --- | --- |
 | `mojolicious` | network | detect `Mojolicious`, `Mojo::Base`; registrars `get post put patch delete options any websocket under route` | yes: registrar calls (bare `get '/x' => …` and `$r->get(…)`) | rules.rs:3158-3184; f5, f9 |
 | `dancer2` | network | detect `Dancer2`, `Dancer`; registrars `get post put patch delete options any` | yes: registrar calls | rules.rs:3185-3201; f5 |
-| `catalyst` | network | detect `Catalyst` | **no**: declared gap (`gap` text at rules.rs:3216) | rules.rs:3202-3218; f5 "seen, no rules" |
-| `plack` | network | detect `Plack` | **no**: declared gap (rules.rs:3233) | rules.rs:3219-3235 |
+| `catalyst` | network | detect `Catalyst`; bases `Catalyst::Controller` | `begin`, `auto`, `end` only; the rest a declared gap (`gap` text at rules.rs:3216) | rules.rs:3202-3218; f5 "seen, no rules" |
+| `plack` | network | detect `Plack`; bases `Plack::Middleware`, `Plack::Component` | `call`, `prepare_app` only; the rest a declared gap (rules.rs:3233) | rules.rs:3219-3235 |
 | `test-more` | test | detect `Test::More`, `Test::Mojo` | **no**: declared gap (rules.rs:3250) | rules.rs:3236-3252; f5 "seen, no rules" |
 | `moose-lifecycle` | lifecycle | detect `Moose Moo Mouse Moose::Role Moo::Role Mouse::Role Role::Tiny Object::Pad Mojo::Base`; methods `BUILD BUILDARGS DEMOLISH FOREIGNBUILDARGS _build_*` (case-sensitive) | root marks only | rules.rs:8765 (0.14.0); `matrix-audit/fx-E/perl`: `Shape::_build_radius` live |
 | `irssi` | public | detect `Irssi`; registrars `command_bind* signal_add* timeout_add* input_add` | yes: registrar calls | rules.rs:8802 (0.14.0; not fixture-run) |
@@ -304,7 +306,7 @@ Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "perl"` 
 - **Cross-framework bleed**: once both mojolicious and dancer2 are active anywhere in the tree, *every* Perl registrar call is enumerated under both rules. f5 minted 8 nodes for 4 routes: `dancer2::get("/users")` for a Mojolicious `$r->get`, and `mojolicious::get("/")` for a Dancer2 `get`. Registrar matching is per language, not per file.
 - **String targets**: `string_targets: false` for both rules. `$r->get('/logout')->to('users#logout')` and `->to(controller => 'Users', action => 'create')` do not link to `MyApp::Controller::Users::logout`/`create` (f5: both listed as dead findings). `get '/n' => 'named_tpl'` mints nothing (f9).
 - **Route without a leading string**: `under sub {…}` (f9) and Dancer2 `any ['get','post'] => '/both' => sub {…}` (f5) mint no entry. The second has an array as its first argument, so `first_string` is the array.
-- **Lifecycle methods**: `sub startup` of a Mojolicious app, `register` of a plugin, Catalyst actions, `Plack` `call`/`to_app`, and `app->start` are not rooted. In f5 `MyApp::startup` is a dead finding (still so at 0.15.1). Moose `BUILD`/`DEMOLISH`/`_build_*` are rooted by `moose-lifecycle`.
+- **Lifecycle methods**: `sub startup` of a Mojolicious app, Catalyst's named actions, `Plack` `to_app`, and `app->start` are not rooted. In f5 `MyApp::startup` is a dead finding (still so at 0.15.1). Moose `BUILD`/`DEMOLISH`/`_build_*` are rooted by `moose-lifecycle`.
 - **Mojolicious hooks/helpers** `$app->hook(before_dispatch => sub {…})`, `$app->helper(name => sub {…})`: deliberately mint nothing (test `an_ordinary_callback_mints_no_handler`).
 - **Catalyst subroutine attributes** (`:Path`, `:Local`, `:Chained`, `:Args`): the plugin records no attributes (perl.rs:320), and the attribute syntax can fail to parse (f3 `l4.pl`). The `catalyst` gap prose claims `use parent -norequire, 'Catalyst::Controller'` records no import, so the controller is not seen. That claim is **stale**: the `perl-isa` record carries the path, and f5's `use base 'Catalyst::Controller'` was detected.
 - **PSGI**: `app.psgi` is not even parsed (unknown extension, f5/f6).

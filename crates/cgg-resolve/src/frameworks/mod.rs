@@ -32,6 +32,7 @@ pub mod channels;
 pub mod csharp_di;
 pub mod cypress;
 pub mod deploy;
+pub mod dotnet;
 mod go_types;
 pub mod graphql;
 pub mod haml;
@@ -192,6 +193,10 @@ pub fn detect_with_templates(
         .iter()
         .any(|r| r.language == "go" && !r.interfaces.is_empty())
         .then(|| crate::go_iface::GoMethodSets::build(graph, facts));
+    let cs_scope = active
+        .iter()
+        .any(|r| r.language == "csharp")
+        .then(|| dotnet::CsScope::build(facts));
     let mut entries: Vec<FrameworkEntry> = active
         .par_iter()
         .flat_map_iter(|rule| {
@@ -211,8 +216,12 @@ pub fn detect_with_templates(
                     &in_tree_imports,
                     &mock_names,
                     &decl_clients,
+                    cs_scope.as_ref(),
                     &mut entries,
                 );
+                if let Some(scope) = &cs_scope {
+                    dotnet::match_test_classes(graph, scope, rule, &mut entries);
+                }
                 if rules::attributes_need_module_container(&rule.id, &rule.language) {
                     keep_in_gating_modules(graph, facts, rule, &mut entries);
                 }
@@ -224,15 +233,28 @@ pub fn detect_with_templates(
                     facts,
                     bases,
                     rule,
+                    &|base, at| {
+                        accepts_base(rule, &evidence, &in_tree_imports, base, at)
+                            && !is_the_trees(cs_scope.as_ref(), rule, at, base)
+                    },
                     &evidence,
-                    &in_tree_imports,
                     &mut entries,
                 );
                 jvm::match_host_constructed(
                     graph,
                     bases,
                     rule,
-                    &|base, at| accepts_base(rule, &evidence, &in_tree_imports, base, at),
+                    &|base, at| {
+                        accepts_base(rule, &evidence, &in_tree_imports, base, at)
+                            && !is_the_trees(cs_scope.as_ref(), rule, at, base)
+                    },
+                    &mut entries,
+                );
+                dotnet::match_outside_overrides(
+                    graph,
+                    bases,
+                    rule,
+                    &evidence,
                     &mut entries,
                 );
                 if let Some(embeds) = &go_embeds {
@@ -565,6 +587,21 @@ impl Detection {
             // that can match a path is a cut of that path at a separator,
             // so the candidates are a map lookup per cut instead.
             let mut import_hits: HashSet<usize> = HashSet::new();
+            // A C# base written with its namespace names the framework with
+            // no `using`, as the base a `.razor` file gives its code-behind
+            // does (`cgg_lang::plugins::markup`).
+            if f.language == "csharp" {
+                for b in f.classes.iter().flat_map(|c| &c.base_types) {
+                    let b = b.split(['<', '(']).next().unwrap_or(b);
+                    for key in prefix_keys(b).filter(|k| k.len() < b.len()) {
+                        if let Some(ids) =
+                            prefix_index.get(&("csharp", Cow::Borrowed(key)))
+                        {
+                            import_hits.extend(ids.iter().copied());
+                        }
+                    }
+                }
+            }
             for imp in &f.imports {
                 let raw = imp.path.trim().trim_matches(|c| c == '"' || c == '\'');
                 // An import of the tree's own module is not a framework,
@@ -586,6 +623,11 @@ impl Detection {
                     }
                 }
                 let folded = import_folded(&f.language, raw);
+                let excluded = |i: &usize| {
+                    rules::detect_excludes(&all[*i].id, &all[*i].language)
+                        .iter()
+                        .any(|p| import_covers(&f.language, raw, p))
+                };
                 if let Some(package) = registry_package(&f.language, raw) {
                     for key in prefix_keys(&package) {
                         if let Some(ids) =
@@ -602,7 +644,8 @@ impl Detection {
                         prefix_index.get(&(f.language.as_str(), Cow::Borrowed(key)))
                     {
                         import_hits.extend(ids.iter().copied().filter(|i| {
-                            !in_tree || own_vocabulary.defines(head, &all[*i])
+                            (!in_tree || own_vocabulary.defines(head, &all[*i]))
+                                && !excluded(i)
                         }));
                     }
                 }
@@ -2184,11 +2227,17 @@ fn match_attributes(
     imports: &InTreeImports,
     mock_names: &HashMap<FileId, Vec<String>>,
     clients: &DeclarativeClients,
+    cs_scope: Option<&dotnet::CsScope<'_>>,
     out: &mut Vec<FrameworkEntry>,
 ) {
     if rule.attributes.is_empty() {
         return;
     }
+    let cs_scope = cs_scope.filter(|_| rule.language == "csharp");
+    let gated: Vec<String> = rules::gated_attributes(&rule.id, &rule.language)
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
     // Attributes that make a test case only in a test file or a class
     // deriving the rule's base (Spock's `string-named`).
     let need_test_class = rules::attributes_need_test_class(&rule.id, &rule.language);
@@ -2292,9 +2341,36 @@ fn match_attributes(
             if mocks.is_some_and(|m| is_mock_decorator(m, key)) {
                 continue;
             }
-            if !matches_ci_or_pattern(&rule.attributes, key)
-                && !matches_ci_or_pattern(&rule.attributes, verb)
-            {
+            let listed = matches_ci_or_pattern(&rule.attributes, key)
+                || matches_ci_or_pattern(&rule.attributes, verb);
+            if !listed && gated.is_empty() {
+                continue;
+            }
+            if let Some(scope) = cs_scope {
+                let names = |n: &str| {
+                    matches_ci_or_pattern(&rule.attributes, n)
+                        || matches_ci_or_pattern(&gated, n)
+                };
+                let counts = match scope.attribute(rule, node, verb, &names) {
+                    dotnet::Attribute::Own => false,
+                    dotnet::Attribute::Derived => true,
+                    dotnet::Attribute::Outside => {
+                        listed
+                            || names(verb)
+                                && (evidence.file_carries(
+                                    &rule.id,
+                                    &rule.language,
+                                    node.file,
+                                ) || rule
+                                    .detect
+                                    .iter()
+                                    .any(|p| import_covers(&rule.language, key, p)))
+                    }
+                };
+                if !counts {
+                    continue;
+                }
+            } else if !listed {
                 continue;
             }
             if folded_path.is_some()
@@ -4747,13 +4823,24 @@ fn accepts_base(
         || evidence.carries_for(rule, at, marker_head(base), imports)
 }
 
+/// Whether a C# base is a type the tree declares, not the framework's of
+/// that name ([`dotnet::CsScope::is_the_trees`]).
+fn is_the_trees(
+    scope: Option<&dotnet::CsScope<'_>>,
+    rule: &FrameworkRule,
+    at: FileId,
+    base: &str,
+) -> bool {
+    rule.language == "csharp" && scope.is_some_and(|s| s.is_the_trees(rule, at, base))
+}
+
 fn match_base_types(
     graph: &Graph,
     facts: &[FileFacts],
     idx: &BaseTypeIndex,
     rule: &FrameworkRule,
+    accept: &dyn Fn(&str, FileId) -> bool,
     evidence: &Detection,
-    imports: &InTreeImports,
     out: &mut Vec<FrameworkEntry>,
 ) {
     if rule.base_types.is_empty() || idx.bases.is_empty() {
@@ -4804,8 +4891,6 @@ fn match_base_types(
         // ObjectListView)`, and only three levels up does anything name
         // Django's `View`. Matching the immediate bases alone sees none
         // of a real application's class-based views.
-        let accept =
-            |base: &str, at: FileId| accepts_base(rule, evidence, imports, base, at);
         let context = crate::names::split_last_segment(&node.qualified_name)
             .map(|(o, _)| o)
             .unwrap_or("");
@@ -4820,7 +4905,7 @@ fn match_base_types(
                     by_owner,
                     &rule.base_types,
                     lexical,
-                    &accept,
+                    accept,
                 )
             });
         let Some(hit) = walk.clone() else {
@@ -5259,6 +5344,14 @@ fn match_methods(
         if !(callable_matches_methods(rule, node) || path_match()) {
             continue;
         }
+        if node.language == "go"
+            && !cgg_core::stdlib::go_result_matches(
+                &node.simple_name,
+                &node.signature_hint,
+            )
+        {
+            continue;
+        }
         if matched_only_with_arguments(rule, node)
             || rules::methods_take_an_argument(&rule.id, &rule.language)
                 .contains(&node.simple_name.as_str())
@@ -5562,7 +5655,12 @@ fn match_member_sources(
                 }) else {
                     continue;
                 };
-                let named = named_members(attr, src.named);
+                let mut named = named_members(attr, src.named);
+                if named.members.is_empty() && named.owner_type.is_some() {
+                    named
+                        .members
+                        .extend(src.type_members.iter().map(|m| (None, m.to_string())));
+                }
                 for (qual, member) in &named.members {
                     let owner = qual
                         .clone()
@@ -5600,30 +5698,38 @@ fn match_member_sources(
         for attr in &node.attributes {
             let key = attribute_key(attr);
             let verb = attribute_verb(attr);
-            let Some(src) = sources.iter().find(|s| {
+            let own_owner = crate::names::owner_from_qn(&node.qualified_name);
+            let mut wanted: Vec<(Option<String>, String)> = Vec::new();
+            // One attribute may name members in two ways (`DynamicData`'s
+            // rows by position, its display name by element).
+            for src in sources.iter().filter(|s| {
                 s.attribute.eq_ignore_ascii_case(key)
                     || s.attribute.eq_ignore_ascii_case(verb)
-            }) else {
-                continue;
-            };
-            let own_owner = crate::names::owner_from_qn(&node.qualified_name);
-            let named = named_members(attr, src.named);
-            let mut wanted: Vec<(Option<String>, String)> = Vec::new();
-            for (qual, member) in &named.members {
-                let owner = qual
-                    .clone()
-                    .or_else(|| named.owner_type.clone())
-                    .or_else(|| own_owner.map(str::to_string));
-                wanted.push((owner, member.clone()));
-            }
-            if named.members.is_empty() {
-                if let Some(t) = &named.owner_type {
-                    for m in src.type_members {
-                        wanted.push((Some(t.clone()), (*m).to_string()));
+            }) {
+                let named = named_members(attr, src.named);
+                for (qual, member) in &named.members {
+                    let owner = qual
+                        .clone()
+                        .or_else(|| {
+                            named
+                                .owner_type
+                                .clone()
+                                .filter(|_| !src.named_on_own_class())
+                        })
+                        .or_else(|| own_owner.map(str::to_string));
+                    wanted.push((owner, member.clone()));
+                }
+                if named.members.is_empty() {
+                    if let Some(t) = &named.owner_type {
+                        for m in src.type_members {
+                            wanted.push((Some(t.clone()), (*m).to_string()));
+                        }
+                    } else if src.default_self {
+                        wanted.push((
+                            own_owner.map(str::to_string),
+                            node.simple_name.clone(),
+                        ));
                     }
-                } else if src.default_self {
-                    wanted
-                        .push((own_owner.map(str::to_string), node.simple_name.clone()));
                 }
             }
             for (owner, member) in wanted {
@@ -6548,7 +6654,10 @@ fn match_registrars(
             } else {
                 r
             };
+            // A `/path` is not such a string but the route of the
+            // registration chained on the call (`r.With(mw).Get("/x", h)`).
             if !r.route.is_empty()
+                && !r.route.starts_with('/')
                 && eq_any_ci(
                     rules::registrars_refuse_routes(&rule.id, &rule.language),
                     verb,
@@ -6673,6 +6782,18 @@ fn match_registrars(
                 && rules::builder_verbs(&rule.id, &rule.language)
                     .iter()
                     .any(|b| b.eq_ignore_ascii_case(verb))
+            {
+                continue;
+            }
+            // `app.Map("/x", Branch)` over an `IApplicationBuilder` builds a
+            // branch of the pipeline: `Branch` serves nothing.
+            if is_value
+                && rule.language == "csharp"
+                && verb == "Map"
+                && index
+                    .by_simple(&r.name, f.file)
+                    .and_then(|id| graph.callables.get(&id))
+                    .is_some_and(|n| n.signature_hint.contains("IApplicationBuilder"))
             {
                 continue;
             }
@@ -7023,6 +7144,28 @@ fn match_registrars(
                 } else {
                     Vec::new()
                 };
+                // Of several projects' `Startup`, the one beside the call.
+                let constructs =
+                    rules::registrars_construct_types(&rule.id, &rule.language);
+                let beside = |m: &str| -> Option<CallableId> {
+                    if !constructs {
+                        return None;
+                    }
+                    let dir = |f: FileId| graph.files.get(&f)?.path.parent();
+                    let here = dir(f.file)?;
+                    let mut ids = index
+                        .by_owner_method
+                        .get(&(type_owner.clone(), m.to_string()))?
+                        .iter()
+                        .filter(|id| {
+                            graph
+                                .callables
+                                .get(*id)
+                                .is_some_and(|n| dir(n.file) == Some(here))
+                        });
+                    let one = ids.next()?;
+                    ids.next().is_none().then_some(*one)
+                };
                 let named = rule.methods.iter().map(String::as_str);
                 let named = named
                     .chain(constructed.iter().copied())
@@ -7033,6 +7176,7 @@ fn match_registrars(
                 {
                     let Some(target) = member
                         .or_else(|| index.by_owner_method(Some(&type_owner), m, f.file))
+                        .or_else(|| beside(m))
                         .or_else(|| {
                             // The package the object's type is written with.
                             let q = r.receiver_module.as_deref()?;
@@ -7085,6 +7229,30 @@ fn match_registrars(
                         file: f.file,
                         site_line: r.site_line,
                         node: rule.node,
+                    });
+                }
+                // The host builds the class it is handed.
+                if any
+                    && constructs
+                    && let Some(node) = index
+                        .by_owner_method(Some(&type_owner), &type_owner, f.file)
+                        .or_else(|| beside(&type_owner))
+                        .and_then(|t| graph.callables.get(&t))
+                {
+                    out.push(FrameworkEntry {
+                        framework: rule.id.clone(),
+                        kind: rule.kind,
+                        shape: EntryShape::BaseType,
+                        route: String::new(),
+                        target: node.id,
+                        target_name: node.qualified_name.clone(),
+                        evidence: format!(
+                            "`{}` handed to `{}`, which constructs it",
+                            r.name, r.context
+                        ),
+                        file: f.file,
+                        site_line: r.site_line,
+                        node: false,
                     });
                 }
                 if any || takes_type {

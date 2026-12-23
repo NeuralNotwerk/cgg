@@ -1128,6 +1128,34 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             }
         }
         cgg_lang::plugins::r::expand_source_dirs(&mut r_facts);
+        cgg_lang::plugins::r::settle_packages(&mut r_facts, &tree_files);
+    }
+    // Apex names are case-insensitive: each takes its declaration's
+    // spelling.
+    {
+        let mut apex_facts: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && fr.lang == "apex"
+                && let Some(facts) = fr.facts.as_mut()
+            {
+                apex_facts.push(facts);
+            }
+        }
+        cgg_lang::plugins::apex::settle_case(&mut apex_facts);
+    }
+    // The `dune` file above an OCaml file says which modules it sees.
+    {
+        let mut ocaml_facts: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && fr.lang == "ocaml"
+                && let Some(facts) = fr.facts.as_mut()
+            {
+                ocaml_facts.push(facts);
+            }
+        }
+        cgg_lang::plugins::ocaml::settle_units(&mut ocaml_facts, &tree_files);
     }
 
     // Cloudflare Workers RPC: a binding names the class its worker's
@@ -1350,6 +1378,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // references: drop them before they read as calls. A no-op unless
     // the run records reference sites.
     cgg_resolve::value_refs::prune(&mut all_facts);
+    // Operator and infix uses a function of the tree could answer take
+    // part in type propagation, and no other pass until they are linked.
+    cgg_resolve::kotlin_operators::admit(&mut all_facts);
     // Paren-less member sites (Scala `b.size`) that no parameterless
     // callable is named by are value reads, not calls.
     {
@@ -1357,6 +1388,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         cgg_resolve::value_refs::prune_paren_less(&mut all_facts);
     }
     let link_started = Instant::now();
+    // Rust: a dependency renamed in `Cargo.toml` goes by its own name.
+    cgg_resolve::rust_modules::settle_renamed_crates(&mut all_facts);
+    // `import a.b.Foo as Bar` (Kotlin, Groovy): `Bar` is read as `a.b.Foo`.
+    cgg_resolve::renames::settle_renamed_classes(&mut all_facts);
+    let kotlin_aliases = {
+        let _s = cgg_core::profile::span("resolve::kotlin-names");
+        cgg_resolve::kotlin_scope::settle_kotlin_names(&mut all_facts)
+    };
     // Dart, Scala, Swift: `let x = Db.shared()` is what `shared` returns.
     let swift_aliases = cgg_resolve::type_hints::swift_type_alias_index(&all_facts);
     cgg_resolve::member_types::settle_type_members(&mut all_facts, &swift_aliases);
@@ -1375,11 +1414,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .iter()
         .map(|((lang, name), v)| ((lang.as_str(), name.as_str()), v.as_str()))
         .collect();
+    cgg_lang::plugins::elixir::settle_uses(&mut all_facts);
     // Each class's in-tree bases, for the per-method field languages:
     // what a field's type inherits, and the fields a class inherits.
-    // `import a.b.Foo as Bar` (Kotlin, Groovy): `Bar` is read as `a.b.Foo`.
-    cgg_resolve::renames::settle_renamed_classes(&mut all_facts);
-    cgg_lang::plugins::elixir::settle_uses(&mut all_facts);
     let class_bases = cgg_resolve::type_hints::class_base_index(&all_facts);
     // Indexed once for the whole run, not once per receiver. The
     // lowercasing Strategy 4 needs depends only on this map, and doing
@@ -1410,7 +1447,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let macro_types =
         cgg_resolve::type_hints::resolve_macro_types(&macro_replacements, &field_types);
     let type_aliases = cgg_resolve::type_hints::type_alias_index(&all_facts);
-    let kotlin_aliases = cgg_resolve::type_hints::kotlin_type_alias_index(&all_facts);
+    let no_aliases = HashMap::new();
     // Untyped closures passed to a workspace function take their
     // parameter types from its declared callback type.
     cgg_resolve::type_hints::settle_closure_args(&mut all_facts);
@@ -1433,6 +1470,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         let _s = cgg_core::profile::span("resolve::ts-namespaces");
         cgg_resolve::ts_namespaces::settle(&mut all_facts);
     }
+    cgg_resolve::r_packages::settle(&mut all_facts);
+    cgg_resolve::julia_modules::settle(&mut all_facts);
+    cgg_resolve::ocaml_modules::settle(&mut all_facts);
     {
         // Per-file and independent: each call only mutates its own facts.
         let _s = cgg_core::profile::span("resolve::type-propagate");
@@ -1443,7 +1483,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 &field_types,
                 &macro_types,
                 match facts.language.as_str() {
-                    "kotlin" => &kotlin_aliases,
+                    "kotlin" => kotlin_aliases.get(&facts.file).unwrap_or(&no_aliases),
                     "swift" => &swift_aliases,
                     _ => &type_aliases,
                 },
@@ -1471,6 +1511,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             );
         });
     }
+    cgg_resolve::kotlin_operators::withdraw(&mut all_facts);
     // The names a call can be "known" by — defined somewhere in the tree,
     // so not an external call — per language family. A TypeScript
     // `@Input()` from `@angular/core` is not made in-tree by a Java record
@@ -1942,6 +1983,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     ffi_out
         .edges
         .extend(cgg_resolve::frameworks::aspnet::view_edges(
+            &graph, &all_facts,
+        ));
+    // Unity's `Invoke("M", t)` and `SendMessage("M")` to the methods named.
+    ffi_out
+        .edges
+        .extend(cgg_resolve::frameworks::dotnet::unity_message_edges(
             &graph, &all_facts,
         ));
     graph.edges.extend(ffi_out.edges);

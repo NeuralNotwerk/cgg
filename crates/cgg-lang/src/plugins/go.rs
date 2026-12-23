@@ -297,12 +297,24 @@ impl<'a> Walker<'a> {
         if !self
             .ctx
             .is_registrar_verb(super::registrar::last_segment(context))
+            || !super::registrar::mint_evidence_ok(
+                "go",
+                context,
+                self.source,
+                self.ctx.mint_evidence(),
+            )
         {
             return;
         }
         let Some(route) = super::registrar::is_registration_shape(node, self.source)
         else {
             return;
+        };
+        // `r.Match(methods, "/x", func(…) {…})`: the path comes second.
+        let route = if route.is_empty() {
+            super::registrar::path_argument(node, self.source).unwrap_or_default()
+        } else {
+            route
         };
         for closure in super::registrar::inline_closures(node) {
             let line = (closure.start_position().row as u32) + 1;
@@ -396,7 +408,7 @@ impl<'a> Walker<'a> {
                     .child_by_field_name("function")
                     .map(|f| self.text(f).to_string())
                     .unwrap_or_default();
-                if super::registrar::admits(&self.ctx, &callee) {
+                if super::registrar::admits_in(&self.ctx, &callee, self.source) {
                     return;
                 }
                 let mut c = node.walk();

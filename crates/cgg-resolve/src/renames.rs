@@ -88,49 +88,58 @@ pub fn settle_renamed_classes(all_facts: &mut [FileFacts]) {
         if renames.is_empty() {
             continue;
         }
-        let locals = crate::scope::FileLocals::build(f);
-        for r in &mut f.references {
-            // `new Bar(…)` calls the constructor `Foo`.
-            if r.typed_receiver
-                && r.name == r.receiver_hint
-                && let Some(path) = renames.get(&r.name)
-            {
-                r.name = path.rsplit('.').next().unwrap_or(path).to_string();
-            }
-            // A local or parameter of the name is a value, not the class.
-            if !r.receiver_hint.is_empty()
-                && !locals.shadows_receiver_head(r)
-                && let Some(ty) = renamed_type(&renames, &r.receiver_hint)
-            {
-                r.receiver_hint = ty;
-            }
+        rename_types(f, renames);
+    }
+}
+
+/// Write the class path for each name of `renames` the file uses as a
+/// type, and keep the table for the types read later from signatures.
+pub(crate) fn rename_types(f: &mut FileFacts, renames: HashMap<String, String>) {
+    if renames.is_empty() {
+        return;
+    }
+    let locals = crate::scope::FileLocals::build(f);
+    for r in &mut f.references {
+        // `new Bar(…)` calls the constructor `Foo`.
+        if r.typed_receiver
+            && r.name == r.receiver_hint
+            && let Some(path) = renames.get(&r.name)
+        {
+            r.name = path.rsplit('.').next().unwrap_or(path).to_string();
         }
-        for t in &mut f.local_types {
-            if let Some(ty) = renamed_type(&renames, &t.type_name) {
-                // A call's result (`Bar()`) is not a type.
-                if !t.type_name.ends_with(')') {
-                    t.type_name = ty;
-                }
-            }
+        // A local or parameter of the name is a value, not the class.
+        if !r.receiver_hint.is_empty()
+            && !locals.shadows_receiver_head(r)
+            && let Some(ty) = renamed_type(&renames, &r.receiver_hint)
+        {
+            r.receiver_hint = ty;
         }
-        for t in &mut f.field_types {
-            if let Some(ty) = renamed_type(&renames, &t.type_name) {
+    }
+    for t in &mut f.local_types {
+        if let Some(ty) = renamed_type(&renames, &t.type_name) {
+            // A call's result (`Bar()`) is not a type.
+            if !t.type_name.ends_with(')') {
                 t.type_name = ty;
             }
         }
-        for b in f
-            .definitions
-            .iter_mut()
-            .flat_map(|d| d.base_types.iter_mut())
-            .chain(f.classes.iter_mut().flat_map(|c| c.base_types.iter_mut()))
-        {
-            if let Some(ty) = renamed_type(&renames, b) {
-                *b = ty;
-            }
-        }
-        f.renamed_classes = renames.into_iter().collect();
-        f.renamed_classes.sort();
     }
+    for t in &mut f.field_types {
+        if let Some(ty) = renamed_type(&renames, &t.type_name) {
+            t.type_name = ty;
+        }
+    }
+    for b in f
+        .definitions
+        .iter_mut()
+        .flat_map(|d| d.base_types.iter_mut())
+        .chain(f.classes.iter_mut().flat_map(|c| c.base_types.iter_mut()))
+    {
+        if let Some(ty) = renamed_type(&renames, b) {
+            *b = ty;
+        }
+    }
+    f.renamed_classes.extend(renames);
+    f.renamed_classes.sort();
 }
 
 #[cfg(test)]
