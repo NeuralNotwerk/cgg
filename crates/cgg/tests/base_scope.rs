@@ -67,7 +67,7 @@ const CASES: &[Case] = &[
         outside: "ext.lib",
         inside: "t",
         reached: 4,
-        high: 2,
+        high: 3,
     },
     Case {
         lang: "groovy",
