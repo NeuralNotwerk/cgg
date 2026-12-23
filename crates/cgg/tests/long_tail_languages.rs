@@ -537,6 +537,8 @@ fn zig_generic_instances_are_typed() {
              \x20   };\n\
              }\n\
              pub fn Fwd(comptime T: type) type { return List(T); }\n\
+             pub fn make() !List(u8) { return .{}; }\n\
+             pub const Op = struct { pub fn only(_: *@This()) void {} };\n\
              pub fn Two(comptime T: type) type {\n\
              \x20   if (T == u8) return struct { pub fn go(_: *@This()) void {} };\n\
              \x20   return struct { pub fn go(_: *@This()) void {} };\n\
@@ -554,6 +556,9 @@ fn zig_generic_instances_are_typed() {
              fn alias_made() void { var l = Bytes.init(); l.append(1); }\n\
              fn local() void { const L = m.Fwd(u8); var l: L = .{}; l.append(1); }\n\
              fn param(x: u8, l: *m.List(u8)) void { l.append(x); }\n\
+             fn returned() void { const l = try m.make(); l.append(1); }\n\
+             fn chain() void { const l = nowhere(m.Fwd(u8)).get(1).last(); l.append(1); }\n\
+             fn created() void { const a = std.heap.init(); const l = a.create(Op); l.only(); }\n\
              fn two() void { var t = m.Two(u8){}; t.go(); }\n\
              fn outside() void { var l = std.ArrayList(u8).init(1); l.append(1); }\n\
              fn unknown() void { var l = nowhere(u8){}; l.append(1); }\n",
@@ -574,6 +579,7 @@ fn zig_generic_instances_are_typed() {
         "alias_made",
         "local",
         "param",
+        "returned",
     ]
     .iter()
     .map(|f| format!("{f} -> List.append high @m"))
@@ -585,6 +591,8 @@ fn zig_generic_instances_are_typed() {
         ["two -> Two.go medium @m", "two -> Two.go medium @m"]
     );
     assert!(to("List.Helper.append").is_empty(), "{:?}", r.edges);
+    // What `create(Op)` returns is not a type of the library's.
+    assert_eq!(to("Op.only"), ["created -> Op.only medium @m"]);
 }
 
 /// The entry point of a program is never dead, whatever the language

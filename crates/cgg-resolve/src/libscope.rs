@@ -2187,10 +2187,16 @@ impl<'a> LibIndex<'a> {
             return self.zig_member_call(file, &segs, &r.name, Some(r.site_byte), 0);
         }
         if let Some(open) = rh.find('(') {
-            if let Some(ty) =
-                zig_shape(rh).and_then(|e| self.zig_built(file, &e, Some(r.site_byte), 0))
+            let shape = zig_shape(rh);
+            if let Some(ty) = shape
+                .as_ref()
+                .and_then(|e| self.zig_built(file, e, Some(r.site_byte), 0))
             {
                 return self.zig_member_of(ty, &r.name, rh, 0);
+            }
+            // A chain is not what its first call builds.
+            if shape.is_some_and(|e| e.matches('(').count() > 1 || !e.ends_with(')')) {
+                return None;
             }
             return self.zig_generic_call(
                 file,
@@ -2750,6 +2756,9 @@ impl<'a> LibIndex<'a> {
             return self.zig_type(g, &segs, Some(at), Some(at), depth + 1);
         }
         let ret = self.zig_returns.get(f)?;
+        if ret.contains('(') {
+            return self.zig_built(g, ret, Some(at), depth + 1);
+        }
         let segs: Vec<String> = if ret == "@This" {
             vec!["@This()".to_string()]
         } else {
@@ -3424,7 +3433,11 @@ fn zig_return_type(sig: &str) -> Option<String> {
     let plain = !t.is_empty()
         && t.split('.')
             .all(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'));
-    (plain && !matches!(t, "void" | "type" | "bool" | "noreturn" | "anytype"))
+    // `!Tables(Elem)`: an instance of a type function.
+    if !plain {
+        return zig_shape(t).filter(|e| e.ends_with(')'));
+    }
+    (!matches!(t, "void" | "type" | "bool" | "noreturn" | "anytype"))
         .then(|| t.to_string())
 }
 
@@ -3455,6 +3468,10 @@ mod tests {
         );
         assert_eq!(zig_return_type("fn c() @This()").as_deref(), Some("@This"));
         assert_eq!(zig_return_type("fn d() void"), None);
+        assert_eq!(
+            zig_return_type("fn g(s: *Self) !m.List(u8, f(1))").as_deref(),
+            Some("m.List()")
+        );
         assert_eq!(zig_return_type("fn e() []const u8"), None);
         assert_eq!(zig_return_type("fn f(comptime T: type) type"), None);
     }

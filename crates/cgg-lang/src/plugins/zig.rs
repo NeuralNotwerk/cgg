@@ -155,6 +155,9 @@ enum PendingTy {
     Call {
         method: String,
         recv: Option<String>,
+        /// Its result is no type its receiver's says
+        /// ([`returns_its_argument`]).
+        opaque: bool,
     },
 }
 
@@ -190,10 +193,36 @@ fn peel_type(mut n: Node, src: &[u8]) -> Option<String> {
     None
 }
 
+/// `gpa.create(App)`, `prng.enum_uniform(Operation)`: a function (not a
+/// type function, nor an `init`) handed a type, which its result depends
+/// on.
+fn returns_its_argument(call: Node, src: &[u8]) -> bool {
+    let upper = |t: &str| {
+        t.rsplit('.')
+            .next()
+            .is_some_and(|l| l.starts_with(|c: char| c.is_ascii_uppercase()))
+    };
+    let Some(f) = call.child_by_field_name("function") else {
+        return false;
+    };
+    let name = f
+        .utf8_text(src)
+        .unwrap_or("")
+        .rsplit('.')
+        .next()
+        .unwrap_or("");
+    !upper(name)
+        && !name.starts_with("init")
+        && call
+            .named_children(&mut call.walk())
+            .filter(|a| a.id() != f.id())
+            .any(|a| peel_type(a, src).is_some_and(|t| upper(&t)))
+}
+
 /// The type a call builds, with the arguments dropped: `List(u8)` →
 /// `List()`, `m.List(u8).init(x)` → `m.List().init()`, behind the same
 /// pointers and optionals [`peel_type`] drops. `None` unless every part is
-/// a plain name.
+/// a plain name, or for a function [`returns_its_argument`].
 fn call_shape(mut n: Node, src: &[u8]) -> Option<String> {
     for _ in 0..8 {
         match n.kind() {
@@ -202,6 +231,9 @@ fn call_shape(mut n: Node, src: &[u8]) -> Option<String> {
             }
             "error_union_type" => n = n.child_by_field_name("ok")?,
             "call_expression" => {
+                if returns_its_argument(n, src) {
+                    return None;
+                }
                 let f = n.child_by_field_name("function")?;
                 if let Some(path) = peel_type(f, src) {
                     return Some(format!("{path}()"));
@@ -742,6 +774,7 @@ impl<'a> ZigWalker<'a> {
                     "identifier" => PendingTy::Call {
                         method: self.text(f).to_string(),
                         recv: None,
+                        opaque: false,
                     },
                     "field_expression" => {
                         let (Some(obj), Some(m)) = (
@@ -755,6 +788,7 @@ impl<'a> ZigWalker<'a> {
                             Some(recv) => PendingTy::Call {
                                 method: self.text(m).to_string(),
                                 recv: Some(recv),
+                                opaque: returns_its_argument(v, self.source),
                             },
                             // `List(u8).init()`.
                             None => match call_shape(v, self.source) {
@@ -874,6 +908,7 @@ impl<'a> ZigWalker<'a> {
             if let PendingTy::Call {
                 method,
                 recv: Some(r),
+                opaque: false,
             } = &p.ty
                 && let Some(t) = self.local_type(r, p.caller, p.at)
             {
@@ -883,6 +918,7 @@ impl<'a> ZigWalker<'a> {
                     PendingTy::Call {
                         method: method.clone(),
                         recv: Some(t.to_string()),
+                        opaque: false,
                     }
                 };
             }
@@ -897,7 +933,7 @@ impl<'a> ZigWalker<'a> {
                     let within = self.fns.get(p.caller).and_then(|f| f.container);
                     self.type_from(&t, within)
                 }
-                PendingTy::Call { method, recv } => {
+                PendingTy::Call { method, recv, .. } => {
                     let caller = p.caller;
                     let here = self.fns.get(caller).and_then(|f| f.container);
                     let target: Vec<Option<u32>> = match &recv {
