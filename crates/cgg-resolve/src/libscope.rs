@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use cgg_core::{
-    FileFacts, RefRecord,
+    FileFacts, ImportRecord, RefRecord,
     graph::Graph,
     ids::{CallableId, FileId},
 };
@@ -98,7 +98,7 @@ struct ScalaImports {
     wild: Vec<String>,
     /// Imports written in a block or a class body, by the span they are
     /// in scope in (`ImportRecord::scope`); not in `exact` or `wild`.
-    scoped: Vec<((u32, u32), String)>,
+    scoped: Vec<((u32, u32), ImportRecord)>,
 }
 
 impl ScalaImports {
@@ -118,8 +118,8 @@ impl ScalaImports {
             wild: self.wild.clone(),
             scoped: Vec::new(),
         };
-        for (_, path) in around {
-            scala_import(path, &mut im);
+        for (_, imp) in around {
+            scala_import(imp, &mut im);
         }
         std::borrow::Cow::Owned(im)
     }
@@ -201,6 +201,14 @@ pub(crate) struct LibIndex<'a> {
     dart_library_names: HashMap<String, Vec<FileId>>,
     /// File → the top-level callables it declares, by simple name.
     dart_top: HashMap<FileId, HashMap<&'a str, Vec<CallableId>>>,
+    /// File → the top-level types it declares.
+    dart_types: HashMap<FileId, HashSet<&'a str>>,
+    /// Every type name some Dart file of the tree declares.
+    dart_all_types: HashSet<&'a str>,
+    /// File → the type names it writes ([`FileFacts::written_types`]).
+    dart_written: HashMap<FileId, HashSet<&'a str>>,
+    /// Members `extension`s declare: called on a value of any type.
+    dart_extension_members: HashSet<&'a str>,
     /// File → every simple name any callable of it carries.
     dart_any: HashMap<FileId, HashSet<&'a str>>,
     paths: HashMap<FileId, &'a Path>,
@@ -251,6 +259,8 @@ pub(crate) struct LibIndex<'a> {
     scala_by_name: HashMap<&'a str, Vec<usize>>,
     /// Scala: file → its types, in source order.
     scala_file_types: HashMap<FileId, Vec<usize>>,
+    /// File → the type names it writes ([`FileFacts::written_types`]).
+    scala_written: HashMap<FileId, HashSet<&'a str>>,
     /// Scala: file → import table.
     scala_imports: HashMap<FileId, ScalaImports>,
     /// Scala: type → the callables declared directly in it, by name.
@@ -359,6 +369,17 @@ impl<'a> LibIndex<'a> {
         }
         for f in facts.iter().filter(|f| f.language == "dart") {
             ix.paths.insert(f.file, f.path.as_path());
+            let types = f.declared_types.iter().map(String::as_str);
+            ix.dart_all_types.extend(types.clone());
+            ix.dart_types.insert(f.file, types.collect());
+            ix.dart_written
+                .insert(f.file, f.written_types.iter().map(String::as_str).collect());
+            ix.dart_extension_members.extend(
+                f.definitions
+                    .iter()
+                    .filter(|d| d.qualified_name == d.simple_name)
+                    .map(|d| d.simple_name.as_str()),
+            );
             ix.dart_by_path.entry(normalize(&f.path)).or_insert(f.file);
             let mut df = DartFile::default();
             // Directives in source order; `show`/`hide` follow the
@@ -641,6 +662,84 @@ impl<'a> LibIndex<'a> {
         })
     }
 
+    /// Whether library `lib` provides the type `name`, itself or through
+    /// its exports; `None` when a file that may declare it is missing.
+    fn dart_provides_type(
+        &self,
+        lib: FileId,
+        name: &str,
+        seen: &mut HashSet<FileId>,
+    ) -> Option<bool> {
+        if !seen.insert(lib) {
+            return Some(false);
+        }
+        let declares = |f: &FileId| {
+            self.dart_types
+                .get(f)
+                .is_some_and(|types| types.contains(name))
+        };
+        if self.dart_library_files(lib).iter().any(declares) {
+            return Some(true);
+        }
+        let df = self.dart_files.get(&lib)?;
+        let missing_part = df
+            .parts
+            .iter()
+            .any(|p| !matches!(self.dart_target(lib, p), Target::File(_)));
+        let mut known = !missing_part;
+        for e in df.exports.iter().filter(|e| e.allows(name)) {
+            match self.target_of(lib, e) {
+                Target::File(t) => match self.dart_provides_type(t, name, seen) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => known = false,
+                },
+                Target::External(_) => {}
+                Target::Unknown => known = false,
+            }
+        }
+        known.then_some(false)
+    }
+
+    /// Where the type `name`, written in `file` without a prefix, comes from
+    /// when that is outside the tree although some file of the tree declares
+    /// a type of the name: no file of the library and no import provides it.
+    /// `None` when one does, or when a missing file might.
+    fn dart_outside_type(&self, file: FileId, name: &str) -> Option<String> {
+        if !self.dart_all_types.contains(name)
+            || !self.dart_written.get(&file)?.contains(name)
+        {
+            return None;
+        }
+        let lib = self.dart_library_of(file);
+        if self.dart_provides_type(lib, name, &mut HashSet::new())? {
+            return None;
+        }
+        let df = self.dart_files.get(&lib)?;
+        // A part whose library was not found.
+        if df.part_of.is_some() || df.part_of_library.is_some() {
+            return None;
+        }
+        let mut external = None;
+        for d in &df.imports {
+            if !d.prefix.is_empty() || !d.allows(name) {
+                continue;
+            }
+            match self.target_of(lib, d) {
+                Target::File(t) => {
+                    if self.dart_provides_type(t, name, &mut HashSet::new())? {
+                        return None;
+                    }
+                }
+                Target::External(u) => {
+                    external.get_or_insert(u);
+                }
+                Target::Unknown => return None,
+            }
+        }
+        Some(external.unwrap_or_else(|| "dart:core".to_string()))
+    }
+
     /// Library-scope resolution of one Dart call. `None`: not a call this
     /// scope can judge; the resolver's other steps apply.
     pub(crate) fn resolve_dart(
@@ -742,7 +841,12 @@ impl<'a> LibIndex<'a> {
         let prefixed: Vec<&Directive> =
             imports.iter().filter(|d| d.prefix == head).collect();
         if prefixed.is_empty() {
-            return None;
+            // A value of a type from outside the tree has none of the
+            // members a type of the tree with the same name declares.
+            return (!self.dart_extension_members.contains(r.name.as_str()))
+                .then(|| self.dart_outside_type(file, rh))
+                .flatten()
+                .map(Scoped::External);
         }
         let mut found: Vec<Vec<CallableId>> = Vec::new();
         let mut external: Option<String> = None;
@@ -823,11 +927,13 @@ impl<'a> LibIndex<'a> {
                     self.scala_by_name.entry(simple).or_default().push(i);
                 }
             }
+            self.scala_written
+                .insert(f.file, f.written_types.iter().map(String::as_str).collect());
             let mut im = ScalaImports::default();
             for imp in f.imports.iter().filter(|i| i.kind == "import") {
                 match imp.scope {
-                    Some(span) => im.scoped.push((span, imp.path.clone())),
-                    None => scala_import(&imp.path, &mut im),
+                    Some(span) => im.scoped.push((span, imp.clone())),
+                    None => scala_import(imp, &mut im),
                 }
             }
             self.scala_imports.insert(f.file, im);
@@ -858,6 +964,7 @@ impl<'a> LibIndex<'a> {
             .callables
             .values()
             .filter(|c| c.language == "scala")
+            .filter(|c| !c.attributes.iter().any(|a| a == cgg_core::NESTED_FN_ATTR))
             .collect();
         ids.sort_by_key(|c| (c.file, c.start_byte, c.id));
         for c in ids {
@@ -1152,12 +1259,17 @@ impl<'a> LibIndex<'a> {
         // import is around the site).
         let table = self.scala_imports.get(&file)?;
         if !table.exact.contains_key(head)
-            && !table.scoped.iter().any(|(_, p)| p.contains(head))
+            && !table
+                .scoped
+                .iter()
+                .any(|(_, i)| i.alias == head || i.path.contains(head))
         {
-            return None;
+            return self.scala_package_member(file, r, rh);
         }
         let im = table.at(r.site_byte);
-        let target = im.exact.get(head)?;
+        let Some(target) = im.exact.get(head) else {
+            return self.scala_package_member(file, r, rh);
+        };
         let here: &[usize] = self.scala_file_types.get(&file).map_or(&[], Vec::as_slice);
         if here
             .iter()
@@ -1189,6 +1301,12 @@ impl<'a> LibIndex<'a> {
         // A receiver typed from a value is the class; one written as a
         // name is the object (a companion's members are not the class's).
         let want_object = !r.typed_receiver;
+        // `new KK()` with `import a.{K => KK}` constructs a `K`.
+        let name = if r.name == rh {
+            target.rsplit('.').next().unwrap_or(target)
+        } else {
+            &r.name
+        };
         let mut preferred: Vec<CallableId> = Vec::new();
         let mut other: Vec<CallableId> = Vec::new();
         let mut guessed = false;
@@ -1198,7 +1316,7 @@ impl<'a> LibIndex<'a> {
         // a guess between them; a companion of the other kind is not.
         let (mut ptypes, mut otypes) = (0usize, 0usize);
         for &t in types {
-            let Some((cids, g)) = self.scala_member(t, &r.name) else {
+            let Some((cids, g)) = self.scala_member(t, name) else {
                 continue;
             };
             let is_object = self.scala_types[t].kind == "object";
@@ -1231,6 +1349,72 @@ impl<'a> LibIndex<'a> {
             // the caller narrows by arity.
             certain: !guessed && owners == 1,
             cids,
+        })
+    }
+
+    /// A member called through `name`, a type the calling file declares at
+    /// its top or names by its full path, else one of a package it
+    /// wildcard-imports, else one of its own package: visible without an import of its own, so a type of the
+    /// name in any other package is not meant. `None` where the file does
+    /// not write the name itself (a type read off another file's
+    /// declaration may be any package's), where it nests a type of the name
+    /// or two wildcard imports bring one, or where the type has no such
+    /// member.
+    fn scala_package_member(
+        &self,
+        file: FileId,
+        r: &RefRecord,
+        name: &str,
+    ) -> Option<Scoped> {
+        // `a.b.Foo` written in full names its type itself.
+        let in_full = name.contains('.');
+        if !in_full && !self.scala_written.get(&file)?.contains(name) {
+            return None;
+        }
+        let here = self.scala_file_types.get(&file)?;
+        let package = self.scala_types[*here.first()?].package;
+        let named =
+            |i: &&usize| self.scala_types[**i].path.rsplit('.').next() == Some(name);
+        let own: Vec<&str> = here
+            .iter()
+            .filter(named)
+            .map(|&i| self.scala_types[i].path)
+            .collect();
+        let im = self.scala_imports.get(&file)?.at(r.site_byte);
+        let typed = |p: &str| self.scala_by_fqn.get(&format!("{p}.{name}"));
+        let mut imported: Vec<&str> = im
+            .wild
+            .iter()
+            .map(String::as_str)
+            .filter(|w| typed(w).is_some())
+            .collect();
+        imported.sort_unstable();
+        imported.dedup();
+        let types = match imported.as_slice() {
+            _ if in_full => self.scala_by_fqn.get(name)?,
+            // Its own, declared at the top of the file, is meant anywhere.
+            _ if own.iter().any(|p| *p != name) => return None,
+            [] => typed(package)?,
+            _ if !own.is_empty() => typed(package)?,
+            [one] => typed(one)?,
+            _ => return None,
+        };
+        let want_object = !r.typed_receiver;
+        let kinds = [want_object, !want_object];
+        kinds.into_iter().find_map(|object| {
+            let found: Vec<(Vec<CallableId>, bool)> = types
+                .iter()
+                .filter(|&&t| (self.scala_types[t].kind == "object") == object)
+                .filter_map(|&t| self.scala_member(t, &r.name))
+                .collect();
+            // Copies of one type: which is meant is judged by distance.
+            match found.as_slice() {
+                [(cids, false)] => Some(Scoped::Bound {
+                    cids: cids.clone(),
+                    certain: true,
+                }),
+                _ => None,
+            }
         })
     }
 
@@ -2889,29 +3073,12 @@ enum ClassLookup {
     Unknown,
 }
 
-/// One Scala `import` (whitespace removed: `a.b.{X,Y=>Z}`, `a.b._`,
-/// `a.b.*`, `a.b.X`) into the file's table.
-fn scala_import(path: &str, im: &mut ScalaImports) {
-    let path = path.trim();
-    if let Some((prefix, sel)) = path.split_once(".{") {
-        for item in sel.trim_end_matches('}').split(',') {
-            let item = item.trim();
-            match item.split_once("=>") {
-                Some((_, "_")) => {}
-                Some((from, to)) => {
-                    im.exact.insert(
-                        to.trim().to_string(),
-                        format!("{prefix}.{}", from.trim()),
-                    );
-                }
-                None if item == "_" || item == "*" => im.wild.push(prefix.to_string()),
-                None if !item.is_empty() => {
-                    im.exact
-                        .insert(item.to_string(), format!("{prefix}.{item}"));
-                }
-                None => {}
-            }
-        }
+/// One Scala import (`a.b.X`, `a.b.X` as `Y`, `a.b._`, `a.b.*`) into the
+/// file's table.
+fn scala_import(imp: &ImportRecord, im: &mut ScalaImports) {
+    let path = imp.path.trim();
+    if !imp.alias.is_empty() {
+        im.exact.insert(imp.alias.clone(), path.to_string());
         return;
     }
     if let Some(prefix) = path.strip_suffix("._").or_else(|| path.strip_suffix(".*")) {

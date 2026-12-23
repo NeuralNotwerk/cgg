@@ -2784,6 +2784,25 @@ const HTTP_PHOENIX_CONN_TEST: &[HttpCall] = &[
     hc("options", HIs("OPTIONS"), 2, 3),
 ];
 
+/// Rails integration and request tests, and `Rack::Test`.
+const HTTP_RACK_TEST: &[HttpCall] = &[
+    hc("get", HIs("GET"), 1, 4),
+    hc("post", HIs("POST"), 1, 4),
+    hc("put", HIs("PUT"), 1, 4),
+    hc("patch", HIs("PATCH"), 1, 4),
+    hc("delete", HIs("DELETE"), 1, 4),
+    hc("head", HIs("HEAD"), 1, 4),
+];
+
+/// Rules whose routes also serve a format extension on the last segment
+/// (Rails' implicit `(.:format)`: `/users/1.json` is `/users/:id`).
+pub const HTTP_FORMAT_RULES: &[&str] = &["rails"];
+
+/// Rules whose annotations a client proxy interface carries too: an
+/// abstract method no class of the tree implements, on a type with no
+/// path of its own, is such a client's.
+pub const HTTP_PROXY_RULES: &[&str] = &["jakarta-rs"];
+
 const fn http(
     language: &'static str,
     detect: &'static [&'static str],
@@ -2905,6 +2924,13 @@ pub const HTTP_CLIENTS: &[HttpClient] = &[
         ],
         &["*"],
         HTTP_LOWER_VERBS,
+    ),
+    // Rails request and integration tests (`get "/users"`).
+    http(
+        "ruby",
+        &["*rails_helper", "*spec_helper", "*test_helper", "rack/test"],
+        &[""],
+        HTTP_RACK_TEST,
     ),
     // PHP: Guzzle, Symfony HttpClient, Laravel's `Http` facade, and the
     // Laravel / Symfony test clients (`$this->getJson('/api/x')`).
@@ -3312,6 +3338,53 @@ const CELERY_SIGNAL_DECORATORS: &[&str] = &[
     "*.after_setup_task_logger.connect",
     "user_preload_options.connect",
     "*.user_preload_options.connect",
+];
+
+/// The Catch2 and doctest macros whose block is a test case, with the
+/// prefixed spellings both libraries offer
+/// (`cgg_core::stdlib::C_FN_DEFINING_MACROS` names the callables).
+const CPP_TEST_CASE_MACROS: &[&str] = &[
+    "TEST_CASE",
+    "SCENARIO",
+    "SCENARIO_METHOD",
+    "CATCH_TEST_CASE",
+    "CATCH_SCENARIO",
+    "CATCH_TEST_CASE_METHOD",
+    "CATCH_TEST_CASE_PERSISTENT_FIXTURE",
+    "CATCH_TEMPLATE_TEST_CASE",
+    "CATCH_TEMPLATE_TEST_CASE_SIG",
+    "CATCH_TEMPLATE_TEST_CASE_METHOD",
+    "CATCH_TEMPLATE_TEST_CASE_METHOD_SIG",
+    "CATCH_TEMPLATE_PRODUCT_TEST_CASE",
+    "CATCH_TEMPLATE_PRODUCT_TEST_CASE_SIG",
+    "CATCH_TEMPLATE_PRODUCT_TEST_CASE_METHOD",
+    "CATCH_TEMPLATE_PRODUCT_TEST_CASE_METHOD_SIG",
+    "CATCH_TEMPLATE_LIST_TEST_CASE",
+    "CATCH_TEMPLATE_LIST_TEST_CASE_METHOD",
+    "DOCTEST_TEST_CASE",
+    "DOCTEST_SCENARIO",
+    "DOCTEST_TEST_CASE_FIXTURE",
+    "DOCTEST_TEST_CASE_TEMPLATE",
+    "DOCTEST_TEST_CASE_TEMPLATE_DEFINE",
+    "DOCTEST_SCENARIO_TEMPLATE",
+    "DOCTEST_SCENARIO_TEMPLATE_DEFINE",
+    "TEST_CASE_METHOD",
+    "TEST_CASE_PERSISTENT_FIXTURE",
+    "TEMPLATE_TEST_CASE",
+    "TEMPLATE_TEST_CASE_SIG",
+    "TEMPLATE_TEST_CASE_METHOD",
+    "TEMPLATE_TEST_CASE_METHOD_SIG",
+    "TEMPLATE_PRODUCT_TEST_CASE",
+    "TEMPLATE_PRODUCT_TEST_CASE_SIG",
+    "TEMPLATE_PRODUCT_TEST_CASE_METHOD",
+    "TEMPLATE_PRODUCT_TEST_CASE_METHOD_SIG",
+    "TEMPLATE_LIST_TEST_CASE",
+    "TEMPLATE_LIST_TEST_CASE_METHOD",
+    "TEST_CASE_FIXTURE",
+    "TEST_CASE_TEMPLATE",
+    "TEST_CASE_TEMPLATE_DEFINE",
+    "SCENARIO_TEMPLATE",
+    "SCENARIO_TEMPLATE_DEFINE",
 ];
 
 pub const SPECS: &[RuleSpec] = &[
@@ -6748,7 +6821,7 @@ pub const SPECS: &[RuleSpec] = &[
         attributes: NONE,
         registrars: &[
             "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "Any", "Handle",
-            "Use",
+            "Use", "NoRoute", "NoMethod", "Match", "Group",
         ],
         base_types: NONE,
         methods: NONE,
@@ -6767,8 +6840,22 @@ pub const SPECS: &[RuleSpec] = &[
         detect_calls: NONE,
         attributes: NONE,
         registrars: &[
-            "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "Any", "Add",
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE",
+            "PATCH",
+            "HEAD",
+            "OPTIONS",
+            "Any",
+            "Add",
             "Use",
+            "CONNECT",
+            "TRACE",
+            "RouteNotFound",
+            "Match",
+            "Pre",
+            "Group",
         ],
         base_types: NONE,
         methods: NONE,
@@ -6788,7 +6875,7 @@ pub const SPECS: &[RuleSpec] = &[
         attributes: NONE,
         registrars: &[
             "Get", "Post", "Put", "Delete", "Patch", "Head", "Options", "All", "Add",
-            "Use",
+            "Use", "Connect", "Trace", "Group",
         ],
         base_types: NONE,
         methods: NONE,
@@ -6849,6 +6936,11 @@ pub const SPECS: &[RuleSpec] = &[
             "HandleFunc",
             "Method",
             "MethodFunc",
+            "Connect",
+            "Trace",
+            "NotFound",
+            "MethodNotAllowed",
+            "With",
             "Use",
         ],
         base_types: NONE,
@@ -6897,9 +6989,17 @@ pub const SPECS: &[RuleSpec] = &[
         attributes: NONE,
         registrars: &[
             "RegisterWorkflow",
+            "RegisterWorkflowWithOptions",
             "RegisterActivity",
+            "RegisterActivityWithOptions",
             "ExecuteWorkflow",
+            "ExecuteChildWorkflow",
             "ExecuteActivity",
+            "ExecuteLocalActivity",
+            "SetQueryHandler",
+            "SetQueryHandlerWithOptions",
+            "SetUpdateHandler",
+            "SetUpdateHandlerWithOptions",
         ],
         base_types: NONE,
         methods: NONE,
@@ -7092,6 +7192,8 @@ pub const SPECS: &[RuleSpec] = &[
         detect: &[
             "Symfony\\Component\\Routing\\Attribute\\Route",
             "Symfony\\Component\\Routing\\Annotation\\Route",
+            "Sensio\\Bundle\\FrameworkExtraBundle\\Configuration",
+            "FOS\\RestBundle\\Controller\\Annotations",
             "Symfony\\Bundle",
             "Symfony\\Component\\HttpFoundation",
         ],
@@ -7144,6 +7246,8 @@ pub const SPECS: &[RuleSpec] = &[
             "add_filter",
             "register_rest_route",
             "add_shortcode",
+            "add_menu_page",
+            "register_block_type",
         ],
         attributes: NONE,
         registrars: &[
@@ -7151,11 +7255,402 @@ pub const SPECS: &[RuleSpec] = &[
             "add_filter",
             "register_rest_route",
             "add_shortcode",
+            // Each takes its callback in a fixed place
+            // (`PHP_CALLBACK_SLOTS`).
+            "add_menu_page",
+            "add_submenu_page",
+            "add_options_page",
+            "add_management_page",
+            "add_theme_page",
+            "add_plugins_page",
+            "add_users_page",
+            "add_dashboard_page",
+            "add_posts_page",
+            "add_media_page",
+            "add_links_page",
+            "add_pages_page",
+            "add_comments_page",
+            "add_meta_box",
+            "add_settings_section",
+            "add_settings_field",
+            "register_setting",
+            "wp_add_dashboard_widget",
+            "wp_register_sidebar_widget",
+            "register_block_type",
+            "register_block_type_from_metadata",
+            "register_meta",
+            "register_post_meta",
+            "register_term_meta",
             "register_activation_hook",
+            "register_deactivation_hook",
+            "register_uninstall_hook",
         ],
         base_types: NONE,
         methods: NONE,
         string_targets: true,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // A widget class: WordPress calls `widget`, `form` and `update`
+        // through `WP_Widget`'s own callbacks once `register_widget` has
+        // constructed it.
+        id: "wordpress-widget",
+        language: "php",
+        kind: TrustKind::Ui,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: &["register_widget"],
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["WP_Widget"],
+        methods: &["widget", "form", "update"],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Form types, type extensions, transformers and mappers, which the
+        // form factory builds and calls. The bases are written in full: an
+        // `AbstractType` of another namespace is not one.
+        id: "symfony-form",
+        language: "php",
+        kind: TrustKind::Lifecycle,
+        detect: &["Symfony\\Component\\Form"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "Symfony\\Component\\Form\\AbstractType",
+            "Symfony\\Component\\Form\\AbstractTypeExtension",
+            "Symfony\\Component\\Form\\FormTypeInterface",
+            "Symfony\\Component\\Form\\FormTypeExtensionInterface",
+            "Symfony\\Component\\Form\\DataTransformerInterface",
+            "Symfony\\Component\\Form\\DataMapperInterface",
+        ],
+        methods: &[
+            "buildForm",
+            "buildView",
+            "finishView",
+            "configureOptions",
+            "getBlockPrefix",
+            "getParent",
+            "getExtendedTypes",
+            "transform",
+            "reverseTransform",
+            "mapDataToForms",
+            "mapFormsToData",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Voters, authenticators, user providers and the firewall's handlers,
+        // called while a request is authenticated or authorized.
+        id: "symfony-security",
+        language: "php",
+        kind: TrustKind::Lifecycle,
+        detect: &["Symfony\\Component\\Security"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "Symfony\\Component\\Security\\Core\\Authorization\\Voter\\Voter",
+            "Symfony\\Component\\Security\\Core\\Authorization\\Voter\\VoterInterface",
+            "Symfony\\Component\\Security\\Core\\Authorization\\Voter\\CacheableVoterInterface",
+            "Symfony\\Component\\Security\\Core\\User\\UserProviderInterface",
+            "Symfony\\Component\\Security\\Core\\User\\UserCheckerInterface",
+            "Symfony\\Component\\Security\\Core\\User\\PasswordUpgraderInterface",
+            "Symfony\\Component\\Security\\Http\\Authenticator\\AuthenticatorInterface",
+            "Symfony\\Component\\Security\\Http\\Authenticator\\AbstractAuthenticator",
+            "Symfony\\Component\\Security\\Http\\Authenticator\\AbstractLoginFormAuthenticator",
+            "Symfony\\Component\\Security\\Http\\EntryPoint\\AuthenticationEntryPointInterface",
+            "Symfony\\Component\\Security\\Http\\Authentication\\AuthenticationSuccessHandlerInterface",
+            "Symfony\\Component\\Security\\Http\\Authentication\\AuthenticationFailureHandlerInterface",
+            "Symfony\\Component\\Security\\Http\\Authorization\\AccessDeniedHandlerInterface",
+            "Symfony\\Component\\Security\\Http\\AccessToken\\AccessTokenHandlerInterface",
+        ],
+        methods: &[
+            "vote",
+            "supports",
+            "supportsAttribute",
+            "supportsType",
+            "voteOnAttribute",
+            "refreshUser",
+            "supportsClass",
+            "loadUserByIdentifier",
+            "checkPreAuth",
+            "checkPostAuth",
+            "upgradePassword",
+            "authenticate",
+            "createToken",
+            "onAuthenticationSuccess",
+            "onAuthenticationFailure",
+            "getLoginUrl",
+            "isInteractive",
+            "start",
+            "handle",
+            "getUserBadgeFrom",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // What the kernel calls while it builds the container and serves a
+        // request: extensions, compiler passes, bundles, configuration trees,
+        // cache warmers, argument resolvers, event subscribers and constraint
+        // validators. The handlers a subscriber's list names are not read.
+        id: "symfony-kernel",
+        language: "php",
+        kind: TrustKind::Lifecycle,
+        detect: &[
+            "Symfony\\Component\\DependencyInjection",
+            "Symfony\\Component\\HttpKernel",
+            "Symfony\\Component\\EventDispatcher",
+            "Symfony\\Component\\Validator",
+            "Symfony\\Component\\Config\\Definition",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "Symfony\\Component\\DependencyInjection\\Extension\\Extension",
+            "Symfony\\Component\\DependencyInjection\\Extension\\ExtensionInterface",
+            "Symfony\\Component\\DependencyInjection\\Extension\\PrependExtensionInterface",
+            "Symfony\\Component\\DependencyInjection\\Compiler\\CompilerPassInterface",
+            "Symfony\\Component\\HttpKernel\\DependencyInjection\\Extension",
+            "Symfony\\Component\\HttpKernel\\DependencyInjection\\ConfigurableExtension",
+            "Symfony\\Component\\HttpKernel\\Bundle\\Bundle",
+            "Symfony\\Component\\HttpKernel\\Bundle\\AbstractBundle",
+            "Symfony\\Component\\HttpKernel\\CacheWarmer\\CacheWarmerInterface",
+            "Symfony\\Component\\HttpKernel\\CacheWarmer\\WarmableInterface",
+            "Symfony\\Component\\HttpKernel\\CacheClearer\\CacheClearerInterface",
+            "Symfony\\Component\\HttpKernel\\Controller\\ValueResolverInterface",
+            "Symfony\\Component\\EventDispatcher\\EventSubscriberInterface",
+            "Symfony\\Component\\Config\\Definition\\ConfigurationInterface",
+            "Symfony\\Component\\Validator\\ConstraintValidator",
+            "Symfony\\Component\\Validator\\ConstraintValidatorInterface",
+        ],
+        methods: &[
+            "load",
+            "loadInternal",
+            "loadExtension",
+            "prepend",
+            "prependExtension",
+            "getAlias",
+            "getConfiguration",
+            "getConfigTreeBuilder",
+            "getContainerExtension",
+            "process",
+            "build",
+            "boot",
+            "shutdown",
+            "configure",
+            "warmUp",
+            "isOptional",
+            "clear",
+            "resolve",
+            "getSubscribedEvents",
+            "initialize",
+            "validate",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // A queued job or listener: the worker calls `handle` (or `__invoke`,
+        // `Bus\Dispatcher`) on what it takes off the queue.
+        id: "laravel-queue",
+        language: "php",
+        kind: TrustKind::Queue,
+        detect: &["Illuminate\\Contracts\\Queue\\ShouldQueue"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["Illuminate\\Contracts\\Queue\\ShouldQueue"],
+        methods: &["handle", "__invoke"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // What the queue asks of a queued class through `method_exists`.
+        // `tags` is Horizon's.
+        id: "laravel-queue-hooks",
+        language: "php",
+        kind: TrustKind::Lifecycle,
+        detect: &["Illuminate\\Contracts\\Queue\\ShouldQueue"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["Illuminate\\Contracts\\Queue\\ShouldQueue"],
+        methods: &[
+            "failed",
+            "middleware",
+            "backoff",
+            "retryUntil",
+            "tries",
+            "uniqueId",
+            "uniqueFor",
+            "uniqueVia",
+            "displayName",
+            "tags",
+            "viaConnection",
+            "viaQueue",
+            "withDelay",
+            "shouldQueue",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // The hooks Eloquent calls on a model. Relations, scopes and accessors
+        // are reached through a property or a builder call that cgg does not
+        // read, and an unused one is as dead as any method: they stay listed.
+        id: "laravel-model",
+        language: "php",
+        kind: TrustKind::Lifecycle,
+        detect: &[
+            "Illuminate\\Database\\Eloquent",
+            "Illuminate\\Foundation\\Auth\\User",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "Illuminate\\Database\\Eloquent\\Model",
+            "Illuminate\\Database\\Eloquent\\Relations\\Pivot",
+            "Illuminate\\Database\\Eloquent\\Relations\\MorphPivot",
+            "Illuminate\\Foundation\\Auth\\User",
+        ],
+        methods: &[
+            "boot",
+            "booting",
+            "booted",
+            "casts",
+            "newFactory",
+            "newCollection",
+            "newEloquentBuilder",
+            "newBaseQueryBuilder",
+            "newPivot",
+            "newUniqueId",
+            "uniqueIds",
+            "prunable",
+            "pruning",
+            "serializeDate",
+            "getRouteKeyName",
+            "resolveRouteBinding",
+            "resolveChildRouteBinding",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // A model factory: `Factory::make` and `create` call these.
+        id: "laravel-factory",
+        language: "php",
+        kind: TrustKind::Lifecycle,
+        detect: &["Illuminate\\Database\\Eloquent\\Factories"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["Illuminate\\Database\\Eloquent\\Factories\\Factory"],
+        methods: &["definition", "configure", "modelName"],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // An API resource: the framework serializes the response through these.
+        id: "laravel-resource",
+        language: "php",
+        kind: TrustKind::Lifecycle,
+        detect: &["Illuminate\\Http\\Resources"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "Illuminate\\Http\\Resources\\Json\\JsonResource",
+            "Illuminate\\Http\\Resources\\Json\\ResourceCollection",
+            "Illuminate\\Http\\Resources\\JsonApi\\JsonApiResource",
+        ],
+        methods: &[
+            "toArray",
+            "with",
+            "withResponse",
+            "jsonOptions",
+            "paginationInformation",
+            "toAttributes",
+            "toRelationships",
+            "toLinks",
+            "toMeta",
+            "toId",
+            "toType",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Step definitions, hooks and transformations of a Behat context, by
+        // attribute or by docblock (`BEHAT_DOCBLOCK_TAGS`).
+        id: "behat",
+        language: "php",
+        kind: TrustKind::Test,
+        detect: &["Behat"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &[
+            "Given",
+            "When",
+            "Then",
+            "Transform",
+            "BeforeSuite",
+            "AfterSuite",
+            "BeforeFeature",
+            "AfterFeature",
+            "BeforeScenario",
+            "AfterScenario",
+            "BeforeStep",
+            "AfterStep",
+        ],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
         node: true,
         gap: "",
         observer_types: NONE,
@@ -7294,11 +7789,121 @@ pub const SPECS: &[RuleSpec] = &[
             "MapPatch",
             "MapMethods",
             "MapGroup",
+            "MapFallback",
+            // Any mapper's verb: with a path, in a file importing ASP.NET.
+            "Map",
         ],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // MVC, Razor Pages and Web API filters: the request pipeline builds one
+    // per registration and calls its stage methods around an action.
+    RuleSpec {
+        id: "aspnet-filters",
+        language: "csharp",
+        kind: TrustKind::Network,
+        detect: &[
+            "Microsoft.AspNetCore.Mvc",
+            "System.Web.Mvc",
+            "System.Web.Http",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "IActionFilter",
+            "IAsyncActionFilter",
+            "IAuthorizationFilter",
+            "IAsyncAuthorizationFilter",
+            "IResourceFilter",
+            "IAsyncResourceFilter",
+            "IResultFilter",
+            "IAsyncResultFilter",
+            "IAlwaysRunResultFilter",
+            "IAsyncAlwaysRunResultFilter",
+            "IExceptionFilter",
+            "IAsyncExceptionFilter",
+            "IPageFilter",
+            "IAsyncPageFilter",
+            "IFilterFactory",
+            "ActionFilterAttribute",
+            "ResultFilterAttribute",
+            "ExceptionFilterAttribute",
+            "AuthorizationFilterAttribute",
+            "AuthorizeAttribute",
+            "HandleErrorAttribute",
+        ],
+        methods: &[
+            "OnActionExecuting",
+            "OnActionExecuted",
+            "OnActionExecutionAsync",
+            "OnActionExecutingAsync",
+            "OnActionExecutedAsync",
+            "OnAuthorization",
+            "OnAuthorizationAsync",
+            "OnResourceExecuting",
+            "OnResourceExecuted",
+            "OnResourceExecutionAsync",
+            "OnResultExecuting",
+            "OnResultExecuted",
+            "OnResultExecutionAsync",
+            "OnException",
+            "OnExceptionAsync",
+            "OnPageHandlerSelected",
+            "OnPageHandlerExecuting",
+            "OnPageHandlerExecuted",
+            "OnPageHandlerSelectionAsync",
+            "OnPageHandlerExecutionAsync",
+            "CreateInstance",
+        ],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Middleware (`IMiddleware`, and by convention any class handed to
+    // `UseMiddleware<T>()`), endpoint filters and view components: ASP.NET
+    // builds one and calls its `Invoke`/`InvokeAsync`.
+    RuleSpec {
+        id: "aspnet-middleware",
+        language: "csharp",
+        kind: TrustKind::Network,
+        detect: &["Microsoft.AspNetCore"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["UseMiddleware"],
+        base_types: &["IMiddleware", "IEndpointFilter", "ViewComponent"],
+        methods: &["Invoke", "InvokeAsync"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // The class `UseStartup<T>()` names: the host builds it and calls its
+    // `Configure…` methods by name (`rules::constructed_methods`), the
+    // per-environment ones too.
+    RuleSpec {
+        id: "aspnet-startup",
+        language: "csharp",
+        kind: TrustKind::Lifecycle,
+        detect: &["Microsoft.AspNetCore"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["UseStartup"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
         gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
@@ -7317,8 +7922,20 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         attributes: NONE,
         registrars: NONE,
-        base_types: &["BackgroundService", "IHostedService"],
-        methods: &["ExecuteAsync", "StartAsync", "StopAsync"],
+        base_types: &[
+            "BackgroundService",
+            "IHostedService",
+            "IHostedLifecycleService",
+        ],
+        methods: &[
+            "ExecuteAsync",
+            "StartAsync",
+            "StopAsync",
+            "StartingAsync",
+            "StartedAsync",
+            "StoppingAsync",
+            "StoppedAsync",
+        ],
         string_targets: false,
         node: false,
         gap: "",
@@ -7458,6 +8075,87 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // `#[launch] fn rocket() -> _`: the macro writes the `main` that
+    // calls it.
+    RuleSpec {
+        id: "rocket-launch",
+        language: "rust",
+        kind: TrustKind::Lifecycle,
+        detect: &["rocket"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["launch"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Rocket's fairings, called around the server's life and each
+    // request, and the guards it builds a handler's arguments with.
+    RuleSpec {
+        id: "rocket-fairing",
+        language: "rust",
+        kind: TrustKind::Lifecycle,
+        detect: &["rocket"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["Fairing"],
+        methods: &[
+            "info",
+            "on_ignite",
+            "on_liftoff",
+            "on_request",
+            "on_response",
+            "on_shutdown",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "rocket-guards",
+        language: "rust",
+        kind: TrustKind::Lifecycle,
+        detect: &["rocket"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "FromRequest",
+            "FromData",
+            "FromParam",
+            "FromSegments",
+            "FromForm",
+            "FromFormField",
+        ],
+        methods: &[
+            "from_request",
+            "from_data",
+            "from_param",
+            "from_segments",
+            "from_value",
+            "init",
+            "push_value",
+            "push_data",
+            "push_error",
+            "finalize",
+            "default",
+        ],
+        string_targets: false,
+        node: false,
         gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
@@ -7921,7 +8619,15 @@ pub const SPECS: &[RuleSpec] = &[
             "napi",
             "pyfunction",
             "pymethods",
+            "pymodule",
+            "pymodule_init",
             "uniffi::export",
+            "neon::export",
+            "neon::main",
+            // The compiler loads a proc-macro crate and calls these.
+            "proc_macro",
+            "proc_macro_derive",
+            "proc_macro_attribute",
         ],
         registrars: NONE,
         base_types: NONE,
@@ -7929,6 +8635,61 @@ pub const SPECS: &[RuleSpec] = &[
         string_targets: false,
         // The symbol name is the identity the host calls it by, so it is
         // worth a node — this is the boundary a reader wants to filter.
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // rustler: `#[rustler::nif]` functions are the Elixir module's.
+    RuleSpec {
+        id: "rustler",
+        language: "rust",
+        kind: TrustKind::Ffi,
+        detect: &["rustler"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["nif"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // mlua: `#[mlua::lua_module]` is the `luaopen_*` symbol `require` calls.
+    RuleSpec {
+        id: "mlua",
+        language: "rust",
+        kind: TrustKind::Ffi,
+        detect: &["mlua"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["lua_module"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // The `ctor` crate: run by the loader before and after `main`.
+    RuleSpec {
+        id: "ctor",
+        language: "rust",
+        kind: TrustKind::Lifecycle,
+        // `use other::ctor` is another crate's macro.
+        detect: &["ctor::ctor", "ctor::dtor", "dtor::dtor"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["ctor", "dtor"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
         node: true,
         gap: "",
         observer_types: NONE,
@@ -10020,7 +10781,7 @@ pub const SPECS: &[RuleSpec] = &[
         id: "xunit",
         language: "csharp",
         kind: TrustKind::Test,
-        detect: &["Xunit"],
+        detect: &["Xunit", "Avalonia.Headless.XUnit"],
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: &["Fact", "Theory"],
@@ -10029,7 +10790,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg enters `[Fact]` and `[Theory]` methods; the `[MemberData]`/`[ClassData]` providers they name are rooted by the companion `xunit-data` rule. Not entered: the rest of what the runner calls around a test — the test class constructor (once per test), the `IClassFixture<T>`/`ICollectionFixture<T>` fixture types it instantiates, and `IAsyncLifetime.InitializeAsync`/`DisposeAsync`.",
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -10037,7 +10798,12 @@ pub const SPECS: &[RuleSpec] = &[
         id: "nunit",
         language: "csharp",
         kind: TrustKind::Test,
-        detect: &["NUnit.Framework", "NUnitLite"],
+        detect: &[
+            "NUnit.Framework",
+            "NUnitLite",
+            "UnityEngine.TestTools",
+            "Avalonia.Headless.NUnit",
+        ],
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
@@ -10046,7 +10812,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for NUnit; the runner invokes the members of a [TestFixture] class directly. [Test] is root-marked by cgg's dead-code root pass, and the companion `nunit-runner` rule roots [TestCase], [TestCaseSource], [Theory] and the fixture hooks [SetUp], [TearDown], [OneTimeSetUp], [OneTimeTearDown], plus the member a [TestCaseSource] names by STRING or nameof. Not covered: [ValueSource] on a parameter (parameter attributes are not recorded) and the whole [SetUpFixture] class. Treat those as roots, not as dead code.",
+        gap: "cgg has no entry rules for NUnit; the runner invokes the members of a [TestFixture] class directly. [Test] is root-marked by cgg's dead-code root pass, and the companion `nunit-runner` rule roots [TestCase], [TestCaseSource], [Theory] and the fixture hooks [SetUp], [TearDown], [OneTimeSetUp], [OneTimeTearDown], the Unity and Avalonia forms ([UnityTest], [AvaloniaTest]), the constructors of the classes holding them, plus the member a [TestCaseSource], [TestFixtureSource] or [DatapointSource] makes a data source. Not covered: [ValueSource] on a parameter (parameter attributes are not recorded) and the whole [SetUpFixture] class. Treat those as roots, not as dead code.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -10056,7 +10822,11 @@ pub const SPECS: &[RuleSpec] = &[
         id: "nunit-runner",
         language: "csharp",
         kind: TrustKind::Test,
-        detect: &["NUnit.Framework"],
+        detect: &[
+            "NUnit.Framework",
+            "UnityEngine.TestTools",
+            "Avalonia.Headless.NUnit",
+        ],
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: &[
@@ -10068,6 +10838,8 @@ pub const SPECS: &[RuleSpec] = &[
             "TearDown",
             "OneTimeSetUp",
             "OneTimeTearDown",
+            "DatapointSource",
+            "Datapoints",
         ],
         registrars: NONE,
         base_types: NONE,
@@ -10092,6 +10864,25 @@ pub const SPECS: &[RuleSpec] = &[
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // `IAsyncLifetime` on a test class or a fixture: the xUnit runner calls
+    // it around the tests.
+    RuleSpec {
+        id: "xunit-lifetime",
+        language: "csharp",
+        kind: TrustKind::Test,
+        detect: &["Xunit"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["IAsyncLifetime"],
+        methods: &["InitializeAsync", "DisposeAsync"],
         string_targets: false,
         node: true,
         gap: "",
@@ -10188,7 +10979,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for tonic; a service impl block carries #[tonic::async_trait] and implements a trait that tonic-build generated from a .proto file at compile time, so cgg never sees the trait and every method in that impl looks unreferenced. Find `Server::builder().add_service(FooServer::new(MyFoo))` in main, then treat every method of each impl it names as a gRPC entry point. A bare tonic import does NOT imply a server — tonic is also the transport for OTLP exporters and for generated clients, neither of which contributes entries.",
+        gap: "cgg enters the methods of an `#[async_trait]` impl block as gRPC handlers when the file uses tonic and the method takes a `Request<…>` and returns a `Response<…>`; none was found. A bare tonic import does NOT imply a server — tonic is also the transport for OTLP exporters and for generated clients, neither of which contributes entries. If the tree serves gRPC, find `Server::builder().add_service(FooServer::new(MyFoo))` and treat every method of the service trait each such type implements as an entry point.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -10992,6 +11783,25 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // A Mojolicious plugin: `$app->plugin('Name')` loads the package and
+    // calls its `register`.
+    RuleSpec {
+        id: "mojolicious-plugin",
+        language: "perl",
+        kind: TrustKind::Lifecycle,
+        detect: &["Mojolicious::Plugin"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["Mojolicious::Plugin"],
+        methods: &["register"],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "dancer2",
         language: "perl",
@@ -11018,11 +11828,12 @@ pub const SPECS: &[RuleSpec] = &[
         detect_calls: NONE,
         attributes: NONE,
         registrars: NONE,
-        base_types: NONE,
-        methods: NONE,
+        // The per-controller actions Catalyst runs around every request.
+        base_types: &["Catalyst::Controller"],
+        methods: &["begin", "auto", "end"],
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Catalyst. Actions are ordinary named subs in `lib/MyApp/Controller/*.pm` distinguished only by Perl subroutine attributes -- `:Local`, `:Global`, `:Path('/x')`, `:Chained('/')`, `:PathPart`, `:Args(0)`, `:Private`, `:Regex`, `:ActionClass` -- and cgg's Perl plugin does not extract subroutine attributes at all (it hardcodes an empty attribute list), so those subs sit in the graph as ordinary callables with nothing marking them reachable from the web. Detection is also thin: only the app class that writes `use Catalyst` or `use Catalyst::Runtime` is seen, because a controller's `use base 'Catalyst::Controller'` records the import as `base` and `use parent -norequire, 'Catalyst::Controller'` records no import at all. Read every `sub` in lib/*/Controller/ together with its attribute list by hand.",
+        gap: "cgg enters only the `begin`, `auto` and `end` actions of a Catalyst controller. The others are ordinary named subs in `lib/MyApp/Controller/*.pm` distinguished only by Perl subroutine attributes -- `:Local`, `:Global`, `:Path('/x')`, `:Chained('/')`, `:PathPart`, `:Args(0)`, `:Private`, `:Regex`, `:ActionClass` -- and cgg's Perl plugin does not extract subroutine attributes at all (it hardcodes an empty attribute list), so those subs sit in the graph as ordinary callables with nothing marking them reachable from the web. Read every `sub` in lib/*/Controller/ together with its attribute list by hand.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -11035,11 +11846,11 @@ pub const SPECS: &[RuleSpec] = &[
         detect_calls: NONE,
         attributes: NONE,
         registrars: NONE,
-        base_types: NONE,
-        methods: NONE,
+        base_types: &["Plack::Middleware", "Plack::Component"],
+        methods: &["call", "prepare_app"],
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for PSGI/Plack. The application is the anonymous `sub { my $env = shift; ... }` that an `app.psgi` file evaluates to as its last expression -- it has no name, so cgg mints no callable and the whole request path is rootless. `Plack::Builder` wraps it in `builder { ... }` with `enable 'Middleware::Name'` and `mount '/path' => $app` blocks, none of which is a named callable either. Read `app.psgi` end to end, and every `mount '/path' => ...` line, to see which app serves which prefix.",
+        gap: "cgg enters the `call` of a Plack::Middleware or Plack::Component subclass and nothing else of PSGI/Plack. The application is the anonymous `sub { my $env = shift; ... }` that an `app.psgi` file evaluates to as its last expression -- it has no name, so cgg mints no callable and the whole request path is rootless. `Plack::Builder` wraps it in `builder { ... }` with `enable 'Middleware::Name'` and `mount '/path' => $app` blocks, none of which is a named callable either. Read `app.psgi` end to end, and every `mount '/path' => ...` line, to see which app serves which prefix.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -12834,6 +13645,9 @@ pub const SPECS: &[RuleSpec] = &[
             "OnTriggerEnter",
             "OnTriggerStay",
             "OnTriggerExit",
+            "OnJointBreak",
+            "OnJointBreak2D",
+            "OnCanvasGroupChanged",
             "OnCollisionEnter2D",
             "OnCollisionStay2D",
             "OnCollisionExit2D",
@@ -12870,6 +13684,8 @@ pub const SPECS: &[RuleSpec] = &[
             "OnBeforeSerialize",
             "OnAfterDeserialize",
             "OnInspectorGUI",
+            "CreateInspectorGUI",
+            "CreatePropertyGUI",
             "OnSceneGUI",
             "GetPropertyHeight",
             "OnFocus",
@@ -13633,13 +14449,14 @@ pub const SPECS: &[RuleSpec] = &[
         base_types: &[
             "Handler",
             "HttpHandler",
+            "WebsocketHandler",
             "SqsHandler",
             "S3Handler",
             "SnsHandler",
             "EventBridgeHandler",
-            "PsrRequestHandler",
             "DynamoDbHandler",
             "KinesisHandler",
+            "KafkaHandler",
         ],
         methods: &[
             "handle",
@@ -13647,10 +14464,15 @@ pub const SPECS: &[RuleSpec] = &[
             "handleSqs",
             "handleS3",
             "handleSns",
+            "handleEventBridge",
+            "handleDynamoDb",
+            "handleKinesis",
+            "handleKafka",
+            "handleWebsocket",
         ],
         string_targets: false,
         node: true,
-        gap: "cgg binds the interface method on a Bref handler. Which trust boundary it is depends on the interface — HttpHandler and PsrRequestHandler are internet-facing, SqsHandler/SnsHandler/DynamoDbHandler/KinesisHandler are queue-driven — and cgg reports all of them `network`. A handler written as a bare function and named in serverless.yml carries no interface and is invisible.",
+        gap: "cgg binds the interface method on a Bref handler. Which trust boundary it is depends on the interface — HttpHandler and WebsocketHandler are internet-facing, SqsHandler/SnsHandler/DynamoDbHandler/KinesisHandler/KafkaHandler are queue-driven — and cgg reports all of them `network`. A handler written as a bare function and named in serverless.yml carries no interface and is invisible.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -13662,7 +14484,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: &["http", "cloudEvent"],
+        registrars: &["http", "cloudEvent", "typed"],
         base_types: NONE,
         methods: NONE,
         // `FunctionsFramework::http('name', 'phpFunctionName')` names
@@ -13739,7 +14561,17 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: &["HTTP", "CloudEvent", "Typed"],
+        registrars: &[
+            "HTTP",
+            "CloudEvent",
+            "Typed",
+            // `funcframework`, the server a function's own `main` starts.
+            "RegisterHTTPFunction",
+            "RegisterHTTPFunctionContext",
+            "RegisterEventFunction",
+            "RegisterEventFunctionContext",
+            "RegisterCloudEventFunctionContext",
+        ],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
@@ -18915,6 +19747,56 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // Test classes `phpunit` does not know: a library's own base class, and
+    // the evidence such a file carries. A rule of its own because its tests
+    // do not count toward root coverage
+    // (`harness_counts_toward_root_coverage`).
+    RuleSpec {
+        id: "phpunit-vendor",
+        language: "php",
+        kind: TrustKind::Test,
+        detect: &[
+            "PHPUnit",
+            "Codeception\\Test",
+            "Drupal\\Tests",
+            "Drupal\\KernelTests",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &[
+            "Test",
+            "Before",
+            "After",
+            "BeforeClass",
+            "AfterClass",
+            "PreCondition",
+            "PostCondition",
+        ],
+        registrars: NONE,
+        base_types: &[
+            "Codeception\\Test\\Unit",
+            // A library's own base class (`ApiTestCase`, `TypeTestCase`,
+            // Drupal's `EntityKernelTestBase`), only where the tree
+            // declares no class of that name
+            // (`base_patterns_need_outside_type`).
+            "*TestCase",
+            "*TestBase",
+        ],
+        methods: &[
+            "test*",
+            "setUp",
+            "tearDown",
+            "setUpBeforeClass",
+            "tearDownAfterClass",
+            "assertPreConditions",
+            "assertPostConditions",
+        ],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "junit",
         language: "java",
@@ -20234,7 +21116,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: false,
-        gap: "Kotlin calls some members through syntax rather than a named call, and no rule can match those. Invoked by syntax with no call expression: `operator fun` members (plus, minus, times, invoke, get, set, compareTo, contains, iterator, rangeTo, component1..N used by destructuring) and `getValue`/`setValue`/`provideDelegate` on a `by` delegate. Treat them as roots. (Function references `::name` and lambdas handed to a call are read as references, `init { }` blocks and property accessors belong to their class, and `toString`/`equals`/`hashCode` overrides of an outside contract are roots.)",
+        gap: "Kotlin calls some members through syntax rather than a named call: `operator fun` (`a + b`, `a[i]`, `value(x)`, `x in a`, destructuring, `by` delegates) and `infix fun`. A use draws an edge where its receiver has a name and a known type (`a.b() + c` draws none), so every such function is a root all the same. (Function references `::name` and lambdas handed to a call are read as references, `init { }` blocks and property accessors belong to their class, and `toString`/`equals`/`hashCode` overrides of an outside contract are roots.)",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -20316,7 +21198,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: false,
-        gap: "C# hands control to methods that no call expression names. `someEvent += Handler` and `-= Handler` are assignments, not calls, so every event-handler method — and every `+= (s, e) => { … }` lambda — has no caller in the graph. A finalizer `~Type()` is run only by the garbage collector; cgg extracts it as a `destructor` with in-degree zero (verified on a probe: `D.~D` kind=destructor, no edges). A `static Type()` static constructor runs on first use of the type. A [Serializable] deserialization constructor `Type(SerializationInfo, StreamingContext)` is called by the formatter. Task.Run(() => …), ThreadPool.QueueUserWorkItem and Timer callbacks take a lambda, not a named function. And Activator.CreateInstance, Type.GetMethod(\"name\"), Assembly.CreateInstance and dependency-injection registration name their target by string or by Type object. Grep for `+=` on events, `~<TypeName>(`, `static <TypeName>(`, `GetMethod(` and `CreateInstance(` and treat what they name as roots.",
+        gap: "C# hands control to methods that no call expression names. `someEvent += Handler` and `-= Handler` are assignments, not calls, so every event-handler method — and every `+= (s, e) => { … }` lambda — has no caller in the graph. A `static Type()` static constructor runs on first use of the type. A [Serializable] deserialization constructor `Type(SerializationInfo, StreamingContext)` is called by the formatter. Task.Run(() => …), ThreadPool.QueueUserWorkItem and Timer callbacks take a lambda, not a named function. And Activator.CreateInstance, Type.GetMethod(\"name\"), Assembly.CreateInstance and dependency-injection registration name their target by string or by Type object. Grep for `+=` on events, `static <TypeName>(`, `GetMethod(` and `CreateInstance(` and treat what they name as roots.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -20361,6 +21243,8 @@ pub const SPECS: &[RuleSpec] = &[
             "encoding/gob",
             "gopkg.in/yaml.v2",
             "gopkg.in/yaml.v3",
+            "github.com/BurntSushi/toml",
+            "go.mongodb.org/mongo-driver",
         ],
         detect_paths: NONE,
         detect_calls: NONE,
@@ -20378,8 +21262,17 @@ pub const SPECS: &[RuleSpec] = &[
             "UnmarshalXML",
             "GobEncode",
             "GobDecode",
+            // Go 1.24 (`stdlib::go_result_matches`).
+            "AppendText",
+            "AppendBinary",
             "MarshalYAML",
             "UnmarshalYAML",
+            "MarshalTOML",
+            "UnmarshalTOML",
+            "MarshalBSON",
+            "UnmarshalBSON",
+            "MarshalBSONValue",
+            "UnmarshalBSONValue",
         ],
         string_targets: false,
         node: false,
@@ -20532,14 +21425,29 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: &[
-            "entry",
-            "interrupt",
-            "exception",
-            "pre_init",
-            "task",
-            "main",
-        ],
+        attributes: &["entry", "task", "main"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Interrupt and exception vectors. A chip crate re-exports the
+    // attribute (`use stm32f4xx_hal::pac::interrupt`), so no import names
+    // the runtime and the marker is the evidence — unless the tree defines
+    // an attribute macro of that name
+    // ([`attributes_refuse_own_macros`]).
+    RuleSpec {
+        id: "embedded-interrupt",
+        language: "rust",
+        kind: TrustKind::Lifecycle,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["interrupt", "exception", "pre_init"],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
@@ -20596,7 +21504,15 @@ pub const SPECS: &[RuleSpec] = &[
         // tree-sitter-cpp reads `TEST(Suite, Name) { … }` as a function
         // definition named for the macro. Name-only, so it applies only
         // in a test file or one that includes gtest.
-        methods: &["TEST", "TEST_F", "TEST_P", "TYPED_TEST", "TYPED_TEST_P"],
+        methods: &[
+            "TEST",
+            "TEST_F",
+            "TEST_P",
+            "TYPED_TEST",
+            "TYPED_TEST_P",
+            "GTEST_TEST",
+            "GTEST_TEST_F",
+        ],
         string_targets: false,
         node: true,
         gap: "",
@@ -20622,6 +21538,62 @@ pub const SPECS: &[RuleSpec] = &[
             "TearDownTestSuite",
             "SetUpTestCase",
             "TearDownTestCase",
+        ],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // `AddGlobalTestEnvironment(new Env)` and `listeners.Append(new L)`:
+    // gtest calls the hooks of both around the run.
+    RuleSpec {
+        id: "gtest-environment",
+        language: "cpp",
+        kind: TrustKind::Test,
+        detect: &["gtest", "gmock", "gtest/gtest.h", "gmock/gmock.h"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["testing::Environment"],
+        methods: &["SetUp", "TearDown"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "gtest-listener",
+        language: "cpp",
+        kind: TrustKind::Test,
+        detect: &["gtest", "gmock", "gtest/gtest.h", "gmock/gmock.h"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "testing::TestEventListener",
+            "testing::EmptyTestEventListener",
+        ],
+        methods: &[
+            "OnTestProgramStart",
+            "OnTestIterationStart",
+            "OnEnvironmentsSetUpStart",
+            "OnEnvironmentsSetUpEnd",
+            "OnTestSuiteStart",
+            "OnTestCaseStart",
+            "OnTestStart",
+            "OnTestDisabled",
+            "OnTestPartResult",
+            "OnTestEnd",
+            "OnTestSuiteEnd",
+            "OnTestCaseEnd",
+            "OnEnvironmentsTearDownStart",
+            "OnEnvironmentsTearDownEnd",
+            "OnTestIterationEnd",
+            "OnTestProgramEnd",
         ],
         string_targets: false,
         node: true,
@@ -20666,6 +21638,10 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // Catch2 and doctest: the plugin names a case `<MACRO>_at_<line>` and
+    // keeps the invocation as its attribute. Read only in a file that
+    // includes the library ([`evidence_from_includes`]): `TEST_CASE` is
+    // other harnesses' macro and many trees' own.
     RuleSpec {
         id: "cpp-test-macros",
         language: "cpp",
@@ -20676,16 +21652,115 @@ pub const SPECS: &[RuleSpec] = &[
             "catch2",
             "catch.hpp",
             "catch_all.hpp",
+            "catch_amalgamated.hpp",
+            "catch_test_macros.hpp",
         ],
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: NONE,
+        attributes: CPP_TEST_CASE_MACROS,
+        registrars: &["METHOD_AS_TEST_CASE", "REGISTER_TEST_CASE"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "cgg reads a Catch2 or doctest case only as `TEST_CASE(\"…\") { … }` and the forms like it, in a file that includes the library. doctest's TEST_CASE_CLASS, written in a class body, is not read, and a case whose macro is wrapped in a macro of the tree's own is not entered. Grep for TEST_CASE_CLASS and for `#define` lines naming TEST_CASE, and treat those bodies as live.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Criterion (C): `Test(suite, name) { … }` is a function the C plugin
+    // names `suite::name`, the invocation its attribute.
+    RuleSpec {
+        id: "criterion-c",
+        language: "c",
+        kind: TrustKind::Test,
+        detect: &["criterion"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &[
+            "Test",
+            "ParameterizedTest",
+            "ParameterizedTestParameters",
+            "Theory",
+        ],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "doctest and Catch2 declare a test with a macro whose argument is a STRING. cgg reads TEST_CASE(\"name\"), TEST_CASE_METHOD, SCENARIO and doctest's TEST_CASE_TEMPLATE and TEST_CASE_FIXTURE bodies as callables named <MACRO>_at_<line> (the calls inside them are edges, so what they call is live), but no rule mints a test entry for them, so the blocks themselves appear among dead-code findings; SUBCASE and SECTION blocks are part of their case, and Catch2's TEMPLATE_TEST_CASE, TEST_SUITE wrappers and other forms are not read at all. Grep for `TEMPLATE_TEST_CASE(` and treat each such block, and every function it reaches, as live.",
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Unity (ThrowTheSwitch) and its fixture add-on: `RUN_TEST(f)` runs a
+    // case, `setUp`/`tearDown` run around each, and ESP-IDF registers its
+    // `TEST_CASE("…", "[tag]") { … }`.
+    RuleSpec {
+        id: "unity",
+        language: "c",
+        kind: TrustKind::Test,
+        detect: &["unity.h", "unity_fixture.h", "unity_test_runner.h"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &[
+            "TEST",
+            "IGNORE_TEST",
+            "TEST_SETUP",
+            "TEST_TEAR_DOWN",
+            "TEST_GROUP_RUNNER",
+            "TEST_CASE",
+            "TEST_CASE_MULTIPLE_STAGES",
+            "TEST_CASE_MULTIPLE_DEVICES",
+        ],
+        registrars: &["RUN_TEST"],
+        base_types: NONE,
+        methods: &["setUp", "tearDown", "suiteSetUp", "suiteTearDown"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "unity",
+        language: "cpp",
+        kind: TrustKind::Test,
+        detect: &["unity.h", "unity_fixture.h", "unity_test_runner.h"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["TEST_CASE"],
+        registrars: &["RUN_TEST"],
+        base_types: NONE,
+        methods: &["setUp", "tearDown", "suiteSetUp", "suiteTearDown"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Linux: a symbol exported to loadable modules, whose callers need not
+    // be in the tree. The macro is read only in a file including a
+    // `linux/` header; the kernel's own files reach `linux/export.h`
+    // through others.
+    RuleSpec {
+        id: "linux-export",
+        language: "c",
+        kind: TrustKind::Public,
+        detect: &["linux"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "EXPORT_SYMBOL",
+            "EXPORT_SYMBOL_GPL",
+            "EXPORT_SYMBOL_NS",
+            "EXPORT_SYMBOL_NS_GPL",
+            "EXPORT_SYMBOL_FOR_MODULES",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -22803,10 +23878,9 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        // Not `Schedule`: `Cron.Schedule(s, job)` takes a `Job` value,
-        // and the verb is any scheduler's (no corpus use outside robfig's
-        // own `AddJob`).
-        registrars: &["AddFunc", "AddJob"],
+        // `Schedule(s, job)` is any scheduler's verb: only in a file
+        // importing robfig's (`verbs_need_file_evidence`).
+        registrars: &["AddFunc", "AddJob", "Schedule"],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
@@ -23474,7 +24548,14 @@ pub const SPECS: &[RuleSpec] = &[
         detect: NONE,
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: &["test", "*_test", "rstest", "test_case", "quickcheck"],
+        attributes: &[
+            "test",
+            "*_test",
+            "rstest",
+            "test_case",
+            "quickcheck",
+            "proptest",
+        ],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
@@ -23484,7 +24565,7 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
-    // WS18. `#[bench]` (libtest, nightly).
+    // WS18. `#[bench]` (libtest, nightly), and iai-callgrind's benchmarks.
     RuleSpec {
         id: "cargo-bench",
         language: "rust",
@@ -23492,7 +24573,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect: NONE,
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: &["bench"],
+        attributes: &["bench", "library_benchmark", "binary_benchmark"],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
@@ -25382,6 +26463,60 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // What the editor calls by name, whatever its access, on a window
+    // (`HostView`) and on an import hook (`AssetPostprocessingInternal`).
+    RuleSpec {
+        id: "unity-editor-callbacks",
+        language: "csharp",
+        kind: TrustKind::Lifecycle,
+        detect: &["UnityEditor"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["EditorWindow", "AssetPostprocessor"],
+        methods: &[
+            "CreateGUI",
+            "OnHierarchyChange",
+            "OnSelectionChange",
+            "OnInspectorUpdate",
+            "OnProjectChange",
+            "OnDidOpenScene",
+            "ModifierKeysChanged",
+            "ShowButton",
+            "OnAssignMaterialModel",
+            "OnPostprocessAllAssets",
+            "OnPostprocessAnimation",
+            "OnPostprocessAssetbundleNameChanged",
+            "OnPostprocessAudio",
+            "OnPostprocessCubemap",
+            "OnPostprocessGameObjectWithAnimatedUserProperties",
+            "OnPostprocessGameObjectWithUserProperties",
+            "OnPostprocessMaterial",
+            "OnPostprocessMeshHierarchy",
+            "OnPostprocessModel",
+            "OnPostprocessPrefab",
+            "OnPostprocessSpeedTree",
+            "OnPostprocessSprites",
+            "OnPostprocessTexture",
+            "OnPostprocessTexture2DArray",
+            "OnPostprocessTexture3D",
+            "OnPreprocessAnimation",
+            "OnPreprocessAsset",
+            "OnPreprocessAudio",
+            "OnPreprocessCameraDescription",
+            "OnPreprocessLightDescription",
+            "OnPreprocessMaterialDescription",
+            "OnPreprocessModel",
+            "OnPreprocessSpeedTree",
+            "OnPreprocessTexture",
+        ],
+        string_targets: false,
+        node: false,
         gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
@@ -29952,6 +31087,7 @@ pub const SPECS: &[RuleSpec] = &[
             "IdentityDbContext",
             "IEntityTypeConfiguration",
             "Migration",
+            "ModelSnapshot",
             "SaveChangesInterceptor",
             "DbCommandInterceptor",
             "DbConnectionInterceptor",
@@ -30001,6 +31137,7 @@ pub const SPECS: &[RuleSpec] = &[
             "Up",
             "Down",
             "BuildTargetModel",
+            "BuildModel",
             "Customize",
             "InitializedInstance",
             "CreatedInstance",
@@ -30023,11 +31160,52 @@ pub const SPECS: &[RuleSpec] = &[
         detect_calls: NONE,
         attributes: NONE,
         registrars: NONE,
-        base_types: NONE,
-        methods: NONE,
+        base_types: &[
+            "Application",
+            "Page",
+            "ContentPage",
+            "TabbedPage",
+            "NavigationPage",
+            "FlyoutPage",
+            "Shell",
+            "Window",
+            "ContentView",
+            "TemplatedPage",
+            "MauiUIApplicationDelegate",
+            "MauiWinUIApplication",
+            "MauiApplication",
+            "IValueConverter",
+            "IMultiValueConverter",
+        ],
+        methods: &[
+            "OnStart",
+            "OnSleep",
+            "OnResume",
+            "CreateWindow",
+            "CreateMauiApp",
+            "OnAppearing",
+            "OnDisappearing",
+            "OnNavigatedTo",
+            "OnNavigatedFrom",
+            "OnNavigatingFrom",
+            "OnNavigating",
+            "OnNavigated",
+            "OnBackButtonPressed",
+            "OnSizeAllocated",
+            "OnBindingContextChanged",
+            "OnHandlerChanged",
+            "OnCreated",
+            "OnActivated",
+            "OnDeactivated",
+            "OnStopped",
+            "OnResumed",
+            "OnDestroying",
+            "Convert",
+            "ConvertBack",
+        ],
         string_targets: false,
         node: false,
-        gap: "cgg has no entry rules for .NET MAUI. The event handlers of a page are named BY STRING inside the .xaml file (Clicked=\"OnSubmitClicked\", TextChanged=\"OnSearch\", Command=\"{Binding LoadCommand}\") and cgg does not parse .xaml at all, so every handler in the .xaml.cs code-behind reads as unreferenced -- as does the code-behind CONSTRUCTOR and InitializeComponent, which the generated partial class supplies. Also runtime-invoked with no caller in source: Page.OnAppearing/OnDisappearing/OnNavigatedTo/OnNavigatedFrom/OnBackButtonPressed, Application.CreateWindow/OnStart/OnSleep/OnResume, Shell route handlers registered by Routing.RegisterRoute(\"details\", typeof(DetailPage)) which bind by STRING, MauiProgram.CreateMauiApp, the delegates wrapped in new Command(...)/AsyncRelayCommand(...), the [RelayCommand]/[ObservableProperty] source-generated members of the MVVM Toolkit, and IValueConverter.Convert/ConvertBack. Read each .xaml beside its .xaml.cs by hand.",
+        gap: "cgg enters the overrides of MAUI base types, the converters, and a handler a page's sibling `.xaml` names. Not seen: `Command=\"{Binding LoadCommand}\"` and other bindings into a view model, a page class registered with Routing.RegisterRoute(\"details\", typeof(DetailPage)) and built by the shell, and MauiProgram.CreateMauiApp, which the platform heads call through CreateMauiApp overrides. Read each .xaml beside its view model by hand.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -30036,6 +31214,7 @@ pub const SPECS: &[RuleSpec] = &[
         language: "csharp",
         kind: TrustKind::Lifecycle,
         detect: &[
+            "System.Windows",
             "System.Windows.Forms",
             "System.Windows.Controls",
             "System.Windows.Media",
@@ -30050,11 +31229,62 @@ pub const SPECS: &[RuleSpec] = &[
         detect_calls: NONE,
         attributes: NONE,
         registrars: NONE,
-        base_types: NONE,
-        methods: NONE,
+        base_types: &[
+            "Application",
+            "Window",
+            "NavigationWindow",
+            "Page",
+            "UserControl",
+            "Control",
+            "ContentControl",
+            "ItemsControl",
+            "Panel",
+            "FrameworkElement",
+            "UIElement",
+            "Form",
+            "ApplicationContext",
+            "IValueConverter",
+            "IMultiValueConverter",
+        ],
+        methods: &[
+            "OnStartup",
+            "OnExit",
+            "OnSessionEnding",
+            "OnActivated",
+            "OnDeactivated",
+            "OnInitialized",
+            "OnSourceInitialized",
+            "OnContentRendered",
+            "OnClosing",
+            "OnClosed",
+            "OnApplyTemplate",
+            "OnRender",
+            "OnRenderSizeChanged",
+            "MeasureOverride",
+            "ArrangeOverride",
+            "OnPropertyChanged",
+            "OnLoad",
+            "OnShown",
+            "OnFormClosing",
+            "OnFormClosed",
+            "OnPaint",
+            "OnPaintBackground",
+            "OnResize",
+            "OnHandleCreated",
+            "OnKeyDown",
+            "OnKeyUp",
+            "OnMouseDown",
+            "OnMouseUp",
+            "OnMouseMove",
+            "OnMouseWheel",
+            "WndProc",
+            "ProcessCmdKey",
+            "Convert",
+            "ConvertBack",
+        ],
         string_targets: false,
         node: false,
-        gap: "cgg has no entry rules for WPF or WinForms. In WPF the handler is named BY STRING in the .xaml markup (Click=\"SaveButton_Click\", Loaded=\"OnLoaded\", Command=\"{Binding Save}\") and cgg does not parse .xaml, so every handler in the .xaml.cs code-behind is unreferenced. In WinForms the handler is attached in the generated *.Designer.cs with `this.button1.Click += new EventHandler(this.button1_Click);` -- an event subscription, not a call, so no edge is created there either. Also runtime-invoked: Application.OnStartup/OnExit, Window/Form/UserControl OnLoad/OnPaint/OnClosing/OnFormClosed/Dispose(bool), IValueConverter.Convert/ConvertBack, IMultiValueConverter, ICommand.Execute/CanExecute, IDataErrorInfo/INotifyPropertyChanged members read by the binding engine, and the static PropertyChangedCallback/CoerceValueCallback/ValidateValueCallback methods passed to DependencyProperty.Register. Read each .xaml and *.Designer.cs beside its code-behind by hand.",
+        gap: "cgg enters the overrides of WPF and WinForms base types, the converters, and a handler the sibling `.xaml` names. Not seen: `Command=\"{Binding Save}\"` and other bindings into a view model, ICommand.Execute/CanExecute and IDataErrorInfo members the binding engine calls, a handler named in a resource dictionary or in the .xaml of another class, and the static callbacks handed to DependencyProperty.Register. Read each .xaml beside its view model by hand.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -31371,6 +32601,8 @@ pub const SPECS: &[RuleSpec] = &[
             "Visual",
             "TopLevel",
             "AvaloniaObject",
+            "ReactiveWindow",
+            "ReactiveUserControl",
             "IValueConverter",
             "IMultiValueConverter",
             "IDataTemplate",
@@ -31482,7 +32714,7 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         string_targets: false,
         node: false,
-        gap: "",
+        gap: "cgg enters the lifecycle overrides and event handlers written in a `.razor.cs` code-behind. The methods of a component's own `@code { … }` block are not read: a `.razor` file is not parsed, so what such a method calls has one caller fewer than it has. Read the `.razor` files' `@code` blocks by hand.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -32747,6 +33979,16 @@ pub struct MemberSource {
     pub named: &'static [NamedElement],
 }
 
+impl MemberSource {
+    /// Whether a named element's member is the annotated method's own
+    /// class's unless its class element says otherwise, a type written by
+    /// position belonging to another element: MSTest's `DynamicData(
+    /// nameof(Rows), typeof(Data), DynamicDataDisplayName = nameof(Name))`.
+    pub fn named_on_own_class(&self) -> bool {
+        self.attribute == "DynamicData" && !self.named.is_empty()
+    }
+}
+
 /// One named element of a [`MemberSource`] attribute, and the element that
 /// may name the type declaring that member (`blockHandler` and
 /// `blockHandlerClass = T.class`; empty when the member is always the
@@ -32885,6 +34127,33 @@ pub fn member_sources_for(id: &str, language: &str) -> &'static [MemberSource] {
                 default_self: false,
                 type_members: &["GetEnumerator"],
                 named: &[],
+            },
+            // On the fixture class (`class_attributes_read`).
+            MemberSource {
+                attribute: "TestFixtureSource",
+                default_self: false,
+                type_members: &["GetEnumerator"],
+                named: &[],
+            },
+        ],
+        // `[DynamicData(nameof(Rows), typeof(Data), DynamicDataDisplayName
+        // = nameof(Name))]`: the rows and, always of the test class unless
+        // its own element says otherwise, the display-name method.
+        ("mstest", "csharp") => &[
+            MemberSource {
+                attribute: "DynamicData",
+                default_self: false,
+                type_members: NONE,
+                named: &[],
+            },
+            MemberSource {
+                attribute: "DynamicData",
+                default_self: false,
+                type_members: NONE,
+                named: &[NamedElement {
+                    element: "DynamicDataDisplayName",
+                    class_element: "DynamicDataDisplayNameDeclaringType",
+                }],
             },
         ],
         ("xunit-data", "csharp") => &[
@@ -33277,6 +34546,17 @@ pub const FILE_SCOPED_EVIDENCE: &[&str] = &[
 /// calls and keep their unused helpers reportable.
 pub const TEST_CLASS_MEMBERS_ARE_ROOTS: &[&str] = &["python", "php", "ruby"];
 
+/// Whether the tests harness rule `id` enters count toward `language`'s
+/// root coverage: only where such members were production roots before
+/// harness rules existed ([`TEST_CLASS_MEMBERS_ARE_ROOTS`]), and only for
+/// the rules of that time. A test rule added since must not open the gate
+/// on whole-program categories in a tree whose production entry points cgg
+/// cannot see: list it here.
+pub fn harness_counts_toward_root_coverage(id: &str, language: &str) -> bool {
+    TEST_CLASS_MEMBERS_ARE_ROOTS.contains(&language)
+        && !matches!((id, language), ("phpunit-vendor" | "behat", "php"))
+}
+
 /// Markup kinds whose event bindings (`FileFacts::markup_bindings`) are
 /// this rule's entries: `xaml` (`Click="OnSave"`), `razor`
 /// (`@onclick="Save"`), `tscn` (a Godot scene's `[connection]`). The event
@@ -33357,7 +34637,11 @@ pub fn methods_case_sensitive(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
         ("gtest", "cpp")
-            | ("gtest-fixture", "cpp")
+            | (
+                "gtest-fixture" | "gtest-environment" | "gtest-listener",
+                "cpp"
+            )
+            | ("unity", "c" | "cpp")
             | ("libfuzzer", "c" | "cpp")
             | (_, "go")
             | ("boost-test", "cpp")
@@ -33365,7 +34649,10 @@ pub fn methods_case_sensitive(id: &str, language: &str) -> bool {
             | ("arduino", "c" | "cpp")
             // Shell functions are called by their exact names.
             | ("shunit2" | "makepkg" | "mkinitcpio", "bash")
-            | ("moose-lifecycle", "perl")
+            | (
+                "moose-lifecycle" | "mojolicious-plugin" | "plack" | "catalyst",
+                "perl"
+            )
     ) || (language == "python"
         && matches!(
             id,
@@ -33689,6 +34976,85 @@ pub fn parameter_annotations_for(id: &str, language: &str) -> &'static [&'static
     }
 }
 
+/// Class attributes the plugin records as attributed containers in a
+/// language that otherwise records none: those a rule reads for the member
+/// they name (`[TestFixtureSource(nameof(Args))]`).
+pub fn class_attributes_read(language: &str) -> &'static [&'static str] {
+    match language {
+        "csharp" => &["TestFixtureSource"],
+        _ => NONE,
+    }
+}
+
+/// Attributes of a rule, beside its `attributes`, that count only where
+/// they are shown to be the framework's: in a file carrying the rule's
+/// evidence, for one the tree does not declare. One the tree declares
+/// counts, whatever its name, when it derives one of the framework's
+/// (`class NightlyAttribute : FactAttribute`). xUnit's and MSTest's
+/// extensions name theirs `[SkippableFact]`, `[WpfTheory]`,
+/// `[UITestMethod]`.
+pub fn gated_attributes(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("xunit", "csharp") => &["*Fact", "*Theory"],
+        ("mstest", "csharp") => &["*TestMethod"],
+        ("nunit-runner", "csharp") => &[
+            "UnityTest",
+            "UnitySetUp",
+            "UnityTearDown",
+            "AvaloniaTest",
+            "AvaloniaTheory",
+        ],
+        ("unity-editor", "csharp") => &[
+            "SettingsProvider",
+            "SettingsProviderGroup",
+            "InitializeOnEnterPlayMode",
+            "Shortcut",
+            "ClutchShortcut",
+        ],
+        _ => NONE,
+    }
+}
+
+/// Harnesses that build the class a test method is declared in or
+/// inherited by, so its constructor is live.
+pub fn constructs_test_classes(id: &str, language: &str) -> bool {
+    matches!(
+        (id, language),
+        ("xunit" | "nunit-runner" | "mstest", "csharp")
+    )
+}
+
+/// Interfaces whose type argument the harness builds:
+/// `class T : IClassFixture<Database>`.
+pub fn fixture_interfaces(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("xunit", "csharp") => {
+            &["IClassFixture", "ICollectionFixture", "IAssemblyFixture"]
+        }
+        _ => NONE,
+    }
+}
+
+/// The names, by prefix, an `override` with no declaration in the tree
+/// must have to be the framework's hook in a file carrying its evidence,
+/// whatever base the class writes: every virtual Godot calls starts with
+/// an underscore, and its node types are too many to list.
+pub fn outside_override_prefix(id: &str, language: &str) -> Option<&'static str> {
+    match (id, language) {
+        ("godot", "csharp") => Some("_"),
+        _ => None,
+    }
+}
+
+/// Imports under a rule's `detect` prefix that are not its evidence:
+/// `System.Windows.Input` is `ICommand`'s home in every XAML framework.
+pub fn detect_excludes(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("wpf-winforms", "csharp") => &["System.Windows.Input"],
+        _ => NONE,
+    }
+}
+
 /// Rules whose `base_types` are classes the host constructs by itself (from
 /// a manifest, a scan, a class name), so a matching class's constructor is
 /// live: Android builds an `Activity` or a `Worker`, a JAX-RS runtime an
@@ -33718,6 +35084,7 @@ pub fn host_constructs(id: &str, language: &str) -> bool {
                 | "gcp-functions",
             "java" | "kotlin"
         ) | ("kotest", "kotlin")
+            | ("aspnet-filters" | "aspnet-middleware", "csharp")
     )
 }
 
@@ -33725,7 +35092,10 @@ pub fn host_constructs(id: &str, language: &str) -> bool {
 /// imports the harness: every Kotest spec's chain ends in a class declared
 /// with that import, and `FunSpec` is any project's own class elsewhere.
 pub fn test_bases_need_evidence(id: &str, language: &str) -> bool {
-    matches!((id, language), ("kotest", "kotlin"))
+    matches!(
+        (id, language),
+        ("kotest", "kotlin") | ("xunit-lifetime", "csharp")
+    )
 }
 
 /// The bases of [`host_constructs`] rows that name none in `base_types`
@@ -33757,6 +35127,9 @@ pub fn host_constructed_bases(id: &str, language: &str) -> &'static [&'static st
 pub fn attributes_need_rule_base(id: &str, language: &str) -> &'static [&'static str] {
     match (id, language) {
         ("spock", "groovy") => &["block-labelled"],
+        // `phpunit-vendor` takes `@test` in a test file whose class cgg
+        // does not know.
+        ("phpunit", "php") => PHPUNIT_DOCBLOCK_TAGS,
         _ => NONE,
     }
 }
@@ -33878,6 +35251,8 @@ pub fn methods_are_free_functions(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
         ("arduino", "c" | "cpp")
+            // Unity's `setUp`, never a CppUnit fixture's.
+            | ("unity", "c" | "cpp")
             | ("glsl-shader", "glsl")
             // `setUpModule`, never a class's method of that name.
             | ("py-unittest-module", "python")
@@ -34186,6 +35561,20 @@ pub fn constructed_methods(id: &str, language: &str) -> &'static [&'static str] 
         // An `http.Handler`.
         ("gorilla-mux" | "chi" | "httprouter", "go") => &["ServeHTTP"],
         ("robfig-cron", "go") => &["Run"],
+        ("aspnet-startup", "csharp") => &[
+            "Configure",
+            "ConfigureServices",
+            "ConfigureContainer",
+            "ConfigureDevelopment",
+            "ConfigureDevelopmentServices",
+            "ConfigureDevelopmentContainer",
+            "ConfigureStaging",
+            "ConfigureStagingServices",
+            "ConfigureStagingContainer",
+            "ConfigureProduction",
+            "ConfigureProductionServices",
+            "ConfigureProductionContainer",
+        ],
         // `lambda.StartHandler(h)`: a `lambda.Handler`.
         ("aws-lambda-go", "go") => &["Invoke"],
         // `socket.on("x", new ChatListener())`: `Emitter.Listener` of the
@@ -34208,7 +35597,7 @@ pub fn registrars_enter_public_members(
     language: &str,
 ) -> &'static [&'static str] {
     match (id, language) {
-        ("temporal", "go") => &["RegisterActivity"],
+        ("temporal", "go") => &["RegisterActivity", "RegisterActivityWithOptions"],
         ("signalr", "csharp") => &["MapHub"],
         ("grpc-dotnet", "csharp") => &["MapGrpcService"],
         _ => NONE,
@@ -34218,9 +35607,18 @@ pub fn registrars_enter_public_members(
 /// Registrar verbs that name what they register as a type argument.
 pub fn registrars_take_type_arguments(language: &str) -> &'static [&'static str] {
     match language {
-        "csharp" => &["MapHub", "MapGrpcService"],
+        "csharp" => &["MapHub", "MapGrpcService", "UseMiddleware", "UseStartup"],
         _ => NONE,
     }
+}
+
+/// Rules whose registrars hand over a class the host builds itself, so
+/// its one constructor is live too (`app.UseMiddleware<T>()`).
+pub fn registrars_construct_types(id: &str, language: &str) -> bool {
+    matches!(
+        (id, language),
+        ("aspnet-middleware" | "aspnet-startup", "csharp")
+    )
 }
 
 /// Registrar verbs that hand over a class under a URL prefix written
@@ -34280,6 +35678,27 @@ pub fn silent_when_empty(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
         ("flask-cli" | "sphinx-extension", "python")
+            // A program including `<linux/input.h>` exports no symbol, and
+            // most gtest suites declare no environment or listener.
+            | ("linux-export", "c")
+            | ("gtest-environment" | "gtest-listener", "cpp")
+            // A Rocket app may launch without the macro and write no guard;
+            // the parts of Symfony and Laravel an app uses vary the same way,
+            // and most PHPUnit suites sit on PHPUnit's own base.
+            | ("rocket-launch" | "rocket-fairing" | "rocket-guards", "rust")
+            | (
+                "symfony-form"
+                    | "symfony-security"
+                    | "symfony-kernel"
+                    | "laravel-queue"
+                    | "laravel-queue-hooks"
+                    | "laravel-model"
+                    | "laravel-factory"
+                    | "laravel-resource"
+                    | "phpunit-vendor"
+                    | "wordpress-widget",
+                "php"
+            )
             | (
                 "nestjs-di"
                     | "inversify"
@@ -34297,14 +35716,61 @@ pub fn silent_when_empty(id: &str, language: &str) -> bool {
                     | "electron-ui",
                 "javascript" | "typescript"
             )
+            | (
+                "aspnet-filters"
+                    | "aspnet-middleware"
+                    | "aspnet-startup"
+                    | "xunit-lifetime"
+                    | "unity-editor-callbacks",
+                "csharp"
+            )
     )
 }
 
 /// Rules whose attributes count only in a file carrying the rule's own
 /// evidence, even in a language whose attributes are not import-scoped:
-/// HIP's `__global__` is also CUDA's.
+/// HIP's `__global__` is also CUDA's, and `#[launch]` or `#[nif]` any
+/// crate's macro.
 pub fn attributes_need_file_evidence(id: &str, language: &str) -> bool {
-    matches!((id, language), ("hip", "cpp"))
+    matches!(
+        (id, language),
+        ("hip", "cpp")
+            | ("rocket-launch" | "rustler" | "mlua" | "ctor", "rust")
+            // `@Then` in the docblock of a class that is no context.
+            | ("behat", "php")
+    ) || evidence_from_includes(id, language)
+}
+
+/// Marker-only Rust rules whose attribute is not the framework's where
+/// the tree itself defines an attribute macro of that name
+/// (`#[proc_macro_attribute] pub fn interrupt`), unless written through a
+/// path.
+pub fn attributes_refuse_own_macros(id: &str, language: &str) -> bool {
+    matches!((id, language), ("embedded-interrupt", "rust"))
+}
+
+/// The attributes a generated gRPC service trait's impl block carries, for
+/// rules whose handlers are that block's methods: tonic-build writes the
+/// trait at compile time, so the tree shows only the impl
+/// (`#[tonic::async_trait] impl Greeter for MyGreeter`).
+pub fn service_impl_attributes_for(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("tonic", "rust") => &["async_trait"],
+        _ => NONE,
+    }
+}
+
+/// C and C++ rules whose macros and hooks are common names (`TEST_CASE`,
+/// `Test`, `setUp`), read only in a file that includes the library: by its
+/// own `#include`, one whose path ends in the header (a vendored
+/// `external/catch.hpp`), or one anywhere in its `#include "…"` closure.
+pub fn evidence_from_includes(id: &str, language: &str) -> bool {
+    matches!(
+        (id, language),
+        ("cpp-test-macros", "cpp")
+            | ("criterion-c" | "linux-export", "c")
+            | ("unity", "c" | "cpp")
+    )
 }
 
 /// Imports that hand a file to another framework: a rule sharing verbs
@@ -34490,7 +35956,7 @@ pub fn methods_need_file_evidence(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
         ("vue-lifecycle", "javascript" | "typescript") | ("sphinx-extension", "python")
-    )
+    ) || evidence_from_includes(id, language)
 }
 
 /// Registrar verbs whose first argument is the handler, never a string:
@@ -34499,6 +35965,8 @@ pub fn methods_need_file_evidence(id: &str, language: &str) -> bool {
 pub fn registrars_refuse_routes(id: &str, language: &str) -> &'static [&'static str] {
     match (id, language) {
         ("django-hooks", "python") => &["connect"],
+        // `r.With(mw)`, never a logger's `log.With("key", f)`.
+        ("chi", "go") => &["With"],
         _ => NONE,
     }
 }
@@ -34699,16 +36167,38 @@ pub fn test_files_need_evidence(id: &str, language: &str) -> bool {
 pub fn verbs_need_path_route(id: &str, language: &str) -> &'static [&'static str] {
     match (id, language) {
         ("hono", "javascript" | "typescript") => &["on"],
+        ("gin", "go") => &["Match", "Group"],
+        ("echo", "go") => &["Match", "Group"],
+        ("fiber", "go") => &["Connect", "Trace", "Group"],
+        ("chi", "go") => &["Connect", "Trace"],
+        // `app.Map("/x", h)`, never AutoMapper's `mapper.Map(source)`.
+        ("aspnet-minimal", "csharp") => &["Map"],
         _ => &[],
     }
 }
 
 /// Registrar verbs of a rule that count only in a file carrying the
 /// rule's own evidence: Bull's `queue.process(fn)` is every processor's
-/// `process`, corroborated only where the file imports Bull.
+/// `process`, corroborated only where the file imports Bull. In Go a
+/// closure handed to a verb only such rules use is no handler elsewhere
+/// (`registrar::mint_evidence_ok`).
 pub fn verbs_need_file_evidence(id: &str, language: &str) -> &'static [&'static str] {
     match (id, language) {
         ("bullmq", "javascript" | "typescript") => &["process"],
+        ("gin", "go") => &["NoRoute", "NoMethod", "Match", "Group"],
+        ("echo", "go") => &["CONNECT", "TRACE", "RouteNotFound", "Match", "Pre", "Group"],
+        ("fiber", "go") => &["Connect", "Trace", "Group"],
+        ("chi", "go") => &["Connect", "Trace", "NotFound", "MethodNotAllowed", "With"],
+        ("temporal", "go") => &[
+            "SetQueryHandler",
+            "SetQueryHandlerWithOptions",
+            "SetUpdateHandler",
+            "SetUpdateHandlerWithOptions",
+        ],
+        ("robfig-cron", "go") => &["Schedule"],
+        ("aspnet-minimal", "csharp") => &["Map"],
+        ("aspnet-middleware", "csharp") => &["UseMiddleware"],
+        ("aspnet-startup", "csharp") => &["UseStartup"],
         _ => &[],
     }
 }
@@ -35121,7 +36611,10 @@ pub fn methods_need_library_base(id: &str, language: &str) -> bool {
 /// `OnEnable`, … to a `MonoBehaviour`'s private methods, which is how
 /// they are written.
 pub fn private_members_are_host_called(id: &str, language: &str) -> bool {
-    matches!((id, language), ("unity", "csharp"))
+    matches!(
+        (id, language),
+        ("unity" | "unity-editor-callbacks", "csharp")
+    )
 }
 
 /// Method rows whose names are the framework's only in an OTP callback
@@ -35163,7 +36656,7 @@ pub fn test_file_suffix(id: &str, language: &str) -> Option<&'static str> {
 /// `std::`, while `bus.signal(3, on_event)` is a method of the program's.
 pub fn registrar_qualifiers(id: &str, language: &str) -> Option<&'static [&'static str]> {
     match (id, language) {
-        ("c-callbacks", "c") => Some(&[""]),
+        ("c-callbacks" | "linux-export", "c") => Some(&[""]),
         ("cpp-callbacks", "cpp") => Some(&["", "std"]),
         // Imported functions called bare (`onMounted(…)`, `watch(…)`,
         // `defineEventHandler(…)`): `fs.watch(p, cb)` and
@@ -35187,8 +36680,137 @@ pub fn registrar_qualifiers(id: &str, language: &str) -> Option<&'static [&'stat
 pub fn attributes_need_test_class(id: &str, language: &str) -> &'static [&'static str] {
     match (id, language) {
         ("spock", "groovy") => &["string-named", "block-labelled"],
+        // The docblock tags; `#[Test]` is PHPUnit's own class.
+        ("phpunit" | "phpunit-vendor", "php") => PHPUNIT_DOCBLOCK_TAGS,
         _ => NONE,
     }
+}
+
+/// Rules whose base-type patterns (`*TestCase`) take only a type the tree
+/// does not declare: an in-tree class is judged by its own bases.
+pub fn base_patterns_need_outside_type(id: &str, language: &str) -> bool {
+    matches!((id, language), ("phpunit-vendor", "php"))
+}
+
+/// The rule whose claim on a target makes this one stand down: a class
+/// `phpunit` knows is not also `phpunit-vendor`'s.
+pub fn yields_targets_to(id: &str, language: &str) -> Option<&'static str> {
+    match (id, language) {
+        ("phpunit-vendor", "php") => Some("phpunit"),
+        _ => None,
+    }
+}
+
+/// PHPUnit's docblock tags that make a method a test or a hook, as its
+/// `AnnotationParser` spells them (removed in PHPUnit 12).
+pub const PHPUNIT_DOCBLOCK_TAGS: &[&str] = &[
+    "test",
+    "before",
+    "after",
+    "beforeClass",
+    "afterClass",
+    "preCondition",
+    "postCondition",
+];
+
+/// Behat 3's docblock tags, which it reads case-insensitively: the steps,
+/// the hooks and the argument transformations.
+pub const BEHAT_DOCBLOCK_TAGS: &[&str] = &[
+    "Given",
+    "When",
+    "Then",
+    "Transform",
+    "BeforeSuite",
+    "AfterSuite",
+    "BeforeFeature",
+    "AfterFeature",
+    "BeforeScenario",
+    "AfterScenario",
+    "BeforeStep",
+    "AfterStep",
+];
+
+/// A PHP function that takes a callback in a fixed place among other
+/// strings: `add_menu_page($title, $menu, $capability, $slug, $callback)`.
+/// Only the callback names a function; a title or a capability that spells
+/// one's name does not.
+#[derive(Debug)]
+pub struct CallbackSlots {
+    pub function: &'static str,
+    /// Positions of the arguments that are callbacks.
+    pub args: &'static [usize],
+    /// Keys whose values are callbacks, in any array the call passes.
+    pub keys: &'static [&'static str],
+    /// Position of the argument naming what is registered.
+    pub route: Option<usize>,
+}
+
+const fn slots(
+    function: &'static str,
+    args: &'static [usize],
+    keys: &'static [&'static str],
+    route: Option<usize>,
+) -> CallbackSlots {
+    CallbackSlots {
+        function,
+        args,
+        keys,
+        route,
+    }
+}
+
+const WP_META_KEYS: &[&str] = &["sanitize_callback", "auth_callback", "prepare_callback"];
+
+/// WordPress functions of that kind (signatures: WordPress core).
+pub const PHP_CALLBACK_SLOTS: &[CallbackSlots] = &[
+    slots("add_menu_page", &[4], NONE, Some(3)),
+    slots("add_submenu_page", &[5], NONE, Some(4)),
+    slots("add_options_page", &[4], NONE, Some(3)),
+    slots("add_management_page", &[4], NONE, Some(3)),
+    slots("add_theme_page", &[4], NONE, Some(3)),
+    slots("add_plugins_page", &[4], NONE, Some(3)),
+    slots("add_users_page", &[4], NONE, Some(3)),
+    slots("add_dashboard_page", &[4], NONE, Some(3)),
+    slots("add_posts_page", &[4], NONE, Some(3)),
+    slots("add_media_page", &[4], NONE, Some(3)),
+    slots("add_links_page", &[4], NONE, Some(3)),
+    slots("add_pages_page", &[4], NONE, Some(3)),
+    slots("add_comments_page", &[4], NONE, Some(3)),
+    slots("add_meta_box", &[2], NONE, Some(0)),
+    slots("add_settings_section", &[2], NONE, Some(0)),
+    slots("add_settings_field", &[2], NONE, Some(0)),
+    slots("register_setting", &[2], WP_META_KEYS, Some(1)),
+    slots("wp_add_dashboard_widget", &[2, 3], NONE, Some(0)),
+    slots("wp_register_sidebar_widget", &[2], NONE, Some(0)),
+    slots(
+        "register_block_type",
+        &[],
+        &["render_callback", "variation_callback"],
+        Some(0),
+    ),
+    slots(
+        "register_block_type_from_metadata",
+        &[],
+        &["render_callback", "variation_callback"],
+        None,
+    ),
+    slots("register_meta", &[2, 3], WP_META_KEYS, Some(1)),
+    slots("register_post_meta", &[], WP_META_KEYS, Some(1)),
+    slots("register_term_meta", &[], WP_META_KEYS, Some(1)),
+    slots("register_activation_hook", &[1], NONE, None),
+    slots("register_deactivation_hook", &[1], NONE, None),
+    slots("register_uninstall_hook", &[1], NONE, None),
+];
+
+/// The callback places of a PHP function, if it is one of those.
+pub fn callback_slots(language: &str, function: &str) -> Option<&'static CallbackSlots> {
+    (language == "php")
+        .then(|| {
+            PHP_CALLBACK_SLOTS
+                .iter()
+                .find(|s| s.function.eq_ignore_ascii_case(function))
+        })
+        .flatten()
 }
 
 /// Call names that alone prove a framework is present, for ecosystems
@@ -35501,6 +37123,8 @@ mod tests {
                     | "apex-async"
                     | "apex-schedulable"
                     | "apex-test"
+                    // `#[interrupt]` comes from any HAL crate's re-export.
+                    | "embedded-interrupt"
             );
             assert!(
                 detectable || marker_is_the_evidence,

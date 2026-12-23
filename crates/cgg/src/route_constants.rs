@@ -1,5 +1,6 @@
 //! Routes a registration names through a constant of another file:
-//! `r.GET(routes.Users, h)`, `app.get(USERS, h)` with `USERS` imported.
+//! `r.GET(routes.Users, h)`, `app.get(USERS, h)` with `USERS` imported;
+//! and the prefix a mount is written with (`app.use(API + "/x", r)`).
 //!
 //! The extractor reads one file, so it records the constant's name at the
 //! call ([`cgg_lang::ROUTE_CONSTANT_KIND`]); [`settle`] finds the files
@@ -183,15 +184,26 @@ fn home(f: &FileFacts, text: &str) -> Option<Home> {
     })
 }
 
-/// Route every registration that names a constant of another file.
+/// The constant a mount's prefix starts at and what is written after it,
+/// when this file does not declare the constant.
+fn mount_constant(v: &cgg_core::facts::ViewRef) -> Option<(&str, &str)> {
+    if v.kind != cgg_lang::http::MOUNT_KIND {
+        return None;
+    }
+    let of = |key: &str| v.detail.lines().find_map(|l| l.strip_prefix(key));
+    Some((of("constant=")?, of("tail=").unwrap_or("")))
+}
+
+/// Route every registration, and place every mount, that names a constant
+/// of another file.
 ///
 /// Costs nothing where no call does. Each candidate file is read once and
 /// each constant looked up once per file, whatever number of calls name it.
 pub(crate) fn settle(facts: &mut [&mut FileFacts]) {
     if !facts.iter().any(|f| {
-        f.view_refs
-            .iter()
-            .any(|v| v.kind == cgg_lang::ROUTE_CONSTANT_KIND)
+        f.view_refs.iter().any(|v| {
+            v.kind == cgg_lang::ROUTE_CONSTANT_KIND || mount_constant(v).is_some()
+        })
     }) {
         return;
     }
@@ -211,11 +223,49 @@ pub(crate) fn settle(facts: &mut [&mut FileFacts]) {
     let mut texts: HashMap<usize, Option<String>> = HashMap::new();
     let mut memo: HashMap<(usize, Option<String>, String), Option<String>> =
         HashMap::new();
+    // The value of the constant `name` as file `i` means it.
+    let mut read = |i: usize, f: &FileFacts, name: &str| -> Option<String> {
+        let home = home(f, name)?;
+        let mut value: Option<String> = None;
+        for at in candidates(f, i, &home, &modules, &by_last) {
+            let key = (at, home.owner.clone(), home.name.clone());
+            let here = memo.entry(key).or_insert_with(|| {
+                let text = texts.entry(at).or_insert_with(|| {
+                    let bytes = std::fs::read(&facts[at].path).ok()?;
+                    (cgg_lang::longest_line_bytes(&bytes)
+                        <= cgg_lang::MINIFIED_LINE_BYTES)
+                        .then(|| String::from_utf8(bytes).ok())
+                        .flatten()
+                });
+                cgg_lang::route_constant_in(
+                    text.as_deref()?,
+                    home.owner.as_deref(),
+                    &home.name,
+                )
+            });
+            if let Some(here) = here {
+                if value.as_ref().is_some_and(|v| v != here) {
+                    return None;
+                }
+                value = Some(here.clone());
+            }
+        }
+        value
+    };
     let mut routes: Vec<(usize, Vec<Call>)> = Vec::new();
+    // `(file, view ref, path)` of each mount whose prefix is now known.
+    let mut mounts: Vec<(usize, usize, String)> = Vec::new();
     for (i, f) in facts.iter().enumerate() {
         let mut calls = Vec::new();
         let mut known: HashMap<&str, Option<String>> = HashMap::new();
-        for v in &f.view_refs {
+        for (at, v) in f.view_refs.iter().enumerate() {
+            if let Some((name, tail)) = mount_constant(v) {
+                if let Some(value) = known.entry(name).or_insert_with(|| read(i, f, name))
+                {
+                    mounts.push((i, at, format!("{value}{tail}")));
+                }
+                continue;
+            }
             if v.kind != cgg_lang::ROUTE_CONSTANT_KIND {
                 continue;
             }
@@ -230,35 +280,7 @@ pub(crate) fn settle(facts: &mut [&mut FileFacts]) {
             let value = if own.is_empty() {
                 known
                     .entry(v.name.as_str())
-                    .or_insert_with(|| {
-                        let home = home(f, &v.name)?;
-                        let found = candidates(f, i, &home, &modules, &by_last);
-                        let mut value: Option<String> = None;
-                        for at in found {
-                            let key = (at, home.owner.clone(), home.name.clone());
-                            let here = memo.entry(key).or_insert_with(|| {
-                                let text = texts.entry(at).or_insert_with(|| {
-                                    let bytes = std::fs::read(&facts[at].path).ok()?;
-                                    (cgg_lang::longest_line_bytes(&bytes)
-                                        <= cgg_lang::MINIFIED_LINE_BYTES)
-                                        .then(|| String::from_utf8(bytes).ok())
-                                        .flatten()
-                                });
-                                cgg_lang::route_constant_in(
-                                    text.as_deref()?,
-                                    home.owner.as_deref(),
-                                    &home.name,
-                                )
-                            });
-                            if let Some(here) = here {
-                                if value.as_ref().is_some_and(|v| v != here) {
-                                    return None;
-                                }
-                                value = Some(here.clone());
-                            }
-                        }
-                        value
-                    })
+                    .or_insert_with(|| read(i, f, &v.name))
                     .clone()
             } else {
                 Some(own.to_string())
@@ -274,6 +296,20 @@ pub(crate) fn settle(facts: &mut [&mut FileFacts]) {
             calls.sort_by_key(|c| (c.start, std::cmp::Reverse(c.end)));
             routes.push((i, calls));
         }
+    }
+    for (i, at, path) in mounts {
+        let v = &mut facts[i].view_refs[at];
+        v.name = path.replace("//", "/");
+        let known: Vec<&str> = v
+            .detail
+            .lines()
+            .filter(|l| {
+                !["open=", "computed=", "constant=", "tail="]
+                    .iter()
+                    .any(|k| l.starts_with(k))
+            })
+            .collect();
+        v.detail = known.join("\n");
     }
     for (i, calls) in routes {
         let f = &mut *facts[i];

@@ -1,5 +1,7 @@
 # swift
 
+> Changed after 0.21.0, against the notes below. A local or field takes the type of a call's result or a type's member (`let y = Engine.shared()`, `Engine.inst`, `mk()`, `try await mk()`), `if let`/`guard let` and copies keep the type of what they read, a file-level `let`/`var` types its readers in every file unless it is `private`, and `typealias G = F` is `F` (§05). A named function inside a function is a node called only from its own block (§02). Not done: `G()` on an alias makes no edge to `F.init`. Tests: `crates/cgg/tests/value_types.rs`.
+>
 > 0.17.1 (`integrate/0171`, 2026-12-08): the plugin records `let x: T`, `let x = T(…)` and `T.init(…)` locals, read from the calling function's scope, so annotated and constructed locals type their receiver (`high`), and `let engine = Motor(); engine.start()` binds `Motor.start` instead of following a guess from the variable's name (§05, §14, §16). A local from a call's result (`let y = Engine.shared()`, `let x = mk()`) is still untyped. Fixture `target/scratch/fx0171docs/swift`; test `swift_constructed_and_annotated_locals_type_their_receiver` (`crates/cgg/tests/resolve.rs`).
 >
 > Re-checked against 0.17.0 (2026-12-08): inheritance fan-out (`--dynamic-dispatch`, `--dead-code`) drops a pair whose parameter counts cannot meet (0.16.1) but still keys classes by bare name, and `-t json` edges below `high` carry an `uncertain` cause (0.17.0); imports stay file-level. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.

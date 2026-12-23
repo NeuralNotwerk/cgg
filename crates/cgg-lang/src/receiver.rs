@@ -139,6 +139,68 @@ pub fn peel<'t>(lang: &str, node: Node<'t>, src: &'t [u8]) -> Peeled<'t> {
     }
 }
 
+/// The type of the value a declaration without a written type is given
+/// (`val x = …`), as a [`cgg_core::LocalType`] writes it: a class
+/// constructed or cast to (`Foo`), a bare call's result (`make()`), or a
+/// member of a type (`Foo.make()`, `Foo.shared`), whose declared type the
+/// resolver looks up (`cgg_resolve::type_hints::settle_type_members`).
+/// A Scala `Foo(…)` is `Foo.apply()`: the companion object may declare it.
+pub fn value_type(lang: &str, value: Node<'_>, src: &[u8]) -> Option<String> {
+    let text = |n: Node| n.utf8_text(src).unwrap_or("").trim().to_string();
+    let plain = |s: &str| {
+        s.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && !s.starts_with(|c: char| c.is_ascii_digit())
+    };
+    let p = peel(lang, value, src);
+    if let Some(ty) = p.ty {
+        let applied = lang == "scala" && p.node.kind() == "call_expression";
+        return Some(if applied { format!("{ty}.apply()") } else { ty });
+    }
+    let member = |n: Node| -> Option<String> {
+        let (owner, name) = match n.kind() {
+            "member_expression" => (
+                n.child_by_field_name("object")?,
+                n.child_by_field_name("property")?,
+            ),
+            "field_expression" => (
+                n.child_by_field_name("value")?,
+                n.child_by_field_name("field")?,
+            ),
+            "navigation_expression" => (
+                n.child_by_field_name("target")?,
+                n.child_by_field_name("suffix")?
+                    .child_by_field_name("suffix")?,
+            ),
+            _ => return None,
+        };
+        let (owner, name) = (text(owner), text(name));
+        (plain(&owner)
+            && owner.starts_with(char::is_uppercase)
+            && plain(&name)
+            && name.starts_with(char::is_lowercase))
+        .then(|| format!("{owner}.{name}"))
+    };
+    if p.node.kind() != "call_expression" {
+        return member(p.node);
+    }
+    let callee = p
+        .node
+        .child_by_field_name("function")
+        .or_else(|| p.node.child(0))?;
+    if matches!(callee.kind(), "identifier" | "simple_identifier") {
+        let name = text(callee);
+        return plain(&name).then(|| format!("{name}()"));
+    }
+    // `self.make()`: the calling class's own `make`.
+    let this = if lang == "swift" { "self." } else { "this." };
+    if let Some(name) = text(callee).strip_prefix(this)
+        && plain(name)
+    {
+        return Some(format!("{name}()"));
+    }
+    member(callee).map(|m| format!("{m}()"))
+}
+
 /// The type a construction node builds (`new Foo(…)`, `new pkg.Foo<T>()`,
 /// Scala `new Foo(…)`, Ruby `Foo.new(…)`), read exactly as a construction
 /// receiver is; `None` for any node that is not a construction.
@@ -279,6 +341,15 @@ fn call_type<'t>(lang: &str, n: Node<'t>, src: &'t [u8]) -> Option<String> {
     if !constructs_by_call(lang) {
         return None;
     }
+    // `Box<int>(…)` (Dart), `Box[Int](…)` (Scala): what is called is `Box`.
+    let callee = if matches!(
+        (lang, callee.kind()),
+        ("dart", "instantiation_expression") | ("scala", "generic_function")
+    ) {
+        callee.child_by_field_name("function")?
+    } else {
+        callee
+    };
     // A path written across lines (`Headers\n  .Builder()`) is the same
     // path.
     let path: String = callee

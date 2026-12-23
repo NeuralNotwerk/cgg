@@ -430,6 +430,193 @@ const JS_GLOBALS: &[&str] = &[
     "HTMLElement",
 ];
 
+/// Kotlin's value types, final or never extended by application code
+/// (`kotlin.*`, `kotlin.collections.*`), beside [`KOTLIN_DEFAULT`].
+const KOTLIN_VALUE_TYPES: &[&str] = &[
+    "String",
+    "Char",
+    "Boolean",
+    "Byte",
+    "Short",
+    "Int",
+    "Long",
+    "Float",
+    "Double",
+    "UByte",
+    "UShort",
+    "UInt",
+    "ULong",
+    "Unit",
+    "Pair",
+    "Triple",
+    "Array",
+    "ByteArray",
+    "ShortArray",
+    "IntArray",
+    "LongArray",
+    "FloatArray",
+    "DoubleArray",
+    "CharArray",
+    "BooleanArray",
+];
+
+/// Whether `name` is one of Kotlin's own value classes: no lambda is one.
+pub fn kotlin_value_type(name: &str) -> bool {
+    KOTLIN_VALUE_TYPES.contains(&name)
+}
+
+/// Whether Kotlin's own type `ty` declares the operator or infix member
+/// `name`: a member wins over any extension of the name.
+pub fn kotlin_builtin_operator(ty: &str, name: &str) -> bool {
+    const ARITHMETIC: &[&str] = &[
+        "plus",
+        "minus",
+        "times",
+        "div",
+        "rem",
+        "inc",
+        "dec",
+        "unaryPlus",
+        "unaryMinus",
+        "rangeTo",
+        "rangeUntil",
+        "compareTo",
+    ];
+    const BITS: &[&str] = &["and", "or", "xor"];
+    const SHIFTS: &[&str] = &["shl", "shr", "ushr"];
+    match ty {
+        "Int" | "Long" => [ARITHMETIC, BITS, SHIFTS].iter().any(|l| l.contains(&name)),
+        "UInt" | "ULong" => {
+            ARITHMETIC.contains(&name)
+                || BITS.contains(&name)
+                || matches!(name, "shl" | "shr")
+        }
+        "UByte" | "UShort" => ARITHMETIC.contains(&name) || BITS.contains(&name),
+        "Byte" | "Short" | "Float" | "Double" => ARITHMETIC.contains(&name),
+        "Char" => matches!(
+            name,
+            "plus" | "minus" | "inc" | "dec" | "rangeTo" | "rangeUntil" | "compareTo"
+        ),
+        "Boolean" => BITS.contains(&name) || matches!(name, "not" | "compareTo"),
+        "String" => matches!(name, "plus" | "get" | "compareTo"),
+        "Pair" | "Triple" => name.starts_with("component"),
+        _ if ty.ends_with("Array") => matches!(name, "get" | "set" | "iterator"),
+        _ if ty.ends_with("List") => {
+            matches!(name, "get" | "set" | "iterator" | "contains")
+        }
+        _ if ty.ends_with("Map") => name == "get",
+        _ if ty.ends_with("Set") || ty.ends_with("Collection") => {
+            matches!(name, "iterator" | "contains")
+        }
+        _ => name == "iterator" && matches!(ty, "Iterable" | "Sequence"),
+    }
+}
+
+/// Whether Kotlin's own type `ty` may declare a member `name`, which a
+/// call through it prefers to an extension of the name.
+pub fn kotlin_builtin_member(ty: &str, name: &str) -> bool {
+    const READ: &[&str] = &[
+        "contains",
+        "containsAll",
+        "indexOf",
+        "lastIndexOf",
+        "isEmpty",
+        "iterator",
+        "listIterator",
+        "subList",
+        "containsKey",
+        "containsValue",
+        "forEach",
+        "stream",
+    ];
+    const WRITE: &[&str] = &[
+        "add",
+        "addAll",
+        "remove",
+        "removeAll",
+        "removeAt",
+        "removeIf",
+        "retainAll",
+        "clear",
+        "set",
+        "put",
+        "putAll",
+        "sort",
+        "replaceAll",
+    ];
+    if matches!(name, "equals" | "hashCode" | "toString") {
+        return true;
+    }
+    let container = ["List", "Set", "Map", "Collection", "Iterable"]
+        .iter()
+        .any(|c| ty.ends_with(c));
+    kotlin_builtin_operator(ty, name)
+        || container && READ.contains(&name)
+        || container && ty.starts_with("Mutable") && WRITE.contains(&name)
+        || matches!(ty, "String" | "CharSequence") && name == "subSequence"
+        || name.starts_with("to")
+            && matches!(
+                &name[2..],
+                "Byte" | "Short" | "Int" | "Long" | "Float" | "Double" | "Char"
+            )
+            && kotlin_builtin_is(ty, "Number") == Some(true)
+}
+
+/// The supertypes, however far up, of Kotlin's own type `ty` that are
+/// themselves default imports, `Any` left out. `None`: not a type listed.
+fn kotlin_supertypes(ty: &str) -> Option<&'static [&'static str]> {
+    Some(match ty {
+        "Byte" | "Short" | "Int" | "Long" | "Float" | "Double" => {
+            &["Number", "Comparable"]
+        }
+        "UByte" | "UShort" | "UInt" | "ULong" | "Char" | "Boolean" | "Enum" => {
+            &["Comparable"]
+        }
+        "String" => &["CharSequence", "Comparable"],
+        "List" | "Set" => &["Collection", "Iterable"],
+        "Collection" => &["Iterable"],
+        "MutableIterable" => &["Iterable"],
+        "MutableIterator" => &["Iterator"],
+        "MutableCollection" => &["Collection", "MutableIterable", "Iterable"],
+        "MutableList" => &[
+            "List",
+            "MutableCollection",
+            "Collection",
+            "MutableIterable",
+            "Iterable",
+        ],
+        "MutableSet" => &[
+            "Set",
+            "MutableCollection",
+            "Collection",
+            "MutableIterable",
+            "Iterable",
+        ],
+        "AbstractList" => &["List", "Collection", "Iterable"],
+        "MutableMap" | "AbstractMap" => &["Map"],
+        "Exception" | "Error" => &["Throwable"],
+        "RuntimeException" => &["Exception", "Throwable"],
+        "Thread" => &["Runnable"],
+        "Any" | "CharSequence" | "Number" | "Comparable" | "Iterable" | "Iterator"
+        | "Map" | "Runnable" | "Throwable" => &[],
+        _ if KOTLIN_VALUE_TYPES.contains(&ty) => &[],
+        _ => return None,
+    })
+}
+
+/// Whether a value of Kotlin's own type `ty` is a `sup`, another of them:
+/// `None` when either is not one whose supertypes are listed.
+pub fn kotlin_builtin_is(ty: &str, sup: &str) -> Option<bool> {
+    let above = kotlin_supertypes(ty)?;
+    kotlin_supertypes(sup)?;
+    Some(ty == sup || sup == "Any" || above.contains(&sup))
+}
+
+/// Whether `name` is a type every Kotlin file names without an import.
+pub fn kotlin_default_type(name: &str) -> bool {
+    KOTLIN_VALUE_TYPES.contains(&name) || KOTLIN_DEFAULT.contains(&name)
+}
+
 /// Whether `language` makes `name` (a type or annotation, its last
 /// segment) visible in every file without an import: [`IMPLICIT_IMPORTS`].
 pub fn implicitly_imported(language: &str, name: &str) -> bool {
@@ -1946,6 +2133,23 @@ pub const MEMBER_ENUMERATION_APIS: &[(&str, &[&str])] = &[
     ("python", &["getmembers"]),
 ];
 
+/// Whether a Go method of an `encoding` appender's name has the
+/// appender's result, `(b []byte) ([]byte, error)`: a text buffer's
+/// `AppendText(s string)` is its own. Any other name passes.
+pub fn go_result_matches(name: &str, signature: &str) -> bool {
+    if !matches!(name, "AppendText" | "AppendBinary") {
+        return true;
+    }
+    signature
+        .split_once(&format!("{name}("))
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .is_some_and(|(param, result)| {
+            param.ends_with("[]byte")
+                && result.contains("[]byte")
+                && result.contains("error")
+        })
+}
+
 /// Go standard-library interfaces a type satisfies by having the methods,
 /// with no declaration naming them (WS31): each as written in an embed
 /// (`io.Reader`), with its method set as (name, parameter count). The
@@ -1996,6 +2200,8 @@ pub const GO_STDLIB_INTERFACES: &[(&str, &[(&str, usize)])] = &[
     ("http.Flusher", &[("Flush", 0)]),
     ("json.Marshaler", &[("MarshalJSON", 0)]),
     ("json.Unmarshaler", &[("UnmarshalJSON", 1)]),
+    ("encoding.TextAppender", &[("AppendText", 1)]),
+    ("encoding.BinaryAppender", &[("AppendBinary", 1)]),
     ("encoding.TextMarshaler", &[("MarshalText", 0)]),
     ("encoding.TextUnmarshaler", &[("UnmarshalText", 1)]),
     ("encoding.BinaryMarshaler", &[("MarshalBinary", 0)]),
@@ -2449,8 +2655,17 @@ pub enum FnMacroNaming {
     OwnerMethod,
     /// `MACRO(suite, case)`: the test `case`, qualified `suite::case`.
     SuiteCase,
-    /// `MACRO("description", …)`: no identifier names it; the callable is
-    /// `MACRO_at_<line>` and the description rides in the attribute.
+    /// `MACRO(params, suite, case)`: the test's parameters come first.
+    ParamsSuiteCase,
+    /// `MACRO(suite, case)` beside the test of that name: `suite::case`
+    /// with this suffix.
+    SuiteCaseSuffix(&'static str),
+    /// `MACRO(group)`: the symbol the macro makes of its argument, between
+    /// this prefix and suffix (`TEST_SETUP(Led)` is `TEST_Led_SETUP`).
+    Symbol(&'static str, &'static str),
+    /// `MACRO("description", …)`, the string perhaps after a fixture
+    /// class: no identifier names it; the callable is `MACRO_at_<line>`
+    /// and the description rides in the attribute.
     Described,
 }
 
@@ -2487,10 +2702,31 @@ pub const C_FN_DEFINING_MACROS: &[(&str, FnMacroNaming, bool)] = &[
     ("ZTEST_USER_F", FnMacroNaming::SuiteCase, true),
     // Criterion.
     ("Test", FnMacroNaming::SuiteCase, false),
-    ("ParameterizedTest", FnMacroNaming::SuiteCase, false),
+    ("ParameterizedTest", FnMacroNaming::ParamsSuiteCase, false),
+    (
+        "ParameterizedTestParameters",
+        FnMacroNaming::SuiteCaseSuffix("_param"),
+        false,
+    ),
+    ("Theory", FnMacroNaming::ParamsSuiteCase, false),
     // Unity Fixture.
     ("TEST", FnMacroNaming::SuiteCase, false),
     ("IGNORE_TEST", FnMacroNaming::SuiteCase, false),
+    (
+        "TEST_SETUP",
+        FnMacroNaming::Symbol("TEST_", "_SETUP"),
+        false,
+    ),
+    (
+        "TEST_TEAR_DOWN",
+        FnMacroNaming::Symbol("TEST_", "_TEAR_DOWN"),
+        false,
+    ),
+    (
+        "TEST_GROUP_RUNNER",
+        FnMacroNaming::Symbol("TEST_", "_GROUP_RUNNER"),
+        false,
+    ),
     // ESP-IDF / Unity test cases, Catch2 and doctest.
     ("TEST_CASE", FnMacroNaming::Described, true),
     ("TEST_CASE_MULTIPLE_STAGES", FnMacroNaming::Described, false),
@@ -2501,20 +2737,99 @@ pub const C_FN_DEFINING_MACROS: &[(&str, FnMacroNaming, bool)] = &[
     ),
     ("SCENARIO", FnMacroNaming::Described, true),
     ("TEST_CASE_METHOD", FnMacroNaming::Described, true),
-    // doctest's template and fixture cases: a description string and the
-    // fixture or type arguments. (Catch2's `TEMPLATE_TEST_CASE("d",
-    // "[tag]", int, float)` does not parse into a recognisable shape.)
+    ("SCENARIO_METHOD", FnMacroNaming::Described, true),
+    (
+        "TEST_CASE_PERSISTENT_FIXTURE",
+        FnMacroNaming::Described,
+        true,
+    ),
+    // Catch2's and doctest's typed cases: type arguments follow the
+    // description, which `c_family::parse_rewrite` hides from the grammar.
+    ("TEMPLATE_TEST_CASE", FnMacroNaming::Described, true),
+    ("TEMPLATE_TEST_CASE_SIG", FnMacroNaming::Described, true),
+    ("TEMPLATE_TEST_CASE_METHOD", FnMacroNaming::Described, true),
+    (
+        "TEMPLATE_TEST_CASE_METHOD_SIG",
+        FnMacroNaming::Described,
+        true,
+    ),
+    ("TEMPLATE_PRODUCT_TEST_CASE", FnMacroNaming::Described, true),
+    (
+        "TEMPLATE_PRODUCT_TEST_CASE_SIG",
+        FnMacroNaming::Described,
+        true,
+    ),
+    (
+        "TEMPLATE_PRODUCT_TEST_CASE_METHOD",
+        FnMacroNaming::Described,
+        true,
+    ),
+    (
+        "TEMPLATE_PRODUCT_TEST_CASE_METHOD_SIG",
+        FnMacroNaming::Described,
+        true,
+    ),
+    ("TEMPLATE_LIST_TEST_CASE", FnMacroNaming::Described, true),
+    (
+        "TEMPLATE_LIST_TEST_CASE_METHOD",
+        FnMacroNaming::Described,
+        true,
+    ),
     ("TEST_CASE_TEMPLATE", FnMacroNaming::Described, true),
+    ("TEST_CASE_TEMPLATE_DEFINE", FnMacroNaming::Described, true),
+    ("SCENARIO_TEMPLATE", FnMacroNaming::Described, true),
+    ("SCENARIO_TEMPLATE_DEFINE", FnMacroNaming::Described, true),
     ("TEST_CASE_FIXTURE", FnMacroNaming::Described, true),
+    // gMock's actions and matchers: `WillOnce(Act())` calls `Act`.
+    ("ACTION", FnMacroNaming::First, true),
+    ("ACTION_P", FnMacroNaming::First, true),
+    ("ACTION_P2", FnMacroNaming::First, true),
+    ("ACTION_P3", FnMacroNaming::First, true),
+    ("ACTION_P4", FnMacroNaming::First, true),
+    ("ACTION_P5", FnMacroNaming::First, true),
+    ("ACTION_P6", FnMacroNaming::First, true),
+    ("ACTION_P7", FnMacroNaming::First, true),
+    ("ACTION_P8", FnMacroNaming::First, true),
+    ("ACTION_P9", FnMacroNaming::First, true),
+    ("ACTION_P10", FnMacroNaming::First, true),
+    ("ACTION_TEMPLATE", FnMacroNaming::First, true),
+    ("MATCHER", FnMacroNaming::First, true),
+    ("MATCHER_P", FnMacroNaming::First, true),
+    ("MATCHER_P2", FnMacroNaming::First, true),
+    ("MATCHER_P3", FnMacroNaming::First, true),
+    ("MATCHER_P4", FnMacroNaming::First, true),
+    ("MATCHER_P5", FnMacroNaming::First, true),
+    ("MATCHER_P6", FnMacroNaming::First, true),
+    ("MATCHER_P7", FnMacroNaming::First, true),
+    ("MATCHER_P8", FnMacroNaming::First, true),
+    ("MATCHER_P9", FnMacroNaming::First, true),
+    ("MATCHER_P10", FnMacroNaming::First, true),
 ];
+
+/// Prefixes under which Catch2 (`CATCH_CONFIG_PREFIX_ALL`) and doctest
+/// also spell their string-described macros (`DOCTEST_TEST_CASE("adds")`).
+const TEST_MACRO_PREFIXES: &[&str] = &["CATCH_", "DOCTEST_"];
+
+/// Macros whose block holds test cases and is no function body:
+/// doctest's `TEST_SUITE("math") { TEST_CASE("adds") { … } }`.
+pub const CPP_TEST_SUITE_MACROS: &[&str] = &["TEST_SUITE", "DOCTEST_TEST_SUITE"];
 
 /// The naming rule of a function-defining macro, if `name` is one in
 /// `language` (`c`, or `cpp`/`objc` reading the C++-safe entries).
 pub fn fn_defining_macro(name: &str, cpp: bool) -> Option<FnMacroNaming> {
-    C_FN_DEFINING_MACROS
-        .iter()
-        .find(|(m, _, in_cpp)| *m == name && (!cpp || *in_cpp))
-        .map(|(_, n, _)| *n)
+    let find = |name: &str| {
+        C_FN_DEFINING_MACROS
+            .iter()
+            .find(|(m, _, in_cpp)| *m == name && (!cpp || *in_cpp))
+            .map(|(_, n, _)| *n)
+    };
+    find(name).or_else(|| {
+        TEST_MACRO_PREFIXES
+            .iter()
+            .filter(|_| cpp)
+            .find_map(|p| find(name.strip_prefix(p)?))
+            .filter(|n| *n == FnMacroNaming::Described)
+    })
 }
 
 /// C and C++ type keywords and the standard library's type names: never a

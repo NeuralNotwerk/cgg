@@ -19,7 +19,7 @@ struct Case {
     /// Edges into the tree's `Widget.draw` once `inside` is written.
     reached: usize,
     /// How many of them are `high`; the rest are `medium` wherever the base
-    /// is declared (a Kotlin or Groovy bare call may mean an extension or a
+    /// is declared (a Kotlin `super` call, a Groovy bare call that may mean a
     /// closure's delegate, a Scala `super` a stacked trait).
     high: usize,
 }
@@ -67,7 +67,7 @@ const CASES: &[Case] = &[
         outside: "ext.lib",
         inside: "t",
         reached: 4,
-        high: 2,
+        high: 3,
     },
     Case {
         lang: "groovy",
