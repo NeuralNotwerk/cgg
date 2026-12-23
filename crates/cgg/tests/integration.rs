@@ -103,6 +103,7 @@ pub mod jsp;
 pub mod jsx_components;
 pub mod jvm_construct;
 pub mod jvm_locals;
+pub mod jvm_scopes;
 pub mod kivy;
 pub mod known_names;
 pub mod kotlin_core;
