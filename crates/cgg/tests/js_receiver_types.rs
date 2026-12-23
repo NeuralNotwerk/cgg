@@ -388,7 +388,7 @@ fn an_array_of_a_library_type_is_not_the_library() {
         .arg(td.path())
         .assert()
         .success();
-    let text = String::from_utf8_lossy(&out.get_output().stdout).to_string();
+    let text = String::from_utf8_lossy(&out.get_output().stderr).to_string();
     assert!(text.contains("Weekday.next"), "{text}");
     assert!(!text.contains("Weekday.map"), "{text}");
 }
