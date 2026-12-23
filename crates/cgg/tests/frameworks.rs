@@ -1070,7 +1070,7 @@ fn shape_e_rails_string_routing_reaches_the_controller_action() {
     let (g, _) = run(tmp.path(), &[]);
     // Rails handlers are named methods never referenced as callables
     // anywhere — string routing is the only link that exists.
-    assert!(g.contains("network::rails::get('photos')"), "{g}");
+    assert!(g.contains("network::rails::get('/photos')"), "{g}");
     assert!(g.contains("PhotosController::index"), "{g}");
 }
 

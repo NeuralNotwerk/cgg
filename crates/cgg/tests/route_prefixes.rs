@@ -89,7 +89,13 @@ end
     class WidgetsController < ApplicationController
       def show; end
       def create; end
-      def legacy; end
+    end
+  end
+  class WidgetsController < ApplicationController
+    def legacy; end
+  end
+  module Internal
+    class WidgetsController < ApplicationController
       def ping; end
     end
   end

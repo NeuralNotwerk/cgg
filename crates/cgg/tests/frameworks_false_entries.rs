@@ -253,12 +253,9 @@ fn rails_lone_action_strings_bind_a_unique_controller_action() {
         "class MfasController < ApplicationController\n  def recovery\n  end\n  private\n  def report\n  end\nend\n",
     );
     let v = entries(d.path());
+    assert!(has(&v, "get(\"/\") -> HomeController::index"), "{v:#?}");
     assert!(
-        has(&v, "root(\"home#index\") -> HomeController::index"),
-        "{v:#?}"
-    );
-    assert!(
-        has(&v, "get(\"recovery\") -> MfasController::recovery"),
+        has(&v, "get(\"/mfa/recovery\") -> MfasController::recovery"),
         "{v:#?}"
     );
     assert!(!has(&v, "scope("), "{v:#?}");

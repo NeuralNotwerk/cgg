@@ -1,0 +1,425 @@
+//! Rails, Phoenix and the Ruby block DSLs: which callables a routes file, a
+//! Gemfile or a harness block enters, and the look-alikes it does not.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::process::Command;
+
+use assert_cmd::prelude::*;
+use tempfile::TempDir;
+
+/// What a run over one tree says.
+struct Seen {
+    /// `<entry node name> -> <target>`, less `<framework-entry>::`.
+    entries: Vec<String>,
+    /// Qualified names the dead-code report lists.
+    dead: BTreeSet<String>,
+}
+
+impl Seen {
+    fn enters(&self, needle: &str) -> bool {
+        self.entries.iter().any(|e| e.contains(needle))
+    }
+
+    /// The entries a route names. A controller's REST-named methods are
+    /// entered by its base class as well, route or not.
+    fn routed(&self) -> usize {
+        self.entries.iter().filter(|e| e.contains("(\"")).count()
+    }
+}
+
+fn run(files: &[(&str, &str)]) -> Seen {
+    let d = TempDir::new().unwrap();
+    let tree = d.path().join("tree");
+    for (rel, body) in files {
+        let p = tree.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    let json = |args: &[&str]| -> serde_json::Value {
+        let out = Command::cargo_bin("cgg")
+            .unwrap()
+            .args(args)
+            .arg(&tree)
+            .assert()
+            .success();
+        serde_json::from_slice(&out.get_output().stdout).unwrap()
+    };
+    let g = json(&["-t", "json"]);
+    let qn = |id: &serde_json::Value| {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let mut entries: Vec<String> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["via"]["kind"] == "framework_entry")
+        .map(|e| {
+            let from = qn(&e["src"]);
+            let from = from.strip_prefix("<framework-entry>::").unwrap_or(&from);
+            format!("{from} -> {}", qn(&e["dst"]))
+        })
+        .collect();
+    entries.sort();
+    let report = json(&[
+        "--dead-code",
+        "--no-graph",
+        "--dead-code-format",
+        "json",
+        "--dead-code-confidence",
+        "low",
+    ]);
+    let dead = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["qualified_name"].as_str().unwrap().to_string())
+        .collect();
+    Seen { entries, dead }
+}
+
+const APP_CONTROLLER: &str =
+    "class ApplicationController < ActionController::Base\nend\n";
+
+fn controller(class: &str, actions: &[&str]) -> String {
+    let body: String = actions
+        .iter()
+        .map(|a| format!("  def {a}\n  end\n"))
+        .collect();
+    format!(
+        "class {class} < ApplicationController\n{body}  private\n  def edit\n  end\nend\n"
+    )
+}
+
+fn rails(routes: &str, controllers: &[(&str, String)]) -> Seen {
+    let routes = format!("Rails.application.routes.draw do\n{routes}end\n");
+    let mut files = vec![
+        ("Gemfile", "source 'https://rubygems.org'\ngem 'rails'\n"),
+        ("config/routes.rb", routes.as_str()),
+        ("app/controllers/application_controller.rb", APP_CONTROLLER),
+    ];
+    files.extend(controllers.iter().map(|(p, b)| (*p, b.as_str())));
+    run(&files)
+}
+
+#[test]
+fn rails_resources_enter_only_the_actions_a_controller_defines() {
+    let s = rails(
+        "  resources :photos\n",
+        &[
+            (
+                "app/controllers/photos_controller.rb",
+                controller("PhotosController", &["index", "show", "archive"]),
+            ),
+            (
+                "app/controllers/albums_controller.rb",
+                controller("AlbumsController", &["index"]),
+            ),
+        ],
+    );
+    assert!(
+        s.enters("rails::get(\"/photos\") -> PhotosController::index"),
+        "{:?}",
+        s.entries
+    );
+    assert!(
+        s.enters("rails::get(\"/photos/:id\") -> PhotosController::show"),
+        "{:?}",
+        s.entries
+    );
+    // `edit` is private and `archive` has no route.
+    assert_eq!(s.routed(), 2, "{:?}", s.entries);
+    assert!(s.dead.contains("PhotosController::archive"), "{:?}", s.dead);
+}
+
+#[test]
+fn rails_only_except_nesting_member_and_collection() {
+    let all = &[
+        "index", "show", "create", "update", "destroy", "search", "publish",
+    ];
+    let s = rails(
+        r#"  resources :posts, only: [:index, :show] do
+    member { post :publish }
+    collection do
+      get :search
+    end
+    resources :comments, except: %i[update destroy]
+  end
+  resource :profile, only: :show
+"#,
+        &[
+            (
+                "app/controllers/posts_controller.rb",
+                controller("PostsController", all),
+            ),
+            (
+                "app/controllers/comments_controller.rb",
+                controller("CommentsController", all),
+            ),
+            (
+                "app/controllers/profiles_controller.rb",
+                controller("ProfilesController", all),
+            ),
+        ],
+    );
+    let want = [
+        "get(\"/posts\") -> PostsController::index",
+        "get(\"/posts/:id\") -> PostsController::show",
+        "post(\"/posts/:id/publish\") -> PostsController::publish",
+        "get(\"/posts/search\") -> PostsController::search",
+        "get(\"/posts/:post_id/comments\") -> CommentsController::index",
+        "get(\"/posts/:post_id/comments/:id\") -> CommentsController::show",
+        "post(\"/posts/:post_id/comments\") -> CommentsController::create",
+        "get(\"/profile\") -> ProfilesController::show",
+    ];
+    for w in want {
+        assert!(s.enters(w), "{w} {:?}", s.entries);
+    }
+    assert_eq!(s.routed(), want.len(), "{:?}", s.entries);
+}
+
+#[test]
+fn rails_namespace_and_scope_pick_the_controller_of_their_module() {
+    let s = rails(
+        r#"  namespace :admin do
+    resources :users, only: :index
+  end
+  scope module: "v2", path: "next" do
+    resources :users, only: :index
+  end
+"#,
+        &[
+            (
+                "app/controllers/users_controller.rb",
+                controller("UsersController", &["index"]),
+            ),
+            (
+                "app/controllers/admin/users_controller.rb",
+                controller("Admin::UsersController", &["index"]),
+            ),
+            (
+                "app/controllers/v2/users_controller.rb",
+                controller("V2::UsersController", &["index"]),
+            ),
+        ],
+    );
+    assert!(
+        s.enters("get(\"/admin/users\") -> Admin::UsersController::index"),
+        "{:?}",
+        s.entries
+    );
+    assert!(
+        s.enters("get(\"/next/users\") -> V2::UsersController::index"),
+        "{:?}",
+        s.entries
+    );
+    assert_eq!(s.routed(), 2, "{:?}", s.entries);
+}
+
+#[test]
+fn rails_reads_routes_only_from_a_routes_file() {
+    let s = run(&[
+        ("Gemfile", "gem 'rails'\n"),
+        (
+            "lib/registry.rb",
+            "class Registry\n  def build\n    resources :photos\n  end\nend\n",
+        ),
+        (
+            "app/controllers/photos_controller.rb",
+            "class PhotosController < ApplicationController\n  def index\n  end\nend\n",
+        ),
+    ]);
+    assert_eq!(s.routed(), 0, "{:?}", s.entries);
+}
+
+const ROUTER: &str = r#"defmodule ShopWeb.Router do
+  use Phoenix.Router
+
+  scope "/", ShopWeb do
+    get "/", PageController, :index
+    resources "/carts", CartController, only: [:index, :show]
+    forward "/health", HealthPlug
+  end
+end
+"#;
+
+const HEALTH: &str = "defmodule ShopWeb.HealthPlug do\n  def init(o), do: o\n  def call(conn, _), do: conn\n  def helper(x), do: x\nend\n";
+
+#[test]
+fn phoenix_resources_and_shared_action_names_bind_by_module() {
+    let actions = |m: &str| {
+        format!(
+            "defmodule ShopWeb.{m} do\n  use ShopWeb, :controller\n  def index(conn, _), do: conn\n  def show(conn, _), do: conn\n  def delete(conn, _), do: conn\nend\n"
+        )
+    };
+    let (page, cart, stray) = (
+        actions("PageController"),
+        actions("CartController"),
+        actions("StrayController"),
+    );
+    let s = run(&[
+        ("lib/shop_web/router.ex", ROUTER),
+        ("lib/shop_web/page_controller.ex", &page),
+        ("lib/shop_web/cart_controller.ex", &cart),
+        ("lib/shop_web/stray_controller.ex", &stray),
+        ("lib/shop_web/health_plug.ex", HEALTH),
+    ]);
+    let want = [
+        "get(\"/\") -> ShopWeb.PageController::index",
+        "get(\"/carts\") -> ShopWeb.CartController::index",
+        "get(\"/carts/:id\") -> ShopWeb.CartController::show",
+        "forward(\"/health\") -> ShopWeb.HealthPlug::init",
+        "forward(\"/health\") -> ShopWeb.HealthPlug::call",
+    ];
+    for w in want {
+        assert!(s.enters(w), "{w} {:?}", s.entries);
+    }
+    assert_eq!(s.entries.len(), want.len(), "{:?}", s.entries);
+    assert!(
+        s.dead.contains("ShopWeb.StrayController::show"),
+        "{:?}",
+        s.dead
+    );
+    assert!(
+        s.dead.contains("ShopWeb.CartController::delete"),
+        "{:?}",
+        s.dead
+    );
+}
+
+#[test]
+fn a_plug_router_forwards_to_a_module() {
+    let router = "defmodule Edge.Router do\n  use Plug.Router\n  plug :match\n  plug :dispatch\n  forward \"/health\", to: ShopWeb.HealthPlug\nend\n";
+    let s = run(&[("lib/router.ex", router), ("lib/health.ex", HEALTH)]);
+    assert!(s.enters("-> ShopWeb.HealthPlug::call"), "{:?}", s.entries);
+    assert!(s.enters("-> ShopWeb.HealthPlug::init"), "{:?}", s.entries);
+    assert!(!s.enters("helper"), "{:?}", s.entries);
+    // The same words outside a router are calls of something else.
+    let s = run(&[
+        (
+            "lib/mail.ex",
+            "defmodule Mail do\n  def go, do: forward(\"/health\", to: ShopWeb.HealthPlug)\nend\n",
+        ),
+        ("lib/health.ex", HEALTH),
+    ]);
+    assert!(s.entries.is_empty(), "{:?}", s.entries);
+}
+
+const ACTIONS: &str = r#"module Shop
+  module Actions
+    class Index < Hanami::Action
+      def handle(req, res) = render
+      def render; end
+      def spare; end
+    end
+    class Action
+      def handle(req, res); end
+    end
+    class Fake < Action
+      def handle(req, res); end
+    end
+  end
+end
+"#;
+
+#[test]
+fn a_gemfile_is_evidence_of_a_framework_the_code_never_requires() {
+    let job = "class PingJob\n  include Sidekiq::Job\n  def perform(id); end\n  def spare; end\nend\n";
+    let with = run(&[
+        ("Gemfile", "gem \"sidekiq\"\n"),
+        ("app/jobs/ping_job.rb", job),
+    ]);
+    assert!(with.enters("PingJob::perform"), "{:?}", with.entries);
+    assert!(!with.enters("PingJob::spare"), "{:?}", with.entries);
+    // A commented gem is no gem.
+    let without = run(&[
+        ("Gemfile", "# gem \"grape\"\n"),
+        (
+            "api.rb",
+            "class Api < Grapes::API\n  get(:x) { ping }\n  def ping; end\nend\n",
+        ),
+    ]);
+    assert!(without.entries.is_empty(), "{:?}", without.entries);
+}
+
+#[test]
+fn hanami_actions_enter_handle() {
+    let s = run(&[("Gemfile", "gem \"hanami\"\n"), ("app/actions.rb", ACTIONS)]);
+    assert_eq!(s.entries.len(), 1, "{:?}", s.entries);
+    assert!(
+        s.enters("-> Shop::Actions::Index::handle"),
+        "{:?}",
+        s.entries
+    );
+    assert!(
+        s.dead.contains("Shop::Actions::Index::spare"),
+        "{:?}",
+        s.dead
+    );
+}
+
+#[test]
+fn rake_tasks_are_entries_only_in_rake_files() {
+    let tasks = "namespace :db do\n  task :seed do\n    fill\n  end\nend\n\ndef fill; end\ndef drain; end\n";
+    let s = run(&[("Rakefile", tasks)]);
+    assert_eq!(s.entries.len(), 1, "{:?}", s.entries);
+    assert!(
+        s.enters("cli::rake::task(\"db:seed\") -> handler_at_2"),
+        "{:?}",
+        s.entries
+    );
+    assert!(!s.dead.contains("fill"), "{:?}", s.dead);
+    assert!(s.dead.contains("drain"), "{:?}", s.dead);
+    let s = run(&[("lib/queue.rb", tasks)]);
+    assert!(s.entries.is_empty(), "{:?}", s.entries);
+}
+
+#[test]
+fn rspec_blocks_are_test_entries_and_only_in_specs() {
+    let spec = "RSpec.describe Cart do\n  let(:cart) { build_cart }\n  before { reset }\n  it \"adds\" do\n    add_line\n  end\nend\n\ndef build_cart; end\ndef reset; end\ndef add_line; end\ndef spare; end\n";
+    let s = run(&[
+        ("Gemfile", "group :test do\n  gem \"rspec\"\nend\n"),
+        ("spec/cart_spec.rb", spec),
+    ]);
+    for h in ["handler_at_2", "handler_at_3", "handler_at_4"] {
+        assert!(
+            s.enters(&format!("test::rspec -> {h}")),
+            "{h} {:?}",
+            s.entries
+        );
+    }
+    let lib = "class Form\n  def go\n    it(\"x\") { help }\n    before { help }\n  end\n  def help; end\nend\n";
+    let s = run(&[("Gemfile", "gem \"rspec\"\n"), ("lib/form.rb", lib)]);
+    assert!(s.entries.is_empty(), "{:?}", s.entries);
+}
+
+#[test]
+fn roda_and_padrino_blocks_are_routes() {
+    let roda = "class App < Roda\n  route do |r|\n    r.on \"cart\" do\n      r.get \"lines\" do\n        lines\n      end\n    end\n  end\n  def lines; end\nend\n";
+    let s = run(&[("Gemfile", "gem \"roda\"\n"), ("app.rb", roda)]);
+    assert!(
+        s.enters("network::roda::get(\"/cart/lines\")"),
+        "{:?}",
+        s.entries
+    );
+    let s = run(&[
+        ("Gemfile", "gem \"rack\"\n"),
+        ("app.rb", &roda.replace("< Roda", "< Base")),
+    ]);
+    assert!(s.entries.is_empty(), "{:?}", s.entries);
+    let padrino = "Shop::App.controllers :cart do\n  get :index do\n    lines\n  end\nend\n\ndef lines; end\n";
+    let s = run(&[
+        ("Gemfile", "gem \"padrino\"\n"),
+        ("app/controllers/cart.rb", padrino),
+    ]);
+    assert!(
+        s.enters("network::padrino::get(\"/cart\")"),
+        "{:?}",
+        s.entries
+    );
+    let s = run(&[("app/controllers/cart.rb", padrino)]);
+    assert!(s.entries.is_empty(), "{:?}", s.entries);
+}
