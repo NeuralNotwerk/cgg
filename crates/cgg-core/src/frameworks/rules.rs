@@ -35478,6 +35478,8 @@ mod tests {
                     | "apex-async"
                     | "apex-schedulable"
                     | "apex-test"
+                    // `#[interrupt]` comes from any HAL crate's re-export.
+                    | "embedded-interrupt"
             );
             assert!(
                 detectable || marker_is_the_evidence,
