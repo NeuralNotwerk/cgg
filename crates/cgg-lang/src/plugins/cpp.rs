@@ -104,6 +104,7 @@ impl LanguagePlugin for CppPlugin {
         }
         out.macro_invocations =
             super::c_macro::scan_invocations(tree.root_node(), source, true);
+        out.symbol_aliases = super::c_macro::scan_symbol_aliases(source);
         if ctx.deadcode_signals {
             out.unreachable =
                 super::cfg::unreachable_after_terminator(tree, &super::cfg::C_LIKE);

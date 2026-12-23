@@ -156,22 +156,22 @@ pub(crate) fn is_macro_case(s: &str) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tok {
+pub(super) enum Tok {
     Ident,
     Punct(u8),
 }
 
 /// A lexed token: kind and byte span.
 #[derive(Debug, Clone, Copy)]
-struct T {
-    kind: Tok,
-    start: usize,
-    end: usize,
+pub(super) struct T {
+    pub(super) kind: Tok,
+    pub(super) start: usize,
+    pub(super) end: usize,
 }
 
 /// Tokens of the source outside comments, string and char literals and
 /// preprocessor lines (a directive's text is never a declaration head).
-fn lex(src: &[u8]) -> Vec<T> {
+pub(super) fn lex(src: &[u8]) -> Vec<T> {
     let mut out = Vec::new();
     let mut i = 0usize;
     let mut line_start = true;

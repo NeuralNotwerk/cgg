@@ -1,10 +1,13 @@
 //! Calls spelled in C macro replacement lists. These belong to the
 //! invocation's C scope, not the file (often a header) that spells them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use cgg_core::{FileFacts, FnMacro, RefRecord, facts::CMacroDirective};
+use cgg_core::{
+    FileFacts, FnMacro, RefRecord,
+    facts::{CMacroDirective, CMacroUse},
+};
 use tree_sitter::{Node, Parser};
 
 use super::{INCLUDE_DEPTH, MAX_EXPANSION_BYTES, Tok, lex, normalize};
@@ -23,6 +26,12 @@ pub(in crate::plugins) fn non_function_directive(
         return Some(CMacroDirective::Object {
             name: name.into(),
             byte,
+            alias_of: node
+                .child_by_field_name("value")
+                .and_then(|v| v.utf8_text(src).ok())
+                .and_then(alias_target)
+                .filter(|t| t != name),
+            conditional: conditional(node, src),
         });
     }
     let directive = node.child_by_field_name("directive")?.utf8_text(src).ok()?;
@@ -37,6 +46,33 @@ pub(in crate::plugins) fn non_function_directive(
         byte,
         conditional: conditional(node, src),
     })
+}
+
+/// The name an object-like macro stands for when its replacement list is
+/// one: `helper`, `(helper)`, C++ `ns::helper`.
+fn alias_target(body: &str) -> Option<String> {
+    // Most object-like macros are numbers and strings.
+    if !body
+        .trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '(')
+        .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+    {
+        return None;
+    }
+    let toks: Vec<Tok> = lex(body)?.into_iter().filter(|t| *t != Tok::Ws).collect();
+    let mut toks = toks.as_slice();
+    while let [Tok::Other("("), inner @ .., Tok::Other(")")] = toks {
+        toks = inner;
+    }
+    let (Tok::Ident(first), mut rest) = toks.split_first()? else {
+        return None;
+    };
+    let mut out = (*first).to_string();
+    while let [Tok::Other(":"), Tok::Other(":"), Tok::Ident(n), tail @ ..] = rest {
+        out.push_str("::");
+        out.push_str(n);
+        rest = tail;
+    }
+    rest.is_empty().then_some(out)
 }
 
 /// A call being walked, as the C and C++ walkers keep them on a stack:
@@ -181,11 +217,19 @@ fn include_guard(node: Node, src: &[u8]) -> bool {
     false
 }
 
-type MacroId = (usize, usize);
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum MacroId {
+    /// A function-like macro: its file and its index there.
+    Call(usize, usize),
+    /// An object-like macro that stands for one name: its index in the
+    /// run's list of them.
+    Alias(usize),
+}
 
 #[derive(Clone)]
 enum Binding {
-    Function(MacroId),
+    /// The one macro this is, whatever the build configures.
+    One(MacroId),
     /// The definitions of several preprocessor branches, or one that may
     /// not be compiled: whichever the build picks.
     Several(Vec<MacroId>),
@@ -194,32 +238,32 @@ enum Binding {
 }
 
 impl Binding {
-    /// The function-like macros this may be.
-    fn functions(&self) -> &[MacroId] {
+    /// The macros this may be, when it can be followed.
+    fn choices(&self) -> &[MacroId] {
         match self {
-            Binding::Function(id) => std::slice::from_ref(id),
+            Binding::One(id) => std::slice::from_ref(id),
             Binding::Several(ids) => ids,
             Binding::Blocked | Binding::Undef => &[],
         }
     }
 
-    /// Either of two bindings, or `Blocked` when one is no function or
+    /// Either of two bindings, or `Blocked` when one cannot be followed or
     /// there are too many to follow.
     fn or(&self, other: &Binding) -> Binding {
-        let mut ids = self.functions().to_vec();
-        for id in other.functions() {
+        let mut ids = self.choices().to_vec();
+        for id in other.choices() {
             if !ids.contains(id) {
                 ids.push(*id);
             }
         }
-        if self.functions().is_empty()
-            || other.functions().is_empty()
+        if self.choices().is_empty()
+            || other.choices().is_empty()
             || ids.len() > MAX_ALTERNATIVES
         {
             return Binding::Blocked;
         }
         match (self, ids.as_slice()) {
-            (Binding::Function(_), [_]) if matches!(other, Binding::Function(_)) => {
+            (Binding::One(_), [_]) if matches!(other, Binding::One(_)) => {
                 self.clone()
             }
             _ => Binding::Several(ids),
@@ -310,12 +354,12 @@ impl Index<'_> {
                 self.in_scope(inc.file, u32::MAX, (defs, rooted), path, depth + 1, budget)
             {
                 if inc.conditional
-                    && let Binding::Function(id) = binding
+                    && let Binding::One(id) = binding
                 {
                     binding = Binding::Several(vec![id]);
                 }
                 let merged = found.as_ref().map_or(binding.clone(), |f| f.or(&binding));
-                if merged.functions().is_empty() {
+                if merged.choices().is_empty() {
                     return Some(Binding::Blocked);
                 }
                 found = Some(merged);
@@ -339,11 +383,19 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
         .iter_mut()
         .map(|f| std::mem::take(&mut f.c_macro_arg_nesting))
         .collect();
+    let aliased = |ds: &Vec<CMacroDirective>| {
+        ds.iter()
+            .any(|d| matches!(d, CMacroDirective::Object { alias_of: Some(_), .. }))
+    };
     if !files.iter().zip(macros).any(|(f, ms)| {
         is_c_or_cpp(&f.language) && ms.iter().any(|m| m.body.contains('('))
-    }) {
+    }) && !directives.iter().any(aliased)
+    {
         return;
     }
+    let mut aliases: Vec<&str> = Vec::new();
+    // How many `#define`s of a name the tree holds.
+    let mut defined: HashMap<&str, usize> = HashMap::new();
     let mut names: HashMap<&str, Vec<Definition>> = HashMap::new();
     for (file, (facts, ms)) in files.iter().zip(macros).enumerate() {
         if !is_c_or_cpp(&facts.language) {
@@ -351,10 +403,11 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
         }
         for (i, m) in ms.iter().enumerate() {
             let binding = if m.conditional {
-                Binding::Several(vec![(file, i)])
+                Binding::Several(vec![MacroId::Call(file, i)])
             } else {
-                Binding::Function((file, i))
+                Binding::One(MacroId::Call(file, i))
             };
+            *defined.entry(&m.name).or_default() += 1;
             names.entry(&m.name).or_default().push(Definition {
                 file,
                 byte: m.start_byte,
@@ -363,7 +416,27 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
         }
         for d in &directives[file] {
             let (name, byte, binding) = match d {
-                CMacroDirective::Object { name, byte } => (name, *byte, Binding::Blocked),
+                CMacroDirective::Object {
+                    name,
+                    byte,
+                    alias_of,
+                    conditional,
+                } => {
+                    *defined.entry(name).or_default() += 1;
+                    let binding = match alias_of {
+                        Some(target) => {
+                            aliases.push(target);
+                            let id = MacroId::Alias(aliases.len() - 1);
+                            if *conditional {
+                                Binding::Several(vec![id])
+                            } else {
+                                Binding::One(id)
+                            }
+                        }
+                        None => Binding::Blocked,
+                    };
+                    (name, *byte, binding)
+                }
                 CMacroDirective::Undef {
                     name,
                     byte,
@@ -452,61 +525,141 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
         .set_language(&tree_sitter_cpp::LANGUAGE.into())
         .expect("bundled C++ grammar");
     let cpp_files: Vec<bool> = files.iter().map(|f| f.language == "cpp").collect();
+    let known = Definitions::of(files, &aliases, &defined);
+    let expander = Expander {
+        index: &index,
+        macros,
+        aliases: &aliases,
+        defined: &defined,
+        known: &known,
+    };
+    let file_paths: Vec<std::sync::Arc<Path>> =
+        files.iter().map(|f| f.path.as_path().into()).collect();
     for (file, f) in files
         .iter_mut()
         .enumerate()
         .filter(|(_, f)| is_c_or_cpp(&f.language))
     {
         let mut refs: Vec<RefRecord> = Vec::new();
+        let mut uses: Vec<CMacroUse> = Vec::new();
+        // Calls and value references written through an alias that means
+        // one name, with that name.
+        let mut renames: Vec<(usize, &str)> = Vec::new();
+        let mut replaced: Vec<usize> = Vec::new();
         let nesting: HashMap<u32, Vec<(String, u32)>> =
             std::mem::take(&mut nestings[file]).into_iter().collect();
-        for site in &f.references {
-            if !site.receiver_hint.is_empty() || site.dot_call || site.value_ref {
+        for (ri, site) in f.references.iter().enumerate() {
+            let value = site.receiver_hint == cgg_core::VALUE_REF_HINT;
+            if site.dot_call
+                || !value && (!site.receiver_hint.is_empty() || site.value_ref)
+            {
                 continue;
             }
-            let Some(binding) = index.lookup(file, site.site_byte, &site.name) else {
+            let at = (file, site.site_byte);
+            let Some(binding) = index.lookup(at.0, at.1, &site.name) else {
                 continue;
             };
-            if binding.functions().is_empty() {
+            if binding.choices().is_empty() {
+                continue;
+            }
+            let mut reached = Reached::default();
+            expander.follow(at, &site.name, 0, &mut reached);
+            let through_alias = binding
+                .choices()
+                .iter()
+                .any(|id| matches!(id, MacroId::Alias(_)));
+            let renamed = (through_alias && !reached.guessed)
+                .then(|| match (reached.calls.as_slice(), reached.macros.as_slice()) {
+                    ([one], []) => Some(*one),
+                    ([], [(f, i)]) => Some(macros[*f][*i].name.as_str()),
+                    _ => None,
+                })
+                .flatten()
+                .filter(|n| *n != site.name);
+            if let Some(name) = renamed {
+                renames.push((ri, name));
+            }
+            if value {
+                if renamed.is_none() {
+                    f.name_mentions.extend(
+                        reached.calls.iter().filter(|n| **n != site.name).map(|n| {
+                            cgg_core::NameMention {
+                                name: n.to_string(),
+                                via: "macro-alias".into(),
+                                site_line: site.site_line,
+                                site_byte: site.site_byte,
+                            }
+                        }),
+                    );
+                }
                 continue;
             }
             // An invocation handed to a macro is expanded only if that
             // macro evaluates the argument; an unknown macro may not.
             let discarded = nesting.get(&site.site_byte).is_some_and(|outer| {
-                outer.iter().any(|(name, arg)| {
-                    match index.lookup(file, site.site_byte, name) {
-                        Some(Binding::Undef) | None => false,
-                        Some(b) => !b
-                            .functions()
-                            .iter()
-                            .any(|o| evaluates_argument(&macros[o.0][o.1], *arg)),
-                    }
-                })
+                outer
+                    .iter()
+                    .any(|(name, arg)| !expander.evaluates(at, name, *arg, 0))
             });
             if discarded {
                 continue;
             }
-            let is_macro = |name: &str| {
-                matches!(
-                    index.lookup(file, site.site_byte, name),
-                    Some(Binding::Function(_) | Binding::Several(_) | Binding::Blocked)
-                )
-            };
             // A macro around a call in the body: `unlikely(f(x))` still
             // makes the call when it evaluates all it is given.
-            let hides = |name: &str| {
-                is_macro(name)
-                    && !index.lookup(file, site.site_byte, name).is_some_and(|b| {
-                        b.functions().iter().any(|o| {
-                            let m = &macros[o.0][o.1];
-                            !m.params.is_empty()
-                                && (0..m.params.len() as u32)
-                                    .all(|i| evaluates_argument(m, i))
-                        })
-                    })
-            };
+            let hides = |name: &str| expander.hides(at, name);
             let start = refs.len();
-            for &id in binding.functions() {
+            let uses_start = uses.len();
+            let push = |refs: &mut Vec<RefRecord>, name: &str, scope: &str| {
+                if refs[start..]
+                    .iter()
+                    .any(|r| r.name == name && r.receiver_hint == scope)
+                {
+                    return;
+                }
+                // `ns::f()` in a C++ replacement list: a scope path, read
+                // like the same call written in the function.
+                refs.push(RefRecord {
+                    name: name.to_string(),
+                    receiver_hint: scope.to_string(),
+                    path_receiver: !scope.is_empty(),
+                    site_byte: site.site_byte,
+                    site_line: site.site_line,
+                    ..Default::default()
+                });
+            };
+            // The macros to expand, and how many of them the site itself
+            // names: the resolver binds those, unless an alias led there.
+            let mut queue = reached.macros.clone();
+            let own = if through_alias && renamed.is_none() {
+                0
+            } else {
+                queue.len()
+            };
+            if through_alias && renamed.is_none() {
+                for name in reached.calls.iter().filter(|n| **n != site.name) {
+                    let (scope, name) = name.rsplit_once("::").unwrap_or(("", name));
+                    push(&mut refs, name, scope);
+                }
+                // The name is a macro's and no function's, so the call is
+                // to what it stands for.
+                if !(reached.calls.contains(&site.name.as_str())
+                    || known.any.contains(site.name.as_str()))
+                    && (refs.len() > start || !queue.is_empty())
+                {
+                    replaced.push(ri);
+                }
+            }
+            let mut next = 0;
+            while let Some(&id) = queue.get(next) {
+                if next >= own {
+                    uses.push(CMacroUse {
+                        site_line: site.site_line,
+                        site_byte: site.site_byte,
+                        file: file_paths[id.0].clone(),
+                        def_byte: macros[id.0][id.1].start_byte,
+                    });
+                }
+                next += 1;
                 let calls = cache.entry(id).or_insert_with(|| {
                     if cpp_files[id.0] {
                         calls(&macros[id.0][id.1], &mut cpp_parser, "cpp")
@@ -514,29 +667,220 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
                         calls(&macros[id.0][id.1], &mut c_parser, "c")
                     }
                 });
-                for (name, scope, outer) in calls {
-                    if (scope.is_empty() && is_macro(name))
-                        || outer.iter().any(|p| hides(p))
-                        || refs[start..]
-                            .iter()
-                            .any(|r| r.name == *name && r.receiver_hint == *scope)
-                    {
+                for (name, scope, outer) in calls.iter() {
+                    if outer.iter().any(|p| hides(p)) {
                         continue;
                     }
-                    // `ns::f()` in a C++ replacement list: a scope path, read
-                    // like the same call written in the function.
-                    refs.push(RefRecord {
-                        name: name.clone(),
-                        receiver_hint: scope.clone(),
-                        path_receiver: !scope.is_empty(),
-                        site_byte: site.site_byte,
-                        site_line: site.site_line,
-                        ..Default::default()
-                    });
+                    if !scope.is_empty() {
+                        push(&mut refs, name, scope);
+                        continue;
+                    }
+                    let mut inner = Reached::default();
+                    expander.follow(at, name, 0, &mut inner);
+                    for n in inner.calls {
+                        let (scope, n) = n.rsplit_once("::").unwrap_or(("", n));
+                        push(&mut refs, n, scope);
+                    }
+                    for id in inner.macros {
+                        if queue.len() < MAX_NESTED && !queue.contains(&id) {
+                            queue.push(id);
+                        }
+                    }
+                }
+            }
+            debug_assert!(uses.len() - uses_start <= MAX_NESTED);
+        }
+        let renames: Vec<(usize, String)> = renames
+            .into_iter()
+            .map(|(ri, name)| (ri, name.to_string()))
+            .collect();
+        f.c_macro_body_refs = refs;
+        f.c_macro_uses = uses;
+        for (ri, name) in renames {
+            let r = &mut f.references[ri];
+            match name.rsplit_once("::") {
+                Some((scope, last)) if r.receiver_hint.is_empty() => {
+                    r.receiver_hint = scope.to_string();
+                    r.path_receiver = true;
+                    r.name = last.to_string();
+                }
+                Some((_, last)) => r.name = last.to_string(),
+                None => r.name = name,
+            }
+        }
+        for ri in replaced.into_iter().rev() {
+            f.references.remove(ri);
+        }
+    }
+}
+
+/// How many macros one invocation is followed into.
+const MAX_NESTED: usize = 32;
+/// How many names a chain of aliases goes through.
+const MAX_ALIAS_CHAIN: u8 = 8;
+
+/// What the tree defines, of the names aliases are made between.
+struct Definitions {
+    /// With a body, or a macro.
+    bodies: HashSet<String>,
+    /// In any form, prototypes included.
+    any: HashSet<String>,
+}
+
+impl Definitions {
+    fn of(
+        files: &[&mut FileFacts],
+        aliases: &[&str],
+        defined: &HashMap<&str, usize>,
+    ) -> Self {
+        let mut out = Definitions {
+            bodies: HashSet::new(),
+            any: HashSet::new(),
+        };
+        if aliases.is_empty() {
+            return out;
+        }
+        let targets: HashSet<&str> = aliases
+            .iter()
+            .map(|t| t.rsplit("::").next().unwrap_or(t))
+            .collect();
+        for d in files.iter().flat_map(|f| &f.definitions) {
+            let name = d.simple_name.as_str();
+            let is_macro = d.attributes.iter().any(|a| a == "macro");
+            if !targets.contains(name) && (is_macro || !defined.contains_key(name)) {
+                continue;
+            }
+            if d.has_body || is_macro {
+                out.bodies.insert(name.to_string());
+            }
+            out.any.insert(name.to_string());
+        }
+        out
+    }
+}
+
+/// What a name written at a call site comes to.
+#[derive(Default)]
+struct Reached<'a> {
+    calls: Vec<&'a str>,
+    macros: Vec<(usize, usize)>,
+    /// Some `#define` on the way is one of several, or may not be compiled.
+    guessed: bool,
+}
+
+struct Expander<'a> {
+    index: &'a Index<'a>,
+    macros: &'a [Vec<FnMacro>],
+    aliases: &'a [&'a str],
+    defined: &'a HashMap<&'a str, usize>,
+    known: &'a Definitions,
+}
+
+impl<'a> Expander<'a> {
+    /// Follows `name` through the aliases in effect at `at`. An alias of a
+    /// name the tree does not define (`#define log printf`, a prefix header
+    /// that is not compiled) says nothing here, and the name stands.
+    fn follow<'n>(
+        &self,
+        at: (usize, u32),
+        name: &'n str,
+        depth: u8,
+        out: &mut Reached<'n>,
+    ) where
+        'a: 'n,
+    {
+        let binding = self.index.lookup(at.0, at.1, name);
+        let ids = match &binding {
+            None | Some(Binding::Undef) => {
+                if !out.calls.contains(&name) {
+                    out.calls.push(name);
+                }
+                return;
+            }
+            Some(b) => b.choices(),
+        };
+        out.guessed |= !matches!(binding, Some(Binding::One(_)))
+            || self.defined.get(name).is_none_or(|n| *n != 1);
+        for id in ids {
+            match *id {
+                MacroId::Call(f, i) => {
+                    if !out.macros.contains(&(f, i)) {
+                        out.macros.push((f, i));
+                    }
+                }
+                MacroId::Alias(a) => {
+                    let target = self.aliases[a];
+                    if depth < MAX_ALIAS_CHAIN && self.stands_for(at, name, target, depth)
+                    {
+                        self.follow(at, target, depth + 1, out);
+                    } else if !out.calls.contains(&name) {
+                        out.calls.push(name);
+                    }
                 }
             }
         }
-        f.c_macro_body_refs = refs;
+    }
+
+    /// Whether the tree says what `target` is: a function or a macro it
+    /// defines, itself or through another alias. A prototype is enough only
+    /// when no function is written under the alias, whose own body would be
+    /// the target's (`#define yylex jq_yylex` before `int yylex(void) {`).
+    fn stands_for(&self, at: (usize, u32), name: &str, target: &str, depth: u8) -> bool {
+        let last = target.rsplit("::").next().unwrap_or(target);
+        if self.known.bodies.contains(last) {
+            return true;
+        }
+        if self.known.any.contains(last) && !self.known.any.contains(name) {
+            return true;
+        }
+        depth < MAX_ALIAS_CHAIN
+            && self
+                .index
+                .lookup(at.0, at.1, target)
+                .is_some_and(|b| {
+                    b.choices().iter().any(|id| match *id {
+                        MacroId::Call(..) => true,
+                        MacroId::Alias(a) => {
+                            self.stands_for(at, name, self.aliases[a], depth + 1)
+                        }
+                    })
+                })
+    }
+
+    /// Whether `name(…)` evaluates its argument `arg`: a function does, a
+    /// macro when its replacement list uses it, and one that cannot be
+    /// followed may not.
+    fn evaluates(&self, at: (usize, u32), name: &str, arg: u32, depth: u8) -> bool {
+        match self.index.lookup(at.0, at.1, name) {
+            None | Some(Binding::Undef) => true,
+            Some(b) => b.choices().iter().any(|id| match *id {
+                MacroId::Call(f, i) => evaluates_argument(&self.macros[f][i], arg),
+                MacroId::Alias(a) => {
+                    depth < MAX_ALIAS_CHAIN
+                        && self.evaluates(at, self.aliases[a], arg, depth + 1)
+                }
+            }),
+        }
+    }
+
+    /// Whether `name(…)` around a call may keep it from being made: a
+    /// macro that does not evaluate everything it is given.
+    fn hides(&self, at: (usize, u32), name: &str) -> bool {
+        match self.index.lookup(at.0, at.1, name) {
+            None | Some(Binding::Undef) => false,
+            Some(b) => !b.choices().iter().any(|id| match *id {
+                MacroId::Call(f, i) => {
+                    let m = &self.macros[f][i];
+                    !m.params.is_empty()
+                        && (0..m.params.len() as u32).all(|i| evaluates_argument(m, i))
+                }
+                // One step: an alias of an alias is not worth the walk.
+                MacroId::Alias(a) => matches!(
+                    self.index.lookup(at.0, at.1, self.aliases[a]),
+                    None | Some(Binding::Undef)
+                ),
+            }),
+        }
     }
 }
 

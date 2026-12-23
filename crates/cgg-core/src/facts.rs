@@ -1668,6 +1668,14 @@ pub struct FileFacts {
     /// separate so other passes do not treat them as ordinary source sites.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub c_macro_body_refs: Vec<RefRecord>,
+    /// The function-like macros a replacement list invokes in its turn,
+    /// one per invocation that reaches them. In-memory only.
+    #[serde(skip)]
+    pub c_macro_uses: Vec<CMacroUse>,
+    /// C and C++: declarations with an `alias` attribute. Cleared before
+    /// resolution, when each becomes a definition.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub symbol_aliases: Vec<SymbolAlias>,
     /// C and C++: for a call held in another call's arguments, its first
     /// byte and the enclosing identifier callees with the argument index
     /// (innermost first). Read and cleared by the macro-body pass: a
@@ -1787,6 +1795,11 @@ pub enum CMacroDirective {
     Object {
         name: String,
         byte: u32,
+        /// The replacement list when it is one name (`#define f impl_f`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alias_of: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        conditional: bool,
     },
     Undef {
         name: String,
@@ -1794,6 +1807,29 @@ pub enum CMacroDirective {
         conditional: bool,
     },
     ConditionalInclude(u32),
+}
+
+/// `name` declared as another symbol of `target`'s code
+/// (`__attribute__((alias("target")))`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymbolAlias {
+    pub name: String,
+    pub target: String,
+    pub start_byte: u32,
+    pub end_byte: u32,
+    pub line: u32,
+}
+
+/// A macro that the expansion at a call site invokes in its turn (see
+/// [`FileFacts::c_macro_uses`]), named by where it is defined.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CMacroUse {
+    pub site_line: u32,
+    pub site_byte: u32,
+    /// The defining file, by path: file ids are given after this is made.
+    pub file: std::sync::Arc<std::path::Path>,
+    /// First byte of the `#define`.
+    pub def_byte: u32,
 }
 
 /// A call-shaped invocation at item position (see
@@ -2687,6 +2723,8 @@ impl FileFacts {
             rust_trait_spans: Vec::new(),
             c_macro_directives: Vec::new(),
             c_macro_body_refs: Vec::new(),
+            c_macro_uses: Vec::new(),
+            symbol_aliases: Vec::new(),
             c_macro_arg_nesting: Vec::new(),
         }
     }

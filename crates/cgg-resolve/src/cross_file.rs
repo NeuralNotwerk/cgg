@@ -6411,6 +6411,8 @@ pub fn resolve(
         out.top_level.append(&mut o.top_level);
         out.retracted.append(&mut o.retracted);
     }
+    // The macros a C or C++ macro's replacement list invokes.
+    crate::c_macro_uses::link(graph, facts, &callables_by_span, &mut out.edges);
     // Vuex actions and mutations called by name.
     crate::vuex::link(facts, &modix, &callables_by_span, &mut out);
     out.overwritten = crate::js_objects::overwritten(graph, facts, &modix);
