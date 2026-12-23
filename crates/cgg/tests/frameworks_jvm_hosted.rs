@@ -164,6 +164,28 @@ fn the_host_constructs_components_providers_and_listeners() {
     assert!(entries(t.path()).iter().all(|e| !e.ends_with("a.M")));
 }
 
+/// Rows that mix classes the host builds with classes the program does
+/// root the constructors of the former only.
+#[test]
+fn view_models_plugins_and_ide_extensions_are_constructed_by_the_host() {
+    let t = tree(&[
+        (
+            "M.kt",
+            "package a\nimport androidx.lifecycle.ViewModel\nimport androidx.lifecycle.ViewModelProvider\n\
+             import com.intellij.openapi.actionSystem.AnAction\nimport com.intellij.openapi.fileTypes.FileType\n\
+             class Vm : ViewModel()\nclass Fac : ViewModelProvider.Factory\n\
+             class Act : AnAction()\nclass Ft : FileType\n",
+        ),
+        (
+            "P.java",
+            "package b;\nimport org.bukkit.plugin.java.JavaPlugin;\nimport org.bukkit.command.CommandExecutor;\n\
+             class P extends JavaPlugin { public P() {} }\n\
+             class Cmd implements CommandExecutor { public Cmd() {} }\n",
+        ),
+    ]);
+    assert_eq!(dead(t.path()), set(&["a.Fac", "a.Ft", "b.Cmd.Cmd"]));
+}
+
 #[test]
 fn kotest_and_spek_specs_are_entered_through_their_constructors() {
     let t = tree(&[

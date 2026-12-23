@@ -1458,6 +1458,15 @@ fn attribute_prefix(
     found
 }
 
+/// Whether the argument `value` of the class annotation `ann` is no path:
+/// Spring's `@Controller("name")` names a bean, Micronaut's
+/// `@Client("svc")` a service id.
+pub fn names_a_bean(ann: &str, jvm: bool, value: &str) -> bool {
+    (ann == "Controller" && jvm || ann == "Client" || ann == "FeignClient")
+        && !value.starts_with('/')
+        && !value.contains("://")
+}
+
 /// A class's route prefix (recorded for the linker) and, for a
 /// declarative client interface, each mapped method as a request.
 fn class_prefix_and_clients(
@@ -1498,17 +1507,24 @@ fn class_prefix_and_clients(
         if !HTTP_PREFIX_ANNOTATIONS.contains(&ann.as_str()) {
             continue;
         }
-        let Some(p) =
-            constant_prefix(args, start, constants).or_else(|| annotation_path(args))
-        else {
+        let own = constant_prefix(args, start, constants);
+        if own.is_none()
+            && matches!(language, "java" | "kotlin")
+            && crate::jvm_constants::path_parts(args).is_some()
+        {
+            out.push(ViewRef {
+                kind: crate::jvm_constants::PREFIX_CONSTANT_KIND.into(),
+                name: args.clone(),
+                site_line: name.start_position().row as u32 + 1,
+                site_byte: name.start_byte() as u32,
+                detail: format!("class={class_name}\nannotation={ann}"),
+            });
+            break;
+        }
+        let Some(p) = own.or_else(|| annotation_path(args)) else {
             continue;
         };
-        // Spring's `@Controller("name")` names a bean; Micronaut's
-        // `@Client("svc")` a service id.
-        if (ann == "Controller" && jvm || ann == "Client" || ann == "FeignClient")
-            && !p.starts_with('/')
-            && !p.contains("://")
-        {
+        if names_a_bean(ann, jvm, &p) {
             continue;
         }
         prefix = p;

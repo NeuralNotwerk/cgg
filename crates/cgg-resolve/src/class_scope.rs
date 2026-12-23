@@ -216,6 +216,7 @@ impl FileNames {
                 ("java" | "kotlin" | "groovy", "import") => {
                     let path = path.trim_end_matches(".*");
                     let last = last_segment(path);
+                    let star = f.star_imports.iter().any(|p| p == path);
                     let alias = match imp.alias.as_str() {
                         "" | "*" => last,
                         a => a,
@@ -225,7 +226,7 @@ impl FileNames {
                             .singles
                             .insert(alias.to_string(), Target::Path(path.to_string()));
                     }
-                    if alias == last {
+                    if star || !cgg_core::looks_like_type_name(last) {
                         names.wildcards.push(path.to_string());
                     }
                 }
@@ -1177,6 +1178,8 @@ pub(crate) struct BaseLinks {
     langs: HashMap<String, LangTable>,
     /// As [`QualifiedHierarchy`]'s.
     def_keys: HashMap<(FileId, u32), String>,
+    /// The methods of Java's anonymous class bodies.
+    anonymous: HashSet<(FileId, u32)>,
     /// language -> class key -> (base key, settled), in written order.
     links: HashMap<String, HashMap<String, Vec<(String, bool)>>>,
     /// Bases as written in a file that name a type outside the tree while
@@ -1248,6 +1251,7 @@ impl BaseLinks {
         Some(BaseLinks {
             langs: read.langs,
             def_keys: read.def_keys,
+            anonymous: read.anonymous,
             links: read.links,
             outside: read.outside,
             files: read.files,
@@ -1304,6 +1308,28 @@ impl BaseLinks {
                 .cloned()
                 .unwrap_or_default(),
         }
+    }
+
+    /// Whether the definition at `start` is a method of an anonymous class
+    /// (Java's: other languages record no class to tell it by).
+    pub(crate) fn in_anonymous_class(&self, file: FileId, start: u32) -> bool {
+        self.anonymous.contains(&(file, start))
+    }
+
+    /// Whether one class of the tree has the path `written`, a type inside
+    /// another (`Outer.Inner`), at the end of its own.
+    pub(crate) fn sole_path(&self, language: &str, written: &str) -> bool {
+        let w = clean_name(written);
+        w.contains('.')
+            && self.langs.get(language).is_some_and(|t| {
+                let ends = |k: &&String| {
+                    k.strip_suffix(w)
+                        .is_some_and(|p| p.is_empty() || p.ends_with('.'))
+                };
+                t.by_stem
+                    .get(type_stem(w))
+                    .is_some_and(|v| v.iter().filter(ends).count() == 1)
+            })
     }
 
     /// Where the scopes around a site lead the type name `written` (see
@@ -1635,6 +1661,8 @@ struct Read {
     langs: HashMap<String, LangTable>,
     def_keys: HashMap<(FileId, u32), String>,
     method_bases: HashMap<(FileId, u32), Vec<String>>,
+    /// The methods of anonymous class bodies.
+    anonymous: HashSet<(FileId, u32)>,
     links: HashMap<String, HashMap<String, Vec<(String, bool)>>>,
     outside: HashMap<FileId, HashSet<String>>,
     files: Vec<Option<FileNames>>,
@@ -1983,7 +2011,11 @@ impl Read {
             }
         }
         let mut method_bases: HashMap<(FileId, u32), Vec<String>> = HashMap::new();
+        let mut anonymous: HashSet<(FileId, u32)> = HashSet::new();
         for (file, start, key, ns, idx, written, named) in method_raws {
+            if !named {
+                anonymous.insert((file, start));
+            }
             let Some(names) = all_names[idx].as_ref() else {
                 continue;
             };
@@ -2018,6 +2050,7 @@ impl Read {
             langs,
             def_keys,
             method_bases,
+            anonymous,
             links,
             outside,
             files: all_names,
