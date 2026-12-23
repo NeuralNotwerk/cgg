@@ -833,7 +833,11 @@ fn alias_index_of(all_facts: &[FileFacts], language: &str) -> HashMap<String, St
             } else {
                 a.replacement.clone()
             };
-            if let Some(stem) = alias_stem(&target) {
+            // `typedef Checking checking;` in a template says no more than
+            // the parameter does.
+            if let Some(stem) = alias_stem(&target)
+                && !facts.cpp_type_params.contains(&stem)
+            {
                 raw.entry(a.name.clone()).or_insert(stem);
             }
         }

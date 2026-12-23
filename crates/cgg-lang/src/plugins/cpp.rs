@@ -1238,6 +1238,13 @@ impl<'a> CppWalker<'a> {
             // ever fire. A distinct kind keeps the two consumers apart.
             let path = self.text(path_node).trim_matches(['<', '>']).to_string();
             if !path.is_empty() {
+                if super::c_macro::conditional(node, self.source) {
+                    self.facts.c_macro_directives.push(
+                        cgg_core::facts::CMacroDirective::ConditionalInclude(
+                            node.start_byte() as u32,
+                        ),
+                    );
+                }
                 self.facts.imports.push(ImportRecord {
                     scope: None,
                     kind: "system-include".into(),

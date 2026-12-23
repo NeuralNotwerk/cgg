@@ -681,6 +681,44 @@ impl CopyScope<'_> {
     }
 }
 
+/// C family: the definitions of one file and name that sit in different
+/// branches of one `#if` chain, each with the whole set (itself included),
+/// in file order. A name with two definitions that are not alternatives is
+/// an overload set or a redefinition, and has no entry.
+fn c_branch_twins(
+    facts: &[FileFacts],
+    ids: &HashMap<(FileId, u32, u32), CallableId>,
+) -> HashMap<CallableId, Vec<CallableId>> {
+    let mut out = HashMap::new();
+    for f in facts {
+        if !cgg_core::same_family(&f.language, "c") {
+            continue;
+        }
+        let mut sets: HashMap<&str, Vec<&cgg_core::DefRecord>> = HashMap::new();
+        for d in f
+            .definitions
+            .iter()
+            .filter(|d| !d.preproc_branches.is_empty())
+        {
+            sets.entry(&d.qualified_name).or_default().push(d);
+        }
+        for set in sets.into_values().filter(|s| s.len() > 1) {
+            let exclusive = set
+                .iter()
+                .enumerate()
+                .all(|(i, a)| set[i + 1..].iter().all(|b| a.preproc_exclusive(b)));
+            let twins: Vec<CallableId> = set
+                .iter()
+                .filter_map(|d| ids.get(&(f.file, d.start_byte, d.end_byte)).copied())
+                .collect();
+            if exclusive && twins.len() > 1 {
+                out.extend(twins.iter().map(|t| (*t, twins.clone())));
+            }
+        }
+    }
+    out
+}
+
 /// A Rust callable and its `#[cfg]` twins: every callable of the same
 /// file and qualified name (`by_qn` keeps one of them). Bound together,
 /// as an overload set, never one picked by indexing order.
@@ -2505,6 +2543,7 @@ pub fn resolve(
             .get(&(f.file, d.start_byte, d.end_byte))
             .copied()
     });
+    let c_branch_twins = c_branch_twins(facts, &callables_by_span);
     let mut cpp_class_index = crate::cpp_construct::ClassIndex::new();
     for f in facts.iter().filter(|f| f.language == "cpp") {
         for c in &f.classes {
@@ -5173,6 +5212,31 @@ pub fn resolve(
                     }
                     other => other,
                 };
+                // C family: the build compiles one of the definitions an
+                // `#if` chain holds, and nothing here says which.
+                let mut branch_twins = false;
+                let resolved = resolved.map(|cids| match cids.as_slice() {
+                    [one] => match c_branch_twins.get(one) {
+                        Some(twins) => {
+                            branch_twins = true;
+                            if twins.len() <= fanout_cap {
+                                twins.clone()
+                            } else {
+                                cids
+                            }
+                        }
+                        None => cids,
+                    },
+                    _ => {
+                        branch_twins = cids.len() > 1
+                            && cids.iter().all(|c| {
+                                c_branch_twins
+                                    .get(c)
+                                    .is_some_and(|t| t.contains(&cids[0]))
+                            });
+                        cids
+                    }
+                });
                 // An unambiguous binding is not a guess. A bare name
                 // bound by `from x import y` in this very file, or a
                 // module alias resolving to exactly one callable, is as
@@ -5263,7 +5327,9 @@ pub fn resolve(
                     {
                         Confidence::Medium
                     }
-                    _ if member_out_of_scope || adl_open => Confidence::Medium,
+                    _ if member_out_of_scope || adl_open || branch_twins => {
+                        Confidence::Medium
+                    }
                     // Looked up by its exact name in the one module the
                     // call is written through, or bound by structure alone
                     // (`CertainCtx`) — through a receiver whose type is
@@ -5399,6 +5465,7 @@ pub fn resolve(
                         Some(Uncertainty::NameOnly)
                     }
                     _ if member_out_of_scope => Some(Uncertainty::OutOfScope),
+                    _ if branch_twins => Some(Uncertainty::Preprocessor),
                     _ if adl_open => Some(Uncertainty::Candidates),
                     // A declaration's body and the macro of its name in the
                     // other branch of the chain holding it.
@@ -15118,6 +15185,57 @@ fn c_external_bodies_compete(
     files.sort_unstable();
     files.dedup();
     files.len() > 1
+}
+
+/// C family: a call bound to a prototype of its own file names its callee,
+/// but when several other files define one (`memcpy` in a program's shim
+/// and in a bundled libc) the prototype is one of several readings, as it
+/// is behind a header ([`import_binding_certain`]). Such an edge is
+/// `medium`.
+pub fn demote_open_prototypes(graph: &mut Graph) {
+    let open = |e: &cgg_core::graph::CallEdge| {
+        let (src, dst) = (graph.callables.get(&e.src)?, graph.callables.get(&e.dst)?);
+        (e.confidence == Confidence::High
+            && src.file == dst.file
+            && cgg_core::same_family(&dst.language, "c")
+            && dst.signature_hint.trim_end().ends_with(';')
+            && !dst.attributes.iter().any(|a| a == "macro")
+            && !c_internal_linkage(dst))
+        .then_some(dst)
+    };
+    let to_prototypes: Vec<(usize, &cgg_core::graph::CallableNode)> = graph
+        .edges
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| Some((i, open(e)?)))
+        .collect();
+    if to_prototypes.is_empty() {
+        return;
+    }
+    let names: std::collections::HashSet<&str> = to_prototypes
+        .iter()
+        .map(|(_, n)| n.simple_name.as_str())
+        .collect();
+    let mut by_simple: HashMap<(String, String), Vec<CallableId>> = HashMap::new();
+    for c in graph.callables.values() {
+        if names.contains(c.simple_name.as_str())
+            && cgg_core::same_family(&c.language, "c")
+        {
+            by_simple
+                .entry((c.language.clone(), c.simple_name.clone()))
+                .or_default()
+                .push(c.id);
+        }
+    }
+    let demoted: Vec<usize> = to_prototypes
+        .into_iter()
+        .filter(|(_, n)| c_external_bodies_compete(graph, n, &by_simple))
+        .map(|(i, _)| i)
+        .collect();
+    for i in demoted {
+        graph.edges[i].confidence = Confidence::Medium;
+        graph.edges[i].uncertain = Some(Uncertainty::Candidates);
+    }
 }
 
 /// C family: a `static` free function, visible only in its own

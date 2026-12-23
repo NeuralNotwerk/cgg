@@ -1635,6 +1635,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // not on `RunOptions` at all — `From<&Cli>` discards it explicitly.
 
     // --- Phase 3c: cross-file import-chain resolver -----------------------
+    cgg_resolve::cross_file::demote_open_prototypes(&mut graph);
     let components = cgg_resolve::components::ComponentRoots::from_paths(
         outcome.candidates.iter().map(|c| c.path.as_path()),
     );

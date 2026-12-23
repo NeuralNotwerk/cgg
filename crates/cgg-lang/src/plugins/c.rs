@@ -415,6 +415,11 @@ impl<'a> CWalker<'a> {
         else if kind == "system_lib_string" {
             let path = self.text(path_node).trim_matches(['<', '>']).to_string();
             if !path.is_empty() {
+                if super::c_macro::conditional(node, self.source) {
+                    self.facts.c_macro_directives.push(
+                        CMacroDirective::ConditionalInclude(node.start_byte() as u32),
+                    );
+                }
                 self.facts.imports.push(ImportRecord {
                     scope: None,
                     kind: "system-include".into(),

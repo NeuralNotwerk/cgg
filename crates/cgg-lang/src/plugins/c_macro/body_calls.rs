@@ -183,12 +183,52 @@ fn include_guard(node: Node, src: &[u8]) -> bool {
 
 type MacroId = (usize, usize);
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Binding {
     Function(MacroId),
+    /// The definitions of several preprocessor branches, or one that may
+    /// not be compiled: whichever the build picks.
+    Several(Vec<MacroId>),
     Blocked,
     Undef,
 }
+
+impl Binding {
+    /// The function-like macros this may be.
+    fn functions(&self) -> &[MacroId] {
+        match self {
+            Binding::Function(id) => std::slice::from_ref(id),
+            Binding::Several(ids) => ids,
+            Binding::Blocked | Binding::Undef => &[],
+        }
+    }
+
+    /// Either of two bindings, or `Blocked` when one is no function or
+    /// there are too many to follow.
+    fn or(&self, other: &Binding) -> Binding {
+        let mut ids = self.functions().to_vec();
+        for id in other.functions() {
+            if !ids.contains(id) {
+                ids.push(*id);
+            }
+        }
+        if self.functions().is_empty()
+            || other.functions().is_empty()
+            || ids.len() > MAX_ALTERNATIVES
+        {
+            return Binding::Blocked;
+        }
+        match (self, ids.as_slice()) {
+            (Binding::Function(_), [_]) if matches!(other, Binding::Function(_)) => {
+                self.clone()
+            }
+            _ => Binding::Several(ids),
+        }
+    }
+}
+
+/// How many branches' definitions of one macro are followed.
+const MAX_ALTERNATIVES: usize = 8;
 
 struct Definition {
     file: usize,
@@ -200,6 +240,8 @@ struct Include {
     file: usize,
     byte: u32,
     conditional: bool,
+    /// Found under an include root rather than beside the includer.
+    rooted: bool,
 }
 
 struct Index<'a> {
@@ -208,25 +250,28 @@ struct Index<'a> {
 }
 
 impl Index<'_> {
-    /// An exact quoted include can contribute one definition. Do not pick
-    /// one of several active candidates or resolve through a guessed path.
+    /// The definition in effect at `byte`, through the includes that name
+    /// a file exactly; when those bring none, through the ones only one
+    /// file of the tree matches under some include root too.
     fn lookup(&self, file: usize, byte: u32, name: &str) -> Option<Binding> {
         let defs = self.names.get(name)?;
-        self.in_scope(
-            file,
-            byte,
-            defs,
-            &mut [usize::MAX; INCLUDE_DEPTH as usize + 1],
-            0,
-            &mut 128,
-        )
+        [false, true].into_iter().find_map(|rooted| {
+            self.in_scope(
+                file,
+                byte,
+                (defs, rooted),
+                &mut [usize::MAX; INCLUDE_DEPTH as usize + 1],
+                0,
+                &mut 128,
+            )
+        })
     }
 
     fn in_scope(
         &self,
         file: usize,
         byte: u32,
-        defs: &[Definition],
+        (defs, rooted): (&[Definition], bool),
         path: &mut [usize],
         depth: usize,
         budget: &mut usize,
@@ -247,29 +292,29 @@ impl Index<'_> {
         let after_reset = |b| reset.is_none_or(|r| r < b);
         let mut choices = defs_here()
             .filter(|d| after_reset(d.byte))
-            .map(|d| d.binding);
-        let local = choices.next();
-        if choices.next().is_some() || matches!(local, Some(Binding::Blocked)) {
-            return Some(Binding::Blocked);
+            .map(|d| d.binding.clone());
+        let first = choices.next();
+        let mut found = first.map(|b| choices.fold(b, |a, b| a.or(&b)));
+        if matches!(found, Some(Binding::Blocked)) {
+            return found;
         }
-        let mut found = local;
         for inc in &self.includes[file] {
-            if inc.byte >= byte || !after_reset(inc.byte) {
+            if inc.byte >= byte || !after_reset(inc.byte) || (inc.rooted && !rooted) {
                 continue;
             }
-            if let Some(binding) =
-                self.in_scope(inc.file, u32::MAX, defs, path, depth + 1, budget)
+            if let Some(mut binding) =
+                self.in_scope(inc.file, u32::MAX, (defs, rooted), path, depth + 1, budget)
             {
-                if inc.conditional || !matches!(binding, Binding::Function(_)) {
-                    return Some(Binding::Blocked);
-                }
-                if let (Some(Binding::Function(a)), Binding::Function(b)) =
-                    (found, binding)
-                    && a != b
+                if inc.conditional
+                    && let Binding::Function(id) = binding
                 {
+                    binding = Binding::Several(vec![id]);
+                }
+                let merged = found.as_ref().map_or(binding.clone(), |f| f.or(&binding));
+                if merged.functions().is_empty() {
                     return Some(Binding::Blocked);
                 }
-                found = Some(binding);
+                found = Some(merged);
             }
         }
         found.or(reset.map(|_| Binding::Undef))
@@ -291,8 +336,7 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
         .map(|f| std::mem::take(&mut f.c_macro_arg_nesting))
         .collect();
     if !files.iter().zip(macros).any(|(f, ms)| {
-        is_c_or_cpp(&f.language)
-            && ms.iter().any(|m| !m.conditional && m.body.contains('('))
+        is_c_or_cpp(&f.language) && ms.iter().any(|m| m.body.contains('('))
     }) {
         return;
     }
@@ -303,7 +347,7 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
         }
         for (i, m) in ms.iter().enumerate() {
             let binding = if m.conditional {
-                Binding::Blocked
+                Binding::Several(vec![(file, i)])
             } else {
                 Binding::Function((file, i))
             };
@@ -344,22 +388,48 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
         .filter(|(_, f)| is_c_or_cpp(&f.language))
         .map(|(i, f)| (normalize(&f.path), i))
         .collect();
+    let mut by_last: HashMap<&std::ffi::OsStr, Vec<usize>> = HashMap::new();
+    for (path, &i) in &paths {
+        if let Some(last) = path.file_name() {
+            by_last.entry(last).or_default().push(i);
+        }
+    }
+    // The one file of the tree an `#include` path can name.
+    let under_a_root = |inc: &str| {
+        let inc = inc.trim_start_matches("./").trim_start_matches("../");
+        let last = Path::new(inc).file_name()?;
+        let mut hits = by_last
+            .get(last)?
+            .iter()
+            .copied()
+            .filter(|&i| files[i].path.ends_with(inc));
+        hits.next().filter(|_| hits.next().is_none())
+    };
+    // `<lib/x.h>`, but not the toolchain's `<string.h>`.
+    let is_rooted = |i: &cgg_core::ImportRecord| {
+        i.kind == "system-include" && cgg_core::stdlib::c_header_class(&i.path).is_none()
+    };
     let includes = files
         .iter()
         .zip(&directives)
         .map(|(f, dirs)| {
             let dir = f.path.parent().unwrap_or(Path::new(""));
+            let quoted = |i: &cgg_core::ImportRecord| i.kind == "include";
             f.imports
                 .iter()
-                .filter(|i| i.kind == "include")
+                .filter(|i| is_c_or_cpp(&f.language) && (quoted(i) || is_rooted(i)))
                 .filter_map(|i| {
-                    let &file = paths.get(&normalize(&dir.join(&i.path)))?;
+                    let exact = quoted(i)
+                        .then(|| paths.get(&normalize(&dir.join(&i.path))))
+                        .flatten();
+                    let file = exact.copied().or_else(|| under_a_root(&i.path))?;
                     let conditional =
                         dirs.contains(&CMacroDirective::ConditionalInclude(i.site_byte));
                     Some(Include {
                         file,
                         byte: i.site_byte,
                         conditional,
+                        rooted: exact.is_none(),
                     })
                 })
                 .collect()
@@ -390,60 +460,63 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
             if !site.receiver_hint.is_empty() || site.dot_call || site.value_ref {
                 continue;
             }
-            let Some(Binding::Function(id)) =
-                index.lookup(file, site.site_byte, &site.name)
-            else {
+            let Some(binding) = index.lookup(file, site.site_byte, &site.name) else {
                 continue;
             };
+            if binding.functions().is_empty() {
+                continue;
+            }
             // An invocation handed to a macro is expanded only if that
             // macro evaluates the argument; an unknown macro may not.
             let discarded = nesting.get(&site.site_byte).is_some_and(|outer| {
                 outer.iter().any(|(name, arg)| {
                     match index.lookup(file, site.site_byte, name) {
-                        Some(Binding::Function(o)) => {
-                            !evaluates_argument(&macros[o.0][o.1], *arg)
-                        }
-                        Some(Binding::Blocked) => true,
                         Some(Binding::Undef) | None => false,
+                        Some(b) => !b
+                            .functions()
+                            .iter()
+                            .any(|o| evaluates_argument(&macros[o.0][o.1], *arg)),
                     }
                 })
             });
             if discarded {
                 continue;
             }
-            let calls = cache.entry(id).or_insert_with(|| {
-                if cpp_files[id.0] {
-                    calls(&macros[id.0][id.1], &mut cpp_parser, "cpp")
-                } else {
-                    calls(&macros[id.0][id.1], &mut c_parser, "c")
-                }
-            });
-            let is_macro = |name| {
+            let is_macro = |name: &str| {
                 matches!(
                     index.lookup(file, site.site_byte, name),
-                    Some(Binding::Function(_) | Binding::Blocked)
+                    Some(Binding::Function(_) | Binding::Several(_) | Binding::Blocked)
                 )
             };
             let start = refs.len();
-            for (name, scope, outer) in calls {
-                if (scope.is_empty() && is_macro(name.as_str()))
-                    || outer.iter().any(|p| is_macro(p))
-                    || refs[start..]
-                        .iter()
-                        .any(|r| r.name == *name && r.receiver_hint == *scope)
-                {
-                    continue;
-                }
-                // `ns::f()` in a C++ replacement list: a scope path, read
-                // like the same call written in the function.
-                refs.push(RefRecord {
-                    name: name.clone(),
-                    receiver_hint: scope.clone(),
-                    path_receiver: !scope.is_empty(),
-                    site_byte: site.site_byte,
-                    site_line: site.site_line,
-                    ..Default::default()
+            for &id in binding.functions() {
+                let calls = cache.entry(id).or_insert_with(|| {
+                    if cpp_files[id.0] {
+                        calls(&macros[id.0][id.1], &mut cpp_parser, "cpp")
+                    } else {
+                        calls(&macros[id.0][id.1], &mut c_parser, "c")
+                    }
                 });
+                for (name, scope, outer) in calls {
+                    if (scope.is_empty() && is_macro(name))
+                        || outer.iter().any(|p| is_macro(p))
+                        || refs[start..]
+                            .iter()
+                            .any(|r| r.name == *name && r.receiver_hint == *scope)
+                    {
+                        continue;
+                    }
+                    // `ns::f()` in a C++ replacement list: a scope path, read
+                    // like the same call written in the function.
+                    refs.push(RefRecord {
+                        name: name.clone(),
+                        receiver_hint: scope.clone(),
+                        path_receiver: !scope.is_empty(),
+                        site_byte: site.site_byte,
+                        site_line: site.site_line,
+                        ..Default::default()
+                    });
+                }
             }
         }
         f.c_macro_body_refs = refs;

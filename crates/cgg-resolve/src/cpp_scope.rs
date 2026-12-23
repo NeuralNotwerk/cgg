@@ -49,6 +49,8 @@ impl CppTables {
                 let to = a.replacement.split('<').next().unwrap_or(&a.replacement);
                 let to = to.rsplit("::").next().unwrap_or(to).trim();
                 if to.is_empty() || to == a.name {
+                    // `typedef typename P::checking checking;`
+                    t.scopes.insert(a.name.clone());
                     continue;
                 }
                 let slot = t.aliases.entry(a.name.clone()).or_default();
