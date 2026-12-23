@@ -1345,54 +1345,6 @@ impl Pass {
                             );
                             continue;
                         }
-                        // A Scala clause with selectors or several
-                        // imports (`a.b.{C, d => e}`, `a.b._, c.D`) binds
-                        // each selected name, read the way the resolver
-                        // reads it.
-                        if lang == "scala"
-                            && (module.contains('{') || module.contains(','))
-                        {
-                            // Backquoted segments (`` a.`type`.{B} ``) are
-                            // plain names here.
-                            let module = module.replace('`', "");
-                            for clause in crate::heads::split_top_commas(&module) {
-                                let clause = clause.trim();
-                                // `a.b._`, `a.b.*`, or a `_`/`*` selector
-                                // (`a.b.{C => D, _}`).
-                                let prefix = clause
-                                    .strip_suffix("._")
-                                    .or_else(|| clause.strip_suffix(".*"))
-                                    .or_else(|| {
-                                        let (prefix, sel) = clause.split_once(".{")?;
-                                        sel.trim_end_matches('}')
-                                            .split(',')
-                                            .any(|i| matches!(i.trim(), "_" | "*"))
-                                            .then_some(prefix)
-                                    });
-                                if let Some(prefix) = prefix {
-                                    if self.classify(lang, kind, prefix)
-                                        != Class::Internal
-                                    {
-                                        ctx.wildcards.insert(prefix.to_string());
-                                    }
-                                }
-                            }
-                            for (name, path) in
-                                crate::heads::scala_import_bindings(&module)
-                            {
-                                let class = self.classify(lang, kind, &path);
-                                bind(
-                                    &mut ctx,
-                                    &mut scoped_names,
-                                    scoped,
-                                    &name,
-                                    &path,
-                                    class,
-                                    !name.starts_with(char::is_uppercase),
-                                );
-                            }
-                            continue;
-                        }
                         if matches!(lang, "c" | "cpp" | "objc") {
                             if class == Class::External {
                                 ctx.c_headers.push(module.clone());

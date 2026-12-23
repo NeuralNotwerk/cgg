@@ -33,6 +33,7 @@ pub mod heads;
 pub mod intra_file;
 pub mod jvm_calls;
 mod libscope;
+pub mod member_types;
 mod modules;
 pub mod names;
 pub mod property_edges;
