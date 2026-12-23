@@ -1296,7 +1296,9 @@ impl<'a> CppWalker<'a> {
                 k -= 1;
             }
             let name = std::str::from_utf8(&src[k..name_end]).unwrap_or("");
-            if !super::c_family::is_macro_case(name) {
+            if !super::c_family::is_macro_case(name)
+                || cgg_core::stdlib::CPP_CLASS_BODY_MACROS.contains(&name)
+            {
                 break;
             }
             let text = std::str::from_utf8(&src[k..=close]).unwrap_or("");

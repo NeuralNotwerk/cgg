@@ -62,6 +62,16 @@ pub fn is_cast_intrinsic(lang: &str, name: &str) -> bool {
         .any(|(l, names)| *l == lang && names.contains(&name))
 }
 
+/// Macros written alone in a C++ class body that stand for members of it
+/// (Unreal Engine's), and annotate none.
+pub const CPP_CLASS_BODY_MACROS: &[&str] = &[
+    "GENERATED_BODY",
+    "GENERATED_BODY_LEGACY",
+    "GENERATED_UCLASS_BODY",
+    "GENERATED_UINTERFACE_BODY",
+    "GENERATED_USTRUCT_BODY",
+];
+
 /// The C++ functions that make a smart pointer to what their first template
 /// argument names (`std::make_unique<T>(…)`).
 pub const CPP_SMART_POINTER_MAKERS: &[&str] = &[
@@ -3322,6 +3332,7 @@ pub const C_FN_DEFINING_MACROS: &[(&str, FnMacroNaming, bool)] = &[
     ("SCENARIO_TEMPLATE", FnMacroNaming::Described, true),
     ("SCENARIO_TEMPLATE_DEFINE", FnMacroNaming::Described, true),
     ("TEST_CASE_FIXTURE", FnMacroNaming::Described, true),
+    ("TEST_CASE_CLASS", FnMacroNaming::Described, true),
     // gMock's actions and matchers: `WillOnce(Act())` calls `Act`.
     ("ACTION", FnMacroNaming::First, true),
     ("ACTION_P", FnMacroNaming::First, true),
