@@ -1,5 +1,7 @@
 # r
 
+> After 0.21.0 (2026-12-23): the files under `R/` of a package (a directory with a `DESCRIPTION`) are one namespace, so a bare call binds another file's function with no `library()`; `pkg::f` and `pkg:::f` bind an in-tree package's function or nothing (`cgg_resolve::r_packages`; see `dev_docs/architecture.md`, Type propagation). Tests: `crates/cgg/tests/language_modules.rs`. This note supersedes what §03, §04, §07 and §14 below say of package files; files outside a package are read as before, and the scorecard is updated.
+>
 > Re-checked against 0.17.0 (2026-12-08): no R plugin change; R is NA for the 0.16.1 scoped imports, and since 0.17.0 `-t json` edges below `high` carry an `uncertain` cause. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): `.Rmd`/`.rmd`/`.qmd` are R and only their R chunks are parsed, `tar_source()` imports expand to the scripts under a directory, a `targets` rule exists (all 0.14.0), and a non-base `pkg::f` binds at `medium`, not `high`. Revised 2026-11-25 against cgg 0.13.3: R now has a locals table (parameters, function-body assignments and `for` variables shadow functions), `source()` binds the copy in the file it names (several matching files bind at `medium`), `test-*.R`/`test_*.R` are test files by name, `pkg::f` with a base package (`stats::median`) is screened as stdlib, and shebang matching is by interpreter name. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
@@ -331,10 +333,10 @@ Gaps the code itself discloses:
 
 Gaps found while cataloguing:
 
-- **Namespace qualifier not enforced** for non-base packages: `pkg::f()` binds by bare name to a workspace `f` at medium (f2, f3; fixture 0.15.1 `dplyr::helper_b(1)` → `helper_b` medium). Base/recommended packages (`stats::`, `utils::`) are screened as stdlib since 0.11.1. There is no heads.rs/modules.rs entry for R and no `DESCRIPTION` reading.
-- **Cross-file resolution is gated on having any `library`/`require`/`source`** (f8 vs f8b). R packages, whose `R/*.R` files share one namespace with no imports between them, therefore get **no cross-file edges** for bare calls from import-free files.
-- **No lexical scoping** (f7): a nested function binds from other functions of its file at high. Parameter/local shadowing was added in 0.11.1 (§07).
-- **Redefinitions are ambiguous rather than last-wins** (f15).
+- ~~Namespace qualifier not enforced~~: fixed after 0.21.0 (see the note at the top).
+- **Outside a package, cross-file resolution is gated on having any `library`/`require`/`source`** (f8 vs f8b). The files of a package bind each other after 0.21.0.
+- **No lexical scoping outside a package** (f7): a nested function binds from other functions of its file at high. Parameter/local shadowing was added in 0.11.1 (§07).
+- **Redefinitions are ambiguous rather than last-wins outside a package** (f15).
 - **Methods defined inside calls are invisible**: R6 `R6Class(public = list(...))`, `setRefClass(methods = list(...))`, S4 `setMethod(...)`, `obj$f <- function`, `list(f = function)` (f1, f7).
 - **No S3/S4/R6 dispatch model**: `print.myclass`-style methods are always dead and never linked to their generic (f5, f7).
 - **User infix operators** (`%op%`) are never recorded as calls (f1 L37).
@@ -343,7 +345,6 @@ Gaps found while cataloguing:
 - **Top-level calls to functions in other files are not roots** (f6 `lib_fn` reported dead).
 - Other defects:
   - Backtick names keep their backticks in the QN (f1).
-  - `pkg:::f` leaves the receiver `pkg:` (f1).
   - `match.fun("x")(…)` records the literal call text as the name (f1).
   - `source()` with a computed path records the expression text (r.rs:134-139).
 - **Tests**: only 7 inline unit tests in r.rs, plus the synthetic detection test `detect_prefixes.rs:71`. There are no R fixtures under `crates/*/tests` and no ignored tests.
@@ -357,10 +358,10 @@ Gaps found while cataloguing:
 | 01. Detection & parsing | partial | `.r/.R/.Rmd/.rmd/.qmd` + `Rscript` shebang; R chunks of `.Rmd`/`.qmd` parsed (0.14.0); `.Rprofile`/NAMESPACE not detected |
 | 02. Callables extracted | partial | `<-`, `=`, `<<-`, `\(x)` to an identifier only; no R6/RC/S4/`obj$f<-`/list-member methods; backticks kept in QN |
 | 03. Call-site forms | partial | bare, `pkg::f`, `$` calls; no infix `%op%`, no value refs, no arity, 26-name hard skip list |
-| 04. Imports & module resolution | minimal | library/require/source/`tar_source()`; `source()` binds the named file's copy; `pkg::` not enforced, no external refusal, no DESCRIPTION/NAMESPACE |
+| 04. Imports & module resolution | partial | library/require/source/`tar_source()`; package namespaces from `DESCRIPTION` (`Collate`), `pkg::f` enforced; `NAMESPACE` not read |
 | 05. Type inference & receiver typing | none | no typing; `$` receivers duck-fan out by name |
 | 06. Inheritance, dispatch & overloading | none | no S3/S4/R6 class or dispatch model; not in INHERITANCE_LANGS/OVERLOAD_ARITY_LANGS |
-| 07. Scoping & shadowing | partial | locals table (parameters, assignments, `for`; non-function bindings skipped); not lexically scoped, so nested defs produce false high edges |
+| 07. Scoping & shadowing | partial | locals table (parameters, assignments, `for`; non-function bindings skipped); lexical scope in a package only |
 | 08. Macros, preprocessor & codegen | n/a | no macro layer; NSE/quote not modelled |
 | 09. FFI & cross-language links | none | no `.Call`/Rcpp/reticulate links |
 | 10. Frameworks & entry points | minimal | 6 rules; only `r-package-hooks` enumerates (`.onLoad` etc.); shiny/plumber/s3/targets detect-only |

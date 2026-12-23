@@ -1,6 +1,6 @@
 //! Calls written through, or across, the modules of a language whose files
 //! make one namespace without an import (an R package, a dune library, a
-//! Julia module's `include`s).
+//! Julia module's `include`s, an org's Apex classes).
 
 use assert_cmd::Command;
 use std::collections::BTreeSet;
@@ -8,6 +8,10 @@ use std::fs;
 use tempfile::TempDir;
 
 fn graph(files: &[(&str, &str)]) -> serde_json::Value {
+    graph_with(files, &[])
+}
+
+fn graph_with(files: &[(&str, &str)], flags: &[&str]) -> serde_json::Value {
     let dir = TempDir::new().unwrap();
     for (name, body) in files {
         let p = dir.path().join(name);
@@ -18,6 +22,7 @@ fn graph(files: &[(&str, &str)]) -> serde_json::Value {
         .unwrap()
         .arg(dir.path())
         .args(["-t", "json", "-q", "--no-entry-nodes"])
+        .args(flags)
         .output()
         .unwrap();
     assert!(
@@ -438,4 +443,146 @@ fn ocaml_files_without_dune_see_their_directory() {
     expect(&g, "said", &["quiet.ml:2 say high"]);
     // An interface of types brings no function.
     expect(&g, "typed", &["e.ml:1 own high"]);
+}
+
+#[test]
+fn apex_names_ignore_case() {
+    let g = graph(&[
+        (
+            "Util.cls",
+            "public class Util { public static void fmt() {} public void inst() {} }",
+        ),
+        (
+            "Other.cls",
+            "public class Other { public static void fmt() {} }",
+        ),
+        (
+            "Kid.cls",
+            "public class Kid extends base {\n\
+             \x20 private UTIL Tool;\n\
+             \x20 public Kid(Integer n) {}\n\
+             \x20 void stat() { UTIL.FMT(); }\n\
+             \x20 void inherit() { INHERITED(); }\n\
+             \x20 void field() { TOOL.INST(); }\n\
+             \x20 void param(Util U) { u.Inst(); }\n\
+             \x20 void make() { Kid k = NEW kid(1); }\n\
+             \x20 void shadow(Outside util) { util.fmt(); }\n\
+             \x20 void outside() { Missing.fmt(); fmt(); }\n\
+             }",
+        ),
+        (
+            "Base.cls",
+            "public virtual class Base { public void inherited() {} }",
+        ),
+    ]);
+    expect(&g, "Kid.stat", &["Util.cls:1 Util.fmt high"]);
+    expect(&g, "Kid.inherit", &["Base.cls:1 Base.inherited high"]);
+    expect(&g, "Kid.field", &["Util.cls:1 Util.inst high"]);
+    expect(&g, "Kid.param", &["Util.cls:1 Util.inst high"]);
+    expect(&g, "Kid.make", &["Kid.cls:3 Kid.Kid high"]);
+    expect(&g, "Kid.shadow", &[]);
+    expect(&g, "Kid.outside", &[]);
+}
+
+#[test]
+fn apex_constructors_and_inner_classes() {
+    let g = graph(&[
+        (
+            "Outer.cls",
+            "global class Outer {\n\
+             \x20 public class Row { public Row(Integer x) {} public void go() {} }\n\
+             \x20 void mine() { new Row(1); }\n\
+             }",
+        ),
+        (
+            "Row.cls",
+            "public class Row {\n\
+             \x20 public Row(Integer x) {}\n\
+             \x20 public Row(Integer x, Integer y) {}\n\
+             \x20 public Row(String s, String t, String u) {}\n\
+             \x20 public Row(String s, Integer t, String u) {}\n\
+             \x20 public void go() {}\n\
+             }",
+        ),
+        (
+            "Use.cls",
+            "public class Use {\n\
+             \x20 void top() { new Row(1); }\n\
+             \x20 void two() { new Row(1, 2); }\n\
+             \x20 void three() { new Row('a', x, 'b'); }\n\
+             \x20 void inner() { Outer.Row r = new Outer.Row(1); r.go(); }\n\
+             \x20 void missing() { new Outer.Gone(1); new ns.Row(1); }\n\
+             }",
+        ),
+    ]);
+    expect(&g, "Outer.mine", &["Outer.cls:2 Outer.Row.Row high"]);
+    expect(&g, "Use.top", &["Row.cls:2 Row.Row high"]);
+    expect(&g, "Use.two", &["Row.cls:3 Row.Row high"]);
+    // Two overloads take three arguments.
+    expect(
+        &g,
+        "Use.three",
+        &["Row.cls:4 Row.Row medium", "Row.cls:5 Row.Row medium"],
+    );
+    expect(
+        &g,
+        "Use.inner",
+        &[
+            "Outer.cls:2 Outer.Row.Row high",
+            "Outer.cls:2 Outer.Row.go high",
+        ],
+    );
+    expect(&g, "Use.missing", &[]);
+}
+
+#[test]
+fn apex_interfaces_and_overrides() {
+    let files = [
+        ("Svc.cls", "global interface Svc { void work(Integer n); }"),
+        (
+            "SvcA.cls",
+            "public class SvcA implements svc { public void work(Integer n) {} }",
+        ),
+        (
+            "SvcB.cls",
+            "global class SvcB implements Svc { global void work(Integer n) {} }",
+        ),
+        (
+            "Not.cls",
+            "public class Not { public void work(Integer n) {} }",
+        ),
+        (
+            "Base.cls",
+            "public abstract class Base {\n\
+             \x20 protected Svc field;\n\
+             \x20 public virtual void hook() {}\n\
+             \x20 public void run() { hook(); }\n\
+             }",
+        ),
+        (
+            "Kid.cls",
+            "public class Kid extends Base {\n\
+             \x20 public override void hook() { super.hook(); }\n\
+             \x20 void param(Svc s) { s.work(1); }\n\
+             \x20 void inherited() { this.field.work(1); }\n\
+             }",
+        ),
+    ];
+    let g = graph(&files);
+    expect(&g, "Kid.param", &["Svc.cls:1 Svc.work high"]);
+    expect(&g, "Kid.inherited", &["Svc.cls:1 Svc.work high"]);
+    expect(&g, "Kid.hook", &["Base.cls:3 Base.hook high"]);
+    expect(
+        &g,
+        "Base.run",
+        &["Base.cls:3 Base.hook medium", "Kid.cls:2 Kid.hook medium"],
+    );
+    let g = graph_with(&files, &["--dynamic-dispatch"]);
+    let reached = calls(&g, "Svc.work");
+    assert!(
+        reached.iter().any(|c| c.contains(" SvcA.work "))
+            && reached.iter().any(|c| c.contains(" SvcB.work "))
+            && !reached.iter().any(|c| c.contains(" Not.work ")),
+        "{reached:?}"
+    );
 }

@@ -146,6 +146,7 @@ pub fn fanout(graph: &Graph) -> Vec<CallEdge> {
 pub(crate) const INHERITANCE_LANGS: &[&str] = &[
     "python",
     "java",
+    "apex",
     "csharp",
     "kotlin",
     "scala",
@@ -280,7 +281,7 @@ pub(crate) fn same_objc_selector(a: &str, b: &str) -> bool {
 /// methods carry the anonymous class's base, which the enclosing class
 /// does not have, and so do the members of a Kotlin object expression
 /// (`object : PagingSource<…>() { … }`).
-pub(crate) const CLASS_RECORDS_ARE_EXACT: &[&str] = &["java", "csharp", "kotlin"];
+pub(crate) const CLASS_RECORDS_ARE_EXACT: &[&str] = &["java", "apex", "csharp", "kotlin"];
 
 /// Every class the analyzed tree declares and the bases each names, per
 /// language, keyed by bare class name (the form a qualified name's owner
@@ -568,8 +569,9 @@ pub fn inheritance_fanout_named(
 /// nor the languages with no overloading by parameter list (Python,
 /// JavaScript, PHP, Ruby, Dart), where any same-named member replaces
 /// the base's.
-pub(crate) const ARITY_OVERRIDE_LANGS: &[&str] =
-    &["kotlin", "csharp", "scala", "groovy", "swift", "solidity"];
+pub(crate) const ARITY_OVERRIDE_LANGS: &[&str] = &[
+    "apex", "kotlin", "csharp", "scala", "groovy", "swift", "solidity",
+];
 
 /// Whether two signatures prove their methods cannot override each
 /// other. Java: their parameter lists both read and differ in count or

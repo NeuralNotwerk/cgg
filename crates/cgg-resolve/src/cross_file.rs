@@ -499,7 +499,9 @@ pub(crate) fn push_bare_base(slot: &mut Vec<String>, b: &str) {
 fn derived_index(
     bases_by_owner: &HashMap<(String, String), Vec<String>>,
 ) -> HashMap<(String, String), Vec<String>> {
-    derived_index_for(bases_by_owner, |lang| matches!(lang, "java" | "csharp"))
+    derived_index_for(bases_by_owner, |lang| {
+        matches!(lang, "java" | "apex" | "csharp")
+    })
 }
 
 /// [`derived_index`] over the languages `keep` admits.
@@ -9369,7 +9371,7 @@ fn bare_call_reaches(
             // or a method whose type the grammar lost. Java, C# and Scala
             // have no top-level methods; the others cannot tell the two
             // apart, so the by-name reading (never `high`) stands.
-            if !matches!(lang, "java" | "csharp" | "scala")
+            if !matches!(lang, "java" | "apex" | "csharp" | "scala")
                 && crate::names::split_last_segment(caller).is_none()
             {
                 return true;
@@ -9565,7 +9567,7 @@ fn unique_owner_names(graph: &Graph) -> std::collections::HashSet<(String, Strin
 /// `class-bases` view refs (`cgg_lang::plugins::CLASS_BASES_KIND`, simple
 /// names, a Swift full path).
 const MEMBERLESS_CLASS_DECL_LANGS: &[&str] =
-    &["java", "csharp", "kotlin", "python", "cpp"];
+    &["java", "apex", "csharp", "kotlin", "python", "cpp"];
 const MEMBERLESS_CLASS_VIEW_LANGS: &[&str] =
     &["javascript", "typescript", "dart", "swift"];
 
@@ -9595,9 +9597,8 @@ fn unique_owner_names_with(
             "cpp" if path.contains('<') => {
                 (crate::cpp_scope::without_template_args(path).into(), None)
             }
-            "java" | "kotlin" | "groovy" | "python" | "cpp" | "ruby" | "objc" => {
-                (path.into(), None)
-            }
+            "java" | "apex" | "kotlin" | "groovy" | "python" | "cpp" | "ruby"
+            | "objc" => (path.into(), None),
             "go" | "csharp" => (path.into(), file_path().and_then(|p| p.parent())),
             _ => (path.into(), file_path()),
         }
@@ -10076,7 +10077,15 @@ fn rh_is_path(rh: &str) -> bool {
 fn qn_carries_module(lang: &str) -> bool {
     matches!(
         lang,
-        "java" | "kotlin" | "groovy" | "python" | "cpp" | "ruby" | "objc" | "rust"
+        "java"
+            | "apex"
+            | "kotlin"
+            | "groovy"
+            | "python"
+            | "cpp"
+            | "ruby"
+            | "objc"
+            | "rust"
     )
 }
 
@@ -10462,6 +10471,41 @@ pub(crate) fn nested_function_ids(
     out
 }
 
+/// The constructors of the class an Apex `new Name(…)` or `new
+/// Outer.Name(…)` names: one nested in a class around the caller, else the
+/// top-level class (Apex has no packages or imports).
+fn apex_constructors(
+    graph: &Graph,
+    name: &str,
+    caller_qn: Option<&str>,
+    by_simple: &HashMap<(String, String), Vec<CallableId>>,
+) -> Option<Vec<CallableId>> {
+    let simple = name.rsplit('.').next().unwrap_or(name);
+    let named = by_simple.get(&("apex".to_string(), simple.to_string()))?;
+    let of = |class: &str| -> Vec<CallableId> {
+        named
+            .iter()
+            .copied()
+            .filter(|c| {
+                graph.callables.get(c).is_some_and(|n| {
+                    n.kind == CallableKind::Constructor
+                        && crate::names::split_last_segment(&n.qualified_name)
+                            .is_some_and(|(owner, _)| owner == class)
+                })
+            })
+            .collect()
+    };
+    let mut around = caller_qn;
+    while let Some((outer, _)) = around.and_then(crate::names::split_last_segment) {
+        let nested = of(&format!("{outer}.{name}"));
+        if !nested.is_empty() {
+            return Some(nested);
+        }
+        around = Some(outer);
+    }
+    Some(of(name)).filter(|v| !v.is_empty())
+}
+
 /// Overloading languages: the candidates whose declared parameter list can
 /// take the call's argument count. One-sided — a candidate whose list is
 /// unreadable stays, and a filter that would empty the set leaves it as it
@@ -10554,7 +10598,7 @@ fn narrow_owner_paths(
     if cids.len() < 2
         || !matches!(
             lang,
-            "java" | "kotlin" | "scala" | "groovy" | "ruby" | "csharp"
+            "java" | "apex" | "kotlin" | "scala" | "groovy" | "ruby" | "csharp"
         )
     {
         return cids.to_vec();
@@ -10965,6 +11009,7 @@ const RECEIVER_METHOD_LANGS: &[&str] = &[
 /// several same-named classes (see the step 4 caller).
 const SAME_NAME_OWNER_CAP_LANGS: &[&str] = &[
     "java",
+    "apex",
     "csharp",
     "dart",
     "groovy",
@@ -12185,12 +12230,12 @@ fn try_resolve_ref(
         // inherits before any static import (see `member_of_calling_class`).
         // Ruby (WS8): a bare `helper` is `self`'s — the class's, a
         // superclass's or an included module's.
-        // Kotlin, Groovy, Swift and Apex: only the call none of the
+        // Kotlin, Groovy and Swift: only the call none of the
         // calling class's own overloads can take, which an inherited one
         // can (the intra-file linker left it): a bare name there may also
         // be a top-level function, so nothing else is claimed.
-        if (matches!(lang, "java" | "csharp" | "ruby" | "ql")
-            || matches!(lang, "kotlin" | "groovy" | "swift" | "apex")
+        if (matches!(lang, "java" | "apex" | "csharp" | "ruby" | "ql")
+            || matches!(lang, "kotlin" | "groovy" | "swift")
                 && caller_qn.is_some_and(|c| {
                     inherited_overload_only(
                         graph,
@@ -12220,6 +12265,13 @@ fn try_resolve_ref(
             )
         {
             return member;
+        }
+        if lang == "apex"
+            && let Some(ctors) = apex_constructors(graph, &r.name, caller_qn, by_simple)
+        {
+            let ctors = nearest_class_copies(graph, &ctors, caller_file)?;
+            *module_certain = cert.path(&ctors);
+            return Some(ctors);
         }
         // An exact Java/C# lookup reaches the overload set it lands in, a
         // Rust one every `#[cfg]` twin.

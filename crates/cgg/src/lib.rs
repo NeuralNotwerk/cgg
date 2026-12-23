@@ -1129,6 +1129,20 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         cgg_lang::plugins::r::expand_source_dirs(&mut r_facts);
         cgg_lang::plugins::r::settle_packages(&mut r_facts, &tree_files);
     }
+    // Apex names are case-insensitive: each takes its declaration's
+    // spelling.
+    {
+        let mut apex_facts: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && fr.lang == "apex"
+                && let Some(facts) = fr.facts.as_mut()
+            {
+                apex_facts.push(facts);
+            }
+        }
+        cgg_lang::plugins::apex::settle_case(&mut apex_facts);
+    }
     // The `dune` file above an OCaml file says which modules it sees.
     {
         let mut ocaml_facts: Vec<&mut FileFacts> = Vec::new();

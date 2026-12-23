@@ -1,5 +1,7 @@
 # ocaml
 
+> After 0.21.0 (2026-12-23): every bare and dotted name is looked up by scope, module path and `dune` library (`cgg_resolve::ocaml_modules`; see `dev_docs/architecture.md`, Type propagation). A submodule's function is named by its path (`Inner::f`), `M.f`, `include M`, module aliases and `.mli` signatures are read, and `.mli` files are parsed with the interface grammar. Tests: `crates/cgg/tests/language_modules.rs`. This note supersedes what §01, §02, §04, §07 and §14 below say of these; the scorecard is updated.
+>
 > 0.17.1 (`integrate/0171`, 2026-12-08): a `let open M in e` / `M.(e)` no longer also records M as a file-wide `module-use`, so a sibling function's bare call is not read through it (§04).
 >
 > Re-checked against 0.17.0 (2026-12-08): `let open M in e` and an `open` inside `struct … end` are scoped to `e` and the structure, and a local open `M.(e)` now records an `open` scoped to `e` (0.16.1); `-t json` edges below `high` carry an `uncertain` cause (0.17.0). `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
@@ -235,9 +237,9 @@ None. `dynuse` covers Python, Java, C#, Ruby, PHP and Go, plus JS/TS module load
 
 ## 16. Known gaps & limitations
 
-- **Module qualification never formed** — `extract_module` looks for `module_name` as a direct child of `module_definition`, but it is under `module_binding` (ocaml.rs:147-157); every qn is bare (fixture f1). Consequence: no `M.f` qualified names anywhere.
-- **Qualified workspace calls `Mod.f x` never resolve** — the dominant OCaml call form goes to the external bucket (fixture f1: `B.foo`, `B.Sub.deep`, even same-file `M.mfun`). Combined with the above, OCaml cross-file linking only works through `open`.
-- **`include M`, module aliases `module X = M`, functors** — not understood (fixture f5; CHANGELOG.md:1349). Local open `M.(e)` is read since 0.16.1 (04). README.md:546 overstates "open, include".
+- ~~Module qualification never formed~~: fixed after 0.21.0 (see the note at the top).
+- ~~Qualified workspace calls `Mod.f x` never resolve~~: fixed after 0.21.0 (see the note at the top).
+- **Functors and first-class modules** are not understood: a call into `F(X)` binds nothing. `include M` and `module X = M` are read after 0.21.0.
 - **Pipelines `|>` / `@@` and user operators are not call sites** — operands are value references only (since WS26b); user operators record nothing (fixture f1).
 - **Argument-position functions are values, not entries** — blocks every framework rule (rules.rs gaps); dead code credits them since WS26b.
 - **`let () = …` has no callable** — OCaml's program entry is invisible; calls inside are `no-enclosing-callable` (fixture f1, f7; dream gap text, rules.rs:12711 at 0.15.1).
@@ -256,7 +258,7 @@ None. `dynuse` covers Python, Java, C#, Ruby, PHP and Go, plus JS/TS module load
 | 01. Detection & parsing | partial | `.ml`/`.mli` by extension only; one grammar for both; no shebang/content/`.mll`/`.mly` |
 | 02. Callables extracted | partial | `let`/`let rec`/nested lets; bare qns (module never set); no classes/methods/operators/externals/`.mli`; `_` and values over-extracted |
 | 03. Call-site forms | partial | application only; `\|>`/`@@` operands and values-as-args are value refs (`--reference-edges`); `#` methods, operators not recorded |
-| 04. Imports & module resolution | minimal | `open`/`let open`/`M.(e)` at medium, scoped since 0.16.1; `M.f`, `include`, aliases unresolved |
+| 04. Imports & module resolution | full | `open`, `let open`, `M.(e)`, `M.f`, `include`, aliases, submodules, `.mli` signatures, `dune` libraries; no functors |
 | 05. Type inference & receiver typing | none | no receivers or types recorded |
 | 06. Inheritance, dispatch & overloading | none | no classes, no signatures-as-interfaces, not in INHERITANCE/OVERLOAD lists |
 | 07. Scoping & shadowing | full | locals (incl. record puns), lexical + positional shadowing, `not_def`; nested lets not cross-file candidates |
@@ -266,6 +268,6 @@ None. `dynuse` covers Python, Java, C#, Ruby, PHP and Go, plus JS/TS module load
 | 11. Test harness entries | minimal | alcotest detect-only; generic `test_*` name root only |
 | 12. Dead-code analysis | minimal | degraded, max medium; value refs credited; roots main / top-level / test-name / mirage `start`; no `.mli` exports |
 | 13. Builtins & stdlib tables | full | 116-entry ocaml.txt, dotted-head matching, low exit nodes |
-| 14. Confidence & certainty | partial | high intra-file only; cross-file always medium (`?`) |
+| 14. Confidence & certainty | full | high by scope and module path; medium past an `open` of a module outside the tree |
 | 15. Dynamic use & reflection | none | no dynuse coverage |
-| 16. Known gaps & limitations | n/a | module qn bug, `M.f` unresolved, infix calls, `let ()`, over-extraction |
+| 16. Known gaps & limitations | n/a | functors, infix calls, `let ()`, over-extraction |

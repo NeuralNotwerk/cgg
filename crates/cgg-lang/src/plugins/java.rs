@@ -635,7 +635,11 @@ impl<'a> JavaWalker<'a> {
             end_byte: node.end_byte() as u32,
             signature_hint: super::extract_signature(self.text(node)),
             visibility: String::new(),
-            vis: java_vis(node),
+            vis: if self.facts.language == "apex" {
+                apex_vis(node)
+            } else {
+                java_vis(node)
+            },
             // Verbatim: `@GetMapping("/users")` keeps its route, which
             // `attribute_key` would discard and an entry node needs.
             attributes: {
@@ -830,11 +834,8 @@ impl<'a> JavaWalker<'a> {
     /// methods (see `super::record_member_fields`), so `this.repo.find()`
     /// and a bare `repo.find()` no local or parameter of the method binds
     /// are typed by the field of the calling class, not by a same-named
-    /// local of another method. Java only: Apex is case-insensitive.
+    /// local of another method.
     fn record_member_fields(&mut self, node: Node, first_def: usize) {
-        if self.facts.language != "java" {
-            return;
-        }
         let Some(body) = node.child_by_field_name("body") else {
             return;
         };
@@ -1164,6 +1165,21 @@ fn has_native_modifier(node: Node) -> bool {
 /// from the signature text cut at the first `(`, which an annotation
 /// argument ends early: `@SuppressWarnings("x") public void f()` read as
 /// package-private, and so as corroborated dead code.
+/// Apex: `global` is visible outside the package too, `webservice` implies
+/// it, and a class's member with no modifier is private to the class.
+fn apex_vis(node: Node) -> cgg_core::Vis {
+    if has_modifier(node, "global")
+        || has_modifier(node, "webservice")
+        || node.kind() == "trigger_declaration"
+    {
+        return cgg_core::Vis::Public;
+    }
+    match java_vis(node) {
+        cgg_core::Vis::Internal => cgg_core::Vis::Private,
+        vis => vis,
+    }
+}
+
 fn java_vis(node: Node) -> cgg_core::Vis {
     if has_modifier(node, "public") {
         return cgg_core::Vis::Public;

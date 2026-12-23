@@ -1577,7 +1577,7 @@ fn inherit_csharp_fields(all_facts: &mut [FileFacts]) {
 /// and JS/TS (which have their own `self.`/`this.` handling).
 fn member_field_prefix(language: &str) -> Option<&'static str> {
     match language {
-        "dart" | "groovy" | "scala" | "java" | "csharp" => Some("this."),
+        "dart" | "groovy" | "scala" | "java" | "apex" | "csharp" => Some("this."),
         "swift" => Some("self."),
         "php" => Some("$this->"),
         _ => None,
@@ -1592,7 +1592,7 @@ fn member_field_prefix(language: &str) -> Option<&'static str> {
 fn bare_name_reaches_field(language: &str) -> bool {
     matches!(
         language,
-        "dart" | "groovy" | "scala" | "swift" | "cpp" | "csharp" | "java"
+        "dart" | "groovy" | "scala" | "swift" | "cpp" | "csharp" | "java" | "apex"
     )
 }
 
@@ -2488,9 +2488,24 @@ fn propagate_file_types(
         // A path receiver (`config::load()`) names a module or crate,
         // never a variable, even when a local of the same name exists. A
         // capitalised name is one too, unless it is a value that hides a
-        // TypeScript namespace of the name (`function g(N: T) { N.f() }`).
+        // TypeScript namespace of the name (`function g(N: T) { N.f() }`)
+        // or, in Apex, a variable or field in scope (`Svc Tool;`).
+        let apex_variable = || {
+            facts.language == "apex"
+                && (file_locals
+                    .get_or_init(|| crate::scope::FileLocals::build(facts))
+                    .binding_decl_at(rh, rref.site_byte)
+                    .is_some()
+                    || enclosing_def(facts, &spans, rref.site_byte).is_some_and(|enc| {
+                        self_field_map.contains_key(&(
+                            enc.start_byte,
+                            format!("this.{rh}").as_str(),
+                        ))
+                    }))
+        };
         if (rh.starts_with(char::is_uppercase)
-            && !facts.ns_hidden.get(&i).is_some_and(|h| h.names_namespace))
+            && !facts.ns_hidden.get(&i).is_some_and(|h| h.names_namespace)
+            && !apex_variable())
             || rh.contains("::")
             || rh.contains('.')
             || rref.path_receiver
@@ -2651,7 +2666,10 @@ fn propagate_file_types(
                 .binding_decl_at(rh, rref.site_byte)
                 .is_some_and(|b| b.start >= enc.start_byte || b.decl >= enc.start_byte);
             if let Some(ty) = ty {
-                if !bound && (facts.language == "java" || !typed_local()) {
+                if !bound
+                    && (matches!(facts.language.as_str(), "java" | "apex")
+                        || !typed_local())
+                {
                     if cs && !own_field(rh, ty) {
                         foreign.insert(i);
                     }
@@ -5872,7 +5890,7 @@ fn parse_type_first_param<'a>(lang: &str, param: &'a str) -> Option<(&'a str, &'
         return None;
     }
     // A fully qualified type (`com.x.Foo f`) is named by its last segment.
-    let named = if matches!(lang, "java" | "csharp" | "groovy") {
+    let named = if matches!(lang, "java" | "apex" | "csharp" | "groovy") {
         ty.rsplit('.').next().unwrap_or(ty)
     } else {
         ty
@@ -6666,7 +6684,8 @@ fn bound_local<'a>(
 
 /// Languages whose untyped locals keep the type the file's other locals of
 /// the name agree on, as a guess.
-const GUESSED_LOCAL_LANGS: &[&str] = &["java", "python", "groovy", "csharp", "kotlin"];
+const GUESSED_LOCAL_LANGS: &[&str] =
+    &["java", "apex", "python", "groovy", "csharp", "kotlin"];
 
 /// The type every declaration of `name` in the file that names a class
 /// gives it, when they agree.
@@ -6913,7 +6932,7 @@ fn visible_binding_span(
 /// WS35): the call as a receiver (`make().work()`) and a local the plugin
 /// recorded as a call's result (`var t = make()`, type `make()`).
 const CALL_RESULT_LANGS: &[&str] = &[
-    "java", "csharp", "dart", "groovy", "c", "cpp", "objc", "kotlin",
+    "java", "apex", "csharp", "dart", "groovy", "c", "cpp", "objc", "kotlin",
 ];
 
 /// The function a receiver written as a bare call names: `make()`,
@@ -7229,8 +7248,9 @@ fn extract_return_type<'a>(lang: &str, sig: &'a str) -> Option<&'a str> {
 
 /// Languages that write a function's return type in front of its name
 /// (or, ObjC, in the parentheses after `-`/`+`).
-const TYPE_FIRST_RETURN_LANGS: &[&str] =
-    &["java", "csharp", "dart", "groovy", "c", "cpp", "objc"];
+const TYPE_FIRST_RETURN_LANGS: &[&str] = &[
+    "java", "apex", "csharp", "dart", "groovy", "c", "cpp", "objc",
+];
 
 /// Words in front of a type-first function's name that are not its
 /// return type.

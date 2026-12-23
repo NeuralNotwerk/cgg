@@ -918,7 +918,7 @@ fn is_async_method(d: &DefRecord) -> bool {
 /// base has none, so a `self` call in it reaches no other class of the
 /// file.
 const CLASS_RECORD_LANGS: &[&str] =
-    &["python", "java", "kotlin", "csharp", "php", "ruby"];
+    &["python", "java", "apex", "kotlin", "csharp", "php", "ruby"];
 
 /// Languages whose `self`/`this` call reaches the calling class's
 /// members: the
@@ -928,6 +928,7 @@ const CLASS_RECORD_LANGS: &[&str] =
 const SELF_SCOPED_LANGS: &[&str] = &[
     "python",
     "java",
+    "apex",
     "kotlin",
     "csharp",
     "php",
@@ -958,7 +959,7 @@ pub(crate) fn inherits_overloads(lang: &str) -> bool {
 pub(crate) fn self_receiver_reaches_bases(lang: &str, receiver: &str) -> bool {
     let this = match lang {
         "python" | "ruby" | "swift" => "self",
-        "java" | "kotlin" | "csharp" | "dart" | "javascript" | "typescript"
+        "java" | "apex" | "kotlin" | "csharp" | "dart" | "javascript" | "typescript"
         | "groovy" => "this",
         _ => return false,
     };
