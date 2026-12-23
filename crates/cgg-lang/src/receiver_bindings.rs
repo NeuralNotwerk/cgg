@@ -1341,9 +1341,20 @@ mod tests {
                 k("this._c", "httpx.AsyncClient(…)", "", "S"),
                 k("a", "", "", ""),
                 k("b", "", "", ""),
-                k("n", "", "", "S"),
+                k("n", "n + 1", "", "S"),
             ]
         );
+    }
+
+    #[test]
+    fn js_this_scopes_inside_a_class() {
+        let src = "class A extends B {\n  m() {\n    f(function () { this.x(); });\n    f(function () { this.x(); }.bind(this));\n    f(() => this.x());\n    return { n() { this.x(); } };\n  }\n}\nfunction g() { this.x(); }\n";
+        let got: Vec<(u32, String)> = parse("javascript", src)
+            .into_iter()
+            .filter(|b| b.target == "this")
+            .map(|b| (b.line, b.value))
+            .collect();
+        assert_eq!(got, vec![(3, "function".into()), (6, "function".into())]);
     }
 
     #[test]
