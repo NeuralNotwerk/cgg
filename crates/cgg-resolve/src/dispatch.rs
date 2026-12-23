@@ -304,11 +304,12 @@ pub(crate) struct ClassHierarchy {
 }
 
 impl ClassHierarchy {
+    #[cfg(test)]
     pub(crate) fn build(facts: &[FileFacts]) -> Self {
         Self::build_with(facts, None)
     }
 
-    /// [`Self::build`], with a base that names a type outside the tree
+    /// Every class with its bases by bare name, a base that names a type outside the tree
     /// marked ([`OUTSIDE_BASE`]) where the tree declares an unrelated class
     /// of its name.
     pub(crate) fn build_scoped(graph: &Graph, facts: &[FileFacts]) -> Self {
