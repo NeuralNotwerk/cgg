@@ -264,6 +264,9 @@ impl Index<'_> {
                 0,
                 &mut 128,
             )
+            // Behind a guessed include, a macro that cannot be followed
+            // (a conditional `#define f z_f`) is none.
+            .filter(|b| !(rooted && matches!(b, Binding::Blocked)))
         })
     }
 
@@ -280,8 +283,7 @@ impl Index<'_> {
             return None;
         }
         if depth == path.len() || *budget == 0 {
-            // Past a guessed include, no answer is as good as none.
-            return (!rooted).then_some(Binding::Blocked);
+            return Some(Binding::Blocked);
         }
         *budget -= 1;
         path[depth] = file;

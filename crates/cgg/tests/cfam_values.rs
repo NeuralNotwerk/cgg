@@ -290,6 +290,30 @@ fn a_macro_of_several_branches_reaches_each() {
     );
 }
 
+/// A conditional rename behind an include root does not hide the call.
+#[test]
+fn a_rename_behind_an_include_root_hides_no_body_call() {
+    let e = edges(&[
+        (
+            "z/lib.h",
+            "#ifdef P\n#define fin z_fin\n#endif\nint fin(int);\n",
+        ),
+        (
+            "z/fin.c",
+            "#include \"lib.h\"\nint fin(int n) { return n; }\n",
+        ),
+        (
+            "ex/a.c",
+            "#include \"lib.h\"\n#define BYE(n) do { fin(n); } while (0)\n\
+             void f(void) { BYE(1); }\n",
+        ),
+    ]);
+    assert!(
+        e.contains(&"f:3 -> fin medium preprocessor".to_string()),
+        "{e:?}"
+    );
+}
+
 /// `unlikely(f(x))` in a macro's body still calls `f`; a macro that drops
 /// its argument does not.
 #[test]
