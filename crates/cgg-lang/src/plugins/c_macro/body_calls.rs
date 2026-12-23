@@ -283,7 +283,8 @@ impl Index<'_> {
             return None;
         }
         if depth == path.len() || *budget == 0 {
-            return Some(Binding::Blocked);
+            // Behind a guessed include the files not read are passed over.
+            return (!rooted).then_some(Binding::Blocked);
         }
         *budget -= 1;
         path[depth] = file;
