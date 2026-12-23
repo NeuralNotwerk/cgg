@@ -4504,7 +4504,12 @@ pub fn resolve(
                             let path = ns.qn.rsplit_once('.').map_or("", |(p, _)| p);
                             refused_module = Some(path.to_string());
                             None
-                        } else if cids.len() > 1 && cids.len() > fanout_cap {
+                        } else if cids.len() > 1
+                            && cids.len() > fanout_cap
+                            // The methods of one Julia function: the callee
+                            // is known, as in `one_method`.
+                            && (lang != "julia" || fanout_cap == 0)
+                        {
                             capped = cids.len() as u32;
                             None
                         } else {
@@ -5531,9 +5536,11 @@ pub fn resolve(
                         // kept when certain, never a by-name guess, and
                         // never when the caller's own parameter list cannot
                         // take the call's arguments (`m(23)` inside `m()`
-                        // calls an inherited overload).
+                        // calls an inherited overload). A Julia method is
+                        // one of those a settled call of its function runs.
                         if let Some(src) = enclosing {
                             if src == cid
+                                && !(lang == "julia" && facts.ns_calls.contains_key(&ri))
                                 && (confidence != Confidence::High
                                     || r.arity.is_some_and(|n| {
                                         graph.callables.get(&cid).is_none_or(|node| {
