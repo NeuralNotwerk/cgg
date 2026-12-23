@@ -698,3 +698,52 @@ export function c2(id: string) { return fetch(`/agents/${id}/version`); }
         &["?c1 -> start", "?c1 -> startWith", "c2 -> version"],
     );
 }
+
+/// A composed annotation carrying the prefix, and one built from a
+/// constant of the class.
+#[test]
+fn spring_prefixes_through_annotations_and_constants() {
+    check(
+        &[
+            (
+                "ApiV1.java",
+                "package p;
+import org.springframework.web.bind.annotation.*;
+@RestController
+@RequestMapping(\"/api/v1\")
+public @interface ApiV1 {}
+",
+            ),
+            (
+                "U.java",
+                "package p;
+import org.springframework.web.bind.annotation.*;
+@ApiV1
+public class UserController {
+  @GetMapping(\"/users\") public String users() { return \"\"; }
+}
+",
+            ),
+            (
+                "K.java",
+                "package p;
+import org.springframework.web.bind.annotation.*;
+@RestController
+@RequestMapping(K.BASE + \"/keys\")
+public class K {
+  static final String BASE = \"/k\";
+  @GetMapping(\"/all\") public String keys() { return \"\"; }
+}
+",
+            ),
+            (
+                "c.ts",
+                "export function c1() { return fetch('/api/v1/users'); }
+export function c2() { return fetch('/k/keys/all'); }
+export function c3() { return fetch('/users'); }
+",
+            ),
+        ],
+        &["c1 -> users", "c2 -> keys"],
+    );
+}
