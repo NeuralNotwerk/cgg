@@ -92,6 +92,7 @@ impl LanguagePlugin for CppPlugin {
             bases: Vec::new(),
             extra_attrs: Vec::new(),
             call_frames: Vec::new(),
+            opened: super::cpp_ns_macros::Open::new(ctx.cpp_namespaces),
         };
         w.walk(tree.root_node());
         let mut out = facts;
@@ -104,6 +105,14 @@ impl LanguagePlugin for CppPlugin {
         }
         out.macro_invocations =
             super::c_macro::scan_invocations(tree.root_node(), source, true);
+        if !ctx.cpp_namespaces.is_empty() {
+            for m in &mut out.macro_invocations {
+                let open =
+                    super::cpp_ns_macros::open_at(ctx.cpp_namespaces, m.start_byte);
+                m.scope.splice(0..0, open);
+            }
+        }
+        super::cpp_ns_macros::record_uses(source, &mut out);
         if ctx.deadcode_signals {
             out.unreachable =
                 super::cfg::unreachable_after_terminator(tree, &super::cfg::C_LIKE);
@@ -141,6 +150,7 @@ pub(super) fn extract_fragment(
         bases: vec![Vec::new(); classes],
         extra_attrs: Vec::new(),
         call_frames: Vec::new(),
+        opened: super::cpp_ns_macros::Open::default(),
     };
     w.walk(tree.root_node());
     facts
@@ -168,6 +178,8 @@ struct CppWalker<'a> {
     /// The calls whose subtrees are being walked, outermost first (see
     /// [`super::c_macro::arg_nesting`]).
     call_frames: Vec<super::c_macro::ArgFrame>,
+    /// The namespaces macros open.
+    opened: super::cpp_ns_macros::Open<'a>,
 }
 
 impl<'a> CppWalker<'a> {
@@ -184,6 +196,16 @@ impl<'a> CppWalker<'a> {
     }
 
     fn walk(&mut self, node: Node) {
+        for (path, within) in self.opened.advance(node, &mut self.scope) {
+            self.push_using(cgg_core::CppUsing {
+                path,
+                directive: true,
+                within,
+                block: None,
+                inline: true,
+            });
+        }
+        let depth = self.scope.len();
         match node.kind() {
             "namespace_definition" => {
                 let name = node
@@ -203,7 +225,7 @@ impl<'a> CppWalker<'a> {
                     }
                     self.scope.push(name);
                     self.walk_children(node);
-                    self.scope.pop();
+                    self.opened.leave(&mut self.scope, depth);
                 } else {
                     // Each translation unit's anonymous namespace is a
                     // distinct scope. Leaving it unnamed made `helper` in
@@ -211,7 +233,7 @@ impl<'a> CppWalker<'a> {
                     // there would absorb an unrelated header prototype.
                     self.scope.push("(anonymous)".to_string());
                     self.walk_children(node);
-                    self.scope.pop();
+                    self.opened.leave(&mut self.scope, depth);
                 }
                 return;
             }
@@ -237,7 +259,7 @@ impl<'a> CppWalker<'a> {
                     self.walk_children(node);
                     self.bases.pop();
                     self.class_stack.pop();
-                    self.scope.pop();
+                    self.opened.leave(&mut self.scope, depth);
                 } else {
                     self.bases.push(class_bases);
                     self.walk_children(node);
@@ -1352,7 +1374,10 @@ impl<'a> CppWalker<'a> {
         if name.is_empty() {
             return;
         }
-        let Some(value_node) = node.child_by_field_name("value") else {
+        let value_node = node.child_by_field_name("value");
+        let value = value_node.map_or("", |v| self.text(v));
+        super::cpp_ns_macros::record_define(&name, value, self.facts);
+        let Some(value_node) = value_node else {
             return;
         };
         let replacement =

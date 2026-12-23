@@ -195,7 +195,7 @@ impl<'a> Tables<'a> {
         for path in self.readings(name, scope, f) {
             if self.classes.contains(&path) {
                 return Value {
-                    class: Some(last_segment(&path).to_string()),
+                    class: Some(path),
                     pointee: pointee(),
                 };
             }
@@ -209,7 +209,12 @@ impl<'a> Tables<'a> {
                 });
                 let first = read.next().unwrap_or_default();
                 return if read.all(|v| v == first) {
-                    first
+                    // `template <class T> using Own = std::unique_ptr<T, D>;`
+                    let pointee = first.pointee.or_else(pointee);
+                    Value {
+                        class: first.class,
+                        pointee,
+                    }
                 } else {
                     Value::default()
                 };
@@ -254,17 +259,22 @@ impl<'a> Tables<'a> {
         let Some(all) = self.functions.get(last) else {
             return Value::default();
         };
+        let call = Call {
+            argument: sole_argument(callee),
+            scope,
+            file: f,
+        };
         for path in &readings {
             let home = scope_of(path).unwrap_or("");
             let mut here = all.iter().filter(|x| x.home == home).peekable();
             if here.peek().is_some() {
-                return self.agreed(here, depth);
+                return self.agreed(here, &call, depth);
             }
         }
         // Found by inheritance, a `using` elsewhere or an argument's type:
         // what every function of the name returns.
         match scope_of(&name) {
-            None => self.agreed(all.iter(), depth),
+            None => self.agreed(all.iter(), &call, depth),
             Some(of) => {
                 let ends = |a: &str, b: &str| {
                     a.strip_suffix(b)
@@ -273,7 +283,7 @@ impl<'a> Tables<'a> {
                 let of_it = |x: &&Function| {
                     !x.home.is_empty() && (ends(&x.home, of) || ends(of, &x.home))
                 };
-                self.agreed(all.iter().filter(of_it), depth)
+                self.agreed(all.iter().filter(of_it), &call, depth)
             }
         }
     }
@@ -282,6 +292,7 @@ impl<'a> Tables<'a> {
     fn agreed<'f>(
         &self,
         functions: impl Iterator<Item = &'f Function<'a>>,
+        call: &Call<'_>,
         depth: u8,
     ) -> Value
     where
@@ -292,7 +303,7 @@ impl<'a> Tables<'a> {
             if x.def.variant == DefVariant::Constructor {
                 return Value::default();
             }
-            let v = self.named(&x.def.declared_return, &x.home, x.file, depth - 1);
+            let v = self.returned(x, call, depth);
             match &agreed {
                 None => agreed = Some(v),
                 Some(a) if *a == v => {}
@@ -302,12 +313,66 @@ impl<'a> Tables<'a> {
         agreed.unwrap_or_default()
     }
 
+    /// What `x` returns, a template parameter in it read as the argument
+    /// the call writes (`make<Dog>()` of `template <class T> Own<T>
+    /// make();`).
+    fn returned(&self, x: &Function<'_>, call: &Call<'_>, depth: u8) -> Value {
+        let written = &x.def.declared_return;
+        let is_param = |t: &str| x.file.cpp_type_params.iter().any(|p| p == t);
+        let given = || {
+            let argument = call.argument?;
+            self.named(argument, call.scope, call.file, depth - 1).class
+        };
+        let ty = bare_type(written);
+        if is_param(ty) {
+            return Value {
+                class: given(),
+                pointee: None,
+            };
+        }
+        let v = self.named(written, &x.home, x.file, depth - 1);
+        match template_pointee(ty) {
+            Some(p) if is_param(bare_type(p)) => match given() {
+                Some(class) => Value {
+                    class: v.class,
+                    pointee: Some(class),
+                },
+                None => Value::default(),
+            },
+            _ => v,
+        }
+    }
+
     /// The innermost class around `scope`.
     fn around(&self, scope: &str) -> Option<String> {
         prefixes(scope)
             .find(|p| self.classes.contains(*p))
-            .map(|p| last_segment(p).to_string())
+            .map(str::to_string)
     }
+}
+
+/// A call as its result's type reads it.
+struct Call<'a> {
+    /// The template argument it writes, when it writes one.
+    argument: Option<&'a str>,
+    scope: &'a str,
+    file: &'a FileFacts,
+}
+
+/// `T` of `make<T>`; nothing for `cast<A, B>`, whose parameters are in an
+/// order the call does not show.
+fn sole_argument(callee: &str) -> Option<&str> {
+    let inner = callee.strip_suffix('>')?.split_once('<')?.1;
+    let mut angle = 0;
+    let one = !inner.chars().any(|c| {
+        match c {
+            '<' | '(' => angle += 1,
+            '>' | ')' => angle -= 1,
+            _ => {}
+        }
+        c == ',' && angle == 0
+    });
+    (one && !inner.is_empty()).then_some(inner)
 }
 
 /// `const ns::T<U>* const` → `ns::T<U>`.
@@ -360,6 +425,16 @@ fn whole_call(receiver: &str) -> Option<&str> {
     (whole && open > 0).then_some(&receiver[..open])
 }
 
+/// The callee when the receiver of `r` is a call, or reads as the type a
+/// capitalized one would make (`Build(x).run()`).
+fn called_receiver(r: &cgg_core::RefRecord) -> Option<&str> {
+    if r.typed_receiver {
+        Some(r.receiver_hint.as_str())
+    } else {
+        whole_call(&r.receiver_hint)
+    }
+}
+
 /// What [`settle`] found in one file.
 #[derive(Default)]
 struct Settled {
@@ -383,7 +458,7 @@ pub fn settle(all: &mut [FileFacts]) {
             let made = f.cpp_typed.iter().map(|t| t.written.as_str());
             let callees = made
                 .filter_map(|w| w.strip_suffix("()"))
-                .chain(f.references.iter().filter_map(|r| whole_call(&r.receiver_hint)));
+                .chain(f.references.iter().filter_map(called_receiver));
             asked.extend(callees.map(|c| {
                 let last = last_scope_segment(c);
                 last.split('<').next().unwrap_or(last).trim()
@@ -436,8 +511,7 @@ fn read(tables: &Tables<'_>, f: &FileFacts) -> Settled {
         .references
         .iter()
         .enumerate()
-        .filter(|(_, r)| !r.typed_receiver)
-        .filter_map(|(i, r)| Some((i, whole_call(&r.receiver_hint)?)))
+        .filter_map(|(i, r)| Some((i, called_receiver(r)?)))
         .collect();
     if f.cpp_typed.is_empty() && calls.is_empty() {
         return out;
@@ -502,6 +576,10 @@ fn read(tables: &Tables<'_>, f: &FileFacts) -> Settled {
     }
     for (i, callee) in calls {
         let r = &f.references[i];
+        // Most such types are what they say.
+        if r.typed_receiver && !tables.functions.contains_key(last_segment(callee)) {
+            continue;
+        }
         let v = tables.called(callee, &scope_at(r.site_byte), f, DEPTH);
         let ty = if r.arrow { v.pointee.or(v.class) } else { v.class };
         out.receivers.extend(ty.map(|ty| (i, ty)));

@@ -92,6 +92,7 @@ use cgg_lang::{
     detect::{DetectVerdict, LanguageDetector},
     parser::ParserPool,
 };
+use cgg_lang::plugins::cpp_ns_macros::NamespaceEvent;
 use cgg_resolve::intra_file::{DefIdMap, link_file_in};
 use cgg_walk::{WalkConfig, walk};
 
@@ -445,7 +446,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // One file, detected, read, parsed and extracted. `wrappers` are the
     // in-tree registrar wrappers it calls, on its re-extraction only.
     let process = |cand: &cgg_walk::FileCandidate,
-                   wrappers: Option<&cgg_lang::WrapperCalls>|
+                   wrappers: Option<&cgg_lang::WrapperCalls>,
+                   namespaces: &[NamespaceEvent]|
      -> FileOutcome {
         let det = detector.detect(&cand.path);
         let jinja = jinja_on
@@ -586,9 +588,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         // The grammar is chosen per file (TypeScript `.ts` vs `.tsx`).
         // A plugin may have the grammar read a same-length rewrite
         // (`LanguagePlugin::parse_source`); extraction reads `bytes`.
+        let blanked = (!namespaces.is_empty())
+            .then(|| cgg_lang::plugins::cpp_ns_macros::blank(&bytes, namespaces));
         let rewritten = pool
             .plugin(lang)
-            .and_then(|p| p.parse_source(&cand.path, &bytes));
+            .and_then(|p| {
+                p.parse_source(&cand.path, blanked.as_deref().unwrap_or(&bytes))
+            })
+            .or(blanked);
         let parsed = pool.parse_file(
             lang,
             Some(&cand.path),
@@ -627,6 +634,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     let ctx = extract_ctx
                         .for_mint_evidence(Some(&mint_evidence))
                         .for_wrappers(wrappers)
+                        .for_cpp_namespaces(namespaces)
                         .for_lombok(lombok.as_ref())
                         .for_language(lang)
                         .for_test_file(
@@ -979,8 +987,28 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let mut results: Vec<FileOutcome> = outcome
         .candidates
         .par_iter()
-        .map(|cand| process(cand, None))
+        .map(|cand| process(cand, None, &[]))
         .collect();
+    // C++ namespaces a macro opens (`LIB_BEGIN_NAMESPACE`): the files using
+    // one the tree defines are extracted again inside them.
+    let cpp_namespaces = {
+        let _s = cgg_core::profile::span("parse::cpp-namespaces");
+        let facts: Vec<Option<&FileFacts>> = results
+            .iter()
+            .map(|r| match r {
+                FileOutcome::Analyzed(fr) => fr.facts.as_ref(),
+                FileOutcome::Skipped { .. } => None,
+            })
+            .collect();
+        cgg_lang::plugins::cpp_ns_macros::read(&facts)
+    };
+    let again: Vec<(usize, FileOutcome)> = cpp_namespaces
+        .par_iter()
+        .map(|(i, open)| (*i, process(&outcome.candidates[*i], None, open)))
+        .collect();
+    for (i, r) in again {
+        results[i] = r;
+    }
     // Registrar wrappers (`function addRoute(p, h) { app.get(p, h) }`):
     // the files calling one are extracted again with each call read as a
     // call of the registrar it forwards to, so a callback handed to the
@@ -1011,7 +1039,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             }
             let again: Vec<(usize, FileOutcome)> = redo
                 .par_iter()
-                .map(|(i, w)| (*i, process(&outcome.candidates[*i], Some(w))))
+                .map(|(i, w)| {
+                    let open = cpp_namespaces.get(i).map_or(&[][..], Vec::as_slice);
+                    (*i, process(&outcome.candidates[*i], Some(w), open))
+                })
                 .collect();
             for (i, r) in again {
                 results[i] = r;

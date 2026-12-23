@@ -152,6 +152,11 @@ pub struct ExtractCtx<'a> {
     /// Lombok's own defaults when no config applies.
     lombok: Option<&'a crate::lombok::LombokConfig>,
 
+    /// C++: the macros of this file that open and close namespaces, set
+    /// only when the pipeline extracts it again for them
+    /// (`plugins::cpp_ns_macros`).
+    pub(crate) cpp_namespaces: &'a [plugins::cpp_ns_macros::NamespaceEvent],
+
     /// In-tree registrar wrappers this file may call (`addRoute` of
     /// `function addRoute(p, h) { app.get(p, h) }`), each with the
     /// registrar it forwards its callback to. A call of one is captured
@@ -512,6 +517,7 @@ impl<'a> ExtractCtx<'a> {
             template: false,
             lombok: None,
             wrappers: None,
+            cpp_namespaces: &[],
             tree_files: None,
             mint_evidence: None,
         }
@@ -631,6 +637,18 @@ impl<'a> ExtractCtx<'a> {
     /// The per-file memo [`Self::for_mint_evidence`] set, if any.
     pub(crate) fn mint_evidence(&self) -> Option<&'a MintEvidence> {
         self.mint_evidence
+    }
+
+    /// The same context with the namespaces a C++ file's macros open.
+    #[must_use]
+    pub fn for_cpp_namespaces(
+        self,
+        cpp_namespaces: &'a [plugins::cpp_ns_macros::NamespaceEvent],
+    ) -> Self {
+        Self {
+            cpp_namespaces,
+            ..self
+        }
     }
 
     /// The same context with the registrar wrappers a file calls (see the
@@ -847,6 +865,7 @@ impl<'a> ExtractCtx<'a> {
             template: false,
             lombok: None,
             wrappers: None,
+            cpp_namespaces: &[],
             tree_files: None,
             mint_evidence: None,
         }

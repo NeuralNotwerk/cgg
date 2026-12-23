@@ -58,7 +58,7 @@ pub use facts::{
     AMBIENT_DECLARATION, ARG_VAR_PREFIX, AssocCallLocal, AttributedContainer, BuiltField,
     CLOJURE_LETFN_ATTR, CLOJURE_MULTIMETHOD_ATTR, CLOJURE_PROTOCOL_ATTR,
     CLOJURE_REEXPORT_KIND, CallAssign, ClassDecl, ClassFieldDecl, ClosureArg,
-    Construction, CppPlace, CppTyped, CppUsing, DEFAULT_EXPORT_ATTR, DEREF_SUFFIX, DISABLED_CODE,
+    Construction, CppMacroLine, CppPlace, CppScopeMacro, CppTyped, CppUsing, DEFAULT_EXPORT_ATTR, DEREF_SUFFIX, DISABLED_CODE,
     DYN_BEAN_PROPERTY, DYN_MEMBERS_OF, DYN_MODULE_LOADERS, DefRecord, DefVariant, DynUse,
     EntryName, ExportRecord, FIELD_VALUE_SUFFIX, FORTRAN_PROGRAM_ATTR, FRIEND_ATTR,
     FieldType, FieldValue, FileFacts, FnMacro, FunctionReturn, GENERATED_OWNER_ATTR,

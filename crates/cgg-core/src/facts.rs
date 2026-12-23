@@ -1253,6 +1253,14 @@ pub struct FileFacts {
     /// C++: the file's `using` declarations and directives ([`CppUsing`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cpp_using: Vec<CppUsing>,
+    /// C and C++: the object-like macros that open a namespace, only close
+    /// braces, or stand for nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpp_scope_macros: Vec<CppScopeMacro>,
+    /// C++: the macros written alone on a line, which may open or close a
+    /// namespace.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpp_macro_lines: Vec<CppMacroLine>,
     /// C++: the variables whose type only the tree's declarations settle
     /// ([`CppTyped`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2046,6 +2054,25 @@ pub struct CppUsing {
     pub inline: bool,
 }
 
+/// `#define NAME namespace lib {` (see [`FileFacts::cpp_scope_macros`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CppScopeMacro {
+    pub name: String,
+    pub body: String,
+}
+
+/// `NAME` or `NAME(arg)` alone on a line (see
+/// [`FileFacts::cpp_macro_lines`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CppMacroLine {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arg: Option<String>,
+    pub start: u32,
+    /// The end of the name and its argument list.
+    pub end: u32,
+}
+
 /// C++: a variable declared with a type named in lower case
 /// (`details::tracer t;`, `std::unique_ptr<tracer> t;`), which may as well
 /// name no class, or given a call's result (`auto t = A::make();`).
@@ -2652,6 +2679,8 @@ impl FileFacts {
             unified_decls: Vec::new(),
             constructions: Vec::new(),
             cpp_using: Vec::new(),
+            cpp_scope_macros: Vec::new(),
+            cpp_macro_lines: Vec::new(),
             cpp_typed: Vec::new(),
             cpp_type_params: Vec::new(),
             objc_properties: Vec::new(),

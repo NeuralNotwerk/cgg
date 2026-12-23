@@ -12,6 +12,7 @@ pub mod clojure;
 pub mod cmake;
 mod conditionals;
 pub mod cpp;
+pub mod cpp_ns_macros;
 pub mod csharp;
 pub mod dart;
 pub mod dynuse;

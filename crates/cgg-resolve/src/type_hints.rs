@@ -2869,7 +2869,9 @@ fn propagate_file_types(
         // never a variable, even when a local of the same name exists. A
         // capitalised name is one too, unless it is a value that hides a
         // TypeScript namespace of the name (`function g(N: T) { N.f() }`)
-        // or, in Apex, a variable or field in scope (`Svc Tool;`).
+        // or, in Apex, a variable or field in scope (`Svc Tool;`). In C++ a
+        // class is written before `::`, so what `.` and `->` follow is a
+        // value (`auto Id = make(); Id.token()`).
         let apex_variable = || {
             facts.language == "apex"
                 && (file_locals
@@ -2903,6 +2905,7 @@ fn propagate_file_types(
         if (rh.starts_with(char::is_uppercase)
             && !facts.ns_hidden.get(&i).is_some_and(|h| h.names_namespace)
             && !js_value
+            && !cpp
             && !apex_variable())
             || rh.contains("::")
             || rh.contains('.')
