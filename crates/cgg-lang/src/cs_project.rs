@@ -888,6 +888,49 @@ mod tests {
     }
 
     #[test]
+    fn package_namespaces_follow_their_own_switch() {
+        let opened = |ev: &Evaluation| {
+            ev.sdk_usings(PACKAGE_USINGS.iter().filter(|p| ev.brings(p, false)))
+        };
+        let with = |package: &str, implicit: bool| Evaluation {
+            implicit,
+            packages: [package.to_string()].into(),
+            ..Default::default()
+        };
+        // TUnit's do not wait for `<ImplicitUsings>`.
+        let mut tunit = with("TUnit", false);
+        let all = [
+            "TUnit.Assertions",
+            "TUnit.Assertions.Extensions",
+            "TUnit.Core",
+        ];
+        assert_eq!(opened(&tunit), all);
+        tunit.off = ["TUnitAssertionsImplicitUsings"].into();
+        assert_eq!(opened(&tunit), ["TUnit.Core"]);
+        for (package, implicit, namespace, has) in [
+            ("Aspire.Hosting.AppHost", true, "Aspire.Hosting", true),
+            ("Aspire.Hosting.AppHost", false, "Aspire.Hosting", false),
+            ("Aspire.Hosting.Redis", true, "Aspire.Hosting", false),
+            ("Microsoft.Orleans.Server", true, "Orleans", true),
+            (
+                "MSTest.TestAdapter",
+                true,
+                "Microsoft.VisualStudio.TestTools.UnitTesting",
+                false,
+            ),
+        ] {
+            let got = opened(&with(package, implicit));
+            assert_eq!(got.iter().any(|n| n == namespace), has, "{package}");
+        }
+        let host = Evaluation {
+            implicit: true,
+            sdks: ["Aspire.AppHost.Sdk".to_string()].into(),
+            ..Default::default()
+        };
+        assert!(opened(&host).iter().any(|n| n == "Aspire.Hosting"));
+    }
+
+    #[test]
     fn a_header_ends_at_the_first_other_token() {
         let paths = |t: &str| -> Vec<String> {
             header_usings(t).0.into_iter().map(|u| u.path).collect()

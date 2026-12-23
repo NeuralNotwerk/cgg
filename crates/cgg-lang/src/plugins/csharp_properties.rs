@@ -42,6 +42,9 @@ pub(crate) fn collect(tree: &Tree, source: &[u8]) -> PropertyUses {
     let mut read: BTreeSet<&str> = BTreeSet::new();
     let mut written: BTreeSet<&str> = BTreeSet::new();
     let mut cursor = tree.walk();
+    // The nodes around the cursor's, outermost first: `Node::parent` walks
+    // down from the root each time.
+    let mut around: Vec<Node> = Vec::new();
     'walk: loop {
         let n = cursor.node();
         let field = cursor.field_name();
@@ -49,10 +52,13 @@ pub(crate) fn collect(tree: &Tree, source: &[u8]) -> PropertyUses {
         match n.kind() {
             _ if matches!(field, Some("type" | "returns")) => descend = false,
             "using_directive" => descend = false,
-            "accessor_declaration" => accessors.extend(accessor(n, &text)),
+            "accessor_declaration" => {
+                accessors.extend(accessor(n, &around, &text));
+            }
             // Its own getter under `--property-edges`.
             "arrow_expression_clause" => {
-                if let Some(p) = n.parent().filter(|p| p.kind() == "property_declaration")
+                if let Some(p) =
+                    around.last().filter(|p| p.kind() == "property_declaration")
                     && let Some(name) = p.child_by_field_name("name")
                 {
                     accessors.push(PropertyAccessor {
@@ -63,8 +69,8 @@ pub(crate) fn collect(tree: &Tree, source: &[u8]) -> PropertyUses {
                 }
             }
             "identifier" => {
-                if let Some(at) = value_position(n, field) {
-                    let (reads, writes) = usage(at);
+                if let Some((at, around)) = value_position(n, field, &around) {
+                    let (reads, writes) = usage(at, around);
                     let name = text(n);
                     if reads {
                         read.insert(name);
@@ -75,7 +81,7 @@ pub(crate) fn collect(tree: &Tree, source: &[u8]) -> PropertyUses {
                 }
             }
             "element_access_expression" | "element_binding_expression" => {
-                let (reads, writes) = usage(n);
+                let (reads, writes) = usage(n, &around);
                 if reads {
                     read.insert(INDEXER_NAME);
                 }
@@ -86,8 +92,9 @@ pub(crate) fn collect(tree: &Tree, source: &[u8]) -> PropertyUses {
             // `[ValueSource("Sizes")]`, `[ForeignKey("Owner")]`: whatever
             // reads the attribute looks the member up by that name.
             "string_literal_content"
-                if n.parent()
-                    .and_then(|p| p.parent())
+                if around
+                    .iter()
+                    .nth_back(1)
                     .is_some_and(|p| p.kind() == "attribute_argument") =>
             {
                 read.insert(text(n));
@@ -96,12 +103,14 @@ pub(crate) fn collect(tree: &Tree, source: &[u8]) -> PropertyUses {
             _ => {}
         }
         if descend && cursor.goto_first_child() {
+            around.push(n);
             continue;
         }
         while !cursor.goto_next_sibling() {
             if !cursor.goto_parent() {
                 break 'walk;
             }
+            around.pop();
         }
     }
     let owned = |names: BTreeSet<&str>| names.into_iter().map(str::to_string).collect();
@@ -113,8 +122,12 @@ pub(crate) fn collect(tree: &Tree, source: &[u8]) -> PropertyUses {
 }
 
 /// The property, indexer or event an accessor belongs to.
-fn accessor<'s>(n: Node, text: &impl Fn(Node) -> &'s str) -> Option<PropertyAccessor> {
-    let owner = n.parent()?.parent()?;
+fn accessor<'s>(
+    n: Node,
+    around: &[Node],
+    text: &impl Fn(Node) -> &'s str,
+) -> Option<PropertyAccessor> {
+    let owner = around.iter().nth_back(1)?;
     let property = match owner.kind() {
         "indexer_declaration" => INDEXER_NAME,
         _ => text(owner.child_by_field_name("name")?),
@@ -138,23 +151,27 @@ fn accessor<'s>(n: Node, text: &impl Fn(Node) -> &'s str) -> Option<PropertyAcce
 
 /// The expression an identifier names a member or variable in (`a.Size` for
 /// its `Size`, else the identifier), `None` where it names a type, declares
-/// something or labels an argument.
-fn value_position<'t>(n: Node<'t>, field: Option<&str>) -> Option<Node<'t>> {
-    let p = n.parent()?;
+/// something or labels an argument; with the nodes around that expression.
+fn value_position<'t, 'a>(
+    n: Node<'t>,
+    field: Option<&str>,
+    around: &'a [Node<'t>],
+) -> Option<(Node<'t>, &'a [Node<'t>])> {
+    let (p, outer) = around.split_last()?;
     match (p.kind(), field) {
-        ("member_access_expression", Some("name")) => Some(p),
+        ("member_access_expression", Some("name")) => Some((*p, outer)),
         // `a?.Size`: the whole access is what is read or assigned.
-        ("member_binding_expression", _) => Some(p.parent().unwrap_or(p)),
-        ("attribute_argument", Some("name")) => Some(n),
+        ("member_binding_expression", _) => outer.split_last().map(|(a, o)| (*a, o)),
+        ("attribute_argument", Some("name")) => Some((n, around)),
         (_, Some("name")) => None,
         (k, _) if NOT_VALUES.contains(&k) => None,
-        _ => Some(n),
+        _ => Some((n, around)),
     }
 }
 
 /// Whether the expression `e` is read, and whether it is assigned.
-fn usage(e: Node) -> (bool, bool) {
-    let Some(p) = e.parent() else {
+fn usage(e: Node, around: &[Node]) -> (bool, bool) {
+    let Some((p, outer)) = around.split_last() else {
         return (true, false);
     };
     let is = |f: &str| p.child_by_field_name(f).is_some_and(|c| c.id() == e.id());
@@ -175,14 +192,16 @@ fn usage(e: Node) -> (bool, bool) {
         }
         // `(a.X, a.Y) = (1, 2)`
         "argument" => {
-            let assigned = p
-                .parent()
+            let mut outer = outer.iter().rev();
+            let assigned = outer
+                .next()
                 .filter(|t| t.kind() == "tuple_expression")
-                .and_then(|t| {
-                    let a = t.parent()?;
-                    a.child_by_field_name("left").map(|l| l.id() == t.id())
-                })
-                .unwrap_or(false);
+                .is_some_and(|t| {
+                    outer
+                        .next()
+                        .and_then(|a| a.child_by_field_name("left"))
+                        .is_some_and(|l| l.id() == t.id())
+                });
             (!assigned, assigned)
         }
         _ => (true, false),
