@@ -93,6 +93,11 @@ struct FileNames {
     plain_modules: Vec<String>,
     /// Dart: the libraries the file hands on (`export 'x.dart'`).
     exports: Vec<String>,
+    /// JS/TS: what the module exports under a name that says where to
+    /// look: another name of the file, or another module's.
+    js_exports: HashMap<String, JsExport>,
+    /// JS/TS: the modules whose every name it exports (`export * from`).
+    js_stars: Vec<String>,
     /// Dart: the files that form one library with it (`part 'x.dart'`,
     /// `part of 'lib.dart'`), whose names and imports they share.
     parts: Vec<String>,
@@ -105,6 +110,28 @@ struct FileNames {
     /// name looked up in the file walks the same libraries.
     reach: OnceLock<(Vec<usize>, bool)>,
     view: OnceLock<DartView>,
+}
+
+/// What a JavaScript/TypeScript module exports under one name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum JsExport {
+    /// A name of the module (`export { A as B }`, `export default A`).
+    Own(String),
+    /// A name of another module (`export { A } from './a'`), or that module
+    /// itself (`export * as ns from './a'`).
+    Module { spec: String, name: Option<String> },
+    /// A value no name says (`export default make()`), or two at once.
+    Unread,
+}
+
+/// The name an ES module's default export goes by.
+const DEFAULT: &str = "default";
+
+/// Whether a JS/TS specifier says by itself that it names a module of the
+/// tree. A default import brings no name to tell a dependency (`events`)
+/// from a file of the tree called the same.
+fn is_js_path(spec: &str) -> bool {
+    spec.starts_with(['.', '/']) || spec.starts_with("@/") || spec.starts_with("~/")
 }
 
 /// Where a Dart file looks a name up.
@@ -151,6 +178,8 @@ impl FileNames {
             wildcards: Vec::new(),
             plain_modules: Vec::new(),
             exports: Vec::new(),
+            js_exports: HashMap::new(),
+            js_stars: Vec::new(),
             parts: Vec::new(),
             unnamed_library: false,
             onward: (Vec::new(), true),
@@ -190,8 +219,13 @@ impl FileNames {
             }
             _ => {}
         }
+        let js = matches!(f.language.as_str(), "javascript" | "typescript");
         for imp in &f.imports {
             let path = imp.path.trim();
+            if js && matches!(imp.kind.as_str(), "local-export" | "re-export") {
+                names.js_export(path, &imp.alias);
+                continue;
+            }
             if path.is_empty() {
                 continue;
             }
@@ -263,7 +297,7 @@ impl FileNames {
                         let (orig, local) = split_alias(item);
                         if local == "*" {
                             names.wildcards.push(path.to_string());
-                        } else if !local.is_empty() && orig != "default" {
+                        } else if !local.is_empty() {
                             names.singles.insert(
                                 local.to_string(),
                                 Target::Module {
@@ -305,6 +339,39 @@ impl FileNames {
             }
         }
         names
+    }
+
+    /// A JS/TS export that names what it exports: `A`, `A as B`, `*`,
+    /// `* as ns`, comma-joined. `path` is empty for the file's own.
+    fn js_export(&mut self, path: &str, items: &str) {
+        for item in items.split(',') {
+            let (orig, name) = split_alias(item);
+            if name == "*" {
+                self.js_stars.push(path.to_string());
+                continue;
+            }
+            if name.is_empty() {
+                continue;
+            }
+            let export = if !path.is_empty() {
+                JsExport::Module {
+                    spec: path.to_string(),
+                    name: (orig != "*").then(|| orig.to_string()),
+                }
+            } else if orig.starts_with('<') {
+                JsExport::Unread
+            } else {
+                JsExport::Own(orig.to_string())
+            };
+            self.js_exports
+                .entry(name.to_string())
+                .and_modify(|e| {
+                    if *e != export {
+                        *e = JsExport::Unread;
+                    }
+                })
+                .or_insert(export);
+        }
     }
 
     /// The items of `import a, b.c as d`.
@@ -870,6 +937,81 @@ impl Ctx<'_> {
         out
     }
 
+    /// JS/TS: the classes the modules `files` export as `path` (a name,
+    /// then members of what it names), `export`s followed through the
+    /// modules of the tree. Empty when some step is unread or they
+    /// disagree.
+    fn js_exported(&self, files: &[usize], path: &[&str]) -> Vec<String> {
+        type Step = (usize, Vec<String>);
+        let owned = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut seen: HashSet<Step> = HashSet::new();
+        let mut frontier: Vec<Step> = files.iter().map(|f| (*f, owned(path))).collect();
+        let mut out: Vec<String> = Vec::new();
+        for _ in 0..8 {
+            let mut next: Vec<Step> = Vec::new();
+            for (file, path) in std::mem::take(&mut frontier) {
+                let Some((name, rest)) = path.split_first() else {
+                    continue;
+                };
+                if !seen.insert((file, path.clone())) {
+                    continue;
+                }
+                let Some(names) = self.files.get(file).and_then(|n| n.as_ref()) else {
+                    continue;
+                };
+                let mut to = |spec: &str, path: Vec<String>| {
+                    let named = self.modules.files(&names.language, &names.path, spec);
+                    next.extend(named.into_iter().map(|f| (f, path.clone())));
+                };
+                let chain = |head: &str| {
+                    let mut p = vec![head.to_string()];
+                    p.extend_from_slice(rest);
+                    p
+                };
+                // The file's own name for what it exports as `name`.
+                let own = match names.js_exports.get(name) {
+                    Some(JsExport::Unread) => return Vec::new(),
+                    Some(JsExport::Module { spec, name }) => {
+                        match name {
+                            Some(n) => to(spec, chain(n)),
+                            None => to(spec, rest.to_vec()),
+                        }
+                        continue;
+                    }
+                    Some(JsExport::Own(own)) => own,
+                    None => name,
+                };
+                let key = format!("{file}#{}", chain(own).join("."));
+                if self.declared(&key) {
+                    out.push(key);
+                    continue;
+                }
+                match names.singles.get(own) {
+                    Some(Target::Module { spec, name }) => match name {
+                        Some(n) => to(spec, chain(n)),
+                        // `const A = require('./a'); module.exports = A;`
+                        None if rest.is_empty() => to(spec, chain(DEFAULT)),
+                        None => to(spec, rest.to_vec()),
+                    },
+                    // `export *` hands on every name but the default.
+                    _ if own == name && name != DEFAULT => {
+                        for spec in &names.js_stars {
+                            to(spec, path.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        out.sort();
+        out.dedup();
+        if out.len() > 1 { Vec::new() } else { out }
+    }
+
     /// Dart: `w` in the files of the library `names` is part of, then in
     /// what those import, `export`s followed. Outside the tree when every
     /// import could be read and none of the tree's declares it.
@@ -975,6 +1117,7 @@ impl Ctx<'_> {
             return Res::Unresolved;
         }
         let lang = names.language.as_str();
+        let js = matches!(lang, "javascript" | "typescript");
         let found = |v: Vec<String>| {
             if v.is_empty() {
                 None
@@ -1002,11 +1145,20 @@ impl Ctx<'_> {
                 spec,
                 name: Some(orig),
             }) => {
-                let tail = std::iter::once(orig.as_str())
+                if js && orig == DEFAULT && !is_js_path(spec) {
+                    return Res::Unresolved;
+                }
+                let path: Vec<&str> = std::iter::once(orig.as_str())
                     .chain(rest.iter().copied())
-                    .collect::<Vec<_>>()
-                    .join(".");
+                    .collect();
+                let tail = path.join(".");
                 let named = files(spec);
+                if js {
+                    let hits = self.js_exported(&named, &path);
+                    if let Some(r) = found(hits) {
+                        return r;
+                    }
+                }
                 if let Some(r) = found(self.in_files(&named, &tail)) {
                     return r;
                 }
@@ -1035,7 +1187,14 @@ impl Ctx<'_> {
                     let (found, all_read) = self.exported(&named, &rest.join("."));
                     return dart_res(found, known && all_read);
                 }
-                return found(self.in_files(&files(spec), &rest.join(".")))
+                let named = files(spec);
+                return found(self.in_files(&named, &rest.join(".")))
+                    .or_else(|| found(self.js_exported(&named, rest)).filter(|_| js))
+                    .unwrap_or(Res::Unresolved);
+            }
+            // `const Base = require('./base')`: what the module exports.
+            Some(Target::Module { spec, name: None }) if js && is_js_path(spec) => {
+                return found(self.js_exported(&files(spec), &[DEFAULT]))
                     .unwrap_or(Res::Unresolved);
             }
             _ => {}
@@ -1182,6 +1341,9 @@ pub(crate) struct BaseLinks {
     /// Bases as written in a file that name a type outside the tree while
     /// the tree declares an unrelated class of that bare name.
     outside: HashMap<FileId, HashSet<String>>,
+    /// JS/TS: a base as a file writes it, where the class it names is
+    /// declared under another name.
+    renamed: HashMap<FileId, HashMap<String, String>>,
     files: Vec<Option<FileNames>>,
     index_of: HashMap<FileId, usize>,
     modules: ModuleIndex,
@@ -1250,6 +1412,7 @@ impl BaseLinks {
             def_keys: read.def_keys,
             links: read.links,
             outside: read.outside,
+            renamed: read.renamed,
             files: read.files,
             index_of: facts.iter().enumerate().map(|(i, f)| (f.file, i)).collect(),
             modules: read.modules,
@@ -1264,16 +1427,26 @@ impl BaseLinks {
             .is_some_and(|s| s.contains(written.trim()))
     }
 
+    /// JS/TS: the name the base `written` in `file` is declared under, when
+    /// it is another (`import W from './widget'`, `export { Widget as W }`).
+    pub(crate) fn renamed(&self, file: FileId, written: &str) -> Option<&str> {
+        let names = self.renamed.get(&file)?;
+        names.get(written.trim()).map(String::as_str)
+    }
+
     /// What the type `written` in `file` is called where it is declared:
     /// an import may rename it (`import ext.Widget as W`).
     pub(crate) fn declared_name<'w>(&'w self, file: FileId, written: &'w str) -> &'w str {
+        if let Some(name) = self.renamed(file, written) {
+            return name;
+        }
         self.index_of
             .get(&file)
             .and_then(|i| self.files[*i].as_ref())
             .and_then(|n| n.singles.get(clean_name(written)))
             .and_then(|t| match t {
                 Target::Path(p) => Some(last_segment(p)),
-                Target::Module { name, .. } => name.as_deref(),
+                Target::Module { name, .. } => name.as_deref().filter(|n| *n != DEFAULT),
             })
             .unwrap_or_else(|| type_stem(written))
     }
@@ -1367,6 +1540,24 @@ impl BaseLinks {
             Res::Unresolved if language == "java" && !w.contains('.') => Placed::Elsewhere,
             Res::Unresolved => Placed::Unknown,
         }
+    }
+
+    /// The nearest ancestor of `key` that `declares` takes, reached through
+    /// settled bases alone.
+    pub(crate) fn nearest_settled(
+        &self,
+        language: &str,
+        key: &str,
+        declares: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        let mut found = None;
+        self.climb(language, key, |k, settled| {
+            if settled && declares(k) {
+                found = Some(k.to_string());
+            }
+            !settled || found.is_some()
+        });
+        found
     }
 
     /// How the class `ancestor` relates to the class `key`.
@@ -1637,6 +1828,9 @@ struct Read {
     method_bases: HashMap<(FileId, u32), Vec<String>>,
     links: HashMap<String, HashMap<String, Vec<(String, bool)>>>,
     outside: HashMap<FileId, HashSet<String>>,
+    /// JS/TS: a base as a file writes it, where the class it names is
+    /// declared under another name.
+    renamed: HashMap<FileId, HashMap<String, String>>,
     files: Vec<Option<FileNames>>,
     modules: ModuleIndex,
 }
@@ -1905,6 +2099,7 @@ impl Read {
         let mut links: HashMap<String, HashMap<String, Vec<(String, bool)>>> =
             HashMap::new();
         let mut outside: HashMap<FileId, HashSet<String>> = HashMap::new();
+        let mut renamed: HashMap<FileId, HashMap<String, String>> = HashMap::new();
         if let Some(imported) = links_for {
             let around = Surroundings::read(facts, &langs, &all_names);
             // Two classes of one file can mean two types by one name.
@@ -1937,7 +2132,18 @@ impl Read {
                                 .insert(w.trim().to_string());
                             return None;
                         }
-                        Base::Class(v) => (v, true),
+                        Base::Class(v) => {
+                            if let [k] = v.as_slice()
+                                && matches!(lang, "javascript" | "typescript")
+                                && key_stem(k) != type_stem(clean_name(w))
+                            {
+                                renamed.entry(facts[file].file).or_default().insert(
+                                    w.trim().to_string(),
+                                    key_stem(k).to_string(),
+                                );
+                            }
+                            (v, true)
+                        }
                         Base::Open(v) => (v, false),
                     };
                 inside
@@ -2020,6 +2226,7 @@ impl Read {
             method_bases,
             links,
             outside,
+            renamed,
             files: all_names,
             modules,
         }

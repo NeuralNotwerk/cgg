@@ -4838,6 +4838,25 @@ pub fn resolve(
                     }),
                     _ => resolved,
                 };
+                // JS/TS `this.m()`, `super.m()`: the base's own member, by
+                // where the module that wrote each base imports it from.
+                let resolved = match enclosing
+                    .filter(|_| matches!(lang.as_str(), "javascript" | "typescript"))
+                    .filter(|_| matches!(r.receiver_hint.as_str(), "this" | "super"))
+                    .zip(base_links.as_ref())
+                    .and_then(|(c, links)| {
+                        let on = &r.receiver_hint;
+                        js_base_member(graph, links, &by_owner_method, c, on, &r.name)
+                    }) {
+                    Some(c) => {
+                        (external, refused_module, fanout_rec) = (None, None, None);
+                        (no_ctor, by_name, instance_guess) = (false, false, false);
+                        capped = 0;
+                        module_certain = true;
+                        Some(vec![c])
+                    }
+                    None => resolved,
+                };
                 // A TypeScript namespace member, settled by scope
                 // (`ts_namespaces::settle`): the definitions it names, or
                 // none, whatever the lookup by name above found.
@@ -10251,6 +10270,40 @@ impl InheritedCall<'_> {
             }
         }
         None
+    }
+}
+
+/// The member `name` of the nearest base of `caller`'s class that declares
+/// it, when every base on the way is settled by the scope that wrote it and
+/// it is one method with a body (an interface's says nothing of what an
+/// unread base brings). `None` when `this` is a class that declares it.
+fn js_base_member(
+    graph: &Graph,
+    links: &BaseLinks,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    caller: CallableId,
+    receiver: &str,
+    name: &str,
+) -> Option<CallableId> {
+    let n = graph.callables.get(&caller)?;
+    let own = links.def_key(n.file, n.start_byte)?;
+    let of = |key: &str| {
+        let stem = crate::class_scope::key_stem(key);
+        by_owner_method
+            .get(&(n.language.clone(), stem.to_string(), name.to_string()))
+            .into_iter()
+            .flatten()
+            .filter_map(|c| graph.callables.get(c))
+            .filter(|c| links.def_key(c.file, c.start_byte) == Some(key))
+            .collect::<Vec<_>>()
+    };
+    if receiver == "this" && !of(own).is_empty() {
+        return None;
+    }
+    let base = links.nearest_settled(&n.language, own, |k| !of(k).is_empty())?;
+    match of(&base).as_slice() {
+        [one] if !one.attributes.iter().any(|a| a == "abstract") => Some(one.id),
+        _ => None,
     }
 }
 
