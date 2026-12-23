@@ -76,14 +76,13 @@ found; what is left of the C++ construction item is P1.
 
 #### Core resolution, T1 and T2
 
-- JS/TS: A plain JavaScript field assigned in the constructor is untyped;
-  A capitalised value is not typed
-- Java: A static call binds an unrelated nested namesake (a wrong `high`)
-- Python: Python dicts of objects still unread; The Python call-operator
-  lookup reads types file-wide
+- JS/TS: A JS/TS base written as a mixin call is not read; A bare JavaScript
+  call to a name never imported binds at `medium`
+- Java: Untyped Java lambda parameters
 - Go: Go locals holding a method's result are untyped; Go `type A B` over a
   struct has no fields
-- C#: C# accessors of ordinary classes read `medium` dead
+- C#: A namespace or enclosing type passes for the receiver (a wrong `high`);
+  C# accessors of ordinary classes read `medium` dead
 - C++: C++ constructions still without an edge; C++ types named in lower
   case type nothing; C++ smart pointers from a function result have no
   pointee
@@ -105,19 +104,15 @@ found; what is left of the C++ construction item is P1.
 #### Frameworks and test runners: false dead code and missing entries
 
 - C#: NUnit `[ValueSource("name")]` providers are dead at `high`
-- JS/TS: Vuex actions called by string; Route object leftovers;
-  File-convention leftovers
 - Rust: Rust route closures mint no handler
 - Go: Go function literals and wrapped functions in struct fields
 - PHP: Rule rows (PHP), rest; PHP constructors of classes only a container
   finds
-- Kotlin and Java: More host-constructed rows
 - Swift: Swift attributes on properties, and raw identifiers
 
 #### Wrong facts in the opt-in reports
 
-- `--externals`: Member chains that cross libraries; Kotlin lowercase
-  top-level imports name their own library
+- `--externals`: Kotlin lowercase top-level imports name their own library
 - cgg-taint-trace misses common JavaScript value flows
 - Channels: Mount prefixes not read
 
@@ -126,8 +121,7 @@ found; what is left of the C++ construction item is P1.
 In this order:
 
 - Core resolution left in T1 and T2, wrong or `high` edges first: PHP
-  `$this->m()` is `high` with a subclass override of `m`; A class static is
-  reached through a value that hides the class
+  `$this->m()` is `high` with a subclass override of `m`
 - Features over T1 and T2: Table read/write edges and SQL query files; the
   remaining `--externals`, SQL and channel gaps; library-caller requests;
   cgg-taint-trace cross-module calls and library-qualified selectors
@@ -156,13 +150,15 @@ In this order:
 - **Cypress command calls leave no audit bucket entry.** A `cy.x()` the
   `cypress-command` pass links has no unresolved-audit record of the pass
   that bound it.
-- **Java/C# interface-typed receiver binding a lone in-file implementation.**
-  A receiver typed by an interface may bind the one implementation in the
-  calling file at `high` rather than the declaration; unmeasured, so check
-  on the corpus before deciding it is wrong. Not reproduced on fixtures
-  (field, `this.` field, cast, `var`), which bind the interface
-  declaration at `high` (P0 round, 2026-12-21); a corpus measurement is
-  still to do.
+- **C#: a namespace or enclosing type passes for the receiver.** In namespace
+  `p.filter`, `filter.Optimize(m)` on a lambda parameter binds the file's own
+  `Lam.Optimize` at `high`; `sel.LookAt(0)` with `Sel sel` binds the nested
+  `Sel.NullSel.LookAt`, not `Look.LookAt`. Java's fix is in `intra_file.rs`,
+  the loose owner match after `strict`. Fixture in
+  `target/scratch/r0221/backlog/java.md`.
+- **C# `this.Repo.Find()` on an inherited field** is placed by the reader's
+  usings, not the usings of the file that wrote the type (read in the code,
+  not reproduced).
 - **Per-file gating left (Scala, C, Ruby lib mixins).** Ruby, PHP, Dart,
   Elixir, Perl, Erlang, Haskell and C# are gated. Scala needs in-tree value
   imports (`import profile.api._` of a self-type) and package objects; C
@@ -175,19 +171,18 @@ In this order:
 - **Durable Objects without `extends`.** JS worker rules enter only the
   default export since 0.19.2; a Durable Object class that does not
   extend `DurableObject` is not entered.
-- **Mount prefixes not read.** A routes file mounted at more than one prefix
-  keeps its local path, with the router's own prefix, in the entry name. A
-  class prefix written as a constant of another file
-  (`@RequestMapping(Paths.USERS)`) is not read, nor is a client's base
-  imported from another file: such a client links only by two or more
-  trailing segments. Rust functions reached through `crate::` or `super::`
-  in `.nest`/`.configure` are not followed. FastAPI joins prefix and path as
-  text, cgg with a slash: `APIRouter(prefix="/skills")` with
-  `@r.post(":upload")` is named `/skills/:upload`, not `/skills:upload`.
-  Telling two routers of one file apart at a mount in another file is Python
-  only; in other languages the mount covers the whole file. A Python helper
-  that mounts its parameter is followed only from calls in its own file. koa
-  routes are entries only on receivers named `router`, `api` or `app`.
+- **Mount prefixes not read.** A client's base imported from another file is
+  read in Python and JS/TS only: elsewhere such a client links only by two or
+  more trailing segments. Rust functions reached through `crate::` or
+  `super::` in `.nest`/`.configure` are not followed. Telling two routers of
+  one file apart at a mount in another file is Python and JS/TS only; in
+  other languages the mount covers the whole file. The base of an
+  `axios.create({ baseURL })` instance is not read. A hapi plugin object
+  registered in the file that declares it gets no prefix. A Python prefix the
+  caller passes (`mount(app, r, prefix)`) is not read. Where one of several
+  prefixes is computed, a Python route is named by the written ones and a
+  JS/TS route by its local path. A client constant holding a public host is
+  dropped in Python and linked by path in JS/TS.
 - **CodeIgniter 3 `routes.php`** (`$route['x'] = 'c/m'`) is not read.
 - **devise-omniauth enters every public member** of the callbacks
   controller, not only provider actions.
@@ -248,12 +243,13 @@ first touch.
   `build.zig`, Dash `layout`, GMod `GM:`, Rack/Sidekiq middleware,
   Grails. (Next.js, SvelteKit, Astro and Remix route files are file
   routers since the P0 round.)
-- **Route constants not read.** A path built by concatenation
-  (`routes.Base + "/x"`), and a constant of another file inside a decorator
-  or annotation (`@api.get(paths.USERS)`, `@GetMapping(Paths.USERS)`), give
-  no route. Neither does any constant of another file in Ruby (Sinatra
-  `get P::USERS do`) or Kotlin (Ktor `get(Paths.USERS) { }`). Java
-  registrars are unchecked.
+- **Route constants not read.** A registrar path built by concatenation
+  (`routes.Base + "/x"`), and a constant of another file inside a Python or
+  JS/TS decorator (`@api.get(paths.USERS)`), give no route. Neither does a
+  Java or Kotlin annotation constant that is inherited, in a Kotlin companion
+  object, a top-level Kotlin `const`, or inside a string template. Neither
+  does any constant of another file in Ruby (Sinatra `get P::USERS do`) or
+  Kotlin (Ktor `get(Paths.USERS) { }`). Java registrars are unchecked.
 - **Registrar capture in more plugins.** Scala, Dart, Groovy, F#, OCaml,
   Haskell, Zig, R, PowerShell, CMake capture nothing; Kotlin only lambdas;
   C# `MapGet` lambdas. Java `Ctl::m` and PHP `[$this,'m']` are done since
@@ -362,9 +358,9 @@ first touch.
   its target for dead code but gives no edge, so the audit keeps the site
   (seen in Elixir and PowerShell). Elixir `use M` adds about 650 such
   records on app-plausible-phoenix.
-- **Two web frameworks in one file label each other's routes** (gin and
-  httprouter; Hono and Express in Deno): each registration gets one entry
-  per framework.
+- **Two web frameworks in one Go file label each other's routes** (gin and
+  httprouter): each registration gets one entry per framework. JS/TS decides
+  by the receiver's constructor (`cgg_lang::js_routers`).
 - **Member chains still untyped (Swift, Dart, Scala).** A chain headed by a
   variable or a field (`a.store.log.put()`, `self.store.log.put()`) fans out
   by name: only one that starts at a type or a construction is read
@@ -434,20 +430,19 @@ unchanged.
   model: its calls are `toplevel:invocation` roots.)
 - **Member chains that cross libraries.** A chain past a member of another
   type is `unattributed`. `RECEIVER_LIBRARY_MEMBERS` lists the members that
-  stay in the library; it is short, so correct sites are lost too (litestar
-  `Request.app.emit`, httptest `NewRequest(…).Header.Set`). Naming the
-  member's real library needs per-library return types.
+  stay in the library; it has no Go, C# or Rust rows, so correct sites are
+  lost (httptest `NewRequest(…).Header.Set`). In Python, JS/TS and Java
+  a member no row lists is lost too, as is one whose real library is
+  another: naming that needs per-library return types.
 - **Receiver-follower gaps** (`externals/receivers.rs`): inherited-method
-  attribution through a base chain (Doctrine `findOneBy` on an in-tree
-  repository extending a library class); loaders `LIBRARY_LOAD_APIS` does
-  not list (`ffi.loadlib`); a C# fluent chain through `global::System`;
-  Perl and PowerShell bindings; bluebird/Q `then` is the library's own
-  (211 sites given up), Spring `UriComponents.encode()` returns an
-  object (13), and libloading/`NewLazyDLL`/koffi handles are no longer
-  followed; `r = s.get(u); r.json()` and JVM `toString` on a member chain
-  stop the follower, and so does a member of an in-tree class that
-  returns a library value. The bindings walk costs time in TS-heavy repos with
-  little output (rn-expensify +6.3% under `--externals=all`).
+  attribution through a base chain, and values an in-tree class member
+  declares, outside Python, JS/TS and Java (Doctrine `findOneBy` on an
+  in-tree repository extending a library class): `externals/classes.rs`
+  reads only those languages; loaders `LIBRARY_LOAD_APIS` does not list
+  (`ffi.loadlib`); a C# fluent chain through `global::System`; Perl and
+  PowerShell bindings; libloading and `NewLazyDLL` handles are not
+  followed. The bindings walk costs time in TS-heavy repos with little
+  output (rn-expensify +6.3% under `--externals=all`).
 - **Externals classification nits.** Java/Kotlin head-segment
   classification (`com`/`org` through `knows(head)`) is coarse; Zig
   constructed symbols repeat `Ast.Ast` (`symbol_for`); PHP library names
@@ -458,33 +453,38 @@ unchanged.
   `unattributed`: a formal holds whatever the caller passes.
 - **Hand-off gaps left by 0.19.0** (`cgg_resolve::handoffs::bind` lists
   a callable only for one certain in-tree target):
-  - a hand-off through a typed variable (`x::m`, a C# `x.M` method group)
-    is not bound, because type propagation runs before the records exist;
-  - Java `X.this::m` and methods of anonymous JS/TS classes;
-  - wholesale imports (Dart unprefixed, Python `*`, Rust glob, Scala
-    wildcard, C# `using static`, Swift module-wide) are not followed;
-  - fields inherited from another file, and C++ fields declared only in a
-    header, are not seen as data;
-  - same-package Java/Kotlin constructor references bind only at
-    `medium`, and Dart cross-file constructor tear-offs not at all
-    (a Dart construction resolves to nothing cross-file), so neither is
-    listed.
+  - a hand-off through a typed variable is bound only in Python, JS/TS and
+    Java (not Kotlin `x::m` or a C# `x.M` method group);
+  - wholesale imports (Dart unprefixed, Rust glob, Scala wildcard, C#
+    `using static`, Swift module-wide) are not followed;
+  - C++ fields declared only in a header are not seen as data;
+  - `this.m` where `m` is inherited from another file is recorded only when
+    the calling file has a callable named `m` too
+    (`cgg_lang::externals`, `Through::Own`);
+  - same-package Kotlin constructor references bind only at `medium`, and
+    Dart cross-file constructor tear-offs not at all (a Dart construction
+    resolves to nothing cross-file), so neither is listed.
 
 - **DB connection and cursor locals left unattributed after 0.19.4.**
-  `with E as conn`, library factories taken out by name
-  (`from sqlalchemy import create_engine`) and operator results are
-  followed since 0.19.4. What remains (DB-API names on conn/cursor-like
-  receivers over the 64 corpus repositories calling them, by binding
-  shape): untyped parameters (pytest fixtures, mostly; a deliberate
-  stop), Java `Connection`/`Statement` locals whose types come through a
-  wildcard `import java.sql.*` (no name binds them), connections made by
-  an in-tree wrapper (`from app import db; db.connect()`: the program's
-  value), and engines bound twice in one scope. Operator results: a
-  name reassigned through its own operator (`p = p / "x"`) is not read
-  (self-reassignment covers member calls only); Ruby `Pathname#/`
-  needs `Pathname` values followed at all (a `require` binds no name);
-  C#/Swift/Dart operators on platform types (`DateTime + TimeSpan`) need
-  those platform types followed first. (2026-12-18)
+  Untyped parameters (pytest fixtures, mostly) are a deliberate stop.
+  What remains: connections made by an in-tree wrapper with no declared
+  return type (`from app import db; db.connect()`), and engines bound twice
+  in one scope. Operator results: Ruby `Pathname#/` needs `Pathname`
+  values followed at all (a `require` binds no name); C#/Swift/Dart
+  operators on platform types (`DateTime + TimeSpan`) need those platform
+  types followed first. (2026-12-18)
+- **An array of a library type reads as the type (C#).** `Hub[] hubs;
+  hubs.CopyTo(a, 0)` is `Hub.CopyTo` under `--externals`; the method is
+  `System.Array`'s. Fixed for Java and JS/TS fields and locals in
+  `externals/receivers.rs`. Kotlin, Scala, Swift and Go forms unchecked.
+- **A Python standard class name is given as the library.** With no import
+  naming it, `def f(self, log: "Logger"): log.info("a")` gives library
+  `Logger`, and `e: Event` gives `Event`: `is_stdlib` lists class names, and
+  the screen takes the head as the module (`externals.rs`, the
+  `module_headed` rung). The kind (`stdlib`) is right, the name is not.
+- **Dense repositories pass the 60 s cap at `--jobs 1` under load.**
+  `app-eddi-quarkus` takes about 48 s of CPU under `--externals=all`, so
+  `flag-cost.py` drops it on a busy host, with the 0.22.0 build as well.
 - **Native and process exit gaps left after 0.19.3.** A Haskell or OCaml
   foreign declaration used from another file, and a Kotlin JVM `external` in
   a file with no `loadLibrary` call, keep the placeholder library; OCaml
@@ -498,10 +498,11 @@ unchanged.
   modules, none of which names the type (a Dart `show` does), when the tree
   extends the Swift type, or when an inherited field's type is imported only
   by the base class's file.
-- **An outside interface implemented through an outside base.** A field
-  typed `Resource` keeps its in-tree reading only when an in-tree class
-  names `Resource` as a base. With `class R extends AbstractResource`,
-  `resource.isReadable()` reaches no `R.isReadable` (java-spring-batch).
+- **An outside interface implemented through an outside base.** With
+  `class R extends AbstractResource`, a call on a field typed `Resource`
+  reaches no `R.isReadable`: that `AbstractResource` implements `Resource`
+  is known only to the library. Needs a decision: a hierarchy table, or
+  the `AbstractX`/`X` naming convention at `medium`.
 - **Swift and C++ receivers under `--externals`.** A Swift `import` is no
   wildcard, and C++ is not in `BINDING_LANGS`, so calls through a field of a
   library type stay unattributed, with and without `this`/`self`.
@@ -534,9 +535,11 @@ many known vulnerabilities each one hides from the tracer.
   (`return ctrl.handleX`, `return this.handle`) is entered since 0.19.2;
   Kotlin, Scala and Dart need registrar-argument capture first. Factories
   are N/A for C and Fortran (no closures).
-- **Flask-AppBuilder `@expose(…, methods=[…])` listing several methods
-  is not read**, so its routes match clients of any method (a single
-  method is read).
+- **A route listing several methods answers any method outside Python.**
+  Spring `method = {RequestMethod.GET, RequestMethod.POST}` links a client's
+  `DELETE`.
+- **Flask-AppBuilder `route_base` is not read**, so its `@expose` paths match
+  clients only by their own segments.
 - **cgg-taint-trace misses common JavaScript value flows.** With `run(x)`
   calling `cp.exec(x)` and `src()` returning `process.env.X`, no flow is
   found for `[src()].forEach(v => run(v))`, `const f = run; f(src())`, a
@@ -716,21 +719,12 @@ Left for later releases:
   `Tool.forward`/`setup`, `Toolkit` and `@tools.action`.
 - **Powertools Bedrock agents.** Add `tool` to the `aws-lambda-powertools`
   resolver attributes so `BedrockAgentResolver` `@app.tool` handlers enter.
-- **Python dicts of objects still unread.**
-  `for a in AGENTS.values(): a.run()`, a dict re-exported through a package
-  `__init__`, a dict of bound methods, and a call inside the subscript of a
-  registrar argument (`add_node("x", AGENTS[pick()].run)`). A plain untyped
-  parameter (`agent.run`) stays unbound by design.
 - **SSM API steps.** `aws:invokeLambdaFunction`, `aws:executeAwsApi` and
   `aws:executeAutomation` steps should become externals or links to the in-tree
   Lambda/automation; API-only SSM documents are not read at all.
-- **Queue route labels take any literal.** Take only a first positional literal,
-  or no route for Queue/Schedule rules (huey `crontab(minute="0")`, rq
-  `enqueue(f, "http://…")`, Airflow `@task.virtualenv(requirements=…)`).
 - **kivy ignores KivyMD.** Add `kivymd` detect, MD and `*Behavior` bases, and
   `insert_text`/`build_config`/`build_settings`/`register_event_type`
   (app-pywallet-kivy `textfields.py:13`; MYScrcpy).
-- **marimo over-roots.** Keep only `cell`.
 - **`py-setuptools-entrypoints` silent for pyproject-only packages.** Decode
   `setup()` entry-point strings (patch); pyproject/setup.cfg parsing is a new
   file type (minor).
@@ -763,17 +757,10 @@ Left for later releases:
 - **Small Python agent frameworks.** Burr `@action`, PocketFlow
   `Node.prep/exec/post`, Griptape `@activity`, Langroid `ToolMessage.handle`,
   Marvin `@marvin.fn`, Mirascope, Letta; Atomic Agents context providers.
-- **The Python call-operator lookup reads types file-wide.** `x()` on an
-  untyped `x` binds `Foo.__call__` (`medium`) because another function's `x`
-  is a `Foo` (`cross_file` `var_types`).
-- **Robyn's own source tree loses two route handlers** (2026-12-23). Since
-  0.22.0 a scan of the framework's repository misses two handlers passed to
-  `add_route` that 0.21.0 entered; the same file scanned alone is right.
-- **A callable held in a field is external.** Python `self.check()`, where
-  `__init__` stores a passed function in `self.check`, reads as
-  `<external>::self::check` and reaches no candidate.
-- **A bare call to a name never imported binds at `medium`** in a Python
-  file that has some import.
+- **A Python callable stored outside `__init__` is external.**
+  `def on(self, cb): self.cb = cb`, then `self.cb()`, has no edge, and neither
+  has a field nobody in the tree passes a named function for; both read as
+  `<external>::self::cb`.
 
 ### JavaScript and TypeScript
 
@@ -785,9 +772,6 @@ Left for later releases:
   and is noise too (about 370 new findings, nearly all inside other copied
   libraries that ship no license): findings inside copied libraries must be
   suppressed or downranked first.
-- **Route object leftovers.** A Fastify/hapi plugin function registered
-  under two prefixes gets neither; AdonisJS `resource(…).only()/.except()`
-  is not read, so every resource action the controller has is entered.
 - **Cloud rule rows (JS/TS).** azure-functions v4 (verbs, `generic`, `sql`,
   `warmup`, `mcpTool`, `app.hook`) behind per-file gating; firebase v2
   (`onCallGenkit`, `onTaskDispatched`, `before*`, `onObject*`, alerts).
@@ -798,13 +782,11 @@ Left for later releases:
   shows a dead callback that is passed only to one of them.
 - **Detect-only JS/TS rules.** Rows for oak (app-edrys-oak 14 routes), hono
   `openapi` and loopback `@operation`.
-- **File-convention leftovers.** Nitro handlers outside Nitro's server
-  directories (a bare h3 `app.use(defineEventHandler(...))`) get no route.
-  Nitro/Nuxt auto-imported `server/utils` functions are unresolved, so their
-  callers do not link. An arrow-valued SvelteKit action
-  (`login: async (e) => {}`) and the `routes` function of `remix.config` are
-  not entered. Nuxt `pages/`, `layouts/` and `components/` are `.vue` files
-  and stay invisible; `.svelte`/`.vue`/`.astro` parsing is a minor release.
+- **File-convention leftovers.** Nuxt `pages/`, `layouts/` and `components/`
+  are `.vue` files and stay invisible; `.svelte`/`.vue`/`.astro` parsing is a
+  minor release. The modules named by the `routes` function of
+  `remix.config` are not read. Auto-imports of `shared/utils` and of
+  `imports.dirs` are not read.
 - **LangGraph.js.** Add an `@langchain/langgraph` row for `addNode`,
   `addConditionalEdges`, `task`, `entrypoint` and `createReactAgent`.
 - **FastMCP TS, tmcp, mcp-use, mcp-framework servers.** Add server rows for
@@ -817,17 +799,12 @@ Left for later releases:
   `invocationHandler`.
 - **VoltAgent, Inngest AgentKit, MS 365 Agents, LlamaIndex.TS, A2A JS.** Add
   rows; LlamaIndex `wf.handle([ev], fn)` needs the ambiguous-verb fix.
-- **Worker module paths.** Take the last literal of `new
-  Worker(path.join(__dirname,'w.js'))`, `new URL('./w.mjs', …)`, Piscina
-  `filename`, Bull `process(path)`; a `parentPort.on` worker is an entry.
 - **react-native listeners.** Rows for
   `AppState`/`Linking`/`BackHandler.addEventListener`, `Keyboard.addListener`,
   expo `TaskManager.defineTask`; `registerComponent` gets an edge to `App`.
 - **APPS claims (JS/TS).** app-edrys-oak claims `~deno-http` not `~oak`;
   app-calcom-nextjs lacks `~nextjs`; recheck ghostfolio `express`; no vue/svelte
   claim; need apps for polka, restify, hono, bullmq, electron.
-- **Tagged-template value refs.** Record `${this._onClick}` inside `html` tagged
-  templates (Lit, lit-html, FAST) as value refs.
 - **discord.js, Telegraf/grammY, Slack Bolt JS.** discord.js
   `execute`/`on`/`once` (evobot); Telegraf/grammY `command`/`hears`/`action`,
   `on`/`use` with a filter; Bolt verbs only with a string.
@@ -853,66 +830,73 @@ Left for later releases:
   Encore, Moleculer, Vercel/Netlify/SST handler files.
 - **BeeAI, Ax, xmcp, Raycast AI tools.** Add rows; xmcp and Raycast need the
   path matcher for `src/tools/*.ts`; add each to `CHANNEL_SERVERS` mcp.
-- **JS objects reached another way stay by-name or unresolved.**
-  `const { list } = nest.users; list()` is refused as `shadowed-by-local`;
-  `require('./m').api.save()` in one expression has no edge; a member that
-  comes only from a spread (`{ ...base }`, `x.shared()`) is a `medium` guess.
-- **Functions nested in the module's own export are no callables.** In
-  `module.exports = { api: { save: () => {…} } }` only names and objects are
-  read, because the same shape holds a framework's options (`methods`,
-  `computed`). Shorthand methods there are callables as before.
-- **Function values held in another language's namespace are no
-  callables** (fixtures, 2026-12-23; Lua tables and Python class attributes
-  already work, apart from Lua's `M = { g = dep }; M.g()`). Kotlin
-  `object Api { val save = { … } }`, Scala `object Api { val save = () => … }`,
-  Swift `enum Api { static let save = { … } }` and a Go struct literal's
-  `Save: func() {…}`: no node, no edge from `Api.save()`, and the calls in the
-  body have no caller. Python `Api.alias = dep`, `SimpleNamespace(load=dep)` and
-  `{"load": dep}["load"]()` make no edge.
-- **A plain JavaScript field assigned in the constructor is untyped.**
-  `this.a = new A()` leaves `this.a.run()` a `medium` fan-out (`a = new A()`
-  in the class body is typed). Typing it was tried and taken out: a typed
-  receiver whose class lacks the member gets no by-name fallback, and true
-  edges went where the class comes from a function-local `require`, a
-  bundler's `x.default`, or gets its methods from other files through its
-  prototype (191 more edges lost over four of 18 repos). It needs the class
-  resolved first and the hint dropped when it is not found.
-- **A capitalised value is not typed.** `function g(Q: Other) { Q.f() }`
-  stays unresolved in JS/TS (`q: Other` binds): the propagator takes a
-  capitalised receiver for a type. Done only where the name also names a
-  TypeScript namespace; `FileFacts::ts_hiding` tells the two apart.
+- **JS object members read through `await import()` or a computed key.**
+  `(await import('./m')).api.load()` and `m.api['load']()` have no edge. A
+  key that a later spread may overwrite stays `medium`.
+- **Function values nested in the module's own export are no callables.**
+  In `module.exports = { api: { save: () => {…} } }`, `save` gets no node,
+  because the same shape holds a framework's options (`methods`,
+  `computed`). Shorthand methods there are callables and are found by path.
+- **A call through a namespace alias in its own file has no edge.** With
+  `export const toMarkdown = Parser.to;`, `toMarkdown()` in the same file is
+  unlinked; importers are linked, and `Parser.to` is live.
+- **The later values of a reassigned JS/TS name get no edge.** With
+  `let f = api.load; f = stub; f()`, only `api.load` is linked (at `medium`),
+  not `stub`; the same holds for `api.load = stub; api.load()`.
+- **JS/TS registrations with an unread route on an oddly named router** are not
+  entered, though the router's framework is known: `book.get(PATH, h)` of
+  `const book = new Hono()`. Letting a known owner stand in for the route (as
+  koa and h3 do, `verbs_need_own_router`) added one entry over 42 corpus
+  repos (js-loopback `RestServer.handler_at_390`), and
+  `registrar_engine::a_route_constant_of_another_file_is_read` expects the
+  opposite for Express. Decide before widening it.
+- **Function values held in another language's namespace are no callables**
+  (fixtures, 2026-12-23; Lua tables and Python class attributes already work,
+  apart from Lua's `M = { g = dep }; M.g()`). Kotlin `object Api { val save = {
+  … } }`, Scala `object Api { val save = () => … }`, Swift `enum Api { static
+  let save = { … } }` and a Go struct literal's `Save: func() {…}`: no node, no
+  edge from `Api.save()`, and the calls in the body have no caller.
+- **A field a JavaScript constructor function builds is untyped.**
+  `function E() { this.a = new A() }` with
+  `E.prototype.go = function () { this.a.run() }` leaves `this.a.run()` a
+  `medium` fan-out (classes are typed). So does a field built from a class
+  whose methods other files write onto its prototype, or from a bundler's
+  `x.default`: those keep the by-name reading.
 - **A Rust function passed by its path to another crate's caller has
   no edge.** `.for_each(cgg_resolve::js_objects::settle)` in `cgg` leaves
   `settle` an unreferenced `medium` finding (cgg on itself, 2026-12-23).
-- **A class static is reached through a value that hides the class.**
-  `class N { static f() {} }` nested in one function is bound at `high` by
-  `N.f()` in another whose parameter is `N` (JS/TS).
-- **TypeScript namespace-qualified local types.** `const x: A.B` through a
-  `namespace` is not looked up, so `x.m()` fans out by name.
-- **TS/JS default imports and re-exports of a base stay unknown**, so the
-  edges through them are `medium`.
-- **A namespace member used only as a value is reported dead.**
-  `export const toMarkdown = Parser.to;` at file or namespace level credits
-  nothing, so `Parser.to` and what it calls are findings unless something
-  else names them.
-- **Vuex actions called by string.**
-  `store.dispatch("permission/generateRoutes")` does not link to the action,
-  so it reads dead (`medium`; 7 functions in app-kubepi-iris).
+- **A JS/TS base written as a mixin call is not read.**
+  `class App extends BootMixin(RestApplication)` has no known base, so
+  `app.stop()` has no edge (js-loopback: 3 true `medium` edges, found
+  earlier only through another example's class of the same name, are gone).
+- **A JS/TS default import of a base through a package or path alias stays
+  unknown** (anything but a relative, `/`, `@/` or `~/` path), so the edges
+  through it are `medium`.
+- **Vuex names the module path does not reach.** `mapActions` and
+  `mapMutations`, `store.registerModule`, computed mutation names
+  (`[SET](state) {}`), a store given `import * as actions`, and arrow actions
+  written inside `export default { actions: {…} }` (no callables) make no
+  edge.
+- **A JavaScript callback stored by the constructor has no edge.**
+  `this.check()` after `new Runner(doCheck)` reaches nothing; Python resolves
+  the same shape.
+- **A bare JavaScript call to a name never imported binds at `medium`** in a
+  file that has some import. Python's no longer does.
 - **Unused Vue component members read as live.** `.vue` templates are not
   parsed, so `vue-options` roots every `methods`/`computed`/`watch` member
   (`debounce` in app-edrys-oak has no caller). Needs `.vue` parsing to tell
   them apart.
-- **Storybook `beforeEach` in a story object** has no rule. The 26 in
-  app-kestra-langchain4j are live only through a same-name top-level call.
 
 ### Java
 
 - **`guice`, `dagger`, `jackson`, Gradle rows.** Guice
   `configure`/`configureServlets`, dagger `AssistedInject`, jackson `JsonKey`
   and serializers, Gradle `@Option`/`@OptionValues`, `WorkAction`/`ValueSource`.
-- **A provider with no written constructor in `module-info.java`** is an
-  unresolved site (as `new X()` of such a class is anywhere). Scala
-  providers named in `META-INF/services` are not looked up.
+- **Scala service providers.** Scala providers named in `META-INF/services`
+  are not looked up.
+- **Untyped Java lambda parameters.** `values.stream().filter(f -> f.name())`
+  types no `f`, so its calls are unresolved (jabref `AMSField.getName`,
+  spring-batch `Foo.getFirst`). Needs the stream element's type.
 - **Detect-only JVM rules.** Give rows to spring-integration, camel
   (`RouteBuilder.configure`), dropwizard, vaadin, kafka-streams, vertx
   (`AbstractVerticle` `start`/`stop`) and struts (Java, Kotlin).
@@ -950,18 +934,6 @@ Left for later releases:
 - **More Java agent SDKs.** Rows for Semantic Kernel Java
   `@DefineKernelFunction`, Spring AI `@AgentCoreInvocation`, A2A Java
   `AgentExecutor`, Solon AI `@ToolMapping`, Agents-Flex and Tools4AI `@ToolDef`.
-- **A static call binds an unrelated nested namesake (Java, Groovy).**
-  `C.st()` in a file that also declares `Outer.C`, unrelated to the caller,
-  binds `Outer.C.st` at `high` instead of the package's `C.st`, which then
-  reads dead (the intra-file pass; constructions are right).
-- **A same-package qualified type stays `medium` (Java, Kotlin).** `E.X x`
-  binds to the right class, but not `high` as an imported one does.
-- **A Java class extending a Scala class loses the chain.** Members a Java
-  grandparent declares are not found through a Scala class (scala-play
-  documentation controllers: `ok(…)`, `badRequest(…)`).
-- **Copies of a JVM class tie by two rules.** A tie gives a construction
-  every copy at `medium`, and a static call whatever the receiver rules say
-  (refused, or every copy). One rule would be simpler.
 
 ### Kotlin
 
@@ -997,9 +969,6 @@ Left for later releases:
 - **P3 Kotlin rows.** Vert.x CoroutineVerticle, Koin annotations, Kobweb,
   http4k, Javalin Kotlin DSL, Kord; the last three need registrar and lambda
   capture.
-- **More host-constructed rows.** Split `ViewModel`, `JavaPlugin` and the
-  IntelliJ extension classes into rows of their own and add them to
-  `rules::host_constructs`.
 - **A Kotlin interface is reported as a dead constructor.** `interface Port`
   gets a class node like a class, and `--dead-code` lists it at `medium`.
 - **A Kotlin extension on an in-tree interface takes an outside receiver.**
@@ -1218,6 +1187,12 @@ Left for later releases:
 - **PHP constructors of classes only a container finds.** `__construct` of a
   class discovered through a vendor contract or attribute, with no detected
   framework entry on any of its members, still reads dead.
+- **A PHP `$this->m()` never reaches an override in another file.** With
+  `Base::m`, `Sub::t` calling `$this->m()` and `Deep::m` each in its own
+  file, only `Base::m` is linked; the other languages give both
+  (`self_receiver_reaches_bases` leaves PHP out; fixture, 2026-12-23).
+- **PHP `$x()` on an object makes no `__invoke` edge**, even when `$x` is
+  typed by `new Foo()`.
 - **PHP/C# tool registrations.** Route a PHP tool by the name set earlier
   in a chain (Prism `Tool::as('w')->…->using(fn)`); enter C#
   `Create(_svc.M)`, `MapGrpcService<T>()`.
