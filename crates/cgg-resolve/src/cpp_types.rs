@@ -38,6 +38,7 @@ impl Value {
 struct Alias<'a> {
     target: &'a str,
     scope: String,
+    file: &'a FileFacts,
 }
 
 struct Function<'a> {
@@ -51,6 +52,8 @@ struct Function<'a> {
 struct Tables<'a> {
     /// Class paths, inline namespaces left out.
     classes: HashSet<String>,
+    /// Their last segments.
+    names: HashSet<String>,
     aliases: HashMap<String, Vec<Alias<'a>>>,
     functions: HashMap<&'a str, Vec<Function<'a>>>,
     inline: HashSet<String>,
@@ -63,6 +66,7 @@ impl<'a> Tables<'a> {
     fn build(files: &[&'a FileFacts], asked: &HashSet<&str>) -> Self {
         let mut t = Self {
             classes: HashSet::new(),
+            names: HashSet::new(),
             aliases: HashMap::new(),
             functions: HashMap::new(),
             inline: files
@@ -74,7 +78,9 @@ impl<'a> Tables<'a> {
         };
         for f in files {
             for c in &f.classes {
-                t.classes.insert(t.path(&c.class_qn));
+                let path = t.path(&c.class_qn);
+                t.names.insert(last_segment(&path).to_string());
+                t.classes.insert(path);
             }
             for a in &f.type_aliases {
                 // One written in a function's body is that body's.
@@ -88,6 +94,7 @@ impl<'a> Tables<'a> {
                     .push(Alias {
                         target: &a.replacement,
                         scope,
+                        file: f,
                     });
             }
             for d in &f.definitions {
@@ -180,9 +187,16 @@ impl<'a> Tables<'a> {
         }
         let ptr = ends_in_pointer(written);
         let pointee = || {
-            template_pointee(ty)
-                .filter(|_| !ptr)
-                .and_then(|p| self.named(p, scope, f, depth - 1).class)
+            let v = self.named(
+                template_pointee(ty).filter(|_| !ptr)?,
+                scope,
+                f,
+                depth - 1,
+            );
+            // `shared_ptr<NiceMock<Log>>`: what an outside template makes
+            // of a class here may have the class's members.
+            v.class
+                .filter(|c| v.pointee.is_none() || self.names.contains(c.as_str()))
         };
         let name = ty.split('<').next().unwrap_or(ty).trim();
         let last = last_segment(name);
@@ -201,7 +215,7 @@ impl<'a> Tables<'a> {
             }
             if let Some(all) = self.aliases.get(&path) {
                 let mut read = all.iter().map(|a| {
-                    let mut v = self.named(a.target, &a.scope, f, depth - 1);
+                    let mut v = self.named(a.target, &a.scope, a.file, depth - 1);
                     if ptr {
                         v.pointee = None;
                     }

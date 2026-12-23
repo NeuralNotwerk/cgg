@@ -4103,6 +4103,21 @@ pub fn resolve(
             }
 
             drop(_sp_imports);
+            // C++: the `using`s written here or in the include closure.
+            let mut cpp_using: Vec<&cgg_core::CppUsing> = Vec::new();
+            if lang == "cpp" && !using_by_file.is_empty() {
+                let mut files: Vec<FileId> = file_mods.includes.keys().copied().collect();
+                files.push(facts.file);
+                files.sort_unstable();
+                files.dedup();
+                for f in files {
+                    let written =
+                        using_by_file.get(&f).into_iter().flat_map(|u| u.iter());
+                    cpp_using
+                        .extend(written.filter(|u| f == facts.file || u.block.is_none()));
+                }
+            }
+
             // C++: the constructors its declarations and `new`s run. A
             // `new` settled here is not read again as a reference.
             let mut constructed: std::collections::HashSet<(u32, &str)> =
@@ -4114,6 +4129,7 @@ pub fn resolve(
                     classes: &cpp_class_index,
                     by_owner_method: &by_owner_method,
                     signatures: &signatures,
+                    using: &cpp_using,
                     nearness: &|f| {
                         if f == facts.file {
                             Some(u8::MAX)
@@ -4173,20 +4189,6 @@ pub fn resolve(
                 }
             }
 
-            // C++: the `using`s written here or in the include closure.
-            let mut cpp_using: Vec<&cgg_core::CppUsing> = Vec::new();
-            if lang == "cpp" && !using_by_file.is_empty() {
-                let mut files: Vec<FileId> = file_mods.includes.keys().copied().collect();
-                files.push(facts.file);
-                files.sort_unstable();
-                files.dedup();
-                for f in files {
-                    let written =
-                        using_by_file.get(&f).into_iter().flat_map(|u| u.iter());
-                    cpp_using
-                        .extend(written.filter(|u| f == facts.file || u.block.is_none()));
-                }
-            }
             let cpp_rooted: std::collections::HashSet<(u32, &str)> = facts
                 .cpp_rooted
                 .iter()

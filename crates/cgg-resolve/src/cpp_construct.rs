@@ -24,6 +24,8 @@ pub(crate) struct Constructions<'a> {
     pub by_owner_method: &'a HashMap<(String, String, String), Vec<CallableId>>,
     /// The parameter lists as declared, default arguments included.
     pub signatures: &'a HashMap<CallableId, &'a str>,
+    /// The `using`s the calling file sees.
+    pub using: &'a [&'a cgg_core::CppUsing],
     /// How near a file is by `#include`, the calling file nearest; `None`
     /// for one it does not reach.
     pub nearness: &'a dyn Fn(FileId) -> Option<u8>,
@@ -39,6 +41,48 @@ impl Constructions<'_> {
         caller_qn: Option<&str>,
     ) -> Option<(Vec<CallableId>, Confidence)> {
         let decls = self.class_of(&c.type_name, caller_qn)?;
+        let path = &decls.first()?.0;
+        self.declared(c, &decls)
+            .or_else(|| self.inherited(c, path, caller_qn))
+    }
+
+    /// The base's constructors that a `using Base::Base;` in the class
+    /// `path` makes its own. The default and copy ones stay the base's.
+    fn inherited(
+        &self,
+        c: &Construction,
+        path: &str,
+        caller_qn: Option<&str>,
+    ) -> Option<(Vec<CallableId>, Confidence)> {
+        let mut bases = self.using.iter().filter_map(|u| {
+            let (base, name) = u.path.rsplit_once("::")?;
+            let of_base = base.rsplit("::").next().unwrap_or(base);
+            let of_base = of_base.split('<').next().unwrap_or(of_base);
+            (!u.directive
+                && u.block.is_none()
+                && of_base == name
+                && c.arity > 0
+                && crate::cpp_scope::named_scopes(&u.within) == path)
+                .then_some(base)
+        });
+        let base = bases.next()?;
+        if bases.next().is_some() {
+            return None;
+        }
+        // Looked up from the class, as its own members' names are.
+        let within = format!("{path}::{}", c.type_name);
+        let decls = self
+            .class_of(base, Some(&within))
+            .or_else(|| self.class_of(base, caller_qn))?;
+        self.declared(c, &decls)
+    }
+
+    /// The constructors the class `decls` declares that `c` may run.
+    fn declared(
+        &self,
+        c: &Construction,
+        decls: &[&(String, FileId)],
+    ) -> Option<(Vec<CallableId>, Confidence)> {
         let path = &decls.first()?.0;
         let name = path.rsplit("::").next().unwrap_or(path);
         let bare = name.to_string();

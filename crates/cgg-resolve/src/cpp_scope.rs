@@ -701,7 +701,9 @@ impl CppScope<'_> {
         for u in blocks {
             let named = self.declared_by(u, &within, cids);
             if !named.is_empty() {
-                return found(named, false, false);
+                // `std::swap` has more overloads than the tree adds to it.
+                let more = u.path.trim_start_matches("::").starts_with("std::");
+                return found(named, more, false);
             }
             hides_members |= last_segment(&u.path) == name;
         }

@@ -1540,7 +1540,7 @@ impl<'a> CppWalker<'a> {
     /// `T x;`, `T x(args);`, `T x{args};`: each declarator that is an
     /// object of the class named. A pointer, a reference, an `extern`
     /// declaration, `T y();` (a function) and `T x = …` (whose right side
-    /// makes the value) construct nothing here.
+    /// makes the value, unless it is `{…}`) construct nothing here.
     fn record_constructions(&mut self, node: Node) {
         let Some(type_name) = node
             .child_by_field_name("type")
@@ -1548,9 +1548,12 @@ impl<'a> CppWalker<'a> {
         else {
             return;
         };
-        // `if (T x = make())` holds its value on the declaration itself.
+        // A condition's holds its value on the declaration itself: `while
+        // (T x{1})`, `if (T x = make())`.
+        let value = node.child_by_field_name("value");
+        let braces = value.filter(|v| v.kind() == "initializer_list");
         let mut c = node.walk();
-        if node.child_by_field_name("value").is_some()
+        if value.is_some() && braces.is_none()
             || node.children(&mut c).any(|n| {
                 n.kind() == "storage_class_specifier" && self.text(n).trim() == "extern"
             })
@@ -1559,17 +1562,19 @@ impl<'a> CppWalker<'a> {
         }
         for d in declarator_fields(node) {
             let args = match d.kind() {
-                "identifier" => None,
+                "identifier" => braces,
+                // `T x[3];`: each element by the default constructor.
+                "array_declarator" if is_object_array(d) => None,
                 "init_declarator"
                     if d.child_by_field_name("declarator")
                         .is_some_and(|i| i.kind() == "identifier") =>
                 {
                     match d.child_by_field_name("value") {
                         Some(v)
-                            if v.kind() == "argument_list"
-                                || (v.kind() == "initializer_list"
-                                    && v.prev_sibling()
-                                        .is_none_or(|p| p.kind() != "=")) =>
+                            if matches!(
+                                v.kind(),
+                                "argument_list" | "initializer_list"
+                            ) =>
                         {
                             Some(v)
                         }
@@ -2084,6 +2089,13 @@ fn enclosing_table_name(node: Node, source: &[u8]) -> Option<String> {
         }
     }
     None
+}
+
+/// Whether `d` is `x[3]` or `x[2][2]`: an array of the objects themselves.
+fn is_object_array(d: Node) -> bool {
+    let of = std::iter::successors(Some(d), |n| n.child_by_field_name("declarator"))
+        .find(|n| n.kind() != "array_declarator");
+    of.is_some_and(|n| n.kind() == "identifier")
 }
 
 fn declarator_fields(node: Node) -> Vec<Node> {
