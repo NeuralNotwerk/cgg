@@ -84,7 +84,7 @@ Supported:
 Not supported or partial:
 
 - **No visibility**: `visibility` is always `""` (c.rs:215, 246, 305), so `static` vs external linkage is not recorded. Fixture f1: no `vis` column on any C node.
-- **No `__attribute__`/`__declspec` attributes**. A plain definition's `attributes` is empty; only a fn-like `#define` (`macro`), a macro-generated function (`macro:<NAME>`) and a function-defining-macro definition (its invocation text) carry one. `__attribute__((constructor))`, `__attribute__((weak))`, `__declspec(dllexport)` and `__global__` are all dropped. Fixture f2: `init_ctor` has no attributes.
+- **`__attribute__`/`__declspec` are not attributes**, but for three (0.22.2): Clang's `overloadable`, a macro with one string before the definition (`SEC("xdp")`), and `PG_FUNCTION_ARGS`; an `alias("impl")` declaration defines its name with a call of `impl`. A plain definition's `attributes` is empty; only a fn-like `#define` (`macro`), a macro-generated function (`macro:<NAME>`) and a function-defining-macro definition (its invocation text) carry one. `__attribute__((constructor))`, `__attribute__((weak))`, `__declspec(dllexport)` and `__global__` are all dropped. Fixture f2: `init_ctor` has no attributes.
 - **Prototypes whose parameter text differs from the body are not unified.** `unify_declarations` matches on `overload_key(signature_hint)`. Fixture f2: header `int apply(int (*f)(int), int x);` vs body `int apply(cb_t f, int x)` → **two `apply` nodes** (`a.h:2` and `a.c:13`).
 - **A prototype whose bodies live in more than one other file is kept** (cpp.rs:1399-1415, the cuda-samples rule). Calls through the header bind to the bodyless prototype. Fixture f4: `go → solve@inc/api.h` (high); `p1/solve.c` and `p2/solve.c` get no edge.
 - **Function-pointer variables, struct members and typedefs** (`int (*fp)(int);`, `struct ops { int (*run)(int); }`, `typedef int (*cb_t)(int);`) are not callables. Test: the `fp` assertion in `pointer_returning_functions_are_named_and_pointer_variables_are_not`.
@@ -196,7 +196,7 @@ Not applicable to C, which has no classes, inheritance or overloading. Specifica
 - **Invocations inside function bodies are never expanded** (by design, c_macro.rs:9-11). Fixture f12: `REGISTER2(inside)` inside `main` → `inside` is not credited and is reported dead.
 - **A `;`-less invocation before a `static` function goes uncredited.** Fixture f12, first variant: `REGISTER(handler)` followed by `static void inside(void)`. The macro is not credited (`REGISTER` reported dead), and `inside`'s span and `signature_hint` start at the invocation (`"REGISTER(handler) static void inside(void)"`, `start_line` 3).
 - **Calls inside a `#define` body are not recorded** (§03; fixture f6: `do_log` is not reached via `LOG`).
-- **Object-like macros are not followed** (§04/§05). Fixture f6: `#define ALLOC my_alloc` then `ALLOC(3)` → `ALLOC` lands in the `external` bucket, and `my_alloc` is not reached.
+- **Object-like macros that name one function are followed** (0.22.2; `c_macro/body_calls.rs`): `#define ALLOC my_alloc` then `ALLOC(3)` calls `my_alloc`, at `high` when the tree holds one unconditional `#define` of the name and `medium` otherwise. Any other object-like macro is not followed (§04/§05).
 - **`#if`/`#ifdef` are not evaluated.** Both branches are parsed (fixture f9: `#if 0` content is live). Alternatives are reconciled by `preproc_branches` in the caller's own file (§07) and by `c_include_copies` across files (§04).
 - **Templates, quote/unquote**: not applicable.
 

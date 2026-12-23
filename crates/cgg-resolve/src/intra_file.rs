@@ -3123,7 +3123,8 @@ pub fn link_file_in(
             // like any other guess, so `--fanout-cap 0` still never guesses.
             [(_, first), rest @ ..]
                 if (src.is_some() || module_src.is_some())
-                    && binds_same_name_set(&facts.language)
+                    && (binds_same_name_set(&facts.language)
+                        || clang_overloads(&facts.language, &candidates))
                     && (looked_up
                         || by_place && facts.ns_calls.contains_key(&ri)
                         || rest
@@ -3136,7 +3137,13 @@ pub fn link_file_in(
                     // The argument count leaves one overload: the others
                     // provably cannot take the call, so the callee is
                     // known, not guessed.
-                    let targets = overloads_for_arity(&facts.language, &candidates, rref);
+                    // C has overloads only under Clang's attribute, and
+                    // they are C++'s.
+                    let language = match facts.language.as_str() {
+                        "c" => "cpp",
+                        l => l,
+                    };
+                    let targets = overloads_for_arity(language, &candidates, rref);
                     let confidence = if targets.len() == 1 && !member_doubt {
                         Confidence::High
                     } else {
@@ -3151,7 +3158,11 @@ pub fn link_file_in(
                 // several arities — distinct functions — and stays capped.
                 if confidence != Confidence::High
                     && targets.len() > fanout_cap
-                    && (fanout_cap == 0 || is_clause_language(&facts.language))
+                    && (fanout_cap == 0
+                        || is_clause_language(&facts.language)
+                        // A Clang intrinsics header declares one name for
+                        // dozens of vector types: a set that says nothing.
+                        || facts.language == "c")
                 {
                     out.unresolved.push(AuditUnresolvedCall::new(
                         src,
@@ -3492,6 +3503,17 @@ pub(crate) fn binds_same_name_set(language: &str) -> bool {
 /// and `f/2`, which the call's argument count tells apart).
 pub(crate) fn is_clause_language(language: &str) -> bool {
     matches!(language, "erlang" | "elixir" | "haskell")
+}
+
+/// Whether every candidate is a C function under Clang's
+/// `__attribute__((overloadable))`.
+fn clang_overloads(language: &str, candidates: &[(u32, &DefRecord)]) -> bool {
+    language == "c"
+        && candidates.iter().all(|(_, d)| {
+            d.attributes
+                .iter()
+                .any(|a| a == cgg_core::stdlib::C_OVERLOADABLE)
+        })
 }
 
 /// The clauses a call in a clause language binds to: the first clause of

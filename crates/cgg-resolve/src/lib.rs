@@ -12,6 +12,7 @@
 // deliberate source-compatibility for future optional fields.
 #![allow(clippy::needless_update)]
 
+mod c_macro_uses;
 pub mod case_fold;
 mod class_scope;
 pub mod components;

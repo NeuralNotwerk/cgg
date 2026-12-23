@@ -31,7 +31,9 @@ use cgg_core::{DefRecord, FileFacts, FnMacro, MacroInvocation, NameMention, RefR
 use tree_sitter::Node;
 
 mod body_calls;
+mod symbol_aliases;
 pub(super) use body_calls::{ArgFrame, arg_nesting, conditional, non_function_directive};
+pub(super) use symbol_aliases::scan as scan_symbol_aliases;
 
 /// An expansion larger than this is not parsed.
 const MAX_EXPANSION_BYTES: usize = 64 * 1024;
@@ -699,6 +701,16 @@ pub fn expand(files: &mut [&mut FileFacts], ctx: &crate::ExtractCtx<'_>) {
         .iter_mut()
         .map(|f| std::mem::take(&mut f.macro_invocations))
         .collect();
+    expand_items(files, &macros, &invocations, ctx);
+    symbol_aliases::settle(files, &macros, &invocations);
+}
+
+fn expand_items(
+    files: &mut [&mut FileFacts],
+    macros: &[Vec<FnMacro>],
+    invocations: &[Vec<MacroInvocation>],
+    ctx: &crate::ExtractCtx<'_>,
+) {
     let names: HashSet<&str> = macros.iter().flatten().map(|m| m.name.as_str()).collect();
     if names.is_empty() || invocations.iter().all(Vec::is_empty) {
         return;

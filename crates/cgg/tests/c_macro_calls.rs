@@ -218,11 +218,14 @@ int negative(struct callback *p) {
         })
         .collect();
     targets.sort_unstable();
-    // `CONDITIONAL()` is either branch's macro.
+    // `CONDITIONAL()` is either branch's macro, `alias` is `helper` once the
+    // `#define` is read, and `NESTED` names `DISCARD`, which drops the call.
     assert_eq!(
         targets,
         [
+            ("NESTED", "DISCARD"),
             ("first", "hit"),
+            ("negative", "helper"),
             ("negative", "helper"),
             ("negative", "hit"),
             ("redefined", "helper")

@@ -68,6 +68,7 @@ impl LanguagePlugin for CPlugin {
             ctx: *ctx,
             skip_call: None,
             call_frames: Vec::new(),
+            overloads: Overloads::of(source),
         };
         w.walk(tree.root_node());
         let mut out = facts;
@@ -80,6 +81,7 @@ impl LanguagePlugin for CPlugin {
         }
         out.macro_invocations =
             super::c_macro::scan_invocations(tree.root_node(), source, false);
+        out.symbol_aliases = super::c_macro::scan_symbol_aliases(source);
         if ctx.deadcode_signals {
             out.unreachable =
                 super::cfg::unreachable_after_terminator(tree, &super::cfg::C_LIKE);
@@ -110,6 +112,7 @@ pub(super) fn extract_fragment(
         ctx: *ctx,
         skip_call: None,
         call_frames: Vec::new(),
+        overloads: None,
     };
     w.walk(tree.root_node());
     facts
@@ -128,6 +131,35 @@ struct CWalker<'a> {
     /// The calls whose subtrees are being walked, outermost first (see
     /// [`super::c_macro::arg_nesting`]).
     call_frames: Vec<super::c_macro::ArgFrame>,
+    /// Set for a file that uses Clang's `overloadable`.
+    overloads: Option<Overloads>,
+}
+
+/// Clang's `__attribute__((overloadable))` lets one C file define several
+/// functions of a name, told apart by their parameters. Headers write it
+/// through a macro (`#define _ov __attribute__((overloadable))`).
+struct Overloads {
+    macros: std::collections::HashSet<String>,
+}
+
+const OVERLOADABLE: &str = cgg_core::stdlib::C_OVERLOADABLE;
+
+impl Overloads {
+    fn of(src: &[u8]) -> Option<Self> {
+        let used = std::str::from_utf8(src).is_ok_and(|s| s.contains(OVERLOADABLE));
+        used.then(|| Overloads {
+            macros: std::collections::HashSet::new(),
+        })
+    }
+
+    /// Whether `text`, the part of a declaration before its parameters or a
+    /// macro's replacement list, carries the attribute.
+    fn marks(&self, text: &str) -> bool {
+        text.contains(OVERLOADABLE)
+            || text
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|w| self.macros.contains(w))
+    }
 }
 
 impl<'a> CWalker<'a> {
@@ -175,6 +207,14 @@ impl<'a> CWalker<'a> {
                 return;
             }
             "preproc_def" | "preproc_call" => {
+                if let Some(o) = &mut self.overloads
+                    && let Some(name) = node.child_by_field_name("name")
+                    && let Some(value) = node.child_by_field_name("value")
+                    && o.marks(value.utf8_text(self.source).unwrap_or(""))
+                {
+                    o.macros
+                        .insert(name.utf8_text(self.source).unwrap_or("").to_string());
+                }
                 if let Some(d) = super::c_macro::non_function_directive(node, self.source)
                 {
                     self.facts.c_macro_directives.push(d);
@@ -267,7 +307,7 @@ impl<'a> CWalker<'a> {
                     false,
                 )
             });
-        let (name, qualified, variant, attributes) = match macro_def {
+        let (name, qualified, variant, mut attributes) = match macro_def {
             Some(d) => (d.simple, d.qualified, d.variant, vec![d.attribute]),
             None => (name.clone(), name, DefVariant::FreeFunction, Vec::new()),
         };
@@ -285,6 +325,9 @@ impl<'a> CWalker<'a> {
             .and_then(|call| call.prev_named_sibling())
             .or(after_macro_type)
             .unwrap_or(node);
+        attributes.extend(self.string_macros_before(node));
+        attributes.extend(self.declarator_attributes(node, decl));
+        let signature_hint = self.signature(node, &attributes);
         let (_, el) = line_range(node);
         let sl = start.start_position().row as u32 + 1;
         self.facts.definitions.push(DefRecord {
@@ -295,7 +338,7 @@ impl<'a> CWalker<'a> {
             end_line: el,
             start_byte: start.start_byte() as u32,
             end_byte: node.end_byte() as u32,
-            signature_hint: super::extract_signature(self.text(node)),
+            signature_hint,
             visibility: String::new(),
             attributes,
             // `function_definition` is the body. Prototypes stay at the
@@ -316,7 +359,16 @@ impl<'a> CWalker<'a> {
                 && !self.fn_name_from_declarator(child).is_empty()
             {
                 let name = self.fn_name_from_declarator(child);
-                if !name.is_empty() && !is_macro_misparse(node, &name, self.source) {
+                if !name.is_empty()
+                    && !is_macro_misparse(node, &name, self.source)
+                    && !is_prefixed_macro(node, child, &name, self.source)
+                {
+                    let attributes = if self.overloads.is_some() {
+                        self.declarator_attributes(node, child)
+                    } else {
+                        Vec::new()
+                    };
+                    let signature_hint = self.signature(node, &attributes);
                     let (sl, el) = line_range(node);
                     self.facts.definitions.push(DefRecord {
                         simple_name: name.clone(),
@@ -326,9 +378,9 @@ impl<'a> CWalker<'a> {
                         end_line: el,
                         start_byte: node.start_byte() as u32,
                         end_byte: node.end_byte() as u32,
-                        signature_hint: super::extract_signature(self.text(node)),
+                        signature_hint,
                         visibility: String::new(),
-                        attributes: Vec::new(),
+                        attributes,
                         ..Default::default()
                     });
                 }
@@ -360,6 +412,99 @@ impl<'a> CWalker<'a> {
             ..Default::default()
         });
         true
+    }
+
+    /// `SEC("xdp") int prog(struct xdp_md *ctx) { … }`: the macro-cased
+    /// invocations with one string that stand before a definition. They
+    /// expand to an attribute (a section, a tag) the grammar cannot place,
+    /// so it reads each as a statement of its own with no `;`.
+    fn string_macros_before(&self, def: Node) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut prev = def.prev_sibling();
+        while let Some(n) = prev {
+            if n.kind() == "comment" {
+                prev = n.prev_sibling();
+                continue;
+            }
+            let open = match n.kind() {
+                "expression_statement" => n
+                    .child(n.child_count().saturating_sub(1) as u32)
+                    .is_some_and(|c| c.is_missing()),
+                "ERROR" => true,
+                _ => false,
+            };
+            let Some(call) = n
+                .named_child(0)
+                .filter(|c| open && c.kind() == "call_expression")
+            else {
+                break;
+            };
+            let is_attribute = call
+                .child_by_field_name("function")
+                .is_some_and(|f| super::c_family::is_macro_case(self.text(f)))
+                && call.child_by_field_name("arguments").is_some_and(|a| {
+                    a.named_child_count() == 1
+                        && a.named_child(0)
+                            .is_some_and(|s| s.kind() == "string_literal")
+                });
+            if !is_attribute {
+                break;
+            }
+            out.insert(0, self.text(call).to_string());
+            prev = n.prev_sibling();
+        }
+        out
+    }
+
+    /// The signature of a function. An overload's is read for its
+    /// parameters, so the attribute that makes it one, whose parentheses
+    /// come first, is left out.
+    fn signature(&self, node: Node, attributes: &[String]) -> String {
+        let sig = super::extract_signature(self.text(node));
+        if !attributes.iter().any(|a| a == OVERLOADABLE) {
+            return sig;
+        }
+        let mut out = String::with_capacity(sig.len());
+        let mut rest = sig.as_str();
+        while let Some(at) = rest.find("__attribute") {
+            out.push_str(&rest[..at]);
+            let mut depth = 0i32;
+            let end = rest[at..].char_indices().find_map(|(i, c)| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                (c == ')' && depth == 0).then_some(at + i + 1)
+            });
+            rest = end.map_or("", |e| rest[e..].trim_start());
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// What a declaration's head and parameter list say about how it is
+    /// called: Clang's `overloadable`, and a macro from outside the tree
+    /// standing for the whole parameter list (`f(PG_FUNCTION_ARGS)`).
+    fn declarator_attributes(&self, node: Node, decl: Node) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(params) = super::c_family::macro_params(decl) else {
+            return out;
+        };
+        let head = |to: usize| {
+            std::str::from_utf8(&self.source[node.start_byte()..to]).unwrap_or("")
+        };
+        if let Some(o) = &self.overloads
+            && (o.marks(head(params.start_byte()))
+                || self.text(node).contains(OVERLOADABLE) && node.kind() == "declaration")
+        {
+            out.push(OVERLOADABLE.to_string());
+        }
+        let list = self.text(params).trim_matches(['(', ')']).trim();
+        if cgg_core::stdlib::C_PARAMETER_MACROS.contains(&list) {
+            out.push(list.to_string());
+        }
+        out
     }
 
     /// See [`fn_name_from_declarator`].
@@ -447,7 +592,10 @@ impl<'a> CWalker<'a> {
     }
 
     fn record_call(&mut self, node: Node) {
-        if let Some(r) = call_ref(node, self.source) {
+        if let Some(mut r) = call_ref(node, self.source) {
+            // C has no overloads to narrow, but for Clang's, which a header
+            // may declare.
+            r.arity = node.child_by_field_name("arguments").map(argument_count);
             if !self.call_frames.is_empty() && r.receiver_hint.is_empty() {
                 let nesting = super::c_macro::arg_nesting(&self.call_frames, r.site_byte);
                 if !nesting.is_empty() {
@@ -549,6 +697,37 @@ fn is_macro_misparse(node: Node, name: &str, src: &[u8]) -> bool {
         a = p.parent();
     }
     false
+}
+
+/// `EXPORT_PREFIX PG_FUNCTION_INFO_V1(f);` is no prototype: a macro behind
+/// a macro, both macro-cased, whose only argument is a bare lower-case name
+/// (a real parameter has a type, and `BOOL FOO(HWND);` a macro-cased one).
+fn is_prefixed_macro(node: Node, decl: Node, name: &str, src: &[u8]) -> bool {
+    use super::c_family::is_macro_case;
+    let text = |n: Node| n.utf8_text(src).unwrap_or("").to_string();
+    is_macro_case(name)
+        && decl.kind() == "function_declarator"
+        && node
+            .child_by_field_name("type")
+            .is_some_and(|t| t.kind() == "type_identifier" && is_macro_case(&text(t)))
+        && decl.child_by_field_name("parameters").is_some_and(|ps| {
+            ps.named_child_count() == 1
+                && ps.named_child(0).is_some_and(|p| {
+                    p.kind() == "parameter_declaration"
+                        && p.named_child_count() == 1
+                        && p.child_by_field_name("type").is_some_and(|t| {
+                            t.kind() == "type_identifier" && !is_macro_case(&text(t))
+                        })
+                })
+        })
+}
+
+/// The arguments of a call, comments left out.
+fn argument_count(args: Node) -> u32 {
+    let mut c = args.walk();
+    args.named_children(&mut c)
+        .filter(|n| n.kind() != "comment")
+        .count() as u32
 }
 
 fn line_range(n: Node) -> (u32, u32) {

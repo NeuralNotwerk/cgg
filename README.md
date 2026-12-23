@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(13211 callables, 45806 edges, 13485 cross-file, 5537ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(13271 callables, 45950 edges, 13519 cross-file, 3097ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -2835,8 +2835,9 @@ know](#adding-a-framework-cgg-does-not-know).
   stall. Currently only Kivy KV sets a cap (32 KB/line).
 - C/C++ preprocessing is partial. A function-defining `#define` invoked at
   file, namespace or class scope is expanded one level (`#`, `##`,
-  `__VA_ARGS__`; no nested expansion), and object-like `#define NAME expr` is
-  followed one level only to type a receiver (`THE_APP->run()`). Known
+  `__VA_ARGS__`; no nested expansion). An object-like `#define NAME other` is
+  followed to the function or macro `other`, and `#define NAME expr` one level
+  only to type a receiver (`THE_APP->run()`). Known
   function-defining macros of test and extension frameworks (`PHP_METHOD`,
   `BPF_*`, `ZTEST`, Criterion, Unity, Catch2, doctest, gMock) name the
   function they define (a case with only a description is
@@ -2844,7 +2845,7 @@ know](#adding-a-framework-cgg-does-not-know).
   `UFUNCTION(…)`) are rewritten same-length before parsing; nothing else is preprocessed.
   A call written in a function-like macro's replacement list is linked
   from each invocation's caller at `medium` (resolver `c-macro-body`),
-  not expanded
+  through the macros that list names in its turn, not expanded
 - Type inference is partial — handles parameters, constructors, return types,
   and (opt-in via `--dynamic-dispatch`) dispatch to known implementors and
   overrides: Rust traits, C++ virtuals, class inheritance in Python, Java, C#,

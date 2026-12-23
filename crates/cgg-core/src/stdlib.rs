@@ -3193,6 +3193,19 @@ pub enum FnMacroNaming {
     Described,
 }
 
+/// Macros of C libraries that stand for a function's whole parameter list.
+/// A definition written with one carries it as an attribute, so a framework
+/// rule can match the calling convention it declares.
+pub const C_PARAMETER_MACROS: &[&str] = &[
+    // PostgreSQL's version-1 calling convention (`fmgr.h`).
+    "PG_FUNCTION_ARGS",
+];
+
+/// The attribute of a C function defined under Clang's
+/// `__attribute__((overloadable))`: one of several of its name, told apart
+/// by their parameters.
+pub const C_OVERLOADABLE: &str = "overloadable";
+
 /// Function-defining macros of C libraries and test harnesses whose
 /// `#define` is outside the tree (`c_macro` expands in-tree ones). The
 /// grammar reads `PHP_METHOD(Redis, get) { … }` as a call followed by a

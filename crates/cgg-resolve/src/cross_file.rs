@@ -5500,7 +5500,13 @@ pub fn resolve(
                     // TypeScript (WS28), read the whole set even when the
                     // count is unknown (named arguments, a spread): every
                     // overload is a candidate then, never the one the
-                    // index happened to keep.
+                    // index happened to keep. Clang's `overloadable` C
+                    // functions are read as C++'s.
+                    let set_lang = if lang == "c" && clang_overloads(graph, &cids) {
+                        "cpp"
+                    } else {
+                        lang.as_str()
+                    };
                     let cids = if (r.arity.is_some()
                         || matches!(
                             lang.as_str(),
@@ -5511,8 +5517,7 @@ pub fn resolve(
                                 | "typescript"
                                 | "solidity"
                         ))
-                        && crate::type_hints::OVERLOAD_ARITY_LANGS
-                            .contains(&lang.as_str())
+                        && crate::type_hints::OVERLOAD_ARITY_LANGS.contains(&set_lang)
                     {
                         let mut all: Vec<CallableId> = Vec::new();
                         for c in &cids {
@@ -5536,7 +5541,8 @@ pub fn resolve(
                     } else {
                         cids
                     };
-                    let cids = narrow_by_arity(graph, &lang, r.arity, cids, &signatures);
+                    let cids =
+                        narrow_by_arity(graph, set_lang, r.arity, cids, &signatures);
                     narrow_by_labels(graph, &lang, &r.arg_labels, cids)
                 });
                 // The labels leaving only the caller itself, behind another
@@ -6411,6 +6417,8 @@ pub fn resolve(
         out.top_level.append(&mut o.top_level);
         out.retracted.append(&mut o.retracted);
     }
+    // The macros a C or C++ macro's replacement list invokes.
+    crate::c_macro_uses::link(graph, facts, &callables_by_span, &mut out.edges);
     // Vuex actions and mutations called by name.
     crate::vuex::link(facts, &modix, &callables_by_span, &mut out);
     out.overwritten = crate::js_objects::overwritten(graph, facts, &modix);
@@ -8517,13 +8525,7 @@ impl<'a> IncludeByLast<'a> {
         }
         if cgg_core::same_family(&f.language, "c")
             && !is_c_header(&f.path)
-            && f.definitions.iter().any(|d| {
-                d.variant == cgg_core::DefVariant::FreeFunction
-                    && matches!(
-                        d.simple_name.as_str(),
-                        "main" | "wmain" | "WinMain" | "wWinMain"
-                    )
-            })
+            && holds_a_program(f)
             && let Some(dir) = f.path.parent()
         {
             self.program_dirs.insert(dir);
@@ -8533,6 +8535,43 @@ impl<'a> IncludeByLast<'a> {
     fn get(&self, last: &std::ffi::OsStr) -> Option<&Vec<&'a FileFacts>> {
         self.by_last.get(last)
     }
+}
+
+/// Whether a C-family source defines a program's `main`, not a library
+/// file's self-test: one named as a test (`parse_test.c`), or one built only
+/// under a macro the functions around it do not need (`#ifdef SELF_TEST`
+/// before `int main`), with no other `main` in the branches beside it.
+fn holds_a_program(f: &FileFacts) -> bool {
+    let is_main = |d: &cgg_core::DefRecord| {
+        d.variant == cgg_core::DefVariant::FreeFunction
+            && matches!(
+                d.simple_name.as_str(),
+                "main" | "wmain" | "WinMain" | "wWinMain"
+            )
+    };
+    let mains: Vec<&cgg_core::DefRecord> =
+        f.definitions.iter().filter(|d| is_main(d)).collect();
+    if mains.is_empty() {
+        return false;
+    }
+    if f.path.file_name().is_some_and(|n| {
+        cgg_core::classify_test_file(std::path::Path::new(n), &f.language).is_some()
+    }) {
+        return false;
+    }
+    mains.iter().enumerate().any(|(i, m)| {
+        let paired = mains
+            .iter()
+            .enumerate()
+            .any(|(j, o)| i != j && m.preproc_exclusive(o));
+        paired
+            || m.preproc_branches.iter().all(|b| {
+                f.definitions
+                    .iter()
+                    .filter(|d| d.has_body)
+                    .all(|d| is_main(d) || d.preproc_branches.contains(b))
+            })
+    })
 }
 
 /// A C-family header by extension (`.h`, `.hpp`, `.cuh`, ...).
@@ -11830,6 +11869,19 @@ fn qn_carries_module(lang: &str) -> bool {
             | "objc"
             | "rust"
     )
+}
+
+/// Whether every candidate is a C function under Clang's
+/// `__attribute__((overloadable))`.
+fn clang_overloads(graph: &Graph, cids: &[CallableId]) -> bool {
+    !cids.is_empty()
+        && cids.iter().all(|c| {
+            graph.callables.get(c).is_some_and(|n| {
+                n.attributes
+                    .iter()
+                    .any(|a| a == cgg_core::stdlib::C_OVERLOADABLE)
+            })
+        })
 }
 
 /// Whether every candidate is one method's overloads: an overloading
