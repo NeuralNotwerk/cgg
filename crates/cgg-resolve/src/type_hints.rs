@@ -97,6 +97,8 @@ pub struct TsClassIndex {
     /// The outermost names of the namespaces script files declare, which
     /// every file sees.
     namespaces: std::collections::HashSet<String>,
+    /// The qualified bases classes name, as written (`implements L.Layer`).
+    qualified_bases: std::collections::HashSet<String>,
 }
 
 impl TsClassIndex {
@@ -185,6 +187,9 @@ pub fn ts_class_index(all_facts: &[FileFacts]) -> TsClassIndex {
                     None
                 } else {
                     let b = b.split('<').next().unwrap_or(b).trim();
+                    if b.contains('.') {
+                        idx.qualified_bases.insert(b.to_string());
+                    }
                     Some(b.rsplit('.').next().unwrap_or(b).to_string())
                 };
                 if !bases.contains(&read) {
@@ -7643,6 +7648,8 @@ fn js_local_type<'a>(
 /// `A.B.C`, the whole of a declared or constructed type, where `A` is a
 /// namespace in sight or a name the file imports: kept as written, for the
 /// scope lookup of [`crate::ts_namespaces::settle_typed`] or the module's.
+/// Not an imported type a class of the tree implements (`implements
+/// L.Layer`): a value of it may be that class, which only its name finds.
 fn js_namespace_class<'a>(
     facts: &FileFacts,
     ts: &TsClassIndex,
@@ -7659,7 +7666,8 @@ fn js_namespace_class<'a>(
                 .ts_scopes
                 .iter()
                 .any(|s| s.path.split('.').next() == Some(head))
-            || crate::ts_namespaces::imports_name(facts, head)))
+            || crate::ts_namespaces::imports_name(facts, head)
+                && !ts.qualified_bases.contains(ty)))
     .then_some(ty)
 }
 

@@ -12286,6 +12286,15 @@ impl DelegateeKeep<'_> {
         if rust && fields.is_some() {
             return true;
         }
+        // JS/TS: an override that calls `super.m()` in another file hands
+        // nothing over. The receiver may be an instance of the base, or of
+        // another class that inherits `m`.
+        if matches!(lang, "javascript" | "typescript")
+            && fa.file != de.file
+            && self.descends(lang, &a, &b)
+        {
+            return true;
+        }
         // Elsewhere, and for every inherited delegatee, the receiver must
         // name the delegatee's side and not the facade's class: a newtype
         // wrapper and a controller holding a collaborator look alike (a
@@ -12321,27 +12330,9 @@ impl DelegateeKeep<'_> {
             })
     }
 
-    /// Whether the delegatee's class is an ancestor of the facade's (the
-    /// facade calls `super.m()`), and another class inherits `m` from it
-    /// without overriding it (a Dart mixin, a Python mixin or base class
-    /// used by several classes): a receiver of that class runs the
-    /// delegatee itself.
-    fn inherited_unchanged<'s>(
-        &'s self,
-        lang: &str,
-        facade: &str,
-        delegatee: &str,
-        m: &str,
-    ) -> Option<Vec<&'s str>> {
+    /// Whether `delegatee` is among the ancestors of `facade` (depth 8).
+    fn descends(&self, lang: &str, facade: &str, delegatee: &str) -> bool {
         let key = |o: &str| (lang.to_string(), o.to_string());
-        let declares = |o: &str| {
-            self.by_owner_method.contains_key(&(
-                lang.to_string(),
-                o.to_string(),
-                m.to_string(),
-            ))
-        };
-        // The delegatee's class among the facade's ancestors (depth 8).
         let mut seen: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         let mut frontier = vec![facade.to_string()];
@@ -12363,7 +12354,30 @@ impl DelegateeKeep<'_> {
             }
             frontier = next;
         }
-        if !found {
+        found
+    }
+
+    /// Whether the delegatee's class is an ancestor of the facade's (the
+    /// facade calls `super.m()`), and another class inherits `m` from it
+    /// without overriding it (a Dart mixin, a Python mixin or base class
+    /// used by several classes): a receiver of that class runs the
+    /// delegatee itself.
+    fn inherited_unchanged<'s>(
+        &'s self,
+        lang: &str,
+        facade: &str,
+        delegatee: &str,
+        m: &str,
+    ) -> Option<Vec<&'s str>> {
+        let key = |o: &str| (lang.to_string(), o.to_string());
+        let declares = |o: &str| {
+            self.by_owner_method.contains_key(&(
+                lang.to_string(),
+                o.to_string(),
+                m.to_string(),
+            ))
+        };
+        if !self.descends(lang, facade, delegatee) {
             return None;
         }
         let heirs: Vec<&str> = self
