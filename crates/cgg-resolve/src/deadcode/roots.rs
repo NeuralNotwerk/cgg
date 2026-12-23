@@ -52,9 +52,22 @@ const LANG_ENTRY: &[(&str, &[&str])] = &[
             "Reset_Handler",
         ],
     ),
-    ("zig", &["_start"]),
+    // The Windows and UEFI forms of `main`, which `std.start` calls.
+    ("zig", &["_start", "WinMain", "wWinMain", "EfiMain"]),
+    ("clojure", &["-main"]),
+    // Run once, by the transaction that deploys the contract.
+    ("solidity", &["constructor"]),
+    // The C entry PackageCompiler builds an application around.
+    ("julia", &["julia_main"]),
     ("asm", &["_start", "Reset_Handler"]),
     ("rust", &["_start"]),
+];
+
+/// The attribute that marks the entry point of a program in a language
+/// where no name does.
+const ENTRY_ATTR: &[(&str, &str)] = &[
+    ("fortran", cgg_core::FORTRAN_PROGRAM_ATTR),
+    ("fsharp", "EntryPoint"),
 ];
 
 /// Rust traits whose methods are invoked by syntax, an operator, or a
@@ -1156,6 +1169,9 @@ pub(crate) fn discover_with(
             .unwrap_or(&[]);
         if UNIVERSAL_ENTRY.contains(&node.simple_name.as_str())
             || lang_entries.contains(&node.simple_name.as_str())
+            || ENTRY_ATTR
+                .iter()
+                .any(|(l, a)| *l == lang && node.attributes.iter().any(|n| n == a))
         {
             set.push(
                 graph,
@@ -1296,7 +1312,7 @@ pub(crate) fn discover_with(
         }
 
         // The simulator (or the hardware) elaborates these and runs them.
-        if lang == "vhdl"
+        if matches!(lang, "vhdl" | "verilog")
             && let Some((kind, rule, why)) =
                 node.attributes.iter().find_map(|a| match a.as_str() {
                     cgg_core::VHDL_PROCESS_ATTR => Some((
@@ -1309,10 +1325,10 @@ pub(crate) fn discover_with(
                         "vhdl:architecture",
                         "elaborated with its entity",
                     )),
-                    cgg_core::VHDL_TESTBENCH_ATTR => Some((
+                    cgg_core::HDL_TESTBENCH_ATTR => Some((
                         RootKind::TestEntry,
-                        "vhdl:testbench",
-                        "an entity without ports, simulated as the top",
+                        "hdl:testbench",
+                        "a unit without ports, simulated as the top",
                     )),
                     _ => None,
                 })

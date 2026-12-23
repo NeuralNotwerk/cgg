@@ -1081,6 +1081,13 @@ pub struct FileFacts {
     /// a library's object from being called by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub php_built_fields: Vec<(String, String)>,
+    /// Zig: what each function returning a `type` returns, by the
+    /// function's `DefRecord::start_byte`: its own qualified name for the
+    /// container written there, `m.Other()` for another type function's
+    /// result, or the name of a type. Not recorded when it returns one of
+    /// several.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zig_type_results: Vec<(u32, String)>,
     /// What only the VHDL linker reads (see [`VhdlFacts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vhdl: Option<Box<VhdlFacts>>,
@@ -1753,9 +1760,12 @@ pub const VHDL_PROCESS_ATTR: &str = "process";
 /// `DefRecord::attributes` entry of a VHDL architecture. It is elaborated
 /// with its entity, so whether that is used is asked of the entity.
 pub const VHDL_ARCHITECTURE_ATTR: &str = "architecture";
-/// `DefRecord::attributes` entry of a VHDL entity without ports: nothing
+/// `DefRecord::attributes` entry of a Fortran main program.
+pub const FORTRAN_PROGRAM_ATTR: &str = "program";
+/// `DefRecord::attributes` entry of a VHDL entity or a Verilog module
+/// without ports: nothing
 /// can connect to it, so it is what a simulation starts from.
-pub const VHDL_TESTBENCH_ATTR: &str = "testbench";
+pub const HDL_TESTBENCH_ATTR: &str = "testbench";
 
 /// The declarations of one VHDL file, for `cgg_resolve::vhdl`. Names are in
 /// lower case, as VHDL compares them. A *region* is the path of the entity
@@ -2093,6 +2103,7 @@ impl FileFacts {
             module_returns: Vec::new(),
             php_traits: Vec::new(),
             php_built_fields: Vec::new(),
+            zig_type_results: Vec::new(),
             vhdl: None,
             keyed_objects: Vec::new(),
             host_global_writes: Vec::new(),

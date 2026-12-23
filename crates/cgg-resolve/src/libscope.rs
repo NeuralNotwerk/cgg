@@ -171,13 +171,16 @@ enum ZigBind {
     Alias(String),
     /// `@import("x").a.b`: members of an imported file.
     ImportMember(String, String),
+    /// `List(u8)`, `Pool.init()`: what a call builds, arguments dropped.
+    Instance(String),
 }
 
 impl ZigBind {
     fn same_as(&self, other: &ZigBind) -> bool {
         match (self, other) {
             (ZigBind::Import(a), ZigBind::Import(b))
-            | (ZigBind::Alias(a), ZigBind::Alias(b)) => a == b,
+            | (ZigBind::Alias(a), ZigBind::Alias(b))
+            | (ZigBind::Instance(a), ZigBind::Instance(b)) => a == b,
             (ZigBind::ImportMember(a, m), ZigBind::ImportMember(b, n)) => {
                 a == b && m == n
             }
@@ -237,6 +240,8 @@ pub(crate) struct LibIndex<'a> {
     zig_spans: HashMap<CallableId, (u32, u32)>,
     /// Zig: functions returning `type` (generic type constructors).
     zig_type_fns: HashSet<CallableId>,
+    /// What each of those returns (`FileFacts::zig_type_results`).
+    zig_type_results: HashMap<CallableId, String>,
     /// Zig: function → its declared return type, optional / pointer /
     /// error-union markers peeled (`!?*IO` → `IO`, `@This()` → `@This`).
     zig_returns: HashMap<CallableId, String>,
@@ -1750,6 +1755,11 @@ impl<'a> LibIndex<'a> {
                 }
             }
             let mut cs = by_file.remove(&f.file).unwrap_or_default();
+            for (at, result) in &f.zig_type_results {
+                for c in cs.iter().filter(|c| c.start_byte == *at) {
+                    self.zig_type_results.insert(c.id, result.clone());
+                }
+            }
             cs.sort_by_key(|c| (c.start_byte, c.id));
             for c in cs {
                 let inner = f
@@ -1808,6 +1818,7 @@ impl<'a> LibIndex<'a> {
                                 ZigBind::ImportMember(s.to_string(), m.to_string())
                             })
                         }
+                        "zig-instance" => Some(ZigBind::Instance(imp.path.clone())),
                         _ => None,
                     };
                     if let Some(bind) = bind {
@@ -1848,6 +1859,12 @@ impl<'a> LibIndex<'a> {
                                 ),
                             );
                         }
+                    }
+                    "zig-instance" => {
+                        binds.insert(
+                            name.to_string(),
+                            ZigBind::Instance(imp.path.clone()),
+                        );
                     }
                     "zig-module" => {
                         if let Some(dir) = f.path.parent() {
@@ -1974,7 +1991,7 @@ impl<'a> LibIndex<'a> {
             // declaration the alias names, never a same-named function of
             // another file.
             return match self.zig_bind(file, &r.name, Some(r.site_byte))? {
-                ZigBind::Import(_) => None,
+                ZigBind::Import(_) | ZigBind::Instance(_) => None,
                 ZigBind::Alias(_) | ZigBind::ImportMember(..) => {
                     self.zig_follow(file, r.name.clone())
                 }
@@ -1986,6 +2003,11 @@ impl<'a> LibIndex<'a> {
             return self.zig_member_call(file, &segs, &r.name, Some(r.site_byte), 0);
         }
         if let Some(open) = rh.find('(') {
+            if let Some(ty) =
+                zig_shape(rh).and_then(|e| self.zig_built(file, &e, Some(r.site_byte), 0))
+            {
+                return self.zig_member_of(ty, &r.name, rh, 0);
+            }
             return self.zig_generic_call(
                 file,
                 &rh[..open],
@@ -2039,7 +2061,7 @@ impl<'a> LibIndex<'a> {
                     p.extend(members.split('.').map(str::to_string));
                     p
                 }
-                ZigBind::Import(_) => return None,
+                ZigBind::Import(_) | ZigBind::Instance(_) => return None,
             };
             let (last, prefix) = path.split_last()?;
             let target =
@@ -2307,11 +2329,14 @@ impl<'a> LibIndex<'a> {
         found.sort();
         found.dedup();
         match (found.as_slice(), aliased) {
-            ([_], _) => Some(Scoped::Bound {
+            // Which of several containers is returned is the argument's.
+            ([_, ..], _) => Some(Scoped::Bound {
                 cids: found,
                 certain: false,
             }),
             ([], Some((k, v))) => self.zig_alias_call(g, k, v, depth + 1),
+            // It returns another function's result, which was not followed.
+            ([], None) if inside.is_empty() => None,
             _ => refused(),
         }
     }
@@ -2357,6 +2382,10 @@ impl<'a> LibIndex<'a> {
                     expanded.extend(rest.iter().cloned());
                     return self.zig_type(file, &expanded, None, bind_site, depth + 1);
                 }
+                ZigBind::Instance(e) => {
+                    let ty = self.zig_built(file, e, bind_site, depth + 1)?;
+                    return self.zig_nested(ty, rest, depth);
+                }
                 ZigBind::Import(spec) => (self.zig_target(file, spec), rest.to_vec()),
                 ZigBind::ImportMember(spec, members) => {
                     let mut p: Vec<String> =
@@ -2371,6 +2400,22 @@ impl<'a> LibIndex<'a> {
                 Target::External(m) => Some(ZigTy::External(m)),
                 Target::Unknown => None,
             };
+        }
+        // `const Map = HashMap(u8);` in a container around the site.
+        if let Some(at) = site.or(bind_site)
+            && let Some(ty) = self.zig_containers.get(&file).and_then(|cs| {
+                cs.iter()
+                    .filter(|(s, e)| *s <= at && at < *e)
+                    .filter_map(|&(s, e)| {
+                        self.zig_decls.get(&(file, s, e))?.get(head.as_str())
+                    })
+                    .find_map(|v| {
+                        let e = zig_shape(v).filter(|e| e.contains('('))?;
+                        self.zig_built(file, &e, Some(at), depth + 1)
+                    })
+            })
+        {
+            return self.zig_nested(ty, rest, depth);
         }
         let types = self.zig_types.get(&file)?;
         let joined = segs.join(".");
@@ -2403,6 +2448,157 @@ impl<'a> LibIndex<'a> {
         find(&joined)
     }
 
+    /// The type the calls of `expr` build, from `file`: `List()` the
+    /// container the type function `List` returns, `List().init()` and
+    /// `Pool.init()` what `init` is declared to return. `None` unless every
+    /// step leads to one function and one type.
+    fn zig_built(
+        &self,
+        file: FileId,
+        expr: &str,
+        site: Option<u32>,
+        depth: u8,
+    ) -> Option<ZigTy> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let (callee, mut rest) = expr.split_once("()")?;
+        let segs: Vec<String> = callee.split('.').map(str::to_string).collect();
+        let (name, prefix) = segs.split_last()?;
+        let own = prefix
+            .is_empty()
+            .then(|| self.zig_top.get(&file)?.get(name.as_str()))
+            .flatten();
+        let mut ty = if let Some(fns) = own {
+            self.zig_result(fns, depth)?
+        } else {
+            // A function by an alias or a path: of a file, or of a type.
+            let holder = if prefix.is_empty() {
+                match self.zig_bind(file, name, site)? {
+                    ZigBind::Alias(p) if p != name => {
+                        return self.zig_built(
+                            file,
+                            &format!("{p}(){rest}"),
+                            site,
+                            depth + 1,
+                        );
+                    }
+                    ZigBind::ImportMember(spec, m) => {
+                        return match self.zig_target(file, spec) {
+                            Target::File(g) => self.zig_built(
+                                g,
+                                &format!("{m}(){rest}"),
+                                None,
+                                depth + 1,
+                            ),
+                            Target::External(m) => Some(ZigTy::External(m)),
+                            Target::Unknown => None,
+                        };
+                    }
+                    _ => return None,
+                }
+            } else {
+                match self.zig_walk(file, prefix, site, 0) {
+                    Some((Target::File(g), _)) => ZigTy::File(g),
+                    Some((Target::External(m), _)) => ZigTy::External(m),
+                    Some((Target::Unknown, _)) => return None,
+                    None => self.zig_type(file, prefix, site, site, depth + 1)?,
+                }
+            };
+            match holder {
+                // `pub const List = other.List;` in the file named.
+                ZigTy::File(g)
+                    if !self
+                        .zig_top
+                        .get(&g)
+                        .is_some_and(|t| t.contains_key(name.as_str())) =>
+                {
+                    return self.zig_built(
+                        g,
+                        &format!("{name}(){rest}"),
+                        None,
+                        depth + 1,
+                    );
+                }
+                h => self.zig_step(h, name, depth)?,
+            }
+        };
+        while !rest.is_empty() {
+            let (m, more) = rest.strip_prefix('.')?.split_once("()")?;
+            ty = self.zig_step(ty, m, depth)?;
+            rest = more;
+        }
+        Some(ty)
+    }
+
+    /// What calling the member `name` of `ty` builds.
+    fn zig_step(&self, ty: ZigTy, name: &str, depth: u8) -> Option<ZigTy> {
+        let fns = match ty {
+            ZigTy::External(m) => return Some(ZigTy::External(m)),
+            ZigTy::File(g) => self.zig_top.get(&g)?.get(name)?,
+            ZigTy::Container(g, s, e) => self.zig_members.get(&(g, s, e))?.get(name)?,
+        };
+        self.zig_result(fns, depth)
+    }
+
+    /// The type a call of the one function `fns` holds gives.
+    fn zig_result(&self, fns: &[CallableId], depth: u8) -> Option<ZigTy> {
+        let [f] = fns else {
+            return None;
+        };
+        let g = *self.zig_file_of.get(f)?;
+        let &(at, _) = self.zig_spans.get(f)?;
+        if self.zig_type_fns.contains(f) {
+            let result = self.zig_type_results.get(f)?;
+            if result.contains('(') {
+                return self.zig_built(g, result, Some(at), depth + 1);
+            }
+            // The container written in the function carries its name.
+            if let Some(spans) = self.zig_types.get(&g)?.get(result.as_str())
+                && let Some(&(fs, fe)) = self.zig_spans.get(f)
+                && let [(s, e)] = spans.as_slice()
+                && fs <= *s
+                && *e <= fe
+            {
+                return Some(ZigTy::Container(g, *s, *e));
+            }
+            let segs: Vec<String> = result.split('.').map(str::to_string).collect();
+            return self.zig_type(g, &segs, Some(at), Some(at), depth + 1);
+        }
+        let ret = self.zig_returns.get(f)?;
+        let segs: Vec<String> = if ret == "@This" {
+            vec!["@This()".to_string()]
+        } else {
+            ret.split('.').map(str::to_string).collect()
+        };
+        self.zig_type(g, &segs, Some(at), Some(at), depth + 1)
+    }
+
+    /// The container `rest` names inside `ty` (`Iter` of `List(u8).Iter`).
+    fn zig_nested(&self, ty: ZigTy, rest: &[String], depth: u8) -> Option<ZigTy> {
+        if rest.is_empty() {
+            return Some(ty);
+        }
+        match ty {
+            ZigTy::External(m) => Some(ZigTy::External(m)),
+            ZigTy::File(g) => self.zig_type(g, rest, None, None, depth + 1),
+            ZigTy::Container(g, s, e) => {
+                let rest = rest.join(".");
+                let types = self.zig_types.get(&g)?;
+                self.zig_around
+                    .get(&g)?
+                    .iter()
+                    .filter(|(_, s2, e2)| (*s2, *e2) == (s, e))
+                    .find_map(|(n, _, _)| {
+                        match types.get(format!("{n}.{rest}").as_str())?.as_slice() {
+                            [(s, e)] => Some(ZigTy::Container(g, *s, *e)),
+                            _ => None,
+                        }
+                    })
+            }
+        }
+    }
+
     /// Follow `segs` from `file` through file-level bindings to the file
     /// (or dependency) they name, with the import that started the path.
     fn zig_walk(
@@ -2426,6 +2622,7 @@ impl<'a> LibIndex<'a> {
                 expanded.extend(rest.iter().cloned());
                 self.zig_walk(file, &expanded, site, depth + 1)
             }
+            ZigBind::Instance(_) => None,
             ZigBind::Import(spec) => match self.zig_target(file, spec) {
                 Target::File(g) if rest.is_empty() => {
                     Some((Target::File(g), spec.clone()))
@@ -2975,6 +3172,36 @@ fn scala_import(path: &str, im: &mut ScalaImports) {
     if let Some((_, last)) = path.rsplit_once('.') {
         im.exact.insert(last.to_string(), path.to_string());
     }
+}
+
+/// `List(u8).init(x)` → `List().init()`: the calls of a type expression
+/// without their arguments, behind `*`, `?` and `const`. `None` when it
+/// holds anything but names, dots and calls.
+fn zig_shape(expr: &str) -> Option<String> {
+    let mut t = expr.trim();
+    while let Some(n) = t
+        .strip_prefix(['?', '*'])
+        .or_else(|| t.strip_prefix("const "))
+    {
+        t = n.trim_start();
+    }
+    let mut out = String::new();
+    let mut depth = 0u32;
+    for c in t.chars() {
+        match c {
+            '(' => {
+                if depth == 0 {
+                    out.push_str("()");
+                }
+                depth += 1;
+            }
+            ')' => depth = depth.checked_sub(1)?,
+            _ if depth > 0 => {}
+            c if c.is_alphanumeric() || c == '_' || c == '.' => out.push(c),
+            _ => return None,
+        }
+    }
+    (depth == 0 && !out.is_empty()).then_some(out)
 }
 
 /// A Zig function's declared return type from its signature (`pub fn

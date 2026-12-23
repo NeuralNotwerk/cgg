@@ -380,7 +380,11 @@ impl<'a> FortranWalker<'a> {
             end_byte: node.end_byte() as u32,
             signature_hint: super::extract_signature(self.text(node)),
             visibility: String::new(),
-            attributes: Vec::new(),
+            attributes: if node.kind() == "program" {
+                vec![cgg_core::FORTRAN_PROGRAM_ATTR.into()]
+            } else {
+                Vec::new()
+            },
             ..Default::default()
         });
     }

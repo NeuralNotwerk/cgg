@@ -712,6 +712,7 @@ fn is_identity_kind(lang: &str, kind: &str) -> bool {
             | "reexport"
             | "pub-use"
             | "zig-module"
+            | "zig-instance"
             | "part"
             | "part-of"
             | "part-of-library"

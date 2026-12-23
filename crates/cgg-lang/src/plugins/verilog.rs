@@ -83,6 +83,19 @@ impl<'a> VerilogWalker<'a> {
         None
     }
 
+    /// Whether a module declares ports, in its header or its body.
+    fn has_ports(&self, module: Node) -> bool {
+        let mut c = module.walk();
+        module.named_children(&mut c).any(|n| {
+            n.kind() == "port_declaration"
+                || matches!(n.kind(), "module_ansi_header" | "module_nonansi_header")
+                    && n.named_children(&mut n.walk()).any(|l| {
+                        l.kind().starts_with("list_of_port")
+                            && self.text(l).chars().any(|c| !"() \t\r\n".contains(c))
+                    })
+        })
+    }
+
     fn walk(&mut self, node: Node) {
         match node.kind() {
             "module_declaration" => {
@@ -92,6 +105,10 @@ impl<'a> VerilogWalker<'a> {
                     .and_then(|h| self.first_simple_identifier(h))
                     .unwrap_or_default();
                 if !name.is_empty() {
+                    let mut attributes = vec!["module".to_string()];
+                    if !self.has_ports(node) {
+                        attributes.push(cgg_core::HDL_TESTBENCH_ATTR.into());
+                    }
                     let (sl, el) = (
                         (node.start_position().row as u32) + 1,
                         (node.end_position().row as u32) + 1,
@@ -106,7 +123,7 @@ impl<'a> VerilogWalker<'a> {
                         end_byte: node.end_byte() as u32,
                         signature_hint: super::extract_signature(self.text(node)),
                         visibility: String::new(),
-                        attributes: vec!["module".into()],
+                        attributes,
                         ..Default::default()
                     });
                     self.scope.push(name);
