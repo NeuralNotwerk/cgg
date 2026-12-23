@@ -2655,8 +2655,17 @@ pub enum FnMacroNaming {
     OwnerMethod,
     /// `MACRO(suite, case)`: the test `case`, qualified `suite::case`.
     SuiteCase,
-    /// `MACRO("description", …)`: no identifier names it; the callable is
-    /// `MACRO_at_<line>` and the description rides in the attribute.
+    /// `MACRO(params, suite, case)`: the test's parameters come first.
+    ParamsSuiteCase,
+    /// `MACRO(suite, case)` beside the test of that name: `suite::case`
+    /// with this suffix.
+    SuiteCaseSuffix(&'static str),
+    /// `MACRO(group)`: the symbol the macro makes of its argument, between
+    /// this prefix and suffix (`TEST_SETUP(Led)` is `TEST_Led_SETUP`).
+    Symbol(&'static str, &'static str),
+    /// `MACRO("description", …)`, the string perhaps after a fixture
+    /// class: no identifier names it; the callable is `MACRO_at_<line>`
+    /// and the description rides in the attribute.
     Described,
 }
 
@@ -2693,10 +2702,31 @@ pub const C_FN_DEFINING_MACROS: &[(&str, FnMacroNaming, bool)] = &[
     ("ZTEST_USER_F", FnMacroNaming::SuiteCase, true),
     // Criterion.
     ("Test", FnMacroNaming::SuiteCase, false),
-    ("ParameterizedTest", FnMacroNaming::SuiteCase, false),
+    ("ParameterizedTest", FnMacroNaming::ParamsSuiteCase, false),
+    (
+        "ParameterizedTestParameters",
+        FnMacroNaming::SuiteCaseSuffix("_param"),
+        false,
+    ),
+    ("Theory", FnMacroNaming::ParamsSuiteCase, false),
     // Unity Fixture.
     ("TEST", FnMacroNaming::SuiteCase, false),
     ("IGNORE_TEST", FnMacroNaming::SuiteCase, false),
+    (
+        "TEST_SETUP",
+        FnMacroNaming::Symbol("TEST_", "_SETUP"),
+        false,
+    ),
+    (
+        "TEST_TEAR_DOWN",
+        FnMacroNaming::Symbol("TEST_", "_TEAR_DOWN"),
+        false,
+    ),
+    (
+        "TEST_GROUP_RUNNER",
+        FnMacroNaming::Symbol("TEST_", "_GROUP_RUNNER"),
+        false,
+    ),
     // ESP-IDF / Unity test cases, Catch2 and doctest.
     ("TEST_CASE", FnMacroNaming::Described, true),
     ("TEST_CASE_MULTIPLE_STAGES", FnMacroNaming::Described, false),
@@ -2707,20 +2737,99 @@ pub const C_FN_DEFINING_MACROS: &[(&str, FnMacroNaming, bool)] = &[
     ),
     ("SCENARIO", FnMacroNaming::Described, true),
     ("TEST_CASE_METHOD", FnMacroNaming::Described, true),
-    // doctest's template and fixture cases: a description string and the
-    // fixture or type arguments. (Catch2's `TEMPLATE_TEST_CASE("d",
-    // "[tag]", int, float)` does not parse into a recognisable shape.)
+    ("SCENARIO_METHOD", FnMacroNaming::Described, true),
+    (
+        "TEST_CASE_PERSISTENT_FIXTURE",
+        FnMacroNaming::Described,
+        true,
+    ),
+    // Catch2's and doctest's typed cases: type arguments follow the
+    // description, which `c_family::parse_rewrite` hides from the grammar.
+    ("TEMPLATE_TEST_CASE", FnMacroNaming::Described, true),
+    ("TEMPLATE_TEST_CASE_SIG", FnMacroNaming::Described, true),
+    ("TEMPLATE_TEST_CASE_METHOD", FnMacroNaming::Described, true),
+    (
+        "TEMPLATE_TEST_CASE_METHOD_SIG",
+        FnMacroNaming::Described,
+        true,
+    ),
+    ("TEMPLATE_PRODUCT_TEST_CASE", FnMacroNaming::Described, true),
+    (
+        "TEMPLATE_PRODUCT_TEST_CASE_SIG",
+        FnMacroNaming::Described,
+        true,
+    ),
+    (
+        "TEMPLATE_PRODUCT_TEST_CASE_METHOD",
+        FnMacroNaming::Described,
+        true,
+    ),
+    (
+        "TEMPLATE_PRODUCT_TEST_CASE_METHOD_SIG",
+        FnMacroNaming::Described,
+        true,
+    ),
+    ("TEMPLATE_LIST_TEST_CASE", FnMacroNaming::Described, true),
+    (
+        "TEMPLATE_LIST_TEST_CASE_METHOD",
+        FnMacroNaming::Described,
+        true,
+    ),
     ("TEST_CASE_TEMPLATE", FnMacroNaming::Described, true),
+    ("TEST_CASE_TEMPLATE_DEFINE", FnMacroNaming::Described, true),
+    ("SCENARIO_TEMPLATE", FnMacroNaming::Described, true),
+    ("SCENARIO_TEMPLATE_DEFINE", FnMacroNaming::Described, true),
     ("TEST_CASE_FIXTURE", FnMacroNaming::Described, true),
+    // gMock's actions and matchers: `WillOnce(Act())` calls `Act`.
+    ("ACTION", FnMacroNaming::First, true),
+    ("ACTION_P", FnMacroNaming::First, true),
+    ("ACTION_P2", FnMacroNaming::First, true),
+    ("ACTION_P3", FnMacroNaming::First, true),
+    ("ACTION_P4", FnMacroNaming::First, true),
+    ("ACTION_P5", FnMacroNaming::First, true),
+    ("ACTION_P6", FnMacroNaming::First, true),
+    ("ACTION_P7", FnMacroNaming::First, true),
+    ("ACTION_P8", FnMacroNaming::First, true),
+    ("ACTION_P9", FnMacroNaming::First, true),
+    ("ACTION_P10", FnMacroNaming::First, true),
+    ("ACTION_TEMPLATE", FnMacroNaming::First, true),
+    ("MATCHER", FnMacroNaming::First, true),
+    ("MATCHER_P", FnMacroNaming::First, true),
+    ("MATCHER_P2", FnMacroNaming::First, true),
+    ("MATCHER_P3", FnMacroNaming::First, true),
+    ("MATCHER_P4", FnMacroNaming::First, true),
+    ("MATCHER_P5", FnMacroNaming::First, true),
+    ("MATCHER_P6", FnMacroNaming::First, true),
+    ("MATCHER_P7", FnMacroNaming::First, true),
+    ("MATCHER_P8", FnMacroNaming::First, true),
+    ("MATCHER_P9", FnMacroNaming::First, true),
+    ("MATCHER_P10", FnMacroNaming::First, true),
 ];
+
+/// Prefixes under which Catch2 (`CATCH_CONFIG_PREFIX_ALL`) and doctest
+/// also spell their string-described macros (`DOCTEST_TEST_CASE("adds")`).
+const TEST_MACRO_PREFIXES: &[&str] = &["CATCH_", "DOCTEST_"];
+
+/// Macros whose block holds test cases and is no function body:
+/// doctest's `TEST_SUITE("math") { TEST_CASE("adds") { … } }`.
+pub const CPP_TEST_SUITE_MACROS: &[&str] = &["TEST_SUITE", "DOCTEST_TEST_SUITE"];
 
 /// The naming rule of a function-defining macro, if `name` is one in
 /// `language` (`c`, or `cpp`/`objc` reading the C++-safe entries).
 pub fn fn_defining_macro(name: &str, cpp: bool) -> Option<FnMacroNaming> {
-    C_FN_DEFINING_MACROS
-        .iter()
-        .find(|(m, _, in_cpp)| *m == name && (!cpp || *in_cpp))
-        .map(|(_, n, _)| *n)
+    let find = |name: &str| {
+        C_FN_DEFINING_MACROS
+            .iter()
+            .find(|(m, _, in_cpp)| *m == name && (!cpp || *in_cpp))
+            .map(|(_, n, _)| *n)
+    };
+    find(name).or_else(|| {
+        TEST_MACRO_PREFIXES
+            .iter()
+            .filter(|_| cpp)
+            .find_map(|p| find(name.strip_prefix(p)?))
+            .filter(|n| *n == FnMacroNaming::Described)
+    })
 }
 
 /// C and C++ type keywords and the standard library's type names: never a

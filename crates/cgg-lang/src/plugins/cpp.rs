@@ -107,7 +107,7 @@ impl LanguagePlugin for CppPlugin {
             out.unreachable =
                 super::cfg::unreachable_after_terminator(tree, &super::cfg::C_LIKE);
         }
-        super::preproc::mark(tree.root_node(), &mut out.definitions);
+        super::preproc::mark(tree.root_node(), source, &mut out);
         if crate::embedded_sql::is_embedded_sql_path(path) {
             crate::embedded_sql::annotate(source, &mut out);
         }
@@ -536,7 +536,10 @@ impl<'a> CppWalker<'a> {
         // `ZTEST(suite, case) { … }`, `PHP_METHOD(C, m) { … }`: a
         // function-defining macro from outside the tree names the function
         // by its arguments.
-        if let Some(params) = super::c_family::macro_params(decl)
+        // An invocation has no return type: `int ACTION(Kind) { … }` is a
+        // function of that name.
+        if node.child_by_field_name("type").is_none()
+            && let Some(params) = super::c_family::macro_params(decl)
             && let Some(d) = super::c_family::fn_macro_def(
                 &info.simple,
                 self.text(params),

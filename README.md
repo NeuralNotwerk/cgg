@@ -2786,8 +2786,9 @@ know](#adding-a-framework-cgg-does-not-know).
   `__VA_ARGS__`; no nested expansion), and object-like `#define NAME expr` is
   followed one level only to type a receiver (`THE_APP->run()`). Known
   function-defining macros of test and extension frameworks (`PHP_METHOD`,
-  `BPF_*`, `ZTEST`, Criterion, Unity, `TEST_CASE`) name the function they
-  define, and class-body macros (`Q_OBJECT`, `GENERATED_BODY()`,
+  `BPF_*`, `ZTEST`, Criterion, Unity, Catch2, doctest, gMock) name the
+  function they define (a case with only a description is
+  `<MACRO>_at_<line>`), and class-body macros (`Q_OBJECT`, `GENERATED_BODY()`,
   `UFUNCTION(…)`) are rewritten same-length before parsing; nothing else is preprocessed.
   A call written in a function-like macro's replacement list is linked
   from each invocation's caller at `medium` (resolver `c-macro-body`),

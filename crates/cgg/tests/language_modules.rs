@@ -301,6 +301,132 @@ fn julia_includes_and_packages() {
 }
 
 #[test]
+fn julia_bare_names_are_the_modules_own_and_imported() {
+    let foo = "module Foo
+export pub
+include(\"sub.jl\")
+pub() = 1
+hid() = 2
+module In
+hid() = 3
+k() = hid()
+up() = pub()
+end
+a() = hid()
+local_before() = begin; g() = later(); later() = 1; end
+later() = 5
+end
+module Bar
+using ..Foo
+import ..Foo: hid as h9
+b1() = pub()
+b2() = hid()
+b4() = h9()
+b5(hid) = hid()
+end
+module Baz
+c() = hid()
+end
+";
+    let g = graph(&[
+        ("src/Foo.jl", foo),
+        ("src/sub.jl", "subf() = hid()\n"),
+        ("other/oth.jl", "module Oth\nhid() = 9\nend\n"),
+    ]);
+    // The module's own function, in whichever file.
+    expect(&g, "subf", &["Foo.jl:5 Foo.hid high"]);
+    expect(&g, "Foo.a", &["Foo.jl:5 Foo.hid high"]);
+    // A submodule sees nothing of the module around it.
+    expect(&g, "Foo.In.k", &["Foo.jl:7 Foo.In.hid high"]);
+    expect(&g, "Foo.In.up", &[]);
+    // `using` brings the exported names only.
+    expect(&g, "Bar.b1", &["Foo.jl:4 Foo.pub high"]);
+    expect(&g, "Bar.b2", &[]);
+    expect(&g, "Bar.b4", &["Foo.jl:5 Foo.hid high"]);
+    expect(&g, "Bar.b5", &[]);
+    expect(&g, "Baz.c", &[]);
+    // A function's local function is the name in its whole body.
+    let local = calls(&g, "Foo.g");
+    assert!(!local.iter().any(|c| c.contains(":13 ")), "{local:?}");
+}
+
+#[test]
+fn julia_bare_names_through_exports_the_tree_half_shows() {
+    let g = graph(&[(
+        "a.jl",
+        "module P
+export shown
+shown() = 1
+end
+module Again
+@reexport using ..P
+end
+module Computed
+for n in names(@__MODULE__; all=true)
+@eval export $n
+end
+made() = 1
+end
+module A
+using ..Again
+using ..Computed
+a() = shown()
+b() = made()
+end
+module Plain
+using ..P
+end
+module B
+using ..Plain
+a() = shown()
+end
+module Ext
+import Base: show
+show(x) = 1
+push!(x) = 2
+c() = show(3)
+end
+module D
+using ..Ext
+d() = push!(1)
+end
+module Partial
+include(path)
+using ..P: nothere
+e() = made()
+end
+",
+    )]);
+    expect(&g, "A.a", &["a.jl:3 P.shown high"]);
+    // The export is computed, so it may leave the name out.
+    expect(&g, "A.b", &["a.jl:12 Computed.made medium"]);
+    // Without `@reexport` a `using` reaches no further.
+    expect(&g, "B.a", &[]);
+    // `Base` has methods of its own.
+    expect(&g, "Ext.c", &["a.jl:29 Ext.show medium"]);
+    expect(&g, "D.d", &[]);
+    expect(&g, "Partial.e", &[]);
+}
+
+#[test]
+fn julia_methods_of_one_function_are_all_reached() {
+    let more: String = ["Int", "String", "Bool", "Char", "Symbol", "Float64"]
+        .iter()
+        .map(|t| format!("size_of(io, x::{t}) = 1\n"))
+        .collect();
+    let g = graph(&[
+        (
+            "A.jl",
+            "module A\ninclude(\"b.jl\")\nsize_of(x) = size_of(stdout, x)\nend\n",
+        ),
+        ("b.jl", &more),
+    ]);
+    let reached = calls(&g, "A.size_of");
+    assert_eq!(reached.len(), 7, "{reached:?}");
+    assert!(reached.iter().all(|c| c.ends_with("medium")), "{reached:?}");
+}
+
+#[test]
 fn ocaml_submodules_keep_their_functions_apart() {
     let g = graph(&[(
         "a.ml",

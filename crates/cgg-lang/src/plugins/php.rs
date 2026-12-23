@@ -264,6 +264,10 @@ impl<'a> PhpWalker<'a> {
                 if !name.is_empty() {
                     let from = self.facts.definitions.len();
                     self.record_def(&name, node, DefVariant::InherentMethod);
+                    let annotations = self.docblock_annotations(node);
+                    if let Some(d) = self.facts.definitions.last_mut() {
+                        d.attributes.extend(annotations);
+                    }
                     let handed: Vec<String> = self
                         .class_attrs
                         .last()
@@ -422,6 +426,96 @@ impl<'a> PhpWalker<'a> {
             base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
         });
+    }
+
+    /// The annotations of the docblock directly above a method: PHPUnit's
+    /// and Behat's tags as written (`@test`, `@Given`), and annotations
+    /// that are classes (`@Route("/x")`, `@ORM\PrePersist`) by the full
+    /// name the file's `use` gives them. One that no `use` names is some
+    /// class of the file's own namespace, or prose, and is left out. A tag
+    /// counts only where a docblock line starts with it.
+    fn docblock_annotations(&self, method: Node) -> Vec<String> {
+        use cgg_core::frameworks::rules;
+        let mut out: Vec<String> = Vec::new();
+        let Some(doc) = method.prev_sibling().filter(|n| n.kind() == "comment") else {
+            return out;
+        };
+        let text = self.text(doc);
+        let Some(body) = text.strip_prefix("/**") else {
+            return out;
+        };
+        let body = body.strip_suffix("*/").unwrap_or(body);
+        let lines: Vec<&str> = body
+            .lines()
+            .map(|l| l.trim().trim_start_matches('*').trim_start())
+            .collect();
+        let has_base = self.bases.last().is_some_and(|b| !b.is_empty());
+        for (i, line) in lines.iter().enumerate() {
+            let Some(rest) = line.strip_prefix('@') else {
+                continue;
+            };
+            let end = rest
+                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\\'))
+                .unwrap_or(rest.len());
+            let (tag, args) = rest.split_at(end);
+            let known = if has_base && rules::PHPUNIT_DOCBLOCK_TAGS.contains(&tag) {
+                Some(tag)
+            } else {
+                rules::BEHAT_DOCBLOCK_TAGS
+                    .iter()
+                    .find(|t| t.eq_ignore_ascii_case(tag))
+                    .copied()
+            };
+            let attr = if let Some(tag) = known {
+                format!("@{tag}")
+            } else if let Some(class) = self.annotation_class(tag) {
+                let args = if args.starts_with('(') {
+                    annotation_arguments(args, &lines[i + 1..])
+                } else {
+                    String::new()
+                };
+                format!("@{class}{args}")
+            } else {
+                continue;
+            };
+            if !out.contains(&attr) {
+                out.push(attr);
+            }
+        }
+        out
+    }
+
+    /// The class a docblock annotation names: absolute, or through a `use`.
+    fn annotation_class(&self, tag: &str) -> Option<String> {
+        if let Some(abs) = tag.strip_prefix('\\') {
+            return abs.contains('\\').then(|| abs.to_string());
+        }
+        let (head, rest) = match tag.split_once('\\') {
+            Some((h, r)) => (h, Some(r)),
+            None => (tag, None),
+        };
+        if !head.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return None;
+        }
+        let path = self
+            .facts
+            .imports
+            .iter()
+            .rev()
+            .filter(|i| i.kind == "use")
+            .find(|i| {
+                let local = match i.alias.as_str() {
+                    "" => i.path.rsplit('\\').next().unwrap_or(&i.path),
+                    a => a,
+                };
+                local.eq_ignore_ascii_case(head)
+            })?
+            .path
+            .trim_start_matches('\\');
+        Some(match rest {
+            Some(rest) => format!("{path}\\{rest}"),
+            None => path.to_string(),
+        })
     }
 
     /// `use App\Http\Controllers\C;` / `use function ns\f;` /
@@ -605,6 +699,13 @@ impl PhpWalker<'_> {
         if !super::registrar::admits(&self.ctx, context) {
             return;
         }
+        let slots = cgg_core::frameworks::rules::callback_slots(
+            "php",
+            context.rsplit([':', '\\']).next().unwrap_or(context),
+        );
+        if slots.is_some() && call.kind() != "function_call_expression" {
+            return;
+        }
         let Some(args) = call.child_by_field_name("arguments") else {
             return;
         };
@@ -614,8 +715,9 @@ impl PhpWalker<'_> {
             .filter(|a| a.kind() == "argument")
             .filter_map(|a| a.named_child(a.named_child_count().saturating_sub(1) as u32))
             .collect();
-        let route = values
-            .first()
+        let route = slots
+            .map_or(Some(0), |s| s.route)
+            .and_then(|i| values.get(i))
             .filter(|v| matches!(v.kind(), "string" | "encapsed_string"))
             .map(|v| super::registrar::unquote(self.text(*v)))
             .unwrap_or_default();
@@ -785,6 +887,32 @@ fn is_conditional(def: Node) -> bool {
         }
     }
     false
+}
+
+/// A docblock annotation's argument list, joined across lines up to its
+/// closing parenthesis; empty when it never closes.
+fn annotation_arguments(first: &str, following: &[&str]) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    let mut quoted = false;
+    for line in std::iter::once(first).chain(following.iter().copied()) {
+        for c in line.chars() {
+            out.push(c);
+            match c {
+                '"' => quoted = !quoted,
+                '(' if !quoted => depth += 1,
+                ')' if !quoted => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return out;
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push(' ');
+    }
+    String::new()
 }
 
 /// The method a class-level attribute hands to its framework: the

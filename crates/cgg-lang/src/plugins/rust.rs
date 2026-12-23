@@ -3427,7 +3427,9 @@ impl<'a> Walker<'a> {
                 cfg_test: self.cfg_test,
                 impl_generics: self.impl_generics.clone(),
                 trait_owners: self.trait_owners.clone(),
-                inline_module: self.inline_module,
+                // An index into the file's list, which `sub` does not hold;
+                // the imports it would scope are not kept either.
+                inline_module: None,
             };
             w.walk(tree.root_node());
             std::mem::swap(&mut sub_fields, &mut w.struct_fields);

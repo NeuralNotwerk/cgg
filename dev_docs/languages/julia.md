@@ -1,6 +1,6 @@
 # julia
 
-> After 0.21.0 (2026-12-23): `include("file.jl")` is followed, `export` lists are read, and a call through a module path (`Mod.f(x)`, `A.B.f`, relative, aliased, re-exported) binds that module's methods (`cgg_resolve::julia_modules`; see `dev_docs/architecture.md`, Type propagation). Tests: `crates/cgg/tests/language_modules.rs`. This note supersedes what §03, §04 and §07 below say of these; the scorecard is updated.
+> After 0.21.0 (2026-12-23): `include("file.jl")` is followed, `export` lists are read, and a call through a module path (`Mod.f(x)`, `A.B.f`, relative, aliased, re-exported) binds that module's methods, and a bare call in a module reaches its own functions over all its files, imported names and what `using`d modules export, nothing else (`cgg_resolve::julia_modules`; see `dev_docs/architecture.md`, Type propagation). Tests: `crates/cgg/tests/language_modules.rs`. This note supersedes what §03, §04 and §07 below say of these; the scorecard is updated.
 >
 > 0.17.1 (`integrate/0171`, 2026-12-08): `using M` and `using .M` now bring M's names into scope, `import M` binds only the module name, and selected (`using M: f`, `import M: f`), aliased (`import M.f as g`, `using M: f as g`) and relative imports are recorded and bound (§04, §16). Fixtures `target/scratch/fx0171docs/jl`, `jl2`; test `julia_using_brings_a_module_into_scope_and_import_does_not` (`crates/cgg/tests/resolve.rs`). Module-qualified calls still do not bind, `export` lists are not read, and a bare call after `import M` still reaches the by-name fallback at `medium`.
 >

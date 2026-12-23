@@ -83,7 +83,7 @@ impl LanguagePlugin for CPlugin {
             out.unreachable =
                 super::cfg::unreachable_after_terminator(tree, &super::cfg::C_LIKE);
         }
-        super::preproc::mark(tree.root_node(), &mut out.definitions);
+        super::preproc::mark(tree.root_node(), source, &mut out);
         if crate::embedded_sql::is_embedded_sql_path(path) {
             crate::embedded_sql::annotate(source, &mut out);
         }
@@ -249,6 +249,19 @@ impl<'a> CWalker<'a> {
                 super::c_family::fn_macro_def(
                     &name,
                     self.text(params),
+                    node.start_position().row as u32 + 1,
+                    false,
+                )
+            })
+            .or_else(|| {
+                // One argument reads as a type and a parenthesised name:
+                // `TEST_SETUP(Led) { … }`.
+                let ty = node
+                    .child_by_field_name("type")
+                    .filter(|_| decl.kind() == "parenthesized_declarator")?;
+                super::c_family::fn_macro_def(
+                    self.text(ty),
+                    self.text(decl),
                     node.start_position().row as u32 + 1,
                     false,
                 )
