@@ -471,6 +471,20 @@ class App:
         factory = session_maker(source())
         self.session = factory()
         self.port = self.engine.stream.readline().strip()
+        self.opened = self.open(source())
+        self.kept = self.keep(source())
+
+    def open(self, url):
+        return create_engine(url)
+
+    def keep(self, url):
+        return url
+
+    def opened_use(self):
+        sink(self.opened.query("k"))
+
+    def kept_use(self):
+        sink(self.kept)
         self.body = json.loads(source())
 
     def url_use(self):
@@ -491,7 +505,7 @@ class App:
     def handed_on(self):
         sink(describe(self))
 "#;
-    assert_eq!(py(&[("app.py", app)]), ["body_use", "url_use"]);
+    assert_eq!(py(&[("app.py", app)]), ["body_use", "kept_use", "url_use"]);
     let lines = js(r#"
 const client = open(source());
 const text = JSON.parse(source());

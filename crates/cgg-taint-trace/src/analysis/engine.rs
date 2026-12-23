@@ -7655,19 +7655,26 @@ impl<'e, 'a> Frame<'e, 'a> {
         }
     }
 
-    /// Whether a call of `target` yields only what unresolved calls make:
-    /// it is out of the tree, or returns nothing else.
-    fn may_make_object(&self, target: &Target) -> bool {
-        match target {
-            Target::External(_) => true,
-            Target::Function(id) => self
-                .e
-                .summaries
-                .borrow()
-                .get(id)
-                .is_some_and(|summary| !summary.plain && !summary.ret.is_clean()),
-            _ => false,
+    /// Whether what `plans` call in the tree returns tainted values only as
+    /// objects unresolved calls made of them.
+    fn returns_objects(&self, plans: &[Plan]) -> bool {
+        let summaries = self.e.summaries.borrow();
+        let mut tainted = false;
+        for plan in plans {
+            match &plan.callee.target {
+                Target::External(_) => {}
+                Target::Function(id) => {
+                    if let Some(summary) = summaries.get(id) {
+                        if summary.plain {
+                            return false;
+                        }
+                        tainted |= !summary.ret.is_clean();
+                    }
+                }
+                _ => return false,
+            }
         }
+        tainted
     }
 
     /// Whether an unresolved call of `names` had a source's value to make its
@@ -10202,10 +10209,11 @@ impl<'e, 'a> Frame<'e, 'a> {
             self.bindings = outer;
             result
         };
-        if plans
-            .iter()
-            .all(|plan| self.may_make_object(&plan.callee.target))
-            && self.makes_object(&names, &args, &callee_value)
+        if self.returns_objects(&plans)
+            || plans
+                .iter()
+                .all(|plan| matches!(plan.callee.target, Target::External(_)))
+                && (constructs || self.makes_object(&names, &args, &callee_value))
         {
             self.maker = Some(call.id());
         }
