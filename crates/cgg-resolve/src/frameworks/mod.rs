@@ -344,6 +344,14 @@ pub fn detect_with_templates(
     entries.extend(channels::serve_entries(graph, facts));
     entries.extend(channels::queue_entries(graph, facts));
 
+    // Code under `#if 0` runs under no framework either.
+    entries.retain(|e| {
+        graph
+            .callables
+            .get(&e.target)
+            .is_none_or(|c| !c.attributes.iter().any(|a| a == cgg_core::DISABLED_CODE))
+    });
+
     let declaration_roots = redirect_abstract_entries(graph, facts, &mut entries);
     most_specific_rule(&mut entries, graph, &all, &evidence);
     // Rules that matched something before dedup: one whose every match

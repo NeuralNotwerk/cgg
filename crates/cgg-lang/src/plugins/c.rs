@@ -83,7 +83,7 @@ impl LanguagePlugin for CPlugin {
             out.unreachable =
                 super::cfg::unreachable_after_terminator(tree, &super::cfg::C_LIKE);
         }
-        super::preproc::mark(tree.root_node(), &mut out.definitions);
+        super::preproc::mark(tree.root_node(), source, &mut out);
         if crate::embedded_sql::is_embedded_sql_path(path) {
             crate::embedded_sql::annotate(source, &mut out);
         }

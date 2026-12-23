@@ -28,6 +28,10 @@ use crate::ids::FileId;
 /// external buckets.
 pub const VALUE_REF_HINT: &str = "\u{1}value-ref";
 
+/// Attribute of a C-family definition written under `#if 0`, which no
+/// build compiles: no framework rule enters it.
+pub const DISABLED_CODE: &str = "#if 0";
+
 /// `RefRecord::slot` of the qualifier a registrar capture emits beside a
 /// wrapped handler (`SiteView` of `path("/x", SiteView.as_view())`): a
 /// type whose entry methods a rule may name, read only as an owner. It
