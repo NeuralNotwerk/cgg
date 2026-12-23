@@ -10023,7 +10023,14 @@ impl InheritedCall<'_> {
         let mut classes: Option<Vec<String>> = None;
         let mut kept = Vec::with_capacity(cids.len());
         for &c in &cids {
-            let Some(target) = self.class_of(c) else {
+            // Another JVM language's member was found by the package and
+            // imports (`kotlin_scope`); `links` relates one language's.
+            let foreign = self
+                .graph
+                .callables
+                .get(&c)
+                .is_some_and(|n| n.language != self.lang);
+            let Some(target) = self.class_of(c).filter(|_| !foreign) else {
                 kept.push(c);
                 continue;
             };

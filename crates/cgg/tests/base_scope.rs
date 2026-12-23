@@ -578,3 +578,28 @@ fn java_construction_of_the_outside_base() {
     ]);
     assert!(got.iter().all(|e| !e.contains("b.Deps")), "{got:#?}");
 }
+
+/// A Kotlin class over a Java base: the inherited member keeps its `high`
+/// when another Kotlin class has the base's name.
+#[test]
+fn kotlin_member_of_a_java_base_with_a_kotlin_namesake() {
+    let got = edges(&[
+        (
+            "f/Suite.java",
+            "package f;\npublic class Suite {\n  public int file(String n) { return 1; }\n}\n",
+        ),
+        (
+            "o/Suite.kt",
+            "package o\n\nopen class Suite {\n    fun file(n: String): Int = 2\n}\n",
+        ),
+        (
+            "k/Mine.kt",
+            "package k\n\nimport f.Suite\n\nclass Mine : Suite() {\n    fun go() {\n        file(\"x\")\n    }\n}\n",
+        ),
+    ]);
+    assert!(
+        got.iter().any(|e| e == "k.Mine.go -> f.Suite.file high"),
+        "{got:#?}"
+    );
+    assert!(got.iter().all(|e| !e.contains("-> o.Suite")), "{got:#?}");
+}
