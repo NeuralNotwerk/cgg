@@ -164,11 +164,18 @@ In this order:
   default export since 0.19.2; a Durable Object class that does not
   extend `DurableObject` is not entered.
 - **Mount prefixes not read.** A routes file mounted at more than one prefix
-  keeps its local path in the entry name. A class prefix written as a
-  constant of another file (`@RequestMapping(Paths.USERS)`) is not read, nor
-  is a client's base imported from another file: such a client links only by
-  two or more trailing segments. Rust functions reached through `crate::` or
-  `super::` in `.nest`/`.configure` are not followed.
+  keeps its local path, with the router's own prefix, in the entry name. A
+  class prefix written as a constant of another file
+  (`@RequestMapping(Paths.USERS)`) is not read, nor is a client's base
+  imported from another file: such a client links only by two or more
+  trailing segments. Rust functions reached through `crate::` or `super::`
+  in `.nest`/`.configure` are not followed. FastAPI joins prefix and path as
+  text, cgg with a slash: `APIRouter(prefix="/skills")` with
+  `@r.post(":upload")` is named `/skills/:upload`, not `/skills:upload`.
+  Telling two routers of one file apart at a mount in another file is Python
+  only; in other languages the mount covers the whole file. A Python helper
+  that mounts its parameter is followed only from calls in its own file. koa
+  routes are entries only on receivers named `router`, `api` or `app`.
 - **CodeIgniter 3 `routes.php`** (`$route['x'] = 'c/m'`) is not read.
 - **devise-omniauth enters every public member** of the callbacks
   controller, not only provider actions.
