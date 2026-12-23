@@ -13,15 +13,16 @@
 //! `high`: a declared type, one class of that name, one method that takes
 //! the arguments. `medium`: a guessed type, an overload set, an inherited
 //! method below a supertype the tree does not hold, or a bare name (it may
-//! belong to a closure's delegate). A Scala class is called from, never
-//! into: its methods carry no package in their names.
+//! belong to a closure's delegate). A Scala class is called from and
+//! inherited through, never called into: its methods carry no package in
+//! their names. One declaring the member ends the search there.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use cgg_core::graph::{CallEdge, CallableNode, Confidence, Graph, Uncertainty, Via};
 use cgg_core::ids::{CallableId, FileId, ResolverId};
-use cgg_core::{FileFacts, RefRecord, Vis};
+use cgg_core::{FileFacts, RefRecord, TypeSpan, Vis};
 
 use crate::cross_file::enclosing_callable_id;
 
@@ -35,6 +36,8 @@ struct Class<'a> {
     decls: Vec<(usize, Vec<&'a str>)>,
     language: &'a str,
     methods: HashMap<&'a str, Vec<&'a CallableNode>>,
+    /// The members a Scala class declares, by name.
+    scala_members: HashSet<&'a str>,
 }
 
 /// The names one file can write for a class.
@@ -260,17 +263,56 @@ impl<'a> JvmScope<'a> {
 
 /// The Scala types a file declares, by package-qualified name.
 fn scala_types(f: &FileFacts) -> impl Iterator<Item = String> {
+    scala_spans(f).map(|(name, _)| name)
+}
+
+fn scala_spans(f: &FileFacts) -> impl Iterator<Item = (String, &TypeSpan)> {
     f.type_spans
         .iter()
         .filter(|t| f.language == "scala" && !t.name.is_empty() && t.kind != "anon")
         .map(|t| {
             let name = t.name.replace("::", ".");
-            if t.package.is_empty() {
+            let name = if t.package.is_empty() {
                 name
             } else {
                 format!("{}.{name}", t.package)
-            }
+            };
+            (name, t)
         })
+}
+
+/// Adds the Scala classes and traits of `f` with their bases and the names
+/// of the members written in them (a companion object's are its class's
+/// statics). An object is no one's supertype.
+fn add_scala_classes<'a>(
+    classes: &mut HashMap<String, Class<'a>>,
+    idx: usize,
+    f: &'a FileFacts,
+) {
+    let spans: Vec<(String, &TypeSpan)> = scala_spans(f).collect();
+    if spans.is_empty() {
+        return;
+    }
+    let mut members: Vec<(u32, &str)> = f
+        .definitions
+        .iter()
+        .map(|d| (d.start_byte, d.simple_name.as_str()))
+        .collect();
+    members.sort_unstable();
+    for (name, t) in spans {
+        let c = classes.entry(name).or_default();
+        c.language = "scala";
+        if t.kind != "object" {
+            c.decls
+                .push((idx, t.bases.iter().map(String::as_str).collect()));
+        }
+        let from = members.partition_point(|(at, _)| *at < t.start_byte);
+        let inside = members[from..]
+            .iter()
+            .take_while(|(at, _)| *at < t.end_byte)
+            .map(|(_, n)| *n);
+        c.scala_members.extend(inside);
+    }
 }
 
 fn several_jvm_languages(facts: &[FileFacts]) -> bool {
@@ -298,9 +340,7 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
     for (idx, f) in facts.iter().enumerate() {
         // Known by name alone, so that no other package's class is taken
         // for one.
-        for t in scala_types(f) {
-            classes.entry(t).or_default().language = "scala";
-        }
+        add_scala_classes(&mut classes, idx, f);
         if !CALLEES.contains(&f.language.as_str()) {
             continue;
         }
@@ -386,10 +426,19 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                     // Its supertypes are overridden here.
                     continue;
                 }
+                if !above && c.scala_members.contains(r.name.as_str()) {
+                    return None;
+                }
                 for (idx, bases) in &c.decls {
                     let Some(n) = &names[*idx] else { continue };
                     for b in bases {
-                        match n.class(b, Some(&key), &classes) {
+                        let found = n.class(b, Some(&key), &classes).or_else(|| {
+                            // A Scala file may open one package in another.
+                            let same = format!("{}.{}", package_of(&key), type_head(b)?);
+                            (c.language == "scala" && classes.contains_key(&same))
+                                .then_some(same)
+                        });
+                        match found {
                             Some(k) => next.push((k, crossed)),
                             None => certain = false,
                         }

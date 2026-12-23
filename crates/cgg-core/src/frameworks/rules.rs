@@ -36167,11 +36167,47 @@ pub fn host_constructs(id: &str, language: &str) -> bool {
                 | "spring-context"
                 | "quartz"
                 | "aws-lambda"
-                | "gcp-functions",
+                | "gcp-functions"
+                | "androidx-lifecycle"
+                | "bukkit"
+                | "intellij-platform",
             "java" | "kotlin"
         ) | ("kotest", "kotlin")
             | ("aspnet-filters" | "aspnet-middleware", "csharp")
     )
+}
+
+/// Of a [`host_constructs`] row whose `base_types` mix classes the host
+/// constructs with classes the program does (a `CommandExecutor` passed to
+/// `setExecutor`, a `ViewModelProvider.Factory`, a `BukkitRunnable`): the
+/// former. `None` for a row whose bases are all the host's.
+pub fn host_constructed_of(id: &str) -> Option<&'static [&'static str]> {
+    match id {
+        // The default factory, or Hilt, builds one from its class.
+        "androidx-lifecycle" => Some(&["ViewModel", "AndroidViewModel"]),
+        // `main:` of `plugin.yml`.
+        "bukkit" => Some(&["JavaPlugin"]),
+        // `<action>`, `<extensions>` and listeners of `plugin.xml`.
+        "intellij-platform" => Some(&[
+            "AnAction",
+            "DumbAwareAction",
+            "ToggleAction",
+            "ToolWindowFactory",
+            "ProjectActivity",
+            "StartupActivity",
+            "Configurable",
+            "SearchableConfigurable",
+            "LocalInspectionTool",
+            "IntentionAction",
+            "PsiElementBaseIntentionAction",
+            "CompletionContributor",
+            "LineMarkerProvider",
+            "Annotator",
+            "ApplicationActivationListener",
+            "BulkFileListener",
+        ]),
+        _ => None,
+    }
 }
 
 /// Test harnesses whose base types count only where the file naming one

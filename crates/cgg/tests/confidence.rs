@@ -1380,22 +1380,23 @@ fn a_variable_named_like_an_imported_package_is_no_module_alias() {
             "package g.ui;\nimport g.preferences.GuiPreferences;\npublic class View { private GuiPreferences preferences; void init() { preferences.getAi(); } }\n",
         ),
     ]);
-    // The field's declared type (issue #18) types the receiver: the call
-    // reaches the declaration `GuiPreferences` inherits, never `high`.
+    // The field's declared type (issue #18) types the receiver, and its
+    // import says which class that is: the call reaches the declaration
+    // `GuiPreferences` inherits, and no implementation by name.
     assert_eq!(
         conf(
             &edges,
             "g.ui.View.init",
             "l.preferences.CliPreferences.getAi"
         ),
-        medium(),
+        high(),
         "{edges:#?}"
     );
     assert!(
         edges
             .iter()
             .filter(|e| e.src == "g.ui.View.init")
-            .all(|e| e.confidence != "high"),
+            .all(|e| e.dst == "l.preferences.CliPreferences.getAi"),
         "{edges:#?}"
     );
     // Nor when the imported package is the implementation's own.

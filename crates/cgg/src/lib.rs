@@ -30,6 +30,7 @@ pub mod rollup;
 
 // Private: consumers reach these types through the re-exports below, and
 // the modules themselves have no out-of-crate callers.
+mod annotation_routes;
 mod deadcode;
 pub mod externals_report;
 mod options;
@@ -1023,6 +1024,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             .collect();
         route_constants::settle(&mut all);
         auto_imports::settle(&mut all);
+        annotation_routes::settle(&mut all);
     }
 
     // A C-family prototype and its out-of-line body are one function.

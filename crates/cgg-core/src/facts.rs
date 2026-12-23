@@ -722,9 +722,9 @@ pub struct RefRecord {
     /// for a parameter `pubsub pubsub.PublishSubscriber`. The new head is
     /// the type's package, never a local of the same name (a parameter is
     /// not in scope in the signature its type is written in) (WS27).
-    /// C#: the type was written in another file (a method's declared
-    /// return type, an inherited field's type), so this file's namespaces
-    /// and `using`s do not say which type of that name it is.
+    /// C#, Java, Groovy: the type was written in another file (a method's
+    /// declared return type, an inherited field's type), so this file's
+    /// scopes and imports do not say which type of that name it is.
     /// In-memory only.
     #[serde(skip)]
     pub retyped_receiver: bool,
@@ -1511,8 +1511,9 @@ pub struct FileFacts {
     /// with no `let` of its own falls back to, never takes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rust_pattern_locals: Vec<(String, u32)>,
-    /// Kotlin: the packages imported with `*`, which [`FileFacts::imports`]
-    /// writes like an import of one name. In-memory only.
+    /// Kotlin, Java, Groovy: the packages and types imported with `*` (not
+    /// `import static`), which [`FileFacts::imports`] writes like an import
+    /// of one name. In-memory only.
     #[serde(skip)]
     pub star_imports: Vec<String>,
     /// Rust: the calls (`site_byte`) through a variable declared with a

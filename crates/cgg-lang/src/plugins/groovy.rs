@@ -501,6 +501,9 @@ impl<'a> GroovyWalker<'a> {
                 .any(|c| !c.is_named() && c.kind() == kw)
         };
         let wildcard = token(".*");
+        if wildcard && !token("static") {
+            self.facts.star_imports.push(path.clone());
+        }
         let alias = match node.child_by_field_name("alias") {
             Some(a) => self.text(a).to_string(),
             // `import static a.b.C.*` imports every static member of `C`:

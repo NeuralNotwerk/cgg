@@ -2496,9 +2496,12 @@ fn propagate_file_types(
     let file_level_types: std::cell::OnceCell<HashMap<&str, &str>> =
         std::cell::OnceCell::new();
     let has_minted = facts.definitions.iter().any(DefRecord::is_minted_closure);
-    // C#: the receivers whose type another file wrote
-    // (`RefRecord::retyped_receiver`).
-    let cs = facts.language == "csharp";
+    // C#, Java, Groovy: the receivers whose type another file wrote
+    // (`RefRecord::retyped_receiver`). A Java or Groovy method's return
+    // type is read without its path (`Lib.Result` as `Result`), so it names
+    // no class here either.
+    let jvm = matches!(facts.language.as_str(), "java" | "groovy");
+    let cs = jvm || facts.language == "csharp";
     let mut foreign: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let own_field = |field: &str, ty: &str| {
         facts
@@ -2616,7 +2619,7 @@ fn propagate_file_types(
         }
         if call_results && let Some(callee) = call_result_callee(&facts.language, rh) {
             if let Some(ty) = call_return(callee) {
-                if cs && !own_returns_of().0.contains_key(callee) {
+                if cs && (jvm || !own_returns_of().0.contains_key(callee)) {
                     foreign.insert(i);
                 }
                 rewrites.push((i, ty.to_string()));
@@ -2638,7 +2641,7 @@ fn propagate_file_types(
             if facts.language == "groovy" {
                 weak.insert(i);
             }
-            if cs && !own_returns_of().0.contains_key(callee) {
+            if cs && (jvm || !own_returns_of().0.contains_key(callee)) {
                 foreign.insert(i);
             }
             rewrites.push((i, ty.to_string()));
@@ -2748,6 +2751,9 @@ fn propagate_file_types(
                         &rref.name,
                     ))
             {
+                if jvm && !own_field(rh.trim_start_matches("this."), ty) {
+                    foreign.insert(i);
+                }
                 rewrites.push((i, ty.to_string()));
                 continue;
             }
@@ -4341,6 +4347,22 @@ pub fn settle_implicit_receivers(all_facts: &mut [FileFacts]) {
     }
 }
 
+/// `Outer<?>.Inner<T> x` as `Outer.Inner x`.
+fn without_type_arguments(ty: &str) -> String {
+    let mut depth = 0usize;
+    ty.chars()
+        .filter(|c| {
+            let inside = depth > 0 || *c == '<';
+            match c {
+                '<' => depth += 1,
+                '>' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            !inside
+        })
+        .collect()
+}
+
 /// Parameter `(enclosing_start_byte, name, type)` triples from one
 /// definition's `signature_hint`.
 ///
@@ -4389,6 +4411,14 @@ pub(crate) fn collect_param_types(
         if param.is_empty() {
             continue;
         }
+        // Java's `Outer<?>.Inner<T> x` is an `Outer.Inner`.
+        let plain;
+        let param = if lang == "java" && param.contains(">.") {
+            plain = without_type_arguments(param);
+            plain.as_str()
+        } else {
+            param
+        };
 
         // Try "name: Type" pattern (Rust, Python, TS, Kotlin)
         let colon = if rust {

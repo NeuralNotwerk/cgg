@@ -305,10 +305,11 @@ fn a_receiver_typed_by_an_empty_subclass_binds_the_inherited_member_high() {
     }
 }
 
-/// Two member-less classes of one name: the receiver's type is not one
-/// declaration, so the inherited member stays a guess.
+/// Two member-less classes of one name: where the scopes say which one the
+/// receiver's type is, the inherited member is certain; a type read from
+/// another file's signature names neither, and stays a guess.
 #[test]
-fn two_empty_classes_of_one_name_keep_the_inherited_member_medium() {
+fn two_empty_classes_of_one_name_are_told_apart_by_scope_alone() {
     let dir = TempDir::new().unwrap();
     write(
         dir.path(),
@@ -328,12 +329,18 @@ fn two_empty_classes_of_one_name_keep_the_inherited_member_medium() {
     write(
         dir.path(),
         "a/User.java",
-        "package a;\nclass User { void go() { Mid x = new Mid(); x.m(); } }\n",
+        "package a;\nclass User {\n  void go() { Mid x = new Mid(); x.m(); }\n\
+         \x20 void far() { Fac.mk().m(); }\n}\n",
+    );
+    write(
+        dir.path(),
+        "a/Fac.java",
+        "package a;\npublic class Fac { static Mid mk() { return null; } }\n",
     );
     let es = edges(dir.path());
-    assert!(has(&es, "a.User.go", "a.Base.m", None), "{es:?}");
+    assert!(has(&es, "a.User.go", "a.Base.m", Some("high")), "{es:?}");
     assert!(
-        !has(&es, "a.User.go", "a.Base.m", Some("high")),
+        !has(&es, "a.User.far", "a.Base.m", Some("high")),
         "two classes named Mid: {es:?}"
     );
 }
