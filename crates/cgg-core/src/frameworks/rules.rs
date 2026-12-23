@@ -13501,16 +13501,25 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        // `Lambda.run { … }` takes the handler as a trailing closure
-        // (named with its receiver, so `MainActor.run { … }` mints no
-        // handler); the newer API declares `handle` on a LambdaHandler
-        // conformer.
-        registrars: &["Lambda.run"],
-        base_types: NONE,
+        // `Lambda.run { … }` (0.x) and `LambdaRuntime { … }` or
+        // `LambdaRuntime(body: f)` (2.x) take the handler itself
+        // (`Lambda.run` is named with its receiver, so `MainActor.run
+        // { … }` mints no handler); the others take a value whose type
+        // declares `handle`.
+        registrars: &["Lambda.run", "LambdaRuntime", "LambdaManagedRuntime"],
+        base_types: &[
+            "LambdaHandler",
+            "StreamingLambdaHandler",
+            "StreamingLambdaHandlerWithEvent",
+            "LambdaWithBackgroundProcessingHandler",
+            "SimpleLambdaHandler",
+            "EventLoopLambdaHandler",
+            "ByteBufferLambdaHandler",
+        ],
         methods: &["handle"],
         string_targets: false,
         node: true,
-        gap: "cgg binds the `handle` method of a LambdaHandler conformer and the closure or function handed to `Lambda.run`. Conformance is matched by method name, not by the protocol, because a conformance declared in an extension is not on the type's own methods. Every entry reports `network` regardless of event source.",
+        gap: "cgg binds the `handle` method of a type conforming to one of the runtime's handler protocols (LambdaHandler, StreamingLambdaHandler, ... and 1.x's SimpleLambdaHandler, EventLoopLambdaHandler, ByteBufferLambdaHandler), and the closure or function handed to `LambdaRuntime` (trailing or `body:`) or 0.x's `Lambda.run`. A conformance declared in an extension that does not hold `handle` itself is not seen. Every entry reports `network` regardless of event source.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -14156,13 +14165,69 @@ pub const SPECS: &[RuleSpec] = &[
         detect: &["Testing"],
         detect_paths: NONE,
         detect_calls: NONE,
+        attributes: &["Test"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "cgg enters each `@Test` function and the `init` of the suite types holding them. A function a `@Test(arguments:)` list calls has that test's file as its caller; traits' own `prepare`/`provideScope` methods are not entered.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "interface-builder",
+        language: "swift",
+        kind: TrustKind::Ui,
+        // Wired to a control or segue in a storyboard or xib.
+        detect: &["UIKit", "AppKit", "Cocoa", "WatchKit"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["IBAction", "IBSegueAction"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "swift-main",
+        language: "swift",
+        kind: TrustKind::Cli,
+        // `@main struct App { static func main() }`: the language calls the
+        // type's `main` (`container_attributes_for`). A type whose `main` a
+        // library supplies is entered by that library's own rule.
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: NONE,
         attributes: NONE,
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for swift-testing (the `Testing` module, Xcode 16+). Its entries are marked by the `@Test` and `@Suite` ATTRIBUTES, and cgg's Swift plugin records no attributes at all (DefRecord::attributes is always empty for Swift), so the marker is invisible; the functions also carry arbitrary names, so no name rule can stand in either. Grep for `@Test` and `@Suite` and treat each annotated function, the `init` of each annotated suite type, and any static member named by `@Test(arguments:)` as a root.",
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "swift-ffi-export",
+        language: "swift",
+        kind: TrustKind::Ffi,
+        // `@_cdecl("name")`: exported under that C symbol.
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["_cdecl"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -33154,6 +33219,9 @@ pub fn container_attributes_for(id: &str, language: &str) -> &'static [&'static 
             "QuestionSet",
         ],
         ("inversify", "typescript") => &["injectable", "controller"],
+        // Each test runs in a fresh instance of its suite.
+        ("swift-testing", "swift") => &["Suite"],
+        ("swift-main", "swift") => &["main"],
         ("typedi", "typescript") => &[
             "Service",
             "Controller",
@@ -33207,6 +33275,17 @@ pub const HARNESS_RECEIVERS: &[&str] = &["t", "tap", "QUnit", "hooks", "Deno", "
 pub const HARNESS_CHAINED_ONLY: &[&str] = &[
     "each", "for", "skipIf", "runIf", "if", "todoIf", "extend", "always", "failing",
 ];
+
+/// The members of a container [`container_attributes_for`] names that the
+/// framework calls, where it calls only those: the type's own, never a
+/// nested type's. Empty: as [`container_constructors_only`] says.
+pub fn container_members_named(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("swift-main", "swift") => &["main"],
+        ("swift-testing", "swift") => &["init"],
+        _ => NONE,
+    }
+}
 
 /// Rules whose [`container_attributes_for`] hand the framework only the
 /// container's constructor: a dependency-injection container constructs
@@ -35534,6 +35613,9 @@ mod tests {
                     // Kotlin's `@JsExport`, Scala 3's `@main`, and
                     // ClojureScript's `^:export` / shadow-cljs reload hooks.
                     | "kotlin-js-export"
+                    // `@main` and `@_cdecl` are the language's own.
+                    | "swift-main"
+                    | "swift-ffi-export"
                     | "scala-main"
                     | "cljs-export"
                     | "shadow-cljs-hooks"

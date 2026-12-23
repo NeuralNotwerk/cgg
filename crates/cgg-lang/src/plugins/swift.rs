@@ -15,6 +15,12 @@ impl LanguagePlugin for SwiftPlugin {
     fn extensions(&self) -> &'static [&'static str] {
         &[".swift"]
     }
+    fn signals(&self) -> crate::PluginSignals {
+        crate::PluginSignals {
+            attributes: true,
+            ..Default::default()
+        }
+    }
     fn ts_language(&self) -> tree_sitter::Language {
         tree_sitter_swift::LANGUAGE.into()
     }
@@ -122,6 +128,40 @@ impl<'a> SwiftWalker<'a> {
         super::record_member_fields(self.facts, first_def, &owner, ".", "self.", &fields);
     }
 
+    /// `@main struct App`, `@Suite struct S`: the attributes of a type,
+    /// whose members the framework reaches through it. A type holding a
+    /// `@Test` function is a suite of swift-testing without saying so.
+    fn record_type_attributes(&mut self, node: Node, first_def: usize) {
+        let mut attributes = super::attrs::collect(node, self.source);
+        let owner = self.scope.join(".");
+        let is = |a: &str, key: &str| {
+            a.strip_prefix('@')
+                .and_then(|a| a.split('(').next())
+                .is_some_and(|a| a.trim() == key)
+        };
+        if !attributes.iter().any(|a| is(a, "Suite"))
+            && self.facts.definitions[first_def..].iter().any(|d| {
+                d.qualified_name
+                    .strip_suffix(&d.simple_name)
+                    .and_then(|o| o.strip_suffix('.'))
+                    == Some(owner.as_str())
+                    && d.attributes.iter().any(|a| is(a, "Test"))
+            })
+        {
+            attributes.push("@Suite".to_string());
+        }
+        if !attributes.is_empty() {
+            self.facts
+                .attributed_containers
+                .push(cgg_core::facts::AttributedContainer {
+                    start_byte: node.start_byte() as u32,
+                    end_byte: node.end_byte() as u32,
+                    attributes,
+                    owner,
+                });
+        }
+    }
+
     fn walk(&mut self, node: Node) {
         if self.ctx.reference_sites {
             self.capture_value_positions(node);
@@ -148,6 +188,7 @@ impl<'a> SwiftWalker<'a> {
                     let first_def = self.facts.definitions.len();
                     self.walk_children(node);
                     self.record_member_fields(node, first_def);
+                    self.record_type_attributes(node, first_def);
                     self.scope.pop();
                 } else {
                     self.walk_children(node);
@@ -185,7 +226,7 @@ impl<'a> SwiftWalker<'a> {
                     end_byte: node.end_byte() as u32,
                     signature_hint: super::extract_signature(self.text(node)),
                     visibility: String::new(),
-                    attributes: super::attrs::with_override_marker(node, Vec::new()),
+                    attributes: swift_attributes(node, self.source),
                     // Its class's bases, as a method's: `super.init(…)`
                     // is looked up on them.
                     base_types: self.bases.last().cloned().unwrap_or_default(),
@@ -446,7 +487,7 @@ impl<'a> SwiftWalker<'a> {
             end_byte: node.end_byte() as u32,
             signature_hint: super::extract_signature(self.text(node)),
             visibility: String::new(),
-            attributes: super::attrs::with_override_marker(node, Vec::new()),
+            attributes: swift_attributes(node, self.source),
             base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
         });
@@ -723,6 +764,12 @@ fn misparsed_generic_member_call(call: Node, src: &[u8]) -> Option<(String, Stri
 
 /// The types a Swift type declaration inherits from or conforms to, as
 /// written minus generic arguments (`Base<T>` -> `Base`).
+/// A function's attributes as written (`@Test("adds")`, `@IBAction`), with
+/// the override marker its keyword stands for.
+fn swift_attributes(node: Node, source: &[u8]) -> Vec<String> {
+    super::attrs::with_override_marker(node, super::attrs::collect(node, source))
+}
+
 fn swift_bases(node: Node, source: &[u8]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for c in node.children(&mut node.walk()) {
@@ -745,6 +792,50 @@ fn swift_bases(node: Node, source: &[u8]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attributes_of_functions_and_types_are_recorded() {
+        let f = extract(
+            "@Test(\"adds\", arguments: [1])
+func a() {}
+struct S {
+  @Test func b() {}
+  init() {}
+  struct Inner { init() {} }
+}
+@main struct App { static func main() async {} }
+@_cdecl(\"x_y\") public func c() {}
+class V {
+  @IBAction private func tap(_ s: Any) {}
+  @MainActor override func z() {}
+}
+",
+        );
+        let attrs = |n: &str| {
+            f.definitions
+                .iter()
+                .find(|d| d.qualified_name == n)
+                .unwrap_or_else(|| panic!("{n}"))
+                .attributes
+                .clone()
+        };
+        assert_eq!(attrs("a"), ["@Test(\"adds\", arguments: [1])"]);
+        assert_eq!(attrs("S.b"), ["@Test"]);
+        assert_eq!(attrs("c"), ["@_cdecl(\"x_y\")"]);
+        assert_eq!(attrs("V.tap"), ["@IBAction"]);
+        assert_eq!(attrs("V.z"), ["@MainActor", "override"]);
+        assert!(attrs("S.init").is_empty());
+        let types: Vec<_> = f
+            .attributed_containers
+            .iter()
+            .map(|c| (c.owner.as_str(), c.attributes.join(" ")))
+            .collect();
+        assert_eq!(
+            types,
+            [("S", "@Suite".to_string()), ("App", "@main".to_string())]
+        );
+    }
+
     use cgg_core::ids::FileId;
     use std::path::PathBuf;
     use tree_sitter::Parser;

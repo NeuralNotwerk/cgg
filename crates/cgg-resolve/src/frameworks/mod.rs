@@ -2719,8 +2719,10 @@ fn match_container_attributes(
     // A constructor-only rule's decorator (`@Injectable()`, a name NestJS
     // shares) is its framework's only in a file carrying its evidence.
     let constructors_only = rules::container_constructors_only(&rule.id, &rule.language);
-    // (file, container span, the attribute that matched), in input order.
-    let mut spans: HashMap<FileId, Vec<(u32, u32, String)>> = HashMap::new();
+    let named = rules::container_members_named(&rule.id, &rule.language);
+    // (file, container span, the attribute that matched, the type's name),
+    // in input order.
+    let mut spans: HashMap<FileId, Vec<(u32, u32, String, &str)>> = HashMap::new();
     for f in facts.iter().filter(|f| {
         f.language == rule.language
             && (!constructors_only
@@ -2736,6 +2738,7 @@ fn match_container_attributes(
                     c.start_byte,
                     c.end_byte,
                     a.trim().to_string(),
+                    c.owner.as_str(),
                 ));
             }
         }
@@ -2750,10 +2753,17 @@ fn match_container_attributes(
         let Some(list) = spans.get(&node.file) else {
             continue;
         };
-        let Some((_, _, attr)) = list
-            .iter()
-            .find(|(s, e, _)| *s <= node.start_byte && node.end_byte <= *e)
-        else {
+        let Some((_, _, attr, _)) = list.iter().find(|(s, e, _, owner)| {
+            *s <= node.start_byte
+                && node.end_byte <= *e
+                && (named.is_empty()
+                    || named.contains(&node.simple_name.as_str())
+                        && node
+                            .qualified_name
+                            .strip_prefix(owner)
+                            .and_then(|m| m.strip_prefix('.'))
+                            == Some(node.simple_name.as_str()))
+        }) else {
             continue;
         };
         if constructors_only && node.kind != CallableKind::Constructor {
