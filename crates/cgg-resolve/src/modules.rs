@@ -876,6 +876,14 @@ impl<'a> ModuleIndex<'a> {
         // importer's own package (`baseUrl`, `NODE_PATH`): that a
         // `navigation.ts` exists somewhere says nothing.
         let aliased = self.js_prefix_alias(spec);
+        // `__mocks__/some-package.ts` stands in for the package only while
+        // Jest runs: what ships imports the package itself.
+        let mocks = |p: &Path| p.components().any(|c| c.as_os_str() == "__mocks__");
+        let unmocked = !aliased
+            && self
+                .paths
+                .get(&from)
+                .is_some_and(|p| cgg_core::classify_test_file(p, "typescript").is_none());
         let tries = if aliased {
             segs.len()
         } else {
@@ -900,6 +908,9 @@ impl<'a> ModuleIndex<'a> {
                     continue;
                 };
                 if within.is_some_and(|r| !normalize(p).starts_with(r)) {
+                    continue;
+                }
+                if unmocked && mocks(p) {
                     continue;
                 }
                 let own = own_root.is_some_and(|r| normalize(p).starts_with(r));

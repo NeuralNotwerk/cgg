@@ -1,0 +1,492 @@
+//! Calls through a JavaScript/TypeScript object literal bound at module
+//! level.
+//!
+//! A function the literal holds is a callable named by its path (`api.save`)
+//! whichever way it is written, and a call through the object binds it at
+//! `high` where nothing may have replaced it: in the file, through an ES
+//! import and through CommonJS.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::process::Command;
+
+use assert_cmd::prelude::*;
+use tempfile::TempDir;
+
+/// The JSON graph of a run over `files`.
+fn graph(files: &[(&str, &str)], args: &[&str]) -> serde_json::Value {
+    let dir = TempDir::new().unwrap();
+    for (rel, body) in files {
+        let path = dir.path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+    let out = Command::cargo_bin("cgg")
+        .expect("cgg binary")
+        .args(["-t", "json", "--jobs", "1"])
+        .args(args)
+        .arg(dir.path())
+        .assert()
+        .success();
+    serde_json::from_slice(&out.get_output().stdout).expect("json")
+}
+
+/// `src -> dst confidence` of every edge.
+fn edges(files: &[(&str, &str)]) -> BTreeSet<String> {
+    let doc = graph(files, &[]);
+    let name = |id: &serde_json::Value| {
+        doc["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    doc["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let confidence = e["confidence"].as_str().unwrap();
+            format!("{} -> {} {confidence}", name(&e["src"]), name(&e["dst"]))
+        })
+        .collect()
+}
+
+fn callables(files: &[(&str, &str)]) -> Vec<String> {
+    let doc = graph(files, &[]);
+    let mut names: Vec<String> = doc["callables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|c| c["qualified_name"].as_str().unwrap().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+/// `name confidence` of every dead-code finding.
+fn dead(files: &[(&str, &str)]) -> BTreeSet<String> {
+    let doc = graph(files, &["--dead-code", "--dead-code-confidence", "low"]);
+    let findings = doc["findings"]
+        .as_array()
+        .or_else(|| doc["dead_code"]["findings"].as_array())
+        .expect("findings");
+    findings
+        .iter()
+        .map(|f| {
+            format!(
+                "{} {}",
+                f["qualified_name"].as_str().unwrap(),
+                f["confidence"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+#[track_caller]
+fn has(got: &BTreeSet<String>, want: &[&str]) {
+    for w in want {
+        assert!(got.contains(*w), "no `{w}` in {got:#?}");
+    }
+}
+
+/// The confidences of the edges out of `src`, `dst` first.
+fn from<'a>(got: &'a BTreeSet<String>, src: &str) -> Vec<&'a str> {
+    let head = format!("{src} -> ");
+    got.iter().filter_map(|e| e.strip_prefix(&head)).collect()
+}
+
+const API: &str = "function dep() {}
+export const api = {
+  load() { dep(); },
+  save: () => { dep(); },
+  del: function () { dep(); },
+  dep,
+  deep: { go: () => { dep(); } },
+};
+";
+
+#[test]
+fn every_way_to_write_a_member_binds_in_the_file() {
+    for ext in ["js", "ts", "tsx", "mjs"] {
+        let file = format!("a.{ext}");
+        let body = format!(
+            "{API}function t1() {{ api.load(); }}
+function t2() {{ api.save(); }}
+function t3() {{ api.del(); }}
+function t4() {{ api.dep(); }}
+function t5() {{ api.deep.go(); }}
+"
+        );
+        let got = edges(&[(&file, &body)]);
+        let want: BTreeSet<String> = [
+            "api.load -> dep high",
+            "api.save -> dep high",
+            "api.del -> dep high",
+            "api.deep.go -> dep high",
+            "t1 -> api.load high",
+            "t2 -> api.save high",
+            "t3 -> api.del high",
+            "t4 -> dep high",
+            "t5 -> api.deep.go high",
+        ]
+        .map(String::from)
+        .into();
+        assert_eq!(got, want, "{ext}");
+    }
+}
+
+#[test]
+fn es_imports_reach_the_members() {
+    let got = edges(&[
+        ("a.js", API),
+        (
+            "d.js",
+            "function q() {}
+export default { save: () => { q(); }, load() { q(); }, q };
+",
+        ),
+        (
+            "b.js",
+            "import { api, api as other } from './a.js';
+import * as ns from './a.js';
+import def from './d.js';
+export function b1() { api.save(); }
+export function b2() { other.del(); }
+export function b3() { ns.api.save(); }
+export function b4() { api.dep(); }
+export function b5() { api.deep.go(); }
+export function b6() { def.save(); }
+export function b7() { def.load(); }
+export function b8() { def.q(); }
+",
+        ),
+    ]);
+    has(
+        &got,
+        &[
+            "b1 -> api.save high",
+            "b2 -> api.del high",
+            "b3 -> api.save high",
+            "b4 -> dep high",
+            "b5 -> api.deep.go high",
+            "b6 -> save high",
+            "b7 -> load high",
+            "b8 -> q high",
+            "save -> q high",
+        ],
+    );
+}
+
+#[test]
+fn commonjs_reaches_the_members() {
+    let got = edges(&[
+        (
+            "whole.js",
+            "function dep() {}
+module.exports = { load() { dep(); }, save: () => { dep(); }, dep };
+",
+        ),
+        (
+            "named.js",
+            "const api = { load2() {}, save2: () => {} };
+module.exports = api;
+",
+        ),
+        ("key.js", "exports.api = { save3: () => {} };\n"),
+        (
+            "held.js",
+            "const api = { save4: () => {} };
+function free() {}
+module.exports = { api, free };
+",
+        ),
+        (
+            "index.js",
+            "const held = require('./held');
+module.exports = { again: held.api, deep: { free: held.free } };
+",
+        ),
+        (
+            "b.js",
+            "const whole = require('./whole');
+const named = require('./named');
+const key = require('./key');
+const index = require('./index');
+const { save } = require('./whole');
+const { save2 } = require('./named');
+const { api: m, free: fr } = require('./held');
+function b1() { whole.load(); }
+function b2() { whole.save(); }
+function b3() { whole.dep(); }
+function b4() { named.save2(); }
+function b5() { key.api.save3(); }
+function b6() { save(); }
+function b7() { save2(); }
+function b8() { m.save4(); }
+function b9() { fr(); }
+function c1() { index.again.save4(); }
+function c2() { index.deep.free(); }
+",
+        ),
+    ]);
+    has(
+        &got,
+        &[
+            "b1 -> load high",
+            "b2 -> save high",
+            "b3 -> dep high",
+            "b4 -> api.save2 high",
+            "b5 -> api.save3 high",
+            "b6 -> save high",
+            "b7 -> api.save2 high",
+            "b8 -> api.save4 high",
+            "b9 -> free high",
+            "c1 -> api.save4 high",
+            "c2 -> free high",
+        ],
+    );
+}
+
+#[test]
+fn a_member_something_may_replace_is_not_high() {
+    let got = edges(&[(
+        "a.js",
+        "const base = {};
+const over = { save() {}, ...base };
+const later = { ...base, save1() {} };
+let re = { save2() {} };
+re = other();
+const mut = { save3() {}, kept() {} };
+mut.save3 = () => {};
+const keyed = { save4() {}, [name]: () => {} };
+const merged = { save5() {} };
+Object.assign(merged, base);
+const got = { get save6() { return base; } };
+const own = { save7() {}, reset() { this.save7 = null; } };
+function t0() { over.save(); }
+function t1() { later.save1(); }
+function t2() { re.save2(); }
+function t3() { mut.save3(); }
+function t3k() { mut.kept(); }
+function t4() { keyed.save4(); }
+function t5() { merged.save5(); }
+function t6() { got.save6(); }
+function t7() { own.save7(); }
+",
+    )]);
+    has(&got, &["t1 -> later.save1 high", "t3k -> mut.kept high"]);
+    for t in ["t0", "t2", "t3", "t4", "t5", "t6", "t7"] {
+        let out = from(&got, t);
+        assert!(!out.is_empty(), "{t} lost its edge: {got:#?}");
+        assert!(out.iter().all(|e| !e.ends_with(" high")), "{t}: {out:?}");
+    }
+}
+
+#[test]
+fn a_local_or_parameter_of_the_name_is_another_object() {
+    let got = edges(&[
+        (
+            "a.js",
+            "export const api = { save: () => {} };
+function t1(api) { api.save(); }
+function t2() { const api = make(); api.save(); }
+function t3() { api.save(); }
+",
+        ),
+        (
+            "b.js",
+            "import { api } from './a.js';
+export function b1(api) { api.save(); }
+export function b2() { api.save(); }
+",
+        ),
+    ]);
+    has(&got, &["t3 -> api.save high", "b2 -> api.save high"]);
+    for t in ["t1", "t2", "b1"] {
+        let out = from(&got, t);
+        assert!(out.iter().all(|e| !e.ends_with(" high")), "{t}: {out:?}");
+    }
+}
+
+#[test]
+fn this_in_a_member_is_the_object_but_not_in_an_arrow() {
+    let got = edges(&[(
+        "a.js",
+        "const api = {
+  load() { this.save(); },
+  del: function () { this.save(); },
+  arrow: () => { this.save(); },
+  save: () => {},
+};
+",
+    )]);
+    has(
+        &got,
+        &["api.load -> api.save high", "api.del -> api.save high"],
+    );
+    assert!(!got.contains("api.arrow -> api.save high"), "{got:#?}");
+}
+
+#[test]
+fn a_typed_object_binds_its_own_function() {
+    let got = edges(&[
+        (
+            "a.ts",
+            "interface Api { save(): void }
+export const typed: Api = { save: () => {} };
+export const konst = { load: () => {} } as const;
+",
+        ),
+        (
+            "b.ts",
+            "import { typed, konst } from './a';
+export function b1() { typed.save(); }
+export function b2() { konst.load(); }
+",
+        ),
+    ]);
+    has(&got, &["b1 -> typed.save high", "b2 -> konst.load high"]);
+}
+
+/// A function's calls stay with the function it is written in, unless it is
+/// a member of a module-level object.
+#[test]
+fn literals_elsewhere_make_no_callables() {
+    let got = callables(&[(
+        "a.js",
+        "function dep() {}
+function inside() { const o = { a: () => { dep(); }, b: function () {} }; return o; }
+function factory() { return { c: () => {}, d: function () {} }; }
+configure({ e: () => {}, f: function () {} });
+",
+    )]);
+    assert_eq!(got, ["dep", "factory", "inside"]);
+}
+
+/// A resolver map's function is one callable, not one for the literal and
+/// one for the framework.
+#[test]
+fn a_registered_member_is_minted_once() {
+    let doc = graph(
+        &[
+            (
+                "package.json",
+                r#"{"dependencies": {"@apollo/server": "4"}}"#,
+            ),
+            (
+                "a.js",
+                "import { ApolloServer } from '@apollo/server';
+function find() {}
+const resolvers = { Query: { users: () => find() } };
+new ApolloServer({ typeDefs, resolvers });
+",
+            ),
+        ],
+        &[],
+    );
+    let to_find = doc["edges"].as_array().unwrap().iter().filter(|e| {
+        doc["callables"][e["dst"].as_str().unwrap()]["simple_name"] == "find"
+    });
+    assert_eq!(to_find.count(), 1, "{doc:#}");
+}
+
+#[test]
+fn a_same_named_method_is_not_a_target_of_another_object() {
+    let got = edges(&[(
+        "a.js",
+        "const one = { run: () => {} };
+const two = { run: () => {} };
+class Three { run() {} }
+function t() { one.run(); }
+",
+    )]);
+    assert_eq!(from(&got, "t"), ["one.run high"]);
+}
+
+#[test]
+fn destructuring_this_binds_the_member() {
+    let got = edges(&[(
+        "a.js",
+        "class A { run() {} }
+class C {
+  a = new A();
+  go() { const { load, save: s } = this; load(); s(); }
+  run2() { this.a.run(); }
+  load() {}
+  save() {}
+}
+class Other { load() {} save() {} run() {} }
+",
+    )]);
+    has(
+        &got,
+        &[
+            "C.go -> C.load high",
+            "C.go -> C.save high",
+            "C.run2 -> A.run high",
+        ],
+    );
+}
+
+#[test]
+fn members_of_an_object_in_use_are_low_findings() {
+    let got = dead(&[(
+        "a.js",
+        "function used() {}
+export const api = { orphan: () => {}, called: () => {} };
+export function t() { api.called(); }
+const options = { hook: () => { used(); } };
+register(options);
+export default { data: () => ({}), created() {} };
+",
+    )]);
+    has(
+        &got,
+        &[
+            "api.orphan medium",
+            "options.hook low",
+            "data low",
+            "created low",
+        ],
+    );
+    // What a handler calls is not dead for the handler being unseen.
+    for live in ["used", "api.called"] {
+        assert!(
+            !got.iter().any(|f| f.split(' ').next() == Some(live)),
+            "{live}: {got:#?}"
+        );
+    }
+}
+
+/// Jest swaps `__mocks__/<package>` in for the package; what ships calls the
+/// package.
+#[test]
+fn a_mock_of_a_package_stands_in_for_it_in_tests_only() {
+    let got = edges(&[
+        ("package.json", r#"{"dependencies": {"some-store": "1"}}"#),
+        (
+            "__mocks__/some-store.ts",
+            "const Store = { connect: () => {} };
+export function track() {}
+export default Store;
+",
+        ),
+        (
+            "src/p.ts",
+            "import Store, { track } from 'some-store';
+export function ships() { Store.connect(); track(); }
+",
+        ),
+        (
+            "tests/p.test.ts",
+            "import Store, { track } from 'some-store';
+function check() { Store.connect(); track(); }
+",
+        ),
+    ]);
+    has(
+        &got,
+        &["check -> Store.connect high", "check -> track high"],
+    );
+    assert_eq!(from(&got, "ships"), Vec::<&str>::new());
+}

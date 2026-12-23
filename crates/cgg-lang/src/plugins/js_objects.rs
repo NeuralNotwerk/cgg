@@ -4,9 +4,11 @@
 //!
 //! Read are the object a top-level `const`/`let`/`var` holds, the one the
 //! module exports (`module.exports = {…}`, `export default {…}`) and an
-//! `exports.api = {…}`, with the object literals nested in the first and the
-//! last. An object written in a function, passed to a call or held in an
-//! array is a value like any other and is left alone.
+//! `exports.api = {…}`, with the object literals nested in them. Of what is
+//! nested in the module's export only the names and objects are read, not the
+//! functions: it is as often a framework's options (`methods`, `computed`).
+//! An object written in a function, passed to a call or held in an array is a
+//! value like any other and is left alone.
 
 use std::collections::{HashMap, HashSet};
 

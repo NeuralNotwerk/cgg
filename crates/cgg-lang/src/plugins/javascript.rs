@@ -2234,9 +2234,20 @@ impl<'a> JsWalker<'a> {
                                 names.push(self.text(prop).to_string());
                             }
                             "pair_pattern" => {
-                                if let Some(v) = prop.child_by_field_name("value") {
-                                    names.push(self.text(v).to_string());
-                                }
+                                let Some(v) = prop.child_by_field_name("value") else {
+                                    continue;
+                                };
+                                let local = self.text(v);
+                                // `{ save: store }`: as an ES import
+                                // writes it.
+                                let key = prop.child_by_field_name("key").filter(|k| {
+                                    k.kind() == "property_identifier"
+                                        && v.kind() == "identifier"
+                                });
+                                names.push(match key {
+                                    Some(k) => format!("{} as {local}", self.text(k)),
+                                    None => local.to_string(),
+                                });
                             }
                             _ => {}
                         }
