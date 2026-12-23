@@ -940,6 +940,17 @@ impl FileHeads {
                         h.jvm_roots.insert(root.to_string());
                     }
                 }
+                // A property of another file carries its type's path here
+                // (`kotlin_scope::settle_kotlin_names`).
+                if lang == "kotlin" {
+                    h.jvm_roots.extend(
+                        facts
+                            .module_types
+                            .iter()
+                            .filter_map(|m| m.type_name.split_once('.'))
+                            .map(|(root, _)| root.to_string()),
+                    );
+                }
                 for imp in imports {
                     let path = imp.path.trim();
                     if let Some(root) = path.split('.').next() {
@@ -1064,12 +1075,12 @@ impl FileHeads {
                     if imp.kind != "import" {
                         continue;
                     }
-                    for (local, full) in scala_import_bindings(path) {
+                    if let Some((local, full)) = scala_import_binding(imp) {
                         // A relative import (`import util.X` inside `a.b`)
                         // whose head names some declared package segment
                         // may be the tree's: kept.
                         let head = full.split('.').next().unwrap_or("");
-                        let pkg = jvm_package_of(&full);
+                        let pkg = jvm_package_of(full);
                         let module_binding = !full
                             .rsplit('.')
                             .next()
@@ -1077,8 +1088,8 @@ impl FileHeads {
                         let external = !vocab.jvm_workspace(pkg)
                             && !vocab.jvm_segments.contains(head)
                             && !vocab.scala_owners.contains(head);
-                        let module = if module_binding { full.as_str() } else { pkg };
-                        bind(&local, module, external, module_binding);
+                        let module = if module_binding { full } else { pkg };
+                        bind(local, module, external, module_binding);
                     }
                 }
             }
@@ -1590,59 +1601,19 @@ fn jvm_package_of(path: &str) -> &str {
     }
 }
 
-/// The names a Scala import binds, as `(local name, imported path)`:
-/// `a.b.C` binds `C`; `a.b.{C, D => E}` binds `C` and `E` (as `a.b.D`);
-/// a wildcard (`a.b._`, `a.b.*`, `{_}`) and a hiding selector (`D => _`)
-/// bind nothing by name. The plugin keeps the import's text with its
-/// whitespace removed.
-pub(crate) fn scala_import_bindings(path: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    // `import a.b, c.d`: several imports in one clause.
-    for clause in split_top_commas(path) {
-        let clause = clause.trim();
-        if let Some((prefix, sel)) = clause.split_once(".{") {
-            for item in sel.trim_end_matches('}').split(',') {
-                let item = item.trim();
-                match item.split_once("=>") {
-                    Some((_, to)) if to.trim() == "_" => {}
-                    Some((from, to)) => out.push((
-                        to.trim().to_string(),
-                        format!("{prefix}.{}", from.trim()),
-                    )),
-                    None if item == "_" || item == "*" || item.is_empty() => {}
-                    None => out.push((item.to_string(), format!("{prefix}.{item}"))),
-                }
-            }
-            continue;
-        }
-        if clause.ends_with("._") || clause.ends_with(".*") {
-            continue;
-        }
-        if let Some((_, last)) = clause.rsplit_once('.') {
-            out.push((last.to_string(), clause.to_string()));
-        }
-    }
-    out.retain(|(l, p)| is_ident(l) && p.split('.').all(is_ident));
-    out
-}
-
-/// `s` split at the commas outside every `{…}`.
-pub(crate) fn split_top_commas(s: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let (mut depth, mut start) = (0i32, 0usize);
-    for (i, c) in s.char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => depth -= 1,
-            ',' if depth == 0 => {
-                out.push(&s[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    out.push(&s[start..]);
-    out
+/// The name a Scala import binds, as `(local name, imported path)`: `a.b.C`
+/// binds `C`, `a.b.D` renamed `E` binds `E`; a wildcard (`a.b._`, `a.b.*`)
+/// binds none by name.
+fn scala_import_binding(imp: &cgg_core::ImportRecord) -> Option<(&str, &str)> {
+    let path = imp.path.trim();
+    let (_, last) = path.rsplit_once('.')?;
+    let local = if imp.alias.is_empty() {
+        last
+    } else {
+        imp.alias.as_str()
+    };
+    (last != "_" && is_ident(local) && path.split('.').all(is_ident))
+        .then_some((local, path))
 }
 
 /// The name a Go import binds when it has no alias: the package name,
@@ -1975,27 +1946,23 @@ mod tests {
     }
 
     #[test]
-    fn scala_import_bindings_follow_selectors() {
-        let b = |p: &str| scala_import_bindings(p);
-        assert_eq!(
-            b("org.apache.X"),
-            vec![("X".to_string(), "org.apache.X".to_string())]
-        );
-        assert_eq!(
-            b("a.b.{C,D=>E,F=>_,_}"),
-            vec![
-                ("C".to_string(), "a.b.C".to_string()),
-                ("E".to_string(), "a.b.D".to_string()),
-            ]
-        );
-        assert!(b("a.b._").is_empty());
-        assert_eq!(
-            b("scala.collection.mutable"),
-            vec![(
-                "mutable".to_string(),
-                "scala.collection.mutable".to_string()
-            )]
-        );
+    fn a_scala_import_binds_its_alias_or_last_segment() {
+        let b = |path: &str, alias: &str| {
+            let imp = cgg_core::ImportRecord {
+                scope: None,
+                kind: "import".into(),
+                path: path.into(),
+                alias: alias.into(),
+                site_line: 1,
+                site_byte: 0,
+            };
+            scala_import_binding(&imp).map(|(l, p)| (l.to_string(), p.to_string()))
+        };
+        let pair = |l: &str, p: &str| Some((l.to_string(), p.to_string()));
+        assert_eq!(b("org.apache.X", ""), pair("X", "org.apache.X"));
+        assert_eq!(b("a.b.D", "E"), pair("E", "a.b.D"));
+        assert_eq!(b("a.b._", ""), None);
+        assert_eq!(b("a.b.*", ""), None);
     }
 
     #[test]

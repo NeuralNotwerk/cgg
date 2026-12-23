@@ -1377,6 +1377,23 @@ pub(crate) fn discover_with(
             }
         }
 
+        // A Kotlin operator is called by syntax: a use whose receiver has
+        // no known type draws no edge.
+        if lang == "kotlin"
+            && !node.synthetic
+            && crate::kotlin_operators::is_operator(&node.signature_hint)
+        {
+            set.push(
+                graph,
+                *id,
+                RootKind::LifecycleCallback,
+                "kotlin:operator",
+                "an `operator fun`, called by syntax".to_string(),
+                &mut seen,
+            );
+            continue;
+        }
+
         // Runtime-invoked lifecycle and conventional names.
         let lifecycle = LIFECYCLE
             .iter()
@@ -1391,6 +1408,8 @@ pub(crate) fn discover_with(
                 .signature_hint
                 .split_whitespace()
                 .any(|w| w == "static");
+        // The garbage collector runs a finalizer (`~Type()`).
+        let finalizer = lang == "csharp" && node.kind == CallableKind::Destructor;
         // A JSP page's body (`cgg_lang::jsp`): the servlet container runs
         // it for a request, and its `_jspService_N` continuations with it.
         let jsp_page = lang == "java"
@@ -1431,6 +1450,7 @@ pub(crate) fn discover_with(
             || contract
             || jinja_template
             || static_ctor
+            || finalizer
             || jsp_page
             || razor_view
             || haml_view

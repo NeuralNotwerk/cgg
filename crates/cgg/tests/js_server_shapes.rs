@@ -236,12 +236,12 @@ fn route_objects_and_controller_tuples() {
     );
     let e = entries(tmp.path());
     assert!(
-        has(&e, "network::hapi::route(\"/users\")", "listUsers"),
+        has(&e, "network::hapi::route(\"GET /users\")", "listUsers"),
         "{e:?}"
     );
     assert!(
         e.iter()
-            .any(|(n, _)| n == "network::hapi::route(\"/items/{id}\")"),
+            .any(|(n, _)| n == "network::hapi::route(\"GET /items/{id}\")"),
         "{e:?}"
     );
     assert!(
@@ -254,7 +254,7 @@ fn route_objects_and_controller_tuples() {
     );
     assert!(
         e.iter()
-            .any(|(n, _)| n == "network::fastify::route(\"/user\")"),
+            .any(|(n, _)| n == "network::fastify::route(\"POST /user\")"),
         "{e:?}"
     );
     assert!(

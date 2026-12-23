@@ -338,3 +338,38 @@ pub(crate) fn scoped_by_module(attributes: &[String]) -> bool {
         .iter()
         .any(|a| a == "macro" || a.starts_with("macro:"))
 }
+
+/// Write `use common::f;` through a dependency renamed in `Cargo.toml`
+/// (`common = { package = "nkb-common" }`, which the plugin records as `use
+/// nkb_common as common`) under the name of the crate it is, when that is a
+/// crate of the tree: every later pass looks a path up by the crate's own
+/// name.
+pub fn settle_renamed_crates(all_facts: &mut [FileFacts]) {
+    let roots: std::collections::HashSet<String> = all_facts
+        .iter()
+        .flat_map(|f| &f.imports)
+        .filter(|i| i.kind == "crate-root")
+        .map(|i| i.path.clone())
+        .collect();
+    for f in all_facts.iter_mut().filter(|f| f.language == "rust") {
+        let renamed: Vec<(String, String)> = f
+            .imports
+            .iter()
+            .filter(|i| i.kind == "use" && !i.alias.is_empty() && i.alias != i.path)
+            .filter(|i| roots.contains(&i.path))
+            .map(|i| (i.alias.clone(), i.path.clone()))
+            .collect();
+        if renamed.is_empty() {
+            continue;
+        }
+        for i in &mut f.imports {
+            if matches!(i.kind.as_str(), "use" | "pub-use")
+                && let Some((head, rest)) =
+                    i.path.trim_start_matches("::").split_once("::")
+                && let Some((_, package)) = renamed.iter().find(|(a, _)| a == head)
+            {
+                i.path = format!("{package}::{rest}");
+            }
+        }
+    }
+}

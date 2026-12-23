@@ -783,6 +783,14 @@ pub fn full_routes(
                 }
                 None => return None,
             };
+            // `route("GET /x")` (Go 1.22, a JS route object): the prefix
+            // goes in front of the path.
+            let (method, path) = match path.split_once(' ') {
+                Some((m, p)) if p.starts_with('/') && method_word(m) == Some(m) => {
+                    (Some(m), p)
+                }
+                _ => (None, path),
+            };
             if !HTTP_ROUTE_VERBS
                 .contains(&verb.rsplit('.').next()?.to_ascii_lowercase().as_str())
             {
@@ -852,6 +860,9 @@ pub fn full_routes(
             }
             if !full.starts_with('/') {
                 full.insert(0, '/');
+            }
+            if let Some(m) = method {
+                full = format!("{m} {full}");
             }
             Some(format!("{verb}(\"{full}\")"))
         })

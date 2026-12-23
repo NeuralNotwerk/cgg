@@ -121,8 +121,10 @@ impl LanguagePlugin for CSharpPlugin {
             Some((t, s)) => (t, s.as_slice()),
             None => (tree, source),
         };
+        let razor_bases = super::markup::component_bases(path, source, ctx.tree_files());
         let mut w = Walker {
             ctx: *ctx,
+            razor_bases,
             source,
             facts: &mut facts,
             scope: Vec::new(),
@@ -161,6 +163,18 @@ impl LanguagePlugin for CSharpPlugin {
     }
 }
 
+/// The kind of a [`cgg_core::ViewRef`] naming the method a Unity call
+/// finds by name; `detail` is `own` for one of the calling behaviour and
+/// `sent` for a message any behaviour may answer.
+pub const UNITY_MESSAGE_KIND: &str = "unity-message";
+
+/// `IDisposable`, `Foo.IBar<T>`: named as .NET names interfaces.
+fn is_interface_name(base: &str) -> bool {
+    let bare = base.split('<').next().unwrap_or(base);
+    let mut c = bare.rsplit('.').next().unwrap_or(bare).chars();
+    c.next() == Some('I') && c.next().is_some_and(char::is_uppercase)
+}
+
 #[derive(Clone, Debug)]
 enum Scope {
     Namespace(String),
@@ -186,11 +200,92 @@ struct Walker<'a> {
     bases: Vec<Vec<String>>,
     /// The file's C# 14 extension blocks, by where each starts.
     extensions: &'a [ExtensionBlock],
+    /// The component whose `.razor` file this is the code-behind of, and
+    /// the bases that file gives it.
+    razor_bases: Option<(String, Vec<String>)>,
 }
 
 impl<'a> Walker<'a> {
     fn text(&self, n: Node) -> &str {
         n.utf8_text(self.source).unwrap_or("")
+    }
+
+    /// The attributes of a class a framework rule reads for the member
+    /// they name (`rules::class_attributes_read`).
+    fn record_class_attributes(&mut self, node: Node, name: &str) {
+        let read = cgg_core::frameworks::rules::class_attributes_read("csharp");
+        let attributes: Vec<String> = super::attrs::collect(node, self.source)
+            .into_iter()
+            .filter(|a| read.iter().any(|r| a.contains(r)))
+            .collect();
+        if !attributes.is_empty() {
+            self.facts
+                .attributed_containers
+                .push(cgg_core::AttributedContainer {
+                    start_byte: node.start_byte() as u32,
+                    end_byte: node.end_byte() as u32,
+                    attributes,
+                    owner: name.to_string(),
+                });
+        }
+    }
+
+    /// `Invoke("Tick", 1f)`, `StartCoroutine(nameof(Fade))`,
+    /// `other.SendMessage("Hit")` in a file importing Unity: the engine
+    /// looks the method up by that name
+    /// (`cgg_resolve::frameworks::dotnet::unity_message_edges`).
+    fn record_unity_message(&mut self, node: Node) {
+        let Some(f) = node.child_by_field_name("function") else {
+            return;
+        };
+        let callee = self.text(f);
+        let (receiver, verb) = callee.rsplit_once('.').unwrap_or(("", callee));
+        let own = match verb {
+            "Invoke" | "InvokeRepeating" | "StartCoroutine" => true,
+            "SendMessage" | "SendMessageUpwards" | "BroadcastMessage" => false,
+            _ => return,
+        };
+        let receiver = receiver.trim_end_matches('?');
+        if own && !matches!(receiver, "" | "this" | "base")
+            || !self
+                .facts
+                .imports
+                .iter()
+                .any(|i| i.path == "UnityEngine" || i.path.starts_with("UnityEngine."))
+        {
+            return;
+        }
+        let args: Vec<Node> = node
+            .child_by_field_name("arguments")
+            .map(|a| a.named_children(&mut a.walk()).collect())
+            .unwrap_or_default();
+        // `MonoBehaviour.Invoke(name, time)`; a delegate's `Invoke` takes
+        // what it was declared with.
+        if verb == "Invoke" && args.len() != 2 {
+            return;
+        }
+        let Some(first) = args.first().and_then(|a| a.named_child(0).or(Some(*a))) else {
+            return;
+        };
+        let text = self.text(first).trim();
+        let name = text
+            .strip_prefix("nameof(")
+            .and_then(|t| t.strip_suffix(')'))
+            .map(|t| t.rsplit('.').next().unwrap_or(t))
+            .or_else(|| text.strip_prefix('"').and_then(|t| t.strip_suffix('"')))
+            .unwrap_or("")
+            .trim();
+        if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            return;
+        }
+        let name = name.to_string();
+        self.facts.view_refs.push(cgg_core::ViewRef {
+            kind: UNITY_MESSAGE_KIND.into(),
+            name,
+            site_line: (node.start_position().row as u32) + 1,
+            site_byte: node.start_byte() as u32,
+            detail: if own { "own" } else { "sent" }.into(),
+        });
     }
 
     /// `View()`, `View("Name", model)`, `PartialView(…)` in an MVC
@@ -363,7 +458,16 @@ impl<'a> Walker<'a> {
                 // A primary constructor passes arguments to the base's
                 // (`class X() : Executor<T>("id")`); they are not part of
                 // the type, and read as written the class lost its base.
-                let bases = super::attrs::base_types_with_ctor_args(node, self.source);
+                let mut bases =
+                    super::attrs::base_types_with_ctor_args(node, self.source);
+                if let Some((component, given)) = &self.razor_bases
+                    && *component == name
+                    && !self.scope.iter().any(|s| matches!(s, Scope::Type(_)))
+                    && bases.iter().all(|b| is_interface_name(b))
+                {
+                    bases.extend(given.iter().cloned());
+                }
+                self.record_class_attributes(node, &name);
                 if !name.is_empty() {
                     // Every type, bodiless ones included: see the Java
                     // plugin. A chain that finds nothing then proves the
@@ -620,6 +724,7 @@ impl<'a> Walker<'a> {
             }
             "invocation_expression" => {
                 self.record_mvc_view(node);
+                self.record_unity_message(node);
                 if let Some(r) = self.ref_from_invoke(node) {
                     // Shape B: `app.MapGet("/x", Handler)` — the minimal
                     // API's whole routing surface lives in argument

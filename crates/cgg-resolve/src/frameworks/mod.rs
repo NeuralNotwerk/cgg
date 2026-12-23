@@ -32,6 +32,7 @@ pub mod channels;
 pub mod csharp_di;
 pub mod cypress;
 pub mod deploy;
+pub mod dotnet;
 mod go_types;
 pub mod graphql;
 pub mod haml;
@@ -192,6 +193,10 @@ pub fn detect_with_templates(
         .iter()
         .any(|r| r.language == "go" && !r.interfaces.is_empty())
         .then(|| crate::go_iface::GoMethodSets::build(graph, facts));
+    let cs_scope = active
+        .iter()
+        .any(|r| r.language == "csharp")
+        .then(|| dotnet::CsScope::build(facts));
     let mut entries: Vec<FrameworkEntry> = active
         .par_iter()
         .flat_map_iter(|rule| {
@@ -211,8 +216,12 @@ pub fn detect_with_templates(
                     &in_tree_imports,
                     &mock_names,
                     &decl_clients,
+                    cs_scope.as_ref(),
                     &mut entries,
                 );
+                if let Some(scope) = &cs_scope {
+                    dotnet::match_test_classes(graph, scope, rule, &mut entries);
+                }
                 if rules::attributes_need_module_container(&rule.id, &rule.language) {
                     keep_in_gating_modules(graph, facts, rule, &mut entries);
                 }
@@ -224,15 +233,29 @@ pub fn detect_with_templates(
                     facts,
                     bases,
                     rule,
+                    &|base, at| {
+                        accepts_base(rule, &evidence, &in_tree_imports, base, at)
+                            && !is_the_trees(cs_scope.as_ref(), rule, at, base)
+                            && bases.pattern_admits(rule, base)
+                    },
                     &evidence,
-                    &in_tree_imports,
                     &mut entries,
                 );
                 jvm::match_host_constructed(
                     graph,
                     bases,
                     rule,
-                    &|base, at| accepts_base(rule, &evidence, &in_tree_imports, base, at),
+                    &|base, at| {
+                        accepts_base(rule, &evidence, &in_tree_imports, base, at)
+                            && !is_the_trees(cs_scope.as_ref(), rule, at, base)
+                    },
+                    &mut entries,
+                );
+                dotnet::match_outside_overrides(
+                    graph,
+                    bases,
+                    rule,
+                    &evidence,
                     &mut entries,
                 );
                 if let Some(embeds) = &go_embeds {
@@ -308,11 +331,15 @@ pub fn detect_with_templates(
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-markup");
-                match_markup_bindings(graph, facts, rule, &mut entries);
+                match_markup_bindings(graph, facts, names, rule, &mut entries);
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-file-routes");
                 match_file_routes(graph, facts, rule, &mut entries);
+            }
+            {
+                let _s = cgg_core::profile::span("frameworks::match-object-members");
+                match_object_members(graph, facts, rule, &evidence, &mut entries);
             }
             entries.into_iter()
         })
@@ -571,6 +598,21 @@ impl Detection {
             // that can match a path is a cut of that path at a separator,
             // so the candidates are a map lookup per cut instead.
             let mut import_hits: HashSet<usize> = HashSet::new();
+            // A C# base written with its namespace names the framework with
+            // no `using`, as the base a `.razor` file gives its code-behind
+            // does (`cgg_lang::plugins::markup`).
+            if f.language == "csharp" {
+                for b in f.classes.iter().flat_map(|c| &c.base_types) {
+                    let b = b.split(['<', '(']).next().unwrap_or(b);
+                    for key in prefix_keys(b).filter(|k| k.len() < b.len()) {
+                        if let Some(ids) =
+                            prefix_index.get(&("csharp", Cow::Borrowed(key)))
+                        {
+                            import_hits.extend(ids.iter().copied());
+                        }
+                    }
+                }
+            }
             for imp in &f.imports {
                 let raw = imp.path.trim().trim_matches(|c| c == '"' || c == '\'');
                 // An import of the tree's own module is not a framework,
@@ -592,8 +634,13 @@ impl Detection {
                     }
                 }
                 let folded = import_folded(&f.language, raw);
+                let excluded = |i: &usize| {
+                    rules::detect_excludes(&all[*i].id, &all[*i].language)
+                        .iter()
+                        .any(|p| import_covers(&f.language, raw, p))
+                };
                 if let Some(package) = registry_package(&f.language, raw) {
-                    for key in prefix_keys(package) {
+                    for key in prefix_keys(&package) {
                         if let Some(ids) =
                             prefix_index.get(&(f.language.as_str(), Cow::Borrowed(key)))
                         {
@@ -608,7 +655,8 @@ impl Detection {
                         prefix_index.get(&(f.language.as_str(), Cow::Borrowed(key)))
                     {
                         import_hits.extend(ids.iter().copied().filter(|i| {
-                            !in_tree || own_vocabulary.defines(head, &all[*i])
+                            (!in_tree || own_vocabulary.defines(head, &all[*i]))
+                                && !excluded(i)
                         }));
                     }
                 }
@@ -1885,22 +1933,61 @@ fn cut_at_scheme(language: &str, path: &str, key: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(':'))
 }
 
-/// The package a JS/TS specifier names through a registry scheme:
-/// `express@4` of Deno's `npm:express@4`, `@hono/hono` of
-/// `jsr:@hono/hono`.
-fn registry_package<'a>(language: &str, path: &'a str) -> Option<&'a str> {
+/// Module CDNs, by what precedes the package in their URLs.
+const MODULE_CDNS: &[&str] = &[
+    "https://deno.land/x/",
+    "https://esm.sh/",
+    "https://esm.run/",
+    "https://unpkg.com/",
+    "https://cdn.skypack.dev/",
+    "https://cdn.jsdelivr.net/npm/",
+    "https://jsr.io/",
+];
+
+/// The package a JS/TS specifier names through a registry scheme or a
+/// module CDN: `express@4` of Deno's `npm:express@4`, `@hono/hono` of
+/// `jsr:@hono/hono`, `hono@v3/mod.ts` of `https://deno.land/x/hono@v3/mod.ts`
+/// and `https://esm.sh/hono@v3/mod.ts`. Deno's older standard-library URLs
+/// (`https://deno.land/std@0.200.0/http/server.ts`) are its JSR packages
+/// (`@std/http/server.ts`).
+fn registry_package<'a>(language: &str, path: &'a str) -> Option<Cow<'a, str>> {
     twin_language(language)?;
-    let rest = path
+    if let Some(rest) = path
         .strip_prefix("npm:")
-        .or_else(|| path.strip_prefix("jsr:"))?;
-    Some(rest.trim_start_matches('/')).filter(|r| !r.is_empty())
+        .or_else(|| path.strip_prefix("jsr:"))
+    {
+        let rest = rest.trim_start_matches('/');
+        return (!rest.is_empty()).then_some(Cow::Borrowed(rest));
+    }
+    if let Some(rest) = path.strip_prefix("https://deno.land/std") {
+        // `/http/server.ts`, or `@0.200.0/http/server.ts`.
+        let (version, module) = rest.split_once('/')?;
+        return (version.is_empty() || version.starts_with('@'))
+            .then(|| Cow::Owned(format!("@std/{module}")));
+    }
+    let rest = MODULE_CDNS.iter().find_map(|c| path.strip_prefix(c))?;
+    // esm.sh pins its build (`v135/`, `stable/`) and marks externals (`*`)
+    // before the package.
+    let rest = match rest.split_once('/') {
+        Some((pin, r))
+            if pin == "stable"
+                || pin.strip_prefix('v').is_some_and(|n| {
+                    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+                }) =>
+        {
+            r
+        }
+        _ => rest,
+    };
+    let rest = rest.trim_start_matches('*');
+    (!rest.is_empty()).then_some(Cow::Borrowed(rest))
 }
 
 /// [`import_matches`] by `language`'s own rules ([`import_folded`],
 /// [`cut_at_scheme`], [`registry_package`]), as the prefix index reads imports.
 fn import_covers(language: &str, path: &str, prefix: &str) -> bool {
     let p = path.trim().trim_matches(|c| c == '"' || c == '\'');
-    registry_package(language, p).is_some_and(|q| import_matches(q, prefix))
+    registry_package(language, p).is_some_and(|q| import_matches(&q, prefix))
         || !cut_at_scheme(language, p, prefix)
             && import_matches(
                 &import_folded(language, p),
@@ -2227,11 +2314,17 @@ fn match_attributes(
     imports: &InTreeImports,
     mock_names: &HashMap<FileId, Vec<String>>,
     clients: &DeclarativeClients,
+    cs_scope: Option<&dotnet::CsScope<'_>>,
     out: &mut Vec<FrameworkEntry>,
 ) {
     if rule.attributes.is_empty() {
         return;
     }
+    let cs_scope = cs_scope.filter(|_| rule.language == "csharp");
+    let gated: Vec<String> = rules::gated_attributes(&rule.id, &rule.language)
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
     // Attributes that make a test case only in a test file or a class
     // deriving the rule's base (Spock's `string-named`).
     let need_test_class = rules::attributes_need_test_class(&rule.id, &rule.language);
@@ -2356,9 +2449,36 @@ fn match_attributes(
             if mocks.is_some_and(|m| is_mock_decorator(m, key)) {
                 continue;
             }
-            if !matches_ci_or_pattern(&rule.attributes, key)
-                && !matches_ci_or_pattern(&rule.attributes, verb)
-            {
+            let listed = matches_ci_or_pattern(&rule.attributes, key)
+                || matches_ci_or_pattern(&rule.attributes, verb);
+            if !listed && gated.is_empty() {
+                continue;
+            }
+            if let Some(scope) = cs_scope {
+                let names = |n: &str| {
+                    matches_ci_or_pattern(&rule.attributes, n)
+                        || matches_ci_or_pattern(&gated, n)
+                };
+                let counts = match scope.attribute(rule, node, verb, &names) {
+                    dotnet::Attribute::Own => false,
+                    dotnet::Attribute::Derived => true,
+                    dotnet::Attribute::Outside => {
+                        listed
+                            || names(verb)
+                                && (evidence.file_carries(
+                                    &rule.id,
+                                    &rule.language,
+                                    node.file,
+                                ) || rule
+                                    .detect
+                                    .iter()
+                                    .any(|p| import_covers(&rule.language, key, p)))
+                    }
+                };
+                if !counts {
+                    continue;
+                }
+            } else if !listed {
                 continue;
             }
             // A PHP docblock annotation is recorded by its class's full
@@ -3169,7 +3289,7 @@ fn match_file_routes(
             let parent = parents.join("/");
             let beside = router.dirs.iter().any(|(dir, _)| {
                 let prefix = if parent.is_empty() {
-                    format!("{dir}/")
+                    format!("/{dir}/")
                 } else {
                     format!("/{parent}/{dir}/")
                 };
@@ -3180,6 +3300,8 @@ fn match_file_routes(
                         format!("/{p}")
                     };
                     p.contains(&prefix)
+                        || (router.flat_routes
+                            && p.contains(&format!("{}.", prefix.trim_end_matches('/'))))
                 })
             });
             if beside {
@@ -3189,16 +3311,46 @@ fn match_file_routes(
         let Some((exports, route)) = found else {
             continue;
         };
-        // The default export's local name, from the file's export records.
-        let default_local: Option<&str> = f
-            .imports
-            .iter()
-            .filter(|i| i.kind == "local-export")
-            .flat_map(|i| i.alias.split(','))
-            .find_map(|s| {
-                let (local, exported) = s.split_once(" as ")?;
-                (exported.trim() == "default").then(|| local.trim())
-            });
+        // The methods of an object the framework posts to by name
+        // (SvelteKit's `actions`): `default` at the route itself.
+        for (_, var) in router.action_objects.iter().filter(|(st, _)| *st == stem) {
+            let key = format!("={var}");
+            for v in &f.view_refs {
+                if v.kind != cgg_lang::OBJECT_MEMBER_KIND
+                    || object_levels(&v.detail).first().map(|(k, _)| *k)
+                        != Some(key.as_str())
+                {
+                    continue;
+                }
+                let ids = by_file.get(&(f.file, v.name.as_str()));
+                for id in ids.into_iter().flatten() {
+                    let Some(c) = graph
+                        .callables
+                        .get(id)
+                        .filter(|c| c.start_byte == v.site_byte)
+                    else {
+                        continue;
+                    };
+                    out.push(FrameworkEntry {
+                        framework: rule.id.clone(),
+                        kind: rule.kind,
+                        shape: EntryShape::ModulePath,
+                        route: if v.name == "default" {
+                            format!("POST {route}")
+                        } else {
+                            format!("POST {route}?/{}", v.name)
+                        },
+                        target: *id,
+                        target_name: c.qualified_name.clone(),
+                        evidence: format!("{path} exports `{var}`"),
+                        file: c.file,
+                        site_line: c.start_line,
+                        node: rule.node,
+                    });
+                }
+            }
+        }
+        let default_local = default_export_name(f);
         for export in exports.iter() {
             let name = if *export == "default" {
                 match default_local {
@@ -3219,12 +3371,13 @@ fn match_file_routes(
                     framework: rule.id.clone(),
                     kind: rule.kind,
                     shape: EntryShape::ModulePath,
-                    route: if route == "/"
-                        && *export != "default"
-                        && !matches!(stem, "middleware" | "proxy")
+                    // A SvelteKit parameter matcher is no route either.
+                    route: if *export == "match"
+                        || NEXT_LIKE_METHOD.contains(export)
+                        || route == "/"
+                            && *export != "default"
+                            && !matches!(stem, "middleware" | "proxy")
                     {
-                        format!("{export} /")
-                    } else if NEXT_LIKE_METHOD.contains(export) {
                         format!("{export} {route}")
                     } else {
                         route.clone()
@@ -3239,6 +3392,108 @@ fn match_file_routes(
             }
         }
     }
+}
+
+/// The objects around an object-literal method
+/// (`cgg_lang::OBJECT_MEMBER_KIND`), innermost first: the key each is the
+/// value of, and its own keys.
+fn object_levels(detail: &str) -> Vec<(&str, Vec<&str>)> {
+    detail
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(key, keys)| (key, keys.split(',').collect()))
+        .collect()
+}
+
+/// Object-literal methods a framework calls by their place in an options
+/// object ([`rules::OBJECT_MEMBERS`]): the members of a Vue component's
+/// `methods`, an Electron menu item's `click`.
+fn match_object_members(
+    graph: &Graph,
+    facts: &[FileFacts],
+    rule: &FrameworkRule,
+    evidence: &Detection,
+    out: &mut Vec<FrameworkEntry>,
+) {
+    let tables: Vec<&rules::ObjectMembers> = rules::OBJECT_MEMBERS
+        .iter()
+        // A file router reads its own (`FileRouter::action_objects`).
+        .filter(|m| m.id == rule.id && !m.sections.iter().any(|s| s.starts_with('=')))
+        .collect();
+    if tables.is_empty() {
+        return;
+    }
+    let mut wanted: BTreeMap<(FileId, u32), String> = BTreeMap::new();
+    for f in facts.iter().filter(|f| f.language == rule.language) {
+        let carries = evidence.file_carries(&rule.id, &rule.language, f.file);
+        for v in &f.view_refs {
+            if v.kind != cgg_lang::OBJECT_MEMBER_KIND {
+                continue;
+            }
+            let levels = object_levels(&v.detail);
+            let hit = tables.iter().find_map(|m| {
+                if !m.members.is_empty() && !m.members.contains(&v.name.as_str()) {
+                    return None;
+                }
+                // The options object, and the key in it that led here.
+                let (options, key) = if m.sections.is_empty() {
+                    (levels.first()?, v.name.as_str())
+                } else {
+                    let at = levels
+                        .iter()
+                        .take(2)
+                        .position(|(k, _)| m.sections.contains(k))?;
+                    (levels.get(at + 1)?, levels[at].0)
+                };
+                let placed = options.1.iter().any(|k| *k != key && m.beside.contains(k));
+                (placed || (m.evidence_suffices && carries)).then_some(key)
+            });
+            if let Some(key) = hit {
+                let evidence = if key == v.name {
+                    format!("`{key}` of an options object")
+                } else {
+                    format!("`{}` under `{key}` of an options object", v.name)
+                };
+                wanted.insert((f.file, v.site_byte), evidence);
+            }
+        }
+    }
+    if wanted.is_empty() {
+        return;
+    }
+    for (id, node) in &graph.callables {
+        if node.synthetic || node.language != rule.language {
+            continue;
+        }
+        let Some(evidence) = wanted.get(&(node.file, node.start_byte)) else {
+            continue;
+        };
+        out.push(FrameworkEntry {
+            framework: rule.id.clone(),
+            kind: rule.kind,
+            shape: EntryShape::BaseType,
+            route: String::new(),
+            target: *id,
+            target_name: node.qualified_name.clone(),
+            evidence: evidence.clone(),
+            file: node.file,
+            site_line: node.start_line,
+            node: rule.node,
+        });
+    }
+}
+
+/// The local name of a JS/TS module's default export, from its export
+/// records.
+fn default_export_name(f: &FileFacts) -> Option<&str> {
+    f.imports
+        .iter()
+        .filter(|i| i.kind == "local-export")
+        .flat_map(|i| i.alias.split(','))
+        .find_map(|s| {
+            let (local, exported) = s.split_once(" as ")?;
+            (exported.trim() == "default").then(|| local.trim())
+        })
 }
 
 /// Routes a rule's route-less registrations by the file they sit in
@@ -3336,6 +3591,7 @@ const NEXT_LIKE_METHOD: &[&str] =
 fn match_markup_bindings(
     graph: &Graph,
     facts: &[FileFacts],
+    names: &NameIndex,
     rule: &FrameworkRule,
     out: &mut Vec<FrameworkEntry>,
 ) {
@@ -3343,11 +3599,41 @@ fn match_markup_bindings(
     if kinds.is_empty() {
         return;
     }
+    let entry = |id: CallableId,
+                 node: &cgg_core::graph::CallableNode,
+                 b: &cgg_core::MarkupBinding| {
+        FrameworkEntry {
+            framework: rule.id.clone(),
+            kind: rule.kind,
+            shape: EntryShape::Registrar,
+            route: b.event.clone(),
+            target: id,
+            target_name: node.qualified_name.clone(),
+            evidence: format!(
+                "{}=\"{}\" in {} markup line {}",
+                b.event, b.handler, b.kind, b.line
+            ),
+            file: node.file,
+            site_line: node.start_line,
+            node: rule.node,
+        }
+    };
     let mut wanted: HashMap<(FileId, &str), Vec<&cgg_core::MarkupBinding>> =
         HashMap::new();
     for f in facts.iter().filter(|f| f.language == rule.language) {
         for b in &f.markup_bindings {
-            if kinds.contains(&b.kind.as_str()) {
+            if !kinds.contains(&b.kind.as_str()) {
+                continue;
+            }
+            // `Store.save`: a member of the class a field is declared as,
+            // looked up like any handler named by its class.
+            if let Some((class, member)) = b.handler.split_once('.') {
+                if let Some(id) = names.by_owner_method(Some(class), member, f.file)
+                    && let Some(node) = graph.callables.get(&id)
+                {
+                    out.push(entry(id, node, b));
+                }
+            } else {
                 wanted
                     .entry((f.file, b.handler.as_str()))
                     .or_default()
@@ -3366,21 +3652,7 @@ fn match_markup_bindings(
             continue;
         };
         for b in list {
-            out.push(FrameworkEntry {
-                framework: rule.id.clone(),
-                kind: rule.kind,
-                shape: EntryShape::Registrar,
-                route: b.event.clone(),
-                target: *id,
-                target_name: node.qualified_name.clone(),
-                evidence: format!(
-                    "{}=\"{}\" in {} markup line {}",
-                    b.event, b.handler, b.kind, b.line
-                ),
-                file: node.file,
-                site_line: node.start_line,
-                node: rule.node,
-            });
+            out.push(entry(*id, node, b));
         }
     }
 }
@@ -4847,13 +5119,24 @@ fn accepts_base(
         || evidence.carries_for(rule, at, marker_head(base), imports)
 }
 
+/// Whether a C# base is a type the tree declares, not the framework's of
+/// that name ([`dotnet::CsScope::is_the_trees`]).
+fn is_the_trees(
+    scope: Option<&dotnet::CsScope<'_>>,
+    rule: &FrameworkRule,
+    at: FileId,
+    base: &str,
+) -> bool {
+    rule.language == "csharp" && scope.is_some_and(|s| s.is_the_trees(rule, at, base))
+}
+
 fn match_base_types(
     graph: &Graph,
     facts: &[FileFacts],
     idx: &BaseTypeIndex,
     rule: &FrameworkRule,
+    accept: &dyn Fn(&str, FileId) -> bool,
     evidence: &Detection,
-    imports: &InTreeImports,
     out: &mut Vec<FrameworkEntry>,
 ) {
     if rule.base_types.is_empty() || idx.bases.is_empty() {
@@ -4904,10 +5187,6 @@ fn match_base_types(
         // ObjectListView)`, and only three levels up does anything name
         // Django's `View`. Matching the immediate bases alone sees none
         // of a real application's class-based views.
-        let accept = |base: &str, at: FileId| {
-            accepts_base(rule, evidence, imports, base, at)
-                && idx.pattern_admits(rule, base)
-        };
         let context = crate::names::split_last_segment(&node.qualified_name)
             .map(|(o, _)| o)
             .unwrap_or("");
@@ -4922,7 +5201,7 @@ fn match_base_types(
                     by_owner,
                     &rule.base_types,
                     lexical,
-                    &accept,
+                    accept,
                 )
             });
         let Some(hit) = walk.clone() else {
@@ -5361,6 +5640,14 @@ fn match_methods(
         if !(callable_matches_methods(rule, node) || path_match()) {
             continue;
         }
+        if node.language == "go"
+            && !cgg_core::stdlib::go_result_matches(
+                &node.simple_name,
+                &node.signature_hint,
+            )
+        {
+            continue;
+        }
         if matched_only_with_arguments(rule, node)
             || rules::methods_take_an_argument(&rule.id, &rule.language)
                 .contains(&node.simple_name.as_str())
@@ -5664,7 +5951,12 @@ fn match_member_sources(
                 }) else {
                     continue;
                 };
-                let named = named_members(attr, src.named);
+                let mut named = named_members(attr, src.named);
+                if named.members.is_empty() && named.owner_type.is_some() {
+                    named
+                        .members
+                        .extend(src.type_members.iter().map(|m| (None, m.to_string())));
+                }
                 for (qual, member) in &named.members {
                     let owner = qual
                         .clone()
@@ -5702,30 +5994,38 @@ fn match_member_sources(
         for attr in &node.attributes {
             let key = attribute_key(attr);
             let verb = attribute_verb(attr);
-            let Some(src) = sources.iter().find(|s| {
+            let own_owner = crate::names::owner_from_qn(&node.qualified_name);
+            let mut wanted: Vec<(Option<String>, String)> = Vec::new();
+            // One attribute may name members in two ways (`DynamicData`'s
+            // rows by position, its display name by element).
+            for src in sources.iter().filter(|s| {
                 s.attribute.eq_ignore_ascii_case(key)
                     || s.attribute.eq_ignore_ascii_case(verb)
-            }) else {
-                continue;
-            };
-            let own_owner = crate::names::owner_from_qn(&node.qualified_name);
-            let named = named_members(attr, src.named);
-            let mut wanted: Vec<(Option<String>, String)> = Vec::new();
-            for (qual, member) in &named.members {
-                let owner = qual
-                    .clone()
-                    .or_else(|| named.owner_type.clone())
-                    .or_else(|| own_owner.map(str::to_string));
-                wanted.push((owner, member.clone()));
-            }
-            if named.members.is_empty() {
-                if let Some(t) = &named.owner_type {
-                    for m in src.type_members {
-                        wanted.push((Some(t.clone()), (*m).to_string()));
+            }) {
+                let named = named_members(attr, src.named);
+                for (qual, member) in &named.members {
+                    let owner = qual
+                        .clone()
+                        .or_else(|| {
+                            named
+                                .owner_type
+                                .clone()
+                                .filter(|_| !src.named_on_own_class())
+                        })
+                        .or_else(|| own_owner.map(str::to_string));
+                    wanted.push((owner, member.clone()));
+                }
+                if named.members.is_empty() {
+                    if let Some(t) = &named.owner_type {
+                        for m in src.type_members {
+                            wanted.push((Some(t.clone()), (*m).to_string()));
+                        }
+                    } else if src.default_self {
+                        wanted.push((
+                            own_owner.map(str::to_string),
+                            node.simple_name.clone(),
+                        ));
                     }
-                } else if src.default_self {
-                    wanted
-                        .push((own_owner.map(str::to_string), node.simple_name.clone()));
                 }
             }
             for (owner, member) in wanted {
@@ -6650,7 +6950,10 @@ fn match_registrars(
             } else {
                 r
             };
+            // A `/path` is not such a string but the route of the
+            // registration chained on the call (`r.With(mw).Get("/x", h)`).
             if !r.route.is_empty()
+                && !r.route.starts_with('/')
                 && eq_any_ci(
                     rules::registrars_refuse_routes(&rule.id, &rule.language),
                     verb,
@@ -6664,6 +6967,23 @@ fn match_registrars(
             // route string it names (`on("message")`, never `on("error")`
             // or `on(EVENT)`).
             if !registrar_args_admit(rule, &r.route) {
+                continue;
+            }
+            // Another rule's registrar sharing a harness's verb
+            // (`router.beforeEach`) is no test's.
+            if is_harness
+                && !receiverless
+                && twin_language(&rule.language).is_some()
+                && !cgg_lang::written_as_harness_call(&rule.language, &r.context)
+            {
+                continue;
+            }
+            // An emitter's event the rule's framework does not have.
+            let events = rules::own_events(&rule.id, &rule.language);
+            if !events.is_empty()
+                && matches!(verb, "on" | "once")
+                && !events.contains(&r.route.as_str())
+            {
                 continue;
             }
             // The generic guards a user rule gets (built-in rules opt into
@@ -6762,6 +7082,18 @@ fn match_registrars(
                 && rules::builder_verbs(&rule.id, &rule.language)
                     .iter()
                     .any(|b| b.eq_ignore_ascii_case(verb))
+            {
+                continue;
+            }
+            // `app.Map("/x", Branch)` over an `IApplicationBuilder` builds a
+            // branch of the pipeline: `Branch` serves nothing.
+            if is_value
+                && rule.language == "csharp"
+                && verb == "Map"
+                && index
+                    .by_simple(&r.name, f.file)
+                    .and_then(|id| graph.callables.get(&id))
+                    .is_some_and(|n| n.signature_hint.contains("IApplicationBuilder"))
             {
                 continue;
             }
@@ -6964,15 +7296,46 @@ fn match_registrars(
             // a callable. `new Worker('./jobs/resize.js')` is the only
             // reference to that file anywhere, so without this the
             // entire module reads as dead.
+            let module_exports =
+                rules::registrar_module_exports(&rule.id, &rule.language);
+            let module_path = if module_exports.is_some() && !r.name.starts_with('.') {
+                Cow::Owned(format!("./{}", r.name))
+            } else {
+                Cow::Borrowed(r.name.as_str())
+            };
             if is_string
-                && let Some(target_file) = resolve_module_path(graph, f.file, &r.name)
+                && let Some(target_file) =
+                    resolve_module_path(graph, f.file, &module_path)
             {
+                // The exports the framework names, `default` by its local
+                // name.
+                let called: Option<Vec<&str>> = module_exports.map(|names| {
+                    let default = facts
+                        .iter()
+                        .find(|t| t.file == target_file)
+                        .and_then(default_export_name);
+                    names
+                        .iter()
+                        .filter(|n| **n != "default")
+                        .copied()
+                        .chain(default)
+                        .collect()
+                });
                 let mut any = false;
                 for (id, node) in &graph.callables {
                     if node.file != target_file || node.synthetic {
                         continue;
                     }
-                    if !is_module_surface(node, facts, target_file, called_in_file) {
+                    let entered = match &called {
+                        Some(names) => {
+                            node.simple_name == node.qualified_name
+                                && names.contains(&node.simple_name.as_str())
+                        }
+                        None => {
+                            is_module_surface(node, facts, target_file, called_in_file)
+                        }
+                    };
+                    if !entered {
                         continue;
                     }
                     any = true;
@@ -6980,7 +7343,11 @@ fn match_registrars(
                         framework: rule.id.clone(),
                         kind: rule.kind,
                         shape: EntryShape::ModulePath,
-                        route: format!("{}(\"{}\")", verb, r.name),
+                        route: if called.is_some() && !r.route.is_empty() {
+                            format!("{}(\"{}\")", verb, r.route)
+                        } else {
+                            format!("{}(\"{}\")", verb, r.name)
+                        },
                         target: *id,
                         target_name: node.qualified_name.clone(),
                         evidence: format!(
@@ -7045,9 +7412,22 @@ fn match_registrars(
                     verb,
                 );
             let constructed = rules::constructed_methods(&rule.id, &rule.language);
+            // A resource registrar names its controller by value or by
+            // string (`'PostsController'`, the path before it dropped).
+            let actions = rules::registrar_action_methods(&rule.id, &rule.language, verb);
+            let type_owner = if is_string && !actions.is_empty() {
+                r.name
+                    .rsplit('/')
+                    .next()
+                    .filter(|n| n.starts_with(|c: char| c.is_ascii_uppercase()))
+                    .map(str::to_string)
+            } else {
+                type_owner
+            };
             if let Some(type_owner) = type_owner.filter(|_| {
-                is_value
-                    && (members || !rule.methods.is_empty() || !constructed.is_empty())
+                (is_value
+                    && (members || !rule.methods.is_empty() || !constructed.is_empty()))
+                    || !actions.is_empty()
             }) {
                 let mut any = false;
                 let public = if members
@@ -7064,13 +7444,39 @@ fn match_registrars(
                 } else {
                     Vec::new()
                 };
+                // Of several projects' `Startup`, the one beside the call.
+                let constructs =
+                    rules::registrars_construct_types(&rule.id, &rule.language);
+                let beside = |m: &str| -> Option<CallableId> {
+                    if !constructs {
+                        return None;
+                    }
+                    let dir = |f: FileId| graph.files.get(&f)?.path.parent();
+                    let here = dir(f.file)?;
+                    let mut ids = index
+                        .by_owner_method
+                        .get(&(type_owner.clone(), m.to_string()))?
+                        .iter()
+                        .filter(|id| {
+                            graph
+                                .callables
+                                .get(*id)
+                                .is_some_and(|n| dir(n.file) == Some(here))
+                        });
+                    let one = ids.next()?;
+                    ids.next().is_none().then_some(*one)
+                };
                 let named = rule.methods.iter().map(String::as_str);
-                let named = named.chain(constructed.iter().copied()).map(|m| (m, None));
+                let named = named
+                    .chain(constructed.iter().copied())
+                    .chain(actions.iter().copied())
+                    .map(|m| (m, None));
                 for (m, member) in
                     public.iter().map(|(m, id)| (*m, Some(*id))).chain(named)
                 {
                     let Some(target) = member
                         .or_else(|| index.by_owner_method(Some(&type_owner), m, f.file))
+                        .or_else(|| beside(m))
                         .or_else(|| {
                             // The package the object's type is written with.
                             let q = r.receiver_module.as_deref()?;
@@ -7123,6 +7529,30 @@ fn match_registrars(
                         file: f.file,
                         site_line: r.site_line,
                         node: rule.node,
+                    });
+                }
+                // The host builds the class it is handed.
+                if any
+                    && constructs
+                    && let Some(node) = index
+                        .by_owner_method(Some(&type_owner), &type_owner, f.file)
+                        .or_else(|| beside(&type_owner))
+                        .and_then(|t| graph.callables.get(&t))
+                {
+                    out.push(FrameworkEntry {
+                        framework: rule.id.clone(),
+                        kind: rule.kind,
+                        shape: EntryShape::BaseType,
+                        route: String::new(),
+                        target: node.id,
+                        target_name: node.qualified_name.clone(),
+                        evidence: format!(
+                            "`{}` handed to `{}`, which constructs it",
+                            r.name, r.context
+                        ),
+                        file: f.file,
+                        site_line: r.site_line,
+                        node: false,
                     });
                 }
                 if any || takes_type {
@@ -7333,7 +7763,15 @@ fn match_registrars(
                     let decoded = decode_string_target(&r.name, &rule.language).filter(
                         |(owner, _)| {
                             if qualified {
-                                return owner.is_some() && !r.name.contains('.');
+                                return owner.as_deref().is_some_and(|o| {
+                                    !r.name.contains('.')
+                                        || (rules::string_targets_class_dot(
+                                            &rule.id,
+                                            &rule.language,
+                                        ) && o.starts_with(|c: char| {
+                                            c.is_ascii_uppercase()
+                                        }))
+                                });
                             }
                             // `module.function` only for rules naming handlers so.
                             owner.is_none()
