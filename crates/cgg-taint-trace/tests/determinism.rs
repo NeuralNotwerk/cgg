@@ -141,3 +141,35 @@ fn sql_sink_reports_are_byte_identical() {
         }
     }
 }
+
+/// A module publishes its globals together; the functions reading them are
+/// analysed again in an order that must not come from a hash map, or the
+/// pass count and the bounded abstractions reported vary from run to run.
+#[test]
+fn module_state_is_published_in_a_fixed_order() {
+    let mut body = String::from("const cp = require('child_process');\n");
+    for index in 0..12 {
+        // The value comes out of a helper, so the module is analysed again,
+        // after the readers have been.
+        body += &format!(
+            "function h{index}(v) {{ return deep{index}(v); }}\n\
+             function deep{index}(v) {{ return process.env.V{index} + v; }}\n\
+             const G{index} = h{index}('x');\n\
+             function f{index}(v) {{ cp.exec(G{index}); return f{}(v + G{index}); }}\n",
+            index + 1
+        );
+    }
+    body += "function f12(v) { cp.exec(v); return v; }\nmodule.exports = { f0 };\n";
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("app.js"), body).unwrap();
+    let graph = graph_at(dir.path(), 1);
+    let first = report_json(dir.path(), graph.clone());
+    let report: serde_json::Value = serde_json::from_str(&first).unwrap();
+    assert!(
+        report["findings"].as_array().map_or(0, Vec::len) >= 12,
+        "{first}"
+    );
+    for _ in 0..24 {
+        assert_eq!(report_json(dir.path(), graph.clone()), first);
+    }
+}

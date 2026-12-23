@@ -295,3 +295,42 @@ fn other_sinks_carry_no_sql_field() {
     let json = serde_json::to_string(&report).unwrap();
     assert!(!json.contains("\"sql\""), "{json}");
 }
+
+#[test]
+fn sql_sent_inside_a_driver_callback_is_a_sink() {
+    let app = r#"const mysql = require("mysql");
+const pool = mysql.createPool({});
+function callback(q) {
+  pool.getConnection((err, connection) => {
+    connection.query("SELECT * FROM t WHERE a = " + q);
+  });
+}
+function promised(q) {
+  return new Promise((resolve, reject) => {
+    pool.getConnection(function (err, connection) {
+      connection.query("SELECT * FROM t WHERE a = " + q, (e, rows) => resolve(rows));
+    });
+  });
+}
+function bound(q) {
+  return new Promise((resolve, reject) => {
+    pool.getConnection((err, connection) => {
+      connection.query("SELECT * FROM t WHERE a = ?", [q], (e, rows) => resolve(rows));
+    });
+  });
+}
+callback(input());
+promised(input());
+bound(input());
+"#;
+    for name in ["app.js", "app.ts"] {
+        let dir = tree(&[(name, app)]);
+        let report = trace(dir.path(), &["^input$"], &["sql"], None).unwrap();
+        let sinks: Vec<u32> = report
+            .findings
+            .iter()
+            .map(|finding| finding.trace.last().unwrap().line)
+            .collect();
+        assert_eq!(sinks, [5, 11], "{name}: {:#?}", report.findings);
+    }
+}

@@ -14,6 +14,7 @@ pub mod passes;
 pub mod selectors;
 pub mod slice;
 pub mod sql_sinks;
+pub mod value_flows;
 
 /// Every `tests/*.rs` file must be a module above: with `autotests = false`
 /// cargo no longer builds a file it is not told about, so a new test file
