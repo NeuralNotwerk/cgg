@@ -30,9 +30,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use cgg_core::FileFacts;
-use cgg_core::frameworks::rules::{CHANNEL_SERVERS, HTTP_ROUTE_VERBS};
+use cgg_core::frameworks::rules::{
+    CHANNEL_SERVERS, HTTP_FORMAT_RULES, HTTP_PROXY_RULES, HTTP_ROUTE_VERBS,
+};
 use cgg_core::frameworks::{EntryShape, FrameworkEntry, TrustKind};
-use cgg_core::graph::{CallEdge, Confidence, Graph, Via};
+use cgg_core::graph::{CallEdge, CallableKind, Confidence, Graph, Uncertainty, Via};
 use cgg_core::ids::{CallableId, FileId, ResolverId};
 
 use crate::type_hints::declared_param_types;
@@ -55,6 +57,8 @@ struct Route {
     /// known to be the whole of it.
     open: bool,
     segs: Vec<String>,
+    /// The last segment may carry a format (`/users/1.json`).
+    format: bool,
     target: CallableId,
     /// The registration: its file and line. One registration naming a
     /// middleware factory and a handler (`r.Get("/x", mw(), h)`) is one
@@ -136,6 +140,9 @@ fn declared_prefix<'a>(
     let set = class_prefixes.get(owner_last(moved_from(evidence)?))?;
     (set.len() == 1).then(|| *set.iter().next().expect("one prefix"))
 }
+
+/// Format extensions a Rails path ends in.
+const HTTP_FORMATS: &[&str] = &["json", "xml", "html", "csv", "js", "rss", "atom", "txt"];
 
 /// The start of a path whose first part is unknown: nothing joins in front.
 const OPEN: char = '\u{1}';
@@ -682,6 +689,15 @@ fn served_routes(
             .copied()
             .or_else(|| declared_prefix(&e.evidence, &class_prefixes))
             .unwrap_or("");
+        if prefix.is_empty()
+            && HTTP_PROXY_RULES.contains(&e.framework.as_str())
+            && graph
+                .callables
+                .get(&e.target)
+                .is_some_and(|c| c.attributes.iter().any(|a| a == "abstract"))
+        {
+            continue;
+        }
         let (verb, path) = match route_parts(&e.route).or_else(|| file_routed(e)) {
             Some((v, p)) => (v.to_string(), p.to_string()),
             None if !prefix.is_empty() && !routed.contains(&e.target) => {
@@ -847,6 +863,7 @@ fn served_routes(
                 method,
                 open,
                 segs,
+                format: HTTP_FORMAT_RULES.contains(&e.framework.as_str()),
                 target: e.target,
                 registration: (e.file, e.site_line),
                 local_dir: local_dir.clone(),
@@ -1185,13 +1202,23 @@ pub fn edges(
             };
             let (abs, segs) = key_segments(&path);
             let Some(last) = segs.last() else { continue };
-            let candidates = by_last.get(last).into_iter().flatten().chain(
-                by_last
-                    .get("{}")
-                    .filter(|_| *last != "{}")
-                    .into_iter()
-                    .flatten(),
-            );
+            // The path without its format, for the routes that take one.
+            let bare = last
+                .rsplit_once('.')
+                .filter(|(stem, ext)| {
+                    !stem.is_empty() && HTTP_FORMATS.contains(ext) && !stem.contains('.')
+                })
+                .map(|(stem, _)| {
+                    let mut s = segs.clone();
+                    *s.last_mut().expect("a last segment") = stem;
+                    s
+                });
+            let stem = bare.as_ref().and_then(|s| s.last()).filter(|s| **s != "{}");
+            let candidates = [Some(last), stem, Some(&"{}").filter(|_| *last != "{}")]
+                .into_iter()
+                .flatten()
+                .filter_map(|l| by_last.get(l))
+                .flatten();
             let here = path_of(f.file);
             let here_dir = here.rsplit_once('/').map_or("", |(d, _)| d);
             let mut best: Option<(bool, usize, usize)> = None;
@@ -1214,7 +1241,8 @@ pub fn edges(
                 {
                     continue;
                 }
-                let Some(sc) = score(abs && !r.open, &segs, &r.segs) else {
+                let segs = bare.as_ref().filter(|_| r.format).unwrap_or(&segs);
+                let Some(sc) = score(abs && !r.open, segs, &r.segs) else {
                     continue;
                 };
                 match best {
@@ -1259,13 +1287,32 @@ pub fn edges(
             // handler is one route. Several routes of one path are one
             // per method; when a route states none, which one serves is
             // unknown.
-            let registrations: BTreeSet<_> = matched
-                .iter()
-                .map(|&i| {
-                    let r = &routes[i];
-                    (r.registration, r.method)
+            // So are the methods of one class at one path, which its
+            // framework tells apart by what the request carries.
+            let owner = |r: &Route| {
+                graph.callables.get(&r.target).and_then(|c| {
+                    let own = c.qualified_name.strip_suffix(c.simple_name.as_str())?;
+                    (own.len() > 1 && c.kind == CallableKind::Method).then_some(own)
                 })
-                .collect();
+            };
+            let mut registrations: BTreeSet<_> = BTreeSet::new();
+            let mut by_registration: BTreeMap<_, BTreeSet<CallableId>> = BTreeMap::new();
+            for &i in &matched {
+                let r = &routes[i];
+                registrations.insert(match (exact, owner(r)) {
+                    (false, Some(own)) => (Some((own, &r.segs)), None, r.method),
+                    _ => (None, Some(r.registration), r.method),
+                });
+                by_registration
+                    .entry(r.registration)
+                    .or_default()
+                    .insert(r.target);
+            }
+            // Handlers of different registrations: which one answers is
+            // not known.
+            let answers: BTreeSet<&BTreeSet<CallableId>> =
+                by_registration.values().collect();
+            let uncertain = (answers.len() > 1).then_some(Uncertainty::Candidates);
             let methodless = matched.iter().any(|&i| routes[i].method.is_none());
             if registrations.len() > if exact && !methodless { CAP } else { 1 } {
                 continue;
@@ -1286,7 +1333,7 @@ pub fn edges(
                         via: Via::Dispatch(PROTOCOL.to_string()),
                         resolver: resolver.clone(),
                         weight: 1,
-                        uncertain: None,
+                        uncertain,
                     });
                 }
             }

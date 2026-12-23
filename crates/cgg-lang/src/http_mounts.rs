@@ -13,8 +13,7 @@ use cgg_core::facts::ViewRef;
 use regex::Regex;
 
 use crate::http::{
-    IDENT, is_closure_text, join_paths, line_at, mount_ref, required_module, split_top,
-    uses_of,
+    IDENT, is_closure_text, line_at, mount_ref, required_module, split_top, uses_of,
 };
 use crate::http_paths::Constants;
 
@@ -68,23 +67,6 @@ impl MountPath {
             optional: false,
             tail: p.text,
         })
-    }
-
-    /// The path of a mount written under this one.
-    pub(crate) fn join(&self, inner: &Self) -> Self {
-        if inner.open {
-            return Self {
-                name: inner.name.clone().filter(|_| *self == Self::default()),
-                ..inner.clone()
-            };
-        }
-        Self {
-            text: join_paths(&self.text, &inner.text),
-            open: self.open,
-            name: self.name.clone(),
-            optional: false,
-            tail: join_paths(&self.tail, &inner.text),
-        }
     }
 
     /// `r` as a mount under this path.

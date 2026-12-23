@@ -345,12 +345,14 @@ pub fn collect_realtime(tree: &tree_sitter::Tree, src: &[u8], facts: &mut FileFa
                     bound: bound_name(c, src),
                 });
             }
-        } else if path.ends_with(".channel")
-            && let Some(topic) = registrar::string_arg_of(c, src).filter(|t| valid_key(t))
-        {
+        } else if path.ends_with(".channel") {
+            // A computed topic (`socket.channel(topic, {})`) is recorded
+            // empty: which channel it joins is unknown.
             topics.push(Subscription {
                 range: c.byte_range(),
-                name: topic,
+                name: registrar::string_arg_of(c, src)
+                    .filter(|t| valid_key(t))
+                    .unwrap_or_default(),
                 bound: bound_name(c, src),
             });
         }

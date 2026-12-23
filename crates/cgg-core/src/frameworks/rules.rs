@@ -2784,6 +2784,25 @@ const HTTP_PHOENIX_CONN_TEST: &[HttpCall] = &[
     hc("options", HIs("OPTIONS"), 2, 3),
 ];
 
+/// Rails integration and request tests, and `Rack::Test`.
+const HTTP_RACK_TEST: &[HttpCall] = &[
+    hc("get", HIs("GET"), 1, 4),
+    hc("post", HIs("POST"), 1, 4),
+    hc("put", HIs("PUT"), 1, 4),
+    hc("patch", HIs("PATCH"), 1, 4),
+    hc("delete", HIs("DELETE"), 1, 4),
+    hc("head", HIs("HEAD"), 1, 4),
+];
+
+/// Rules whose routes also serve a format extension on the last segment
+/// (Rails' implicit `(.:format)`: `/users/1.json` is `/users/:id`).
+pub const HTTP_FORMAT_RULES: &[&str] = &["rails"];
+
+/// Rules whose annotations a client proxy interface carries too: an
+/// abstract method no class of the tree implements, on a type with no
+/// path of its own, is such a client's.
+pub const HTTP_PROXY_RULES: &[&str] = &["jakarta-rs"];
+
 const fn http(
     language: &'static str,
     detect: &'static [&'static str],
@@ -2905,6 +2924,13 @@ pub const HTTP_CLIENTS: &[HttpClient] = &[
         ],
         &["*"],
         HTTP_LOWER_VERBS,
+    ),
+    // Rails request and integration tests (`get "/users"`).
+    http(
+        "ruby",
+        &["*rails_helper", "*spec_helper", "*test_helper", "rack/test"],
+        &[""],
+        HTTP_RACK_TEST,
     ),
     // PHP: Guzzle, Symfony HttpClient, Laravel's `Http` facade, and the
     // Laravel / Symfony test clients (`$this->getJson('/api/x')`).
