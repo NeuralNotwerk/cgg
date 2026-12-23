@@ -340,7 +340,10 @@ pub(crate) fn parse_rewrite(src: &[u8], cpp: bool) -> Option<Vec<u8>> {
     if !src
         .windows(2)
         .any(|w| w[0].is_ascii_uppercase() && w[1].is_ascii_uppercase())
-        && (cpp || !src.windows(8).any(|w| matches!(w, b"Theory((" | b"zedTest(")))
+        && (cpp
+            || !src
+                .windows(8)
+                .any(|w| matches!(w, b"Theory((" | b"zedTest(")))
     {
         return None;
     }

@@ -492,6 +492,17 @@ fn has_attr(attrs: &[String], wanted: &[&str]) -> Option<String> {
     None
 }
 
+/// The attribute that makes `node` a test in any project. A PHP docblock
+/// tag (`@test`) is prose outside a PHPUnit class, so it is left to the
+/// `phpunit` rule, which knows the class.
+fn test_attr(
+    node: &cgg_core::graph::CallableNode,
+    suffix: Option<&str>,
+) -> Option<String> {
+    has_path_attr(&node.attributes, TEST_ATTRS, suffix)
+        .filter(|a| !(node.language == "php" && a.starts_with('@')))
+}
+
 /// [`has_attr`], also reading a `::`-qualified attribute by its last
 /// segment. In Rust the path names the proc-macro itself:
 /// `#[ntex::test]` IS a test attribute and `#[tauri::command]` a command,
@@ -1107,7 +1118,7 @@ pub(crate) fn discover_with(
         }
         let lang = node.language.as_str();
         let test_suffix = (lang == "rust").then_some("_test");
-        if (has_path_attr(&node.attributes, TEST_ATTRS, test_suffix).is_some()
+        if (test_attr(node, test_suffix).is_some()
             || (is_test_name(lang, &node.simple_name) && in_go_test_file(graph, node)))
             && let Some(pos) = graph.callables.get_index_of(id)
         {
@@ -1186,7 +1197,7 @@ pub(crate) fn discover_with(
         }
 
         // Test cases and harness hooks.
-        if let Some(a) = has_path_attr(&node.attributes, TEST_ATTRS, test_suffix) {
+        if let Some(a) = test_attr(node, test_suffix) {
             set.push(
                 graph,
                 *id,

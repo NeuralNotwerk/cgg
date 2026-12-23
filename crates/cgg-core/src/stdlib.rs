@@ -2506,7 +2506,11 @@ pub const C_FN_DEFINING_MACROS: &[(&str, FnMacroNaming, bool)] = &[
     // Unity Fixture.
     ("TEST", FnMacroNaming::SuiteCase, false),
     ("IGNORE_TEST", FnMacroNaming::SuiteCase, false),
-    ("TEST_SETUP", FnMacroNaming::Symbol("TEST_", "_SETUP"), false),
+    (
+        "TEST_SETUP",
+        FnMacroNaming::Symbol("TEST_", "_SETUP"),
+        false,
+    ),
     (
         "TEST_TEAR_DOWN",
         FnMacroNaming::Symbol("TEST_", "_TEAR_DOWN"),

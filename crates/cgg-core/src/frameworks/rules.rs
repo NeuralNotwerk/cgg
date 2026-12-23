@@ -6998,6 +6998,8 @@ pub const SPECS: &[RuleSpec] = &[
         detect: &[
             "Symfony\\Component\\Routing\\Attribute\\Route",
             "Symfony\\Component\\Routing\\Annotation\\Route",
+            "Sensio\\Bundle\\FrameworkExtraBundle\\Configuration",
+            "FOS\\RestBundle\\Controller\\Annotations",
             "Symfony\\Bundle",
             "Symfony\\Component\\HttpFoundation",
         ],
@@ -7050,6 +7052,8 @@ pub const SPECS: &[RuleSpec] = &[
             "add_filter",
             "register_rest_route",
             "add_shortcode",
+            "add_menu_page",
+            "register_block_type",
         ],
         attributes: NONE,
         registrars: &[
@@ -7057,11 +7061,402 @@ pub const SPECS: &[RuleSpec] = &[
             "add_filter",
             "register_rest_route",
             "add_shortcode",
+            // Each takes its callback in a fixed place
+            // (`PHP_CALLBACK_SLOTS`).
+            "add_menu_page",
+            "add_submenu_page",
+            "add_options_page",
+            "add_management_page",
+            "add_theme_page",
+            "add_plugins_page",
+            "add_users_page",
+            "add_dashboard_page",
+            "add_posts_page",
+            "add_media_page",
+            "add_links_page",
+            "add_pages_page",
+            "add_comments_page",
+            "add_meta_box",
+            "add_settings_section",
+            "add_settings_field",
+            "register_setting",
+            "wp_add_dashboard_widget",
+            "wp_register_sidebar_widget",
+            "register_block_type",
+            "register_block_type_from_metadata",
+            "register_meta",
+            "register_post_meta",
+            "register_term_meta",
             "register_activation_hook",
+            "register_deactivation_hook",
+            "register_uninstall_hook",
         ],
         base_types: NONE,
         methods: NONE,
         string_targets: true,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // A widget class: WordPress calls `widget`, `form` and `update`
+        // through `WP_Widget`'s own callbacks once `register_widget` has
+        // constructed it.
+        id: "wordpress-widget",
+        language: "php",
+        kind: TrustKind::Ui,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: &["register_widget"],
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["WP_Widget"],
+        methods: &["widget", "form", "update"],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Form types, type extensions, transformers and mappers, which the
+        // form factory builds and calls. The bases are written in full: an
+        // `AbstractType` of another namespace is not one.
+        id: "symfony-form",
+        language: "php",
+        kind: TrustKind::Lifecycle,
+        detect: &["Symfony\\Component\\Form"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "Symfony\\Component\\Form\\AbstractType",
+            "Symfony\\Component\\Form\\AbstractTypeExtension",
+            "Symfony\\Component\\Form\\FormTypeInterface",
+            "Symfony\\Component\\Form\\FormTypeExtensionInterface",
+            "Symfony\\Component\\Form\\DataTransformerInterface",
+            "Symfony\\Component\\Form\\DataMapperInterface",
+        ],
+        methods: &[
+            "buildForm",
+            "buildView",
+            "finishView",
+            "configureOptions",
+            "getBlockPrefix",
+            "getParent",
+            "getExtendedTypes",
+            "transform",
+            "reverseTransform",
+            "mapDataToForms",
+            "mapFormsToData",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Voters, authenticators, user providers and the firewall's handlers,
+        // called while a request is authenticated or authorized.
+        id: "symfony-security",
+        language: "php",
+        kind: TrustKind::Lifecycle,
+        detect: &["Symfony\\Component\\Security"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "Symfony\\Component\\Security\\Core\\Authorization\\Voter\\Voter",
+            "Symfony\\Component\\Security\\Core\\Authorization\\Voter\\VoterInterface",
+            "Symfony\\Component\\Security\\Core\\Authorization\\Voter\\CacheableVoterInterface",
+            "Symfony\\Component\\Security\\Core\\User\\UserProviderInterface",
+            "Symfony\\Component\\Security\\Core\\User\\UserCheckerInterface",
+            "Symfony\\Component\\Security\\Core\\User\\PasswordUpgraderInterface",
+            "Symfony\\Component\\Security\\Http\\Authenticator\\AuthenticatorInterface",
+            "Symfony\\Component\\Security\\Http\\Authenticator\\AbstractAuthenticator",
+            "Symfony\\Component\\Security\\Http\\Authenticator\\AbstractLoginFormAuthenticator",
+            "Symfony\\Component\\Security\\Http\\EntryPoint\\AuthenticationEntryPointInterface",
+            "Symfony\\Component\\Security\\Http\\Authentication\\AuthenticationSuccessHandlerInterface",
+            "Symfony\\Component\\Security\\Http\\Authentication\\AuthenticationFailureHandlerInterface",
+            "Symfony\\Component\\Security\\Http\\Authorization\\AccessDeniedHandlerInterface",
+            "Symfony\\Component\\Security\\Http\\AccessToken\\AccessTokenHandlerInterface",
+        ],
+        methods: &[
+            "vote",
+            "supports",
+            "supportsAttribute",
+            "supportsType",
+            "voteOnAttribute",
+            "refreshUser",
+            "supportsClass",
+            "loadUserByIdentifier",
+            "checkPreAuth",
+            "checkPostAuth",
+            "upgradePassword",
+            "authenticate",
+            "createToken",
+            "onAuthenticationSuccess",
+            "onAuthenticationFailure",
+            "getLoginUrl",
+            "isInteractive",
+            "start",
+            "handle",
+            "getUserBadgeFrom",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // What the kernel calls while it builds the container and serves a
+        // request: extensions, compiler passes, bundles, configuration trees,
+        // cache warmers, argument resolvers, event subscribers and constraint
+        // validators. The handlers a subscriber's list names are not read.
+        id: "symfony-kernel",
+        language: "php",
+        kind: TrustKind::Lifecycle,
+        detect: &[
+            "Symfony\\Component\\DependencyInjection",
+            "Symfony\\Component\\HttpKernel",
+            "Symfony\\Component\\EventDispatcher",
+            "Symfony\\Component\\Validator",
+            "Symfony\\Component\\Config\\Definition",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "Symfony\\Component\\DependencyInjection\\Extension\\Extension",
+            "Symfony\\Component\\DependencyInjection\\Extension\\ExtensionInterface",
+            "Symfony\\Component\\DependencyInjection\\Extension\\PrependExtensionInterface",
+            "Symfony\\Component\\DependencyInjection\\Compiler\\CompilerPassInterface",
+            "Symfony\\Component\\HttpKernel\\DependencyInjection\\Extension",
+            "Symfony\\Component\\HttpKernel\\DependencyInjection\\ConfigurableExtension",
+            "Symfony\\Component\\HttpKernel\\Bundle\\Bundle",
+            "Symfony\\Component\\HttpKernel\\Bundle\\AbstractBundle",
+            "Symfony\\Component\\HttpKernel\\CacheWarmer\\CacheWarmerInterface",
+            "Symfony\\Component\\HttpKernel\\CacheWarmer\\WarmableInterface",
+            "Symfony\\Component\\HttpKernel\\CacheClearer\\CacheClearerInterface",
+            "Symfony\\Component\\HttpKernel\\Controller\\ValueResolverInterface",
+            "Symfony\\Component\\EventDispatcher\\EventSubscriberInterface",
+            "Symfony\\Component\\Config\\Definition\\ConfigurationInterface",
+            "Symfony\\Component\\Validator\\ConstraintValidator",
+            "Symfony\\Component\\Validator\\ConstraintValidatorInterface",
+        ],
+        methods: &[
+            "load",
+            "loadInternal",
+            "loadExtension",
+            "prepend",
+            "prependExtension",
+            "getAlias",
+            "getConfiguration",
+            "getConfigTreeBuilder",
+            "getContainerExtension",
+            "process",
+            "build",
+            "boot",
+            "shutdown",
+            "configure",
+            "warmUp",
+            "isOptional",
+            "clear",
+            "resolve",
+            "getSubscribedEvents",
+            "initialize",
+            "validate",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // A queued job or listener: the worker calls `handle` (or `__invoke`,
+        // `Bus\Dispatcher`) on what it takes off the queue.
+        id: "laravel-queue",
+        language: "php",
+        kind: TrustKind::Queue,
+        detect: &["Illuminate\\Contracts\\Queue\\ShouldQueue"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["Illuminate\\Contracts\\Queue\\ShouldQueue"],
+        methods: &["handle", "__invoke"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // What the queue asks of a queued class through `method_exists`.
+        // `tags` is Horizon's.
+        id: "laravel-queue-hooks",
+        language: "php",
+        kind: TrustKind::Lifecycle,
+        detect: &["Illuminate\\Contracts\\Queue\\ShouldQueue"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["Illuminate\\Contracts\\Queue\\ShouldQueue"],
+        methods: &[
+            "failed",
+            "middleware",
+            "backoff",
+            "retryUntil",
+            "tries",
+            "uniqueId",
+            "uniqueFor",
+            "uniqueVia",
+            "displayName",
+            "tags",
+            "viaConnection",
+            "viaQueue",
+            "withDelay",
+            "shouldQueue",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // The hooks Eloquent calls on a model. Relations, scopes and accessors
+        // are reached through a property or a builder call that cgg does not
+        // read, and an unused one is as dead as any method: they stay listed.
+        id: "laravel-model",
+        language: "php",
+        kind: TrustKind::Lifecycle,
+        detect: &[
+            "Illuminate\\Database\\Eloquent",
+            "Illuminate\\Foundation\\Auth\\User",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "Illuminate\\Database\\Eloquent\\Model",
+            "Illuminate\\Database\\Eloquent\\Relations\\Pivot",
+            "Illuminate\\Database\\Eloquent\\Relations\\MorphPivot",
+            "Illuminate\\Foundation\\Auth\\User",
+        ],
+        methods: &[
+            "boot",
+            "booting",
+            "booted",
+            "casts",
+            "newFactory",
+            "newCollection",
+            "newEloquentBuilder",
+            "newBaseQueryBuilder",
+            "newPivot",
+            "newUniqueId",
+            "uniqueIds",
+            "prunable",
+            "pruning",
+            "serializeDate",
+            "getRouteKeyName",
+            "resolveRouteBinding",
+            "resolveChildRouteBinding",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // A model factory: `Factory::make` and `create` call these.
+        id: "laravel-factory",
+        language: "php",
+        kind: TrustKind::Lifecycle,
+        detect: &["Illuminate\\Database\\Eloquent\\Factories"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["Illuminate\\Database\\Eloquent\\Factories\\Factory"],
+        methods: &["definition", "configure", "modelName"],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // An API resource: the framework serializes the response through these.
+        id: "laravel-resource",
+        language: "php",
+        kind: TrustKind::Lifecycle,
+        detect: &["Illuminate\\Http\\Resources"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "Illuminate\\Http\\Resources\\Json\\JsonResource",
+            "Illuminate\\Http\\Resources\\Json\\ResourceCollection",
+            "Illuminate\\Http\\Resources\\JsonApi\\JsonApiResource",
+        ],
+        methods: &[
+            "toArray",
+            "with",
+            "withResponse",
+            "jsonOptions",
+            "paginationInformation",
+            "toAttributes",
+            "toRelationships",
+            "toLinks",
+            "toMeta",
+            "toId",
+            "toType",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Step definitions, hooks and transformations of a Behat context, by
+        // attribute or by docblock (`BEHAT_DOCBLOCK_TAGS`).
+        id: "behat",
+        language: "php",
+        kind: TrustKind::Test,
+        detect: &["Behat"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &[
+            "Given",
+            "When",
+            "Then",
+            "Transform",
+            "BeforeSuite",
+            "AfterSuite",
+            "BeforeFeature",
+            "AfterFeature",
+            "BeforeScenario",
+            "AfterScenario",
+            "BeforeStep",
+            "AfterStep",
+        ],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
         node: true,
         gap: "",
         observer_types: NONE,
@@ -13501,13 +13896,14 @@ pub const SPECS: &[RuleSpec] = &[
         base_types: &[
             "Handler",
             "HttpHandler",
+            "WebsocketHandler",
             "SqsHandler",
             "S3Handler",
             "SnsHandler",
             "EventBridgeHandler",
-            "PsrRequestHandler",
             "DynamoDbHandler",
             "KinesisHandler",
+            "KafkaHandler",
         ],
         methods: &[
             "handle",
@@ -13515,10 +13911,15 @@ pub const SPECS: &[RuleSpec] = &[
             "handleSqs",
             "handleS3",
             "handleSns",
+            "handleEventBridge",
+            "handleDynamoDb",
+            "handleKinesis",
+            "handleKafka",
+            "handleWebsocket",
         ],
         string_targets: false,
         node: true,
-        gap: "cgg binds the interface method on a Bref handler. Which trust boundary it is depends on the interface — HttpHandler and PsrRequestHandler are internet-facing, SqsHandler/SnsHandler/DynamoDbHandler/KinesisHandler are queue-driven — and cgg reports all of them `network`. A handler written as a bare function and named in serverless.yml carries no interface and is invisible.",
+        gap: "cgg binds the interface method on a Bref handler. Which trust boundary it is depends on the interface — HttpHandler and WebsocketHandler are internet-facing, SqsHandler/SnsHandler/DynamoDbHandler/KinesisHandler/KafkaHandler are queue-driven — and cgg reports all of them `network`. A handler written as a bare function and named in serverless.yml carries no interface and is invisible.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -13530,7 +13931,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: &["http", "cloudEvent"],
+        registrars: &["http", "cloudEvent", "typed"],
         base_types: NONE,
         methods: NONE,
         // `FunctionsFramework::http('name', 'phpFunctionName')` names
@@ -18756,10 +19157,23 @@ pub const SPECS: &[RuleSpec] = &[
         id: "phpunit",
         language: "php",
         kind: TrustKind::Test,
-        detect: &["PHPUnit"],
+        detect: &[
+            "PHPUnit",
+            "Codeception\\Test",
+            "Drupal\\Tests",
+            "Drupal\\KernelTests",
+        ],
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: &["Test", "Before", "After", "BeforeClass", "AfterClass"],
+        attributes: &[
+            "Test",
+            "Before",
+            "After",
+            "BeforeClass",
+            "AfterClass",
+            "PreCondition",
+            "PostCondition",
+        ],
         registrars: NONE,
         base_types: &[
             "TestCase",
@@ -18767,6 +19181,13 @@ pub const SPECS: &[RuleSpec] = &[
             "KernelTestCase",
             "WebTestCase",
             "DuskTestCase",
+            "Codeception\\Test\\Unit",
+            // A library's own base class (`ApiTestCase`, `TypeTestCase`,
+            // Drupal's `EntityKernelTestBase`), only where the tree
+            // declares no class of that name
+            // (`base_patterns_need_outside_type`).
+            "*TestCase",
+            "*TestBase",
         ],
         methods: &[
             "test*",
@@ -20651,7 +21072,12 @@ pub const SPECS: &[RuleSpec] = &[
         detect: &["criterion"],
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: &["Test", "ParameterizedTest", "ParameterizedTestParameters", "Theory"],
+        attributes: &[
+            "Test",
+            "ParameterizedTest",
+            "ParameterizedTestParameters",
+            "Theory",
+        ],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
@@ -33869,7 +34295,10 @@ pub fn silent_when_empty(id: &str, language: &str) -> bool {
 pub fn attributes_need_file_evidence(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
-        ("hip", "cpp") | ("rocket-launch" | "rustler" | "mlua" | "ctor", "rust")
+        ("hip", "cpp")
+            | ("rocket-launch" | "rustler" | "mlua" | "ctor", "rust")
+            // `@Then` in the docblock of a class that is no context.
+            | ("behat", "php")
     ) || evidence_from_includes(id, language)
 }
 
@@ -34732,8 +35161,128 @@ pub fn registrar_qualifiers(id: &str, language: &str) -> Option<&'static [&'stat
 pub fn attributes_need_test_class(id: &str, language: &str) -> &'static [&'static str] {
     match (id, language) {
         ("spock", "groovy") => &["string-named", "block-labelled"],
+        // The docblock tags; `#[Test]` is PHPUnit's own class.
+        ("phpunit", "php") => PHPUNIT_DOCBLOCK_TAGS,
         _ => NONE,
     }
+}
+
+/// Rules whose base-type patterns (`*TestCase`) take only a type the tree
+/// does not declare: an in-tree class is judged by its own bases.
+pub fn base_patterns_need_outside_type(id: &str, language: &str) -> bool {
+    matches!((id, language), ("phpunit", "php"))
+}
+
+/// PHPUnit's docblock tags that make a method a test or a hook, as its
+/// `AnnotationParser` spells them (removed in PHPUnit 12).
+pub const PHPUNIT_DOCBLOCK_TAGS: &[&str] = &[
+    "test",
+    "before",
+    "after",
+    "beforeClass",
+    "afterClass",
+    "preCondition",
+    "postCondition",
+];
+
+/// Behat 3's docblock tags, which it reads case-insensitively: the steps,
+/// the hooks and the argument transformations.
+pub const BEHAT_DOCBLOCK_TAGS: &[&str] = &[
+    "Given",
+    "When",
+    "Then",
+    "Transform",
+    "BeforeSuite",
+    "AfterSuite",
+    "BeforeFeature",
+    "AfterFeature",
+    "BeforeScenario",
+    "AfterScenario",
+    "BeforeStep",
+    "AfterStep",
+];
+
+/// A PHP function that takes a callback in a fixed place among other
+/// strings: `add_menu_page($title, $menu, $capability, $slug, $callback)`.
+/// Only the callback names a function; a title or a capability that spells
+/// one's name does not.
+#[derive(Debug)]
+pub struct CallbackSlots {
+    pub function: &'static str,
+    /// Positions of the arguments that are callbacks.
+    pub args: &'static [usize],
+    /// Keys whose values are callbacks, in any array the call passes.
+    pub keys: &'static [&'static str],
+    /// Position of the argument naming what is registered.
+    pub route: Option<usize>,
+}
+
+const fn slots(
+    function: &'static str,
+    args: &'static [usize],
+    keys: &'static [&'static str],
+    route: Option<usize>,
+) -> CallbackSlots {
+    CallbackSlots {
+        function,
+        args,
+        keys,
+        route,
+    }
+}
+
+const WP_META_KEYS: &[&str] = &["sanitize_callback", "auth_callback", "prepare_callback"];
+
+/// WordPress functions of that kind (signatures: WordPress core).
+pub const PHP_CALLBACK_SLOTS: &[CallbackSlots] = &[
+    slots("add_menu_page", &[4], NONE, Some(3)),
+    slots("add_submenu_page", &[5], NONE, Some(4)),
+    slots("add_options_page", &[4], NONE, Some(3)),
+    slots("add_management_page", &[4], NONE, Some(3)),
+    slots("add_theme_page", &[4], NONE, Some(3)),
+    slots("add_plugins_page", &[4], NONE, Some(3)),
+    slots("add_users_page", &[4], NONE, Some(3)),
+    slots("add_dashboard_page", &[4], NONE, Some(3)),
+    slots("add_posts_page", &[4], NONE, Some(3)),
+    slots("add_media_page", &[4], NONE, Some(3)),
+    slots("add_links_page", &[4], NONE, Some(3)),
+    slots("add_pages_page", &[4], NONE, Some(3)),
+    slots("add_comments_page", &[4], NONE, Some(3)),
+    slots("add_meta_box", &[2], NONE, Some(0)),
+    slots("add_settings_section", &[2], NONE, Some(0)),
+    slots("add_settings_field", &[2], NONE, Some(0)),
+    slots("register_setting", &[2], WP_META_KEYS, Some(1)),
+    slots("wp_add_dashboard_widget", &[2, 3], NONE, Some(0)),
+    slots("wp_register_sidebar_widget", &[2], NONE, Some(0)),
+    slots(
+        "register_block_type",
+        &[],
+        &["render_callback", "variation_callback"],
+        Some(0),
+    ),
+    slots(
+        "register_block_type_from_metadata",
+        &[],
+        &["render_callback", "variation_callback"],
+        None,
+    ),
+    slots("register_meta", &[2, 3], WP_META_KEYS, Some(1)),
+    slots("register_post_meta", &[], WP_META_KEYS, Some(1)),
+    slots("register_term_meta", &[], WP_META_KEYS, Some(1)),
+    slots("register_activation_hook", &[1], NONE, None),
+    slots("register_deactivation_hook", &[1], NONE, None),
+    slots("register_uninstall_hook", &[1], NONE, None),
+];
+
+/// The callback places of a PHP function, if it is one of those.
+pub fn callback_slots(language: &str, function: &str) -> Option<&'static CallbackSlots> {
+    (language == "php")
+        .then(|| {
+            PHP_CALLBACK_SLOTS
+                .iter()
+                .find(|s| s.function.eq_ignore_ascii_case(function))
+        })
+        .flatten()
 }
 
 /// Call names that alone prove a framework is present, for ecosystems

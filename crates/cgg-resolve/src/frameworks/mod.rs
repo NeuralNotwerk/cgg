@@ -2249,7 +2249,7 @@ fn match_attributes(
             &idx.by_owner,
             &rule.base_types,
             rules::LEXICAL_CONSTANT_LANGS.contains(&rule.language.as_str()),
-            &|_, _| true,
+            &|base, _| idx.pattern_admits(rule, base),
         )
         .is_some()
     };
@@ -2349,6 +2349,19 @@ fn match_attributes(
             }
             if !matches_ci_or_pattern(&rule.attributes, key)
                 && !matches_ci_or_pattern(&rule.attributes, verb)
+            {
+                continue;
+            }
+            // A PHP docblock annotation is recorded by its class's full
+            // name, which says whose it is: `@OA\Get` is no route.
+            if rule.language == "php"
+                && attr.starts_with('@')
+                && key.contains('\\')
+                && !rule.detect.is_empty()
+                && !rule
+                    .detect
+                    .iter()
+                    .any(|p| import_covers(&rule.language, key, p))
             {
                 continue;
             }
@@ -4009,6 +4022,26 @@ struct BaseTypeIndex {
     /// a root class ([`objc_closed_classes`]): none derives from a
     /// library's type.
     closed: HashSet<String>,
+    /// PHP: the last segments of the classes the tree declares
+    /// ([`rules::base_patterns_need_outside_type`]).
+    php_classes: HashSet<String>,
+}
+
+impl BaseTypeIndex {
+    /// Whether `rule` takes `base` though only one of its patterns names it.
+    /// A pattern names a library's class, never one the tree declares.
+    fn pattern_admits(&self, rule: &FrameworkRule, base: &str) -> bool {
+        if !rules::base_patterns_need_outside_type(&rule.id, &rule.language) {
+            return true;
+        }
+        let last = last_segment(base);
+        !self.php_classes.contains(last)
+            || rule.base_types.iter().any(|b| {
+                !b.contains('*')
+                    && (b.eq_ignore_ascii_case(last)
+                        || b.eq_ignore_ascii_case(base.trim_start_matches('\\')))
+            })
+    }
 }
 
 /// The C# `override` members whose declaration no in-tree ancestor of
@@ -4244,6 +4277,12 @@ impl BaseTypeIndex {
             by_owner,
             outside_overrides: outside_overrides(facts, language),
             closed,
+            php_classes: facts
+                .iter()
+                .filter(|f| language == "php" && f.language == language)
+                .flat_map(|f| &f.classes)
+                .map(|c| last_segment(&c.class_qn).to_string())
+                .collect(),
         }
     }
 }
@@ -4856,8 +4895,10 @@ fn match_base_types(
         // ObjectListView)`, and only three levels up does anything name
         // Django's `View`. Matching the immediate bases alone sees none
         // of a real application's class-based views.
-        let accept =
-            |base: &str, at: FileId| accepts_base(rule, evidence, imports, base, at);
+        let accept = |base: &str, at: FileId| {
+            accepts_base(rule, evidence, imports, base, at)
+                && idx.pattern_admits(rule, base)
+        };
         let context = crate::names::split_last_segment(&node.qualified_name)
             .map(|(o, _)| o)
             .unwrap_or("");
