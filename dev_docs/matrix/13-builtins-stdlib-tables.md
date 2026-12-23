@@ -169,11 +169,7 @@ The ranking weighs how much call-graph output is wrong, how many languages are a
    - Swift `[Int]` → `<external>::xs::map` (fixture `tr/swift`).
    - TS `string[]` → external (typescript.md §13).
    - Effort: **S–M**.
-7. **Case-insensitive languages are matched case-sensitively.** No case folding exists in external.rs. *Partly closed for SQL only (0.15.0, a plugin-side uppercase fold); Fortran `SQRT`/`Abs` and PHP `STRLEN` still external at 0.15.1 (fixtures `fx-13/{fort,php}`).* *Still true at 0.13.3: Fortran `SQRT`/`Abs` and PHP `STRLEN` are external while PHP `strlen` is stdlib (fixtures `m13/{fort,php}`; external.rs has no `to_lowercase`).*
-   - Fortran `SQRT` → external (fortran.md h). This misfiles all fixed-form intrinsics.
-   - PHP `STRLEN` → external (php.md p3), although PHP's own in-tree function lookup folds case (libscope.rs:2222-2229).
-   - PowerShell, CMake and VHDL will need the same once they get manifests.
-   - Effort: **S**.
+7. **Case-insensitive languages are matched case-sensitively.** Fortran and SQL ignore case. PHP `STRLEN` is unattributed while `strlen` is stdlib.
 8. **Call-operator names exist only for Python, PHP and Ruby** (cross_file.rs:394-401; unchanged at 0.13.3, cross_file.rs:403-405). Kotlin `operator fun invoke`, Scala `apply`, C++ `operator()`, Swift `callAsFunction`, Groovy `call` and Dart `call` have the same concept with no entry. Effort: **S** (table rows; step 7 is a pure addition).
 9. **Construction-as-receiver-type is missing where the construction is a method or cast, not syntax.** *Partly closed in 0.11.1: ObjC `[X alloc]` is typed; PowerShell and Solidity constructions bind the constructor but leave the receiver untyped (fixtures `fx-13/{objc2,ps3,sol2}`).*
    - Perl `Pkg->new` (not typed; `Foo->new->bar` is `<external>::Foo->new::bar`, fixture `fx-13/perl`)

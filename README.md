@@ -2836,7 +2836,7 @@ know](#adding-a-framework-cgg-does-not-know).
   bounded JavaScript-family syntax set in its README.
 - Dead-code signal coverage is very uneven across languages. `visibility` is
   extracted for 8 of 50 plugins, real attributes for 10, and value-reference
-  capture for 29. Every report prints a per-language capability table so a "no"
+  capture for 30. Every report prints a per-language capability table so a "no"
   column is visible before the findings are.
 
 ## Potential future improvements
@@ -2859,7 +2859,7 @@ flight.
   An Objective-C protocol declared in a `.h` header has no callable (a
   `.h` is read as C or C++), so only its adopters' overrides are linked,
   and C++ classes inside `.mm` files are not extracted. (Function-as-value
-  capture covers 29 plugins.)
+  capture covers 30 plugins.)
 - **Frameworks written in markup.** `.razor` (Blazor), `.vue` and `.astro`
   files are not parsed, so their routes and handlers are reported as a gap.
   A Blazor `.razor.cs` code-behind is read.

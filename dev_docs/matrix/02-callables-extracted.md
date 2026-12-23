@@ -320,7 +320,7 @@ The gaps are ranked by impact: how many call edges or dead-code verdicts they co
 1. **Class-field / property-held functions are not callables in JS/TS, while named `const` arrows and Rust named closures are.** Fixed in 0.11.1: JS/TS class fields holding a function are methods (fx m02/js: `A.field`, with its own edges).
 2. **Inline route-handler synthesis exists only in JS/TS, Go, Ruby, Perl, Elixir and Clojure.** Fixed for PHP, Lua, Julia and Bash (0.14.0) and Kotlin trailing lambdas (0.15.1); Swift has had `Lambda.run` since 0.11.1. Still missing at 0.15.1: C# minimal APIs (fx15:m02b `p.cs`: `app.MapGet("/", () => Helper())` gives no node, `Helper` is `no-enclosing-callable`), Swift Vapor route closures and Dart shelf (fx15:m02b `s.dart`: the call binds to the enclosing `main`).
 3. **Abstract and interface members are not tagged `abstract` in Java, Kotlin, C#, Go, PHP, Groovy, Solidity, Objective-C, C++, Fortran and Elixir, while TS, Swift, Scala and Dart are tagged.** Fixed in 0.11.1 for Java, Kotlin, C#, Go, PHP, Groovy, Solidity, Objective-C, C++, Fortran and Rust (fixtures m02/{java,kt,cs,go,php,cpp,rs,abs2}); Elixir `@callback` is still not a node at 0.15.1 (fx15:m02 `e.ex`).
-4. **The module, package or namespace is missing from the QN in TS/JS (a TypeScript `namespace` is kept), Scala, C# (file-scoped), PHP, OCaml (submodules are kept), Swift, Dart, Zig, Lua, VHDL, Verilog and Starlark, while Java, Kotlin, Groovy, Python, Rust, Go, Erlang, Elixir, Haskell, Julia, Lean, Proto and Smithy have it.**
+4. **The module, package or namespace is missing from the QN in TS/JS (a TypeScript `namespace` is kept), Scala, C# (file-scoped), PHP, OCaml (submodules are kept), Swift, Dart, Zig (container paths are kept), Lua, Verilog and Starlark, while Java, VHDL, Kotlin, Groovy, Python, Rust, Go, Erlang, Elixir, Haskell, Julia, Lean, Proto and Smithy have it.**
    - Gap: same-named members of different modules share one QN, which drives `ambiguous-in-file` and fan-out, and makes mermaid labels indistinguishable.
    - The worst cases are bugs, not design:
      - OCaml never sets the module (ocaml.rs:127-137; **fx-a** `mfun`). Still bare at 0.13.3 (fx m02/ml).
@@ -350,7 +350,7 @@ The gaps are ranked by impact: how many call edges or dead-code verdicts they co
    - Groovy extracts none, while Java does (**fx-a**; no `constructor_declaration` arm). *Fixed in 0.11.1.*
    - Dart drops the bodiless `Square(this.side);` and its constructors carry kind `method` (dart.rs:109-111, 151).
    - PHP `__construct` is kind `method` (**fx-c**), while Python `__init__` is `Constructor`.
-   - F#, the Scala primary constructor, the SV `new`, Haskell data constructors and Solidity `fallback`/`receive` produce no node.
+   - F#, the Scala primary constructor, the SV `new`, and Haskell data constructors produce no node.
    - Kotlin interfaces get a spurious constructor (**fx-a**).
    - Re-confirmed at 0.15.1: Dart `Square(this.side);` has no node (fx15:m02b), PHP `__construct` is kind `method`. Apex constructors are `Constructor` nodes (fx15:apexsql).
    - Effort: S each (Groovy and PHP S; Dart S–M).

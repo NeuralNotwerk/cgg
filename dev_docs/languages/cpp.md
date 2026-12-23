@@ -225,7 +225,7 @@ Its `base_types` are the enclosing class's bases (cpp.rs:340-355). `visibility` 
 
 - **`auto` locals are typed only from a bare call's declared return type.** C++ is in `TYPE_FIRST_RETURN_LANGS` (type_hints.rs:4539): the type in front of a function's name types a bare-call receiver (`make().work()`) and a local assigned from one, when every definition of the name agrees. Fixture `lang-docs/cpp/f1` (2026-11-25): `auto a = make_motor(); a.spin()` binds only `Motor::spin`, high. Still untyped (fixture `lang-docs/cpp/f3`): `auto b = Motor(); b.spin()` and `auto c = std::make_shared<Pump>(); c->spin()` fan out to both `Motor::spin` and `Pump::spin` at medium.
 - **Method return types are not used for chained calls** (`lang-docs/cpp/f1`: `h->get().spin()` fans out to both `spin`s at medium).
-- **Container elements and range-for variables are untyped.** In fixture f4, `v[0].spin()` and `for (auto& x : v) x.spin()` both fan out (L20-21).
+- **Container elements** (`v[0].spin()`) are untyped and fan out. Range-`for`, lambda parameters and `catch` variables are typed after 0.21.0.
 - **Static-field receivers through a path** are unresolved. Fixture f4, L26: `Kernel::inst->pump->spin()` is unresolved, though the macro spelling of the same chain resolves.
 - **Template parameter receivers** (`static_cast<D*>(this)->impl()`, CRTP) are unresolved (fixture f5, L18: `impl` with receiver `D`).
 - **Not applicable to C++:** `declared_type` nullability, maybe-wrappers, scoped closure parameter types (`closure_types.rs`), implicit receivers and `weak_receiver_type`. The plugin sets none of them.
@@ -541,7 +541,7 @@ The CHANGELOG reports precision of 30/30 on sampled C++ high-promotion edges, an
   - no `#if` evaluation, so `#if 0` code is extracted (fixture f11);
   - macro expansion is one level and item position only (c_macro.rs:9-17);
   - consecutive semicolon-less class-body macros can still derail part of a class (fixture f7; §08), though `DECLARE_X(y)` lines do not.
-- **Duplicate prototypes:** when the same free function has bodies in two or more other files, the header prototype is kept, and calls bind to the body-less prototype (`unify_declarations`, cpp.rs; fixture f11: `ua -> a/dup.h::dup`, high, and the body in `a/dup.cpp` gets no caller).
+- **Duplicate prototypes:** when one free function has bodies in two or more other files, calls bind the bodiless header prototype, at medium.
 
 **Dispatch and dead code:**
 

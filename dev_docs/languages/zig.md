@@ -30,12 +30,12 @@ Every callable is a `function_declaration` with a `name` field → `DefRecord { 
 Supported:
 
 - **File-level function** `fn add(a: i32, b: i32) i32 { … }`, `pub fn main() !void {}` → `add`, `main`. Unit test `functions_extracted` (zig.rs:978).
-- **Methods of a named container** `pub const Counter = struct { pub fn inc(self: *Self) void {…} };` → callable `inc` with qn `inc` (no owner prefix). Membership is recorded separately: the container's span goes into `FileFacts::type_spans` (`TypeSpan { name: "Counter", … }`, zig.rs:335-360) and `build_zig` assigns each callable to the innermost span around it (`zig_members`, libscope.rs:1366-1384). Fixture p1 `lib.zig`: `init`, `inc`, `bump`.
+- **Methods of a named container** carry its path: `Counter.inc`, `Tree.Node.free`, `List.append` for a type function, `run.S.cb` for a struct local to `run`.
 - **Nested containers** `pub const Inner = struct { pub fn deep() void {} };` inside `Counter` → `deep`, span path `Counter.Inner` (zig.rs:344-348). Fixture p1 `Counter.Inner.deep()` → edge high.
 - **Union / enum / opaque methods** (`CONTAINERS`, zig.rs:160): `const Shape = union(enum) { pub fn area(…) … }`, `const Color = enum { red, pub fn name(…) … }` → `area`, `name`. Fixture p1.
 - **File-as-struct** (`const Self = @This(); x: u32, pub fn init() Self …` at file level): functions are file-level; the `@This()` alias is recorded in `this_aliases` with key `u32::MAX` (zig.rs:411). Fixture `p2/file_struct.zig` → `init`, `get`; `fs.get()` with `fs: *FS` (`FS = @import("file_struct.zig")`) → high.
 - **Anonymous containers** (`return struct { pub fn push(…) … }` in a type function `fn List(comptime T: type) type`) → `push`, `init` callables, member of an unnamed span (zig.rs:211-224). Fixture p1 `List`, `init`, `push`.
-- **Containers declared inside a function** (`const Local = struct { fn inner() void {} };`) → `inner` extracted, span recorded with an empty path (zig.rs:342-345). Fixture `p2/use.zig` `inner`; but calls to it do not resolve (§03).
+- **Containers declared inside a function** (`const Local = struct { fn inner() void {} };`) give `outer.Local.inner`, and `Local.inner()` binds after 0.21.0.
 - **Generic / comptime functions** `fn generic(comptime T: type, v: T) T` → ordinary callable. Fixture p2 `generic` (edge high).
 - **`inline fn`, `export fn`, `pub fn … callconv(.c)`** → ordinary callables, no marker recorded. Fixture p1 `inl`, `c_entry`, `callc`.
 - **`extern fn puts(...) c_int;`** (bodiless prototype) → extracted as a callable (it is a `function_declaration` with a name). Fixture p1 `puts`, fixture p5 `c_func` (and a same-file call binds to the prototype at `high`, §09).
@@ -43,7 +43,6 @@ Supported:
 
 Not supported / partial:
 
-- **Qualified names carry no owner**: two containers in one file each with `helper`, plus a file-level `helper`, are four callables all named `helper` (fixture p4). Mermaid/JSON labels cannot tell them apart; only spans distinguish them.
 - **`test "name" { … }` / `test { … }`** → no callable (`test_declaration` is not walked as a definition). Fixture p1: two test blocks, no nodes; calls inside are `no-enclosing-callable`. Also stated in the `zig-test` rule gap.
 - **`comptime { … }` blocks** → no callable; calls inside have no enclosing callable (fixture p1 `@export(&local, …)` line 74 region).
 - **Function-typed constants / fields** (`const f = local;`, `write: *const fn (*anyopaque) void` vtable fields) → not callables. Fixture p1 `f`, p2 `VTable.write`.
@@ -78,7 +77,6 @@ Partial / not supported:
 - **Builtin calls** (`@call`, `@field(obj, "method")()`, `@cImport`) → `builtin_function` nodes are not `call_expression`s and are not recorded, except that `@field(obj, "method")()` is the callee of an outer `call_expression` whose whole text becomes the name: external site named `@field(obj, "method")` (p1 line 42).
 - **`@cImport` members** `c.printf(…)` → external (p2 line 45).
 - **Container declared inside a function** `Local.inner()` / `S.helper()` → external + `candidates-in-other-files` (p2 line 36, p4 line 31): the span has an empty path (zig.rs:342-345) so `zig_type` cannot name it.
-- **Bare call of a same-named member inside its own container** `helper()` inside `struct A` when `B` and file scope also declare `helper` → `ambiguous-in-file`, no edge (fixture p4 lines 6, 15, 21, 32). Zig has no lexical narrowing entry (`intra_file.rs:120-136`).
 - **Enum-literal value chain** `Color.red.name()` → external + `candidates-in-other-files` (p1 line 33).
 - **Container-level calls** `pub const frame = Functions(@This()).frame;` → the `Functions(...)` call has no enclosing callable (p3 `types.zig:17`).
 - **Arity**: not recorded (Zig is not in `OVERLOAD_ARITY_LANGS`, `type_hints.rs:2635`).
@@ -155,7 +153,6 @@ Not supported:
 
 Not supported:
 
-- **Lexical narrowing of nested definitions**: Zig is not in `lexically_scoped` (intra_file.rs:145), so a bare call inside a container is not narrowed to that container's member: fixture p4 → `ambiguous-in-file` for `helper()` in `A.run`, `B.run`, `top` and `outer`.
 - **Conditional definitions** (`if (builtin.os.tag == .windows) struct {…} else struct {…}`, `comptime if`) → no `DefRecord::conditional`; both branches' functions are separate same-named callables (unverified beyond code reading: the plugin never sets `conditional`).
 - Minified files lose locals (§01).
 
@@ -244,10 +241,8 @@ Fixture p1 `--dead-code`: signal table row `zig … class degraded, vis no, attr
 
 - **`test` blocks are not callables** (fixture p1). Calls in them are rooted as production top-level invocations.
 - **No visibility / no attributes** (`pub`, `export`, `extern`, `inline`, `callconv` dropped; zig.rs:200-201; `zig-export` gap text). Consequences: dead-code class `Degraded`, every finding capped at medium, `pub`/`export` functions reported as dead.
-- **Qualified names have no owner** (zig.rs:192-193): same-named members of several containers in one file are indistinguishable in output and bare calls to them are `ambiguous-in-file` (fixture p4). No lexical narrowing for Zig (intra_file.rs:120-136).
-- **Field-chain receivers** (`self.child.m()`, `self.vtable.write()`, `priv.config orelse …`) are untyped — CHANGELOG.md:705-706 ("Not covered (WS14b)"); CHANGELOG.md:1394-1396 notes Zig recovered only 105 of 437 `candidates-in-other-files` and 86 of 266 `shadowed-by-local` sites ("the rest: field-chain receivers, comptime function parameters").
+- **Field-chain receivers** (`self.child.m()`) and payload captures bind by name at medium.
 - **Payload captures and `anytype`/`comptime` parameters untyped** → duck fan-out (fixture p3).
-- **Containers declared inside a function** cannot be named (`Local.inner()` external, fixture p2/p4; zig.rs:342-345).
 - **Value references** are recorded since WS26 (§03), but a call through a local bound to a function value (`const f = local; f();`) is not followed, and `@call`/`@export` are not read.
 - **No FFI linking** of `export fn` / `extern fn` with C (fixture p5); `extern fn` prototypes become callables that absorb same-file calls at high.
 - **`usingnamespace`**, `@cImport`, `build.zig.zon` dependencies, `b.createModule`/`addImport` not followed (`@cInclude` headers appear only in the `--externals` inventory).
@@ -262,12 +257,12 @@ Fixture p1 `--dead-code`: signal table row `zig … class degraded, vis no, attr
 | section | support | note |
 | --- | --- | --- |
 | 01. Detection & parsing | partial | `.zig` only; no shebang, no `.zon`; no re-parse; depth/minified handling generic |
-| 02. Callables extracted | partial | all `fn`s incl. container members, but qn has no owner, no `test` blocks, no visibility/attrs |
+| 02. Callables extracted | partial | all `fn`s incl. container members with their path; no `test` blocks, no visibility/attrs |
 | 03. Call-site forms | partial | bare, module-path, container, typed, generic-result calls, value refs; no field chains, builtins, arity |
 | 04. Imports & module resolution | full | `@import` files (block-scoped in functions since 0.16.1), build.zig modules, std-style roots, aliases, re-exports, external refusal; no usingnamespace/zon |
 | 05. Type inference & receiver typing | partial | params, written/literal/call-result locals, container spans, `@This()`; no fields, payloads, casts |
 | 06. Inheritance, dispatch & overloading | n/a | no classes/overloads in Zig; vtable pattern unmodelled |
-| 07. Scoping & shadowing | partial | locals/params/payloads shadow positionally; no lexical narrowing of container members |
+| 07. Scoping & shadowing | partial | locals/params/payloads shadow positionally |
 | 08. Macros, preprocessor & codegen | minimal | type-function `return struct` members bind at medium; no comptime reflection |
 | 09. FFI & cross-language links | none | `export fn` / `extern fn` / `@export` never linked to C |
 | 10. Frameworks & entry points | minimal | `zig-httpz`/`zig-websocket` hook entries; zig-main/build/test/export detect-only |
@@ -276,4 +271,4 @@ Fixture p1 `--dead-code`: signal table row `zig … class degraded, vis no, attr
 | 13. Builtins & stdlib tables | partial | 160-name `zig.txt`; no cast/constructor/wrapper tables |
 | 14. Confidence & certainty | full | high for exact module/container/typed paths; medium for generic results and duck fan-out |
 | 15. Dynamic use & reflection | none | `@field`/`@call`/`@hasDecl` not recognised |
-| 16. Known gaps & limitations | n/a | see list: test blocks, visibility, owner-less qns, field chains, FFI |
+| 16. Known gaps & limitations | n/a | see list: test blocks, visibility, field chains, FFI |

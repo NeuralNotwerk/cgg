@@ -164,7 +164,7 @@ The list is ranked by graph impact: wrong `high` edges first, then missing edges
 2. **Constructor calls do not reach the constructor.** Closed in 0.11.1.
 3. **No arity narrowing of overloads.** C#, Kotlin, Groovy, Swift and TypeScript narrow by count. F#, Julia, Solidity and PowerShell do not. Erlang `-import` and Elixir imported calls ignore arity.
 4. **Untyped locals, fields and return types.** Locals, fields and declared returns type a receiver in every mainstream language. Results of member calls, loop variables and untyped closure parameters mostly do not (matrix 05).
-5. **Function values passed to ordinary calls are not references.** Closed for 29 plugins; Solidity, R, Bash, PowerShell, Nix, Starlark and CMake record none.
+5. **Function values passed to ordinary calls are not references.** Closed for 30 plugins; Solidity, R, Bash, PowerShell, Nix and CMake record none.
 6. **Module-qualified calls never bind.** Closed except for Swift `Module.f()`.
 7. **No external-module refusal.** F# leaves an out-of-tree path external. Swift, Groovy, Ruby, Perl, R, Julia, Haskell, OCaml, Solidity, PowerShell, Starlark and Objective-C were unchanged at 0.15.1.
 8. **No visibility signal → dead code capped at `medium`.** Java, Kotlin, C#, Go, Python, Rust, Solidity and Apex record it; no other language does, apart from assembly `.globl`.
@@ -175,8 +175,8 @@ The list is ranked by graph impact: wrong `high` edges first, then missing edges
 13. **Lambdas, closures and blocks are not callables** partially closed: JS/TS registrar and options-object closures, Kotlin registrar trailing lambdas, Lua busted blocks, PHP pest and route closures, Julia route closures and `do` blocks, and Bash bats `@test` blocks are minted as `handler_at_<line>`; Clojure `letfn` specs and protocol/`reify` methods are callables. Generic lambdas (C++, Swift, Scala, Ruby blocks, Haskell, OCaml, F#, Nix, Lean, Dart) remain.
 14. **Fixed descriptor cap of 4 ignores `--fanout-cap`** for smithy, proto, graphql, openapi and asyncapi (`cross_file.rs:5228-5240`; `cross_file.rs:6005-6014` at 0.15.1). Every code language honours the flag. Effort: **S**. Still open at 0.15.1.
 15. **Descriptor → implementation link.** OpenAPI is closed for Python handlers (`DESCRIPTOR_LANGUAGES`, dotted `operationId`, 0.14.0; operations are dead-code roots). GraphQL client operations reach resolvers through `frameworks::graphql` (0.15.1), but the SDL-field link is still dead. AsyncAPI is still open.
-16. **Case-insensitive languages are matched case-sensitively.** PHP functions, SQL procedures, PowerShell commands and Apex ignore case. Fortran, VHDL and CMake match as written.
-17. **Conditional and preprocessor alternatives.** partially closed for C/C++/ObjC in-file and in-closure alternatives (`preproc_branches`, `medium`); the cross-file `.c` shape still binds one at high and `#if 0` is still extracted (fixture `M/c0/`).
+16. **Case-insensitive languages are matched case-sensitively.** Closed for PHP functions, SQL, PowerShell, Apex, Fortran, VHDL and CMake.
+17. **Conditional and preprocessor alternatives.** C and C++ bind every `#if` definition of a name at `medium`. Swift, F#, Fortran and C/C++ `#if 0` code is still extracted, and Haskell loses CPP `#else` arms.
 18. **Reflection screens.** Literal names passed to Swift `#selector`, Objective-C `@selector`, Erlang `apply`/`spawn` and Clojure `#'f` root their target. Kotlin, Scala, Elixir `apply/3`, Lua, Perl, C `dlsym` and PowerShell have no screen.
 19. **Language families disabled.** JVM classes link by typed receiver after 0.21.0. JS ↔ TS and C# ↔ F# do not.
 20. **Missing stdlib tables.** PowerShell, Solidity, F#, Starlark, Nix, Lean, Verilog, VHDL and Apex have none (matrix 13).

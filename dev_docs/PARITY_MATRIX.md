@@ -134,7 +134,7 @@ The 0.11.0 audit ranked 30 gaps by reach × cheapness. 26 are closed for every l
 | Rank | Gap | Still open | Evidence |
 | --: | --- | --- | --- |
 | 20 | No detection by file name | `Jenkinsfile`, by choice | [01 #2](matrix/01-detection-parsing.md#parity-gaps) |
-| 25 | Functions passed as values are not references | Solidity, R, Bash, PowerShell, Nix, Starlark and CMake record none | [03 #1](matrix/03-call-site-forms.md#parity-gaps) |
+| 25 | Functions passed as values are not references | Solidity, R, Bash, PowerShell, Nix and CMake record none | [03 #1](matrix/03-call-site-forms.md#parity-gaps) |
 | 27 | Parameters and locals do not shadow | Perl | [07 #3](matrix/07-scoping-shadowing.md#parity-gaps) |
 | 29 | Overloads are not narrowed by argument count | F#, Julia and PowerShell; Solidity expands the whole set | [06 #3](matrix/06-inheritance-dispatch-overloading.md#parity-gaps) |
 

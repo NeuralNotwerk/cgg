@@ -146,8 +146,7 @@ Ranked by how many edges or dead-code verdicts the gap costs, weighted by how cl
    - Effort: **S** for C# (one `IDENT_KINDS` entry) and for Swift (thread `ctx` through and call `registrar::capture`); **M** for each of the others.
 9. **Call operator and function-valued variables (CallOp).** Only Python maps `obj()` to `__call__`. The PHP (`__invoke`) and Ruby (`call`) entries in cross_file.rs:394-401 are unreachable, because neither plugin records `local_types` (php §03, ruby §03). Kotlin `invoke` on a typed receiver and a Scala companion `apply` bind after 0.21.0. Scala instance `apply`, Dart `call`, C++ `operator()`, C `(*fp)()` and Elixir `f.()` have no handling. C# delegate invocation can bind a **false high** to a same-named method (csharp §03 fixture f11b).
    - Effort: **M**. Add per-language `call_operator_names` entries and record `local_types` for PHP and Ruby.
-10. **Verilog and VHDL subprogram calls (Bare).** Verilog records only instantiations and `$system` calls. VHDL records only `architecture … of`, which gives UVVM 1,036 callables and 0 edges (README.md:1350). Task enables, function and procedure calls, and VHDL entity/component instantiation are absent, although the grammars have the nodes (vhdl §03, verilog.rs:6-8).
-    - Effort: **M**.
+10. **Verilog and VHDL subprogram calls (Bare).** VHDL calls and instantiations are recorded after 0.21.0. Verilog records only instantiations and `$system` calls.
 11. **Groovy paren-less command calls (ParenLess).** Closed in 0.13.1.
 12. **Receiver peeling missing (Peel).** These languages have casts and parenthesised receivers that are not peeled:
     - Objective-C: `[(A *)o ping]` (objc §03 fixture f2).
@@ -157,7 +156,7 @@ Ranked by how many edges or dead-code verdicts the gap costs, weighted by how cl
     - Effort: **S**. Add `receiver.rs` table entries.
 13. **Fortran type-bound calls `s%m()` (Member).** They are silently dropped, with no audit record (fortran.rs:176-202 takes only an `identifier` child).
     - Effort: **S**.
-14. **Case-insensitive command names (Bare).** PHP and PowerShell ignore case. CMake (`cmake.rs`) matches as written.
+14. **Case-insensitive command names (Bare).** Closed.
 15. **Bash command arguments and declarations not walked (Bare/Embedded).** Substitutions in arguments and declarations are walked after 0.21.0. Wrapped targets (`sudo f`, `xargs f`) are lost; a `trap` handler is a value reference.
 16. **Keyword or named arguments (Kwargs).** Only Python records them. Kotlin, C#, Swift (argument labels decide the overload), Scala, Dart, Ruby, PHP 8, Groovy, Julia, OCaml, F#, Starlark, R, PowerShell, Solidity and Lean do not.
     - Evidence: grep, where only python.rs fills `kwargs`; swift §03 ("argument labels not recorded").

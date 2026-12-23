@@ -129,7 +129,7 @@ Supported:
 - **Several same-QN definitions reachable through the closure.** `c_include_copies` (cross_file.rs:9612) keeps only those in the calling file or in a file the closure includes.
   - A closure holding only a prototype reaches the single body elsewhere, if there is exactly one (fixture f4: `shared_impl`, high).
   - Bodies all in one outside file are treated as preprocessor alternatives and bound **once, to the last** (fixture f2: `use → plat@a.c:10` **high**).
-  - Several definitions in one in-closure file bind once, to the last (fixture f10: `f → ASSERT@dbg.h:4` **high**, while `t/t.h`'s unrelated `ASSERT` is excluded).
+  - Several `#if` definitions in one in-closure file bind each, at medium, after 0.21.0.
 - **Cross-language family lookup.** A miss in `"c"` retries the QN under `cpp` and `objc` (`lookup_with_reexports`, cross_file.rs:8547+), so a C++ file including a C header reaches the `.c` body.
 - **Step 1d global fallback.** When the file's include closure contributed at least one name (`has_imports`), an unresolved bare name with at most 3 same-language candidates that is not in `stdlib/c.txt` binds by name at **medium** (cross_file.rs:7103-7161). Fixture f2: `use → noproto`, `knr`, `vfn` and `getter` are medium even though `a.h` does not declare them.
   - **Stays inside the caller's library** (0.17.1, C, C++ and Objective-C). A directory holding a license file (`LICENSE`, `COPYING`, `COPYRIGHT`, …) is a component root (`components::ComponentRoots`, `crates/cgg-resolve/src/components.rs`); step 1d refuses a definition in a separately licensed component beside the caller's (two components neither of which contains the other), unless the caller's include closure reaches a header of that component (libarchive calling liblzma through its api header). An inner component, or the tree's own root license, changes nothing. Of the rest it keeps the copies sharing the most directories with the caller, applied only to copies of one qualified name, and the binding is never `high`. Fixture `target/scratch/fx0171docs/cc` (`a/LICENSE`, `b/COPYING`): `a/x.c` calling `sem_thing()`, defined only in `b/y.c`, binds nothing; with `b`'s license removed it binds `medium` (`name-only`). Tests `c_by_name_call_stays_inside_its_own_library` and `c_by_name_call_reaches_a_library_whose_headers_it_includes` (`crates/cgg/tests/resolve.rs`). Before 0.17.1, on zig's `lib/libc` musl sources this step bound mingw's and glibc's `pthread_setcancelstate`, `sem_init`, `__fstatat` and kin.
@@ -304,7 +304,6 @@ Paths observed to yield **high** for C:
 - Include closure, single QN (since 0.16.1 only through a sole match or a sole best ancestor include root, §04): `main → add`, `main → SQUARE`, `main → inl` (fixture f1).
 - `c_include_copies` choosing a prototype's single outside body: `go → shared_impl` (f4).
 - Include closure landing on a **bodyless prototype** (f4 `go → solve@api.h`; f8 `main → rs_add@ffi.h`).
-- Preprocessor alternatives in a file **other than the caller's**, bound once to the last: f2 `use → plat@a.c:10`; f10 `f → ASSERT@dbg.h:4`. Re-checked 2026-11-25 (`lang-docs/c/f2`: `use → ASSERT@dbg.h:4` and `use → plat@dbg.h:9`, both high). Alternatives in the caller's own file now bind each at medium (§07).
 - The function-pointer parameter/local false highs of 0.11.0 (f7) are gone: those sites are now `shadowed-by-local` (§07).
 
 What yields **medium**:
@@ -345,7 +344,7 @@ From code comments, gap text and CHANGELOG:
 Found while cataloguing (fixtures):
 
 1. **False medium edges for struct function-pointer member calls**: `p->run()` binds to any free `run` (f4). There is no receiver typing for C at all.
-2. **Preprocessor alternatives are handled inconsistently**. Intra-file they now bind each at medium (WS36, §07); in an included file they still bind one, the last, at **high** (f2, f10). `#if 0` code is extracted and bound at high (f9), though no framework rule enters it.
+2. **`#if` is not evaluated.** `#if 0` code is extracted and bound at high (f9), though no framework rule enters it. Every `#if` definition of a name binds at medium.
 3. **No visibility or attributes**. Dead code is `degraded` (medium max), and `static` vs external linkage is indistinguishable.
 4. **Call shapes dropped**: `(*fp)()`, `getter()()`, `tbl[i]()`.
 5. **Prototype/body parameter text mismatch** (`cb_t f` vs `int (*f)(int)`) leaves a duplicate prototype node (f2 `apply`).
