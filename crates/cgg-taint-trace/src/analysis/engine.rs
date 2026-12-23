@@ -12623,6 +12623,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 .is_some_and(|parent| parent.kind() == "await_expression")
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn unknown_call(
         &mut self,
         written: &str,

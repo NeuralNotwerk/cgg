@@ -430,9 +430,9 @@ keep flowing. Disclosed today (some of it is followed as said above, but not
 all of it): classes, `this`, `super`, `new`, imports and cross-module calls,
 spread, computed members, loops, `async`/`await`, generators, a branch without
 braces (`if (x) return y`, `else if`; its assignments and calls may be read,
-but not its `return` or an `else if` body),
-JSX/TSX, interface dispatch, accessors, decorators and class fields. Type-only
-syntax (annotations, `as`, aliases) is deliberately ignored and is not a loss.
+but not its `return` or an `else if` body), JSX/TSX, interface dispatch,
+accessors, decorators and class fields. Type-only syntax (annotations, `as`,
+aliases) is deliberately ignored and is not a loss.
 
 The runtime set is closed: an unclassified runtime node falls into the
 disclosure set, so a grammar addition cannot silently look like a clean
