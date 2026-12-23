@@ -188,7 +188,7 @@ APPS=(
     "solidity-openzeppelin|https://github.com/OpenZeppelin/openzeppelin-contracts.git|solidity-public"
     "app-pydantic-core|https://github.com/pydantic/pydantic-core.git|ffi-export,py-unittest,pydantic,rust-std-traits"
     "app-nextcloud-android|https://github.com/nextcloud/android.git|android-activity,android-application,android-broadcastreceiver,android-contentprovider,android-fragment,android-service,android-service-bind,android-service-start,android-worker,compose,java-concurrent,junit,~java-closeable,~py-argparse,dagger,eventbus,jsr330-inject,android-adapter,android-listener,androidx-lifecycle,firebase-messaging"
-    "app-plausible-phoenix|https://github.com/plausible/analytics.git|ecto-migration,ecto-type,express,mix-task,oban,otp,otp-application,phoenix,phoenix-liveview,plug,react,~phoenix-channel"
+    "app-plausible-phoenix|https://github.com/plausible/analytics.git|ecto-migration,ecto-type,express,mix-project,mix-task,oban,otp,otp-application,phoenix,phoenix-liveview,plug,react,~phoenix-channel"
     "app-hono-examples|https://github.com/honojs/examples.git|hono,~cloudflare-workers,~react"
     "app-unity-gamekit|https://github.com/Unity-Technologies/EndlessRunnerSampleGame.git|csharp-disposable,unity"
     # AWS Lambda spans six languages and two registration mechanisms, so
@@ -230,7 +230,7 @@ APPS=(
     "app-symfony-messenger|https://github.com/symfony/symfony.git|phpunit,symfony,symfony-messenger,~wordpress,symfony-console"
     "app-wordpress-android|https://github.com/wordpress-mobile/WordPress-Android.git|android-broadcastreceiver,android-fragment,android-jobservice,android-service,android-service-bind,android-service-start,android-worker,compose,junit,android-activity,android-application,android-contentprovider,~java-closeable,java-concurrent,~android-compose,~java-runtime,~junit-params,~kotlin-runtime,~kotlinx-coroutines,dagger,eventbus,jsr330-inject,room,android-adapter,android-listener,androidx-lifecycle,firebase-messaging"
     "csharp-mediatr|https://github.com/jbogard/MediatR.git|mediatr,~csharp-disposable,~csharp-runtime,xunit"
-    "elixir-phoenix|https://github.com/phoenixframework/phoenix.git|mix-task,otp,otp-application,phoenix,phoenix-channel,phoenix-socket,plug,plug-router,jest"
+    "elixir-phoenix|https://github.com/phoenixframework/phoenix.git|mix-project,mix-task,otp,otp-application,phoenix,phoenix-channel,phoenix-socket,plug,plug-router,jest"
     "erlang-otp|https://github.com/erlang/otp.git|erlang-gen-server,~java-closeable,~c-runtime,common-test,~cpp-runtime,~erlang-application,~erlang-otp-lifecycle,~java-runtime"
     "groovy-gradle|https://github.com/gradle/gradle.git|android-activity,gradle-plugin,java-closeable,java-concurrent,junit,servlet,~android-fragment,~spring,~android-compose,~c-runtime,~cpp-runtime,gradle-task,gtest,~java-runtime,~java-serviceloader,~junit-params,~kotlin-runtime,~kotlinx-coroutines,~play-mvc,~scalatest,spock,xctest,gradle-model-rules,java-serialization,testng,gradle-services,gradle-task-annotations"
     "haskell-hspec|https://github.com/hspec/hspec.git|hspec,~haskell-main"
@@ -483,7 +483,7 @@ APPS=(
     "app-nanocl-ntex|https://github.com/next-hat/nanocl.git|ntex,rust-std-traits"
     "app-newscrawl-storm|https://github.com/commoncrawl/news-crawl.git|junit,storm,~java-closeable"
     "app-oncall-falcon|https://github.com/linkedin/oncall.git|falcon"
-    "app-papercups-phoenix|https://github.com/papercups-io/papercups.git|ecto-migration,mix-task,oban,otp,otp-application,phoenix,phoenix-channel,phoenix-socket,plug,react,react-class"
+    "app-papercups-phoenix|https://github.com/papercups-io/papercups.git|ecto-migration,mix-project,mix-task,oban,otp,otp-application,phoenix,phoenix-channel,phoenix-socket,plug,react,react-class"
     "app-perlmaven-dancer2|https://github.com/szabgab/Perl-Maven.git|dancer2"
     # 0.14.0 scripting hosts (B6): real applications of each new row.
     "app-chocolateypackages-au|https://github.com/chocolatey-community/chocolatey-packages.git|chocolatey-au"
@@ -623,8 +623,8 @@ APPS=(
     "app-agentfleet-prism|https://github.com/escapeboy/agent-fleet-o.git|express,laravel,laravel-ai,laravel-ai-agent,laravel-lifecycle,laravel-mcp,livewire,phpunit,prism-php,py-signal,~go-runtime,~js-test-globals,~laravel-events,~py-argparse,~py-threading,~symfony"
     "app-solidinvoice-mcpphp|https://github.com/SolidInvoice/SolidInvoice.git|api-platform,doctrine-lifecycle,go-testing,makepkg,mcp-php,phpunit,phpunit-vendor,symfony,symfony-console,symfony-form,symfony-kernel,symfony-messenger,symfony-security,symfony-serializer,~cobra,~go-encoding,~go-runtime,~laravel,~react,~react-hooks,~symfony-ai"
     # 0.14.0 framework rows: Elixir, Haskell, OCaml and Solidity (2026-11-25).
-    "app-sequin-oban|https://github.com/sequinstream/sequin.git|broadway,ecto-migration,ecto-type,express,genstage,go-testing,js-test-globals,mix-task,net-http,oban,otp,otp-application,phoenix,phoenix-liveview,plug,~go-encoding,~go-runtime,~go-signal,~gorilla-mux,~phoenix-channel,~svelte"
-    "app-hexpm-ecto|https://github.com/hexpm/hexpm.git|broadway,ecto-migration,ecto-type,mix-task,oban,otp,otp-application,phoenix,phoenix-liveview,plug"
+    "app-sequin-oban|https://github.com/sequinstream/sequin.git|broadway,ecto-migration,ecto-type,express,genstage,go-testing,js-test-globals,mix-project,mix-task,net-http,oban,otp,otp-application,phoenix,phoenix-liveview,plug,~go-encoding,~go-runtime,~go-signal,~gorilla-mux,~phoenix-channel,~svelte"
+    "app-hexpm-ecto|https://github.com/hexpm/hexpm.git|broadway,ecto-migration,ecto-type,mix-project,mix-task,oban,otp,otp-application,phoenix,phoenix-liveview,plug"
     "app-shellcheck-quickcheck|https://github.com/koalaman/shellcheck.git|quickcheck,~haskell-main"
     "app-hackage-hedgehog|https://github.com/haskell/hackage-server.git|hedgehog,quickcheck,tasty,~c-runtime,~haskell-main,~nix"
     "app-predimarkt-ihp|https://github.com/avitkauskas/predimarkt.git|ihp,~hspec,~nix,~quickcheck,~wai"

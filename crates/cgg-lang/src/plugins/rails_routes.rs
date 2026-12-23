@@ -553,6 +553,11 @@ impl<'t> Reader<'_, 't> {
                 self.add(node, v, "", None, Some(a), &none, &placed);
             }
         }
+        // What `only:`/`except:` leaves out, as a route without a verb.
+        placed.path = String::new();
+        for a in actions.iter().copied().filter(|a| !written(a)) {
+            self.add(node, "", "", None, Some(a), &none, &placed);
+        }
         let mut inner = s;
         inner.level = if singular {
             Level::Resource
@@ -907,6 +912,10 @@ mod tests {
         let tree = p.parse(src, None).unwrap();
         read(tree.root_node(), src.as_bytes())
             .iter()
+            .filter(|v| {
+                v.name.is_empty()
+                    || crate::angularjs::field(&v.detail, "verb") != Some("")
+            })
             .map(|v| {
                 let f = |k| crate::angularjs::field(&v.detail, k).unwrap_or("");
                 format!("{} {} {}#{}", f("verb"), f("path"), v.name, f("action"))

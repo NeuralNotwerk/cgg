@@ -187,6 +187,8 @@ pub(super) fn extend(
     let mut paths: HashMap<FileId, String> = HashMap::new();
     let mut read: HashMap<FileId, Vec<(u32, u32)>> = HashMap::new();
     let mut out: Vec<FrameworkEntry> = Vec::new();
+    // Actions a `resources` leaves out by `only:` or `except:`.
+    let mut left_out: HashSet<CallableId> = HashSet::new();
     for f in facts {
         for v in f
             .view_refs
@@ -280,7 +282,12 @@ pub(super) fn extend(
                     hit
                 })
             };
-            for n in nearest(targets, &paths[&f.file], &paths) {
+            let targets = nearest(targets, &paths[&f.file], &paths);
+            if get("verb").is_empty() {
+                left_out.extend(targets.iter().map(|n| n.id));
+                continue;
+            }
+            for n in targets {
                 out.push(FrameworkEntry {
                     framework: rule.to_string(),
                     kind: TrustKind::Network,
@@ -306,14 +313,20 @@ pub(super) fn extend(
     // One target of one (route, rule): a clause list repeats it.
     let mut seen: HashSet<(CallableId, String, u32)> = HashSet::new();
     out.retain(|e| seen.insert((e.target, e.route.clone(), e.site_line)));
+    // The base-typed row enters every REST-named action; one no route
+    // reaches and a `resources` leaves out is not served.
+    for e in &out {
+        left_out.remove(&e.target);
+    }
     entries.retain(|e| {
-        !(matches!(e.framework.as_str(), "rails" | "phoenix" | "plug-router")
-            && matches!(e.shape, EntryShape::StringTarget | EntryShape::Registrar)
-            && read.get(&e.file).is_some_and(|spans| {
-                spans
-                    .iter()
-                    .any(|(s, end)| (*s..=*end).contains(&e.site_line))
-            }))
+        !(e.framework == "rails" && left_out.contains(&e.target))
+            && !(matches!(e.framework.as_str(), "rails" | "phoenix" | "plug-router")
+                && matches!(e.shape, EntryShape::StringTarget | EntryShape::Registrar)
+                && read.get(&e.file).is_some_and(|spans| {
+                    spans
+                        .iter()
+                        .any(|(s, end)| (*s..=*end).contains(&e.site_line))
+                }))
     });
     entries.extend(out);
 }

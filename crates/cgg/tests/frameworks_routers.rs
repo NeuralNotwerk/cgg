@@ -482,3 +482,59 @@ fn a_ruby_hash_key_types_no_local() {
     let text = String::from_utf8_lossy(&out.get_output().stdout).to_string();
     assert!(text.contains("-->"), "{text}");
 }
+
+/// An action `only:` leaves out is not served, unless another route or an
+/// inheriting controller reaches it.
+#[test]
+fn rails_enters_no_action_a_resources_leaves_out() {
+    let s = rails(
+        "resources :posts, only: [:index]\nresources :notes, only: [:index]\npost '/notes/:id/drop', to: 'notes#destroy'\nresources :things, only: LIST\n",
+        &[
+            (
+                "app/controllers/posts_controller.rb",
+                controller("PostsController", &["index", "destroy"]),
+            ),
+            (
+                "app/controllers/notes_controller.rb",
+                controller("NotesController", &["index", "destroy"]),
+            ),
+            (
+                "app/controllers/things_controller.rb",
+                controller("ThingsController", &["destroy"]),
+            ),
+        ],
+    );
+    assert!(!s.enters("PostsController::destroy"), "{:#?}", s.entries);
+    assert!(s.dead.contains("PostsController::destroy"), "{:#?}", s.dead);
+    assert!(
+        s.enters("post(\"/notes/:id/drop\") -> NotesController::destroy"),
+        "{:#?}",
+        s.entries
+    );
+    // A list cgg cannot read leaves out nothing.
+    assert!(s.enters("ThingsController::destroy"), "{:#?}", s.entries);
+}
+
+#[test]
+fn a_phoenix_forward_carries_its_scope() {
+    let s = run(&[
+        (
+            "mix.exs",
+            "defmodule S.MixProject do\n  use Mix.Project\n  def project, do: [deps: [{:phoenix, \"~> 1.7\"}]]\nend\n",
+        ),
+        (
+            "lib/router.ex",
+            "defmodule W.Router do\n  use Phoenix.Router\n  scope \"/api\", W do\n    forward \"/f\", FPlug\n  end\nend\n",
+        ),
+        (
+            "lib/f.ex",
+            "defmodule W.FPlug do\n  def init(o), do: o\n  def call(c, _), do: c\nend\n",
+        ),
+    ]);
+    assert!(
+        s.enters("forward(\"/api/f\") -> W.FPlug::call"),
+        "{:#?}",
+        s.entries
+    );
+    assert!(!s.dead.contains("S.MixProject::project"), "{:#?}", s.dead);
+}

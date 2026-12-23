@@ -193,6 +193,7 @@ Every rule whose `language` is `elixir` (0.15.1; 14 rules). No multi-language ru
 | `otp` | lifecycle | `false` (root mark only) | detect and base types `GenServer`, `Supervisor`, `DynamicSupervisor`, `Agent` (contract-scoped); methods `init handle_call handle_cast handle_info handle_continue terminate code_change format_status child_spec` | fixture f1: `init`/`handle_call`/`handle_cast` rooted, detail `otp:base-type` |
 | `otp-application` | lifecycle | `false` | detect and base type `Application` (contract-scoped); methods `start prep_stop config_change start_phase` | fixture f2: `MyApp.App::start` rooted |
 | `mix-task` | cli | `true` | detect and base type `Mix.Task` (contract-scoped); method `run` | fixture f2: `<framework-entry>::cli::mix-task::Mix.Tasks.Hello::run` |
+| `mix-project` | lifecycle | `false` | base type `Mix.Project`; methods `project`, `application`, `cli` | `frameworks_routers.rs` |
 | `oban` | queue | `true` | `Oban.Worker`/`Oban.Pro.Worker` contract; methods `perform backoff timeout` | 0.14.0; fixture `fx-E/elixir`: `<framework-entry>::queue::oban::MyApp.Worker::perform` |
 | `ecto-migration` | lifecycle | `false` | `Ecto.Migration` contract; methods `change up down` | 0.14.0 |
 | `ecto-type` | lifecycle | `false` | `Ecto.Type`/`Ecto.ParameterizedType` contract; methods `type cast load dump embed_as equal? autogenerate` | 0.14.0 |

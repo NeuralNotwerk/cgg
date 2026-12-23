@@ -959,8 +959,11 @@ pub fn full_routes(
                 }
                 _ => (None, path),
             };
-            if !HTTP_ROUTE_VERBS
-                .contains(&verb.rsplit('.').next()?.to_ascii_lowercase().as_str())
+            // `forward` hands a path to another plug: no route a client's
+            // call names, but its own scope is part of its path.
+            if verb != "forward"
+                && !HTTP_ROUTE_VERBS
+                    .contains(&verb.rsplit('.').next()?.to_ascii_lowercase().as_str())
             {
                 return None;
             }

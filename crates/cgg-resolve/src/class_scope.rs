@@ -97,6 +97,9 @@ struct FileNames {
     parts: Vec<String>,
     /// Dart: `part of a.b;`, which names no file.
     unnamed_library: bool,
+    /// Dart: the tree's files `exports` and `parts` name, and whether each
+    /// path into the tree among them was found.
+    onward: (Vec<usize>, bool),
 }
 
 fn last_segment(path: &str) -> &str {
@@ -135,6 +138,7 @@ impl FileNames {
             exports: Vec::new(),
             parts: Vec::new(),
             unnamed_library: false,
+            onward: (Vec::new(), true),
         };
         match f.language.as_str() {
             "java" | "kotlin" | "csharp" => {
@@ -885,11 +889,8 @@ impl Ctx<'_> {
             let Some(n) = self.files[f].as_ref() else {
                 continue;
             };
-            for spec in n.exports.iter().chain(&n.parts) {
-                let files = self.modules.files("dart", &n.path, spec);
-                known &= !files.is_empty() || !is_dart_path(spec);
-                queue.extend(files);
-            }
+            known &= n.onward.1;
+            queue.extend(&n.onward.0);
         }
         found.sort();
         (found, known)
@@ -1742,6 +1743,32 @@ impl Read {
                 }
             }
             all_names.push(Some(names));
+        }
+
+        for n in all_names
+            .iter_mut()
+            .flatten()
+            .filter(|n| n.language == "dart")
+        {
+            let mut onward = (Vec::new(), true);
+            for spec in n.exports.iter().chain(&n.parts) {
+                let files = modules.files("dart", &n.path, spec);
+                onward.1 &= !files.is_empty() || !is_dart_path(spec);
+                onward.0.extend(files);
+            }
+            n.onward = onward;
+        }
+        // Every method of a class repeats its bases: read them once.
+        {
+            let mut seen: HashSet<(&str, usize, &str, &str, &[String])> = HashSet::new();
+            let first: Vec<bool> = raws
+                .iter()
+                .map(|r| {
+                    seen.insert((&r.language, r.file, &r.key, &r.namespace, &r.written))
+                })
+                .collect();
+            let mut first = first.into_iter();
+            raws.retain(|_| first.next().unwrap_or(true));
         }
 
         // Resolve every base; then again with the bases found, so a member
