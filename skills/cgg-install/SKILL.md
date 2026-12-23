@@ -237,8 +237,8 @@ If the user *does* have the source tree, run cgg against itself:
 cgg ./crates --filter 'cgg::analyze_in_pool$' -n 1
 ```
 
-About 530 lines of mermaid (the 1-hop neighbourhood of the pipeline
-body, over two hundred nodes) plus a run summary and framework-coverage
+About 450 lines of mermaid (the 1-hop neighbourhood of the pipeline
+body, about 190 nodes) plus a run summary and framework-coverage
 table on stderr means everything works.
 
 ## Step 6 — Offer to install the skills

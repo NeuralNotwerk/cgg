@@ -2742,35 +2742,18 @@ know](#adding-a-framework-cgg-does-not-know).
   without receiver typing. On the corpus the share of leaving calls named
   was lowest, as measured for 0.17.0, in F# (~5%), Ruby (~10%), C# (~10%;
   Razor views add call sites, mostly unattributed), Swift (~13%) and
-  Groovy (~15%) (0.17.1 scopes F# `open` and C# `using` and types Swift
-  locals; 0.19.0 follows receivers back through bindings in Ruby, C#,
-  Swift, Groovy and other languages; neither change was re-measured per
-  language; 0.19.3's `native` and `process` exits from foreign-function
-  declarations, loaded-library handles and spawn, fork and shell forms
-  are checked by the fixtures in `crates/cgg/tests/externals_ffi.rs`,
-  `externals_handles.rs` and `externals_process.rs`, not measured per
-  language on the corpus; 0.19.4 follows a library object into the files
-  that import it (`imported-receiver`), through operators that keep its
-  type (`operator-result-receiver`) and through `with` targets and library
-  factories, checked by `crates/cgg/tests/externals_imported.rs` and
-  `externals_receivers.rs`, likewise not re-measured per language; 0.20.0's
-  `sql` kind, which turns a bucket site at a labelled SQL call into a `sql`
-  site and adds `EXEC SQL` and unclaimed SQL-text sites, is checked by
-  `crates/cgg/tests/externals.rs` and the `sql_text*.rs` fixtures, and was
-  not re-measured per language either, nor were 0.20.1's statement
-  groups, which were sampled for precision only); a chain that reads a
-  member cgg does not know to be the library's own type is unattributed
-  past it (`subprocess.run(…).stdout.strip()`); a call that the graph
-  binds in-tree by a guess is not listed as leaving it, such as
-  `this.field.send()` with one `send` in the tree when no import shows
-  where the field's type is from (a Swift or Dart type beside several
-  imports, a Scala, Swift or Dart field typed only by what it is built
-  with); Apex is
-  not attributed at all (it has no import mechanism). A program or library
-  name built at run time is `<dynamic>`, and
-  dependency manifests are never read for attribution (Rust `Cargo.toml`
-  dependency tables feed crate scope only), so a declared-but-unused
-  dependency does not appear.
+  Groovy (~15%); later releases follow more receivers and were not
+  re-measured. A chain that reads a member cgg does not know to be the
+  library's own type is unattributed past it
+  (`requests.get(…).raw.read()`); a call that the graph binds in-tree by a
+  guess is not listed as leaving it, such as `this.field.send()` with one
+  `send` in the tree when no import shows where the field's type is from (a
+  Swift or Dart type beside several imports, a Scala, Swift or Dart field
+  typed only by what it is built with); Apex is not attributed at all (it
+  has no import mechanism). A program or library name built at run time is
+  `<dynamic>`, and dependency manifests are never read for attribution (Rust
+  `Cargo.toml` dependency tables feed crate scope only), so a
+  declared-but-unused dependency does not appear.
 - Syntax trees deeper than 4,000 levels are not walked. The per-language
   extractors are recursive descent, so a file that nests deeper (roughly
   2,000 nested calls, or 4,000 nested brackets or operators —
@@ -2796,8 +2779,8 @@ know](#adding-a-framework-cgg-does-not-know).
 - Type inference is partial — handles parameters, constructors, return types,
   and (opt-in via `--dynamic-dispatch`) dispatch to known implementors and
   overrides: Rust traits, C++ virtuals, class inheritance in Python, Java, C#,
-  Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP, Ruby, Solidity and QL,
-  Objective-C superclasses, protocols and categories, Go interfaces
+  Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP, Ruby, Solidity, Apex and
+  QL, Objective-C superclasses, protocols and categories, Go interfaces
   (satisfied structurally) and Clojure protocols and multimethods; does not
   handle generics or fully dynamic typing, with two exceptions:
   TypeScript computed types on function locals and `this.` fields
@@ -2859,24 +2842,19 @@ flight.
   implementation fan-out (`--dynamic-dispatch`) is wired for Rust traits,
   C++ virtual methods and member-pointer tables, class inheritance in
   Python, Java, C#, Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP,
-  Ruby, Solidity and QL, Objective-C superclasses, protocols and
+  Ruby, Solidity, Apex and QL, Objective-C superclasses, protocols and
   categories, Go interfaces, and Clojure protocols and multimethods.
   An Objective-C protocol declared in a `.h` header has no callable (a
   `.h` is read as C or C++), so only its adopters' overrides are linked,
   and C++ classes inside `.mm` files are not extracted. (Function-as-value
   capture covers 29 plugins.)
-- **File-system-routed frameworks.** Blazor puts the route in `.razor`
-  markup cgg does not parse, so it is detected and reported as a gap
-  rather than enumerated. (Next.js routes are read from the file layout
-  since 0.15.0.)
-- **Generic trait-bound receiver typing (Rust), remaining cases.** Since
-  0.19.0, a parameter `t: T`, where `T` is the function's own type
-  parameter with one non-marker trait bound (`<T: EmbeddingClient>` or
-  `where T: EmbeddingClient`), is typed by the bound, and `t.embed()`
-  binds the trait's declaration (`--dynamic-dispatch` reaches the impls).
-  Since 0.19.1 an `impl<B: Bound>` block's parameters are typed the same
-  way. Still untyped: a type parameter with several non-marker bounds,
-  and bounds on `Self`.
+- **Frameworks written in markup.** `.razor` (Blazor), `.vue` and `.astro`
+  files are not parsed, so their routes and handlers are reported as a gap.
+  A Blazor `.razor.cs` code-behind is read.
+- **Generic trait-bound receiver typing (Rust), remaining cases.** A type
+  parameter with one non-marker trait bound is read as the bound (see
+  Limitations). Still untyped: a type parameter with several non-marker
+  bounds, and bounds on `Self`.
 - **Visibility and attribute extraction beyond the current set.**
   `visibility` is extracted for rust, solidity, go, python, java,
   csharp, kotlin and apex (typescript and javascript record class-member

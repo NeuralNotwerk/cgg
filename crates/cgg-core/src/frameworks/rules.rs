@@ -14972,7 +14972,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: false,
-        gap: "cgg has no entry rules for Combine. A subscriber's work lives in the CLOSURES handed to `.sink(receiveCompletion:receiveValue:)`, `.handleEvents(...)` and the operator chain, and in `.assign(to:on:)` which names a KEY PATH rather than a function; cgg's Swift plugin records no closure arguments and no key paths, so anything reached only from one of them has no caller. Also treat a custom `Publisher`'s `receive<S: Subscriber>(subscriber:)` and a custom `Subscription`'s `request(_:)` / `cancel()` as runtime-invoked, and follow every `store(in: &cancellables)` chain back to its `.sink`.",
+        gap: "Calls written inside a closure handed to `.sink`, `.handleEvents` or an operator belong to the function that holds the closure, so a subscriber's work is as live as that function. Not read: the KEY PATH of `.assign(to:on:)`. Combine itself calls `receive(subscriber:)` on a custom `Publisher` and `request(_:)` / `cancel()` on a custom `Subscription`; cgg enters none of them, so they read as dead unless your code calls them.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },

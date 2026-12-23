@@ -7,8 +7,8 @@ description: Use the `cgg` call-graph CLI to map function-level call relationshi
 
 `cgg` is an offline, language-agnostic CLI that turns source code into
 a mermaid call graph in milliseconds. A typical library or service
-finishes in about a second (cgg's own `crates/`: 363 files
-analyzed, ~1.4 s); a large application takes a few seconds (NetBox:
+finishes in a second or two (cgg's own `crates/`: about 440 files
+analyzed, ~2.5 s on a busy machine); a large application takes a few seconds (NetBox:
 1,713 analyzed files, ~4.3 s). A really big tree — the Flutter SDK, say
 — runs for many minutes, so scope with a path argument rather than
 pointing it at a monorepo root. Output is plain text designed for
@@ -179,7 +179,7 @@ cgg --from-graph /tmp/graph.json --filter 'submit' -n 2
 
 Parsing dominates the wall clock and there is no cache, so a saved
 `-t json` graph is how you ask five questions for the price of one.
-On this repo: ~1.4 s to analyze, ~0.3 s per replay. `--filter`,
+A replay skips the parsing. `--filter`,
 `-n`, `--exclude-*` and `--rollup` all apply to the loaded document
 and give byte-identical output to running them against the tree.
 
@@ -479,10 +479,11 @@ It looks like this:
 
 ```text
 cgg::read_file
-  LIVE (call path) — proof: 3 hop(s) from cgg::analyze [ExportedApi]
-   └→ cgg::analyze_hosted                          crates/cgg/src/lib.rs:183  direct / High
-   └→ cgg::analyze_in_pool                         crates/cgg/src/lib.rs:208  direct / High
-   └→ cgg::read_file                               crates/cgg/src/lib.rs:3690  direct / High
+  LIVE (call path) — proof: 4 hop(s) from cgg::analyze [ExportedApi]
+   └→ cgg::analyze_hosted                          crates/cgg/src/lib.rs:186  direct / High
+   └→ cgg::analyze_in_pool                         crates/cgg/src/lib.rs:211  direct / High
+   └→ cgg::process                                 crates/cgg/src/lib.rs:434  direct / High
+   └→ cgg::read_file                               crates/cgg/src/lib.rs:3975  direct / High
   weakest hop: High
 ```
 
@@ -566,7 +567,6 @@ flowchart LR
   N2["cgg::read_file"]
   N3["cgg_lang::lombok::parse"]
   N0 --> N1
-  N0 --> N2
   N1 --> N2
   N1 --> N3
 ```
@@ -577,9 +577,8 @@ outside it: the id is a handle for reading the arrows, and inserting a
 callable renumbers everything after it. Quote the **labels** to the
 user, never the ids. Numbering is the mermaid default because the id
 repeats on every edge that touches its node, and a ten-character hash
-there costs context-window tokens for nothing — on cgg's own whole tree
-numbering cuts the mermaid from 1,417 KB to 1,081 KB, about a quarter fewer
-bytes and more than that in tokens.
+there costs context-window tokens for nothing: on cgg's own whole tree
+numbering cuts the mermaid by about a quarter.
 
 `--node-ids hash` swaps them for the graph's real ids
 (`Cqf3yb5yflr`) — a type prefix plus lowercase base36 digits, derived by
@@ -598,9 +597,8 @@ signatures are not affected.
 
 Note that only the *hash* form has that ambiguity. Numbered ids are
 unique by construction, so two callables that share a qualified name —
-overloads, or same-named helpers in different files (358 callables under
-103 shared names on cgg's own tree) — always get separate nodes. That is
-why the qualified name is never itself the id.
+overloads, or same-named helpers in different files — always get
+separate nodes. That is why the qualified name is never itself the id.
 
 Each node is a callable, labeled with its fully-qualified name. Each
 edge is a *resolved* call site. Sites cgg cannot bind — or could bind
@@ -616,9 +614,7 @@ into a single arrow with a multiplicity label — e.g.
 is used when the count is 1. When an edge also carries a `Via` tag the
 label slot holds both, space-separated: `-->|std 9x|`, `-->|ref 10x|`.
 JSON and GraphML still emit one edge per call site so programmatic
-consumers don't lose call-frequency information — `cgg ./crates
---filter 'cgg::analyze_in_pool$' -n 1` draws 302 mermaid arrows for 443
-JSON edges. JSON carries
+consumers don't lose call-frequency information. JSON carries
 `site_line`/`site_byte` on each edge (the file is the caller's, via
 `callables[src].file`). GraphML does not, unless you pass
 `--locations`, which also labels the collapsed mermaid and DOT arrows
@@ -676,8 +672,8 @@ silently guessing.
 
 ## Performance and limits
 
-- Most projects finish in about a second (cgg's own `crates/`: 363
-  files analyzed, ~1.4 s); a large application takes a few seconds
+- Most projects finish in a second or two (cgg's own `crates/`: about
+  440 files analyzed, ~2.5 s on a busy machine); a large application takes a few seconds
   (NetBox: 2,757 files discovered, 1,713 analyzed, ~4.3 s). Don't
   pre-optimize; just run it. On a very large tree, narrow the *path*
   you point it at — that is the only lever that matters, and
@@ -702,7 +698,8 @@ silently guessing.
   and read the file back rather than re-running.
 - C/C++ function-like macros are listed as callables; a macro that
   defines functions (`DEFINE_GETTER(foo)` at file scope) is expanded one
-  level, so the generated `get_foo` is a node. Nothing else is
+  level, so the generated `get_foo` is a node. A call written in a macro's
+  body is linked from each caller of the macro at `medium`. Nothing else is
   preprocessed — no nested expansion, no `#if` evaluation.
 - `--profile` prints a per-phase timing breakdown to stderr.
 - Type inference is partial: it handles parameters, locals,

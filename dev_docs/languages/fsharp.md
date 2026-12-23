@@ -364,14 +364,13 @@ Found with fixtures:
 5. **Missing callables**: operators, active patterns, `member val`, abstract slots, `.fsi` `val`s, `extern` (P/Invoke), and point-free value bindings (§02).
 6. **Record, union and type-extension members are owner-less** (§02).
 7. **No visibility**, so dead code is capped at medium. An `[<EntryPoint>]` function not named `main` reads as dead (§12).
-8. **Duplicate call sites** for curried applications (§03).
-9. **`.fsi` parsed with the implementation grammar** produces a false `val` call site; `LANGUAGE_SIGNATURE` is unused (§01).
-10. **`.fsx` shebang scripts without an extension** are not detected; top-level script calls are `no-enclosing-callable` (§01, §02).
-11. **Return types, curried-parameter types, pattern annotations, lambda annotations and casts** are not used for receiver typing (§05).
-12. **No stdlib table**, so `--include-stdlib` produces no F# `std` nodes (§13).
-13. **`#if` branches are both extracted**, and the later one wins (§08).
-14. **Quotations are treated as executed code** (§08).
-15. **No arity narrowing** for overloads and constructors (§06).
+8. **`.fsi` parsed with the implementation grammar** produces a false `val` call site; `LANGUAGE_SIGNATURE` is unused (§01).
+9. **`.fsx` shebang scripts without an extension** are not detected; top-level script calls are `no-enclosing-callable` (§01, §02).
+10. **Return types, curried-parameter types, pattern annotations, lambda annotations and casts** are not used for receiver typing (§05).
+11. **No stdlib table**, so `--include-stdlib` produces no F# `std` nodes (§13).
+12. **`#if` branches are both extracted**, and the later one wins (§08).
+13. **Quotations are treated as executed code** (§08).
+14. **No arity narrowing** for overloads and constructors (§06).
 
 ## Summary scorecard
 

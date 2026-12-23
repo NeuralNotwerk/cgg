@@ -244,7 +244,7 @@ Three rules name `nix`: the gap-only `nix` rule, `flake-parts` (Lifecycle) and `
   4. The import binding (`h = import ./x.nix`) is not linked to the receiver `h.f`. Bare names from imported files bind high, and non-imported files are reached by name (f2, f4).
   5. `import ./dir` does not try `./dir/default.nix` (cross_file.rs:2236-2241).
   6. `inherit (x) …` and `with x;` do not import names (f1 lines 26/27); `inherit` only binds a local (§07), except `inherit (import ./f.nix) x;`, which reaches that file's `x`.
-  7. Curried applications are recorded once per `apply_expression` level, so the audit counts duplicates (f1, f3). Parenthesised or computed callees and `|>` pipes are dropped (f1 r9, f3 user4/user8).
+  7. Parenthesised or computed callees and `|>` pipes are dropped (f1 r9, f3 user4/user8).
   8. Value references (`map f xs`) are not recorded.
   9. *Partly fixed (0.14.0):* attrpath names: `a.b.f = …` keeps its dots as the simple name, and quoted names keep their quotes (f3 `"quoted-name"`). Nested attribute-set lambdas are named by their attribute path (`one.run`, `two.run`), but a `let`-bound lambda's name carries no enclosing binding, so same-named nested `let` lambdas still collide.
   10. There is no stdlib table, so all `builtins` and `lib` calls are "external".
