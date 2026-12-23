@@ -432,6 +432,9 @@ class Zz { public: void lone() {} void both() {} };
 void both() {}
 TEST_F(Fx, One) { help(); lone(); both(); }
 TEST(Suite, Two) { lone(); both(); }
+template <class T> class Gen : public ::testing::Test { protected: void run() {} };
+using GenInt = Gen<int>;
+TEST_F(GenInt, Three) { run(); }
 "#
         )]),
         [
@@ -439,7 +442,8 @@ TEST(Suite, Two) { lone(); both(); }
             "TEST:6 -> both high",
             "TEST_F:5 -> Fx::help high",
             "TEST_F:5 -> Zz::lone medium out-of-scope",
-            "TEST_F:5 -> both high"
+            "TEST_F:5 -> both high",
+            "TEST_F:9 -> Gen::run high"
         ]
     );
 }
@@ -474,5 +478,28 @@ namespace std { inline void swap(J& a, J& b) {} }
 "#
         )]),
         ["J::swap:2 -> std::swap medium out-of-scope"]
+    );
+}
+
+/// `using namespace a; using namespace b;` opens `a::b`; `other::b` stays
+/// closed.
+#[test]
+fn a_directive_is_read_through_the_one_before_it() {
+    assert_eq!(
+        edges(&[(
+            "a.cpp",
+            r#"
+namespace a { namespace b { void f() {} } }
+namespace other { namespace b { void g() {} } }
+using namespace a;
+using namespace b;
+void go() { f(); }
+void no() { g(); }
+"#
+        )]),
+        [
+            "go:6 -> a::b::f high",
+            "no:7 -> other::b::g medium out-of-scope"
+        ]
     );
 }

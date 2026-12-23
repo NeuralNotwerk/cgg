@@ -336,6 +336,15 @@ impl CppScope<'_> {
         self.graph.callables.get(&c)
     }
 
+    /// The class the bare name `name` is the run's only alias of
+    /// (`using ClearAll = Clear<All>;`), or `name`.
+    fn aliased_class<'n>(&'n self, name: &'n str) -> &'n str {
+        match self.tables.aliases.get(name).map(Vec::as_slice) {
+            Some([to]) if !self.tables.by_name.contains_key(name) => to,
+            _ => name,
+        }
+    }
+
     /// Whether `c` is a function a macro defines (`TEST(Suite, Case) {…}`).
     pub(crate) fn is_made_by_macro(&self, c: CallableId) -> bool {
         self.node(c).and_then(macro_arguments).is_some()
@@ -766,7 +775,7 @@ impl CppScope<'_> {
         // writes, derived from the one it is given.
         if let Some(args) = macro_arguments(from) {
             for class in args.split(',').map(str::trim).filter(|a| is_path(a)) {
-                let class = join(&within, class);
+                let class = join(&within, self.aliased_class(class));
                 if let Some(hits) = self.class_hits(&class, cids) {
                     let doubt = !self.inherits_settled(&class, &hits);
                     return found(hits, doubt, true);
@@ -817,12 +826,24 @@ impl CppScope<'_> {
                 }
             })
             .collect();
+        // `using namespace a; using namespace b;` with `b` in `a`.
+        let through = |u: &CppUsing, home: &str| {
+            home.strip_suffix(named_scopes(&u.path).as_str())
+                .and_then(|h| h.strip_suffix("::"))
+                .is_some_and(|outer| {
+                    directives.iter().any(|(o, w)| {
+                        !std::ptr::eq(*o, u)
+                            && prefixes(w).any(|p| join(p, &o.path) == outer)
+                    })
+                })
+        };
         let opened_at = |home: &str| -> Vec<usize> {
             directives
                 .iter()
                 .filter(|(u, w)| {
                     prefixes(w)
                         .any(|p| Self::opens(call.using, &join(p, &u.path), home, 0))
+                        || through(u, home)
                 })
                 .map(|(_, w)| common_scope(w, home).len())
                 .collect()
