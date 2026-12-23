@@ -1130,6 +1130,17 @@ pub(crate) struct BaseLinks {
     modules: ModuleIndex,
 }
 
+/// What the scopes around a site make of a type name.
+#[derive(Debug)]
+pub(crate) enum Placed {
+    /// These classes of the tree.
+    Classes(Vec<String>),
+    /// A type the tree does not declare.
+    Elsewhere,
+    /// Nothing they settle.
+    Unknown,
+}
+
 /// How an inherited member's class relates to the class it is called on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Kinship {
@@ -1227,8 +1238,29 @@ impl BaseLinks {
         site: &str,
         written: &str,
     ) -> Vec<String> {
+        match self.place(language, file, owner, site, written) {
+            Placed::Classes(v) => v,
+            _ => self
+                .langs
+                .get(language)
+                .and_then(|t| t.by_stem.get(type_stem(clean_name(written))))
+                .cloned()
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Where the scopes around a site lead the type name `written` (see
+    /// [`Self::classes_named`]).
+    pub(crate) fn place(
+        &self,
+        language: &str,
+        file: FileId,
+        owner: Option<&str>,
+        site: &str,
+        written: &str,
+    ) -> Placed {
         let Some(table) = self.langs.get(language) else {
-            return Vec::new();
+            return Placed::Unknown;
         };
         let ctx = Ctx {
             table,
@@ -1237,34 +1269,47 @@ impl BaseLinks {
             prev: &table.bases,
         };
         let w = clean_name(written);
-        if let Some(names) = self
+        let Some(names) = self
             .index_of
             .get(&file)
             .and_then(|i| self.files[*i].as_ref())
-        {
-            // A class's body sees its own members: read the name as if
-            // written one level further in.
-            let inner = match space(language) {
-                Space::Module => {
-                    owner_key(names, &format!("{site}.{}", type_stem(w)), None)
-                }
-                _ => None,
-            }
-            .or_else(|| owner.map(|o| format!("{o}.{}", type_stem(w))));
-            let ns = owner
-                .map(|o| names.namespace_of(o))
-                .unwrap_or_else(|| names.namespaces.first().cloned().unwrap_or_default());
-            let placed = match space(language) {
-                Space::Dotted => {
-                    ctx.resolve_dotted(names, inner.as_deref().unwrap_or(&ns), &ns, w)
-                }
-                _ => ctx.resolve_module(names, inner.as_deref().unwrap_or(""), w),
-            };
-            if let Res::Found(v) = placed {
-                return v;
-            }
+        else {
+            return Placed::Unknown;
+        };
+        // Code in a Kotlin class's own body belongs to the class's node.
+        let owner = owner.or_else(|| table.declared.get(site).map(String::as_str));
+        // A class's body sees its own members: read the name as if
+        // written one level further in.
+        let inner = match space(language) {
+            Space::Module => owner_key(names, &format!("{site}.{}", type_stem(w)), None),
+            _ => None,
         }
-        table.by_stem.get(type_stem(w)).cloned().unwrap_or_default()
+        .or_else(|| owner.map(|o| format!("{o}.{}", type_stem(w))));
+        let ns = owner
+            .map(|o| names.namespace_of(o))
+            .unwrap_or_else(|| names.namespaces.first().cloned().unwrap_or_default());
+        let placed = match space(language) {
+            Space::Dotted => {
+                ctx.resolve_dotted(names, inner.as_deref().unwrap_or(&ns), &ns, w)
+            }
+            _ => ctx.resolve_module(names, inner.as_deref().unwrap_or(""), w),
+        };
+        match placed {
+            Res::Found(v) => Placed::Classes(v),
+            // A member type an in-tree class inherits (`import p.Derived.C`)
+            // is written through a class that does not declare it.
+            Res::External
+                if names.singles.get(w.split('.').next().unwrap_or(w)).is_some_and(
+                    |t| matches!(t, Target::Path(p) if enclosing(p).any(|e| table.declared.contains(e))),
+                ) =>
+            {
+                Placed::Unknown
+            }
+            Res::External => Placed::Elsewhere,
+            // Java's rules leave a simple name nowhere else to come from.
+            Res::Unresolved if language == "java" && !w.contains('.') => Placed::Elsewhere,
+            Res::Unresolved => Placed::Unknown,
+        }
     }
 
     /// How the class `ancestor` relates to the class `key`.

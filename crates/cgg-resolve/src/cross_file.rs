@@ -39,7 +39,7 @@ use cgg_core::{
     ids::{CallableId, FileId, ResolverId},
 };
 
-use crate::class_scope::{BaseLinks, Kinship, OUTSIDE_BASE};
+use crate::class_scope::{BaseLinks, Kinship, OUTSIDE_BASE, Placed};
 use crate::names::owner_from_qn;
 use cgg_lang::plugins::include_path::{DYNAMIC_DIR_KIND, OWN_DIR_KIND};
 
@@ -2765,6 +2765,7 @@ pub fn resolve(
     let sql_routines = crate::sql_names::SqlRoutines::build(facts, &callables_by_span);
     let jvm_names = jvm_declared_names(facts);
     let jvm_scope = crate::jvm_calls::JvmScope::build(facts);
+    let jvm_members = jvm_members(graph);
     let resolve_file = |facts: &FileFacts, file_has_scoped: bool| -> CrossFileOutput {
         if facts.language == "sql" {
             return crate::sql_names::resolve_file(
@@ -3859,6 +3860,17 @@ pub fn resolve(
                 .filter(|_| jvm_scope.is_some())
                 .map(|t| ((t.owner.as_str(), t.field.as_str()), t.type_name.as_str()))
                 .collect();
+            // Receivers that are the type of a value, not as written.
+            let retyped: std::collections::HashSet<(u32, &str)> =
+                if matches!(lang.as_str(), "java" | "kotlin" | "groovy") {
+                    facts
+                        .written_receivers
+                        .iter()
+                        .map(|(b, n, _)| (*b, n.as_str()))
+                        .collect()
+                } else {
+                    Default::default()
+                };
             // Lean: the files this one's `import`s reach, transitively.
             let lean_reach = (lang == "lean").then(|| lean_imports.reach(facts.file));
             let locals = &heads.locals;
@@ -4462,8 +4474,35 @@ pub fn resolve(
                             .contains(&(n.language.clone(), n.qualified_name.clone()))
                     });
                 }
+                // Java, Kotlin, Groovy: a construction or a call through a
+                // written type name is the class's its scopes name.
+                let class_call = base_links
+                    .as_ref()
+                    .filter(|_| matches!(lang.as_str(), "java" | "kotlin" | "groovy"))
+                    .and_then(|links| {
+                        let caller = graph.callables.get(&enclosing?)?;
+                        ClassCall::read(
+                            graph,
+                            links,
+                            caller,
+                            r,
+                            locals.shadows_receiver_head(r)
+                                || retyped.contains(&(r.site_byte, r.name.as_str())),
+                            &by_owner_method,
+                            &jvm_members,
+                            &bases_by_owner,
+                        )
+                    });
+                let named = class_call.as_ref().and_then(|c| {
+                    c.members(r, fanout_cap, &mut capped, &mut module_certain)
+                });
+                let settled = named.is_some() || capped > 0;
                 let resolved = anchored
+                    .or(named)
                     .or_else(|| {
+                        if settled {
+                            return None;
+                        }
                         try_resolve_ref(
                             graph,
                             facts.file,
@@ -4523,6 +4562,12 @@ pub fn resolve(
                             &mut by_name,
                             &mut instance_guess,
                         )
+                    })
+                    .and_then(|cids| match &class_call {
+                        Some(c) if !settled => {
+                            c.without_namesakes(cids, &mut module_certain)
+                        }
+                        _ => Some(cids),
                     })
                     .and_then(|cids| {
                         if super_recv {
@@ -9419,6 +9464,215 @@ impl InheritedCall<'_> {
             }
         }
         None
+    }
+}
+
+/// (language, qualified name) -> the Java, Kotlin and Groovy callables
+/// carrying it.
+type JvmMembers<'a> = HashMap<(&'a str, &'a str), Vec<CallableId>>;
+
+fn jvm_members(graph: &Graph) -> JvmMembers<'_> {
+    let mut out = JvmMembers::new();
+    for c in graph.callables.values() {
+        if matches!(c.language.as_str(), "java" | "kotlin" | "groovy") {
+            out.entry((c.language.as_str(), c.qualified_name.as_str()))
+                .or_default()
+                .push(c.id);
+        }
+    }
+    for v in out.values_mut() {
+        v.sort_unstable_by_key(|c| c.as_u64());
+    }
+    out
+}
+
+/// A construction (`new C(1)`, Kotlin `C(1)`) or a call through a type name
+/// (`C.make()`), and the class that name leads to from where it is written.
+struct ClassCall<'a> {
+    graph: &'a Graph,
+    links: &'a BaseLinks,
+    caller: &'a cgg_core::CallableNode,
+    /// The type as written, without its path.
+    name: &'a str,
+    construction: bool,
+    placed: Placed,
+    members: &'a JvmMembers<'a>,
+}
+
+impl<'a> ClassCall<'a> {
+    /// `None` when `r` is no such call. `hidden`: its receiver is a value.
+    #[allow(clippy::too_many_arguments)]
+    fn read(
+        graph: &'a Graph,
+        links: &'a BaseLinks,
+        caller: &'a cgg_core::CallableNode,
+        r: &'a cgg_core::RefRecord,
+        hidden: bool,
+        by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+        members: &'a JvmMembers<'a>,
+        bases_by_owner: &HashMap<(String, String), Vec<String>>,
+    ) -> Option<Self> {
+        let lang = caller.language.as_str();
+        let receiver = r.receiver_hint.trim();
+        // Java and Kotlin record a construction as a bare call of the class,
+        // Groovy as a call on it.
+        let construction = if lang == "groovy" {
+            r.typed_receiver && crate::dispatch::type_stem(receiver) == r.name
+        } else {
+            receiver.is_empty()
+        };
+        let written = if receiver.is_empty() {
+            r.name.as_str()
+        } else {
+            receiver
+        };
+        let name = crate::dispatch::type_stem(written);
+        if !cgg_core::looks_like_type_name(name) || !construction && hidden {
+            return None;
+        }
+        let own = links.def_key(caller.file, caller.start_byte);
+        // A method of that name the calling class has is what a bare call
+        // means.
+        if receiver.is_empty()
+            && let Some(own) = own.map(crate::class_scope::key_stem)
+            && by_owner_method
+                .get(&(lang.to_string(), own.to_string(), r.name.clone()))
+                .cloned()
+                .or_else(|| {
+                    resolve_via_bases(lang, own, &r.name, by_owner_method, bases_by_owner)
+                })
+                .is_some_and(|v| {
+                    v.iter().any(|c| {
+                        graph
+                            .callables
+                            .get(c)
+                            .is_some_and(|n| n.kind != CallableKind::Constructor)
+                    })
+                })
+        {
+            return None;
+        }
+        Some(ClassCall {
+            graph,
+            links,
+            caller,
+            name,
+            construction,
+            placed: links.place(lang, caller.file, own, &caller.qualified_name, written),
+            members,
+        })
+    }
+
+    /// The class's constructors, or its members of the name called: its
+    /// own, else the nearest supertype's. Copies of the class narrow to the
+    /// nearest (all of them, when several are as near), and only the one
+    /// beside the caller, in its own source root, is `certain`.
+    fn members(
+        &self,
+        r: &cgg_core::RefRecord,
+        fanout_cap: usize,
+        capped: &mut u32,
+        certain: &mut bool,
+    ) -> Option<Vec<CallableId>> {
+        let Placed::Classes(keys) = &self.placed else {
+            return None;
+        };
+        let lang = self.caller.language.as_str();
+        let of = |owner: &str, name: &str| -> Vec<CallableId> {
+            let qn = if owner.is_empty() {
+                name.to_string()
+            } else {
+                format!("{owner}.{name}")
+            };
+            self.members
+                .get(&(lang, qn.as_str()))
+                .cloned()
+                .unwrap_or_default()
+        };
+        let mut settled = keys.len() == 1;
+        let mut found: Vec<CallableId> = Vec::new();
+        for k in keys {
+            if !self.construction {
+                let mut hit = of(k, &r.name);
+                if hit.is_empty() {
+                    self.links.climb(lang, k, |up, sure| {
+                        hit = of(up, &r.name);
+                        settled &= sure || hit.is_empty();
+                        !hit.is_empty()
+                    });
+                }
+                found.extend(hit);
+            } else if lang == "kotlin" {
+                // A class is its constructor's node, and a function of its
+                // name beside it is a factory for it.
+                found.extend(of("", k));
+            } else {
+                found.extend(of(k, self.name).into_iter().filter(|c| {
+                    self.graph
+                        .callables
+                        .get(c)
+                        .is_some_and(|n| n.kind == CallableKind::Constructor)
+                }));
+            }
+        }
+        let file_of = |c: &CallableId| self.graph.callables.get(c).map(|n| n.file);
+        let one_file = |v: &[CallableId]| {
+            v.iter().all(|c| file_of(c) == v.first().and_then(file_of))
+        };
+        if one_file(&found) {
+            *certain = settled && !found.is_empty() && !r.weak_receiver_type;
+            return (!found.is_empty()).then_some(found);
+        }
+        let near = nearest_class_copies(self.graph, &found, self.caller.file);
+        let dir = |f: Option<FileId>| {
+            f.and_then(|f| self.graph.files.get(&f))
+                .and_then(|f| f.path.parent())
+        };
+        match near {
+            Some(v) => {
+                *certain = settled
+                    && !r.weak_receiver_type
+                    && one_file(&v)
+                    && dir(v.first().and_then(file_of)) == dir(Some(self.caller.file));
+                Some(v)
+            }
+            None => {
+                let files: std::collections::BTreeSet<_> =
+                    found.iter().filter_map(file_of).collect();
+                if files.len() > fanout_cap {
+                    *capped = files.len() as u32;
+                    return None;
+                }
+                Some(found)
+            }
+        }
+    }
+
+    /// What the lookups by bare name found, without the members of another
+    /// class of the name. A name nothing here settles leaves them, none
+    /// certain when only the name says so.
+    fn without_namesakes(
+        &self,
+        mut cids: Vec<CallableId>,
+        certain: &mut bool,
+    ) -> Option<Vec<CallableId>> {
+        let namesake = |c: &CallableId| {
+            let n = self.graph.callables.get(c)?;
+            let key = match self.links.def_key(n.file, n.start_byte) {
+                _ if n.kind == CallableKind::Constructor && n.language == "kotlin" => {
+                    n.qualified_name.as_str()
+                }
+                key => key?,
+            };
+            (crate::class_scope::key_stem(key) == self.name).then_some(key)
+        };
+        match &self.placed {
+            Placed::Unknown => *certain &= !cids.iter().any(|c| namesake(c).is_some()),
+            Placed::Elsewhere => cids.retain(|c| namesake(c).is_none()),
+            Placed::Classes(keys) => cids
+                .retain(|c| namesake(c).is_none_or(|k| keys.iter().any(|own| own == k))),
+        }
+        (!cids.is_empty()).then_some(cids)
     }
 }
 
