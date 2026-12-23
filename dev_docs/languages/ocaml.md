@@ -239,7 +239,7 @@ None. `dynuse` covers Python, Java, C#, Ruby, PHP and Go, plus JS/TS module load
 
 - ~~Module qualification never formed~~: fixed after 0.21.0 (see the note at the top).
 - ~~Qualified workspace calls `Mod.f x` never resolve~~: fixed after 0.21.0 (see the note at the top).
-- **Functors and first-class modules** are not understood: a call into `F(X)` binds nothing. `include M` and `module X = M` are read after 0.21.0.
+- **A functor's parameter and an unpacked first-class module** (`X.g ()` in the body of `Make (X : …)`, `(val m : S)`) bind nothing. A functor's result (`module S = Make (A)`, then `S.f ()`), `include M` and `module X = M` are read after 0.21.0.
 - **Pipelines `|>` / `@@` and user operators are not call sites** — operands are value references only (since WS26b); user operators record nothing (fixture f1).
 - **Argument-position functions are values, not entries** — blocks every framework rule (rules.rs gaps); dead code credits them since WS26b.
 - **`let () = …` has no callable** — OCaml's program entry is invisible; calls inside are `no-enclosing-callable` (fixture f1, f7; dream gap text, rules.rs:12711 at 0.15.1).
@@ -258,7 +258,7 @@ None. `dynuse` covers Python, Java, C#, Ruby, PHP and Go, plus JS/TS module load
 | 01. Detection & parsing | partial | `.ml`/`.mli` by extension only; one grammar for both; no shebang/content/`.mll`/`.mly` |
 | 02. Callables extracted | partial | `let`/`let rec`/nested lets; bare qns (module never set); no classes/methods/operators/externals/`.mli`; `_` and values over-extracted |
 | 03. Call-site forms | partial | application only; `\|>`/`@@` operands and values-as-args are value refs (`--reference-edges`); `#` methods, operators not recorded |
-| 04. Imports & module resolution | full | `open`, `let open`, `M.(e)`, `M.f`, `include`, aliases, submodules, `.mli` signatures, `dune` libraries; no functors |
+| 04. Imports & module resolution | full | `open`, `let open`, `M.(e)`, `M.f`, `include`, aliases, submodules, `.mli` signatures, `dune` libraries, functor results; no functor parameters |
 | 05. Type inference & receiver typing | none | no receivers or types recorded |
 | 06. Inheritance, dispatch & overloading | none | no classes, no signatures-as-interfaces, not in INHERITANCE/OVERLOAD lists |
 | 07. Scoping & shadowing | full | locals (incl. record puns), lexical + positional shadowing, `not_def`; nested lets not cross-file candidates |
@@ -270,4 +270,4 @@ None. `dynuse` covers Python, Java, C#, Ruby, PHP and Go, plus JS/TS module load
 | 13. Builtins & stdlib tables | full | 116-entry ocaml.txt, dotted-head matching, low exit nodes |
 | 14. Confidence & certainty | full | high by scope and module path; medium past an `open` of a module outside the tree |
 | 15. Dynamic use & reflection | none | no dynuse coverage |
-| 16. Known gaps & limitations | n/a | functors, infix calls, `let ()`, over-extraction |
+| 16. Known gaps & limitations | n/a | functor parameters, infix calls, `let ()`, over-extraction |
