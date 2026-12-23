@@ -475,6 +475,12 @@ impl<'a> Walker<'a> {
                     let mut parts: Vec<&str> =
                         self.scope.iter().map(|s| s.name()).collect();
                     parts.push(&name);
+                    if node
+                        .children(&mut node.walk())
+                        .any(|c| c.kind() == "type_parameter_list")
+                    {
+                        self.facts.generic_types.push(parts.join("."));
+                    }
                     self.facts.classes.push(cgg_core::ClassDecl {
                         class_qn: parts.join("."),
                         base_types: bases.clone(),

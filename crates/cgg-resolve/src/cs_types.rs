@@ -32,6 +32,8 @@ struct Type {
     bases: Vec<String>,
     /// A written base names some type of the tree but none in scope.
     open: bool,
+    /// A declaration has type parameters: `T<U>` is not `T`.
+    generic: bool,
 }
 
 /// What a written type name means at a site.
@@ -152,6 +154,8 @@ impl<'a> CsTypes<'a> {
                 out.spaces.extend(outward(p).map(str::to_string));
             }
             let dir = f.path.parent().map(PathBuf::from).unwrap_or_default();
+            let generic: HashSet<&str> =
+                f.generic_types.iter().map(String::as_str).collect();
             for c in &f.classes {
                 let path = join(ns, &c.class_qn);
                 out.stems
@@ -159,6 +163,9 @@ impl<'a> CsTypes<'a> {
                 let sites = &mut out.types.entry(path.clone()).or_default().sites;
                 if sites.last().is_none_or(|(at, _)| *at != f.file) {
                     sites.push((f.file, dir.clone()));
+                }
+                if generic.contains(c.class_qn.as_str()) {
+                    out.types.entry(path.clone()).or_default().generic = true;
                 }
                 if !c.base_types.is_empty() {
                     raw.push((path, f, &c.base_types));
@@ -436,8 +443,20 @@ impl<'a> CsTypes<'a> {
             Some(_) => 0,
             None => return Named::Unknown,
         };
+        let path = found.remove(pick);
+        // A type of the site's own namespace declared beside the file is of
+        // the same program, and hides every `using`'s of its name: only one
+        // with other type parameters could be meant instead.
+        let generic = |p: &String| self.types.get(p).is_some_and(|t| t.generic);
+        if !ns.is_empty()
+            && path.rsplit_once('.').is_some_and(|(o, _)| o == ns)
+            && near(&path)
+            && !std::iter::once(&path).chain(&found).any(generic)
+        {
+            found.clear();
+        }
         Named::One {
-            path: found.remove(pick),
+            path,
             others: found,
         }
     }

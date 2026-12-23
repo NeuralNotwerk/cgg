@@ -1171,6 +1171,10 @@ pub struct FileFacts {
     /// import ambiguous.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub implicit_usings: Vec<String>,
+    /// C#: the `class_qn` of each type declared with type parameters,
+    /// which names a type apart from one of its name without them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generic_types: Vec<String>,
     /// Local variable type annotations: (var_name, type_name, scope_byte).
     /// Used by the type propagator to rewrite receiver_hints.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2602,6 +2606,7 @@ impl FileFacts {
             references: Vec::new(),
             imports: Vec::new(),
             implicit_usings: Vec::new(),
+            generic_types: Vec::new(),
             local_types: Vec::new(),
             assoc_call_locals: Vec::new(),
             module_types: Vec::new(),
