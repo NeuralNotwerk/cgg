@@ -288,12 +288,13 @@ Not supported, or partial:
 
 ## 10. Frameworks & entry points
 
-Ten rules have `language: "dart"` (`crates/cgg-core/src/frameworks/rules.rs` at 0.15.1). None names Dart in a multi-language list. The first five are detection-only: empty `attributes`, `registrars`, `base_types` and `methods`, and a `gap` string shown in the coverage table under "seen, no rules". The five added in 0.14.0 enumerate or root by base type and method name.
+Ten rules have `language: "dart"` (`crates/cgg-core/src/frameworks/rules.rs` at 0.15.1). None names Dart in a multi-language list. Rows since: `flutter`, `flutter-rendering`, `flutter-delegates`, `flame`, `bonfire` and `dart-convert` root by base type and method name. `dart-main`, `flutter-test` and `shelf` are detection-only: empty `attributes`, `registrars`, `base_types` and `methods`, and a `gap` string shown in the coverage table under "seen, no rules". The five added in 0.14.0 enumerate or root by base type and method name.
 
 | rule id | kind | detect (import prefix) | node | what it does |
 |---|---|---|---|---|
-| `flutter` | Lifecycle | `package:flutter` | false | Detection only. The gap names `build`, `createState`, `initState`, `didChangeDependencies`, `didUpdateWidget`, `deactivate`, `dispose`, `reassemble` as too common to match by name. |
-| `flame` | Lifecycle | `package:flame` | false | Detection only. The gap names `onLoad`, `onMount`, `onRemove`, `onGameResize`, `onParentResize`, `onChildrenChanged`, `update`, `render`. |
+| `flutter` | Lifecycle | `package:flutter` | false | Roots `build`, `createState`, `initState`, `dispose`, … of classes whose bases reach a widgets-library type; `flutter-rendering` and `flutter-delegates` do so for render objects, painters and delegates. |
+| `flame` | Lifecycle | `package:flame` | false | Roots `onLoad`, `update`, `render`, … of component classes; `bonfire` its own hooks. The `@internal` hooks (`load`, `mount`) are not entered. |
+| `dart-convert` | Lifecycle | `dart:convert` | false | Roots a parameterless `toJson()`, which `jsonEncode` calls. |
 | `dart-main` | Cli | `dart`, `package:flutter`, `package:flame` | false | Detection only. Any `dart:` import triggers it; f1 shows "dart-main — found in 1 file(s), entries NOT enumerated". |
 | `flutter-test` | Test | `package:flutter_test`, `package:test`, `package:test_api`, `package:flame_test`, `package:integration_test` | true | No entries. The gap says the plugin records no value or closure arguments; since WS26 it records tear-offs under `--reference-edges`/`--dead-code`, but there are still no registrar verbs, so the rule enumerates nothing. |
 | `shelf` | Network | `package:shelf`, `package:shelf_router`, `package:shelf_static`, `package:shelf_io` | true | No entries. The gap says handler values are invisible; they are now value references under `--dead-code`, so a handler passed by name is no longer unreferenced, but no route entry is minted. |
@@ -328,7 +329,7 @@ Ten rules have `language: "dart"` (`crates/cgg-core/src/frameworks/rules.rs` at 
 - **Roots**:
   - `builtin:main` program entry for every `main` (f1, f2), including test files' `main`.
   - `builtin:lifecycle` from `CONVENTIONAL_METHODS` (`initialize`, `to_s`, `toString`, `equals`, `hashCode`, `Dispose`, `describe`; roots.rs:101-111), which applies to every language. f1 rooted `Shape::describe`.
-  - Dart has **no `LIFECYCLE` entry** (roots.rs:100), so plain Flutter `build`/`initState`/`dispose` and Flame `onLoad`/`update` are not roots. f2: `MyWidget::build` was reported `never-referenced` (medium; re-confirmed at 0.15.1). Since 0.14.0 the `riverpod` rule roots `build`/`initState`/`dispose`/… on `ConsumerWidget`/`ConsumerState`/`Notifier` subclasses, and `getx` roots `onInit`/`onClose`/… (§10).
+  - Dart has **no `LIFECYCLE` entry** (roots.rs); the framework rows of §10 root Flutter, Flame, Riverpod and GetX callbacks by the class's bases.
 - **Override markers**: `OVERRIDE_MARKERS` includes Dart's `@override`, and since WS20 the plugin records it (§02). On 0.13.3, `MyWidget::build` (`@override` of the external `StatelessWidget`) carries `implements-external-contract` and stays medium (`<scratch>/lang-docs/dart/f2`). Capabilities still report `attributes: none` when no `abstract` tag exists, so findings also carry `language-lacks-attributes`.
 - **Evidence kinds** seen on Dart findings: `language-lacks-dispatch-model`, `language-lacks-value-references` (0.11.0 only), `language-lacks-visibility`, `language-lacks-attributes`, `no-incoming-edges`, `name-matches-unresolved-site` (f1 `compareTo` → low), `implemented-trait-surface` (f2 `Base::over`), `incoming-only-from-dead-code`.
 - **Public API**: none. Dart has no visibility signal (`_private` naming is not read), and `export` directives are not turned into `FileFacts::exports`. Library code under `lib/` that nothing in the tree calls is reported (f2 `secret`, `neverCalled`).
@@ -403,7 +404,7 @@ Mermaid marks a medium edge with a leading `?` (f3: `N13 -->|?2x| N2`, `N13 -->|
 | 07 Scoping & shadowing | partial | DART_SPEC locals and shadowed-by-local; closure variables go external |
 | 08 Macros, preprocessor & codegen | n/a | no macros; `.g.dart` parts resolve but are untagged |
 | 09 FFI & cross-language links | partial | Flutter method channels, HTTP/gRPC/Socket.IO/STOMP client links, proto → Dart impl (0.15.1); no dart:ffi |
-| 10 Frameworks & entry points | partial | 10 rules; dart_frog, package:args, GetX, Riverpod, Equatable enumerate or root; flutter, flame, dart-main, flutter-test, shelf detection-only |
+| 10 Frameworks & entry points | partial | Flutter, Flame, Bonfire, `toJson()`, dart_frog, package:args, GetX, Riverpod and Equatable enumerate or root; dart-main, flutter-test and shelf detection-only |
 | 11 Test harness entries | minimal | flutter-test detected, no entries; closures folded into `main` |
 | 12 Dead-code analysis | minimal | degraded class, max medium, no builtin lifecycle roots (GetX/Riverpod/Equatable rule roots); value references full, `@override` caps external overrides |
 | 13 Builtins & stdlib tables | partial | dart.txt 394 names, Function callback, TOP_TYPES; no wrapper tables |

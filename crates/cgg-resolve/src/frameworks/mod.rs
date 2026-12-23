@@ -42,6 +42,7 @@ pub mod jinja;
 pub mod jsp_tags;
 mod jvm;
 pub mod lombok;
+mod routes;
 pub mod salesforce;
 pub mod serverless_plugins;
 pub mod shared_state;
@@ -366,6 +367,9 @@ pub fn detect_with_templates(
         entries.extend(graphql::entries(graph, facts, &active));
     }
     graphql::key_routes(&mut entries, graph, facts);
+    routes::extend(&mut entries, graph, facts, &|id, lang, file| {
+        evidence.file_carries(id, lang, file)
+    });
     // Handlers keyed by `channel-serve` refs no rule enters (Flutter
     // method-call handlers, Wails bound methods).
     entries.extend(channels::serve_entries(graph, facts));
@@ -937,6 +941,26 @@ impl Detection {
             }
         }
 
+        // A gem the Gemfile or gemspec declares: Bundler requires it for the
+        // whole tree, so it activates the rule. It is no file's own evidence.
+        // A gem's own development dependency (Rails, to test against) says
+        // only which harness runs its tests.
+        for f in facts.iter().filter(|f| f.language == "ruby") {
+            for v in f.view_refs.iter().filter(|v| v.kind == cgg_lang::GEM_KIND) {
+                for r in all.iter().filter(|r| r.language == "ruby") {
+                    if !r.detect.contains(&v.name)
+                        || (!v.detail.is_empty() && r.kind != TrustKind::Test)
+                    {
+                        continue;
+                    }
+                    let key = (r.id.clone(), r.language.clone());
+                    imported_rules.insert(key.clone());
+                    beyond_path.insert(key.clone());
+                    *hits.entry(key).or_default() += 1;
+                }
+            }
+        }
+
         let path_only: Vec<(String, String, FileId)> = file_hits
             .iter()
             .filter(|(id, lang, _)| {
@@ -1072,6 +1096,22 @@ impl Detection {
             for f in facts.iter().filter(|f| f.language == r.language) {
                 let path = normalize_path(&f.path_below_root());
                 if paths.iter().any(|g| path_matches(&path, g)) {
+                    file_hits.insert((r.id.clone(), r.language.clone(), f.file));
+                }
+            }
+        }
+
+        for r in all {
+            let calls = rules::evidence_calls_for(&r.id, &r.language);
+            if calls.is_empty() || !hits.contains_key(&(r.id.clone(), r.language.clone()))
+            {
+                continue;
+            }
+            for f in facts.iter().filter(|f| f.language == r.language) {
+                if f.references
+                    .iter()
+                    .any(|x| calls.contains(&x.name.as_str()))
+                {
                     file_hits.insert((r.id.clone(), r.language.clone(), f.file));
                 }
             }
@@ -2876,8 +2916,10 @@ fn match_container_attributes(
     // A constructor-only rule's decorator (`@Injectable()`, a name NestJS
     // shares) is its framework's only in a file carrying its evidence.
     let constructors_only = rules::container_constructors_only(&rule.id, &rule.language);
-    // (file, container span, the attribute that matched), in input order.
-    let mut spans: HashMap<FileId, Vec<(u32, u32, String)>> = HashMap::new();
+    let named = rules::container_members_named(&rule.id, &rule.language);
+    // (file, container span, the attribute that matched, the type's name),
+    // in input order.
+    let mut spans: HashMap<FileId, Vec<(u32, u32, String, &str)>> = HashMap::new();
     for f in facts.iter().filter(|f| {
         f.language == rule.language
             && (!constructors_only
@@ -2893,6 +2935,7 @@ fn match_container_attributes(
                     c.start_byte,
                     c.end_byte,
                     a.trim().to_string(),
+                    c.owner.as_str(),
                 ));
             }
         }
@@ -2907,10 +2950,17 @@ fn match_container_attributes(
         let Some(list) = spans.get(&node.file) else {
             continue;
         };
-        let Some((_, _, attr)) = list
-            .iter()
-            .find(|(s, e, _)| *s <= node.start_byte && node.end_byte <= *e)
-        else {
+        let Some((_, _, attr, _)) = list.iter().find(|(s, e, _, owner)| {
+            *s <= node.start_byte
+                && node.end_byte <= *e
+                && (named.is_empty()
+                    || named.contains(&node.simple_name.as_str())
+                        && node
+                            .qualified_name
+                            .strip_prefix(owner)
+                            .and_then(|m| m.strip_prefix('.'))
+                            == Some(node.simple_name.as_str()))
+        }) else {
             continue;
         };
         if constructors_only && node.kind != CallableKind::Constructor {
@@ -6254,6 +6304,20 @@ fn match_parameter_types(
     }
 }
 
+/// Whether a Dart parameter list is only optional parameters (`({bool x =
+/// false})`, `([int? n])`), so the method can be called with none.
+fn all_optional(signature: &str, name: &str) -> bool {
+    signature
+        .split_once(&format!("{name}("))
+        .is_some_and(|(_, rest)| {
+            let list = rest.trim_start();
+            list.starts_with('[')
+                || list.strip_prefix('{').is_some_and(|l| {
+                    !l.split('}').next().unwrap_or(l).contains("required ")
+                })
+        })
+}
+
 /// **Shape D, signature form** — a runtime hook found by exact name and
 /// parameter list (Java serialization's `readObject(ObjectInputStream)`).
 /// A same-named method with any other parameter list is not one.
@@ -6273,9 +6337,26 @@ fn match_signature_methods(
         let Some(hook) = hooks.iter().find(|h| h.name == node.simple_name) else {
             continue;
         };
-        let Some(params) = param_types(&node.signature_hint, hook.name) else {
+        // The runtime calls it on an instance: never a free function, a
+        // static, or an extension's member (which has no owner here).
+        if crate::names::split_last_segment(&node.qualified_name).is_none()
+            || node
+                .signature_hint
+                .split('(')
+                .next()
+                .is_some_and(|head| head.split_whitespace().any(|w| w == "static"))
+        {
+            continue;
+        }
+        let Some(mut params) = param_types(&node.signature_hint, hook.name) else {
             continue;
         };
+        if hook.params.is_empty()
+            && rule.language == "dart"
+            && all_optional(&node.signature_hint, hook.name)
+        {
+            params.clear();
+        }
         if params.len() != hook.params.len()
             || params.iter().zip(hook.params).any(|(a, b)| a != b)
         {
@@ -6917,6 +6998,11 @@ fn match_registrars(
         {
             let is_value = r.receiver_hint == VALUE_REF_HINT || r.value_ref;
             let is_string = r.receiver_hint == STRING_REF_HINT;
+            if rules::handlers_are_blocks(&rule.id, &rule.language)
+                && !is_minted_ref(f, r)
+            {
+                continue;
+            }
             let verb = r
                 .context
                 .rsplit(['.', ':', '-', '>'])

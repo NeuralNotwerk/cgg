@@ -60,7 +60,8 @@ fn import_form(language: &str, prefix: &str) -> Option<(String, &'static str)> {
             if let Some(pkg) = prefix.strip_prefix("package:") {
                 (format!("import 'package:{pkg}/{pkg}.dart';\n"), "dart")
             } else {
-                (format!("import 'dart:{prefix}';\n"), "dart")
+                let lib = prefix.strip_prefix("dart:").unwrap_or(prefix);
+                (format!("import 'dart:{lib}';\n"), "dart")
             }
         }
         "haskell" => (format!("import {prefix}\n"), "hs"),

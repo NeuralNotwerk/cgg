@@ -89,6 +89,9 @@ impl LanguagePlugin for ElixirPlugin {
         };
         w.walk(tree.root_node());
         mark_quoted_calls(&mut facts, tree.root_node(), source);
+        let routes =
+            super::phoenix_routes::read(tree.root_node(), source, &facts.imports);
+        facts.view_refs.extend(routes);
         facts
     }
 }

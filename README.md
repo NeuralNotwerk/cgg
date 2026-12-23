@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(12412 callables, 43459 edges, 12877 cross-file, 2063ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(12551 callables, 43894 edges, 12973 cross-file, 2191ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -2074,9 +2074,9 @@ surface.
 | **A** marker on the definition | `@app.route`, `@GetMapping`, `#[get("/")]` | Flask, FastAPI, Spring, Jakarta/Quarkus, Micronaut, NestJS, ASP.NET MVC, Symfony, Rocket, Actix, Celery, Click |
 | **B** callable passed as a value | `app.get("/x", handler)` | Express, Gin, Echo, Fiber, Chi, net/http, Axum, Django `urls.py`, Temporal |
 | **B′** a call builds the handler | `app.get("/x", makeHandler(db))` enters `makeHandler` when the call binds at `high` to one in-tree function and every value that function returns is a function written in it, or another such factory's call. The returned closure gets no node of its own; a `medium` or ambiguous binding keeps the registrar reading. An object constructed in place (`mux.Handle("/api", &Api{})`, `app.use("/m", new MessageService())`) enters the methods its rule names | any registrar rule (Express, Koa, Macaron, …) in JS/TS, Python, Go, Ruby, PHP, Java, C#, Swift, Lua, Elixir, Rust, Perl and Julia, and C++ through user rules. Not Kotlin, Scala or Dart (they record no registrar arguments), nor C or Fortran (no closures) |
-| **C** inline closure at the call site | `app.get("/x", (req,res)=>{})` | Express, Sinatra, Grape |
-| **D** base class / interface | `nn.Module.forward`, `IJob.Execute` | PyTorch, Quartz, MassTransit, Sidekiq, Akka, `BackgroundService`, `Runnable` |
-| **E** string names the target | `'photos#index'`, `"App\C@method"`, `handler="app.lambda_handler"` | Rails, Laravel (both the `@` string and the `[C::class,'m']` array), WordPress, AWS CDK |
+| **C** inline closure at the call site | `app.get("/x", (req,res)=>{})` | Express, Sinatra, Grape, Roda, Padrino, Rake tasks, RSpec and Minitest blocks |
+| **D** base class / interface | `nn.Module.forward`, `IJob.Execute` | PyTorch, Quartz, MassTransit, Sidekiq, Akka, Hanami, Flutter, Flame, `BackgroundService`, `Runnable` |
+| **E** string names the target | `'photos#index'`, `"App\C@method"`, `handler="app.lambda_handler"` | Rails and Phoenix (their `resources` and `namespace`/`scope` blocks expanded), Laravel (both the `@` string and the `[C::class,'m']` array), WordPress, AWS CDK |
 | **F** separate unit by path/pragma | `new Worker('./w.js')`, CUDA `__global__` | `worker_threads`, piscina, CUDA |
 
 Agent and MCP tool SDKs use the same shapes and get the kind `tool`:
@@ -2839,7 +2839,7 @@ know](#adding-a-framework-cgg-does-not-know).
   Python, JavaScript and TypeScript, path-insensitively, with the
   bounded JavaScript-family syntax set in its README.
 - Dead-code signal coverage is very uneven across languages. `visibility` is
-  extracted for 8 of 50 plugins, real attributes for 10, and value-reference
+  extracted for 8 of 50 plugins, real attributes for 11, and value-reference
   capture for 30. Every report prints a per-language capability table so a "no"
   column is visible before the findings are.
 
@@ -2876,8 +2876,8 @@ flight.
   csharp, kotlin and apex (typescript and javascript record class-member
   visibility — `private`/`protected`/`#name` — but not module-level
   `export`, so they do not claim the signal); real attributes for rust,
-  python, java, csharp, javascript, typescript, php, kotlin, cpp (CUDA
-  qualifiers) and apex. Each further language raises the confidence
+  python, java, csharp, javascript, typescript, php, kotlin, swift, cpp
+  (CUDA qualifiers) and apex. Each further language raises the confidence
   ceiling for its findings.
 - **Unreachable-code detection for constant conditions.** `if (false)`
   and friends need a small constant evaluator whose semantics differ per

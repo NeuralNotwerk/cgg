@@ -139,7 +139,7 @@ Three set `string_targets: true`: `aws-cdk`/python, `aws-cdk`/typescript, `gcp-f
 | 82 | `cocoa-delegate` | swift | lifecycle | false | **imports (`detect`):** `Foundation`, `UIKit`, `AppKit`, `Cocoa`, `WatchKit`, `WebKit`<br>**methods:** `urlSession`, `tableView`, `collectionView`, `numberOfSections`, `scrollViewDidScroll`, `scrollViewDidEndDecelerating`, `scrollViewWillBeginDragging`, `textFieldShouldReturn`, `textFieldDidBeginEditing`, `textFieldDidEndEditing`, `textViewDidChange`, `pickerView`, `searchBar`, `webView`, `splitViewController`, `navigationController`, `tabBarController`, `gestureRecognizer`, `imagePickerController`, `locationManager`, `centralManager`, `observeValue` | enumerating | app-immich-nestjs (benchmark.sh:144); ~kivy-carvera (benchmark.sh:101); ~app-orleans-samples (benchmark.sh:209); ~app-rn-expensify (benchmark.sh:210); app-codeedit-combine (benchmark.sh:246); ~app-darkness-flame (benchmark.sh:256); ~app-arduinoagent-goa (benchmark.sh:260); ~app-kori-ktorclient (benchmark.sh:279); ~app-dartpad-shelf (benchmark.sh:301); app-ora-swifttesting (benchmark.sh:309); ~app-alarik-vapor (benchmark.sh:315); ~app-ghostty-zig (benchmark.sh:318); ~app-kythe-bazel (benchmark.sh:325); cmake-kitware (benchmark.sh:95); dart-flutter (benchmark.sh:361); objc-afnetworking (benchmark.sh:73); ~rust-bat (benchmark.sh:394); swift-alamofire (benchmark.sh:75); ~zig-zig (benchmark.sh:406) | — | 5058–5104 |
 | 83 | `swiftui` | swift | lifecycle | false | **imports (`detect`):** `SwiftUI` | detection-only | ~app-rn-expensify (benchmark.sh:210) | yes — see G83 (displayed under "seen, no rules") | 5105–5121 |
 | 84 | `xctest` | swift | test | true | **imports (`detect`):** `XCTest`<br>**bases (`base_types`):** `XCTestCase`<br>**methods:** `test*`, `setUp`, `tearDown`, `setUpWithError`, `tearDownWithError` | enumerating | groovy-gradle (benchmark.sh:81) | yes — see G84 (NOT displayed: rule has matchers, `gap_for` is read only for matcher-less rules) | 5122–5144 |
-| 85 | `swift-testing` | swift | test | true | **imports (`detect`):** `Testing` | detection-only | ~app-ora-swifttesting (benchmark.sh:309) | yes — see G85 (displayed under "seen, no rules") | 5145–5161 |
+| 85 | `swift-testing` | swift | test | true | **imports (`detect`):** `Testing`<br>**attributes:** `Test`, `Suite` | enumerating | ~app-ora-swifttesting (benchmark.sh:309) | yes — see G85 | 5145–5161 |
 | 86 | `combine` | swift | lifecycle | false | **imports (`detect`):** `Combine` | detection-only | ~app-codeedit-combine (benchmark.sh:246) | yes — see G86 (displayed under "seen, no rules") | 5162–5178 |
 | 87 | `vapor` | swift | network | true | **imports (`detect`):** `Vapor` | detection-only | ~app-alarik-vapor (benchmark.sh:315) | yes — see G87 (displayed under "seen, no rules") | 5179–5195 |
 | 88 | `uikit-lifecycle` | objc | lifecycle | false | **imports (`detect`):** `<UIKit`, `UIKit`, `<AppKit`, `AppKit`, `<Cocoa`, `Cocoa`, `<WatchKit`, `WatchKit`<br>**methods:** `viewDidLoad`, `loadView`, `viewWillAppear`, `viewDidAppear`, `viewWillDisappear`, `viewDidDisappear`, `viewWillLayoutSubviews`, `viewDidLayoutSubviews`, `viewDidLayout`, `viewWillTransitionToSize`, `updateViewConstraints`, `didReceiveMemoryWarning`, `viewDidUnload`, `awakeFromNib`, `prepareForSegue`, `layoutSubviews`, `drawRect`, `didMoveToSuperview`, `willMoveToSuperview`, `traitCollectionDidChange`, `touchesBegan`, `touchesMoved`, `touchesEnded`, `touchesCancelled`, `prepareForReuse`, `willActivate`, `didDeactivate`, `awakeWithContext`, `dealloc` | enumerating | ~app-immich-nestjs (benchmark.sh:144); kivy-carvera (benchmark.sh:101); app-orleans-samples (benchmark.sh:209); app-rn-expensify (benchmark.sh:210); app-codeedit-combine (benchmark.sh:246); app-darkness-flame (benchmark.sh:256); ~app-arduinoagent-goa (benchmark.sh:260); ~app-kori-ktorclient (benchmark.sh:279); app-dartpad-shelf (benchmark.sh:301); app-ora-swifttesting (benchmark.sh:309); app-ghostty-zig (benchmark.sh:318); cmake-kitware (benchmark.sh:95); dart-flutter (benchmark.sh:361); objc-afnetworking (benchmark.sh:73); rust-bat (benchmark.sh:394); swift-alamofire (benchmark.sh:75); ~zig-zig (benchmark.sh:406) | — | 5196–5251 |
@@ -148,8 +148,8 @@ Three set `string_targets: true`: `aws-cdk`/python, `aws-cdk`/typescript, `gcp-f
 | 91 | `objc-main` | objc | cli | false | **imports (`detect`):** `<UIKit`, `UIKit`, `<Foundation`, `Foundation`, `<Cocoa`, `Cocoa` | detection-only | ~app-orleans-samples (benchmark.sh:209); ~app-rn-expensify (benchmark.sh:210) | yes — see G91 (displayed under "seen, no rules") | 5344–5367 |
 | 92 | `xctest` | objc | test | true | **imports (`detect`):** `<XCTest`, `XCTest`<br>**methods:** `test*`, `setUp`, `tearDown` | enumerating | groovy-gradle (benchmark.sh:81) | yes — see G92 (NOT displayed: rule has matchers, `gap_for` is read only for matcher-less rules) | 5368–5384 |
 | 93 | `objc-selector` | objc | lifecycle | false | **imports (`detect`):** `<Foundation`, `Foundation`, `<UIKit`, `UIKit` | detection-only | ~app-orleans-samples (benchmark.sh:209); ~app-rn-expensify (benchmark.sh:210) | yes — see G93 (displayed under "seen, no rules") | 5385–5401 |
-| 94 | `flutter` | dart | lifecycle | false | **imports (`detect`):** `package:flutter` | detection-only | unverified (no APPS entry names this id) | yes — see G94 (displayed under "seen, no rules") | 5402–5418 |
-| 95 | `flame` | dart | lifecycle | false | **imports (`detect`):** `package:flame` | detection-only | ~app-darkness-flame (benchmark.sh:256) | yes — see G95 (displayed under "seen, no rules") | 5419–5435 |
+| 94 | `flutter` | dart | lifecycle | false | **imports (`detect`):** `package:flutter`<br>**bases and methods:** `Widget`/`State` callbacks | enumerating | unverified (no APPS entry names this id) | yes — see G94 | 5402–5418 |
+| 95 | `flame` | dart | lifecycle | false | **imports (`detect`):** `package:flame`<br>**bases and methods:** component callbacks | enumerating | ~app-darkness-flame (benchmark.sh:256) | yes — see G95 | 5419–5435 |
 | 96 | `dart-main` | dart | cli | false | **imports (`detect`):** `dart`, `package:flutter`, `package:flame` | detection-only | unverified (no APPS entry names this id) | yes — see G96 (displayed under "seen, no rules") | 5436–5452 |
 | 97 | `flutter-test` | dart | test | true | **imports (`detect`):** `package:flutter_test`, `package:test`, `package:test_api`, `package:flame_test`, `package:integration_test` | detection-only | unverified (no APPS entry names this id) | yes — see G97 (displayed under "seen, no rules") | 5453–5475 |
 | 98 | `shelf` | dart | network | true | **imports (`detect`):** `package:shelf`, `package:shelf_router`, `package:shelf_static`, `package:shelf_io` | detection-only | ~app-dartpad-shelf (benchmark.sh:301) | yes — see G98 (displayed under "seen, no rules") | 5476–5497 |
@@ -396,7 +396,7 @@ Three set `string_targets: true`: `aws-cdk`/python, `aws-cdk`/typescript, `gcp-f
 
 **G85 — `swift-testing` / swift**:
 
-> cgg has no entry rules for swift-testing (the `Testing` module, Xcode 16+). Its entries are marked by the `@Test` and `@Suite` ATTRIBUTES, and cgg's Swift plugin records no attributes at all (DefRecord::attributes is always empty for Swift), so the marker is invisible; the functions also carry arbitrary names, so no name rule can stand in either. Grep for `@Test` and `@Suite` and treat each annotated function, the `init` of each annotated suite type, and any static member named by `@Test(arguments:)` as a root.
+> cgg enters each `@Test` function and the `init` of the suite types holding them.
 
 **G86 — `combine` / swift**:
 
@@ -420,11 +420,11 @@ Three set `string_targets: true`: `aws-cdk`/python, `aws-cdk`/typescript, `gcp-f
 
 **G94 — `flutter` / dart**:
 
-> cgg has no entry rules for flutter. Its runtime-invoked methods (build, createState, initState, didChangeDependencies, didUpdateWidget, deactivate, dispose, reassemble) are named too commonly to match on name alone: cgg would have to claim every callable with those names in the whole tree, and dart carries no base type cgg can constrain them with. Inspect those methods by hand.
+> cgg enters the methods the widgets library calls on a class whose bases reach one of its types by name in the tree.
 
 **G95 — `flame` / dart**:
 
-> cgg has no entry rules for flame. Its runtime-invoked methods (onLoad, onMount, onRemove, onGameResize, onParentResize, onChildrenChanged, update, render) are named too commonly to match on name alone: cgg would have to claim every callable with those names in the whole tree, and dart carries no base type cgg can constrain them with. Inspect those methods by hand.
+> cgg enters the methods Flame calls on a class whose bases reach one of its types by name in the tree.
 
 **G96 — `dart-main` / dart**:
 
@@ -530,7 +530,7 @@ limitation that has since been fixed, so they tell the reader something false ab
 Gap claims checked and found **still accurate**:
 
 - `clojure-test` (G20): `deftest` is not a definition form — clojure.rs:100–121 (`is_defn_form` list has no `deftest`/`defspec`); fixture F8 shows only `helper` as a callable and `clojure-test` under "seen, no rules".
-- `swift-testing` (G85): Swift records no attributes — swift.rs:114, 179 (`attributes: Vec::new()`), only `"abstract"` at swift.rs:209.
+- `swift-testing` (G85): fixed; Swift attributes are recorded.
 - `catalyst` (G12): Perl records no sub attributes — perl.rs:318 (`attributes: Vec::new()`).
 - `kong` (G8): fixture F9 (`function XHandler:access(conf)` in `handler.lua`) produced a callable whose name prints as `XHandler:access`, consistent with the gap. (kong itself was not detected in F9 because the fixture has no `require "kong…"`; detection not re-tested.)
 - *Fixed in 0.11.1 (the Swift rule now names `Lambda.run` and the Swift plugin captures registrar arguments):* `aws-lambda` / swift (G63) `Lambda.run` claim: fixture F10 — `Lambda.run(myHandler)` with a *named* function value did **not** bind `myHandler` despite `registrars: ["run"]`; only `handle` methods were enumerated. The registrar is effectively inert for Swift (unverified whether it ever fires on any Swift shape).
@@ -575,8 +575,8 @@ Computed from every `(id, language)` pair in rules.rs (475 `RuleSpec`s total), n
 | JVM HTTP on Scala | — | `play-mvc`, `akka-http`, `http4s` all detection-only; Scala has **no enumerating HTTP rule** in this slice | rules.rs |
 | Clojure HTTP | `compojure` enumerates | `ring`, `http-kit`, `pedestal`, `reitit` detection-only | rules.rs |
 | Perl HTTP | `mojolicious`, `dancer2` enumerate | `catalyst`, `plack` detection-only (plugin limits) | rules.rs |
-| Dart | — | every Dart rule (5) is detection-only: `flutter`, `flame`, `dart-main`, `flutter-test`, `shelf` | rules.rs |
-| Swift HTTP/UI | — | `vapor`, `swiftui`, `combine`, `swift-testing` detection-only | rules.rs |
+| Dart | — | `dart-main`, `flutter-test` and `shelf` are detection-only | rules.rs |
+| Swift HTTP/UI | — | `swiftui`, `combine` detection-only | rules.rs |
 | Lua | — | both rows (`kong`, `openresty`) detection-only | rules.rs |
 
 ### O4. Benchmark-claim caveats

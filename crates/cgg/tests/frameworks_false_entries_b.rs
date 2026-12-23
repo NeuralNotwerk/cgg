@@ -354,11 +354,11 @@ fn rails_routes_name_controllers_never_models() {
     let v = entries(d.path());
     assert!(!has(&v, "-> Collection::"), "{v:#?}");
     assert!(
-        has(&v, "rails::get(\"about\") -> PagesController::about"),
+        has(&v, "rails::get(\"/about\") -> PagesController::about"),
         "{v:#?}"
     );
     assert!(
-        has(&v, "rails::match(\"help\") -> PagesController::help"),
+        has(&v, "rails::get(\"/help\") -> PagesController::help"),
         "{v:#?}"
     );
     assert!(!has(&v, "\") -> OtherController::"), "{v:#?}");
