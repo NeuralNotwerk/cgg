@@ -631,6 +631,19 @@ Compatibility).
     `'prefix'` lost its prefix, and an apostrophe in a comment inside a
     group lost the group.
   - `from app import users, items` followed neither router to its file.
+  - A router's own prefix is kept under its mount. FastAPI
+    `APIRouter(prefix="/users")` mounted with `prefix="/api/v1"` was named by
+    neither prefix (`get("/me")`); it is now `get("/api/v1/users/me")`, in
+    one file, across files and through a router in between, and a client call
+    to the bare `/me` no longer links to it. The same holds for koa-router's
+    `prefix` option and `.prefix()` and for Hono's `basePath`, neither of
+    which was read before. In Flask the prefix given to `register_blueprint`
+    replaces the blueprint's own.
+  - Python mounts: one that names one of several routers in a file no longer
+    prefixes the others, a helper that mounts its parameter
+    (`def scoped(app, router): …`) mounts what each call in the file hands
+    it, and `from x import router as admin_router` is no longer taken for the
+    source of a parameter called `router`.
   - Two JAX-RS methods of one class on one path no longer count as two
     routes, which dropped every client reaching them through a base address.
     A JAX-RS client proxy interface is no longer taken for a server.
@@ -731,12 +744,12 @@ Compatibility).
   - **C and C++ tests**: a case with only a description is
     `<MACRO>_at_<line>`, as `TEST_CASE_at_42` already was, now for the
     prefixed and `TEMPLATE_*` macros and inside `TEST_SUITE` too. Criterion
-    cases are `suite::case`, its parameters `suite::case_param`. Unity fixture macros
-    use Unity's own names: `TEST_SETUP(Led)` is `TEST_Led_SETUP`, and a
-    group runner once named `Led` is `TEST_Led_GROUP_RUNNER`. gMock
-    `ACTION*` and `MATCHER*` bodies are named by their first argument. Names
-    of C++ callables after a rewritten macro can change with the corrected
-    lines.
+    cases are `suite::case`, its parameters `suite::case_param`. Unity
+    fixture macros use Unity's own names: `TEST_SETUP(Led)` is
+    `TEST_Led_SETUP`, and a group runner once named `Led` is
+    `TEST_Led_GROUP_RUNNER`. gMock `ACTION*` and `MATCHER*` bodies are named
+    by their first argument. Names of C++ callables after a rewritten macro
+    can change with the corrected lines.
   - **Zig**: members carry their container's path. `free` is
     `Tree.Node.free`, `append` of `fn List(T) type` is `List.append`, and a
     function in a struct local to `run` is `run.S.cb`.
@@ -745,8 +758,9 @@ Compatibility).
     entity to the architecture.
   - **Fortran**: units after an `end module` lose the wrong module prefix.
 - **Entry nodes with new names or rules.**
-  - A route under one of the prefixes now read is named by its full mount
-    path: `get("/api/v1/users")` where it was `get("/users")`.
+  - A route under one of the prefixes now read, a router's own included, is
+    named by its full mount path: `get("/api/v1/users")` where it was
+    `get("/users")`.
   - hapi and Fastify object routes are `route("GET /x")`, were
     `route("/x")`.
   - Electron `app.on(…)` entries are under `lifecycle::electron-lifecycle`,
