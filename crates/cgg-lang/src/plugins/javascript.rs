@@ -735,16 +735,6 @@ impl<'a> JsWalker<'a> {
                 _ => {}
             }
         }
-        // JavaScript writes no types: a field that only ever holds a `new
-        // A()` is as good as one declared `a: A`. A field definition that
-        // gives it another value took it out of `values` above.
-        if lang == "javascript" {
-            for (f, t) in std::mem::take(&mut values) {
-                if !fields.iter().any(|(have, _)| *have == f) {
-                    fields.push((f, t));
-                }
-            }
-        }
         if fields.is_empty() && values.is_empty() {
             return;
         }
