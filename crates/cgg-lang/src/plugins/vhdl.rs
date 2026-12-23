@@ -148,7 +148,7 @@ impl<'a> VhdlWalker<'a> {
                     if !self.has_ports(node)
                         && let Some(d) = self.facts.definitions.last_mut()
                     {
-                        d.attributes.push(cgg_core::VHDL_TESTBENCH_ATTR.into());
+                        d.attributes.push(cgg_core::HDL_TESTBENCH_ATTR.into());
                     }
                     self.inside(name, node);
                     return;

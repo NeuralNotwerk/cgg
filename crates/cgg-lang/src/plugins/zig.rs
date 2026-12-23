@@ -155,6 +155,9 @@ enum PendingTy {
     Call {
         method: String,
         recv: Option<String>,
+        /// Its result is no type its receiver's says
+        /// ([`returns_its_argument`]).
+        opaque: bool,
     },
 }
 
@@ -189,6 +192,62 @@ fn peel_type(mut n: Node, src: &[u8]) -> Option<String> {
     }
     None
 }
+
+/// `gpa.create(App)`, `prng.enum_uniform(Operation)`: a function (not a
+/// type function, nor an `init`) handed a type, which its result depends
+/// on.
+fn returns_its_argument(call: Node, src: &[u8]) -> bool {
+    let upper = |t: &str| {
+        t.rsplit('.')
+            .next()
+            .is_some_and(|l| l.starts_with(|c: char| c.is_ascii_uppercase()))
+    };
+    let Some(f) = call.child_by_field_name("function") else {
+        return false;
+    };
+    let name = f
+        .utf8_text(src)
+        .unwrap_or("")
+        .rsplit('.')
+        .next()
+        .unwrap_or("");
+    !upper(name)
+        && !name.starts_with("init")
+        && call
+            .named_children(&mut call.walk())
+            .filter(|a| a.id() != f.id())
+            .any(|a| peel_type(a, src).is_some_and(|t| upper(&t)))
+}
+
+/// The type a call builds, with the arguments dropped: `List(u8)` →
+/// `List()`, `m.List(u8).init(x)` → `m.List().init()`, behind the same
+/// pointers and optionals [`peel_type`] drops. `None` unless every part is
+/// a plain name, or for a function [`returns_its_argument`].
+fn call_shape(mut n: Node, src: &[u8]) -> Option<String> {
+    for _ in 0..8 {
+        match n.kind() {
+            "nullable_type" | "pointer_type" => {
+                n = n.named_child(n.named_child_count().checked_sub(1)? as u32)?;
+            }
+            "error_union_type" => n = n.child_by_field_name("ok")?,
+            "call_expression" => {
+                if returns_its_argument(n, src) {
+                    return None;
+                }
+                let f = n.child_by_field_name("function")?;
+                if let Some(path) = peel_type(f, src) {
+                    return Some(format!("{path}()"));
+                }
+                let inner = call_shape(f.child_by_field_name("object")?, src)?;
+                let member = f.child_by_field_name("member")?.utf8_text(src).ok()?;
+                return Some(format!("{inner}.{member}()"));
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 impl<'a> ZigWalker<'a> {
     fn text(&self, n: Node) -> &str {
         n.utf8_text(self.source).unwrap_or("")
@@ -248,6 +307,7 @@ impl<'a> ZigWalker<'a> {
                         attributes: Vec::new(),
                         ..Default::default()
                     });
+                    self.type_result(node);
                     self.walk_children(node);
                     self.fn_stack.pop();
                     return;
@@ -487,6 +547,48 @@ impl<'a> ZigWalker<'a> {
         });
     }
 
+    /// What a function returning a `type` returns (see
+    /// [`FileFacts::zig_type_results`]).
+    fn type_result(&mut self, node: Node) {
+        let Some(f) = self.fn_stack.last().map(|&f| &self.fns[f]) else {
+            return;
+        };
+        if node
+            .child_by_field_name("type")
+            .is_none_or(|t| self.text(t) != "type")
+        {
+            return;
+        }
+        let mut returns = Vec::new();
+        let mut stack: Vec<Node> = node.child_by_field_name("body").into_iter().collect();
+        while let Some(n) = stack.pop() {
+            match n.kind() {
+                "return_expression" => returns.push(n.named_child(0)),
+                k if CONTAINERS.contains(&k) => {}
+                _ => stack.extend(n.named_children(&mut n.walk())),
+            }
+        }
+        let this = format!("{}()", f.name);
+        let mut found = Vec::new();
+        for r in returns {
+            let shape = r.and_then(|v| match v.kind() {
+                k if CONTAINERS.contains(&k) => Some(f.qualified.clone()),
+                "call_expression" => call_shape(v, self.source),
+                _ => peel_type(v, self.source),
+            });
+            match shape {
+                // `return List(T, null);` in `List` itself.
+                Some(s) if s == this => {}
+                Some(s) => found.push(s),
+                None => return,
+            }
+        }
+        if let [one] = found.as_slice() {
+            let entry = (f.start, one.clone());
+            self.facts.zig_type_results.push(entry);
+        }
+    }
+
     /// What `name`, declared here, is called: `Tree.Node.name` in nested
     /// containers. A struct a function returns or declares is named by the
     /// function (`fn List(comptime T: type) type { return struct { fn
@@ -620,10 +722,9 @@ impl<'a> ZigWalker<'a> {
         else {
             return;
         };
-        if let Some(t) = node
-            .child_by_field_name("type")
-            .and_then(|t| peel_type(t, self.source))
-        {
+        if let Some(t) = node.child_by_field_name("type").and_then(|t| {
+            peel_type(t, self.source).or_else(|| call_shape(t, self.source))
+        }) {
             self.pending.push(PendingLocal {
                 var,
                 at,
@@ -658,7 +759,9 @@ impl<'a> ZigWalker<'a> {
         }
         let ty = match v.kind() {
             "struct_initializer" => {
-                match v.named_child(0).and_then(|t| peel_type(t, self.source)) {
+                match v.named_child(0).and_then(|t| {
+                    peel_type(t, self.source).or_else(|| call_shape(t, self.source))
+                }) {
                     Some(t) => PendingTy::Known(t),
                     None => return,
                 }
@@ -671,6 +774,7 @@ impl<'a> ZigWalker<'a> {
                     "identifier" => PendingTy::Call {
                         method: self.text(f).to_string(),
                         recv: None,
+                        opaque: false,
                     },
                     "field_expression" => {
                         let (Some(obj), Some(m)) = (
@@ -680,12 +784,17 @@ impl<'a> ZigWalker<'a> {
                             return;
                         };
                         // `Pool.init()`, `mod.Pool.init()`.
-                        let Some(recv) = peel_type(obj, self.source) else {
-                            return;
-                        };
-                        PendingTy::Call {
-                            method: self.text(m).to_string(),
-                            recv: Some(recv),
+                        match peel_type(obj, self.source) {
+                            Some(recv) => PendingTy::Call {
+                                method: self.text(m).to_string(),
+                                recv: Some(recv),
+                                opaque: returns_its_argument(v, self.source),
+                            },
+                            // `List(u8).init()`.
+                            None => match call_shape(v, self.source) {
+                                Some(t) => PendingTy::Known(t),
+                                None => return,
+                            },
                         }
                     }
                     _ => return,
@@ -753,6 +862,40 @@ impl<'a> ZigWalker<'a> {
         }
     }
 
+    /// The type recorded last before `at` for the local `name` of `caller`.
+    fn local_type(&self, name: &str, caller: usize, at: u32) -> Option<&str> {
+        let start = self.fns.get(caller)?.start;
+        self.facts
+            .local_types
+            .iter()
+            .rev()
+            .find(|t| t.var_name == name && start <= t.scope_byte && t.scope_byte < at)
+            .map(|t| t.type_name.as_str())
+    }
+
+    /// A call shape whose first name may be a value: `t0.mul().sq()` with
+    /// `t0: Fe` is `Fe.mul().sq()`. `None` for a value of unknown type.
+    /// Zig lets no local shadow a declaration, so a name of the file's own
+    /// is that declaration.
+    fn shape_of_local(&self, shape: &str, caller: usize, at: u32) -> Option<String> {
+        let end = shape.find(['.', '(']).unwrap_or(shape.len());
+        let (head, rest) = shape.split_at(end);
+        if rest.starts_with('(') {
+            return Some(shape.to_string());
+        }
+        if let Some(t) = self.local_type(head, caller, at) {
+            return Some(format!("{t}{rest}"));
+        }
+        let f = self.fns.get(caller)?;
+        if let Some((_, t)) = f.first_param.as_ref().filter(|(n, _)| n == head) {
+            let t = self.type_from(t, f.container)?;
+            return Some(format!("{t}{rest}"));
+        }
+        let declared = self.facts.imports.iter().any(|i| i.alias == head)
+            || self.container_named(head, f.container).is_some();
+        declared.then(|| shape.to_string())
+    }
+
     /// Type the pending locals: a written type as is; a call by what the
     /// one function of this file it reaches returns — `m()` a function of
     /// the caller's container or the file, `x.m()` a method of the
@@ -760,13 +903,37 @@ impl<'a> ZigWalker<'a> {
     /// (typed as that container), `T.m()` a function of container `T`.
     fn type_locals(&mut self) {
         let pending = std::mem::take(&mut self.pending);
-        for p in pending {
+        for mut p in pending {
+            // `t0.sq()` with `t0: Fe` is `Fe.sq()`.
+            if let PendingTy::Call {
+                method,
+                recv: Some(r),
+                opaque: false,
+            } = &p.ty
+                && let Some(t) = self.local_type(r, p.caller, p.at)
+            {
+                p.ty = if t.contains('(') {
+                    PendingTy::Known(format!("{t}.{method}()"))
+                } else {
+                    PendingTy::Call {
+                        method: method.clone(),
+                        recv: Some(t.to_string()),
+                        opaque: false,
+                    }
+                };
+            }
             let ty = match p.ty {
+                PendingTy::Known(t) if t.contains('(') => {
+                    match self.shape_of_local(&t, p.caller, p.at) {
+                        Some(t) => Some(t),
+                        None => continue,
+                    }
+                }
                 PendingTy::Known(t) => {
                     let within = self.fns.get(p.caller).and_then(|f| f.container);
                     self.type_from(&t, within)
                 }
-                PendingTy::Call { method, recv } => {
+                PendingTy::Call { method, recv, .. } => {
                     let caller = p.caller;
                     let here = self.fns.get(caller).and_then(|f| f.container);
                     let target: Vec<Option<u32>> = match &recv {
@@ -845,6 +1012,30 @@ impl<'a> ZigWalker<'a> {
         let Some(name) = children.iter().find(|n| n.kind() == "identifier") else {
             return;
         };
+        // `const Bytes = List(u8);`, `const pool = Pool.init();`: what the
+        // call builds. In a function only a type; a value is a local.
+        if let Some(shape) = children
+            .last()
+            .filter(|v| v.kind() == "call_expression")
+            .and_then(|v| call_shape(*v, self.source))
+        {
+            let alias = self.text(*name).to_string();
+            if !local || alias.starts_with(|c: char| c.is_ascii_uppercase()) {
+                self.facts.imports.push(ImportRecord {
+                    scope: if local {
+                        super::import_scope(node, &["block"])
+                    } else {
+                        None
+                    },
+                    kind: "zig-instance".into(),
+                    path: shape,
+                    alias,
+                    site_line: (node.start_position().row as u32) + 1,
+                    site_byte: node.start_byte() as u32,
+                });
+            }
+            return;
+        }
         let Some(value) = children.iter().find(|n| n.kind() == "field_expression") else {
             return;
         };
