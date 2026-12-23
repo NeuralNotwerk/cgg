@@ -1253,8 +1253,8 @@ pub struct FileFacts {
     /// C++: the file's `using` declarations and directives ([`CppUsing`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cpp_using: Vec<CppUsing>,
-    /// C and C++: the object-like macros that open a namespace, only close
-    /// braces, or stand for nothing.
+    /// C and C++: the macros that open a namespace, only close braces, or
+    /// stand for nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cpp_scope_macros: Vec<CppScopeMacro>,
     /// C++: the macros written alone on a line, which may open or close a
@@ -2058,6 +2058,8 @@ pub struct CppUsing {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CppScopeMacro {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<String>,
     pub body: String,
 }
 

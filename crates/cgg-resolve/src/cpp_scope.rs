@@ -869,6 +869,43 @@ impl CppScope<'_> {
         found(cids, true, false)
     }
 
+    /// The candidates `A::f()` names where `A` is looked up from the scopes
+    /// around the caller (`detail::f()` in `lib::io` is `lib::detail`'s):
+    /// those of the innermost scope holding an `A` that has one, or `None`.
+    pub(crate) fn relative(
+        &self,
+        caller: CallableId,
+        qualifier: &str,
+        using: &[&CppUsing],
+        cids: &[CallableId],
+        arity: Option<u32>,
+    ) -> Option<Vec<CallableId>> {
+        let within = named_scopes(self.scope_path(self.node(caller)?));
+        let qualifier = named_scopes(qualifier);
+        let homes: Vec<(CallableId, String)> = cids
+            .iter()
+            .filter_map(|c| {
+                let n = self.node(*c)?;
+                let named = n.kind != CallableKind::Constructor
+                    && !n.attributes.iter().any(|a| a == "macro")
+                    && !misread_name(&n.qualified_name);
+                named.then(|| (*c, self.home(*c)))
+            })
+            .collect();
+        prefixes(&within).find_map(|p| {
+            let named = join(p, &qualifier);
+            let mut hits: Vec<CallableId> = homes
+                .iter()
+                .filter(|(_, h)| *h == named || Self::opens(using, &named, h, 0))
+                .map(|(c, _)| *c)
+                .collect();
+            if hits.iter().any(|c| self.takes(*c, arity)) {
+                hits.retain(|c| self.takes(*c, arity));
+            }
+            (!hits.is_empty()).then_some(hits)
+        })
+    }
+
     /// The candidates of a call written from the global scope: `::f()`
     /// (`qualifier` empty) is the global `f`, or one a file-level `using`
     /// brings there; `::A::f()` is `A`'s, never `x::A`'s.

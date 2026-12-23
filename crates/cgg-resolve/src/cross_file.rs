@@ -5044,6 +5044,35 @@ pub fn resolve(
                             );
                         }
                         found.filter(|cids| !cids.is_empty())
+                    } else if r.path_receiver
+                        && !r.receiver_hint.is_empty()
+                        && let Some(src) = enclosing
+                        && let Some(named) = cpp_scope.relative(
+                            src,
+                            &r.receiver_hint,
+                            &cpp_using,
+                            match &resolved {
+                                Some(cids) => cids,
+                                None if capped > 0 => by_simple
+                                    .get(&(lang.clone(), r.name.clone()))
+                                    .map_or(&[][..], Vec::as_slice),
+                                None => &[],
+                            },
+                            r.arity,
+                        )
+                        && (fanout_cap == 0 || named.len() <= fanout_cap)
+                    {
+                        capped = 0;
+                        module_certain = named.len() == 1
+                            && import_binding_certain(
+                                graph,
+                                named[0],
+                                facts.file,
+                                &qn_collisions,
+                                &by_simple,
+                                &file_mods,
+                            );
+                        Some(named)
                     } else if let (Some(cids), Some(src)) = (&resolved, enclosing)
                         && r.receiver_hint == "this"
                         && let Some(members) = cpp_scope.of_this(src, cids)

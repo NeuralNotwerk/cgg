@@ -195,7 +195,7 @@ impl<'a> Tables<'a> {
         for path in self.readings(name, scope, f) {
             if self.classes.contains(&path) {
                 return Value {
-                    class: Some(path),
+                    class: Some(last_segment(&path).to_string()),
                     pointee: pointee(),
                 };
             }
@@ -347,7 +347,7 @@ impl<'a> Tables<'a> {
     fn around(&self, scope: &str) -> Option<String> {
         prefixes(scope)
             .find(|p| self.classes.contains(*p))
-            .map(str::to_string)
+            .map(|p| last_segment(p).to_string())
     }
 }
 

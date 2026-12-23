@@ -151,7 +151,7 @@ void other(OutPointer<QString> q) { q->frob(); }
         edges(&[("a.cpp", src)]),
         [
             "in_tree:9 -> Mine::frob high",
-            "result:11 -> Mine::frob medium guessed-type",
+            "result:11 -> Mine::frob high",
             "result:11 -> made high",
             "tp:8 -> Mine::frob medium guessed-type"
         ]

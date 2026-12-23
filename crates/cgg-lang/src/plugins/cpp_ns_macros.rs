@@ -8,8 +8,8 @@
 //! The grammar reads `LIB_BEGIN_NAMESPACE namespace detail {` as one broken
 //! declaration, and every name after it misses `lib`. What such a macro does
 //! is known once the whole tree is read: each file records the macros it
-//! writes alone on a line ([`record_uses`]) and the replacement lists that
-//! can close or empty one ([`record_define`]); [`read`] then says what the
+//! writes alone on a line ([`record_uses`]) and those it defines to do with
+//! namespaces and braces ([`record_defines`]); [`read`] then says what the
 //! tree's own `#define`s make of them, and the files using one are extracted
 //! again with the macro blanked for the grammar ([`blank`]) and its
 //! namespaces open around what follows. A macro the tree does not define
@@ -42,15 +42,61 @@ pub enum Change {
     Nothing,
 }
 
-/// Records `#define name value` when it opens a namespace, only closes
-/// braces, or stands for nothing.
-pub(super) fn record_define(name: &str, value: &str, facts: &mut FileFacts) {
-    if value.contains("namespace") || closes(value).is_some() {
-        facts.cpp_scope_macros.push(CppScopeMacro {
-            name: name.to_string(),
-            body: value.to_string(),
-        });
+/// Records the `#define`s of a file that open a namespace, only close
+/// braces, or stand for nothing. Read from the text: the grammar ends some
+/// of them early, and loses others in what it cannot parse.
+pub(super) fn record_defines(src: &[u8], facts: &mut FileFacts) {
+    let mut at = 0;
+    for line in src.split_inclusive(|b| *b == b'\n') {
+        let start = at;
+        at += line.len();
+        let Some(directive) = line.trim_ascii_start().strip_prefix(b"#") else {
+            continue;
+        };
+        let Some(rest) = directive.trim_ascii_start().strip_prefix(b"define") else {
+            continue;
+        };
+        if !rest.first().is_some_and(|b| matches!(b, b' ' | b'\t')) {
+            continue;
+        }
+        let begin = start + line.len() - rest.trim_ascii_start().len();
+        let Ok(text) = std::str::from_utf8(logical_line(&src[begin..])) else {
+            continue;
+        };
+        let end = text
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(text.len());
+        let (name, rest) = text.split_at(end);
+        let (params, body) = match rest.strip_prefix('(') {
+            Some(list) => match list.split_once(')') {
+                Some((params, body)) => {
+                    (params.split(',').map(|p| p.trim().to_string()).collect(), body)
+                }
+                None => continue,
+            },
+            None => (Vec::new(), rest),
+        };
+        let opens = body.contains("namespace") && body.contains('{');
+        if !name.is_empty() && (opens || closes(body).is_some()) {
+            facts.cpp_scope_macros.push(CppScopeMacro {
+                name: name.to_string(),
+                params,
+                body: body.trim().to_string(),
+            });
+        }
     }
+}
+
+/// The first line of `src` and those that continue it.
+fn logical_line(src: &[u8]) -> &[u8] {
+    let mut end = 0;
+    for line in src.split_inclusive(|b| *b == b'\n') {
+        end += line.len();
+        if !line.trim_ascii_end().ends_with(b"\\") {
+            break;
+        }
+    }
+    src[..end].trim_ascii_end()
 }
 
 /// How many braces a replacement list that does nothing else closes.
@@ -149,6 +195,9 @@ fn tokens(text: &str) -> Vec<&str> {
     out
 }
 
+/// The most groups of namespaces a file is taken to hold open at once.
+const MAX_OPEN: usize = 3;
+
 /// A macro of the tree as a definition says it.
 #[derive(Clone, Copy)]
 struct Define<'a> {
@@ -182,7 +231,6 @@ pub fn read(
     let opens = |body: &str| body.contains("namespace") && body.contains('{');
     let any = cpp().any(|(_, f)| {
         f.cpp_scope_macros.iter().any(|m| opens(&m.body))
-            || f.fn_macros.iter().any(|m| opens(&m.body))
     });
     if !any {
         return out;
@@ -197,18 +245,11 @@ pub fn read(
             let named = r.names.entry(&m.name).or_default();
             named.push((file, &m.replacement));
         }
-        for m in f.fn_macros.iter().filter(|m| opens(&m.body)) {
-            r.defines.entry(&m.name).or_default().push(Define {
-                file,
-                params: &m.params,
-                body: &m.body,
-            });
-        }
         for m in &f.cpp_scope_macros {
             if opens(&m.body) {
                 r.defines.entry(&m.name).or_default().push(Define {
                     file,
-                    params: &[],
+                    params: &m.params,
                     body: &m.body,
                 });
             } else if let Some(n) = closes(&m.body) {
@@ -227,15 +268,31 @@ pub fn read(
                 });
             }
         }
-        // A closing macro alone says nothing.
-        if events
+        // A closing macro alone says nothing, and namespaces opened inside
+        // each other without end are ones whose end was not understood.
+        let opens = events
             .iter()
-            .any(|e| matches!(&e.change, Change::Open(_) | Change::Nothing))
-        {
+            .any(|e| matches!(&e.change, Change::Open(_) | Change::Nothing));
+        if opens && deepest(&events) <= MAX_OPEN {
             out.insert(file, events);
         }
     }
     out
+}
+
+/// How many macros' namespaces are ever open at once.
+fn deepest(events: &[NamespaceEvent]) -> usize {
+    let mut open = 0usize;
+    let mut deepest = 0;
+    for e in events {
+        match &e.change {
+            Change::Open(_) => open += 1,
+            Change::Close => open = open.saturating_sub(1),
+            Change::Nothing => {}
+        }
+        deepest = deepest.max(open);
+    }
+    deepest
 }
 
 impl Reader<'_> {

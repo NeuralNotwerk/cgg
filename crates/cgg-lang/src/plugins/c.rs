@@ -80,6 +80,7 @@ impl LanguagePlugin for CPlugin {
         }
         out.macro_invocations =
             super::c_macro::scan_invocations(tree.root_node(), source, false);
+        super::cpp_ns_macros::record_defines(source, &mut out);
         if ctx.deadcode_signals {
             out.unreachable =
                 super::cfg::unreachable_after_terminator(tree, &super::cfg::C_LIKE);
@@ -175,15 +176,6 @@ impl<'a> CWalker<'a> {
                 return;
             }
             "preproc_def" | "preproc_call" => {
-                if let Some(name) = node.child_by_field_name("name") {
-                    let value = node.child_by_field_name("value");
-                    let text = |n: Node| n.utf8_text(self.source).unwrap_or("");
-                    super::cpp_ns_macros::record_define(
-                        text(name),
-                        value.map_or("", text),
-                        self.facts,
-                    );
-                }
                 if let Some(d) = super::c_macro::non_function_directive(node, self.source)
                 {
                     self.facts.c_macro_directives.push(d);

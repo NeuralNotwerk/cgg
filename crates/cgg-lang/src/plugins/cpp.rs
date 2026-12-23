@@ -112,6 +112,7 @@ impl LanguagePlugin for CppPlugin {
                 m.scope.splice(0..0, open);
             }
         }
+        super::cpp_ns_macros::record_defines(source, &mut out);
         super::cpp_ns_macros::record_uses(source, &mut out);
         if ctx.deadcode_signals {
             out.unreachable =
@@ -1374,10 +1375,7 @@ impl<'a> CppWalker<'a> {
         if name.is_empty() {
             return;
         }
-        let value_node = node.child_by_field_name("value");
-        let value = value_node.map_or("", |v| self.text(v));
-        super::cpp_ns_macros::record_define(&name, value, self.facts);
-        let Some(value_node) = value_node else {
+        let Some(value_node) = node.child_by_field_name("value") else {
             return;
         };
         let replacement =
