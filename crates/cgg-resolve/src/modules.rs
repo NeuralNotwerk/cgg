@@ -34,6 +34,7 @@ use cgg_core::{
 };
 
 use crate::heads::WorkspaceVocab;
+use crate::js_objects::{Found, Objects};
 use crate::ts_namespaces::FileNamespaces;
 
 /// Re-export chains longer than this are not followed (a cycle is cut by
@@ -221,6 +222,12 @@ pub(crate) struct ModuleIndex<'a> {
     by_place: HashMap<(FileId, u32), Vec<CallableId>>,
     /// The TypeScript namespaces of the files that write any.
     ts_namespaces: HashMap<FileId, FileNamespaces<'a>>,
+    /// JS/TS: the module-level object literals of the files that write any.
+    js_objects: HashMap<FileId, Objects<'a>>,
+    /// The functions they hold, and whether something may replace each.
+    js_object_functions: HashMap<CallableId, bool>,
+    /// The same functions, by where they start.
+    js_function_at: HashMap<(FileId, u32), CallableId>,
     /// Lua: module name's last segment (a file stem, or the directory of
     /// an `init.lua`) → each file's path segments as a module path
     /// (`a/b.lua` and `a/b/init.lua` are both `a.b`).
@@ -268,8 +275,19 @@ impl<'a> ModuleIndex<'a> {
                 .iter()
                 .filter_map(|f| Some((f.file, FileNamespaces::of(f)?)))
                 .collect(),
+            js_objects: facts
+                .iter()
+                .filter(|f| !f.js_objects.is_empty())
+                .map(|f| (f.file, Objects::of(f)))
+                .collect(),
             ..ModuleIndex::default()
         };
+        let object_functions: HashMap<(FileId, u32), bool> = facts
+            .iter()
+            .flat_map(|f| {
+                crate::js_objects::functions(f).map(|(at, d)| ((f.file, at), d))
+            })
+            .collect();
         let mut per_file: HashMap<FileId, Vec<(u32, u32, CallableId)>> = HashMap::new();
         for c in graph.callables.values() {
             if SETTLED_BY_PLACE.contains(&c.language.as_str()) {
@@ -296,7 +314,13 @@ impl<'a> ModuleIndex<'a> {
             if c.language == "go" {
                 ix.go_sig.insert(c.id, c.signature_hint.as_str());
             }
-            if matches!(c.language.as_str(), "javascript" | "typescript")
+            let in_object = matches!(c.language.as_str(), "javascript" | "typescript")
+                .then(|| object_functions.get(&(c.file, c.start_byte)))
+                .flatten();
+            if let Some(doubtful) = in_object {
+                ix.js_object_functions.insert(c.id, *doubtful);
+                ix.js_function_at.insert((c.file, c.start_byte), c.id);
+            } else if matches!(c.language.as_str(), "javascript" | "typescript")
                 && let Some((owner, _)) = qn.rsplit_once('.')
             {
                 ix.js_owners.insert((c.file, owner));
@@ -1232,6 +1256,10 @@ impl<'a> ModuleIndex<'a> {
         if !seen.insert((m, key.clone())) {
             return Vec::new();
         }
+        let ids = self.js_object_member(m, path, name, depth, seen);
+        if !ids.is_empty() {
+            return ids;
+        }
         let ex = self.js_exports.get(&m);
         if path.is_empty() {
             let ids = self.js_module_level(m, name);
@@ -1336,7 +1364,84 @@ impl<'a> ModuleIndex<'a> {
                 return found.pop().unwrap_or_default();
             }
         }
+        // `const { load } = require('./a')`, `./a` ending in
+        // `module.exports = api`.
+        if path.is_empty() && name != "default" {
+            let api = ex.local.iter().find(|(e, l)| {
+                e == "default" && self.js_objects.get(&m).is_some_and(|o| o.has(l))
+            });
+            if let Some((_, api)) = api {
+                return self.js_lookup(
+                    m,
+                    std::slice::from_ref(api),
+                    name,
+                    depth + 1,
+                    seen,
+                );
+            }
+        }
         Vec::new()
+    }
+
+    /// The function `path.name` leads to through the object literals `m`
+    /// binds at module level, `default` being the one it exports.
+    fn js_object_member(
+        &self,
+        m: FileId,
+        path: &[String],
+        name: &str,
+        depth: u8,
+        seen: &mut HashSet<(FileId, String)>,
+    ) -> Vec<CallableId> {
+        let Some(objects) = self.js_objects.get(&m) else {
+            return Vec::new();
+        };
+        let mut keys: Vec<&str> = path.iter().map(String::as_str).collect();
+        keys.push(name);
+        // `require('./a').load`, or `load` of an `import a from './a'`.
+        let exports = match keys.as_slice() {
+            ["default", rest @ ..] => rest,
+            all => all,
+        };
+        let found = objects
+            .follow(keys[0], &keys[1..])
+            .or_else(|| objects.follow("", exports));
+        match found {
+            Some(Found::Function(start)) => {
+                let id = self.js_function_at.get(&(m, start)).copied();
+                id.into_iter().collect()
+            }
+            Some(Found::Path(written)) => {
+                let mut written: Vec<String> =
+                    written.into_iter().map(str::to_string).collect();
+                let Some(last) = written.pop() else {
+                    return Vec::new();
+                };
+                let ids = self.js_lookup(m, &written, &last, depth + 1, seen);
+                if !ids.is_empty() {
+                    return ids;
+                }
+                let (head, rest) = match written.split_first() {
+                    Some((h, r)) => (h.as_str(), r),
+                    None => (last.as_str(), [].as_slice()),
+                };
+                let value = written.is_empty();
+                self.js_follow_import(m, head, rest, value, &last, depth, seen)
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Whether `id` is a function a module-level object literal holds.
+    pub(crate) fn js_object_function(&self, id: CallableId) -> bool {
+        self.js_object_functions.contains_key(&id)
+    }
+
+    /// Whether a key of an object literal holds one of `ids` and something
+    /// may replace it.
+    fn js_replaceable(&self, ids: &[CallableId]) -> bool {
+        ids.iter()
+            .any(|id| self.js_object_functions.get(id) == Some(&true))
     }
 
     /// `import { x as local } from 'spec'` (or a default / namespace
@@ -2293,7 +2398,8 @@ impl FileModules {
                         }
                     }
                 }
-                (ids, true)
+                let certain = !ix.js_replaceable(&ids);
+                (ids, certain)
             });
             return match pick {
                 Pick::One(cids, certain) => Some(Scoped::Bound { cids, certain }),
@@ -2339,6 +2445,28 @@ impl FileModules {
             return None;
         }
         let rest: Vec<String> = segs[1..].iter().map(|s| s.ident.to_string()).collect();
+        // `import { api } from './a'` (or `a.api` through a namespace
+        // import), the module's own `api` an object literal: the function
+        // its key holds, whatever type the binding is annotated with.
+        let instance = match (&b.kind, rest.as_slice()) {
+            (JsKind::Named(orig), []) => Some(orig.as_str()),
+            (JsKind::Namespace, [name]) => Some(name.as_str()),
+            _ => None,
+        };
+        if !constructed && let Some(name) = instance {
+            let path = [name.to_string()];
+            let held = ix.js_pick(&b.targets, |t| {
+                let ids = match ix.js_objects.get(&t).is_some_and(|o| o.has(name)) {
+                    true => ix.js_object_member(t, &path, &r.name, 0, &mut seen),
+                    false => Vec::new(),
+                };
+                let certain = !ix.js_replaceable(&ids);
+                (ids, certain)
+            });
+            if let Pick::One(cids, certain) = held {
+                return Some(Scoped::Bound { cids, certain });
+            }
+        }
         // `import { redis } from "./db"`, where the module's own `redis`
         // is an instance of a dependency's class (`export const redis =
         // new Redis()`, `Redis` from `ioredis`): the call is the
@@ -2355,11 +2483,6 @@ impl FileModules {
         // namespace import), where the module's own `store` is an instance
         // of a class of the tree (`export const store = new Store()`): a
         // member of that class, never a same-named method of another.
-        let instance = match (&b.kind, rest.as_slice()) {
-            (JsKind::Named(orig), []) => Some(orig.as_str()),
-            (JsKind::Namespace, [name]) => Some(name.as_str()),
-            _ => None,
-        };
         if !constructed
             && let Some(name) = instance
             && let Some(bound) = ix.instance_member(
@@ -2480,6 +2603,7 @@ impl FileModules {
                     certain = false;
                 }
             }
+            let certain = certain && !ix.js_replaceable(&ids);
             (ids, certain)
         });
         match pick {
@@ -3242,6 +3366,16 @@ impl FileModules {
     /// Lua: the module a `require` bound to `name`.
     pub(crate) fn lua_binding(&self, name: &str) -> Option<&str> {
         self.lua.get(name).map(String::as_str)
+    }
+
+    /// Whether an import of the file binds the head of a call: of its
+    /// receiver, or the bare name.
+    pub(crate) fn binds_js(&self, receiver: &str, name: &str) -> bool {
+        let head = match receiver {
+            "" => name,
+            r => leading_ident(r.strip_prefix("new ").unwrap_or(r)),
+        };
+        self.js.contains_key(head)
     }
 
     /// JS/TS: what a workspace import binds `name` to, and the files its

@@ -32,6 +32,7 @@ pub mod go_iface;
 pub mod handoffs;
 pub mod heads;
 pub mod intra_file;
+pub mod js_objects;
 pub mod julia_modules;
 pub mod jvm_calls;
 pub mod kotlin_operators;

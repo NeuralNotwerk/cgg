@@ -953,6 +953,45 @@ pub struct TsHiding {
     pub names_type: bool,
 }
 
+/// A module-level object literal of a JavaScript/TypeScript file and what
+/// its keys hold ([`FileFacts::js_objects`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsObject {
+    /// The binding and the keys that lead to it (`api`, `api.users`);
+    /// empty for the object that is a CommonJS module's exports
+    /// (`module.exports = { … }`), `default` for `export default { … }`.
+    pub path: String,
+    /// By key, in source order; of a repeated key, the last.
+    pub members: Vec<JsMember>,
+}
+
+/// One key of a [`JsObject`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsMember {
+    pub name: String,
+    pub value: JsMemberValue,
+    /// The source shows something that may replace the value: the binding
+    /// or the key is written again, or a later spread or computed key may
+    /// carry the same key; or it is a getter, whose result is what a call
+    /// runs. A call through it is never certain.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub doubtful: bool,
+}
+
+/// What a [`JsMember`] holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JsMemberValue {
+    /// The function defined at `start` ([`DefRecord::start_byte`]). In an
+    /// arrow function `this` is not the object.
+    Function { start: u32, arrow: bool },
+    /// A name or a dotted path of the module (`{ dep }`, `{ run: m.dep }`).
+    Name(String),
+    /// Another object literal: the [`JsObject`] of the longer path.
+    Object,
+    /// Anything else.
+    Value,
+}
+
 /// A call whose head or bare name a value hides ([`FileFacts::ns_hidden`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NsHidden {
@@ -1273,6 +1312,11 @@ pub struct FileFacts {
     /// [`Self::locals`] does not serve: it leaves some of these out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ts_hiding: Vec<TsHiding>,
+    /// JavaScript/TypeScript: the object literals bound at module level,
+    /// whose functions are called through the binding (`api.load()`). Not
+    /// recorded for a minified file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub js_objects: Vec<JsObject>,
     /// The calls whose head or bare name [`Self::ts_hiding`] hides, by
     /// index in [`Self::references`]: none names a member of a namespace. Only filled when the tree has a
     /// namespace. In-memory only.
@@ -2351,6 +2395,7 @@ impl FileFacts {
             dep_receivers: HashMap::new(),
             field_values: Vec::new(),
             ts_hiding: Vec::new(),
+            js_objects: Vec::new(),
             ns_hidden: HashMap::new(),
             ns_members: std::collections::HashSet::new(),
             module_returns: Vec::new(),

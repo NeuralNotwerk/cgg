@@ -1477,6 +1477,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         let _s = cgg_core::profile::span("resolve::ts-namespaces");
         cgg_resolve::ts_namespaces::settle(&mut all_facts);
     }
+    // Calls through a JavaScript/TypeScript object literal (`api.load()`),
+    // likewise.
+    {
+        let _s = cgg_core::profile::span("resolve::js-objects");
+        all_facts
+            .par_iter_mut()
+            .for_each(cgg_resolve::js_objects::settle);
+    }
     cgg_resolve::r_packages::settle(&mut all_facts);
     cgg_resolve::julia_modules::settle(&mut all_facts);
     cgg_resolve::ocaml_modules::settle(&mut all_facts);

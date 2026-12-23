@@ -5656,7 +5656,17 @@ pub fn resolve(
                                     )
                             })
                     });
-                let settled_doubt = facts.ns_calls.get(&ri).is_some_and(|c| c.doubtful);
+                let settled_doubt = facts.ns_calls.get(&ri).is_some_and(|c| c.doubtful)
+                    // A function of a JS/TS object literal, called through
+                    // no import and not settled in its own file
+                    // (`js_objects`): found by the object's name alone.
+                    || matches!(lang.as_str(), "javascript" | "typescript")
+                        && !facts.ns_calls.contains_key(&ri)
+                        && !file_mods.binds_js(r.receiver_hint.trim(), &r.name)
+                        && resolved
+                            .iter()
+                            .flatten()
+                            .any(|c| modix.js_object_function(*c));
                 let confidence = match &resolved {
                     _ if guessed => Confidence::Low,
                     _ if untyped_fallback || crate_narrowed || settled_doubt => {
