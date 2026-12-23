@@ -66,6 +66,11 @@ pub const SQL_TRIGGER_ATTR: &str = "trigger";
 /// by a bare call in the form's scope and never from another file.
 pub const CLOJURE_LETFN_ATTR: &str = "letfn";
 
+/// The attribute of a function declared in another function's body (Scala,
+/// Swift, Dart), whose qualified name is its enclosing type's member's: only
+/// a bare call inside the function around it reaches it.
+pub const NESTED_FN_ATTR: &str = "nested-fn";
+
 /// The attribute of a Haskell type class instance's method or a class's
 /// default method: which body a call runs is chosen by the argument's
 /// type, which cgg does not infer, so an edge to one is never `high`.
@@ -432,13 +437,26 @@ pub struct DefRecord {
     /// TypeScript: the return type annotation as written (`Channel<T>`
     /// for `function f(): Channel<T>`, `Promise<Store>`), without the
     /// colon. A local assigned from a bare call of the function
-    /// (`const c = f()`) is typed from it. Empty when none is written and
-    /// in every other language. Not copied onto the graph.
+    /// (`const c = f()`) is typed from it. Scala: the return type written,
+    /// else the class a body that is one construction builds (`def make() =
+    /// new Db()`), which `signature_hint` stops short of. Empty when there is
+    /// none and in every other language. Not copied onto the graph.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub declared_return: String,
+
+    /// The block a function declared in another function's body
+    /// ([`NESTED_FN_ATTR`]) sits in: a bare call reaches it from inside
+    /// that span only. In-memory only.
+    #[serde(skip)]
+    pub nested_in: Option<(u32, u32)>,
 }
 
 impl DefRecord {
+    /// See [`NESTED_FN_ATTR`].
+    pub fn is_nested_fn(&self) -> bool {
+        self.attributes.iter().any(|a| a == NESTED_FN_ATTR)
+    }
+
     /// The signature whose parameter list says which argument counts the
     /// definition accepts: the merged prototype's when it gives defaults
     /// ([`DefRecord::declared_signature`]), else its own.
@@ -850,6 +868,16 @@ pub struct FileFacts {
     /// local's would be (see [`ModuleType`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub module_types: Vec<ModuleType>,
+    /// Dart: the top-level types the file declares, of every kind (a class,
+    /// an enum, a typedef), so that a type name can be told from one an
+    /// import brings from outside the tree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared_types: Vec<String>,
+    /// Dart, Scala: the types the file itself writes for its values and calls,
+    /// taken before types other files declare are read into it. In-memory
+    /// only.
+    #[serde(skip)]
+    pub written_types: Vec<String>,
     /// Class fields (`StreamOutput* streams` on `Kernel`). The call is
     /// usually in another file from the declaration, so the propagator
     /// indexes these across the whole run and walks one `->` / `.` hop.
@@ -1981,6 +2009,8 @@ impl FileFacts {
             local_types: Vec::new(),
             assoc_call_locals: Vec::new(),
             module_types: Vec::new(),
+            declared_types: Vec::new(),
+            written_types: Vec::new(),
             field_types: Vec::new(),
             macro_aliases: Vec::new(),
             member_ptr_takes: Vec::new(),

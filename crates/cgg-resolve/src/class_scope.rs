@@ -218,7 +218,7 @@ impl FileNames {
                     }
                 }
                 ("scala", "scala-package") => names.namespaces = vec![path.to_string()],
-                ("scala", "import") => names.scala_import(path),
+                ("scala", "import") => names.scala_import(path, &imp.alias),
                 ("php", "package") => {
                     let ns = dotted(path);
                     if !names.namespaces.contains(&ns) {
@@ -304,38 +304,19 @@ impl FileNames {
         }
     }
 
-    /// `import a.Shape`, `import b._`, `import a.{Outer, X => Y, _}`,
-    /// Scala 3 `import b.*` and `import a.X as Y`.
-    fn scala_import(&mut self, path: &str) {
-        let path: String = path.split_whitespace().collect::<Vec<_>>().join(" ");
-        if let (Some(open), Some(close)) = (path.find(".{"), path.rfind('}')) {
-            let prefix = &path[..open];
-            for item in path[open + 2..close].split(',') {
-                let item = item.trim();
-                let (orig, local) = match item.split_once("=>") {
-                    Some((o, l)) => (o.trim(), l.trim()),
-                    None => split_alias(item),
-                };
-                if orig == "_" || orig == "*" {
-                    self.wildcards.push(prefix.to_string());
-                } else if !orig.is_empty() && local != "_" && orig != "given" {
-                    self.singles.insert(
-                        local.to_string(),
-                        Target::Path(format!("{prefix}.{orig}")),
-                    );
-                }
-            }
-            return;
-        }
+    /// `import a.Shape`, `a.Shape` as `Sh`, `import b._`, `import b.*`.
+    fn scala_import(&mut self, path: &str, alias: &str) {
         if let Some(pkg) = path.strip_suffix("._").or_else(|| path.strip_suffix(".*")) {
             self.wildcards.push(pkg.to_string());
             return;
         }
-        let (orig, local) = split_alias(&path);
-        self.singles.insert(
-            last_segment(local).to_string(),
-            Target::Path(orig.to_string()),
-        );
+        let local = if alias.is_empty() {
+            last_segment(path)
+        } else {
+            alias
+        };
+        self.singles
+            .insert(local.to_string(), Target::Path(path.to_string()));
     }
 
     /// The namespace `owner` (a dotted key) is declared in: the longest

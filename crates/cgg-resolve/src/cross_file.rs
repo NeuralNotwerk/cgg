@@ -1870,6 +1870,11 @@ pub fn resolve(
     // function, so never a by-name candidate from another file (WS33).
     let nested_fns = nested_function_ids(graph);
     for c in graph.callables.values() {
+        // Named only inside the function around it, which intra-file
+        // linking settles, never by its enclosing type or its bare name.
+        if c.attributes.iter().any(|a| a == cgg_core::NESTED_FN_ATTR) {
+            continue;
+        }
         let key = (c.language.clone(), c.qualified_name.clone());
         match qn_files.get(&key) {
             Some(f) if *f != c.file => {
@@ -2267,6 +2272,18 @@ pub fn resolve(
                 .or_default();
             for b in bases {
                 push_scoped_base(slot, b, f.file, base_links.as_ref(), cpp(f));
+            }
+        }
+    }
+    // Scala records every type with its bases as a type span.
+    for f in facts.iter().filter(|f| f.language == "scala") {
+        for t in f.type_spans.iter().filter(|t| !t.name.is_empty()) {
+            let owner = t.name.rsplit('.').next().unwrap_or(&t.name);
+            let slot = bases_by_owner
+                .entry((f.language.clone(), owner.to_string()))
+                .or_default();
+            for b in &t.bases {
+                push_bare_base(slot, b);
             }
         }
     }
@@ -3479,11 +3496,12 @@ pub fn resolve(
                         match lang.as_str() {
                             // Scala / Java-style: `import pkg.{A,B}` or `import pkg.A`.
                             "scala" | "java" | "kotlin" | "groovy" => {
-                                let renamed = crate::renames::RENAMING_LANGS
-                                    .contains(&lang.as_str())
-                                    .then(|| crate::renames::import_rename(imp))
-                                    .flatten()
-                                    .map(|(alias, _)| alias);
+                                let renamed = (lang == "scala"
+                                    || crate::renames::RENAMING_LANGS
+                                        .contains(&lang.as_str()))
+                                .then(|| crate::renames::import_rename(imp))
+                                .flatten()
+                                .map(|(alias, _)| alias);
                                 if let Some(idx) = path.rfind('.') {
                                     let prefix = &path[..idx];
                                     let suffix = &path[idx + 1..];
@@ -10109,7 +10127,7 @@ fn unique_owner_names(graph: &Graph) -> std::collections::HashSet<(String, Strin
 /// The languages whose member-less classes [`unique_owner_names_with`]
 /// reads from class declarations: from `ClassDecl` records, or from
 /// `class-bases` view refs (`cgg_lang::plugins::CLASS_BASES_KIND`, simple
-/// names, a Swift full path).
+/// names, a Swift full path). Scala's come from its type spans.
 const MEMBERLESS_CLASS_DECL_LANGS: &[&str] =
     &["java", "csharp", "kotlin", "python", "cpp"];
 const MEMBERLESS_CLASS_VIEW_LANGS: &[&str] =
@@ -10195,6 +10213,12 @@ fn unique_owner_names_with(
                 .iter()
                 .filter(|v| v.kind == cgg_lang::plugins::CLASS_BASES_KIND)
                 .map(|v| v.name.as_str())
+                .collect()
+        } else if lang == "scala" {
+            f.type_spans
+                .iter()
+                .filter(|t| !t.name.is_empty())
+                .map(|t| t.name.as_str())
                 .collect()
         } else {
             continue;
@@ -13105,24 +13129,31 @@ fn try_resolve_ref(
                     return Some(ids);
                 }
             }
-            // `(object, the package it is imported from)`.
-            let mut owners: Vec<(&str, &str)> = Vec::new();
+            // `(object, the package it is imported from, the member)`: the
+            // member an import renames (`import a.F.{s => t}`) is the one
+            // its path names.
+            let mut owners: Vec<(&str, &str, &str)> = Vec::new();
             if let Some(paths) = direct_imports.get(&r.name) {
                 for path in paths {
-                    if let Some((obj_path, _)) = path.rsplit_once('.')
+                    if let Some((obj_path, member)) = path.rsplit_once('.')
                         && let Some((pkg, o)) = obj_path.rsplit_once('.')
                     {
-                        owners.push((o, pkg));
+                        owners.push((o, pkg, member));
                     }
                 }
             }
+            let explicit = owners.len();
             for p in unqualified_prefixes {
                 if let Some((pkg, o)) = p.rsplit_once('.') {
-                    owners.push((o, pkg));
+                    owners.push((o, pkg, &r.name));
                 }
             }
             let mut found: Vec<CallableId> = Vec::new();
-            for (o, pkg) in owners {
+            for (i, (o, pkg, member)) in owners.into_iter().enumerate() {
+                // An explicit import hides what a wildcard one brings.
+                if i >= explicit && !found.is_empty() {
+                    break;
+                }
                 // The object the import names lives in that package: a
                 // same-named class elsewhere (`case class Cast` beside
                 // `object Cast`) is not it.
@@ -13142,14 +13173,14 @@ fn try_resolve_ref(
                     })
                 };
                 let ids = by_owner_method
-                    .get(&(lang.to_string(), o.to_string(), r.name.clone()))
+                    .get(&(lang.to_string(), o.to_string(), member.to_string()))
                     .map(|v| v.iter().copied().filter(in_pkg).collect::<Vec<_>>())
                     .filter(|v| !v.is_empty())
                     .or_else(|| {
                         resolve_via_bases(
                             lang,
                             o,
-                            &r.name,
+                            member,
                             by_owner_method,
                             bases_by_owner,
                         )
@@ -23584,11 +23615,7 @@ mod tests {
         let caller = mfile(
             "ui/Page.scala",
             &["Page::show"],
-            vec![import(
-                "import",
-                "org.json4s.JsonMethods.{compact,render}",
-                "",
-            )],
+            vec![import("import", "org.json4s.JsonMethods.render", "")],
         );
         let (dsts, why) = module_case_each(
             "scala",
