@@ -559,10 +559,10 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | PHP | require_once/include | params | — | `.php` `.phtml` |
 | Objective-C | #import | — | Message expressions; superclass, protocol and category fan-out with `--dynamic-dispatch` (`@interface` relations read from `.h` headers too) | `.m` `.mm` |
 | R | library(), source(), `tar_source()` | — | `<-` and `=` assignment; only the R chunks of `.Rmd`/`.qmd` are read | `.r` `.R` `.Rmd` `.rmd` `.qmd` |
-| Swift | import Module | params, `let x: T`, `let x = T(…)`, `T.init(…)` locals | init → Constructor | `.swift` |
+| Swift | import Module | params, fields, globals and locals, by annotation or value (`T(…)`, `make()`, `T.shared`) | init → Constructor | `.swift` |
 | Lua | require('mod') | — | Colon method syntax | `.lua` |
-| Dart | import 'file.dart' | params | — | `.dart` |
-| Scala | import pkg.Class | params | Object declarations | `.scala` `.sc` |
+| Dart | import 'file.dart' | params, fields and locals, by annotation or value (`T()`, `make()`, `T.open()`) | — | `.dart` |
+| Scala | import pkg.Class | params, fields and locals, by annotation or value (`new T`, `T(…)`, `make()`) | Object declarations | `.scala` `.sc` |
 | HCL | — | — | Block labels as definitions | `.tf` `.hcl` `.tfvars` |
 | Zig | @import("std") | params, `x: T` locals | — | `.zig` |
 | Groovy | import | params | Closures, methods | `.groovy` `.gradle` |

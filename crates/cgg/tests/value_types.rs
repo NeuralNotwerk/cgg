@@ -310,6 +310,19 @@ fn scala_import_clauses_bind_each_name() {
              \x20 def renamed(): Unit = { val q = new Kk(); q.go() }\n}\n",
         ),
     ]);
+    let quoted = Calls::of(&[
+        (
+            "a.scala",
+            "package a.`type`\nclass B { def go(): Unit = {} }\n",
+        ),
+        ("z.scala", "package z\nclass B { def went(): Unit = {} }\n"),
+        (
+            "b.scala",
+            "package b\nimport a.`type`.{B}\n\
+             object O { def f(): Unit = { val x = new B(); x.go() } }\n",
+        ),
+    ]);
+    quoted.check("O.f", &["B.go high"]);
     c.check("M.names", &["F.s high", "F.u high"]);
     c.check("M.second", &["G.v high", "K.go high"]);
     c.check("M.renamed", &["K.go high"]);
