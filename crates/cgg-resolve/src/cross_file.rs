@@ -9599,8 +9599,8 @@ impl<'a> ClassCall<'a> {
 
     /// The class's constructors, or its members of the name called: its
     /// own, else the nearest supertype's. Copies of the class narrow to the
-    /// nearest (all of them, when several are as near), and only the one
-    /// beside the caller, in its own source root, is `certain`.
+    /// nearest (constructors to all of them, when several are as near), and
+    /// only the one beside the caller, in its own source root, is `certain`.
     fn members(
         &self,
         r: &cgg_core::RefRecord,
@@ -9678,6 +9678,11 @@ impl<'a> ClassCall<'a> {
                 {
                     *certain = settled && !r.weak_receiver_type;
                     return Some(decl);
+                }
+                // The rules for a receiver's class decide a tie of its
+                // members.
+                if !self.construction {
+                    return None;
                 }
                 let files: std::collections::BTreeSet<_> =
                     found.iter().filter_map(file_of).collect();

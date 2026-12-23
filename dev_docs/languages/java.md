@@ -111,6 +111,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
   - Tests: `java_type_imported_from_a_dependency_is_not_the_local_class`, `java_package_qualified_receiver_outside_the_tree_is_external` (cross_file.rs:14715, 12658), `chained_calls_are_refused_only_off_a_module_binding` (heads.rs:1395), `jvm_package_parts` (heads.rs:1285).
   - Fixture f1: `Strings.isNullOrEmpty` (imported `com.google.common.base.Strings`) became `<external>::Strings::isNullOrEmpty`.
 - **Same-package visibility without import**: a bare type name resolves to the caller's package's class. Fixture f2: `Dup d; d.m()` in package `c` bound `c.Dup.m`, not `b.Dup.m` (medium).
+  - The same holds for `new C(1)` and `C.make()` (`cross_file::ClassCall`; tests in `crates/cgg/tests/jvm_construct.rs`): member types, then a single import, the same package, a star import. Until 0.21.0 `new C(1)` needed some import line in the file, and was then `medium`.
 - **Owner-path narrowing** (`narrow_owner_paths`, cross_file.rs:6639): `Response.Builder` matches owners whose path ends with the qualifier as written, and a bare name prefers the type nested in the caller's scope. Covers java, kotlin, scala and groovy.
 - **Copies of one class**: copies across directories narrow to the nearest (`nearest_class_copies`; CHANGELOG lines 544-548). There is a unit test at cross_file.rs:9673-9687 (`has("java","Svc")`, `!has("java","Dup")`).
 - **Not applicable**:
