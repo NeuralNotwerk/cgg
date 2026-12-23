@@ -1370,8 +1370,7 @@ fn constant_prefix(args: &str, at: usize, constants: &Constants<'_>) -> Option<S
         None => args,
     };
     let value = split_top(value, ',')[0].trim().trim_end_matches('}').trim();
-    if !value.contains(|c: char| c == '+' || c == '$') && value.contains(['"', '\'', '`'])
-    {
+    if !value.contains(['+', '$']) && value.contains(['"', '\'', '`']) {
         // One literal: `annotation_path` reads it.
         return None;
     }
@@ -2661,7 +2660,7 @@ mod tests {
         let src = "import requests\nBASE = 'http://h'\ndef f(i):\n    return requests.get(f\"{BASE}/items/{i}\").json()\n\ndef g(x):\n    url = BASE + \"/items\"\n    return requests.post(url, json=x)\n";
         assert_eq!(
             keys("python", src, &["requests"]),
-            vec!["GET items/{}", "POST items"]
+            vec!["GET /items/{}", "POST /items"]
         );
     }
 
@@ -2794,6 +2793,10 @@ mod tests {
             vec![
                 ("/api".to_string(), "closure_end=10".to_string()),
                 ("/v2".to_string(), "closure_end=5".to_string()),
+                (
+                    "/:locale".to_string(),
+                    "closure_end=9\noptional=1".to_string()
+                ),
             ]
         );
         let ex = "scope \"/api\", AppWeb do\n  get \"/u\", C, :u\nend\nscope \"/\", AppWeb do\nend\n";
