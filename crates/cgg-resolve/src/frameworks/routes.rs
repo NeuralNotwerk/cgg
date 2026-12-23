@@ -319,14 +319,17 @@ pub(super) fn extend(
         left_out.remove(&e.target);
     }
     entries.retain(|e| {
-        !(e.framework == "rails" && left_out.contains(&e.target))
-            && !(matches!(e.framework.as_str(), "rails" | "phoenix" | "plug-router")
-                && matches!(e.shape, EntryShape::StringTarget | EntryShape::Registrar)
-                && read.get(&e.file).is_some_and(|spans| {
-                    spans
-                        .iter()
-                        .any(|(s, end)| (*s..=*end).contains(&e.site_line))
-                }))
+        if e.framework == "rails" && left_out.contains(&e.target) {
+            return false;
+        }
+        let general = matches!(e.framework.as_str(), "rails" | "phoenix" | "plug-router")
+            && matches!(e.shape, EntryShape::StringTarget | EntryShape::Registrar);
+        !(general
+            && read.get(&e.file).is_some_and(|spans| {
+                spans
+                    .iter()
+                    .any(|(s, end)| (*s..=*end).contains(&e.site_line))
+            }))
     });
     entries.extend(out);
 }
