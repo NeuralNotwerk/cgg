@@ -992,15 +992,15 @@ fn cpp_receiver_typed_through_an_alias_reaches_the_aliased_class() {
 }
 
 #[test]
-fn cpp_typed_receiver_with_no_known_class_falls_back_to_the_untyped_guess() {
-    // `ITextProvider` is a COM interface cgg never sees. Typing the
-    // receiver must not drop the call: with no class to look in, it is
-    // resolved as the receiver as written would be — a medium guess.
+fn cpp_receiver_of_an_outside_base_reaches_the_classes_deriving_from_it() {
+    // `ITextProvider` is a COM interface cgg never sees. A call through it
+    // may be any class here that implements it, a medium guess, and is no
+    // unrelated class's method of the name.
     let tmp = TempDir::new().unwrap();
     write(
         tmp.path(),
         "impl.cc",
-        b"class TextProviderWin {\npublic:\n  int GetSelection(int x);\n};\nint TextProviderWin::GetSelection(int x) { return x; }\n",
+        b"class TextProviderWin : public ITextProvider {\npublic:\n  int GetSelection(int x);\n};\nint TextProviderWin::GetSelection(int x) { return x; }\nclass Listbox {\npublic:\n  int GetSelection(int x);\n};\nint Listbox::GetSelection(int x) { return x; }\n",
     );
     write(
         tmp.path(),

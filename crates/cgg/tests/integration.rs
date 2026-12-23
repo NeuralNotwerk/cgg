@@ -20,6 +20,7 @@ pub mod bare_fields;
 pub mod bare_scope;
 pub mod base_declarations;
 pub mod c_macro_calls;
+pub mod cfam_values;
 pub mod channels;
 pub mod channels_bridges;
 pub mod channels_events;

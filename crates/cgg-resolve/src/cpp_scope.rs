@@ -32,6 +32,8 @@ pub struct CppTables {
     bases: HashMap<String, Vec<String>>,
     /// Type alias → the bare names it stands for, every file's kept.
     aliases: HashMap<String, Vec<String>>,
+    /// The bare names classes of the run derive from.
+    base_names: HashSet<String>,
     /// The other names the run gives a scope or a type: an owner no class
     /// is recorded for (its head is a macro), an object-like macro.
     scopes: HashSet<String>,
@@ -95,6 +97,7 @@ impl CppTables {
         for b in bases {
             crate::cross_file::push_bare_base(slot, b);
         }
+        self.base_names.extend(slot.iter().cloned());
     }
 
     /// Whether the run says anything of a type of this bare name.
@@ -102,6 +105,11 @@ impl CppTables {
         self.by_name.contains_key(name)
             || self.aliases.contains_key(name)
             || self.scopes.contains(name)
+    }
+
+    /// Whether some class of the run derives from this bare name.
+    pub(crate) fn is_base(&self, name: &str) -> bool {
+        self.base_names.contains(name)
     }
 
     pub(crate) fn aliases(&self) -> &HashMap<String, Vec<String>> {
@@ -383,6 +391,25 @@ impl CppScope<'_> {
                 .bases_of(class)
                 .iter()
                 .all(|b| self.is_class_name(b) && self.knows_every_base(b, depth + 1))
+    }
+
+    /// Whether `c` is a member of a class deriving from the bare name
+    /// `base`, a class the run need not declare.
+    pub(crate) fn member_derives(&self, c: CallableId, base: &str) -> bool {
+        let Some(owner) = self.member_of(c) else {
+            return false;
+        };
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut open = vec![cpp_class_name(owner)];
+        while let Some(class) = open.pop() {
+            if class == base {
+                return true;
+            }
+            if seen.insert(class) {
+                open.extend(self.bases_of(class));
+            }
+        }
+        false
     }
 
     fn bases_of(&self, class: &str) -> Vec<&str> {

@@ -833,8 +833,17 @@ mod tests {
                 );
             }
         }
-        for n in ["limit", "in_string", "open", "field", "mock", "Method"] {
+        for n in ["limit", "in_string", "open", "field"] {
             assert!(!names.contains(&n), "{n} recorded: {got:?}");
+        }
+        // A macro's arguments are recorded as the guesses they are.
+        let ctx = crate::ExtractCtx::plain().with_reference_sites(true);
+        for r in collect(&ctx, &tree, src.as_bytes(), true, false).refs {
+            assert_eq!(
+                r.from_macro_arg,
+                ["mock", "Method"].contains(&r.name.as_str()),
+                "{r:?}"
+            );
         }
     }
 
@@ -879,7 +888,8 @@ mod tests {
     /// WS27: a type keyword or standard type in a macro's arguments
     /// (`va_arg(ap, int)`) and a name followed by another (`DWORD flags`
     /// in a misparsed prototype) are types, not values; `typedef` names,
-    /// tags and `using` aliases are collected as the file's type names.
+    /// tags, `using` aliases and enumerators are collected as the file's
+    /// type names.
     #[test]
     fn type_names_are_not_values() {
         let src = "typedef unsigned long DWORD;\ntypedef int (*cb_t)(int);\n\
@@ -896,7 +906,7 @@ mod tests {
         let tree = p.parse(src, None).unwrap();
         let ctx = crate::ExtractCtx::plain().with_reference_sites(true);
         let types = collect(&ctx, &tree, src.as_bytes(), true, false).types;
-        assert_eq!(types, vec!["DWORD", "cb_t", "color", "point"]);
+        assert_eq!(types, vec!["DWORD", "RED", "cb_t", "color", "point"]);
     }
 
     /// A template's type parameter handed to a type trait

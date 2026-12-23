@@ -4825,7 +4825,8 @@ pub fn resolve(
                 // to the receiver as written — exactly what 0.8.5 resolved
                 // it with — and anything that finds is a guess, so medium.
                 // A type nothing in the run names (`QString`, a class of a
-                // library) has none of its members in the tree.
+                // library) has none of its members in the tree; one that
+                // classes here derive from may be any of those classes.
                 let mut untyped_fallback = false;
                 let resolved = match resolved {
                     // Zig (WS14b): a receiver typed as something the
@@ -4836,7 +4837,8 @@ pub fn resolve(
                     None if (lang == "cpp"
                         && (r.weak_receiver_type
                             || facts.cpp_type_params.contains(&r.receiver_hint)
-                            || cpp_tables.names_type(&r.receiver_hint)))
+                            || cpp_tables.names_type(&r.receiver_hint)
+                            || cpp_tables.is_base(&r.receiver_hint)))
                         || (lang == "zig"
                             && refused_module.is_none()
                             && external.is_none())
@@ -4941,6 +4943,18 @@ pub fn resolve(
                                     &mut false,
                                     &mut false,
                                 )
+                            })
+                            .and_then(|mut cids: Vec<CallableId>| {
+                                if lang == "cpp"
+                                    && !r.weak_receiver_type
+                                    && !facts.cpp_type_params.contains(&r.receiver_hint)
+                                    && !cpp_tables.names_type(&r.receiver_hint)
+                                {
+                                    cids.retain(|c| {
+                                        cpp_scope.member_derives(*c, &r.receiver_hint)
+                                    });
+                                }
+                                (!cids.is_empty()).then_some(cids)
                             })
                             .inspect(|_| {
                                 untyped_fallback = true;
@@ -15168,6 +15182,15 @@ fn c_external_bodies_compete(
     n: &cgg_core::graph::CallableNode,
     by_simple: &HashMap<(String, String), Vec<CallableId>>,
 ) -> bool {
+    c_external_body_files(graph, n, by_simple).len() > 1
+}
+
+/// The files [`c_external_bodies_compete`] counts.
+fn c_external_body_files(
+    graph: &Graph,
+    n: &cgg_core::graph::CallableNode,
+    by_simple: &HashMap<(String, String), Vec<CallableId>>,
+) -> Vec<FileId> {
     let mut files: Vec<FileId> = cgg_core::language_family(&n.language)
         .iter()
         .filter_map(|l| by_simple.get(&((*l).to_string(), n.simple_name.clone())))
@@ -15184,14 +15207,15 @@ fn c_external_bodies_compete(
         .collect();
     files.sort_unstable();
     files.dedup();
-    files.len() > 1
+    files
 }
 
 /// C family: a call bound to a prototype of its own file names its callee,
 /// but when several other files define one (`memcpy` in a program's shim
 /// and in a bundled libc) the prototype is one of several readings, as it
 /// is behind a header ([`import_binding_certain`]). Such an edge is
-/// `medium`.
+/// `medium`, unless exactly one of them sits in the prototype's own
+/// directory: a program beside its source, one of several alike.
 pub fn demote_open_prototypes(graph: &mut Graph) {
     let open = |e: &cgg_core::graph::CallEdge| {
         let (src, dst) = (graph.callables.get(&e.src)?, graph.callables.get(&e.dst)?);
@@ -15229,7 +15253,12 @@ pub fn demote_open_prototypes(graph: &mut Graph) {
     }
     let demoted: Vec<usize> = to_prototypes
         .into_iter()
-        .filter(|(_, n)| c_external_bodies_compete(graph, n, &by_simple))
+        .filter(|(_, n)| {
+            let dir = |f: &FileId| graph.files.get(f).and_then(|f| f.path.parent());
+            let bodies = c_external_body_files(graph, n, &by_simple);
+            let home = dir(&n.file);
+            bodies.len() > 1 && bodies.iter().filter(|b| dir(b) == home).count() != 1
+        })
         .map(|(i, _)| i)
         .collect();
     for i in demoted {
