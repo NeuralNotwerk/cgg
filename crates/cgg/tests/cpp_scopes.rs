@@ -585,3 +585,33 @@ void K::go(int* all) {
         ["each_Item:9 -> K::str high"]
     );
 }
+
+/// The dots of `Ts...` are no part of a path.
+#[test]
+fn a_member_of_a_variadic_template_has_its_class() {
+    assert_eq!(
+        edges(&[
+            (
+                "v.h",
+                r#"#pragma once
+namespace dap {
+template <class T0, class... Ts> class variant { public: template <class T> bool is() const; void set(int); };
+template <class T0, class... Ts> template <class T> bool variant<T0, Ts...>::is() const { return true; }
+template <class T0, class... Ts> void variant<T0, Ts...>::set(int) {}
+class any { public: template <class T> bool is() const { return false; } void set(int) {} };
+}
+"#
+            ),
+            (
+                "a.cpp",
+                r#"#include "v.h"
+void go() { dap::variant<int, long> v; v.is<int>(); v.set(1); }
+"#
+            )
+        ]),
+        [
+            "go:2 -> dap::variant<T0, Ts...>::is high",
+            "go:2 -> dap::variant<T0, Ts...>::set high"
+        ]
+    );
+}

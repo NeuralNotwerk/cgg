@@ -80,7 +80,14 @@ pub(crate) fn raw_owner(qn: &str) -> Option<&str> {
 /// collapse into one group.
 pub fn split_last_segment(qn: &str) -> Option<(&str, &str)> {
     let colon = qn.rfind("::");
-    let dot = qn.rfind('.');
+    let mut dot = qn.rfind('.');
+    // A C++ parameter pack (`Tuple<Ts...>::get`) separates nothing.
+    while let Some(d) = dot
+        && qn[..=d].ends_with("...")
+        && qn[d + 1..].starts_with(['>', ','])
+    {
+        dot = qn[..d - 2].rfind('.');
+    }
     match (colon, dot) {
         (Some(c), Some(d)) if c >= d => Some((&qn[..c], &qn[c + 2..])),
         (Some(_), Some(d)) => Some((&qn[..d], &qn[d + 1..])),
@@ -156,6 +163,14 @@ mod tests {
     #[test]
     fn generic_owner_stripped() {
         assert_eq!(owner_from_qn("m::Map<K, V>::insert"), Some("Map"));
+    }
+
+    #[test]
+    fn a_parameter_pack_has_no_separator() {
+        assert_eq!(owner_from_qn("m::Tuple<T, Ts...>::get"), Some("Tuple"));
+        assert_eq!(owner_from_qn("Two<A..., B...>::get"), Some("Two"));
+        assert_eq!(owner_from_qn("m.C.f"), Some("C"));
+        assert_eq!(owner_from_qn("m::f<Ts...>"), Some("m"));
     }
 
     // c1 amendment 3: a trait-impl wrapper whose implementing type OR
