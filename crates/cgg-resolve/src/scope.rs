@@ -66,7 +66,7 @@ pub(crate) struct FileLocals {
 /// parameter); one of another type (`fun g(varargType: KType)` calling
 /// `varargType(varargType)`) does not.
 const SEPARATE_CALL_NAMESPACE_LANGS: &[&str] = &[
-    "kotlin", "groovy", "ruby", "elixir", "erlang", "php", "perl", "java",
+    "kotlin", "groovy", "ruby", "elixir", "erlang", "php", "perl", "java", "apex",
 ];
 
 /// Whether the parameter `name` declared at `decl` has a function type,
@@ -254,7 +254,7 @@ impl FileLocals {
                 .contains(&facts.language.as_str()),
             imported,
             callable_params,
-            calls_never_values: facts.language == "java",
+            calls_never_values: matches!(facts.language.as_str(), "java" | "apex"),
         }
     }
 

@@ -81,10 +81,41 @@ impl<'a> DartWalker<'a> {
         }
     }
 
+    /// The name of the type `node` declares ([`FileFacts::declared_types`]).
+    fn record_declared_type(&mut self, node: Node) {
+        let mut c = node.walk();
+        let name = node.child_by_field_name("name").or_else(|| {
+            // `class A = B with M;` and a `typedef` name it in no field.
+            let named = node.named_children(&mut c).find(|n| {
+                matches!(n.kind(), "mixin_application_class" | "type_identifier")
+            })?;
+            if named.kind() == "type_identifier" {
+                Some(named)
+            } else {
+                named.named_child(0)
+            }
+        });
+        if let Some(name) = name.map(|n| self.text(n).trim().to_string())
+            && !name.is_empty()
+        {
+            self.facts.declared_types.push(name);
+        }
+    }
+
     fn walk(&mut self, node: Node) {
         crate::closure_types::record("dart", node, self.source, self.facts);
         if self.reference_sites {
             self.capture_value_positions(node);
+        }
+        if matches!(
+            node.kind(),
+            "class_declaration"
+                | "mixin_declaration"
+                | "enum_declaration"
+                | "extension_type_declaration"
+                | "type_alias"
+        ) {
+            self.record_declared_type(node);
         }
         match node.kind() {
             // A mixin owns its members as a class does.
@@ -155,32 +186,38 @@ impl<'a> DartWalker<'a> {
                 self.walk_children(node);
                 return;
             }
-            // `var t = make()` / `final t = make()`: the bare call's result,
-            // recorded as `make()` for type propagation to read the
-            // callee's declared return type (WS23).
             "local_variable_declaration" => {
                 let mut c = node.walk();
                 for d in node.named_children(&mut c) {
-                    if d.kind() != "initialized_variable_definition" {
-                        continue;
+                    if d.kind() == "initialized_variable_definition" {
+                        self.record_local_types(d, node);
                     }
-                    if let (Some(name), Some(value)) = (
-                        d.child_by_field_name("name"),
-                        d.child_by_field_name("value"),
-                    ) && value.kind() == "call_expression"
-                        && let Some(callee) = value
-                            .child_by_field_name("function")
-                            .filter(|f| f.kind() == "identifier")
-                    {
-                        let var_name = self.text(name).to_string();
-                        let type_name = format!("{}()", self.text(callee));
-                        self.facts.local_types.push(cgg_core::LocalType {
-                            var_name,
-                            type_name,
-                            scope_byte: node.start_byte() as u32,
-                            type_module: String::new(),
-                        });
+                }
+                self.walk_children(node);
+                return;
+            }
+            // `final store = Db();` at the top of the file.
+            "top_level_variable_declaration" => {
+                let mut c = node.walk();
+                let kids: Vec<Node> = node.named_children(&mut c).collect();
+                let ty = kids.iter().copied().find(|k| k.kind() == "type");
+                for list in &kids {
+                    let mut lc = list.walk();
+                    for item in list.named_children(&mut lc) {
+                        if item.child_by_field_name("name").is_some() {
+                            self.record_top_level_type(item, ty);
+                        }
                     }
+                }
+                self.walk_children(node);
+                return;
+            }
+            // `for (final Db d in dbs)`.
+            "for_statement" if node.child_by_field_name("name").is_some() => {
+                let mut c = node.walk();
+                let ty = node.named_children(&mut c).find(|k| k.kind() == "type");
+                if ty.is_some() {
+                    self.record_local_type(node, ty, node);
                 }
                 self.walk_children(node);
                 return;
@@ -189,13 +226,38 @@ impl<'a> DartWalker<'a> {
                 let name = node
                     .child_by_field_name("name")
                     .or_else(|| {
+                        let mut c = node.walk();
                         node.child_by_field_name("signature")
+                            // A local function's signature is in no field.
+                            .or_else(|| {
+                                node.named_children(&mut c)
+                                    .find(|n| n.kind() == "function_signature")
+                            })
                             .and_then(|sig| sig.child_by_field_name("name"))
                     })
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
-                if !name.is_empty() {
+                // In a function, or in a closure of a constructor's
+                // initializers or a variable's value.
+                let nested = super::nested_in_function(
+                    node,
+                    &[
+                        "function_declaration",
+                        "local_function_declaration",
+                        "class_member",
+                        "top_level_variable_declaration",
+                    ],
+                    &["class_body", "enum_body", "extension_body"],
+                );
+                // A local function whose block is not known has no node.
+                let local = node.kind() == "local_function_declaration";
+                if !name.is_empty() && (nested.is_some() || !local) {
                     self.record_def(&name, node, DefVariant::FreeFunction);
+                    if let Some(block) = nested
+                        && let Some(d) = self.facts.definitions.last_mut()
+                    {
+                        super::mark_nested(d, block);
+                    }
                 }
                 self.walk_children(node);
                 return;
@@ -264,6 +326,62 @@ impl<'a> DartWalker<'a> {
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    /// `Db x = …, y = …` in a function: the first name sits in the
+    /// definition `d` itself, the others in it as `initialized_identifier`s
+    /// of the same type.
+    fn record_local_types(&mut self, d: Node, statement: Node) {
+        let mut c = d.walk();
+        let kids: Vec<Node> = d.named_children(&mut c).collect();
+        let ty = kids.iter().copied().find(|k| k.kind() == "type");
+        self.record_local_type(d, ty, statement);
+        for k in kids
+            .into_iter()
+            .filter(|k| k.kind() == "initialized_identifier")
+        {
+            self.record_local_type(k, ty, statement);
+        }
+    }
+
+    /// The variable `item` names and its type: the written one, `ty`, or
+    /// what its value makes it (`crate::receiver::value_type`).
+    fn typed_variable(&self, item: Node, ty: Option<Node>) -> Option<(String, String)> {
+        let name = item.child_by_field_name("name")?;
+        let type_name = match ty {
+            Some(t) => super::field_type("dart", self.text(t), &[]),
+            None => crate::receiver::value_type(
+                "dart",
+                item.child_by_field_name("value")?,
+                self.source,
+            ),
+        }?;
+        Some((self.text(name).to_string(), type_name))
+    }
+
+    fn record_top_level_type(&mut self, item: Node, ty: Option<Node>) {
+        if let Some((var_name, type_name)) = self.typed_variable(item, ty) {
+            self.facts.module_types.push(cgg_core::ModuleType {
+                var_name,
+                type_name,
+                decl_byte: item.start_byte() as u32,
+                start_byte: 0,
+                end_byte: self.source.len() as u32,
+                mutable: false,
+            });
+        }
+    }
+
+    fn record_local_type(&mut self, item: Node, ty: Option<Node>, statement: Node) {
+        let Some((var_name, type_name)) = self.typed_variable(item, ty) else {
+            return;
+        };
+        self.facts.local_types.push(cgg_core::LocalType {
+            var_name,
+            type_name,
+            scope_byte: statement.start_byte() as u32,
+            type_module: String::new(),
+        });
     }
 
     /// Tear-offs, when the run records reference sites: a function,
@@ -485,13 +603,12 @@ impl<'a> DartWalker<'a> {
                 }
                 let mut dc = decl.walk();
                 let children: Vec<Node> = decl.named_children(&mut dc).collect();
-                let Some(ty) = children
-                    .iter()
-                    .find(|n| n.kind() == "type")
-                    .and_then(|t| super::field_type("dart", self.text(*t), &params))
-                else {
+                let written = children.iter().find(|n| n.kind() == "type");
+                let ty = written
+                    .and_then(|t| super::field_type("dart", self.text(*t), &params));
+                if written.is_some() && ty.is_none() {
                     continue;
-                };
+                }
                 for list in &children {
                     if !matches!(
                         list.kind(),
@@ -505,8 +622,13 @@ impl<'a> DartWalker<'a> {
                             item.named_children(&mut item.walk())
                                 .find(|n| n.kind() == "identifier")
                         });
-                        if let Some(n) = name {
-                            fields.push((self.text(n).to_string(), ty.clone()));
+                        // `final z = Zz();` names its type by its value.
+                        let ty = ty.clone().or_else(|| {
+                            let v = item.child_by_field_name("value")?;
+                            super::field_value_type("dart", v, self.source)
+                        });
+                        if let (Some(n), Some(ty)) = (name, ty) {
+                            fields.push((self.text(n).to_string(), ty));
                         }
                     }
                 }

@@ -54,12 +54,13 @@ impl LanguagePlugin for ObjcPlugin {
         // C function names in value positions (`sort_with(xs, compare)`), read
         // as the C plugin reads them (WS26).
         if ctx.reference_sites {
-            let got = super::c_values::collect(ctx, tree, source, false, false);
+            let mut got = super::c_values::collect(ctx, tree, source, false, false);
+            super::c_values::without_declared_names(&mut got.refs, &facts.definitions);
             facts.references.extend(got.refs);
             facts.data_members = got.members;
             facts.type_names = got.types;
         }
-        super::preproc::mark(tree.root_node(), &mut facts.definitions);
+        super::preproc::mark(tree.root_node(), source, &mut facts);
         facts
     }
 }
@@ -228,6 +229,14 @@ impl<'a> ObjcWalker<'a> {
                 }
                 self.walk_children(node);
                 return;
+            }
+            "property_declaration" if self.reference_sites => {
+                let text = self.text(node).trim_end().trim_end_matches(';');
+                let name = text
+                    .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .find(|w| !w.is_empty())
+                    .map(str::to_string);
+                self.facts.objc_properties.extend(name);
             }
             // `@selector(tap:)`: the method with that selector.
             "selector_expression" if self.reference_sites => {

@@ -317,7 +317,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let extract_ctx = cgg_lang::ExtractCtx::new(dead_mode, &extra_verbs)
         .with_reference_sites(opts.reference_edges)
         .with_externals(opts.externals.is_some())
-        .with_property_sites(opts.property_edges);
+        .with_property_sites(opts.property_edges)
+        .with_user_rules(&config.frameworks);
 
     if opts.profile {
         cgg_core::profile::enable();
@@ -740,17 +741,6 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         let _s = cgg_core::profile::span("side::grpc");
                         cgg_lang::grpc::collect(lang, &out.tree, &bytes, &mut f);
                     }
-                    // HTTP requests and route prefixes (`cgg_lang::http`),
-                    // joined to route entries by `frameworks::http`.
-                    if cgg_lang::http::applies(lang, &f.imports, &bytes) && not_minified {
-                        let _s = cgg_core::profile::span("side::http");
-                        cgg_lang::http::collect(lang, &out.tree, &bytes, &mut f);
-                    }
-                    // Route mounts and groups written with a literal
-                    // path, joined to the routes under them.
-                    if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
-                        cgg_lang::http::collect_mounts(lang, &bytes, &mut f);
-                    }
                     // tRPC routers and proxy calls (`cgg_lang::trpc`).
                     if cgg_lang::trpc::applies(lang, &bytes) && not_minified {
                         let _s = cgg_core::profile::span("side::trpc");
@@ -920,6 +910,17 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             &bytes,
                             &f.locals,
                         );
+                    }
+                    // HTTP requests and route prefixes (`cgg_lang::http`),
+                    // joined to route entries by `frameworks::http`. After the
+                    // locals: a parameter is not the constant it hides.
+                    if cgg_lang::http::applies(lang, &f.imports, &bytes) && not_minified {
+                        let _s = cgg_core::profile::span("side::http");
+                        cgg_lang::http::collect(lang, &out.tree, &bytes, &mut f);
+                    }
+                    // Route mounts and groups, joined to the routes under them.
+                    if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
+                        cgg_lang::http::collect_mounts(lang, &bytes, &mut f);
                     }
                     // Calls that send SQL to a database
                     // (`cgg_lang::sql_text`): labels in the default
@@ -1127,6 +1128,34 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             }
         }
         cgg_lang::plugins::r::expand_source_dirs(&mut r_facts);
+        cgg_lang::plugins::r::settle_packages(&mut r_facts, &tree_files);
+    }
+    // Apex names are case-insensitive: each takes its declaration's
+    // spelling.
+    {
+        let mut apex_facts: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && fr.lang == "apex"
+                && let Some(facts) = fr.facts.as_mut()
+            {
+                apex_facts.push(facts);
+            }
+        }
+        cgg_lang::plugins::apex::settle_case(&mut apex_facts);
+    }
+    // The `dune` file above an OCaml file says which modules it sees.
+    {
+        let mut ocaml_facts: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && fr.lang == "ocaml"
+                && let Some(facts) = fr.facts.as_mut()
+            {
+                ocaml_facts.push(facts);
+            }
+        }
+        cgg_lang::plugins::ocaml::settle_units(&mut ocaml_facts, &tree_files);
     }
 
     // Cloudflare Workers RPC: a binding names the class its worker's
@@ -1352,6 +1381,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // references: drop them before they read as calls. A no-op unless
     // the run records reference sites.
     cgg_resolve::value_refs::prune(&mut all_facts);
+    // Operator and infix uses a function of the tree could answer take
+    // part in type propagation, and no other pass until they are linked.
+    cgg_resolve::kotlin_operators::admit(&mut all_facts);
     // Paren-less member sites (Scala `b.size`) that no parameterless
     // callable is named by are value reads, not calls.
     {
@@ -1359,6 +1391,19 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         cgg_resolve::value_refs::prune_paren_less(&mut all_facts);
     }
     let link_started = Instant::now();
+    // Rust: a dependency renamed in `Cargo.toml` goes by its own name.
+    cgg_resolve::rust_modules::settle_renamed_crates(&mut all_facts);
+    // `import a.b.Foo as Bar` (Kotlin, Groovy): `Bar` is read as `a.b.Foo`.
+    cgg_resolve::renames::settle_renamed_classes(&mut all_facts);
+    let kotlin_aliases = {
+        let _s = cgg_core::profile::span("resolve::kotlin-names");
+        cgg_resolve::kotlin_scope::settle_kotlin_names(&mut all_facts)
+    };
+    // Dart, Scala, Swift: `let x = Db.shared()` is what `shared` returns.
+    let swift_aliases = cgg_resolve::type_hints::swift_type_alias_index(&all_facts);
+    cgg_resolve::member_types::settle_type_members(&mut all_facts, &swift_aliases);
+    cgg_resolve::member_types::settle_scala_applies(&mut all_facts);
+    cgg_resolve::member_types::share_swift_globals(&mut all_facts);
     let return_types_owned: HashMap<(String, String), String> = {
         let _s = cgg_core::profile::span("resolve::type-hints");
         cgg_resolve::type_hints::build_return_type_map(&all_facts)
@@ -1372,11 +1417,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .iter()
         .map(|((lang, name), v)| ((lang.as_str(), name.as_str()), v.as_str()))
         .collect();
+    cgg_lang::plugins::elixir::settle_uses(&mut all_facts);
     // Each class's in-tree bases, for the per-method field languages:
     // what a field's type inherits, and the fields a class inherits.
-    // `import a.b.Foo as Bar` (Kotlin, Groovy): `Bar` is read as `a.b.Foo`.
-    cgg_resolve::renames::settle_renamed_classes(&mut all_facts);
-    cgg_lang::plugins::elixir::settle_uses(&mut all_facts);
     let class_bases = cgg_resolve::type_hints::class_base_index(&all_facts);
     // Indexed once for the whole run, not once per receiver. The
     // lowercasing Strategy 4 needs depends only on this map, and doing
@@ -1389,6 +1432,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .with_ts_classes(cgg_resolve::type_hints::ts_class_index(&all_facts))
         .with_member_owners(cgg_resolve::type_hints::member_owner_index(&all_facts))
         .with_member_bases(class_bases.clone())
+        .with_extension_members(cgg_resolve::member_types::extension_members(&all_facts))
         .with_groovy_scripts(cgg_resolve::type_hints::groovy_script_functions(&all_facts))
         .with_rust_methods(cgg_resolve::type_hints::rust_method_index(&all_facts))
         .with_outside_types({
@@ -1406,7 +1450,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let macro_types =
         cgg_resolve::type_hints::resolve_macro_types(&macro_replacements, &field_types);
     let type_aliases = cgg_resolve::type_hints::type_alias_index(&all_facts);
-    let kotlin_aliases = cgg_resolve::type_hints::kotlin_type_alias_index(&all_facts);
+    let no_aliases = HashMap::new();
     // Untyped closures passed to a workspace function take their
     // parameter types from its declared callback type.
     cgg_resolve::type_hints::settle_closure_args(&mut all_facts);
@@ -1429,6 +1473,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         let _s = cgg_core::profile::span("resolve::ts-namespaces");
         cgg_resolve::ts_namespaces::settle(&mut all_facts);
     }
+    cgg_resolve::r_packages::settle(&mut all_facts);
+    cgg_resolve::julia_modules::settle(&mut all_facts);
+    cgg_resolve::ocaml_modules::settle(&mut all_facts);
     {
         // Per-file and independent: each call only mutates its own facts.
         let _s = cgg_core::profile::span("resolve::type-propagate");
@@ -1438,10 +1485,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 &return_types,
                 &field_types,
                 &macro_types,
-                if facts.language == "kotlin" {
-                    &kotlin_aliases
-                } else {
-                    &type_aliases
+                match facts.language.as_str() {
+                    "kotlin" => kotlin_aliases.get(&facts.file).unwrap_or(&no_aliases),
+                    "swift" => &swift_aliases,
+                    _ => &type_aliases,
                 },
             );
         });
@@ -1467,6 +1514,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             );
         });
     }
+    cgg_resolve::kotlin_operators::withdraw(&mut all_facts);
     // The names a call can be "known" by — defined somewhere in the tree,
     // so not an external call — per language family. A TypeScript
     // `@Input()` from `@angular/core` is not made in-tree by a Java record
@@ -1638,6 +1686,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // not on `RunOptions` at all — `From<&Cli>` discards it explicitly.
 
     // --- Phase 3c: cross-file import-chain resolver -----------------------
+    cgg_resolve::cross_file::demote_open_prototypes(&mut graph);
     let components = cgg_resolve::components::ComponentRoots::from_paths(
         outcome.candidates.iter().map(|c| c.path.as_path()),
     );
@@ -1942,6 +1991,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     ffi_out
         .edges
         .extend(cgg_resolve::frameworks::aspnet::view_edges(
+            &graph, &all_facts,
+        ));
+    // Unity's `Invoke("M", t)` and `SendMessage("M")` to the methods named.
+    ffi_out
+        .edges
+        .extend(cgg_resolve::frameworks::dotnet::unity_message_edges(
             &graph, &all_facts,
         ));
     graph.edges.extend(ffi_out.edges);
@@ -2266,6 +2321,19 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     } else {
         let templates = deploy_templates(&outcome.candidates);
         let sls_manifests = serverless_plugin_manifests(&outcome.candidates);
+        // `META-INF/services` and Ktor's `application.conf`.
+        let jvm_config: Vec<_> = if all_facts
+            .iter()
+            .any(|f| matches!(f.language.as_str(), "java" | "kotlin" | "groovy"))
+        {
+            outcome
+                .candidates
+                .par_iter()
+                .filter_map(|c| cgg_lang::jvm_config::read(&tree_files, &c.path))
+                .collect()
+        } else {
+            Vec::new()
+        };
         // Walked files with no facts: where a framework's configuration
         // file may sit (`.mocharc.json`).
         let parsed: HashSet<&Path> = all_facts.iter().map(|f| f.path.as_path()).collect();
@@ -2290,6 +2358,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             &sls_manifests,
             &factory_targets,
             &unparsed,
+            &jvm_config,
         )
     };
     // `--no-test-entries`: a harness case keeps its test-root mark but

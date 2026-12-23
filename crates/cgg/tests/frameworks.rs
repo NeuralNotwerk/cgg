@@ -662,7 +662,7 @@ fn ktor_route_and_hook_closures_are_entries() {
     let (g, err) = run(tmp.path(), &[]);
     assert!(err.contains("ktor (network, 4 entries)"), "{err}");
     assert!(g.contains("network::ktor::get('/hello')"), "{g}");
-    assert!(g.contains("network::ktor::post('/items')"), "{g}");
+    assert!(g.contains("network::ktor::post('/api/items')"), "{g}");
     assert!(!g.contains("ktor::on('evt')"), "{g}");
     assert!(!g.contains("ktor::get('/x')"), "{g}");
     for (helper, via) in [
@@ -965,7 +965,10 @@ fn electron_ipc_handlers_are_entries_and_other_on_calls_are_not() {
     );
     let (g, _) = run(tmp.path(), &[]);
     assert!(g.contains("electron::handle('fonts:list')"), "{g}");
-    assert!(g.contains("electron::on('ready')"), "{g}");
+    assert!(
+        g.contains("lifecycle::electron-lifecycle::on('ready')"),
+        "{g}"
+    );
     assert!(g.contains("electron::on('mt::saved')"), "{g}");
     assert!(!g.contains("electron::on('click')"), "{g}");
 }

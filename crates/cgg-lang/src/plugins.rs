@@ -136,6 +136,78 @@ pub(crate) fn field_type(
     ok.then(|| t.to_string())
 }
 
+/// The block the function declaration `node` sits in, when that is part of
+/// another function's body ([`cgg_core::NESTED_FN_ATTR`]): climbing out of
+/// it, one of the `bodies` kinds comes before one of the `types` kinds (a
+/// type's own body). One in a closure no function is around (a field's
+/// value, a class header) is not, nor one after a part of the function the
+/// grammar could not read, which may have swallowed the function's end and
+/// the members after it.
+pub(crate) fn nested_in_function(
+    node: tree_sitter::Node,
+    bodies: &[&str],
+    types: &[&str],
+) -> Option<(u32, u32)> {
+    let block = node.parent()?;
+    let around = std::iter::successors(Some(block), |n| n.parent())
+        .find(|n| bodies.contains(&n.kind()) || types.contains(&n.kind()))?;
+    if !bodies.contains(&around.kind()) || misread_before(node, around) {
+        return None;
+    }
+    // A statement the grammar does not read ends a Swift `statements`
+    // before the block's own end.
+    let block = match block.parent() {
+        Some(p) if block.kind() == "statements" && p.has_error() => p,
+        _ => block,
+    };
+    Some((block.start_byte() as u32, block.end_byte() as u32))
+}
+
+/// Whether part of `around` before `node`, which is in it, is a parse error.
+fn misread_before(node: tree_sitter::Node, around: tree_sitter::Node) -> bool {
+    if !around.has_error() {
+        return false;
+    }
+    let mut at = node;
+    while at.id() != around.id() {
+        let Some(parent) = at.parent() else {
+            return false;
+        };
+        let mut c = parent.walk();
+        if at.is_error()
+            || parent
+                .children(&mut c)
+                .take_while(|k| k.id() != at.id())
+                .any(|k| k.has_error())
+        {
+            return true;
+        }
+        at = parent;
+    }
+    false
+}
+
+/// Mark the definition a plugin just recorded as declared in `block`.
+pub(crate) fn mark_nested(d: &mut cgg_core::DefRecord, block: (u32, u32)) {
+    d.attributes.push(cgg_core::NESTED_FN_ATTR.to_string());
+    d.nested_in = Some(block);
+    // Its enclosing type's member overrides what a base declares; it does
+    // not.
+    d.base_types.clear();
+}
+
+/// The type a field without a written one gets from its value
+/// ([`crate::receiver::value_type`]). Not a bare call's result, whose
+/// callee is looked up only for locals.
+pub(crate) fn field_value_type(
+    lang: &str,
+    value: tree_sitter::Node<'_>,
+    source: &[u8],
+) -> Option<String> {
+    crate::receiver::value_type(lang, value, source)
+        .filter(|t| t.starts_with(char::is_uppercase))
+}
+
 /// The type parameters a class header declares (`class Box<T, U extends
 /// X>`, `class Box[T]`): the first word of each top-level piece of the
 /// first `<…>` or `[…]` group before the body starts. Over-approximate —
@@ -215,7 +287,7 @@ pub(crate) fn record_class_annotations(
 /// (`name`: the class's simple name, or in Swift its full path
 /// `Outer.Inner`, which an `extension` part shares; `detail`: its bases as
 /// written, one per line), for the languages whose plugins record no
-/// `ClassDecl` (JS/TS, Dart, Swift, Objective-C). A class declaring no
+/// `ClassDecl` (JS/TS, Dart, Swift, Objective-C, Groovy). A class declaring no
 /// method carries its bases nowhere else, and only with every class of a
 /// chain recorded can `super.m()` that finds no `m` up the chain be read
 /// as a call into a base outside the tree (`cgg_resolve::cross_file`, the
@@ -523,6 +595,47 @@ pub fn register_all(reg: &mut PluginRegistry) {
     reg.register(Box::new(lean::LeanPlugin));
     reg.register(Box::new(sql::SqlPlugin));
     reg.register(Box::new(ql::QlPlugin));
+}
+
+/// Record the function `node` declares, kept from index `recorded` of the
+/// file's definitions on, as local to a block
+/// ([`cgg_core::FileFacts::local_functions`]) when it is written in one.
+/// Kotlin and Rust. `from_declaration`: its name is in scope only from
+/// there on.
+fn record_local_function(
+    facts: &mut cgg_core::FileFacts,
+    recorded: usize,
+    node: tree_sitter::Node,
+    from_declaration: bool,
+) {
+    let Some(d) = facts.definitions.get(recorded) else {
+        return;
+    };
+    let Some(block) = node.parent().filter(|p| {
+        matches!(p.kind(), "block" | "statements" | "control_structure_body")
+            && !p.has_error()
+    }) else {
+        return;
+    };
+    // In a function, not merely in braces: a class header the grammar
+    // cannot read leaves the class's body as a trailing lambda's.
+    let function = std::iter::successors(block.parent(), |n| n.parent()).find(|n| {
+        matches!(
+            n.kind(),
+            "function_declaration" | "function_item" | "class_body" | "declaration_list"
+        )
+    });
+    if !function.is_some_and(|f| f.kind().starts_with("function_") && !f.has_error()) {
+        return;
+    }
+    let from = if from_declaration {
+        d.start_byte
+    } else {
+        block.start_byte() as u32
+    };
+    facts
+        .local_functions
+        .insert(d.start_byte, (from, block.end_byte() as u32));
 }
 
 #[cfg(test)]

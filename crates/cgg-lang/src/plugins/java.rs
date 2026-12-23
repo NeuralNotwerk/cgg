@@ -635,7 +635,11 @@ impl<'a> JavaWalker<'a> {
             end_byte: node.end_byte() as u32,
             signature_hint: super::extract_signature(self.text(node)),
             visibility: String::new(),
-            vis: java_vis(node),
+            vis: if self.facts.language == "apex" {
+                apex_vis(node)
+            } else {
+                java_vis(node)
+            },
             // Verbatim: `@GetMapping("/users")` keeps its route, which
             // `attribute_key` would discard and an entry node needs.
             attributes: {
@@ -756,6 +760,45 @@ impl<'a> JavaWalker<'a> {
         // a detected framework's rule names this call.
         let extra = super::registrar::capture(&self.ctx, node, self.source, &context);
         extra.into_facts(self.facts);
+        self.record_user_handlers(node, &context);
+    }
+
+    /// `bus.on("message", m -> f(m))` where a user rule registers `on`:
+    /// each lambda is minted as the `handler_at_<line>` the rule enters. A
+    /// built-in rule's lambda stays part of its enclosing method, which is
+    /// what those rules enter (`bridges::socketio`).
+    fn record_user_handlers(&mut self, node: Node, context: &str) {
+        if !self.ctx.is_user_registrar(context) {
+            return;
+        }
+        let route = super::registrar::route_of(node, self.source);
+        for closure in super::registrar::inline_closures(node) {
+            let line = (closure.start_position().row as u32) + 1;
+            let simple = format!("handler_at_{line}");
+            self.facts.definitions.push(cgg_core::DefRecord {
+                simple_name: simple.clone(),
+                qualified_name: self.qn(&simple),
+                variant: cgg_core::DefVariant::NamedClosure,
+                start_line: line,
+                end_line: (closure.end_position().row as u32) + 1,
+                start_byte: closure.start_byte() as u32,
+                end_byte: closure.end_byte() as u32,
+                signature_hint: super::extract_signature(self.text(closure)),
+                attributes: vec!["synthetic".to_string()],
+                ..Default::default()
+            });
+            self.facts.references.push(RefRecord {
+                name: simple,
+                receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
+                site_line: line,
+                site_byte: closure.start_byte() as u32,
+                context: context.to_string(),
+                route: route.clone(),
+                name_arg: super::registrar::name_arg_of(node, self.source),
+                slot: super::registrar::handler_slot(closure, node, self.source),
+                ..Default::default()
+            });
+        }
     }
 
     /// A method reference names a method without calling it. It is
@@ -830,11 +873,8 @@ impl<'a> JavaWalker<'a> {
     /// methods (see `super::record_member_fields`), so `this.repo.find()`
     /// and a bare `repo.find()` no local or parameter of the method binds
     /// are typed by the field of the calling class, not by a same-named
-    /// local of another method. Java only: Apex is case-insensitive.
+    /// local of another method.
     fn record_member_fields(&mut self, node: Node, first_def: usize) {
-        if self.facts.language != "java" {
-            return;
-        }
         let Some(body) = node.child_by_field_name("body") else {
             return;
         };
@@ -1164,6 +1204,21 @@ fn has_native_modifier(node: Node) -> bool {
 /// from the signature text cut at the first `(`, which an annotation
 /// argument ends early: `@SuppressWarnings("x") public void f()` read as
 /// package-private, and so as corroborated dead code.
+/// Apex: `global` is visible outside the package too, `webservice` implies
+/// it, and a class's member with no modifier is private to the class.
+fn apex_vis(node: Node) -> cgg_core::Vis {
+    if has_modifier(node, "global")
+        || has_modifier(node, "webservice")
+        || node.kind() == "trigger_declaration"
+    {
+        return cgg_core::Vis::Public;
+    }
+    match java_vis(node) {
+        cgg_core::Vis::Internal => cgg_core::Vis::Private,
+        vis => vis,
+    }
+}
+
 fn java_vis(node: Node) -> cgg_core::Vis {
     if has_modifier(node, "public") {
         return cgg_core::Vis::Public;

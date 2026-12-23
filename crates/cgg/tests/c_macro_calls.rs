@@ -218,7 +218,16 @@ int negative(struct callback *p) {
         })
         .collect();
     targets.sort_unstable();
-    assert_eq!(targets, [("first", "hit"), ("redefined", "helper")]);
+    // `CONDITIONAL()` is either branch's macro.
+    assert_eq!(
+        targets,
+        [
+            ("first", "hit"),
+            ("negative", "helper"),
+            ("negative", "hit"),
+            ("redefined", "helper")
+        ]
+    );
 }
 
 /// Inferred `(caller, callee)` pairs of a one-file tree.

@@ -228,7 +228,7 @@ The 60 rules with `language: "java"` of the 0.11.0 audit are listed below, extra
 | gcp-functions | 4844 | network | yes | bases HttpFunction/BackgroundFunction/CloudEventsFunction/RawBackgroundFunction/TypedFunction; service/accept/apply (test `gcp_functions_binds_every_runtime_shape`) |
 | junit | 7057 | test | yes | see section 11 |
 | junit-params | 7088 | test | yes | detect only; **gap** (indirect sources, @Nested, extensions) |
-| java-serviceloader | 7110 | lifecycle | no | detect only; **gap** (META-INF/services, `provides … with`) |
+| java-serviceloader | 7110 | lifecycle | no | detect only; providers named in `META-INF/services` are rooted (`frameworks::jvm`) |
 | java-closeable | 7127 | lifecycle | no | bases AutoCloseable/Closeable; method close |
 | java-runtime | 7144 | lifecycle | no | detect only; **gap** (shutdown hooks, finalize, reflection; initializer blocks are read) |
 | jsr250-lifecycle | 7163 | lifecycle | no | attrs PostConstruct/PreDestroy (f3: `w.Web.init` rooted via `jsr250-lifecycle:attribute`; test `lifecycle_annotations_root_only_the_annotated_method`) |

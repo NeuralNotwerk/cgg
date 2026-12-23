@@ -72,7 +72,8 @@ impl LanguagePlugin for CPlugin {
         w.walk(tree.root_node());
         let mut out = facts;
         if ctx.reference_sites {
-            let got = super::c_values::collect(ctx, tree, source, true, false);
+            let mut got = super::c_values::collect(ctx, tree, source, true, false);
+            super::c_values::without_declared_names(&mut got.refs, &out.definitions);
             out.references.extend(got.refs);
             out.data_members = got.members;
             out.type_names = got.types;
@@ -83,7 +84,7 @@ impl LanguagePlugin for CPlugin {
             out.unreachable =
                 super::cfg::unreachable_after_terminator(tree, &super::cfg::C_LIKE);
         }
-        super::preproc::mark(tree.root_node(), &mut out.definitions);
+        super::preproc::mark(tree.root_node(), source, &mut out);
         if crate::embedded_sql::is_embedded_sql_path(path) {
             crate::embedded_sql::annotate(source, &mut out);
         }
@@ -252,6 +253,19 @@ impl<'a> CWalker<'a> {
                     node.start_position().row as u32 + 1,
                     false,
                 )
+            })
+            .or_else(|| {
+                // One argument reads as a type and a parenthesised name:
+                // `TEST_SETUP(Led) { … }`.
+                let ty = node
+                    .child_by_field_name("type")
+                    .filter(|_| decl.kind() == "parenthesized_declarator")?;
+                super::c_family::fn_macro_def(
+                    self.text(ty),
+                    self.text(decl),
+                    node.start_position().row as u32 + 1,
+                    false,
+                )
             });
         let (name, qualified, variant, attributes) = match macro_def {
             Some(d) => (d.simple, d.qualified, d.variant, vec![d.attribute]),
@@ -415,6 +429,11 @@ impl<'a> CWalker<'a> {
         else if kind == "system_lib_string" {
             let path = self.text(path_node).trim_matches(['<', '>']).to_string();
             if !path.is_empty() {
+                if super::c_macro::conditional(node, self.source) {
+                    self.facts.c_macro_directives.push(
+                        CMacroDirective::ConditionalInclude(node.start_byte() as u32),
+                    );
+                }
                 self.facts.imports.push(ImportRecord {
                     scope: None,
                     kind: "system-include".into(),

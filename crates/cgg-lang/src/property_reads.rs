@@ -126,6 +126,22 @@ fn class_path(n: Node, src: &[u8]) -> Vec<String> {
     out
 }
 
+/// A Kotlin property's `get()` and `set()`: its children, or, written on
+/// the lines after it, the siblings that follow (the grammar ends the
+/// property at the line).
+pub(crate) fn accessors(property: Node) -> impl Iterator<Item = Node> {
+    let is_accessor = |n: &Node| matches!(n.kind(), "getter" | "setter");
+    let within: Vec<Node> = property
+        .named_children(&mut property.walk())
+        .filter(is_accessor)
+        .collect();
+    within.into_iter().chain(
+        std::iter::successors(property.next_named_sibling(), |n| n.next_named_sibling())
+            .take_while(move |n| is_accessor(n) || n.kind().ends_with("comment"))
+            .filter(move |n| is_accessor(n)),
+    )
+}
+
 /// A Kotlin `get()` or Swift computed property, as `(name node)`.
 fn getter_name<'t>(lang: &str, n: Node<'t>) -> Option<Node<'t>> {
     if n.kind() != "property_declaration" {
@@ -135,7 +151,7 @@ fn getter_name<'t>(lang: &str, n: Node<'t>) -> Option<Node<'t>> {
     match lang {
         "kotlin" => {
             let kids: Vec<Node> = n.named_children(&mut c).collect();
-            kids.iter().any(|k| k.kind() == "getter").then_some(())?;
+            accessors(n).any(|k| k.kind() == "getter").then_some(())?;
             let decl = kids.iter().find(|k| k.kind() == "variable_declaration")?;
             decl.named_child(0)
                 .filter(|x| x.kind() == "simple_identifier")
@@ -235,14 +251,19 @@ pub fn collect(lang: &str, tree: &Tree, src: &[u8], facts: &mut FileFacts) {
                 let mut parts: Vec<String> = package.iter().cloned().collect();
                 parts.extend(classes);
                 parts.push(simple.clone());
+                let last = if lang == "kotlin" {
+                    accessors(n).last().unwrap_or(n)
+                } else {
+                    n
+                };
                 facts.definitions.push(DefRecord {
                     simple_name: simple,
                     qualified_name: parts.join("."),
                     variant: DefVariant::Property,
                     start_line: n.start_position().row as u32 + 1,
-                    end_line: n.end_position().row as u32 + 1,
+                    end_line: last.end_position().row as u32 + 1,
                     start_byte: n.start_byte() as u32,
-                    end_byte: n.end_byte() as u32,
+                    end_byte: last.end_byte().max(n.end_byte()) as u32,
                     ..Default::default()
                 });
             }

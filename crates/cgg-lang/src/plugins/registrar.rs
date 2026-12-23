@@ -232,26 +232,7 @@ pub(crate) fn admits(ctx: &crate::ExtractCtx<'_>, context: &str) -> bool {
     if !ctx.is_harness_only_verb(verb) {
         return true;
     }
-    // `t.test(…)`, `QUnit.test(…)`, `Deno.test(…)`: a harness receiver
-    // first, then nothing but harness verbs. A modifier (`each`, `skipIf`)
-    // is never the first verb: bare `each(xs, f)` is lodash's.
-    let mut segs = context.split('.').map(str::trim).peekable();
-    let js = matches!(ctx.language, "javascript" | "typescript");
-    if js
-        && segs
-            .peek()
-            .is_some_and(|s| cgg_core::frameworks::rules::HARNESS_RECEIVERS.contains(s))
-        && context.contains('.')
-    {
-        segs.next();
-    } else if js
-        && segs.peek().is_some_and(|s| {
-            cgg_core::frameworks::rules::HARNESS_CHAINED_ONLY.contains(s)
-        })
-    {
-        return false;
-    }
-    segs.all(|seg| ctx.is_harness_verb(seg))
+    crate::written_as_harness_call(ctx.language, context)
 }
 
 /// [`admits`], and for a JS/TS verb only evidence-gated rules use
@@ -266,8 +247,6 @@ pub(crate) fn admits_in(
         && mint_evidence_ok(ctx.language, context, source, ctx.mint_evidence())
 }
 
-/// The rules of `language` whose verbs every user is evidence-gated,
-/// keyed by the lowercased verb. Empty outside JS/TS.
 /// The registrar wrapper `call` calls, when `context` is the registrar it
 /// was read as.
 pub(crate) fn through_wrapper<'a>(
@@ -314,6 +293,8 @@ pub(crate) fn admits_call(
         || (through_wrapper(ctx, call, source, context).is_some() && admits(ctx, context))
 }
 
+/// The rules of `language` whose verbs every user is evidence-gated,
+/// keyed by the lowercased verb. Empty outside JS/TS and Go.
 fn evidence_gated_verbs(
     language: &str,
 ) -> Option<&'static Vec<(String, Vec<&'static cgg_core::frameworks::rules::RuleSpec>)>> {
@@ -351,10 +332,13 @@ fn evidence_gated_verbs(
             let mut out: std::collections::HashMap<_, Vec<_>> =
                 std::collections::HashMap::new();
             for ((lang, verb), rs) in users {
-                if rs
-                    .iter()
-                    .all(|r| rules::registrars_need_mint_evidence(r.id, r.language))
-                {
+                if rs.iter().all(|r| {
+                    rules::registrars_need_mint_evidence(r.id, r.language)
+                        || lang == "go"
+                            && rules::verbs_need_file_evidence(r.id, lang)
+                                .iter()
+                                .any(|v| v.eq_ignore_ascii_case(&verb))
+                }) {
                     out.entry(lang).or_default().push((verb, rs));
                 }
             }
@@ -364,7 +348,7 @@ fn evidence_gated_verbs(
 }
 
 /// Whether `context`'s verb may register in this file: true unless every
-/// JS/TS rule using the verb needs evidence, and then only when the file
+/// JS/TS or Go rule using the verb needs evidence, and then only when the file
 /// quotes one of their `detect` specifiers (`from 'fastify'`,
 /// `require("@hapi/hapi")`) or the call's receiver is named by one
 /// (`fastify.register(…)`).
@@ -403,6 +387,33 @@ pub(crate) fn mint_evidence_ok(
     users
         .iter()
         .any(|r| r.detect.iter().any(|d| root == *d || quoted.contains(d)))
+}
+
+/// Go's conversions of a function to a job (`cron.FuncJob(f)`): what a
+/// registration holding one runs is `f`.
+const GO_JOB_ADAPTERS: &[&str] = &["cron.FuncJob"];
+
+/// The functions converted to jobs inside an argument of a registration
+/// with no route (`c.Schedule(s, cron.FuncJob(f))`,
+/// `cron.NewChain(…).Then(cron.FuncJob(f))`).
+fn converted_jobs<'t>(arg: Node<'t>, source: &[u8], depth: u8, out: &mut Vec<Node<'t>>) {
+    if !is_kind(arg, CALL_KINDS) || depth >= MAX_WRAPPER_DEPTH {
+        return;
+    }
+    let adapter = callee_of(arg)
+        .and_then(|c| c.utf8_text(source).ok())
+        .is_some_and(|c| GO_JOB_ADAPTERS.contains(&c.trim()));
+    let Some(args) = arguments_of(arg) else {
+        return;
+    };
+    let mut c = args.walk();
+    for a in args.named_children(&mut c) {
+        if adapter {
+            out.push(a);
+        } else {
+            converted_jobs(a, source, depth + 1, out);
+        }
+    }
 }
 
 /// The `detect` specifiers of the evidence-gated rules in `gated` that
@@ -962,12 +973,15 @@ pub(crate) fn enclosing_object_route(
 
 /// The route a JS/TS route object states: the `path` (hapi) or `url`
 /// (Fastify) of `{ method: 'GET', path: '/x', handler }`, a URL path
-/// beside a `method`, `handler` or `options` key.
+/// beside a `method`, `handler` or `options` key, behind the one HTTP
+/// method the object names (`GET /x`); of several (`method: ['PUT',
+/// 'PATCH']`) or any (`'*'`), the path alone.
 pub(crate) fn object_route(obj: Node, source: &[u8]) -> Option<String> {
     if obj.kind() != "object" {
         return None;
     }
     let mut path = None;
+    let mut method = None;
     let mut routed = false;
     let mut c = obj.walk();
     for pair in obj.named_children(&mut c) {
@@ -990,11 +1004,24 @@ pub(crate) fn object_route(obj: Node, source: &[u8]) -> Option<String> {
                     .map(unquote)
                     .filter(|p| p.starts_with('/'));
             }
-            "method" | "handler" | "options" => routed = true,
+            "method" => {
+                routed = true;
+                method = pair
+                    .child_by_field_name("value")
+                    .filter(|v| is_kind(*v, STRING_KINDS))
+                    .and_then(|v| v.utf8_text(source).ok())
+                    .map(|v| unquote(v).to_ascii_uppercase())
+                    .filter(|m| m != "*" && LEADING_METHOD_TOKENS.contains(&m.as_str()));
+            }
+            "handler" | "options" => routed = true,
             _ => {}
         }
     }
-    path.filter(|_| routed)
+    let path = path.filter(|_| routed)?;
+    Some(match method {
+        Some(m) => format!("{m} {path}"),
+        None => path,
+    })
 }
 
 /// Languages that construct an object with a bare call of its type
@@ -1188,6 +1215,17 @@ fn route_for(call: Node, source: &[u8]) -> String {
     String::new()
 }
 
+/// Whether a JS/TS string names a source file by a relative path
+/// (`home/page.tsx`), which no route does.
+fn names_js_module(language: &str, s: &str) -> bool {
+    matches!(language, "javascript" | "typescript")
+        && !s.starts_with('/')
+        && !s.contains("://")
+        && [".tsx", ".jsx", ".ts", ".js"]
+            .iter()
+            .any(|e| s.ends_with(e))
+}
+
 /// HTTP method names a registration may write before its path: aiohttp's
 /// `add_route("GET", "/x", h)` and `web.route("*", "/x", h)`, chi's
 /// `Method("GET", "/x", h)`, httprouter's `Handle("GET", "/x", h)`. Upper
@@ -1223,6 +1261,11 @@ fn route_string_of(call: Node, source: &[u8]) -> Option<String> {
         return Some(path);
     }
     Some(first)
+}
+
+/// The URL path among a call's own arguments.
+pub(crate) fn path_argument(call: Node, source: &[u8]) -> Option<String> {
+    route_string_of(call, source).filter(|p| is_url_path(p))
 }
 
 /// A string written as a URL path (`/users/{id}`), the only thing a
@@ -1563,6 +1606,16 @@ pub(crate) fn capture(
     let Some(args) = arguments_of(call) else {
         return captured;
     };
+    if let Some(slots) = cgg_core::frameworks::rules::callback_slots(
+        ctx.language,
+        last_segment(context.trim()),
+    ) {
+        // A method of that name is the program's own.
+        if call.kind() == "function_call_expression" {
+            capture_callback_slots(ctx, args, source, context, slots, &mut captured);
+        }
+        return captured;
+    }
     if let Some(target) = through_wrapper(ctx, call, source, context) {
         let whole = curried_outer(call).unwrap_or(call);
         captured.view_refs.push(wrapper_site(target, whole));
@@ -1583,6 +1636,28 @@ pub(crate) fn capture(
                 &route_for(call, source),
             )
         });
+    }
+    // `app.UseMiddleware(typeof(Audit))`: so is a type literal's.
+    if cgg_core::frameworks::rules::registrars_take_type_arguments(ctx.language)
+        .contains(&last_segment(context.trim()))
+        && let Some(first) = args.named_child(0)
+        && let Ok(text) = first.utf8_text(source)
+        && let Some(ty) = text
+            .trim()
+            .strip_prefix("typeof(")
+            .and_then(|t| t.strip_suffix(')'))
+    {
+        out.push(RefRecord {
+            slot: cgg_core::QUALIFIER_SLOT.to_string(),
+            ..value_record(
+                &type_name_of(ty),
+                (first.start_position().row as u32) + 1,
+                first.start_byte() as u32,
+                context,
+                "",
+            )
+        });
+        return captured;
     }
     // `r.Handle("/x", http.HandlerFunc(f))`: the conversion is the
     // handler of the registration around it, which captures `f` itself.
@@ -1689,7 +1764,11 @@ pub(crate) fn capture(
             }
             if !seen_first_string && (s == route || empty_first) && arg_count > 1 {
                 seen_first_string = true;
-                continue;
+                // React Router's `layout("mail/layout.tsx", [ … ])`: the
+                // one string is the module, whose path is no URL.
+                if !names_js_module(ctx.language, &s) {
+                    continue;
+                }
             }
             out.push(RefRecord {
                 property_read: false,
@@ -2334,6 +2413,109 @@ pub(crate) fn capture_value_position(
 // process-globals, and bundling the walk state into a struct to satisfy a
 // count would put the state back behind an indirection.
 #[allow(clippy::too_many_arguments)]
+/// The callbacks of a PHP function that takes them in fixed places
+/// ([`cgg_core::frameworks::rules::PHP_CALLBACK_SLOTS`]): by position, by
+/// a parameter name ending in `callback`, or under a named key of an
+/// array it is passed.
+fn capture_callback_slots(
+    ctx: &crate::ExtractCtx<'_>,
+    args: Node,
+    source: &[u8],
+    context: &str,
+    slots: &cgg_core::frameworks::rules::CallbackSlots,
+    captured: &mut Captured,
+) {
+    let mut cursor = args.walk();
+    let list: Vec<Node> = args
+        .named_children(&mut cursor)
+        .filter(|a| a.kind() == "argument")
+        .collect();
+    let route = slots
+        .route
+        .and_then(|i| list.get(i))
+        .filter(|a| a.child_by_field_name("name").is_none())
+        .and_then(|a| string_within(*a, source))
+        .unwrap_or_default();
+    let mut callbacks: Vec<Node> = Vec::new();
+    for (i, arg) in list.iter().enumerate() {
+        let takes = match arg.child_by_field_name("name") {
+            Some(n) => n.utf8_text(source).is_ok_and(|t| t.ends_with("callback")),
+            None => slots.args.contains(&i),
+        };
+        let Some(value) = arg.named_child((arg.named_child_count().max(1) - 1) as u32)
+        else {
+            continue;
+        };
+        if value.kind() == "array_creation_expression" {
+            callbacks_under_keys(value, source, slots.keys, 0, &mut callbacks);
+        }
+        if takes && !is_keyed_array(value) {
+            callbacks.push(value);
+        }
+    }
+    for value in callbacks {
+        let line = (value.start_position().row as u32) + 1;
+        if let Some(name) = string_within(value, source) {
+            captured.refs.push(RefRecord {
+                receiver_hint: STRING_REF_HINT.to_string(),
+                ..value_record(&name, line, value.start_byte() as u32, context, &route)
+            });
+        } else {
+            collect_value_refs(
+                ctx,
+                value,
+                source,
+                context,
+                &route,
+                line,
+                &mut captured.refs,
+                &mut captured.factories,
+                0,
+            );
+        }
+    }
+}
+
+/// Whether a PHP array literal holds `key => value` elements.
+fn is_keyed_array(value: Node) -> bool {
+    let mut c = value.walk();
+    value.kind() == "array_creation_expression"
+        && value
+            .named_children(&mut c)
+            .any(|e| e.named_child_count() >= 2)
+}
+
+/// The values a PHP array literal, or one nested in it, holds under one of
+/// `keys`.
+fn callbacks_under_keys<'t>(
+    array: Node<'t>,
+    source: &[u8],
+    keys: &[&str],
+    depth: u8,
+    out: &mut Vec<Node<'t>>,
+) {
+    if keys.is_empty() || depth > 6 {
+        return;
+    }
+    let mut c = array.walk();
+    for element in array.named_children(&mut c) {
+        let n = element.named_child_count();
+        if element.kind() != "array_element_initializer" || n < 2 {
+            continue;
+        }
+        let (Some(key), Some(value)) =
+            (element.named_child(0), element.named_child((n - 1) as u32))
+        else {
+            continue;
+        };
+        if string_within(key, source).is_some_and(|k| keys.contains(&k.as_str())) {
+            out.push(value);
+        } else if value.kind() == "array_creation_expression" {
+            callbacks_under_keys(value, source, keys, depth + 1, out);
+        }
+    }
+}
+
 /// A `VALUE_REF_HINT` record of `name` handed to a registration.
 fn value_record(
     name: &str,
@@ -2784,6 +2966,24 @@ fn collect_value_refs(
                 ),
                 end_byte: arg.end_byte() as u32,
             });
+            return;
+        }
+        if route.is_empty() && ctx.language == "go" {
+            let mut jobs = Vec::new();
+            converted_jobs(arg, source, depth, &mut jobs);
+            for f in jobs {
+                collect_value_refs(
+                    ctx,
+                    f,
+                    source,
+                    context,
+                    route,
+                    line,
+                    out,
+                    fac,
+                    depth + 1,
+                );
+            }
             return;
         }
         if (route.is_empty() && !macro_wrapper) || depth >= MAX_WRAPPER_DEPTH {

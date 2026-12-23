@@ -360,8 +360,9 @@ fn a_guessed_receiver_type_binds_medium_in_every_language() {
 /// Gap 2: a lone function nested in another is not visible by name in
 /// some other function. The binding is kept (a returned closure may be
 /// called through a same-named local) but is medium; inside its parent
-/// it stays high. Dart records no callable for a local function, so it
-/// has no such edge either way.
+/// it stays high. Kotlin and Rust record the block it is local to and have
+/// no such edge; Scala, Swift and Dart neither:
+/// `a_block_scoped_nested_function_is_not_called_outside_its_block`.
 #[test]
 fn a_lone_nested_function_is_medium_outside_its_parent() {
     let cases: &[(&str, &str, &str, &str)] = &[
@@ -403,20 +404,8 @@ fn a_lone_nested_function_is_medium_outside_its_parent() {
             "A.helper",
         ),
         (
-            "a.scala",
-            "object A {\n  def outer(): Unit = {\n    def helper(): Unit = {}\n    helper()\n  }\n  def other(): Unit = {\n    helper()\n  }\n}\n",
-            "A::outer",
-            "A::helper",
-        ),
-        (
             "a.kt",
             "fun outer() {\n    fun helper() {}\n    helper()\n}\nfun other() {\n    helper()\n}\n",
-            "outer",
-            "helper",
-        ),
-        (
-            "a.swift",
-            "func outer() {\n    func helper() {}\n    helper()\n}\nfunc other() {\n    helper()\n}\n",
             "outer",
             "helper",
         ),
@@ -443,7 +432,52 @@ fn a_lone_nested_function_is_medium_outside_its_parent() {
         let edges = graph(&[(file, body)]);
         let other = outer.replace("outer", "other");
         assert_eq!(conf(&edges, outer, helper), high(), "{file}: {edges:#?}");
-        assert_eq!(conf(&edges, &other, helper), medium(), "{file}: {edges:#?}");
+        // Kotlin, Rust, OCaml: a function of another block is none the name can
+        // mean in code that compiles.
+        let elsewhere = match file.rsplit('.').next() {
+            Some("kt" | "rs" | "ml") => Vec::new(),
+            _ => medium(),
+        };
+        assert_eq!(
+            conf(&edges, &other, helper),
+            elsewhere,
+            "{file}: {edges:#?}"
+        );
+    }
+}
+
+/// Scala, Swift, Dart: the block that declares the function is known, so a
+/// call from outside it is no edge at all.
+#[test]
+fn a_block_scoped_nested_function_is_not_called_outside_its_block() {
+    let cases: &[(&str, &str, &str, &str)] = &[
+        (
+            "a.scala",
+            "object A {\n  def outer(): Unit = {\n    def helper(): Unit = {}\n    helper()\n  }\n  def other(): Unit = {\n    helper()\n  }\n}\n",
+            "A::outer",
+            "A::helper",
+        ),
+        (
+            "a.swift",
+            "func outer() {\n    func helper() {}\n    helper()\n}\nfunc other() {\n    helper()\n}\n",
+            "outer",
+            "helper",
+        ),
+        (
+            "a.dart",
+            "void outer() {\n  void helper() {}\n  helper();\n}\nvoid other() {\n  helper();\n}\n",
+            "outer",
+            "helper",
+        ),
+    ];
+    for (file, body, outer, helper) in cases {
+        let edges = graph(&[(file, body)]);
+        let other = outer.replace("outer", "other");
+        assert_eq!(conf(&edges, outer, helper), high(), "{file}: {edges:#?}");
+        assert!(
+            conf(&edges, &other, helper).is_empty(),
+            "{file}: {edges:#?}"
+        );
     }
 }
 
@@ -1676,7 +1710,7 @@ fn a_fortran_use_rename_hides_the_original_name() {
 fn julia_module_scope_and_outer_constructors() {
     let edges = graph(&[(
         "a.jl",
-        "module Outer\nmodule Inner\ndeep(x) = x\nend\nusing .Inner\nc2() = deep(4)\nstruct Circle\n  r::Float64\nend\nCircle(r::Int) = Circle(Float64(r))\nend\nmodule Other\nmodule Inner2\ndeep2(x) = x\nend\nc3() = deep2(4)\nend\n",
+        "module Outer\nmodule Inner\nexport deep\ndeep(x) = x\nend\nusing .Inner\nc2() = deep(4)\nstruct Circle\n  r::Float64\nend\nCircle(r::Int) = Circle(Float64(r))\nend\nmodule Other\nmodule Inner2\ndeep2(x) = x\nend\nc3() = deep2(4)\nend\n",
     )]);
     assert_eq!(
         conf(&edges, "Outer.c2", "Outer.Inner.deep"),

@@ -869,7 +869,7 @@ impl GoTypes {
                     weak = !certain;
                     let name = &self.packages[package].name;
                     let qn = format!("{name}.{owner}.{}", r.name);
-                    facts.ns_calls.insert(i, NsCall { qn, defs });
+                    facts.ns_calls.insert(i, NsCall::new(qn, defs));
                     Some(if self.package_of.get(&facts.file) == Some(&package) {
                         owner
                     } else {
@@ -883,7 +883,7 @@ impl GoTypes {
                 // `s.hook()` runs the function the field holds.
                 Some(Member::Field(_)) if !r.value_ref => {
                     let qn = format!("{}.{t}.{}", self.packages[p].name, r.name);
-                    facts.ns_calls.insert(i, NsCall { qn, defs: vec![] });
+                    facts.ns_calls.insert(i, NsCall::new(qn, vec![]));
                     None
                 }
                 Some(Member::Field(_)) | None => return,
