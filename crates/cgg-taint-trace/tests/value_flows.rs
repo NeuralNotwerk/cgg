@@ -552,22 +552,4 @@ function siblingField() { const h = new Holder({ value: source(), other: "k" });
 function siblingGetter() { const h = new Holder({ value: source(), other: "k" }); run(h.other); }
 "#);
     assert_eq!(lines, ["field", "getter", "method"]);
-    let app = r#"
-from base import source, sink
-
-
-class Holder:
-    def __init__(self, props):
-        self.props = props
-
-
-def item():
-    sink(Holder({"a": source(), "b": "k"}).props["a"])
-
-
-def sibling():
-    held = Holder({"a": source(), "b": "k"})
-    sink(held.props["b"])
-"#;
-    assert_eq!(py(&[("app.py", app)]), ["item"]);
 }

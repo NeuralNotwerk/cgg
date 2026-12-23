@@ -1092,6 +1092,35 @@ fn witness_root(witness: &Witness) -> Option<Site> {
     fallback
 }
 
+/// Whether every call hop of `witness` is one [`materialize`] judges certain;
+/// false when it is too large to walk.
+fn is_certain(witness: &Witness) -> bool {
+    let mut stack: Vec<&WitnessNode> = witness.as_deref().into_iter().collect();
+    let mut budget = 4096usize;
+    while let Some(node) = stack.pop() {
+        budget -= 1;
+        if budget == 0 {
+            return false;
+        }
+        match node {
+            WitnessNode::Step(parent, step) => {
+                if matches!(
+                    step.binding,
+                    Some(Binding::Graph(_, Some(_)) | Binding::Name)
+                ) {
+                    return false;
+                }
+                stack.extend(parent.as_deref());
+            }
+            WitnessNode::Concat(prefix, suffix) => {
+                stack.extend(prefix.as_deref());
+                stack.extend(suffix.as_deref());
+            }
+        }
+    }
+    true
+}
+
 /// The trace a witness spells, and whether every call hop on it is
 /// certain: a graph edge cgg marks with no uncertainty cause, or a
 /// registry or tracer binding, never a by-name (`name`) hop
@@ -3789,9 +3818,22 @@ struct Slice {
     /// `(module, function)` pairs where the module's own code uses the
     /// function as a value, not only as a call's callee.
     held_by_module: HashSet<(usize, usize)>,
+    /// The units that read a piece of state each unit writes.
+    state_readers: HashMap<usize, Vec<usize>>,
 }
 
 impl Slice {
+    /// The needed units that read state `unit` writes.
+    fn readers(&self, unit: Unit) -> Vec<Unit> {
+        let Some(start) = self.position(unit) else {
+            return Vec::new();
+        };
+        let readers = self.state_readers.get(&start).into_iter().flatten();
+        let mut out = self.kept(readers.copied(), start);
+        out.dedup();
+        out
+    }
+
     fn position(&self, unit: Unit) -> Option<usize> {
         self.units.binary_search(&unit).ok()
     }
@@ -3998,6 +4040,8 @@ pub(super) fn run(
     let mut carrying: HashSet<Unit> = HashSet::new();
     let mut released: HashSet<Unit> = HashSet::new();
     let mut exposed: HashSet<Unit> = HashSet::new();
+    // Units whose state brought in its readers.
+    let mut published: HashSet<Unit> = HashSet::new();
     // A fixed budget replaces the per-unit one only in tests
     // (`TraceOptions::unit_pass_budget`), to make a run fall short of its
     // fixed point on a small fixture.
@@ -4053,6 +4097,12 @@ pub(super) fn run(
         );
         if carries {
             carrying.insert(unit);
+        }
+        // State a unit left is read by those naming it, not by its callers.
+        let left = engine.state_writers.borrow().contains(&unit)
+            || engine.registers_carrier(unit);
+        if left && published.insert(unit) {
+            found.extend(engine.activate(&slice.readers(unit), &slice));
         }
         // A caller returning the function itself releases the label its call
         // yields, so each release is passed on to callers already analysed.
@@ -4197,6 +4247,20 @@ fn is_public_api(graph: &Graph, function: &Function) -> bool {
             segment.starts_with('_')
                 && !(segment.starts_with("__") && segment.ends_with("__"))
         })
+}
+
+/// The links of `forward`, sorted and deduplicated there, the other way
+/// round.
+fn inverted(forward: &mut [Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut backward: Vec<Vec<usize>> = vec![Vec::new(); forward.len()];
+    for (from, targets) in forward.iter_mut().enumerate() {
+        targets.sort_unstable();
+        targets.dedup();
+        for &to in targets.iter() {
+            backward[to].push(from);
+        }
+    }
+    backward
 }
 
 /// Every node reachable from the `seeds` along `forward`.
@@ -4473,8 +4537,16 @@ impl<'a> Engine<'a> {
 
     /// Holds a source's labels `value` carries under `name` of `file`'s
     /// state, for the units that read it.
+    ///
+    /// A label that came over a call cgg is not certain of is left out: state
+    /// multiplies what one wrong edge brings by every reader.
     fn hold_state(&self, unit: Unit, file: FileId, name: &str, value: Value) {
-        let value = real_only(value);
+        let mut value = real_only(value);
+        value.taint.0.retain(|(_, witness)| is_certain(witness));
+        for (_, taint) in &mut value.fields {
+            taint.0.retain(|(_, witness)| is_certain(witness));
+        }
+        value.fields.retain(|(_, taint)| !taint.is_empty());
         if value.is_clean() {
             return;
         }
@@ -4601,15 +4673,17 @@ impl<'a> Engine<'a> {
         })
     }
 
+    /// Whether `unit` stored in a mapping a function a source's label comes
+    /// out of.
+    fn registers_carrier(&self, unit: Unit) -> bool {
+        self.registrars
+            .borrow()
+            .get(&unit)
+            .is_some_and(|held| held.iter().any(|id| self.carriers.borrow().contains(id)))
+    }
+
     /// Whether a label `unit` met can come out of it to its callers.
     fn releases(&self, unit: Unit, carries: bool) -> bool {
-        if self.state_writers.borrow().contains(&unit)
-            || self.registrars.borrow().get(&unit).is_some_and(|held| {
-                held.iter().any(|id| self.carriers.borrow().contains(id))
-            })
-        {
-            return true;
-        }
         match unit {
             // A nested function also writes its enclosing one's variables, and
             // a JavaScript closure is run by the code it is written into.
@@ -5229,16 +5303,14 @@ impl<'a> Engine<'a> {
                                 if !is_module {
                                     links.push(Unit::Module(file_id));
                                 }
-                                if file.language == AnalysisLanguage::Python {
-                                    let written = is_written(
-                                        candidate,
-                                        file.language,
-                                        &file.source,
-                                    );
-                                    state.push((file_id, name.to_string(), written));
-                                    if written && !is_module {
-                                        registry_files.push(file_id);
-                                    }
+                                let written =
+                                    is_written(candidate, file.language, &file.source);
+                                state.push((file_id, name.to_string(), written));
+                                if written
+                                    && !is_module
+                                    && file.language == AnalysisLanguage::Python
+                                {
+                                    registry_files.push(file_id);
                                 }
                             } else if (module.imports.contains_key(name)
                                 || module.modules.contains_key(name))
@@ -5247,7 +5319,6 @@ impl<'a> Engine<'a> {
                             {
                                 let written =
                                     is_written(candidate, file.language, &file.source);
-                                links.push(Unit::Module(owner));
                                 state.push((owner, name, written));
                                 if written {
                                     registry_files.push(owner);
@@ -5487,6 +5558,15 @@ impl<'a> Engine<'a> {
                     writers.push(*unit);
                 }
             }
+            if is_module && file.language.is_javascript_family() {
+                // A JavaScript module declares its names.
+                state.extend(
+                    module
+                        .globals
+                        .iter()
+                        .map(|name| (file_id, name.clone(), true)),
+                );
+            }
             state.sort_unstable();
             state.dedup();
             for (owner, name, written) in state {
@@ -5499,25 +5579,29 @@ impl<'a> Engine<'a> {
         }
 
         // What reads a piece of state depends on what writes it.
+        let mut state_readers: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut linked = forward.clone();
         for [readers, writers] in state_users.values() {
+            for writer in writers {
+                state_readers
+                    .entry(*writer)
+                    .or_default()
+                    .extend(readers.iter().copied());
+            }
             for &reader in readers {
-                forward[reader]
+                linked[reader]
                     .extend(writers.iter().copied().filter(|writer| *writer != reader));
             }
         }
 
-        let mut backward: Vec<Vec<usize>> = vec![Vec::new(); nodes];
-        for (from, targets) in forward.iter_mut().enumerate() {
-            targets.sort_unstable();
-            targets.dedup();
-            for &to in targets.iter() {
-                backward[to].push(from);
-            }
-        }
-        let above_source = reachable(&backward, source.clone());
-        let above_sink = reachable(&backward, sink);
+        let backward = inverted(&mut forward);
+        // State links decide what is worth analysing, but who reads a unit's
+        // state is not among its callers.
+        let linked_back = inverted(&mut linked);
+        let above_source = reachable(&linked_back, source.clone());
+        let above_sink = reachable(&linked_back, sink);
         let needed = reachable(
-            &forward,
+            &linked,
             above_source
                 .iter()
                 .zip(&above_sink)
@@ -5532,6 +5616,7 @@ impl<'a> Engine<'a> {
             needed,
             attribute_users,
             held_by_module,
+            state_readers,
         }
     }
 
@@ -12094,17 +12179,18 @@ impl<'e, 'a> Frame<'e, 'a> {
             let step = mutation_step(self, *param);
             // An argument stored whole keeps its fields apart, unless there
             // are too many to be worth it.
-            let whole = taint.0.iter().all(|(label, _)| match label {
-                Label::Param {
-                    index,
-                    path: 0 | MADE_PATH,
-                    ..
-                } => bound
-                    .get(usize::from(*index))
-                    .and_then(Option::as_ref)
-                    .is_none_or(|arg| arg.value.fields.len() <= MAX_STORED_FIELDS),
-                _ => true,
-            });
+            let whole = self.file.language.is_javascript_family()
+                && taint.0.iter().all(|(label, _)| match label {
+                    Label::Param {
+                        index,
+                        path: 0 | MADE_PATH,
+                        ..
+                    } => bound
+                        .get(usize::from(*index))
+                        .and_then(Option::as_ref)
+                        .is_none_or(|arg| arg.value.fields.len() <= MAX_STORED_FIELDS),
+                    _ => true,
+                });
             let mut value = self.substitute(
                 taint,
                 &mut actuals,
