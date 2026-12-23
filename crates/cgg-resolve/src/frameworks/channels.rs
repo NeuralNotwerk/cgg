@@ -867,7 +867,7 @@ pub fn edges(
             // A Phoenix push on a topic the socket routes reaches only
             // the channel module routed for it.
             if protocol == "phoenix-channel"
-                && let Some(topic) = field(&v.detail, "topic")
+                && let Some(topic) = field(&v.detail, "topic").filter(|t| !t.is_empty())
             {
                 let modules: Vec<&str> = topic_routes
                     .iter()
@@ -888,6 +888,22 @@ pub fn edges(
                             })
                         })
                     });
+                }
+            }
+            // A push on a computed topic: the event names the channel only
+            // when one module handles it.
+            if protocol == "phoenix-channel"
+                && field(&v.detail, "topic").is_none_or(str::is_empty)
+            {
+                let owner = |id: &CallableId| {
+                    graph
+                        .callables
+                        .get(id)
+                        .map_or("", |c| owner_of(&c.qualified_name))
+                };
+                let modules: BTreeSet<&str> = handlers.iter().map(owner).collect();
+                if modules.len() > 1 {
+                    continue;
                 }
             }
             // A LiveView binding reaches the view or component it is

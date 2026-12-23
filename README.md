@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(11965 callables, 42108 edges, 12503 cross-file, 2257ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(12122 callables, 42543 edges, 12648 cross-file, 3107ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -2394,6 +2394,8 @@ client call to the handler.
 - A key no named handler serves reaches the protocol's low-level
   dispatcher, if the tree has one (MCP's `@server.call_tool()`).
 - A key more than five handlers serve links nothing.
+- A link that is one of several possible handlers is marked uncertain
+  (`candidates`).
 - The links come from the framework entries, so `--no-entry-nodes`
   turns them off.
 
@@ -2409,7 +2411,7 @@ Linked today:
 | Celery | `task.delay()`, `apply_async`, `send_task("name")` | `@app.task`, `@shared_task` |
 | Sidekiq / ActiveJob | `Job.perform_async`, `perform_later` | the job's `perform` |
 | gRPC | a stub's methods (`stub.SayHello`, `client.say_hello`, `SayHelloAsync`) in 14 languages | the `.proto` rpc, which links on to its implementation; with no `.proto`, the servicer itself |
-| HTTP | fetch/axios, requests/httpx, RestTemplate/OkHttp, Go `net/http`, Faraday, Guzzle, `HttpClient`, Dart `http`, URLSession, reqwest, test clients; Feign/Retrofit/Refit interfaces | every `network` entry routed `verb("path")` by the full path the tree states (class prefix, enclosing groups and scopes, and the file's single mount), and the file routes of Next.js, SvelteKit, Astro, Remix and Nitro. An entry under a computed group, or in a file mounted at several prefixes, is named by its own path |
+| HTTP | fetch/axios, requests/httpx, RestTemplate/OkHttp, Go `net/http`, Faraday, Guzzle, `HttpClient`, Dart `http`, URLSession, reqwest, test clients; Feign/Retrofit/Refit interfaces | every `network` entry routed `verb("path")` by the full path the tree states (class prefix, enclosing groups and scopes, mounts, plugins and nests, through constants of the file or an imported one), and the file routes of Next.js, SvelteKit, Astro, Remix and Nitro. Under a prefix the tree does not state (read from configuration), a route links only by two or more trailing segments. An entry there, or in a file mounted at several prefixes, is named by its own path |
 | tRPC | `x.a.b.useQuery()`, `.query()`, `.mutate()` | each procedure, routed by its full path through the router mounts |
 | GraphQL | operation documents (`gql`, `.graphql`, generated `useXQuery`) | resolver maps, gqlgen, Hot Chocolate, and annotated resolvers (DGS, Spring, NestJS, graphene, strawberry, graphql-ruby, …) |
 | Message queues | Kafka, RabbitMQ/AMQP, JMS, SQS, BullMQ, NATS producers; Temporal and RQ starts | the consumer's handler, per library and language |
