@@ -34285,6 +34285,21 @@ pub fn silent_when_empty(id: &str, language: &str) -> bool {
             // most gtest suites declare no environment or listener.
             | ("linux-export", "c")
             | ("gtest-environment" | "gtest-listener", "cpp")
+            // A Rocket app may launch without the macro and write no guard;
+            // the parts of Symfony and Laravel an app uses vary the same way.
+            | ("rocket-launch" | "rocket-fairing" | "rocket-guards", "rust")
+            | (
+                "symfony-form"
+                    | "symfony-security"
+                    | "symfony-kernel"
+                    | "laravel-queue"
+                    | "laravel-queue-hooks"
+                    | "laravel-model"
+                    | "laravel-factory"
+                    | "laravel-resource"
+                    | "wordpress-widget",
+                "php"
+            )
     )
 }
 
