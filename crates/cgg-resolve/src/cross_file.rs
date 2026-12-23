@@ -2963,6 +2963,11 @@ pub fn resolve(
             let _sp_file = cgg_core::profile::span("xfile::per-file");
             let mut out = CrossFileOutput::default();
             let lang = facts.language.clone();
+            let mut built_fields: HashMap<&str, Vec<&cgg_core::BuiltField>> =
+                HashMap::new();
+            for b in &facts.built_fields {
+                built_fields.entry(b.field.as_str()).or_default().push(b);
+            }
             // PHP: `$this-><name>` of every property with a written type, or
             // built from an outside class.
             let php_typed_fields: std::collections::HashSet<&str> = facts
@@ -4921,6 +4926,39 @@ pub fn resolve(
                         .settle(cids, &mut module_certain)
                     }),
                     _ => resolved,
+                };
+                // JS/TS `this.m()`, `super.m()` and `q.m()` with `q: Base`:
+                // the base's own member, by where the module that wrote each
+                // base imports it from.
+                let resolved = match enclosing
+                    .filter(|_| matches!(lang.as_str(), "javascript" | "typescript"))
+                    .filter(|_| {
+                        matches!(r.receiver_hint.as_str(), "this" | "super")
+                            || r.receiver_hint.starts_with("this.")
+                                && !built_fields.is_empty()
+                            || cgg_core::looks_like_type_name(&r.receiver_hint)
+                                && !r.weak_receiver_type
+                    })
+                    .zip(base_links.as_ref())
+                    .and_then(|(c, links)| {
+                        let on = r.receiver_hint.as_str();
+                        let (on, built) = match on.strip_prefix("this.") {
+                            Some(field) => {
+                                (built_class(&built_fields, field, r.site_byte)?, true)
+                            }
+                            None => (on, false),
+                        };
+                        let members = &by_owner_method;
+                        js_member_of(graph, links, members, c, on, built, &r.name)
+                    }) {
+                    Some(c) => {
+                        (external, refused_module, fanout_rec) = (None, None, None);
+                        (no_ctor, by_name, instance_guess) = (false, false, false);
+                        capped = 0;
+                        module_certain = true;
+                        Some(vec![c])
+                    }
+                    None => resolved,
                 };
                 // A TypeScript namespace member, settled by scope
                 // (`ts_namespaces::settle`): the definitions it names, or
@@ -10342,6 +10380,65 @@ impl InheritedCall<'_> {
     }
 }
 
+/// The member `name` of the nearest base that declares it, of `caller`'s own
+/// class (`receiver` `this` or `super`) or of the class `receiver` names, when
+/// every base on the way is settled by the scope that wrote it and it is one
+/// method with a body (an interface's says nothing of what an unread base
+/// brings). `None` when the class declares it itself, unless `receiver` is
+/// the class a field was `built` from, whose members no lookup has read.
+fn js_member_of(
+    graph: &Graph,
+    links: &BaseLinks,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    caller: CallableId,
+    receiver: &str,
+    built: bool,
+    name: &str,
+) -> Option<CallableId> {
+    let n = graph.callables.get(&caller)?;
+    let own = links.def_key(n.file, n.start_byte);
+    let on = match receiver {
+        "this" | "super" => own?.to_string(),
+        _ => match links.place(&n.language, n.file, own, &n.qualified_name, receiver) {
+            Placed::Classes(mut keys) if keys.len() == 1 => keys.remove(0),
+            _ => return None,
+        },
+    };
+    let of = |key: &str| {
+        let stem = crate::class_scope::key_stem(key);
+        by_owner_method
+            .get(&(n.language.clone(), stem.to_string(), name.to_string()))
+            .into_iter()
+            .flatten()
+            .filter_map(|c| graph.callables.get(c))
+            .filter(|c| links.def_key(c.file, c.start_byte) == Some(key))
+            .collect::<Vec<_>>()
+    };
+    let declares = receiver != "super" && !of(&on).is_empty();
+    let base = match declares {
+        true if built => on,
+        true => return None,
+        false => links.nearest_settled(&n.language, &on, |k| !of(k).is_empty())?,
+    };
+    match of(&base).as_slice() {
+        [one] if !one.attributes.iter().any(|a| a == "abstract") => Some(one.id),
+        _ => None,
+    }
+}
+
+/// The class, as written, that the class around `site` builds its field
+/// `field` from ([`FileFacts::built_fields`], by field).
+fn built_class<'f>(
+    built: &HashMap<&str, Vec<&'f cgg_core::BuiltField>>,
+    field: &str,
+    site: u32,
+) -> Option<&'f str> {
+    let of = built.get(field)?.iter();
+    of.filter(|b| b.start_byte <= site && site < b.end_byte)
+        .max_by_key(|b| b.start_byte)
+        .map(|b| b.class.as_str())
+}
+
 /// (language, qualified name) -> the Java, Kotlin and Groovy callables
 /// carrying it.
 type JvmMembers<'a> = HashMap<(&'a str, &'a str), Vec<CallableId>>;
@@ -12229,6 +12326,12 @@ impl MemberFieldTypes {
                     add(lang, o, field, &lt.type_name);
                 }
             }
+            for b in &f.built_fields {
+                let def = starts.get(&b.start_byte);
+                if let Some(o) = def.and_then(|d| owner_from_qn(&d.qualified_name)) {
+                    add(lang, o, &b.field, &b.class);
+                }
+            }
         }
         Self { by_owner }
     }
@@ -12351,6 +12454,15 @@ impl DelegateeKeep<'_> {
         if rust && fields.is_some() {
             return true;
         }
+        // JS/TS: an override that calls `super.m()` in another file hands
+        // nothing over. The receiver may be an instance of the base, or of
+        // another class that inherits `m`.
+        if matches!(lang, "javascript" | "typescript")
+            && fa.file != de.file
+            && self.descends(lang, &a, &b)
+        {
+            return true;
+        }
         // Elsewhere, and for every inherited delegatee, the receiver must
         // name the delegatee's side and not the facade's class: a newtype
         // wrapper and a controller holding a collaborator look alike (a
@@ -12386,27 +12498,9 @@ impl DelegateeKeep<'_> {
             })
     }
 
-    /// Whether the delegatee's class is an ancestor of the facade's (the
-    /// facade calls `super.m()`), and another class inherits `m` from it
-    /// without overriding it (a Dart mixin, a Python mixin or base class
-    /// used by several classes): a receiver of that class runs the
-    /// delegatee itself.
-    fn inherited_unchanged<'s>(
-        &'s self,
-        lang: &str,
-        facade: &str,
-        delegatee: &str,
-        m: &str,
-    ) -> Option<Vec<&'s str>> {
+    /// Whether `delegatee` is among the ancestors of `facade` (depth 8).
+    fn descends(&self, lang: &str, facade: &str, delegatee: &str) -> bool {
         let key = |o: &str| (lang.to_string(), o.to_string());
-        let declares = |o: &str| {
-            self.by_owner_method.contains_key(&(
-                lang.to_string(),
-                o.to_string(),
-                m.to_string(),
-            ))
-        };
-        // The delegatee's class among the facade's ancestors (depth 8).
         let mut seen: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         let mut frontier = vec![facade.to_string()];
@@ -12428,7 +12522,30 @@ impl DelegateeKeep<'_> {
             }
             frontier = next;
         }
-        if !found {
+        found
+    }
+
+    /// Whether the delegatee's class is an ancestor of the facade's (the
+    /// facade calls `super.m()`), and another class inherits `m` from it
+    /// without overriding it (a Dart mixin, a Python mixin or base class
+    /// used by several classes): a receiver of that class runs the
+    /// delegatee itself.
+    fn inherited_unchanged<'s>(
+        &'s self,
+        lang: &str,
+        facade: &str,
+        delegatee: &str,
+        m: &str,
+    ) -> Option<Vec<&'s str>> {
+        let key = |o: &str| (lang.to_string(), o.to_string());
+        let declares = |o: &str| {
+            self.by_owner_method.contains_key(&(
+                lang.to_string(),
+                o.to_string(),
+                m.to_string(),
+            ))
+        };
+        if !self.descends(lang, facade, delegatee) {
             return None;
         }
         let heirs: Vec<&str> = self

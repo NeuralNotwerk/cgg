@@ -55,7 +55,7 @@ pub use externals::{
     ExternalUseKind, ExternalsReport, ExternalsSpec, ReceiverBinding,
 };
 pub use facts::{
-    AMBIENT_DECLARATION, ARG_VAR_PREFIX, AssocCallLocal, AttributedContainer,
+    AMBIENT_DECLARATION, ARG_VAR_PREFIX, AssocCallLocal, AttributedContainer, BuiltField,
     CLOJURE_LETFN_ATTR, CLOJURE_MULTIMETHOD_ATTR, CLOJURE_PROTOCOL_ATTR,
     CLOJURE_REEXPORT_KIND, CallAssign, ClassDecl, ClassFieldDecl, ClosureArg,
     Construction, CppUsing, DEFAULT_EXPORT_ATTR, DEREF_SUFFIX, DISABLED_CODE,

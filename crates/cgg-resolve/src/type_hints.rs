@@ -13,6 +13,7 @@
 //! lets the intra-file linker match `x.method()` against
 //! `Foo::method` / `Foo.method`.
 
+use crate::js_capitals::Reading;
 use crate::spans::SpanIndex;
 use cgg_core::FIELD_VALUE_SUFFIX;
 use cgg_core::{
@@ -93,6 +94,11 @@ pub struct TsClassIndex {
     /// The workspace's own package names (`package.json` `name`): an
     /// import from one is an import of tree code.
     packages: std::collections::HashSet<String>,
+    /// The outermost names of the namespaces script files declare, which
+    /// every file sees.
+    namespaces: std::collections::HashSet<String>,
+    /// The qualified bases classes name, as written (`implements L.Layer`).
+    qualified_bases: std::collections::HashSet<String>,
 }
 
 impl TsClassIndex {
@@ -148,6 +154,12 @@ pub fn ts_class_index(all_facts: &[FileFacts]) -> TsClassIndex {
             }
         }
         idx.packages.extend(f.packages.iter().cloned());
+        idx.namespaces.extend(
+            f.ts_scopes
+                .iter()
+                .filter(|s| s.global && !s.path.is_empty())
+                .filter_map(|s| s.path.split('.').next().map(str::to_string)),
+        );
         for d in &f.definitions {
             if d.variant == cgg_core::DefVariant::FreeFunction {
                 let ret = Some(d.declared_return.clone()).filter(|r| !r.is_empty());
@@ -175,6 +187,9 @@ pub fn ts_class_index(all_facts: &[FileFacts]) -> TsClassIndex {
                     None
                 } else {
                     let b = b.split('<').next().unwrap_or(b).trim();
+                    if b.contains('.') {
+                        idx.qualified_bases.insert(b.to_string());
+                    }
                     Some(b.rsplit('.').next().unwrap_or(b).to_string())
                 };
                 if !bases.contains(&read) {
@@ -2257,6 +2272,10 @@ fn propagate_file_types(
     // scope (see `RefRecord::weak_receiver_type`): indices into `rewrites`'
     // reference positions.
     let mut weak: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    // JS/TS: `N.f()` where `N` is not the class of the name (`js_capitals`).
+    let js_capitals: std::cell::OnceCell<crate::js_capitals::Capitals<'_>> =
+        std::cell::OnceCell::new();
+    let mut not_the_class: Vec<usize> = Vec::new();
     // JS/TS and Go rewrites (WS23) whose typed lookup may fall back to the
     // receiver as written when it finds nothing (`untyped_receivers`): a
     // JS local's construction, a Go declared parameter or receiver.
@@ -2845,8 +2864,26 @@ fn propagate_file_types(
                         ))
                     }))
         };
+        // Nor is one that a JS/TS parameter, local or module variable binds
+        // (`function g(Q: Other) { Q.f() }`). One of no known type is not
+        // the class whose name it hides.
+        let capital = if js && rh.starts_with(char::is_uppercase) {
+            js_capitals
+                .get_or_init(|| crate::js_capitals::Capitals::of(facts))
+                .reading(rh, &rref.name, rref.site_byte)
+        } else {
+            Reading::Named
+        };
+        if matches!(
+            capital,
+            Reading::Value { local: true } | Reading::OutOfScope
+        ) {
+            not_the_class.push(i);
+        }
+        let js_value = matches!(capital, Reading::Value { .. });
         if (rh.starts_with(char::is_uppercase)
             && !facts.ns_hidden.get(&i).is_some_and(|h| h.names_namespace)
+            && !js_value
             && !apex_variable())
             || rh.contains("::")
             || rh.contains('.')
@@ -3376,7 +3413,10 @@ fn propagate_file_types(
             // is a guess (another script may write it).
             js_local_names
                 .contains(rh)
-                .then(|| js_local_type(facts, local_index_of(), rref.site_byte, rh))
+                .then(|| {
+                    let ts = &return_types.ts_classes;
+                    js_local_type(facts, ts, local_index_of(), rref.site_byte, rh)
+                })
                 .flatten()
                 .or_else(|| {
                     let m = module_binding_type(
@@ -3386,7 +3426,9 @@ fn propagate_file_types(
                         rh,
                         enclosing,
                     )?;
-                    let ty = js_module_class_type(facts, &m.type_name)?;
+                    let ty = js_module_class_type(facts, &m.type_name).or_else(|| {
+                        js_namespace_class(facts, &return_types.ts_classes, &m.type_name)
+                    })?;
                     if m.mutable {
                         weak.insert(i);
                     }
@@ -3430,8 +3472,8 @@ fn propagate_file_types(
         // Zig locals are typed from what is written (WS14b): the name
         // heuristics below would type a `page` as some `Page` a function
         // returns, and the container lookup would take that guess as
-        // the receiver's type.
-        if zig {
+        // the receiver's type. Nor do they read a capitalised JS/TS value.
+        if zig || js_value {
             continue;
         }
 
@@ -3587,6 +3629,10 @@ fn propagate_file_types(
     facts.rust_builtin_receivers.extend(builtin_receivers);
     for (i, ty) in arg_rewrites {
         facts.references[i].arg_type = ty;
+    }
+    // Overwritten below where a type was found.
+    for i in not_the_class {
+        facts.references[i].weak_receiver_type = true;
     }
     let renames: HashMap<String, String> =
         facts.renamed_classes.iter().cloned().collect();
@@ -7585,6 +7631,7 @@ fn file_level_types_of<'a>(
 /// qualified name), nor a file without recorded bindings (minified).
 fn js_local_type<'a>(
     facts: &'a FileFacts,
+    ts: &TsClassIndex,
     ix: &LocalIndex<'a>,
     site: u32,
     name: &str,
@@ -7625,6 +7672,33 @@ fn js_local_type<'a>(
     }
     js_module_qualified_class(facts, &decl.type_name)
         .or_else(|| js_plain_class_type(facts, &decl.type_name))
+        .or_else(|| js_namespace_class(facts, ts, &decl.type_name))
+}
+
+/// `A.B.C`, the whole of a declared or constructed type, where `A` is a
+/// namespace in sight or a name the file imports: kept as written, for the
+/// scope lookup of [`crate::ts_namespaces::settle_typed`] or the module's.
+/// Not an imported type a class of the tree implements (`implements
+/// L.Layer`): a value of it may be that class, which only its name finds.
+fn js_namespace_class<'a>(
+    facts: &FileFacts,
+    ts: &TsClassIndex,
+    written: &'a str,
+) -> Option<&'a str> {
+    let ty = cgg_core::declared_type(&facts.language, written)?;
+    let ty = ty.split('<').next().unwrap_or(ty).trim();
+    let (head, _) = ty.split_once('.')?;
+    let (_, class) = ty.rsplit_once('.')?;
+    (ty.split('.').all(is_plain_ident)
+        && class.starts_with(char::is_uppercase)
+        && (ts.namespaces.contains(head)
+            || facts
+                .ts_scopes
+                .iter()
+                .any(|s| s.path.split('.').next() == Some(head))
+            || crate::ts_namespaces::imports_name(facts, head)
+                && !ts.qualified_bases.contains(ty)))
+    .then_some(ty)
 }
 
 /// `ns.Svc`, constructed as `new ns.Svc()` where `ns` is a module the file

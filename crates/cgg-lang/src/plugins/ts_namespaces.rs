@@ -562,11 +562,29 @@ impl<'s> Hiding<'s> {
                 for d in n.named_children(&mut c) {
                     // `const { A } = require('./a')` binds the module's
                     // own: an import record says so.
-                    if let Some(name) = d.child_by_field_name("name")
-                        && !d
-                            .child_by_field_name("value")
-                            .is_some_and(|v| self.loads_module(v))
+                    let value = d.child_by_field_name("value");
+                    let Some(name) = d.child_by_field_name("name") else {
+                        continue;
+                    };
+                    if let Some(v) = value.filter(|v| self.loads_module(*v)) {
+                        // `const { users } = require('./a').api` is that
+                        // member; `const { A } = …` may be a class.
+                        if v.kind() == "member_expression" {
+                            if !self.binds_capital(name) {
+                                self.pattern(name, at.as_slice());
+                            }
+                            self.read(d, at);
+                        }
+                        continue;
+                    }
+                    // `const C = class { … }` names a class.
+                    if name.kind() == "identifier"
+                        && value.is_some_and(|v| v.kind() == "class")
                     {
+                        for &s in at.as_slice() {
+                            self.add(name, s, true);
+                        }
+                    } else {
                         self.pattern(name, at.as_slice());
                         self.read(d, at);
                     }
@@ -591,11 +609,24 @@ impl<'s> Hiding<'s> {
         self.children(n, function, block);
     }
 
+    /// Whether a name written in the declared `pattern` starts with a
+    /// capital.
+    fn binds_capital(&self, pattern: Node) -> bool {
+        text(pattern, self.source)
+            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .any(|w| w.starts_with(char::is_uppercase))
+    }
+
     fn loads_module(&self, v: Node) -> bool {
-        let v = match v.kind() {
-            "await_expression" => v.named_child(0).unwrap_or(v),
-            _ => v,
-        };
+        let mut v = v;
+        // `await import('m')`, `require('m').A`, `(await import('m')).A`.
+        while let Some(inner) = match v.kind() {
+            "await_expression" | "parenthesized_expression" => v.named_child(0),
+            "member_expression" => v.child_by_field_name("object"),
+            _ => None,
+        } {
+            v = inner;
+        }
         v.kind() == "call_expression"
             && v.child_by_field_name("function")
                 .is_some_and(|f| matches!(text(f, self.source), "require" | "import"))

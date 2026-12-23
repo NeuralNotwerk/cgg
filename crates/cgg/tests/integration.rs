@@ -98,6 +98,7 @@ pub mod java_lombok;
 pub mod jinja;
 pub mod js_framework_roots;
 pub mod js_objects;
+pub mod js_receiver_types;
 pub mod js_route_owners;
 pub mod js_server_shapes;
 pub mod jsp;

@@ -198,7 +198,7 @@ const CASES: &[Case] = &[
         outside: "ext-lib",
         inside: "../t/w",
         reached: 3,
-        high: 0,
+        high: 3,
     },
     Case {
         lang: "javascript",
@@ -218,7 +218,7 @@ const CASES: &[Case] = &[
         outside: "ext-lib",
         inside: "../t/w.js",
         reached: 3,
-        high: 0,
+        high: 3,
     },
     Case {
         lang: "php",
