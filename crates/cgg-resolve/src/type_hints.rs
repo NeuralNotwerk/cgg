@@ -322,8 +322,12 @@ impl<'a> ReturnTypeIndex<'a> {
     /// Whether a receiver merely guessed to be a `ty` may be read as one
     /// for a call of `member`: an in-tree type declares or inherits it, or
     /// in-tree classes extend `ty` (an interface's own members may have no
-    /// body, so no definition).
+    /// body, so no definition). An array type is no guess to act on: it
+    /// would only take the call away from the element's extensions.
     fn guess_reaches(&self, language: &str, ty: &str, member: &str) -> bool {
+        if language == "csharp" && ty.ends_with(']') {
+            return false;
+        }
         self.field_type_known(language, ty, member)
             || self.base_names.contains(&(
                 language.to_string(),

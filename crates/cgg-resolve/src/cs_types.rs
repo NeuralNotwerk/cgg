@@ -72,15 +72,22 @@ pub(crate) fn namespace_at(f: &FileFacts, site: u32) -> &str {
         .map_or_else(|| file_scoped_namespace(f), |m| m.path.as_str())
 }
 
+/// The path `p` below the namespace `ns`, when it is written in full.
+pub(crate) fn below_namespace<'q>(ns: &str, p: &'q str) -> &'q str {
+    if ns.is_empty() {
+        return p;
+    }
+    p.strip_prefix(ns)
+        .and_then(|r| r.strip_prefix('.'))
+        .unwrap_or(p)
+}
+
 /// The whole path of the type a file spells `owner` in its qualified
 /// names. A constructor the compiler generates (`record R(int X);`) is
 /// recorded with its namespace even in a file-scoped one.
 pub(crate) fn type_path(f: &FileFacts, owner: &str) -> String {
     let ns = file_scoped_namespace(f);
-    let whole = owner
-        .strip_prefix(ns)
-        .is_some_and(|rest| rest.starts_with('.'));
-    join(if whole { "" } else { ns }, owner)
+    join(ns, below_namespace(ns, owner))
 }
 
 /// A byte of `f` in the namespace the type `path` is declared in, below its

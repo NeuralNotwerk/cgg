@@ -3123,6 +3123,20 @@ fn parse(src: &str) -> HashSet<&str> {
     src.lines().filter(|l| !l.is_empty()).collect()
 }
 
+/// The .NET types an array is or converts to, whose extension methods it
+/// takes (`static void Each<T>(this IEnumerable<T> xs)`).
+pub const ARRAY_CONVERSIONS_CSHARP: &[&str] = &[
+    "Array",
+    "IEnumerable",
+    "ICollection",
+    "IList",
+    "IReadOnlyCollection",
+    "IReadOnlyList",
+    "ReadOnlySpan",
+    "Span",
+    "object",
+];
+
 /// Get the stdlib symbol set for a language id.
 /// Returns None for unrecognized languages.
 pub fn stdlib_names(lang: &str) -> Option<&'static HashSet<&'static str>> {

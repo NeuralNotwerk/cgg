@@ -2711,8 +2711,17 @@ pub fn link_file_in(
                 && let Some(caller) = enclosing
             {
                 let caller_qn = facts.definitions[caller].qualified_name.as_str();
+                // A C# record's own constructor carries the file-scoped
+                // namespace its other names leave out.
+                let ns = if facts.language == "csharp" {
+                    crate::cs_types::file_scoped_namespace(facts)
+                } else {
+                    ""
+                };
+                let bare = |qn| crate::cs_types::below_namespace(ns, qn);
+                let caller_qn = bare(caller_qn);
                 candidates.retain(|(_, d)| {
-                    crate::names::split_last_segment(&d.qualified_name)
+                    crate::names::split_last_segment(bare(&d.qualified_name))
                         .filter(|(owner, _)| {
                             owner_from_qn(&d.qualified_name) == Some(rh)
                                 && owner.ends_with(rh)

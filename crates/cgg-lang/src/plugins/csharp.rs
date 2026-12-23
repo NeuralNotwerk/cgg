@@ -1115,7 +1115,7 @@ impl<'a> Walker<'a> {
         } else {
             // Explicit type: `Service svc = ...`
             let type_name = self.text(type_node).to_string();
-            if !type_name.is_empty() && type_name.starts_with(char::is_uppercase) {
+            if type_name.starts_with(char::is_uppercase) || type_name.ends_with(']') {
                 self.facts.local_types.push(cgg_core::LocalType {
                     var_name,
                     type_name,

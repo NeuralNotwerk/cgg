@@ -136,7 +136,10 @@ pub(crate) fn field_type(
     } else {
         t
     };
-    let ok = named.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+    let ok = named
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_uppercase() || array && c.is_ascii_lowercase())
         && t.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '\\'))
         && !type_params.iter().any(|p| p == t);

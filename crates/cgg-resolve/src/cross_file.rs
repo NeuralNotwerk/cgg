@@ -16058,6 +16058,12 @@ fn try_resolve_ref(
             return None;
         }
 
+        // An array type (`Foo[]`, `Foo[,]?`), not an element (`xs[0]`).
+        let cs_array = lang == "csharp"
+            && rh
+                .trim_end_matches('?')
+                .strip_suffix(']')
+                .is_some_and(|t| t.trim_end_matches([',', ' ']).ends_with('['));
         // Step 4d (C#, WS8): `x.M()` on a receiver typed `T` — a variable
         // of that type, or a construction `new T()` — that neither `T`
         // nor its bases declare is an extension method: a static
@@ -16066,16 +16072,23 @@ fn try_resolve_ref(
         // every extension call it makes.
         if lang == "csharp"
             && !r.paren_less
-            && (rh.starts_with(char::is_uppercase) || r.typed_receiver)
+            && (rh.starts_with(char::is_uppercase) || r.typed_receiver || cs_array)
         {
-            let array = rh.trim_end_matches('?').ends_with(']');
-            let recv = rh.split(['<', '[', '?']).next().unwrap_or(rh);
-            let recv = recv.rsplit('.').next().unwrap_or(recv).trim();
-            let family = if array {
-                std::iter::once(format!("{recv}[]")).collect()
+            let family = if cs_array {
+                let element = rh.split(['<', '[', '?']).next().unwrap_or(rh);
+                let element = element.rsplit('.').next().unwrap_or(element).trim();
+                cgg_core::stdlib::ARRAY_CONVERSIONS_CSHARP
+                    .iter()
+                    .map(|t| t.to_string())
+                    .chain([format!("{element}[]")])
+                    .collect()
             } else {
+                let recv = rh.rsplit('.').next().unwrap_or(rh);
+                let recv = recv.split('<').next().unwrap_or(recv).trim();
                 with_ancestors(lang, vec![recv.to_string()], bases_by_owner)
             };
+            // `Table.rows.At(i)`: a member path whose type is not known.
+            let maybe_array = cs_array || rh.contains('.');
             if let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone())) {
                 let ext: Vec<CallableId> = cids
                     .iter()
@@ -16085,7 +16098,7 @@ fn try_resolve_ref(
                             .get(c)
                             .and_then(|sig| csharp_extension_target(sig))
                             .is_some_and(|(t, generic)| {
-                                generic && (array || !t.ends_with("[]"))
+                                generic && (maybe_array || !t.ends_with("[]"))
                                     || family.contains(&t)
                             })
                     })
@@ -16140,6 +16153,11 @@ fn try_resolve_ref(
             {
                 return Some(lib_fns);
             }
+        }
+
+        // An array has its own members and those extensions.
+        if cs_array {
+            return None;
         }
 
         // Step 5: Trait/interface method dispatch.
