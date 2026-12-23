@@ -213,9 +213,9 @@ Not supported (fixture evidence; each re-checked in 0.13.3 fixture `lang-docs/sw
 
 - ~~Local annotations~~ and ~~local constructions~~: typed since 0.17.1 (`let x: T`, `let x = T(…)`, `let x = T.init(…)`, read from the calling function's scope). fixture `target/scratch/fx0171docs/swift`: `let e: Engine = …; e.start()`, `var x = Engine(); x.stop()` and `let w = Engine.init(); w.stop()` bind `Engine`'s member `high` with a competing `Motor`. Through 0.17.0 they fanned out at medium (f4 L34, L36).
 - **Local from a static or instance return type** `let y = Engine.shared(); y.start()` and `let z = y.clone()`: untyped, medium fan-out (f4 L38, L40; still so in 0.17.1, fixture `target/scratch/fx0171docs/swift`: `y.start()` → `Engine.start` + `Motor.start` medium, `candidates`). f5: `let x = make()` (returns `Int`), then `x.go()` → `fanout-cap-exceeded` 6.
-- **`if let` / `guard let` bindings** `if let o = Optional(m) { o.start() }`: untyped (f4 L41, L43).
+- **`if let` / `guard let` bindings** are typed after 0.21.0.
 - **Closure parameters** `arr.forEach { (e: Engine) in e.stop() }`: untyped, medium fan-out (f4 L50). `$0.start()` → unresolved `candidates-in-other-files` (f4 L49). Swift is not in `closure_types.rs` and is not in `CALLBACK_TYPE_CONSTRUCTORS` (stdlib.rs:728).
-- **Aliases** `let k = m; k.stop()`: untyped (f4 L53). `typealias W = Widget` with `x: W` → `x.render()` unresolved (f8 L28).
+- **Aliases** `let k = m; k.stop()`: untyped (f4 L53).
 - **Top types**: `x: AnyObject` → the receiver is typed `AnyObject`, and the call is booked as **stdlib** `<stdlib>::AnyObject::go` (f5 with `--include-stdlib`). Swift has no `TOP_TYPES` entry (stdlib.rs:903).
 - **Implicit receivers or weak types**: never set (`implicit_receiver` / `weak_receiver_type` are not written by swift.rs).
 - **Member-read aliases** are typed like any receiver (§03).

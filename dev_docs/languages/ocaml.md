@@ -100,7 +100,7 @@ Not supported / partial:
 - **Qualified calls into workspace modules** `B.foo 1` (no `open`) — never resolved. The site name is `"B.foo"`; no callable has that qn (module qualification is never formed, see 02) and step 1b/1c only try `<prefix>.<name>` / bare names, so the site lands in the **external** bucket (`no-candidate-in-file`, `name_screen_applied: external`, `crates/cgg-core/src/external.rs:159-163`). Fixture f1: `B.foo`, `B.Sub.deep`, `M.mfun` (same file!); re-confirmed 0.13.3 o1 (`B.foo`, `M.mfun` → `<external>`). This is the dominant OCaml call form.
 - **`include M`** — not recorded (no `include_module` handling in ocaml.rs). Fixture f5 `inc.ml` (`include B` + `foo 1`) → `candidates-in-other-files`. README.md:546 claims "open, include"; only `open` is implemented.
 - ~~**Local open `M.(expr)`** records no import~~ — fixed in 0.16.1 (see Supported).
-- **Module aliases** `module X = B` then `X.foo` — not recorded; no edge (fixture f5 `alias.ml`). CHANGELOG.md:1349 lists "OCaml `open`/local-open/module aliases" as not covered (WS14); `open A.B` was later fixed, local-open and aliases still are not.
+- **Module aliases** `module X = B` then `X.foo` bind after 0.21.0.
 - **Functors / first-class modules** — no module-level resolution.
 - **`FileFacts::packages`** — not set; no dune/opam manifest reading (`manifest.rs` has no OCaml reader).
 - **External-module refusal (`heads.rs`)** — OCaml is not a `WorkspaceVocab`/`FileHeads` language (Python/JS/TS/Go/Java/Kotlin/C#/C++ only); no `external-module` audit reason is produced for OCaml.

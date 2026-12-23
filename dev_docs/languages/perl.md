@@ -144,7 +144,7 @@ The walker records a `RefRecord` for four node kinds:
 
 **Not supported or partial:**
 
-- **Fully qualified function call** `Pkg::f()` / `My::Util::util_fn(4)` / `A::same_file_target()`: **never binds**, even when the target is in the same file. The ref name is the whole path `Pkg::f`, and it lands in the external bucket as `no-candidate-in-file` (f1 L13; f2 L18, L20; f7 L6 same-file; f7 L11). `intra_file.rs:339` explicitly skips names containing `::`, and no other step splits them. The intra_file comment (329-333) says another package's sub "is reached as `Repo::zlist(…)`", but in practice that call reaches nothing.
+- **Fully qualified function call** `Pkg::f()` binds after 0.21.0, in the same file and across files.
 - **Spurious package ref**: for `Pkg::f(…)` the inner `call_expression_with_bareword` is walked again (perl.rs:179), and its first child is the `package_name`. A second ref named `Pkg` is therefore recorded:
   - `My::Util` (f1 L13) and `Repo` (f2 L18, L20) are unresolved `no-candidate-in-file`;
   - `<external>::Data::Dumper` is an exit node under `--include-external` (f8 L16).
@@ -174,7 +174,7 @@ The walker records a `RefRecord` for four node kinds:
 - **`use M`** → the `"use"` arm pushes `M` onto `unqualified_prefixes` (cross_file.rs:2102-2157). A bare call may then reach any sub of package `M`, because `via_import` satisfies the Perl branch of `bare_call_reaches` (cross_file.rs:5005-5008). Examples:
   - `use My::Util qw(util_fn); util_fn(3)` → `My::Util::util_fn` high `cross-file:imports` (f1 L12).
   - **Exporter lists are not read**: `use A; not_exported();` binds `A::not_exported` high, though A has no `@EXPORT` at all (f7 L9).
-- **`require M`**: the `"require"` arm tries file paths `M`, `M.rb`, `M.lua`, `M.clj` and dotted `.lua`/`.clj` variants (cross_file.rs:2000-2019). It never tries `M.pm` or `M → M/…pm`, so for Perl a `require` contributes nothing to bare-name scope. `require B; B->dup_m()` still bound high (f7 L12), because the class-method lookup is by package name, not by import.
+- **`require M`** reaches `M.pm` after 0.21.0.
 - **The generic `"import"` arm lists `"perl"`** (cross_file.rs:1833-1844), but the Perl plugin never emits kind `"import"`. That entry is dead.
 - **Package membership** is per QN (`perl_package`, cross_file.rs:6958). A bare call reaches only subs of the caller's own package (`main` ≡ no package) or of a `use`d package (§07).
 - **Framework detection** reads every import path regardless of kind, including `perl-isa` (frameworks/mod.rs:263-270). For example, `use base 'Catalyst::Controller'` made catalyst "seen" (f5 `Cat.pm`).

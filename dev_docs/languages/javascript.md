@@ -111,7 +111,7 @@ Qualified names are the class/interface scope joined with `.` (`JsWalker::qn`, j
 - **String targets**: registrar capture also emits `STRING_REF_HINT` records for string arguments other than the route. An only argument is kept: `new Worker('./w.js')` (registrar.rs:452-462). They are used only by framework rules.
 - **`fn.call/apply`, `Reflect.apply`**: recorded as calls named `call`/`apply` on receiver `fn`. They never reach `fn` (fixture f2, 0.13.3: `cleanup.call(null)` is refused `candidates-in-other-files`). `fn.bind(x)` in a value position is a reference to `fn` (above).
 - **Computed member** `obj["m"]()` / `this[name]()`: the `function` is a `subscript_expression`, which `record_call` drops (`_ => return`, javascript.rs:1248). Fixture f1 L60 and f4: no record.
-- **Dynamic import** `import('./b.js').then(m => m.later())`: not modelled as an import. `m.later()` fell back to by-name (fixture f4 `later` medium). In fixture f2, `m.doWork()` fanned out to both `doWork`s.
+- **Dynamic import** `import('./b.js').then(m => m.later())` resolves `m` to the module after 0.21.0.
 - **JSX** (0.15.0): an element naming a component (`<Widget/>`, `<UI.Button>`) is a call of that component (0.15.1 fixture: `Page -> Widget` high). Intrinsic elements are not. Attribute values such as `onClick={this.handle}` are value references (above).
 - **Arity**: not recorded (`arity: None`; JS is not in `OVERLOAD_ARITY_LANGS`, type_hints.rs:2635).
 - **Keyword arguments**: not applicable (`kwargs: Vec::new()`).

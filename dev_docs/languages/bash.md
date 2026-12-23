@@ -82,7 +82,7 @@ Recorded (f1 unless noted):
 
 Recorded but with an unusable name:
 
-- **Backtick substitution** `` `plain` `` is recorded as one name including the backticks, `` `plain` ``. It is classified `external`, so the edge is lost (f1 L41, audit `external_calls`).
+- **Backtick substitution** `` `f` `` is recorded as `f` after 0.21.0.
 - **Dynamic command names** are recorded verbatim as the name and classified `external` (f1 L26-27):
   - `"$CMD" arg` → name `"$CMD"`;
   - `$CMD arg` → name `$CMD`.
@@ -92,13 +92,7 @@ After 0.21.0 the arguments of a command and the value of a declaration are walke
 
 Not recorded (lost edges):
 
-- **Calls inside a command's arguments.** Children of a `command` node are never walked (bash.rs:60-64).
-  - `echo "$(plain)"` loses `plain` (f1 L23).
-  - The same holds for any `cmd "$(f)"` and any process substitution passed as an argument (`diff <(f) <(g)`), by the same code path. The process-substitution case was not run (unverified).
-- **Calls inside a declaration's value.** `declaration_command` is not walked (bash.rs:65-69).
-  - `local y=$(dot.fn)` loses `dot.fn` (f1 L21).
-  - `export Z=$(dup)` loses `dup` (f1 L22).
-  - `declare`, `readonly` and `typeset` follow the same node kind (unverified per keyword).
+- **Calls inside a command's arguments or a declaration's value** (`echo "$(f)"`, `diff <(f) x`, `local v=$(f)`) are recorded after 0.21.0.
 - **Builtin skip list.** These names are dropped before any record is made, so they appear in no audit bucket (bash.rs:164-198): `echo printf cd exit return export local readonly unset set shift test [ [[ true false : eval exec trap wait kill read declare typeset let pushd popd dirs`. f8's `--include-stdlib` graph has no `<stdlib>::echo`.
 - **Function names passed as arguments.** Command wrappers are recorded as the wrapper only; the wrapped function name is an argument and is lost. Examples: `sudo plain`, `command kwparen`, `xargs -n1 plain`, `time plain`. The wrappers land in `stdlib_calls` (f1 L29, L30, L42, L43).
 - **`trap 'handler' EXIT` / `trap handler EXIT`.** `trap` is in the skip list, so the handler is never referenced (f1 L31, f11 `on_exit`).

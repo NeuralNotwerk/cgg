@@ -119,7 +119,7 @@ Supported:
 
 Not supported:
 
-- **Local variable typing.** `d = Dog.new(2); d.speak` is not typed: the site was refused as `fanout-cap-exceeded` with 6 candidates (fixture `p2`); with two candidates it is `candidates-in-other-files` (fixture `lang-docs/ruby/p1`, 0.13.3). `ruby.rs` never writes `FileFacts::local_types`.
+- **Local variable typing.** `d = Dog.new(2); d.speak` binds `Dog#speak` after 0.21.0. A local built by a call (`x = mk`) is untyped.
 - **Parameter typing**: not applicable (Ruby has no annotations), and **RBS/Sorbet signatures** are not read.
 - **Return-type typing.** `d2 = Dog.make; d2.speak` and `chain_a.chain_b` are not typed by return type (fixture `p2`, `p4`). `build_return_type_map` finds no Ruby return types because `extract_return_type` has no Ruby form (**unverified**, inferred from the fixture result).
 - **Instance-variable or field typing** (`@repo = Repo.new; @repo.find`): nothing in `ruby.rs` records `class_fields`.
@@ -141,7 +141,7 @@ Supported:
 Not supported or partial:
 
 - **`super` (zsuper) and `super(...)`** resolve through the base chain since WS21 (section 03).
-- **Classes with no methods break the call resolver's chain.** Class records exist since 0.14.0 but serve framework base matching and (0.16.1) the inheritance fan-out only (`cross_file` skips Ruby's, commit `9e87352a`), so in `class Empty < Base; end`, `Shop::Empty.new.validate` stayed unresolved as `candidates-in-other-files` (fixture `p3`; still so in 0.15.1, fixture `matrix-audit/fx/empty/rb`: `ambiguous-in-file`; and at 0.17.0, `docs-fx/d/ruby/empty`: `Mid.new.step` draws no edge). The inheritance fan-out does cross such a class since 0.16.1 (above).
+- **Classes with no methods** no longer break the resolver's base chain (after 0.21.0).
 - **Intra-file preempts ancestry.** In fixture `p3`, a reopened `class Shop::Base` in `derived.rb` calls `step`. Intra-file found only `Shop::Derived::step` in that file and bound it at **high**. The real target is `Shop::Base::step` in `base.rb`, and `Derived` is a subclass, not an ancestor of `Base`. Intra-file does not apply the ancestry rule that cross-file does. This is a wrong high edge (re-confirmed in 0.13.3, fixture `lang-docs/ruby/p3`: `Shop::Base::again -> Shop::Derived::step` high intra-file). At 0.15.1 a reopened base whose own method sits in the same file binds it, not the subclass's (`fx-16/C/rb/a.rb`: `Base::b -> Base::c` high, no edge to `Kid::c`); the `p3` shape above, where the base method lives in another file, was not re-run. Also in `p3`, `Shop::Base::process -> step` bound only `Shop::Base::step` at high intra-file. `Derived::step` is reached only by the low `--dynamic-dispatch` edge, not by `overrides_below`.
 - **`extend self` / `module_function` singleton semantics** are not modelled. `Tools.mf` still bound because of the name and owner match (fixture `p7`).
 - **`include` inside a method or conditional** is deliberately ignored (`ruby.rs:312-315`).

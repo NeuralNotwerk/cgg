@@ -138,7 +138,7 @@ Not supported, or only partly:
   - Cause: `record_call` (scala.rs:525) uses the callee's text for any non-field callee. Still reproduced on 0.13.3 (`curried(1)(2)` → external `curried(1)`).
 - **Infix method calls are not recorded.** `1 max2 2`, `s + q` and `a max b` produce no reference (fixture f4 L30, fixture f1 L48; there is no `infix_expression` arm in `walk`).
 - **Prefix operators are not recorded.** `-s` → `unary_-` produces no reference (fixture f1 L49).
-- **`apply` sugar is not linked.** `Ops(3)` stays `no-candidate-in-file` and never reaches `Ops::apply` (fixture f4 L24). When the class has a constructor, `Square(3.0)` now binds the class's constructors (medium, two constructors of one argument each) rather than the companion's `Square::apply`, which is what Scala calls (0.13.3, `<scratch>/lang-docs/scala/f1`). `Ops.apply(4)` written out does bind (fixture f4 L25, `high`).
+- **`apply` sugar**: `Ops(3)` reaches the companion's `Ops::apply` after 0.21.0.
 - **Calls through a local function value.** `val g = …; g(1)` and `val f: Int => Int; f(2)` land in the **external** bucket, not as `shadowed-by-local` (fixtures f3 L19, f4 L32). The `f(new Dog)` parameter call in fixture f2 L35 does the same.
 - **Method values** (WS26, supported since 0.11.1). Under `--reference-edges` or `--dead-code`, `xs.map(parse)`, `inc _`, `obj.m _`, `f andThen g`, a `val` initializer and a returned value are `value_ref` sites, bare or through their receiver (`record_method_value`, scala.rs:386-413; `value_position`, scala.rs:731; test `method_values_are_reference_sites`, scala.rs:1057). A name in a value position is recorded both ways, and `prune_paren_less` keeps the paren-less call and drops the value reference when a parameterless `def` of that name exists. `val`/`var` members and class parameters go to `data_members` and are reads, bare or through a receiver (`MEMBER_DATA_READ_LANGS`); an `x.m` value through an untyped variable binds only through its type; a method value outside any callable credits only its own file's callables. 0.13.3 fixture `<scratch>/lang-docs/scala/f1`: `List(1).map(inc)` and `val f = inc _` give `Main::main → Main::inc` `reference` high.
 - **Paren-less member access through a local `val`.**
@@ -183,8 +183,7 @@ Not supported, or only partly:
 - **Not supported, or only partly:**
   - ~~Renamed-import receivers are not followed~~ (fixture f1 L45, through 0.17.0). At 0.17.1 `import com.ex.util.{Tools => T, Other}; T.tool()` binds `Tools::tool` `high`, as `Other.go()` does (fixture `target/scratch/fx0171docs/scala`).
   - **Scala 3 top-level defs are unreachable from other files, even when imported explicitly.** Fixture f8: `import p._; top3(1)` and `import p.top3; top3(1)` are both `candidates-in-other-files` (still so on 0.13.3, `<scratch>/lang-docs/scala/f2`). Only a file named `package.scala` qualifies (cross_file.rs:5030-5037, whose comment reads "Scala 2 has no top-level `def`").
-  - **Scala → Java calls in the same tree do not resolve.** The JVM language family is commented out (crates/cgg-core/src/lang_family.rs:32).
-    - Fixture f6: `j.jm()` with `j: org.v.J` (a Java class in the tree) and `J.js()` were both `no-candidate-in-file`, and the Java methods became dead-code findings.
+  - **Scala ↔ Java calls in the same tree** bind by receiver type after 0.21.0 (`jvm_calls`).
   - **No manifest reading** (`build.sbt`, `build.sc`). `manifest.rs` has no Scala branch (grep).
   - **An unknown capitalised receiver head is reported external, not unresolved.** Fixture f2: `UnknownThing.call()` → external. The exact rule that fires was not confirmed.
   - **`not-in-imported-module`** (modules.rs) is not used for Scala: modules.rs has no Scala branch (grep for `scala` in modules.rs: none).
@@ -264,7 +263,6 @@ Not supported, or only partly:
 - **Conditional definitions**: not applicable (PHP only).
 - **Known false binding.** A bare call from one object to a name declared only in **another object of the same file** binds intra-file at `high`.
   - Fixture f5: `A::four` `inner()` → `B::inner` `high`. Fixture f5b, with the object renamed `Q`: `Q::inner` `high`. Still reproduced on 0.13.3 (`<scratch>/lang-docs/scala/f1`: `Q::four → A::inner` high).
-  - The CHANGELOG lists this as not covered: "Scala bare calls bound in-file to another class's same-named member" (CHANGELOG.md:708-709).
   - Across files the same call is refused (fixture f5 `C.scala`: `candidates-in-other-files`).
 
 ## 08. Macros, preprocessor & codegen
@@ -286,7 +284,6 @@ Not supported, or only partly:
 - **Descriptor links** (`descriptor::link_descriptors`) are host-language-agnostic.
   - Fixture f4: proto `rpc SayHello` in `service Greeter` → `GreeterImpl::sayHello`, `low`, resolver `descriptor-linker`, `Via::Descriptor`.
   - A proto `message` never links to a Scala callable (test `a_proto_message_in_a_package_links_to_nothing`, descriptor.rs:473, which uses a Scala callable).
-- **Java interop inside one tree is not linked** (section 04, fixture f6).
 - **Markup code-behind**: not applicable (`markup.rs` is C#-only).
 - **Scala.js exports** (0.14.0): `scalajs-export` entries are kind `ffi` (`@JSExportTopLevel`/`@JSExport`/…; fixture `<framework-entry>::ffi::scalajs-export::JSExportTopLevel("f")`).
 - **Client/server links** (0.15.1): gRPC stub calls (`cgg_lang::grpc` reads Scala) and HTTP clients (sttp, http4s client, Play WS chains) link to their servers (`dispatch`, `low`, resolver `channel`).

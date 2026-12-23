@@ -52,7 +52,7 @@ Fixtures cited below are under `<scratch>/parity/c/` (f1 … f12). Each was run 
   2. **Sibling heuristic.** A same-stem `.cpp/.cc/.cxx/.hpp/.hh/.hxx/.C` file in the same directory makes the header C++ (`header-heuristic:cpp`, detect.rs:235-255). Tests: `header_sibling_picks_cpp`, and `header_disambiguation_prefers_cpp_when_sibling_exists` (cgg/tests/detect.rs:88).
   3. Otherwise the header is **C** (`header-heuristic:c`). Test: `header_without_cpp_sibling_is_c`. Fixture f5: `plain.h` → `c header-heuristic:c`; `cppish.h` (`namespace n {…}`) → `cpp header-content:cpp`.
 - **Obj-C headers are not recognised**: an `@interface` header is parsed as C. Fixture f11: `Foo.h` → `c header-heuristic:c`, `parse_status: error`. `has_cpp_content` has no Obj-C sniff, and the Obj-C plugin claims only `.m`/`.mm` (objc.rs:15-17).
-- **CUDA `.cu`/`.cuh` are not claimed by any plugin.** Fixture f11: `k.cu` is skipped as `unknown-extension`. The C++ plugin's extensions are `.cc .cpp .cxx .C .hpp .hh .hxx` (cpp.rs:33-35).
+- **CUDA `.cu`/`.cuh`** belong to the C++ plugin.
 - **Shebangs**: none. Fixture f5: an extensionless file starting `#!/usr/bin/tcc -run` → `unknown-extension`.
 - **Content detection**: none beyond the `.h` rule.
 - **Grammar**: one grammar, with no dialect switch.
@@ -222,7 +222,7 @@ Rules whose `language` is `"c"` (14 since 0.14.0, each with a `cpp` twin except 
 
 | rule id | kind | trigger | effect |
 | --- | --- | --- | --- |
-| `cuda` | Lifecycle | attribute `__global__` (marker-only rule) | Mints a node per kernel. **Can never fire for C**: the C plugin records no attributes, and `.cu` is not a recognised extension (fixture f11). The live CUDA path is the `cpp` rule via `cuda_qualifiers` (cpp.rs:2719). |
+| `cuda` | Lifecycle | attribute `__global__` (marker-only rule) | Mints a node per kernel. **Can never fire for C**: the C plugin records no attributes. The live CUDA path is the `cpp` rule via `cuda_qualifiers` (cpp.rs:2719). |
 | `c-runtime` | Lifecycle | detect on system-include paths `signal.h`, `pthread.h`, `stdlib.h`, `setjmp.h`, `stdio.h`, `unistd.h`, `sys/signal.h` | `node: false`; no attributes, registrars or methods. It exists to **report a coverage gap** (`gap_for`): sigaction handlers, constructor/destructor attributes, ISR vector tables, longjmp targets, and function pointers in variables or struct fields. Fixture f1/f3: listed under "seen, no rules". It can fire only because `system-include` records exist (c.rs:333-351; CHANGELOG line 5043). |
 | `c-callbacks` | Lifecycle | `detect_calls` and `registrars` = `signal`, `atexit`, `at_quick_exit`, `on_exit`, `pthread_create`, `pthread_once`, `pthread_key_create`, `qsort`, `bsearch` | `node: false`. Root-marks the in-tree function named by identifier in the arguments. Fixture f1/f3: `on_sig` (via `signal`) and `cmp` (via `qsort`) are roots with `framework:rule` "invoked by framework rule `c-callbacks:registrar`". The audit reports `recognised c-callbacks (lifecycle, 2 entries)`. |
 | `glib-signals` | Lifecycle | detect `glib.h`, `gtk/gtk.h`, `glib-object.h`, `gio/gio.h`; registrars `g_signal_connect*`, `g_timeout_add*`, `g_idle_add*`, `g_thread_new`, … | Mints an entry node per registration. Fixture (0.15.1): `<framework-entry>::lifecycle::glib-signals::g_signal_connect("clicked") → gcb`. |
@@ -361,7 +361,7 @@ Found while cataloguing (fixtures):
 
 | section | support | note |
 | --- | --- | --- |
-| 01. Detection & parsing | full | `.c`/`.h` (+ `.sqc`/`.pgc` embedded SQL) with content and sibling `.h` disambiguation; export/calling-convention macro rewrite; no `.cu`, no Obj-C header sniff, no shebang |
+| 01. Detection & parsing | full | `.c`/`.h` (+ `.sqc`/`.pgc` embedded SQL) with content and sibling `.h` disambiguation; export/calling-convention macro rewrite; no Obj-C header sniff, no shebang |
 | 02. Callables extracted | partial | functions, K&R, prototypes, fn-macros, macro-generated fns; function-defining macros (`PHP_METHOD`, `ZTEST`) name their function; no visibility or `__attribute__`s; flat QNs; mismatched prototypes duplicate |
 | 03. Call-site forms | partial | bare, field/arrow, macro calls, registrar and general value refs (`c_values`), `EXEC SQL CALL`; drops `(*fp)()`, `f()()` |
 | 04. Imports & module resolution | partial | `#include` "…" and <…> closure to depth 8 with copy narrowing; no packages/heads refusal; fallback needs a resolvable include |

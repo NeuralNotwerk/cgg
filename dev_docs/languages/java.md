@@ -76,7 +76,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
   - Integration test `shaped_java_receivers_resolve_as_their_typed_form` (crates/cgg/tests/resolve.rs).
 - **Constructor call** `new Foo(a, b)` records a RefRecord named after the type text, with arity (java.rs:172-188).
   - Works for non-generic types. Fixture f1: `Main.main -> Service.Service` high.
-  - **Bug/gap**: the type text is used verbatim, so `new Box<String>()`, `new Box<>()` and `new p.Box<String>("x")` are named `Box<String>`, `Box<>` and `p.Box<String>`. They never match the constructor and fall into the external bucket. Fixture f7: three `<external>::Box<…>` exit nodes and no constructor edges. Still reproduced on 0.13.3 (`<scratch>/lang-docs/java/f1`: external records named `Box<String>` and `Box<>`).
+  - `new Box<String>()` and `new Box<>()` reach `Box`'s constructor after 0.21.0.
 - **Explicit constructor invocation** `this(…)` / `super(…)` (WS21): recorded by the `explicit_constructor_invocation` arm (`record_constructor_delegation`, java.rs:156, 234) with receiver `super` or the class's own name and `not_def` on the calling constructor, and resolved through the base chain or to a sibling constructor, never the one it is written in. A base outside the tree is `super-base-out-of-graph`. 0.13.3 fixture `<scratch>/lang-docs/java/f1`: `Box() { this(null); }` → `q.Box.Box@4` high; `Sub() { super("x"); }` → `q.Box.Box@4` high cross-file.
 - **Explicit type arguments** `this.<String>generic("g")`: recorded under the bare name, because the grammar's `name` field excludes the type arguments. Fixture f1: `Main.go -> Main.generic` high.
 - **Method references** `this::m`, `Type::m`, `h::c`, `super::m` and `Type::new`:
@@ -129,9 +129,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
   - Fixture f1: `void go(Service p, …) { p.run(); }` was high.
 - **Explicitly typed locals** `Service s = …;` and `Gen<String> one = …;` (outer type) are recorded as `LocalType` with `scope_byte` = the declaration (java.rs:443-479). Fixture f4: `Gen<String> one = gens.get(0); one.map(null)` was high.
 - **`var x = new Foo()`** is typed from the construction (java.rs:481-494).
-- **File-wide locals, last write wins**: Java is not in the "look up in the calling function first" set (C#/Kotlin only, per CLAUDE.md).
-  - Fixture f5: `one() { A x = new A(); x.go(); }` and `two() { B x = new B(); x.go(); }` led `one`'s `x.go()` to bind **`p.B.go`** (wrong edge, medium). Still reproduced on 0.13.3 (`<scratch>/lang-docs/java/f1`: `one`'s `x.work()` → `q.Other.work` medium).
-  - Confidence is downgraded when the declaration is not in scope. Test `java_declared_receiver_through_import_is_high_file_wide_guess_is_medium` (crates/cgg/tests/resolve.rs).
+- **Locals are read per method** after 0.21.0.
 - **Return types** (WS23, supported since 0.11.1). Java is in `TYPE_FIRST_RETURN_LANGS` (type_hints.rs:4539): the declared type in front of the name (`public static Tool make()`) types a bare-call receiver (`make().work()`) and a local assigned from a bare call (`var t = make()`), looked up where that declaration is in scope. The type is the one every definition of the name declares (the calling file's own first; never a name the file imports); `void`, `Object`, `CompletableFuture`/`CompletionStage`/`Future` (`AWAITABLE_TYPES`, stdlib.rs:658) and one-letter types type nothing, and the receiver-name heuristic does not run for Java. 0.13.3 fixture `<scratch>/lang-docs/java/f1`: `var t = makeTool(); t.work()` and `makeTool().work()` → `q.Tool.work` high, where 0.11.0 fanned both out over `q.Tool.work` and `q.Other.work`.
 - **Field types** (0.15.1): `field_declaration` is read like a local, so `tool.work()` binds the field's class (high) when that class declares `work`; a field whose class lacks the member keeps the untyped reading. `this.tool.work()` still fans out (0.15.1 fixture: `zq.m()` → `A.m` high; `this.zq.m()` → `A.m` + `B.m` medium). On 0.13.3 both forms fanned out.
 - **Assignment from a typed local** `Tool local = tool;` is typed by its declaration. Fixture f4: `local.work()` was high.
@@ -141,7 +139,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
   - Catch parameters: fixture f4 `e.printStackTrace()` went to the external bucket.
   - Try-with-resources resources `try (Gen<String> r = make())`: fixture f4 `r.map` went external.
   - Array elements: `arr[0].map` went external.
-  - Pattern variables (`o instanceof Foo f`, record patterns): no plugin code; 0.13.3 `o instanceof Tool tt` then `tt.work()` fans out by name at medium (`<scratch>/lang-docs/java/f1`).
+  - Pattern variables (`o instanceof Foo f`), `catch` and `try` variables are typed after 0.21.0.
   - Lambda parameters: `closure_types.rs` covers Dart, C# and Scala only.
 - **Nullability/wrappers** (`declared_type`): Java has no `MAYBE_TYPE_WRAPPERS` entry. `Optional<Foo>` stays the container `Optional<Foo>` (annotation.rs:230 test; stdlib.rs:100-123 comment "Java's `Optional<T>`" is deliberately absent). `@Nullable` annotations on parameters are stripped.
 - **Implicit receivers / weak receiver types**: `implicit_receiver` is Kotlin only; `weak_receiver_type` is set by type propagation for out-of-scope or guessed types (any language), never by java.rs.
@@ -169,9 +167,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
 
 ## 07. Scoping & shadowing
 
-- **`FileFacts::locals`: not supported**. `locals::collect` has no Java arm. So:
-  - There is no `shadowed-by-local` refusal for Java.
-  - No receiver is recognised as a local rather than an import head. heads.rs only checks `locals.shadows_receiver_head`, which is empty for Java. A local variable named like an imported class would read as the class (unverified by fixture).
+- **`FileFacts::locals`**: `JAVA_SPEC` (`locals.rs`) records parameters and locals.
 - **Lexical narrowing of nested definitions**: Java is not in the list. Java has no nested functions, so this is mostly not applicable. Local and anonymous classes are flattened into the enclosing class's scope (section 02).
 - **Positional shadowing**: not applicable.
 - **Conditional definitions**: not applicable. Java has none.
@@ -180,7 +176,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
 ## 08. Macros, preprocessor & codegen
 
 - Not applicable: Java has no macros or preprocessor. No `macro:<name>` tagging and no `name_mentions` are recorded (java.rs never writes `name_mentions`).
-- **Generics** are not expanded. Generic arguments are stripped from parameter and local types (outer type kept). They are **not** stripped from `new` constructions (section 03 bug).
+- **Generics** are not expanded. Generic arguments are stripped from parameter and local types and, after 0.21.0, from `new` constructions (outer type kept).
 - **Lombok and records** (0.15.0): `@Getter`/`@Setter`/`@Data`/`@Value`/`@Builder`/… members (defaults from `lombok.config`, `@Delegate` expanded) and record accessors/constructors are `derive:`-tagged synthetic targets (`java_lombok.rs`). Dagger/AutoValue/MapStruct output and protoc stubs remain invisible.
 
 ## 09. FFI & cross-language links

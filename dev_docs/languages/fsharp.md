@@ -131,7 +131,6 @@ Not supported or partial:
 - **Pipelines and composition are not call edges**: `1 |> zed`, `zed >> zed` record `zed` only as a value reference, so the default graph (without `--reference-edges`) has no edge for them (0.13.3 n1: `1 |> helper` → no `direct` edge).
 - **User-defined operator calls**: `3 |>> helper` → nothing. Fixture f1.
 - **Constructor calls** `Service("a")` bind the type's constructors; with no arity narrowing (F# is not in `OVERLOAD_ARITY_LANGS`) both `Service.Service` nodes are reached at `medium` (0.13.3 n1).
-- **Duplicate sites for curried applications.** In `printfn "%d" x`, each nested `application_expression` records its own site at the same byte (re-confirmed 0.13.3 n4: two `printfn` external records at byte 301).
 - **Registrar arguments**: not captured. The plugin never calls `registrar::*` (grep), and no F# rule declares registrars.
 - **Arity**: never recorded (`RefRecord::arity` is not set).
 
@@ -378,7 +377,7 @@ Found with fixtures:
 | --- | --- | --- |
 | 01. Detection & parsing | partial | `.fs/.fsi/.fsx` by extension; no shebang; `.fsi` uses the implementation grammar and yields a false `val` site |
 | 02. Callables extracted | partial | every `let`/`and` function and class member, constructors; module paths in QNs; no operators, active patterns, abstract slots, auto-properties; record/union/extension members owner-less |
-| 03. Call-site forms | partial | bare, dotted (any depth), type-applied and operator-folded applications; value refs under `--reference-edges`; pipelines are values not calls; no chains or arity; duplicate curried sites |
+| 03. Call-site forms | partial | bare, dotted (any depth), type-applied and operator-folded applications; value refs under `--reference-edges`; pipelines are values not calls; no chains or arity |
 | 04. Imports & module resolution | partial | module-qualified calls via `resolve_fsharp` (high); module abbreviations (single-segment targets only); packages recorded; bare calls after `open` still by name |
 | 05. Type inference & receiver typing | minimal | first parenthesised parameter annotations only; no locals, return types, curried params, lambdas or casts |
 | 06. Inheritance, dispatch & overloading | minimal | same-QN overload sets bind at medium; `inherit` (generic too) and `interface I with` recorded as bases, `inherit` reaches the base constructor; cross-file `base.` fans to siblings, not in INHERITANCE_LANGS or arity langs |

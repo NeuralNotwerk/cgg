@@ -362,7 +362,7 @@ Ten rules have `language: "dart"` (`crates/cgg-core/src/frameworks/rules.rs` at 
 
 `medium` is produced by:
 
-- by-name fan-out on untyped receivers (local receivers, even annotated ones; f10; a typed local `final Svc t = Svc(); t.run()` still fans out at medium on 0.15.1);
+- by-name fan-out on untyped receivers (loop variables, and a local built by a named constructor with a body);
 - several namespaces providing a name (libscope.rs:699-702, 750-753: `certain: false`);
 - extension calls (f1 L64).
 

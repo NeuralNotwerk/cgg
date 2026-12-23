@@ -71,8 +71,6 @@ Fixtures are under `<scratch>/parity/nix/`, as directories f1 … f4. Each was r
 
 - **Bare application** `f 42` is a `RefRecord` with `name=f` and an empty receiver (nix.rs:165-171, 207-213). Unit test `apply_is_a_call`; f2 `greet x` → `main -> greet` high.
 - **Curried application** `add 1 2`: `record_call` walks left through nested `apply_expression`s to the callee (nix.rs:155-163).
-  - The walker then also descends into the inner `apply_expression` and records the same callee **again**, at the same `site_byte`.
-  - The audit shows the duplicates: f1 line 14 `add` ×2, f3 `lib.mkIf` ×2, `builtins.map` ×2. Edges are deduplicated: f2 `main -> add` is one edge.
 - **Select (path) application** `helpers.double 3`: the name is the text after the last `.` and the receiver is the prefix (`helpers`, `pkgs.lib`, `attrs.nested`) (nix.rs:172-180). Evidence: f1 audit receiver hints.
 - **Parenthesised / computed callee** is **not recorded**, because the callee kind is neither variable nor select (nix.rs:181). Examples:
   - `(x: x) 1` (f1 r9, f2 `e`);
@@ -259,7 +257,7 @@ Three rules name `nix`: the gap-only `nix` rule, `flake-parts` (Lifecycle) and `
 | --- | --- | --- |
 | 01 Detection & parsing | partial | `.nix` only; no shebang or content detection (`nix-shell` scripts skipped); error-recovered trees extracted |
 | 02 Callables extracted | partial | only function-valued bindings; file-level module/package lambdas and anonymous lambdas are not nodes; names flat except attribute-set nesting (0.14.0) |
-| 03 Call-site forms | partial | bare and select applications; curried calls are duplicated; parenthesised callees, pipes and value refs are dropped |
+| 03 Call-site forms | partial | bare and select applications; parenthesised callees, pipes and value refs are dropped |
 | 04 Imports & module resolution | minimal | `import path` gives file-relative include defs; no alias↔receiver link, no `default.nix`, no `inherit`/`with`/`callPackage` |
 | 05 Type inference & receiver typing | none | receiver is a textual hint only and is ignored intra-file |
 | 06 Inheritance, dispatch & overloading | n/a | no classes; overlays and fixpoints not modelled; not in INHERITANCE or OVERLOAD lists |

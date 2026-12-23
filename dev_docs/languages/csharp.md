@@ -73,7 +73,7 @@ Qualified names join the scope stack with `.`. The stack holds every enclosing b
   - Fixture f1: `Acme.Lib.Svc.Run`, `Acme.Lib.Repo.Create`.
 - **Local functions** (`local_function_statement`) become `InherentMethod`. Their QN uses the enclosing **type**, not the enclosing method.
   - Fixture f1: `void Local() { int Inner(int q) => q; }` gave `Acme.Lib.Svc.Inner`, not `…Local.Inner`.
-  - Local functions inside top-level statements have no owner. Fixture f7: `TopHelper`, `Inner`.
+  - Local functions inside top-level statements have no owner; the statements themselves are `Program.<Main>` after 0.21.0.
 - **Constructors** (`constructor_declaration`) become `DefVariant::Constructor` with QN `Ns.Type.Type` (csharp.rs:214-218).
   - Static constructors `static Svc()` are extracted as constructors too (Private visibility). Fixture f1: three `Acme.Lib.Svc.Svc` nodes (L13, L14, L15).
   - Test: `constructor_and_destructor_variants` (csharp.rs:1319).
@@ -224,11 +224,8 @@ All call sites come from `invocation_expression` (csharp.rs:267-286, `ref_from_i
   - **Generic parameters type as the generic**: `List<Square> sq` is `List`, so `sq.First()` goes to stdlib.
 - **Return types** (WS23, supported since 0.11.1). C# is in `TYPE_FIRST_RETURN_LANGS` (type_hints.rs:4539): the type in front of the name types a bare-call receiver (`Make().M()`) and a `var` local assigned from a bare call, when every definition of the name agrees and the name is not imported. `void`, `Object`, one-letter types and `Task`/`ValueTask`/`IAsyncEnumerable` (`AWAITABLE_TYPES`, stdlib.rs:653) type nothing (test `ret("csharp", "[HttpGet] public async Task<Tool> MakeAsync()")`, type_hints.rs:4773). A receiver written as a member call (`s.MakeRepo()`) is not covered: fixture f1 `var r = s.MakeRepo(); r.Save()` bound by name, medium (not re-checked).
 - **Fields are typed** (0.14.0): `field_declaration` types are recorded with the locals, so a field's declared type types `_f.M()` (looked up after any same-named local of the calling function). 0.15.1 audit fixtures: `_zq.M()` gives `A.M` high; `_repo.Find()` gives `Repo.Find` high beside a competing `Other.Find`.
-  - `this._f.M()` and properties (`Prop.M()`) are not typed: `Prop.M()` stays unresolved (2) and `this.Zp.M()` fans out (0.15.1 audit fixture).
-  - On 0.13.3 and earlier, `_repo.Save()` (fixture f1) and `_field.Inst()` (f3) were unresolved, and `this._field.Inst()` fanned out to `Alpha.Util.Inst` + `Beta.Util.Inst` medium.
-- **Pattern, `out`, `foreach`, `catch` and deconstruction bindings are NOT typed**. `closure_types.rs` records C# typed patterns? No: only `lambda_expression` (closure_types.rs:38-50, 122-130).
-  - Fixture f1: `foreach (Svc each in …) each.Run()` and `o is Svc pat; pat.Run()` were unresolved (2 candidates). On 0.13.3 both shapes fan out by name at medium (`<scratch>/lang-docs/csharp/f1`): the locals table now knows the binding, but not its type.
-  - Fixture f3: `o is Circle cc`, `out Square outSq` and `var (a, b) = (new Circle(), 1)` fanned out medium.
+  - `this._f.M()` and properties (`Prop.M()`) are typed after 0.21.0.
+- **`is` patterns, typed `foreach`, `out` and `catch` bindings are typed** after 0.21.0. Deconstruction (`var (a, b) = …`) is not: it fans out at medium.
 - **Typed lambda parameters** `(Foo x) => x.Run()` are recorded by span in `FileFacts::scoped_types` and win over other bindings (closure_types.rs:38-50; test `csharp_typed_lambda_parameters_are_scoped_to_the_lambda`, closure_types.rs:318).
 - **Untyped lambda parameters passed to a bare call** (`settle_closure_args`):
   - They are typed from the callee's declared `Action<T>`/`Func<T,R>` parameter, through `CALLBACK_TYPE_CONSTRUCTORS` `("csharp","Action",false)` and `("csharp","Func",true)` (stdlib.rs:728; tests at type_hints.rs:3849, 3875).
@@ -257,7 +254,7 @@ All call sites come from `invocation_expression` (csharp.rs:267-286, `ref_from_i
   - Base and interface members link to same-named overrides at `low` with `Via::Dynamic` (`dispatch:inheritance`). This also runs under `--dead-code`.
   - Static members and C# accessors never override (dispatch.rs:411-520; test `static_members_and_csharp_accessors_do_not_override`, dispatch.rs:920). Note that the static check depends on `StaticMethod`, which C# never emits (section 02).
   - Fixture f3 `--dynamic-dispatch`: `Shape.Draw -> Circle.Draw/Square.Draw` and `IThing.Act -> T1.Act/T2.Act`, all low.
-  - Since 0.16.1 a base is resolved by namespace (`class_scope.rs`, dotted space: enclosing type, `using`s, the file's namespace, a file-scoped `namespace A;` read separately because it does not prefix QNs (gap 12), full names; the bare name only when nothing places it), and a pair whose parameter counts cannot meet is dropped (`ARITY_OVERRIDE_LANGS`). Fixture `docs-fx/c/csharp/inh` (0.17.0): `Shape.Draw -> Circle.Draw` in file-scoped `namespace A;` only, none from `B.Shape.Draw`; `Size(int x)` and `Size(int x, int y)` give no edge.
+  - Since 0.16.1 a base is resolved by namespace (`class_scope.rs`, dotted space: enclosing type, `using`s, the file's namespace, a file-scoped `namespace A;` read separately because it does not prefix QNs, full names; the bare name only when nothing places it), and a pair whose parameter counts cannot meet is dropped (`ARITY_OVERRIDE_LANGS`). Fixture `docs-fx/c/csharp/inh` (0.17.0): `Shape.Draw -> Circle.Draw` in file-scoped `namespace A;` only, none from `B.Shape.Draw`; `Size(int x)` and `Size(int x, int y)` give no edge.
   - Without either flag there are no dispatch edges (fixture f3 plain: 0).
 - **Extension methods (step 4d)** (cross_file.rs:7959-7990, `csharp_extension_target` 4001):
   - For `x.M()` on an uppercase or typed receiver that neither `T` nor its bases declare, a static `M(this U …)` is accepted when `U` is `T`, a base of `T`, or a type parameter of `M`.
@@ -526,8 +523,8 @@ Each item below has evidence above.
 13. **No static/instance distinction**: no `StaticMethod` variant, so the "static members never override" rule in dispatch.rs:416 never fires for C#.
 14. **`[LibraryImport]` is not FFI, and P/Invoke never links to an in-tree C body** (`classify_ffi`, ffi.rs:869-903; fixture f6).
 15. **`dynuse` misses `Assembly.Load` and `Expression.Call`** (`InvokeMember`/`GetField` are screened since 0.11.1; `Assembly.Load` appears only in the `--externals` `LIBRARY_LOAD_APIS`).
-17. **No .NET project model**: no `.csproj` `RootNamespace` or project references (its `<Using>` items and `ImplicitUsings` are read: `cgg_lang::cs_project`).
-18. Rule gaps listed by `gap_for`: `blazor` (routes), `azure-functions` (trigger kinds), `wcf`, `xunit` (fixtures/constructors), `nunit` (`ValueSource`, `SetUpFixture`), `aws-lambda` (handlers named only in JSON outside SAM/CloudFormation), `gcp-functions`, `csharp-runtime`, `hangfire`, `maui`, `wpf-winforms`, `godot-signal` (other scenes), `avalonia-xaml`.
+16. **No .NET project model**: no `.csproj` `RootNamespace` or project references (its `<Using>` items and `ImplicitUsings` are read: `cgg_lang::cs_project`).
+17. Rule gaps listed by `gap_for`: `blazor` (routes), `azure-functions` (trigger kinds), `wcf`, `xunit` (fixtures/constructors), `nunit` (`ValueSource`, `SetUpFixture`), `aws-lambda` (handlers named only in JSON outside SAM/CloudFormation), `gcp-functions`, `csharp-runtime`, `hangfire`, `maui`, `wpf-winforms`, `godot-signal` (other scenes), `avalonia-xaml`.
 
 ## Summary scorecard
 

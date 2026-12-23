@@ -73,7 +73,7 @@ Fixtures cited below live under `<scratch>/parity/cpp/` (f1 … f14). Each was r
 
 **Not supported:**
 
-- **CUDA files are not detected.** `.cu` and `.cuh` are not detected. In fixture f8, `cu/k.cu` was skipped as `unknown-extension`. This holds even though the `cuda` framework rule exists, and a frameworks unit test builds facts for `k.cu` (frameworks/mod.rs:3096). In practice CUDA kernels are only seen in `.cpp`/`.cc`/`.h` files.
+- **CUDA files** `.cu` and `.cuh` are read as C++ (since 0.18.0).
 - **Template/inline includes and other C++ extensions are not detected:** `.inl`, `.tpp`, `.ipp`, `.ino` (Arduino) and `.c++`. In fixture f11 all four test files were skipped as `unknown-extension`. A grep of crates/ for these extensions finds none.
 - **`.mm` (Objective-C++)** belongs to the objc plugin (objc.rs:15-17), not cpp.
 - **No preprocessor evaluation.** Every `#if`/`#ifdef` branch is parsed:
@@ -181,7 +181,7 @@ Its `base_types` are the enclosing class's bases (cpp.rs:340-355). `visibility` 
 - **Calling through a function-pointer variable** (`f()`, `fn()`, `lam()`) is `shadowed-by-local` when the name is a parameter or local (§07); otherwise it goes to `external`.
 - **Data-member initializers** (`n_(0)`) are not calls and leave no record. (Base and delegating initializers are calls since WS21; see Supported.)
 - **`std::make_unique<T>()`/`make_shared<T>()`** go to the stdlib bucket only, with no constructor edge (fixtures f2 and f4).
-- **CUDA launches** `k<<<a,b>>>(…)` parse as comparisons and produce no edge. This is why `__global__` is a root (cpp.rs:2706-2718; rules.rs).
+- **CUDA launches** `k<<<a,b>>>(…)` link the launching function to the kernel (`dispatch`, below `high`).
 - **Paren-less calls** do not exist in C++.
 
 ## 04. Imports & module resolution
@@ -343,7 +343,7 @@ Rules with `language: "cpp"` (27 since 0.14.0). Matching is per exact language, 
 | `gtest` | Test | true | detect `gtest`, `gmock`, `gtest/gtest.h`, `gmock/gmock.h`; methods `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `TYPED_TEST_P` (exact case) | fixture `lang-docs/cpp/f2`: `<framework-entry>::test::gtest → TEST`, `→ TEST_F` |
 | `gtest-fixture` | Test | true | same detect; `SetUp`/`TearDown` and suite hooks of a class deriving from `testing::Test`/`TestWithParam` (`::testing::Test` read as `testing::Test`) | fixture `lang-docs/cpp/f2`: `<framework-entry>::test::gtest-fixture → Fix::SetUp` |
 | `libfuzzer` | Test | true | a file defining `LLVMFuzzerTestOneInput` or its optional hooks (no detect inputs) | rules.rs |
-| `cpp-test-macros` | Test | true | detect doctest/Catch2 headers; **no matchers**. Bodies are callables `<MACRO>_at_<line>` since 0.14.0, but no entry is minted (gap text) | fixture (0.15.1): `TEST_CASE_at_9 → under_test` high, `TEST_CASE_at_9` a medium finding |
+| `cpp-test-macros` | Test | true | detect doctest/Catch2 headers; attributes `TEST_CASE` and its forms; registrars `METHOD_AS_TEST_CASE`, `REGISTER_TEST_CASE` | `<framework-entry>::test::cpp-test-macros → TEST_CASE_at_3` |
 | `cpp-runtime` | Lifecycle | false | detect `signal.h csignal stdlib.h cstdlib pthread.h setjmp.h stdio.h`; **no matchers**. A disclosure rule that points at `cpp-callbacks` and lists uncovered shapes | fixture f8 `seen_no_rules: cpp-runtime` |
 | `cpp-callbacks` | Lifecycle | false (root marks only) | `detect_calls` and registrars `signal atexit at_quick_exit on_exit pthread_create pthread_once pthread_key_create qsort bsearch call_once`; only identifier arguments that name in-tree functions | fixture f8: `on_sig`, `on_exit_hook`, `thread_main`, `cmp` and `once_fn` are rooted as `framework-callback` with rule `cpp-callbacks:registrar` (5 root marks) |
 | `qt-widgets` | Lifecycle | false | base `QWidget`/`QObject`/… with methods `on_*` (auto-connected slots), `*Event` and model overrides | fixture (0.15.1): `Win::paintEvent`, `Win::on_button_clicked` rooted `qt-widgets:base-type` |
@@ -391,7 +391,7 @@ Rules with `language: "cpp"` (27 since 0.14.0). Matching is per exact language, 
 **Not supported:**
 
 - **gtest test names.** `TEST`/`TEST_F` bodies are still callables named after the macro, so all tests of one macro share a QN.
-- **Catch2/doctest.** Bodies are callables `TEST_CASE_at_<line>` since 0.14.0, so their calls are edges, but no rule enters them: the bodies themselves are medium findings (fixture (0.15.1) `TEST_CASE_at_9`).
+- **Catch2/doctest.** Bodies are callables `TEST_CASE_at_<line>`, entered by `cpp-test-macros`.
 - **Boost.Test cases** are named after the macro (`BOOST_AUTO_TEST_CASE`), like gtest.
 - **No rule** for Google Benchmark (`BENCHMARK(fn)`) or CppUnit.
 - **No `test_defs` signal** (cpp.rs:36-43), so there is no `TestRole`. The dead-code capability table reports `test_tagging: none` (fixture f8 `capabilities`).
@@ -556,12 +556,11 @@ The CHANGELOG reports precision of 30/30 on sampled C++ high-promotion edges, an
   - every finding is capped at medium (no visibility);
   - `static` and anonymous-namespace functions are not treated as file-local;
 
-
 ## Summary scorecard
 
 | section | support | note |
 | --- | --- | --- |
-| 01 Detection & parsing | partial | 9 extensions (incl. `.sqC`/`.sqx`) plus `.h` content and sibling sniffing; export/calling-convention/class-body macro rewrite; `.cu`/`.cuh`/`.inl`/`.tpp`/`.ino` are not detected; no `#if` evaluation |
+| 01 Detection & parsing | partial | 9 extensions (incl. `.sqC`/`.sqx`) plus `.h` content and sibling sniffing; export/calling-convention/class-body macro rewrite; `.inl`/`.tpp`/`.ino` are not detected; no `#if` evaluation |
 | 02 Callables extracted | partial | functions, methods, ctors/dtors, operators, templates, out-of-line bodies and prototype unification are good; Catch2/doctest `TEST_CASE` bodies are callables; Unreal/Qt member macros are attributes; no lambdas or conversion operators; namespace functions have kind `method`; friends get the wrong owner |
 | 03 Call-site forms | partial | bare, qualified, template, arrow/dot, casts, `new`, base initializers, function values and member-pointer calls work; operators, call operator, constructions by declaration are missing; `::ns::f` is recorded but unbound |
 | 04 Imports & module resolution | partial | transitive `#include` closure, external-namespace refusal and namespace aliases (narrowing since 0.13.2) work; `using` declarations and directives apply in their scope |

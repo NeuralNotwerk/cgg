@@ -94,7 +94,7 @@ All shapes below were confirmed by fixture f1 (`shapes.ts`) unless another fixtu
 **Not supported / partial** (all from fixture f1 unless noted)
 
 - **Object-literal arrow properties** (`{ q: () => 1 }`) are not extracted.
-- **`namespace NS { export function inNs(){} }` and `module M {}`.** The members are extracted, but the namespace is not a scope, so the qn is `inNs`, not `NS.inNs`. Consequence in fixture f8: `NS.inNs()` is unresolved with `candidates-in-other-files` even though the definition is in the same file.
+- **`namespace NS { export function inNs(){} }`** gives `NS.inNs` after 0.21.0.
 - **Ambient declarations** (`declare function ambient(...)`, all of `.d.ts`), overload signatures and class method overload signatures (`method(): void;` in a class body) are not extracted (javascript.rs:214-223 accepts `method_signature` only inside `interface_body`).
 - **`enum`** produces nothing.
 - **Type aliases with method members** (`type T = { z(): void }`) are deliberately not extracted (test at typescript.rs:318-319).
@@ -187,7 +187,7 @@ Calls are recorded by `record_call` (javascript.rs:1911) for `call_expression` a
 - **A missing member of an in-tree module.** Fixture f9: `import * as lib from './svc'; lib.missing()` landed only in the audit's `external_calls` bucket with `no-candidate-in-file`. No `not-in-imported-module` record appeared in the graph's unresolved list. The cause was not traced (unverified).
 - **tsconfig `paths` targets** are read since 0.11.1 (0.15.1 fixture: `@app/core` binds `there` high through `paths`).
 - **Dynamic `import()`** creates no module binding (fixture f8).
-- **TypeScript `namespace`/`module` blocks and `declare module 'x'`** are not module scopes.
+- **`declare module 'x'`** is not a module scope.
 
 ## 05. Type inference & receiver typing
 
@@ -213,7 +213,7 @@ The JS walker records no `scoped_types`, `class_fields` or `classes`. Typing com
 **Not supported / partial**
 
 - **Annotated and `new`-initialised locals are typed** (supported since WS23). Fixture (0.13.3) f1: `const s: Service = makeService(); s.run()` and `const s2 = new Service(); s2.run()` both bind `Service.run` at high.
-- **Return-type-initialised locals** (`const s3 = makeService()`) and chained calls (`makeService().run()`) still fan out (fixture f1, 0.13.3: `Service.run` + `Other.run` at medium). TypeScript is not in `CALL_RESULT_LANGS`.
+- **Chained calls** (`makeService().run()`) fan out at medium. A local initialised from the call (`const s3 = makeService()`) is typed after 0.21.0.
 - **Class fields and parameter properties** (typed since 0.15.0, `JsWalker::record_this_fields`):
   - typed fields, constructor parameter properties, `new T()` field initializers and Angular `inject(T)` type `this.<field>` in each of the class's own methods (0.15.1 fixture: `this.zq.m()` and `this.zp.m()` → `A.m` high; `this.s.run()` with `s: Svc` imported → `Svc.run` high cross-file);
   - `Partial<T>`/`Readonly<T>`/`Pick<T,…>`/… fields read as `T` (`TS_MEMBER_PRESERVING_TYPES`; fields only: a `p: Partial<A>` parameter stays untyped);
@@ -266,7 +266,7 @@ The JS walker records no `scoped_types`, `class_fields` or `classes`. Typing com
 **Not supported / partial**
 
 - **A parameter does not shadow an imported name.**
-  - Fixture f10: `import { helper } from './a'; function p(helper: () => void) { helper(); }` produced `p -> helper` (the imported function) at **`high`**. This is a wrong edge that the shadowed-by-local rule should have prevented. Unverified why. CLAUDE.md states that locals and parameters shadow import names. Still reproduces in 0.13.3 (fixture f3: `p(other: () => void) { other(); }` → imported `other`, high) and in 0.15.1. A receiver through such a parameter (`there.run()` with `there: Svc2`) binds the parameter's type, not the import.
+  - A function-typed parameter shadows an import of its name after 0.21.0 (`shadowed-by-local`).
 - **Out-of-scope nested definitions.** Within one file, a lone nested function called from a function that does not enclose it is kept at `medium` (fixture f1, 0.13.3: `outer3 -> inner` medium). From another file it is never a bare-name candidate (`cross_file::nested_function_ids`, WS33). Lambda and arrow parameters are `LocalBinding::param` and shadow.
 - **No positional shadowing.** It is limited to OCaml, F# and Lua per CLAUDE.md.
 - **Block scoping inside one function is not modelled.** `blocks` covers statement blocks for locals only. Unverified for `let` redeclaration in sibling blocks.
@@ -444,7 +444,6 @@ dispatch: full, exports: none, test_tagging: none, max_confidence: medium
 
 **What is wrongly `high`**
 
-- A function-typed parameter not shadowing an imported function of its name in a bare call (fixture f10: `p -> helper` `high`; still at 0.15.1). A receiver through such a parameter (`function s(there: Svc2) { there.run() }`) binds the parameter's type correctly.
 - Fixed since 0.11.0: the lowercase-name heuristic is now `medium`, and unreachable-code edges are `medium` under `--dead-code`.
 
 **Mermaid.** Arrows with no `high` site get a leading `?` (fixture f9 mermaid output: `N4 -->|?2x| N0`).

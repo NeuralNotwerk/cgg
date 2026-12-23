@@ -53,7 +53,6 @@ Not supported or partial:
 - **Closures and arrow functions** are callables only when handed to a registrar verb (Laravel `Route::get('/x', function…)`, Pest `it('…', fn…)`): `handler_at_<line>`, routed by the call's leading string (php.rs `extract_inline_handlers`, since 0.14.0); `synthetic_kind` `closure` in `-t json` since 0.16.0 (fixture `docs-fx/d/php/route`). Fixture `matrix-audit/fx-m0104-C/php/web.php`: `Route::get('/x', function () { helper(); })` gives `handler_at_3`, `handler_at_3 -> helper` high, and `<framework-entry>::network::laravel::get("/x")`. Any other closure (`$fn = function…`, `array_map(fn…)`) is not a callable: its calls are attributed to the enclosing named callable (fixture p1: `User::run -> helper_fn`), or are `no-enclosing-callable` at top level.
 - **Anonymous classes** `new class { public function anon() {} }`: the methods are attributed to the *enclosing* class, because the scope is not pushed for a nameless class (php.rs:139-145). Fixture p2 yields the qn `Factory::anon`, which is the wrong owner (still so in 0.13.3, fixture `lang-docs/php/p1`: `User::anon`).
 - **Property hooks (PHP 8.4)**, **enum cases** and **class constants** are not callables. php.rs has no arm for them, and the fixture p1 enum case `Hearts` produced no node.
-- **Braced namespaces** `namespace A { … }` are mis-recorded (see §04). Callables are still extracted with their class-scoped qns, as fixture p4 shows.
 - **Namespace-qualified callable names**: two classes `App\A\User` and `App\B\User` both yield `User::m` qns. Only `PhpIndex` distinguishes them, by file.
 - **Overloads and clauses**: not applicable, because PHP has no overloading. Same-name re-declarations are handled as copies (§07).
 
@@ -100,7 +99,7 @@ Supported:
 
 Not supported or partial:
 
-- **Braced namespaces** `namespace A { … }`: `record_use` takes the *whole node text* (php.rs:384). When the block exceeds 400 bytes the record is dropped (php.rs:260-262). A shorter block becomes a garbage namespace, mis-expanded by the `{…}` group-use logic (php.rs:271-283). Either way the classes and functions in it are not under the right namespace. Fixture p4 (a large braced file): `\A\use_base(…)` and `Square::nope()` gave external only, and `use A\Sq as Square` + `new Square()` did not resolve. Fixture p5 `braced.php` (small block): `\C\cf()` → `<external>::\C\cf`, with no edge, while the semicolon form in the same run resolved `\A\use_base`.
+- **Braced namespaces** `namespace A { … }` scope their members like the semicolon form after 0.21.0.
 - **`FileFacts::packages`** is never written. The namespace lives only in `ImportRecord{kind:"package"}`, and php.rs never pushes `facts.packages`.
 - **`heads.rs` / `WorkspaceVocab`**: PHP is not handled there (heads.rs language arms: python, go, java/kotlin, …). External-module refusal for PHP comes only from `PhpIndex` (`Scoped::External`).
 - **`not-in-imported-module`**: never produced for PHP. `PhpIndex::resolve` returns only `Bound`, `External`, `Ambiguous` or `None` (libscope.rs:2304-2368).
@@ -123,7 +122,7 @@ Supported:
 
 Not supported:
 
-- **Local assignment typing** `$y = new Helper(); $y->help();` gives `<external>::$y::help` (fixture p1 L38; fixture p3 `$local`; fixture p14 `$o`). The plugin pushes no `local_types` (php.rs has no such call).
+- **Local assignment typing**: `$y = new Helper(); $y->help();` binds `Helper::help` after 0.21.0.
 - **Return-type propagation into locals and chains** `$x = Svc::make(); $x->uniqueM()` and `Svc::make()->uniqueM()` both give external (fixture p3 L11, L16).
 - **Docblock types** `/** @var Svc */`, `@param`, `@return`: not read (fixture p3 `$doc`). PHPStan/Psalm generics are not read either.
 - **`instanceof` narrowing, `assert($x instanceof Foo)`, and `static`/`self` return types for fluent chains**: not modelled.
@@ -163,7 +162,7 @@ Not supported or partial:
 - **Positional shadowing**: not applicable.
 - **Conditional definitions**: supported (php.rs:396-412, `DefRecord::conditional`). `PhpIndex::one_copy` prefers the single unconditional definition when the include chain does not decide, and that binding is never certain (libscope.rs:2192-2215; CHANGELOG.md:687-690). Fixture p10: `run2` (no require) gives `get_multi` (inc/cache.php, unconditional) at medium. Two unconditional copies (`dup` in two files) are refused: `candidates-in-other-files {candidates: 2}`.
 - **Scoped imports (0.17.1)**: in a file declaring several namespaces, a `use` is scoped from itself to the end of its namespace (a braced `namespace A { … }` body, or up to the next `namespace B;`: `php_use_scope`, php.rs), and `PhpIndex`'s `use` table is read by site; a class's bases are qualified at the class. Row `php` of `crates/cgg/tests/scoped_imports.rs`; fixtures `target/scratch/fx0171docs/sc/php` (statement form: `a` → `M\f`, `b` → `N\f`, high) and `target/scratch/fx0171docs/sc/php2` (braced form: `c` → `m.php`, `d` → `n.php`, high). A `require` inside a function still defines its functions globally. Through 0.17.0 PHP was listed in `SCOPED_IMPORTS_NA`.
-- **Namespace scoping** by byte position (`php_ns_at`, libscope.rs:2135) supports several semicolon-form namespaces in one file. Braced namespaces are broken (§04), though since 0.17.1 a `use` inside a small braced block is scoped to it (above).
+- **Namespace scoping** by byte position (`php_ns_at`, libscope.rs:2135) supports several semicolon-form namespaces in one file. Since 0.17.1 a `use` inside a small braced block is scoped to it (above).
 - **Owner disambiguation in a file**: `A::y()` and `$this->y()` with `A::y` and `B::y` in one file pick `A::y` (fixture p10). A unique name in another class is still bound (§06).
 
 ## 08. Macros, preprocessor & codegen
@@ -251,12 +250,12 @@ Gaps found:
 - **Signal coverage** (`--dead-code` table, fixture p2/p6): `php … class degraded, vis no, attrs yes, refs yes, disp yes`. The class is "degraded" because no PHP callable carries a visibility (caps.rs:160-170). `refs` is backed by the WS26 callable-argument references (§03); `disp` shows "yes" because the plugin *declares* `impls` (php.rs:21-29), not because `trait_impl_target` exists.
 - **Visibility**: never extracted (php.rs:239), so every finding carries `language-lacks-visibility`, which caps it at medium (deadcode.rs:324; evidence.rs:320). With the default `--dead-code-confidence high`, PHP reports nothing (fixture p2: every finding was in the `medium` band). `private` methods are not treated as file/class-local and `public` ones are not exported roots (fixture p2 `UserController::deadPrivate` is medium, like `unusedAction`).
 - **Roots**: `toplevel:invocation`, where a call in file-level script code roots its callee (roots.rs:552-610). Fixture p6: `script_fn` in a shebang script and `render_item` in a `.phtml` template are live. Other roots are framework entries (§10), test roots (§11), and `UNIVERSAL_ENTRY` `main` (roots.rs:20).
-- **Dunder lifecycle** (constructors aside, which constructions now reach, §03): PHP is in `DUNDER_LANGS` (roots.rs:218), but `is_dunder` requires a trailing `__` (roots.rs:967-969), so PHP magic methods (`__construct`, `__destruct`, `__invoke`, `__call`, `__callStatic`, `__get`, `__toString`) are never rooted. PHP has no `LIFECYCLE` entry (roots.rs:100). Fixture p2 reports `Ctor::__construct`, `Ctor::__destruct`, `Factory::__call` and `Factory::__callStatic` unreferenced, and fixture p8 reports `Plug::__construct`. `CONVENTIONAL_METHODS` (roots.rs:220) holds no PHP names.
+- **Magic methods** (`__destruct`, `__call`, `__get`, `__toString`, …) are roots after 0.21.0.
 - **`implements-external-contract`**: since 0.11.1 (WS20) PHP 8.3 `#[\Override]` is read through `override_marker_text` (test at `crates/cgg-resolve/src/deadcode/mod.rs:2476`). fixture `lang-docs/php/p2` (0.13.3): `Impl::handle` (`#[\Override]`, implements the external `Vendor\Ext\Contract`) carries `implements-external-contract`; the unmarked `Impl::unused` does not. Both are medium, as every PHP finding is.
 - **Reflection doubt** (§15): `method_exists($this, 'reflected')` adds `name-collides-with-screened-site:reflection` (fixture p2 `Factory::reflected`).
 - **Unresolved-name doubt**: `name-matches-unresolved-site` drops a finding to low (fixture p2 `Factory::anon`, called via untyped `$o->anon()`).
 - **Inheritance fan-out under `--dead-code`**: overrides of in-tree declarations are reached (dispatch.rs:142-157; bases resolved by namespace since 0.16.1, §06).
-- Not supported: visibility-scoped reasoning, a magic-method lifecycle (`__destruct`, `__call`, `__toString`, …; fixture `lang-docs/php/p3` reports `Ctor::__destruct`), `__invoke`-as-callable roots, autoload/class-string roots (`$container->get(Foo::class)`), and hooks named by string in config (Drupal, Magento, Laravel `$listen`).
+- Not supported: visibility-scoped reasoning, autoload/class-string roots (`$container->get(Foo::class)`), and hooks named by string in config (Drupal, Magento, Laravel `$listen`).
 
 ## 13. Builtins & stdlib tables
 

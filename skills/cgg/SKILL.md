@@ -8,9 +8,9 @@ description: Use the `cgg` call-graph CLI to map function-level call relationshi
 `cgg` is an offline, language-agnostic CLI that turns source code into
 a mermaid call graph in milliseconds. A typical library or service
 finishes in a second or two (cgg's own `crates/`: about 440 files
-analyzed, ~2.5 s on a busy machine); a large application takes a few seconds (NetBox:
-1,713 analyzed files, ~4.3 s). A really big tree — the Flutter SDK, say
-— runs for many minutes, so scope with a path argument rather than
+analyzed, ~2.5 s on a busy machine); a large application takes a few
+seconds (NetBox: 1,713 analyzed files, ~4.3 s). A really big tree — the
+Flutter SDK, say — runs for many minutes, so scope with a path argument rather than
 pointing it at a monorepo root. Output is plain text designed for
 direct injection into a prompt, so use it to reason about call
 relationships *before* you edit.
@@ -179,9 +179,9 @@ cgg --from-graph /tmp/graph.json --filter 'submit' -n 2
 
 Parsing dominates the wall clock and there is no cache, so a saved
 `-t json` graph is how you ask five questions for the price of one.
-A replay skips the parsing. `--filter`,
-`-n`, `--exclude-*` and `--rollup` all apply to the loaded document
-and give byte-identical output to running them against the tree.
+A replay skips the parsing. `--filter`, `-n`, `--exclude-*` and
+`--rollup` all apply to the loaded document and give byte-identical
+output to running them against the tree.
 
 Two things it cannot do, both of which cgg tells you rather than
 leaving you to find out: a saved graph is the *post-query* graph, so
@@ -673,9 +673,9 @@ silently guessing.
 ## Performance and limits
 
 - Most projects finish in a second or two (cgg's own `crates/`: about
-  440 files analyzed, ~2.5 s on a busy machine); a large application takes a few seconds
-  (NetBox: 2,757 files discovered, 1,713 analyzed, ~4.3 s). Don't
-  pre-optimize; just run it. On a very large tree, narrow the *path*
+  440 files analyzed, ~2.5 s on a busy machine); a large application
+  takes a few seconds (NetBox: 2,757 files discovered, 1,713 analyzed,
+  ~4.3 s). Don't pre-optimize; just run it. On a very large tree, narrow the *path*
   you point it at — that is the only lever that matters, and
   `--filter` is not it (filtering happens after the whole tree is
   parsed and resolved).

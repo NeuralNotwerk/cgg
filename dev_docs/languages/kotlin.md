@@ -143,8 +143,8 @@ Supported shapes:
 
 Not supported:
 
-- **Operator calls by syntax**: `a + b` (`plus`), `o()` (`invoke`), `o[1]` (`get`), destructuring `val (a) = o` (`component1`), `in` (`contains`), `by` delegates (`getValue`). None is a call site. Fixture f8: no edges to `Op.invoke`, `Op.get`, `Op.component1` or `Op.plus`. Fixture f1: `q + q` has no edge to `Square.plus`. Still so in 0.13.3 (fixture `lang-docs/kotlin/f1`: `a + a; a()` give no edges).
-- **Infix function calls** `1 shl2 2` (an `infix_expression`, not a `call_expression`): not recorded. Fixture f8: no edge to `u.shl2`.
+- **Operator calls by syntax** are call sites after 0.21.0 when the left side is typed (resolver `operator`): `a + b`, `o[1]`, `o()`, `val (a) = o`, `in`, `by` delegates.
+- **Infix function calls** `1 shl2 2` are recorded after 0.21.0.
 - **Property reads through getters** (`o.p`) and extension properties (`"s".ext`): not calls (f8).
 - **Registrar arguments**: not captured. Since 0.15.1 a trailing lambda of a registrar verb (Ktor) is minted as a handler (§02); a `::handler` argument is a value reference (above); any other lambda passed to a framework is not a node.
 - **Calling a local lambda variable** `val target = { 1 }; target()`: refused as `shadowed-by-local` (f6 L12). That is correct, but the call yields no edge to the lambda body (no node).
@@ -180,8 +180,7 @@ Resolution:
 Not supported or partial:
 
 - **`not-in-imported-module`**: not applicable. `modules.rs` (`ModuleIndex`) has no Kotlin branch (grep finds no `kotlin` there).
-- **Import alias of an object member** `import u.Q.qf as aliased; aliased()`: **no edge**. Fixture f8: `aliased` is in the `(unattributed)` bucket.
-- **Import alias of an object** `import com.acme.util.Fmt as F; F.fmt()`: unresolved, `candidates-in-other-files` (fixture f1 L41). Both alias gaps remain in 0.13.3 (fixture `lang-docs/kotlin/f2`).
+- **Import aliases** of an object and of an object member bind after 0.21.0.
 - **Scoped imports** (0.16.1): not applicable; `SCOPED_IMPORTS_NA` in `crates/cgg/tests/scoped_imports.rs` gives "imports are file-level only".
 - **No manifest reading**: `build.gradle(.kts)`, `settings.gradle` and Android `AndroidManifest.xml` are not read. There is no `manifest.rs` use in kotlin.rs.
 - **No JVM cross-language linking**: `language_family` leaves the JVM family commented out (cgg-core/src/lang_family.rs:26). Kotlin → Java and Java → Kotlin calls in one tree produce **no edges**. Fixture f9:
@@ -399,7 +398,6 @@ Unresolved-doubt handling is generic: `no-unresolved-site-with-name` appears on 
 
 Not supported:
 
-- Operator functions (`plus`, `invoke`, `get`, `componentN`) are reported dead even when used by syntax (fixture f3: `d.MyAct.plus` reported while `a + a` is written in `main`).
 - `::ref` targets were reported dead in 0.11.0 (fixture f3 `byRef`); since WS26 a callable reference credits its target (§03).
 - `exports`: Kotlin has no export records. Public API is reflected only through visibility.
 

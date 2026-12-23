@@ -113,9 +113,8 @@ Supported shapes:
 
 Not supported, or partial:
 
-- **Aliased import** `import a.Lib2 as Aliased`: the plugin records the alias, but the JVM import arm keys `direct_imports` by the path's last segment and never reads `ImportRecord::alias`, so `Aliased.l2()` is `candidates-in-other-files` (f1 line 46).
-- **Wildcard import** `import c.*`: recorded as path `c` with no `*`, so the arm reads it as an import of a class `c` and never reaches its `*` branch. `Lib.ls()` fans out medium to both `a.Lib.ls` and `c.Lib.ls` (f4 line 7).
-- **Static wildcard** `import static a.Lib2.*`: the bare `l2()` binds medium by name (f4 line 8), not through the import.
+- **Aliased import** `import a.Lib2 as Aliased`: `Aliased.l2()` binds high after 0.21.0.
+- **Wildcard imports** `import c.*` and `import static a.Lib2.*` bind through the import after 0.21.0.
 - **Scoped imports** (0.16.1): not applicable; `SCOPED_IMPORTS_NA` in `crates/cgg/tests/scoped_imports.rs` gives "imports are file-level only".
 - **Groovy default imports** (`java.lang.*`, `java.util.*`, `groovy.lang.*`, …) are not modelled.
 - **No `FileFacts::packages`**: the package exists only as the qualified-name prefix.
@@ -135,7 +134,7 @@ Supported:
 
 Not supported, or partial:
 
-- **Typed and constructed locals** `Dog d1 = new Dog()`, `def d2 = new Dog()`, `var d3 = new Dog()`: not typed; `d1.speak()` fans out medium to `Dog.speak` and `Cat.speak` (f2 lines 13, 15, 17). With a single same-named method in the tree the site is refused as `candidates-in-other-files` instead (f3 line 5; Java does the same, f3j).
+- **Typed and constructed locals** `Dog d1 = new Dog()`, `def d2 = new Dog()`, `var d3 = new Dog()` are typed after 0.21.0.
 - **Typed fields** (0.15.1): `pet.speak()` and `this.pet.speak()` bind the field's class (high; audit fixture `fx/field/groovy`). At 0.14.1 they were a medium fan-out (f2 lines 21, 22).
 - **Typed closure parameters** `{ Dog d -> d.speak() }`: medium fan-out (f2 line 24); `closure_types.rs` has no groovy case.
 - **Implicit and delegate receivers** (`with {}`, `tap {}`, Gradle DSL, Spock blocks): none.

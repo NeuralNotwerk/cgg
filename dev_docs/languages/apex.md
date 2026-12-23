@@ -229,8 +229,7 @@ coverage lists every one, each entry edge `low`:
   overloads are entered by both `apex-async` and `apex-schedulable`: the
   rules match by name, not by parameter type.
 - Salesforce markup rules (`visualforce`, `aura`, `lwc`, `lwc-wire`)
-  are in §09; the `lwc` rule rows are `rules.rs` (JavaScript) and
-  `rules.rs` (TypeScript).
+  are in §09.
 - Benchmark: `apex-recipes` (`scripts/benchmark.sh:66`), app
   `app-npsp-apex` (`benchmark.sh:137`).
 

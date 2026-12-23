@@ -101,7 +101,7 @@ Supported:
 - **Nested / chained sends**: `[[Engine shared] start]` records both sites; the inner one types the outer receiver from its declared return type (`+ (Engine *)shared`, WS23, objc is in `TYPE_FIRST_RETURN_LANGS`). Fixture `lang-docs/objc/f1`: `[[Engine shared] start]` → `Engine::start` high, not `Motor::start`.
 - **`super` sends**: `[super run]` → receiver `super`.
   - With no in-graph candidate → `super-base-out-of-graph` (cross_file.rs:3124-3136). Fixture f1 `[super init]`; fixture f3 `[super viewDidLoad]`.
-  - With candidates, it is by-name fan-out, not a base-chain walk (fixture f2 `[super ping]` in `C : A` → `A::ping` **and** `B::ping`, both medium; re-checked 2026-11-25, `lang-docs/objc/f2`).
+  - With a base in the tree, it walks the base chain after 0.21.0.
 - **Multi-keyword sends** are recorded under the `method` field: the first keyword only (`[a setX:1 y:2]` → `setX`; fixture f2). This matches the truncated definition names, so they line up, but different selectors that share a first keyword collide.
 - **Plain C calls (WS22)**: `helper(x)`, `NSLog(…)` are recorded as the C plugin records them (`c::call_ref`); a call through a field (`self.block(x)`, `s->fp(x)`) is not recorded. Fixture `lang-docs/objc/f1` (2026-11-25): `helper(3)` → `helper` high; `NSLog` goes to the stdlib bucket. Fixture `lang-docs/objc/f2`: `c_side(1)` in a method binds `c_side` in `util.c` through `#import "util.h"`, high.
 - **Selectors and function values (WS26)**: under `--reference-edges` or `--dead-code`, `@selector(onNote:)` and `NSSelectorFromString(@"onNote:")` with a literal are value references named by the first keyword, receiver `cgg_core::OBJC_SELECTOR_RECEIVER`; they bind the method of that selector on every class declaring one (`high` for one, `medium` for several, refused over `--fanout-cap`). C function values in `.m`/`.mm` are read by `c_values` (ObjC methods are frames, their parameters bindings); a bare value is kept only when it names a C function, never a method, and a name the source continues with `::` or `(` is never a value. Fixture `lang-docs/objc/f1`: `selector:@selector(onNote:)` → `Service::onNote` and `CFDictionaryApplyFunction(nil, applier, nil)` → `applier`, both `via: reference`, high.
@@ -185,13 +185,13 @@ Not supported:
 
 ## 06. Inheritance, dispatch & overloading
 
-- **Base classes are not recorded.** `@interface C : A` produces no `ClassDecl` and no base record (objc.rs has no base handling). `bare_call_reaches` documents this: "Swift, Objective-C, whose plugins record no base types, so an inherited member cannot be told from an unrelated one" (cross_file.rs:4926-4928).
-- **Inherited `self` sends fail.** `[self run]` inside `Worker : Service`, where `run` is defined only in `Service` in another file → unresolved `candidates-in-other-files` (fixture f1 `main.m:13`). `resolve_via_bases` has nothing to walk.
-- **`super` sends**: by-name fan-out to every same-named method, or `super-base-out-of-graph` when there is none (§03). Fixture f2: `[super ping]` in `C::ping` → `A::ping` + `B::ping` (B is unrelated).
+- **Base classes** are read from `@interface C : A`, categories and protocols after 0.21.0 (`objc::interface_decls`).
+- **Inherited `self` sends** bind the base's method after 0.21.0.
+- **`super` sends** bind the base's method, or are `super-base-out-of-graph`.
 - **Protocol conformance** (`@interface G : NSObject <Greeter>`): not recorded.
   - There is no `trait_impl_target`, so `--dynamic-dispatch` adds no edges. Fixture f5 with `--dynamic-dispatch` shows the same edges as without.
   - Protocol method declarations are owner-less nodes tagged `abstract` (WS22), so the "drop abstract when a concrete candidate survives" narrowing removes them from a fan-out that also has a concrete `greet` (0.11.0 fixture f5 bound both; not re-run).
-- **`inheritance_fanout`**: objc is not in `INHERITANCE_LANGS` (dispatch.rs:110+).
+- **`inheritance_fanout`**: objc is in `INHERITANCE_LANGS` (dispatch.rs).
 - **`member_of_calling_class` / `overrides_below` / `nearest_class_copies`**: Java/C#/Ruby-only paths; objc is not included (cross_file.rs:4915-4941 doc).
 - **Categories / class extensions**: methods are merged into the class qn (`Service::extraThing`). That is correct ownership, but the category name is lost (fixture f1).
 - **Overloading**: Obj-C has no overloading by type. Selectors are the identity, and they are truncated, so distinct selectors with a shared first keyword collide and cannot be told apart (§02, fixture f2 `setX`). Not in `OVERLOAD_ARITY_LANGS`.
@@ -326,7 +326,7 @@ High is reachable through:
 
 Medium:
 
-- every by-name fan-out on an untyped variable, parameter, block parameter or `super` (fixtures f1, f2, f3);
+- every by-name fan-out on a variable, parameter or block parameter (declared types are not read; fixtures f1, f3);
 - cross-file sends to a variable even with a single candidate (fixture f1 `[s run]` → `Service::run` medium);
 - intra-file sends whose receiver only the lowercase heuristic typed (weak, `medium` since WS19; 0.15.1 fixture: `[a ping]` → `A::ping`, `[b ping]` → `B::ping`, both medium);
 - asm → objc FFI (medium);

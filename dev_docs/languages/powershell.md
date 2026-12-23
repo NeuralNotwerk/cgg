@@ -136,14 +136,14 @@ The plugin records two shapes: `command` (bare reference, no receiver; powershel
   - **Not transitive**: the transitive arm only follows kinds `include` / `system-include` (cross_file.rs:3883-3897). A dot-sourced file's own dot-sources are not followed.
   - **Forward-slash paths resolve**. f3: `. ./lib/helper.ps1` → `Main -> Get-Help2 high` and `Main -> Shared high` (lib copy only, although `other/dup.ps1` also defines `Shared`).
   - **Bare module names resolve**. f3: `Import-Module Mod` → `Mod/Mod.psm1` via the last-segment index. `Main2 -> Invoke-Mod high` and `Main2 -> Get-Private high`. The second is wrong in spirit, because `Get-Private` is not exported (see below).
-  - **Backslash (Windows) paths do not resolve on a POSIX host.** `.\lib\helper.ps1` is one path component, so no file matches (f2, f4/c.ps1). The calls then fall to step 1d (below): `Get-Help2` medium, and `Shared` fans to **both** copies. Backslash paths are the norm in PowerShell sources.
-  - `Import-Module .\Mod\Mod.psd1` (manifest path) has the same backslash problem, and the manifest's `RootModule` is never read (f2).
+  - **Backslash (Windows) paths** resolve on every host after 0.21.0.
+  - `Import-Module .\Mod\Mod.psd1`: the manifest's `RootModule` is not read (f2).
   - Interpolated paths `"$PSScriptRoot\lib\helper.ps1"` → recorded verbatim. Unverified whether `$PSScriptRoot` is ever stripped; the code does no such stripping (powershell.rs:267-282).
 - **Step 1d global by-simple fallback.** Any import at all, even `Import-Module Nonexistent` or `using namespace System.IO`, enables a workspace-wide bare-name lookup with ≤3 candidates (cross_file.rs:7103-7184). It binds at **medium** and binds every copy.
   - f4: `a.ps1` (`Import-Module Nonexistent`) and `b.ps1` (`using namespace`) both get `Lonely` medium and `Shared` ×2 medium.
   - A file with **no** import refuses the same calls as `candidates-in-other-files` (f3/main3.ps1, f4/d.ps1).
   - So cross-file linking of bare cmdlets depends on an unrelated import being present.
-- **Exports are not modelled.** `Export-ModuleMember -Function X` is recorded as an external command (f2 Mod.psm1 L3). The `.psd1` `FunctionsToExport` list is not read (f2). Private module functions bind from importers (f3 `Get-Private high`).
+- **Exports**: a call to a function the module's `Export-ModuleMember` leaves out is refused (`not-in-imported-module`) after 0.21.0.
 - **Module-qualified calls** `Mod\Fn` → external (03).
 - **`FileFacts::packages`**: never populated by this plugin.
 - **heads.rs external-module refusal / `WorkspaceVocab`**: PowerShell is not among its languages (heads.rs has no `powershell` string). Built-in cmdlets go external only through the generic `no-candidate-in-file` → `name_screen_applied: external` path (f1 `Write-Host`).
@@ -259,7 +259,6 @@ Rules whose `language` is `powershell` in `crates/cgg-core/src/frameworks/rules.
   - **`framework:rule`**: `chocolatey-au` `au_*` functions in `update.ps1` (§10).
   - ~~`builtin:test-name`~~: no longer applies to PowerShell since 0.11.1 (§11).
 - **Not roots**:
-  - `Export-ModuleMember -Function X` and `FunctionsToExport` (f6: `Unused-Fn` etc. reported, and `Public-Fn` live only because of the top-level call).
   - `[CmdletBinding()]` functions (f7 `Get-Public` reported).
   - Class methods (f6 `Thing.Used`/`Thing.Unused` reported).
 - **False findings from extraction loss**: `function Get-TargetResource { param($Name) Helper-Dsc }` drops its call (01), so `Helper-Dsc` is reported dead (f6, f7).
