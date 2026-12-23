@@ -263,9 +263,7 @@ impl Binding {
             return Binding::Blocked;
         }
         match (self, ids.as_slice()) {
-            (Binding::One(_), [_]) if matches!(other, Binding::One(_)) => {
-                self.clone()
-            }
+            (Binding::One(_), [_]) if matches!(other, Binding::One(_)) => self.clone(),
             _ => Binding::Several(ids),
         }
     }
@@ -384,8 +382,15 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
         .map(|f| std::mem::take(&mut f.c_macro_arg_nesting))
         .collect();
     let aliased = |ds: &Vec<CMacroDirective>| {
-        ds.iter()
-            .any(|d| matches!(d, CMacroDirective::Object { alias_of: Some(_), .. }))
+        ds.iter().any(|d| {
+            matches!(
+                d,
+                CMacroDirective::Object {
+                    alias_of: Some(_),
+                    ..
+                }
+            )
+        })
     };
     if !files.iter().zip(macros).any(|(f, ms)| {
         is_c_or_cpp(&f.language) && ms.iter().any(|m| m.body.contains('('))
@@ -394,6 +399,7 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
         return;
     }
     let mut aliases: Vec<&str> = Vec::new();
+    let mut alias_names: HashSet<&str> = HashSet::new();
     // How many `#define`s of a name the tree holds.
     let mut defined: HashMap<&str, usize> = HashMap::new();
     let mut names: HashMap<&str, Vec<Definition>> = HashMap::new();
@@ -426,6 +432,7 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
                     let binding = match alias_of {
                         Some(target) => {
                             aliases.push(target);
+                            alias_names.insert(name);
                             let id = MacroId::Alias(aliases.len() - 1);
                             if *conditional {
                                 Binding::Several(vec![id])
@@ -525,7 +532,7 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
         .set_language(&tree_sitter_cpp::LANGUAGE.into())
         .expect("bundled C++ grammar");
     let cpp_files: Vec<bool> = files.iter().map(|f| f.language == "cpp").collect();
-    let known = Definitions::of(files, &aliases, &defined);
+    let known = Definitions::of(files, &aliases, &alias_names);
     let expander = Expander {
         index: &index,
         macros,
@@ -572,11 +579,13 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
                 .iter()
                 .any(|id| matches!(id, MacroId::Alias(_)));
             let renamed = (through_alias && !reached.guessed)
-                .then(|| match (reached.calls.as_slice(), reached.macros.as_slice()) {
-                    ([one], []) => Some(*one),
-                    ([], [(f, i)]) => Some(macros[*f][*i].name.as_str()),
-                    _ => None,
-                })
+                .then(
+                    || match (reached.calls.as_slice(), reached.macros.as_slice()) {
+                        ([one], []) => Some(*one),
+                        ([], [(f, i)]) => Some(macros[*f][*i].name.as_str()),
+                        _ => None,
+                    },
+                )
                 .flatten()
                 .filter(|n| *n != site.name);
             if let Some(name) = renamed {
@@ -646,7 +655,8 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
                 // The name is a macro's and no function's, so the call is
                 // to what it stands for.
                 if !(reached.calls.contains(&site.name.as_str())
-                    || known.any.contains(site.name.as_str()))
+                    || known.any.contains(site.name.as_str())
+                    || known.macros.contains(site.name.as_str()))
                     && (refs.len() > start || !queue.is_empty())
                 {
                     replaced.push(ri);
@@ -730,17 +740,20 @@ struct Definitions {
     bodies: HashSet<String>,
     /// In any form, prototypes included.
     any: HashSet<String>,
+    /// Function-like macros that share a name with an alias.
+    macros: HashSet<String>,
 }
 
 impl Definitions {
     fn of(
         files: &[&mut FileFacts],
         aliases: &[&str],
-        defined: &HashMap<&str, usize>,
+        alias_names: &HashSet<&str>,
     ) -> Self {
         let mut out = Definitions {
             bodies: HashSet::new(),
             any: HashSet::new(),
+            macros: HashSet::new(),
         };
         if aliases.is_empty() {
             return out;
@@ -752,7 +765,11 @@ impl Definitions {
         for d in files.iter().flat_map(|f| &f.definitions) {
             let name = d.simple_name.as_str();
             let is_macro = d.attributes.iter().any(|a| a == "macro");
-            if !targets.contains(name) && (is_macro || !defined.contains_key(name)) {
+            let aliased = alias_names.contains(name);
+            if is_macro && aliased {
+                out.macros.insert(name.to_string());
+            }
+            if !targets.contains(name) && (is_macro || !aliased) {
                 continue;
             }
             if d.has_body || is_macro {
@@ -839,17 +856,14 @@ impl<'a> Expander<'a> {
             return true;
         }
         depth < MAX_ALIAS_CHAIN
-            && self
-                .index
-                .lookup(at.0, at.1, target)
-                .is_some_and(|b| {
-                    b.choices().iter().any(|id| match *id {
-                        MacroId::Call(..) => true,
-                        MacroId::Alias(a) => {
-                            self.stands_for(at, name, self.aliases[a], depth + 1)
-                        }
-                    })
+            && self.index.lookup(at.0, at.1, target).is_some_and(|b| {
+                b.choices().iter().any(|id| match *id {
+                    MacroId::Call(..) => true,
+                    MacroId::Alias(a) => {
+                        self.stands_for(at, name, self.aliases[a], depth + 1)
+                    }
                 })
+            })
     }
 
     /// Whether `name(…)` evaluates its argument `arg`: a function does, a

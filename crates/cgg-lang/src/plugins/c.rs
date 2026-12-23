@@ -496,8 +496,7 @@ impl<'a> CWalker<'a> {
         };
         if let Some(o) = &self.overloads
             && (o.marks(head(params.start_byte()))
-                || self.text(node).contains(OVERLOADABLE)
-                    && node.kind() == "declaration")
+                || self.text(node).contains(OVERLOADABLE) && node.kind() == "declaration")
         {
             out.push(OVERLOADABLE.to_string());
         }
@@ -596,9 +595,7 @@ impl<'a> CWalker<'a> {
         if let Some(mut r) = call_ref(node, self.source) {
             // C has no overloads to narrow, but for Clang's.
             if self.overloads.is_some() {
-                r.arity = node
-                    .child_by_field_name("arguments")
-                    .map(argument_count);
+                r.arity = node.child_by_field_name("arguments").map(argument_count);
             }
             if !self.call_frames.is_empty() && r.receiver_hint.is_empty() {
                 let nesting = super::c_macro::arg_nesting(&self.call_frames, r.site_byte);
@@ -711,9 +708,9 @@ fn is_prefixed_macro(node: Node, decl: Node, name: &str, src: &[u8]) -> bool {
     let text = |n: Node| n.utf8_text(src).unwrap_or("").to_string();
     is_macro_case(name)
         && decl.kind() == "function_declarator"
-        && node.child_by_field_name("type").is_some_and(|t| {
-            t.kind() == "type_identifier" && is_macro_case(&text(t))
-        })
+        && node
+            .child_by_field_name("type")
+            .is_some_and(|t| t.kind() == "type_identifier" && is_macro_case(&text(t)))
         && decl.child_by_field_name("parameters").is_some_and(|ps| {
             ps.named_child_count() == 1
                 && ps.named_child(0).is_some_and(|p| {

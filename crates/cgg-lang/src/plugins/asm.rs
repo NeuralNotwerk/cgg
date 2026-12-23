@@ -41,6 +41,9 @@ impl LanguagePlugin for AsmPlugin {
         source: &[u8],
     ) -> FileFacts {
         let mut facts = FileFacts::new(file, path.to_path_buf(), "asm");
+        if is_symbol_list(source) {
+            return facts;
+        }
         let mut w = AsmWalker {
             source,
             facts: &mut facts,
@@ -98,6 +101,86 @@ impl LanguagePlugin for AsmPlugin {
         }
         facts
     }
+}
+
+/// A file of labels with no code or data behind any of them: the symbol
+/// list a linker stub library is assembled from (`.globl f`, `.type f,
+/// %function;`, `f:`, on to the next name). It says which names a shared
+/// library exports and implements none, so no call may end there. Any line
+/// not known to emit nothing makes it an ordinary source.
+fn is_symbol_list(source: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(source) else {
+        return false;
+    };
+    let emits_nothing = |d: &str| {
+        matches!(
+            d,
+            ".globl"
+                | ".global"
+                | ".weak"
+                | ".local"
+                | ".hidden"
+                | ".protected"
+                | ".internal"
+                | ".type"
+                | ".size"
+                | ".text"
+                | ".data"
+                | ".bss"
+                | ".rodata"
+                | ".section"
+                | ".previous"
+                | ".align"
+                | ".balign"
+                | ".p2align"
+        )
+    };
+    // `#define WEAK64 .weak`
+    let mut directives: Vec<&str> = Vec::new();
+    let mut labels = false;
+    for line in text.lines() {
+        let line = line.trim();
+        let mut words = line.split_whitespace();
+        let Some(first) = words.next() else {
+            continue;
+        };
+        if let Some(label) = line.strip_suffix(':') {
+            if !label
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$'))
+            {
+                return false;
+            }
+            labels = true;
+            continue;
+        }
+        if let Some(d) = first.strip_prefix('#') {
+            match d {
+                "define" => {
+                    if let (Some(name), Some(d)) = (words.next(), words.next())
+                        && emits_nothing(d)
+                        && words.next().is_none()
+                    {
+                        directives.push(name);
+                    }
+                }
+                "if" | "ifdef" | "ifndef" | "elif" | "else" | "endif" | "undef" => {}
+                _ => return false,
+            }
+            continue;
+        }
+        if !emits_nothing(first) && !directives.contains(&first) {
+            return false;
+        }
+        // `.globl f; f: ret` puts several statements on the line.
+        if line
+            .split_once(';')
+            .is_some_and(|(_, rest)| !rest.trim().is_empty())
+        {
+            return false;
+        }
+    }
+    labels
 }
 
 /// Mnemonics that transfer control to a labelled target: calls, jumps

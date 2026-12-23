@@ -50,7 +50,10 @@ pub(in crate::plugins) fn scan(src: &[u8]) -> Vec<SymbolAlias> {
             continue;
         };
         let from = toks[..i].iter().rposition(ends_item).map_or(0, |p| p + 1);
-        let to = i + toks[i..].iter().position(ends_item).unwrap_or(toks.len() - i);
+        let to = i + toks[i..]
+            .iter()
+            .position(ends_item)
+            .unwrap_or(toks.len() - i);
         if toks.get(to).is_some_and(|t| t.kind != Tok::Punct(b';')) {
             continue;
         }
@@ -61,6 +64,9 @@ pub(in crate::plugins) fn scan(src: &[u8]) -> Vec<SymbolAlias> {
             out.push(SymbolAlias {
                 name: name.to_string(),
                 target,
+                weak: toks[from..to]
+                    .iter()
+                    .any(|t| matches!(text(t), "weak" | "__weak__")),
                 start_byte: toks[from].start as u32,
                 end_byte: toks[to - 1].end as u32,
                 line: 1 + src[..toks[from].start]
@@ -180,6 +186,7 @@ pub(super) fn settle(
             }
         }
     }
+    let mut aliases: Vec<Vec<SymbolAlias>> = Vec::with_capacity(files.len());
     for (fi, facts) in files.iter_mut().enumerate() {
         let mut found = std::mem::take(&mut facts.symbol_aliases);
         if !aliasing.is_empty() {
@@ -201,35 +208,40 @@ pub(super) fn settle(
                     ..a
                 }));
             }
-            // `void Reset_Handler(void) ALIAS(Default_Handler);`
-            for d in facts.definitions.iter().filter(|d| !d.has_body) {
-                let Some((head, last)) = trailing_macro(&d.signature_hint) else {
-                    continue;
-                };
-                let Some((name, args)) = invoked(last) else {
-                    continue;
-                };
-                let Some(ms) = aliasing.get(name) else {
-                    continue;
-                };
-                let alias = ms
-                    .iter()
-                    .filter_map(|m| expansion(m, args, &aliasing))
-                    .find_map(|text| {
-                        scan(format!("{head} {text};").as_bytes()).into_iter().next()
-                    });
-                found.extend(alias.map(|a| SymbolAlias {
-                    start_byte: d.start_byte,
-                    end_byte: d.end_byte,
-                    line: d.start_line,
-                    ..a
-                }));
-            }
         }
+        aliases.push(found);
+    }
+    // The functions of the tree that could take a weak alias's place.
+    let weak: HashSet<&str> = aliases
+        .iter()
+        .flatten()
+        .filter(|a| a.weak)
+        .map(|a| a.name.as_str())
+        .collect();
+    let mut strong: HashSet<String> = HashSet::new();
+    if !weak.is_empty() {
+        strong.extend(
+            files
+                .iter()
+                .flat_map(|f| &f.definitions)
+                .filter(|d| {
+                    d.has_body && weak.contains(d.simple_name.as_str()) && !is_static(d)
+                })
+                .map(|d| d.simple_name.clone()),
+        );
+    }
+    for (facts, found) in files.iter_mut().zip(aliases) {
         if !found.is_empty() {
-            define(facts, found);
+            define(facts, found, &strong);
         }
     }
+}
+
+fn is_static(d: &DefRecord) -> bool {
+    d.signature_hint
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .take_while(|w| *w != d.simple_name)
+        .any(|w| w == "static")
 }
 
 /// `text` as one macro invocation: its name and arguments.
@@ -239,18 +251,6 @@ fn invoked(text: &str) -> Option<(&str, &str)> {
     let name = name.trim_end();
     (!name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
         .then_some((name, args))
-}
-
-/// A prototype's text split before the macro after its parameters.
-fn trailing_macro(sig: &str) -> Option<(&str, &str)> {
-    let sig = sig.trim_end().trim_end_matches(';').trim_end();
-    let open = sig.strip_suffix(')')?.rfind('(')?;
-    let head = sig[..open]
-        .trim_end()
-        .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
-    head.trim_end()
-        .ends_with(')')
-        .then(|| (head, &sig[head.len()..]))
 }
 
 fn expansion(
@@ -270,7 +270,7 @@ fn expansion(
     Some(text)
 }
 
-fn define(facts: &mut FileFacts, found: Vec<SymbolAlias>) {
+fn define(facts: &mut FileFacts, found: Vec<SymbolAlias>, strong: &HashSet<String>) {
     let mut bodies: HashMap<&str, usize> = HashMap::new();
     let mut seen: HashSet<&str> = HashSet::new();
     let wanted: HashSet<&str> = found
@@ -288,11 +288,25 @@ fn define(facts: &mut FileFacts, found: Vec<SymbolAlias>) {
         // An alias's target is defined in its own translation unit; one
         // that is not here is a variable, or cgg does not read it.
         let chained = seen.contains(a.target.as_str());
-        let Some(target) = bodies.get(a.target.as_str()).map(|i| &facts.definitions[*i])
+        let Some(target) = bodies
+            .get(a.target.as_str())
+            .map(|i| &facts.definitions[*i])
         else {
             continue;
         };
         if bodies.contains_key(a.name.as_str()) || chained || !seen.insert(&a.name) {
+            continue;
+        }
+        // A weak name for a private stand-in (`static void dummy(void) {}`,
+        // `weak_alias(dummy, __vm_wait);`) is what runs only when nothing
+        // else defines it, and the tree does.
+        if a.weak && strong.contains(&a.name) && is_static(target) {
+            facts.name_mentions.push(cgg_core::NameMention {
+                name: a.target.clone(),
+                via: "symbol-alias".into(),
+                site_line: a.line,
+                site_byte: a.start_byte,
+            });
             continue;
         }
         let params = target

@@ -8560,9 +8560,10 @@ fn holds_a_program(f: &FileFacts) -> bool {
             .any(|(j, o)| i != j && m.preproc_exclusive(o));
         paired
             || m.preproc_branches.iter().all(|b| {
-                f.definitions.iter().filter(|d| d.has_body).all(|d| {
-                    is_main(d) || d.preproc_branches.contains(b)
-                })
+                f.definitions
+                    .iter()
+                    .filter(|d| d.has_body)
+                    .all(|d| is_main(d) || d.preproc_branches.contains(b))
             })
     })
 }

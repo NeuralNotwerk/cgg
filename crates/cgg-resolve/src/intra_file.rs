@@ -3158,7 +3158,11 @@ pub fn link_file_in(
                 // several arities — distinct functions — and stays capped.
                 if confidence != Confidence::High
                     && targets.len() > fanout_cap
-                    && (fanout_cap == 0 || is_clause_language(&facts.language))
+                    && (fanout_cap == 0
+                        || is_clause_language(&facts.language)
+                        // A Clang intrinsics header declares one name for
+                        // dozens of vector types: a set that says nothing.
+                        || facts.language == "c")
                 {
                     out.unresolved.push(AuditUnresolvedCall::new(
                         src,

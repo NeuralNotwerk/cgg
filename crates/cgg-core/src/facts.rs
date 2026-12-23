@@ -1816,6 +1816,8 @@ pub enum CMacroDirective {
 pub struct SymbolAlias {
     pub name: String,
     pub target: String,
+    /// Another definition of `name` takes its place (`weak`).
+    pub weak: bool,
     pub start_byte: u32,
     pub end_byte: u32,
     pub line: u32,
