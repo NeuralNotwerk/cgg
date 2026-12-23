@@ -91,6 +91,7 @@ pub mod js_framework_roots;
 pub mod js_server_shapes;
 pub mod jsp;
 pub mod jsx_components;
+pub mod jvm_construct;
 pub mod jvm_locals;
 pub mod kivy;
 pub mod known_names;
