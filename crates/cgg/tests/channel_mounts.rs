@@ -747,3 +747,576 @@ export function c3() { return fetch('/users'); }
         &["c1 -> users", "c2 -> keys"],
     );
 }
+
+/// A FastAPI router with its own prefix, mounted under another, is served
+/// under both: in one file or two, through a router between them, and at the
+/// router's own path when it is mounted at several places.
+#[test]
+fn a_routers_own_prefix_is_kept_under_its_mount() {
+    let entries = check(
+        &[
+            (
+                "main.py",
+                "from fastapi import FastAPI, APIRouter
+from app import users
+from app.api import api
+app = FastAPI()
+app.include_router(users.router, prefix=\"/api/v1\")
+app.include_router(api, prefix=\"/n\")
+u = APIRouter(prefix=\"/u\")
+@u.get(\"/me\")
+def me(): ...
+inner = APIRouter()
+inner.include_router(u)
+app.include_router(inner, prefix=\"/in\")
+tw = APIRouter(prefix=\"/tw\")
+@tw.get(\"/x\")
+def twice(): ...
+app.include_router(tw, prefix=\"/a\")
+app.include_router(tw, prefix=\"/b\")
+bare = APIRouter(prefix=\"/bare\")
+@bare.get(\"/x\")
+def bared(): ...
+app.include_router(bare)
+app.include_router(bare, prefix=\"/v1\")
+only = APIRouter(prefix=\"/only\")
+@only.get(\"/x\")
+def onlyx(): ...
+app.include_router(only)
+unk = APIRouter(prefix=\"/unk\")
+@unk.get(\"/x\")
+def unkx(): ...
+app.include_router(unk, prefix=settings.P)
+",
+            ),
+            ("app/__init__.py", ""),
+            (
+                "app/api.py",
+                "from fastapi import APIRouter
+from app import deep
+api = APIRouter()
+api.include_router(deep.router)
+",
+            ),
+            (
+                "app/deep.py",
+                "from fastapi import APIRouter
+router = APIRouter(prefix=\"/deep\")
+@router.get(\"/me\")
+def dme(): ...
+",
+            ),
+            (
+                "app/users.py",
+                "from fastapi import APIRouter
+router = APIRouter(prefix=\"/users\")
+@router.get(\"/me\")
+def ume(): ...
+",
+            ),
+        ],
+        &[],
+    );
+    for route in [
+        r#"get("/in/u/me")"#,
+        r#"get("/api/v1/users/me")"#,
+        r#"get("/n/deep/me")"#,
+        r#"get("/tw/x")"#,
+        r#"get("/v1/bare/x")"#,
+        r#"get("/only/x")"#,
+    ] {
+        assert!(entries.contains(route), "{route}: {entries:#?}");
+    }
+    check(
+        &[
+            (
+                "main.py",
+                "from fastapi import FastAPI, APIRouter
+app = FastAPI()
+u = APIRouter(prefix=\"/users\")
+@u.get(\"/me\")
+def me(): ...
+app.include_router(u, prefix=\"/a\")
+app.include_router(u, prefix=\"/b\")
+",
+            ),
+            (
+                "c.py",
+                "import httpx
+def c1(): return httpx.get('http://localhost/a/users/me')
+def c2(): return httpx.get('http://localhost/b/users/me')
+def c3(): return httpx.get('http://localhost/me')
+def c4(): return httpx.get('http://localhost/a/me')
+",
+            ),
+        ],
+        &["c1 -> me", "c2 -> me"],
+    );
+}
+
+/// Flask: the prefix given at registration stands in for the blueprint's
+/// own; a parent blueprint's is joined to it.
+#[test]
+fn a_registered_blueprints_prefix_replaces_its_own() {
+    let entries = check(
+        &[
+            (
+                "main.py",
+                "from flask import Flask, Blueprint
+from app.users import users
+from app.kept import kept
+app = Flask(__name__)
+a = Blueprint(\"a\", __name__, url_prefix=\"/own\")
+@a.route(\"/me\")
+def replaced(): ...
+app.register_blueprint(a, url_prefix=\"/mnt\")
+b = Blueprint(\"b\", __name__, url_prefix=\"/own2\")
+@b.route(\"/me\")
+def ownonly(): ...
+app.register_blueprint(b)
+p = Blueprint(\"p\", __name__, url_prefix=\"/parent\")
+c = Blueprint(\"c\", __name__, url_prefix=\"/child\")
+@c.route(\"/me\")
+def nested(): ...
+p.register_blueprint(c)
+app.register_blueprint(p)
+app.register_blueprint(users, url_prefix=\"/m\")
+app.register_blueprint(kept)
+",
+            ),
+            ("app/__init__.py", ""),
+            (
+                "app/kept.py",
+                "from flask import Blueprint
+kept = Blueprint(\"kept\", __name__, url_prefix=\"/kept\")
+@kept.route(\"/me\")
+def xkept(): ...
+",
+            ),
+            (
+                "app/users.py",
+                "from flask import Blueprint
+users = Blueprint(\"users\", __name__, url_prefix=\"/own\")
+@users.route(\"/me\")
+def xreplaced(): ...
+",
+            ),
+        ],
+        &[],
+    );
+    for route in [
+        r#"route("/mnt/me")"#,
+        r#"route("/own2/me")"#,
+        r#"route("/parent/child/me")"#,
+        r#"route("/m/me")"#,
+        r#"route("/kept/me")"#,
+    ] {
+        assert!(entries.contains(route), "{route}: {entries:#?}");
+    }
+}
+
+#[test]
+fn hono_and_koa_router_prefixes_are_kept_under_mounts() {
+    let entries = check(
+        &[(
+            "s.ts",
+            "import { Hono } from 'hono';
+const app = new Hono().basePath('/api');
+const sub = new Hono().basePath('/users');
+function me(c: any) {}
+function top(c: any) {}
+sub.get('/me', me);
+app.get('/top', top);
+app.route('/v1', sub);
+export default app;
+",
+        )],
+        &[],
+    );
+    assert!(
+        entries.contains(r#"get("/api/v1/users/me")"#),
+        "{entries:#?}"
+    );
+    assert!(entries.contains(r#"get("/api/top")"#), "{entries:#?}");
+    let entries = check(
+        &[(
+            "s.js",
+            "const Koa = require('koa');
+const Router = require('koa-router');
+const app = new Koa();
+const api = new Router({ prefix: '/api' });
+const router = new Router({ prefix: '/users' });
+function me(ctx) {}
+function top(ctx) {}
+router.get('/me', me);
+api.get('/top', top);
+api.use('/v1', router.routes(), router.allowedMethods());
+app.use(api.routes());
+",
+        )],
+        &[],
+    );
+    assert!(
+        entries.contains(r#"get("/api/v1/users/me")"#),
+        "{entries:#?}"
+    );
+    assert!(entries.contains(r#"get("/api/top")"#), "{entries:#?}");
+}
+
+/// `r.use(x.routes())` mounts at no path, and `x.prefix('/p')` sets one.
+#[test]
+fn a_koa_router_mounted_at_no_path_keeps_both_prefixes() {
+    let entries = check(
+        &[(
+            "s.js",
+            "const Koa = require('koa');
+const Router = require('koa-router');
+const app = new Koa();
+const router = new Router({ prefix: '/r' });
+const api = new Router();
+api.prefix('/a');
+function x(ctx) {}
+api.get('/x', x);
+router.use(api.routes());
+app.use(router.routes());
+",
+        )],
+        &[],
+    );
+    assert!(entries.contains("get(\"/r/a/x\")"), "{entries:#?}");
+}
+
+/// Groups in groups, nests in nests and scopes in scopes.
+#[test]
+fn nested_groups_compose() {
+    let entries = check(
+        &[(
+            "s.js",
+            "const Fastify = require('fastify');
+const fastify = Fastify();
+async function me(req, r) {}
+async function users(app) { 
+  app.get('/me', me);
+}
+async function v1(app) {
+  app.register(users, { prefix: '/users' });
+}
+async function api(app) {
+  app.register(v1, { prefix: '/v1' });
+}
+fastify.register(api, { prefix: '/api' });
+",
+        )],
+        &[],
+    );
+    assert!(
+        entries.contains(r#"get("/api/v1/users/me")"#),
+        "{entries:#?}"
+    );
+    let entries = check(
+        &[
+            (
+                "Cargo.toml",
+                "[package]
+name=\"x\"
+[dependencies]
+axum=\"0.7\"
+",
+            ),
+            (
+                "src/main.rs",
+                "use axum::{routing::get, Router};
+async fn me() {}
+async fn h() {}
+fn leaf() -> Router {
+    Router::new().route(\"/h\", get(h))
+}
+fn main() {
+    let users = Router::new().route(\"/me\", get(me));
+    let v1 = Router::new().nest(\"/users\", users).nest(\"/leaf\", leaf());
+    let app = Router::new().nest(\"/api\", v1);
+}
+",
+            ),
+        ],
+        &[],
+    );
+    assert!(entries.contains(r#"get("/api/users/me")"#), "{entries:#?}");
+    assert!(entries.contains(r#"get("/api/leaf/h")"#), "{entries:#?}");
+    let entries = check(
+        &[(
+            "src/main.rs",
+            "use actix_web::{web, App, HttpServer};
+async fn me() -> String { String::new() }
+async fn top() -> String { String::new() }
+fn cfg(c: &mut web::ServiceConfig) {
+    c.service(web::scope(\"/users\").route(\"/me\", web::get().to(me)));
+}
+fn main() {
+    App::new().service(
+        web::scope(\"/api\")
+            .route(\"/top\", web::get().to(top))
+            .service(web::scope(\"/v1\").configure(cfg)),
+    );
+}
+",
+        )],
+        &[],
+    );
+    assert!(
+        entries.contains(r#"to("/api/v1/users/me")"#),
+        "{entries:#?}"
+    );
+    assert!(entries.contains(r#"to("/api/top")"#), "{entries:#?}");
+    let entries = check(
+        &[(
+            "gin.go",
+            "package main
+import \"github.com/gin-gonic/gin\"
+func me(c *gin.Context) {}
+func main() {
+	r := gin.Default()
+	api := r.Group(\"/api\")
+	v1 := api.Group(\"/v1\")
+	u := v1.Group(\"/users\")
+	{
+		u.GET(\"/me\", me)
+	}
+}
+",
+        )],
+        &[],
+    );
+    assert!(
+        entries.contains(r#"get("/api/v1/users/me")"#),
+        "{entries:#?}"
+    );
+    let entries = check(
+        &[(
+            "echo.go",
+            "package main
+import \"github.com/labstack/echo/v4\"
+func me(c echo.Context) error { return nil }
+func main() {
+	e := echo.New()
+	api := e.Group(\"/api\")
+	v1 := api.Group(\"/v1\")
+	v1.GET(\"/me\", me)
+}
+",
+        )],
+        &[],
+    );
+    assert!(entries.contains(r#"get("/api/v1/me")"#), "{entries:#?}");
+    let entries = check(
+        &[
+            (
+                "manage.py",
+                "import django
+",
+            ),
+            (
+                "api/urls.py",
+                "from django.urls import path, include
+urlpatterns = [path(\"users/\", include(\"users.urls\"))]
+",
+            ),
+            (
+                "proj/urls.py",
+                "from django.urls import path, include
+urlpatterns = [path(\"api/\", include(\"api.urls\"))]
+",
+            ),
+            (
+                "users/urls.py",
+                "from django.urls import path
+from users import views
+urlpatterns = [path(\"me/\", views.me)]
+",
+            ),
+            (
+                "users/views.py",
+                "def me(request): ...
+",
+            ),
+        ],
+        &[],
+    );
+    assert!(
+        entries.contains(r#"path("/api/users/me/")"#),
+        "{entries:#?}"
+    );
+}
+
+/// A helper's `router` parameter is not the import a file renames, and a
+/// router mounted bare on one with its own prefix is served under it.
+#[test]
+fn a_renamed_import_is_not_the_parameter_of_the_same_name() {
+    let entries = check(
+        &[
+            (
+                "main.py",
+                "from fastapi import APIRouter, FastAPI
+from app.admin.router import router as admin_router
+def scoped(app, router):
+    app.include_router(router)
+    app.include_router(router, prefix=\"/w/{w}\")
+def create():
+    app = FastAPI()
+    app.include_router(admin_router)
+",
+            ),
+            ("app/__init__.py", ""),
+            ("app/admin/__init__.py", ""),
+            (
+                "app/admin/router.py",
+                "from fastapi import APIRouter
+from app.admin.tiers import router as tiers_router
+router = APIRouter(prefix=\"/admin\")
+router.include_router(tiers_router)
+",
+            ),
+            (
+                "tests/test_tiers.py",
+                "from fastapi import FastAPI
+from app.admin.tiers import router
+def test_tier():
+    app = FastAPI()
+    app.include_router(router)
+",
+            ),
+            (
+                "app/admin/tiers.py",
+                "from fastapi import APIRouter
+router = APIRouter(prefix=\"/tiers\")
+@router.get(\"/x\")
+def tier(): ...
+",
+            ),
+        ],
+        &[],
+    );
+    assert!(entries.contains("get(\"/admin/tiers/x\")"), "{entries:#?}");
+}
+
+/// `scoped(app, users_router)`, where `scoped` mounts its parameter.
+#[test]
+fn a_helper_that_mounts_its_parameter_mounts_what_it_is_given() {
+    let entries = check(
+        &[
+            (
+                "main.py",
+                "from fastapi import APIRouter, FastAPI
+from app.users import router as users_router
+from app.items import router as items_router
+def scoped(app: FastAPI, router: APIRouter) -> None:
+    app.include_router(router, include_in_schema=False)
+    app.include_router(
+        router,
+        prefix=\"/w/{w}\",
+    )
+def create():
+    app = FastAPI()
+    scoped(app, users_router)
+    app.include_router(items_router)
+",
+            ),
+            ("app/__init__.py", ""),
+            (
+                "app/users.py",
+                "from fastapi import APIRouter
+router = APIRouter(prefix=\"/users\")
+@router.get(\"/me\")
+def me(): ...
+",
+            ),
+            (
+                "app/items.py",
+                "from fastapi import APIRouter
+router = APIRouter(prefix=\"/items\")
+@router.get(\"/all\")
+def items(): ...
+",
+            ),
+            (
+                "c.py",
+                "import httpx
+def c1(): return httpx.get('http://localhost/w/3/users/me')
+def c2(): return httpx.get('http://localhost/users/me')
+def c3(): return httpx.get('http://localhost/items/all')
+def c4(): return httpx.get('http://localhost/me')
+",
+            ),
+        ],
+        &["c1 -> me", "c2 -> me", "c3 -> items"],
+    );
+    assert!(
+        entries.contains(r#"get("/w/{w}/users/me")"#),
+        "{entries:#?}"
+    );
+    assert!(entries.contains(r#"get("/items/all")"#), "{entries:#?}");
+}
+
+/// Two routers of one file, one of them mounted under a prefix: the other
+/// keeps its own path, followed through a router between them too.
+#[test]
+fn a_mount_of_one_router_leaves_its_neighbour_alone() {
+    let entries = check(
+        &[
+            (
+                "main.py",
+                "from fastapi import FastAPI
+from app.secrets import router as secrets_router
+from app.secrets import org_router as org_secrets_router
+from app import plain
+app = FastAPI()
+app.include_router(secrets_router, prefix=\"/w/{w}\")
+app.include_router(org_secrets_router)
+app.include_router(plain.one, prefix=\"/one\")
+app.include_router(plain.two, prefix=\"/two\")
+",
+            ),
+            ("app/__init__.py", ""),
+            (
+                "app/secrets.py",
+                "from fastapi import APIRouter
+router = APIRouter(prefix=\"/secrets\")
+org_router = APIRouter(prefix=\"/org\")
+@router.get(\"/a\")
+def a(): ...
+@org_router.get(\"/b\")
+def b(): ...
+",
+            ),
+            (
+                "app/plain.py",
+                "from fastapi import APIRouter
+one = APIRouter()
+two = APIRouter()
+@one.get(\"/x\")
+def x1(): ...
+@two.get(\"/x\")
+def x2(): ...
+",
+            ),
+            (
+                "c.py",
+                "import httpx
+def c1(): return httpx.get('http://localhost/w/3/secrets/a')
+def c2(): return httpx.get('http://localhost/org/b')
+def c4(): return httpx.get('http://localhost/one/x')
+def c5(): return httpx.get('http://localhost/two/x')
+",
+            ),
+        ],
+        &["c1 -> a", "c2 -> b", "c4 -> x1", "c5 -> x2"],
+    );
+    for route in [
+        r#"get("/w/{w}/secrets/a")"#,
+        r#"get("/org/b")"#,
+        r#"get("/one/x")"#,
+        r#"get("/two/x")"#,
+    ] {
+        assert!(entries.contains(route), "{route}: {entries:#?}");
+    }
+}

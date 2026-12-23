@@ -1662,14 +1662,14 @@ pub const MOUNT_KIND: &str = "http-mount";
 
 static MOUNT_CALL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*(use|Use|Group|group|MapGroup|Route|route|Mount|mount|PathPrefix|Party|scope|Scope|namespace|Namespace|Prefix|prefix)\s*\("#,
+        r#"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*(use|Use|Group|group|MapGroup|Route|route|Mount|mount|PathPrefix|basePath|Party|scope|Scope|namespace|Namespace|Prefix|prefix)\s*\("#,
     )
     .unwrap()
 });
 /// A mount whose path starts at a name (`app.use(BASE + '/x', r)`).
 static COMPUTED_MOUNT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"\.\s*(?:use|Use|Group|group|MapGroup|Route|route|Mount|mount|PathPrefix|Party)\s*\(\s*[A-Za-z_$`]",
+        r"\.\s*(?:use|Use|Group|group|MapGroup|Route|route|Mount|mount|PathPrefix|basePath|Party)\s*\(\s*[A-Za-z_$`]",
     )
     .unwrap()
 });
@@ -1700,6 +1700,61 @@ static NEST_URI_VERSION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"\.enableVersioning\(\s*\{[^}]*?defaultVersion\s*:\s*['"`](\w+)['"`]"#)
         .unwrap()
 });
+static PY_DEF: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^([ \t]*)(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(").unwrap()
+});
+
+/// When the router an include at `at` names is a parameter of the function
+/// around it, that function's calls in the file: where each is, and what it
+/// passes for the receiver and for the router. None when it is no parameter
+/// or no call names what it passes.
+fn py_helper_calls<'a>(
+    whole: &'a str,
+    at: usize,
+    receiver: &'a str,
+    router: &str,
+) -> Option<Vec<(usize, &'a str, &'a str)>> {
+    let line = whole[..at].rfind('\n').map_or(0, |i| i + 1);
+    let indent = whole[line..].len() - whole[line..].trim_start().len();
+    let def = PY_DEF
+        .captures_iter(&whole[..at])
+        .filter(|c| c[1].len() < indent)
+        .last()?;
+    let open = def.get(0).expect("match").end() - 1;
+    let params: Vec<&str> =
+        split_top(&whole[open + 1..matching_close(whole, open)?], ',')
+            .into_iter()
+            .map(|p| p.split([':', '=']).next().unwrap_or(p).trim())
+            .collect();
+    let position = |name: &str| params.iter().position(|p| *p == name);
+    let (of_router, of_receiver) = (position(router)?, position(receiver));
+    let call =
+        Regex::new(&format!(r"(?:^|[^\w.]){}\s*\(", regex::escape(&def[2]))).ok()?;
+    let mut out = Vec::new();
+    for c in call.find_iter(whole).filter(|c| c.end() - 1 != open) {
+        let Some(close) = matching_close(whole, c.end() - 1) else {
+            continue;
+        };
+        let args = split_top(&whole[c.end()..close], ',');
+        let passed = |i: usize| {
+            let keyword = |a: &&'a str| {
+                let (k, v) = a.split_once('=')?;
+                (k.trim() == params[i]).then(|| v.trim())
+            };
+            args.iter()
+                .find_map(keyword)
+                .or_else(|| args.get(i).map(|a| a.trim()).filter(|a| !a.contains('=')))
+                .filter(|a| IDENT.is_match(a))
+        };
+        if let Some(r) = passed(of_router) {
+            let on = of_receiver.and_then(passed).unwrap_or(receiver);
+            let start = c.start() + whole[c.start()..c.end()].find(&def[2]).unwrap_or(0);
+            out.push((start, on, r));
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 static PY_PREFIX_KW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(?:url_)?prefix\s*=[^=]").unwrap());
 
@@ -1839,6 +1894,7 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
         if facts.imports.iter().any(|i| i.path.contains("koa-mount")) {
             http_mounts::koa_mount(whole, &constants, &mut out);
         }
+        http_mounts::own_prefixes(whole, &constants, &mut out);
     }
     if !whole.contains("(\"/")
         && !whole.contains("('/")
@@ -1846,6 +1902,7 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
         && !whole.contains("prefix")
         && !whole.contains("GlobalPrefix")
         && !COMPUTED_MOUNT.is_match(whole)
+        && !(language == "python" && PY_INCLUDE.is_match(whole))
     {
         facts.view_refs.extend(out);
         return;
@@ -1872,19 +1929,24 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
         let Some(close) = matching_close(whole, open) else {
             continue;
         };
-        let Some(prefix) = py_prefix(&whole[open + 1..close], open, &constants) else {
-            continue;
-        };
         let var = m[1].to_string();
+        py_routers.insert(var.clone());
         let lines = uses_of(whole, close, &var);
         let start = m.get(1).expect("name").start();
         let mut r = mount_ref(whole, start, "", None, &lines, None);
-        r.detail.push_str(&format!("\nvar={var}"));
+        // With no prefix it is recorded for its lines: a mount in another
+        // file that names one router leaves its neighbours alone.
+        let Some(prefix) = py_prefix(&whole[open + 1..close], open, &constants) else {
+            r.detail.push_str(&format!("\nvar={var}\nrouter=1"));
+            out.push(r);
+            continue;
+        };
+        r.detail.push_str(&format!("\nvar={var}\nown=1"));
         out.push(prefix.mark(r));
-        py_routers.insert(var);
     }
-    // `app.include_router(r, prefix="/x")`, and `outer.include_router(r)`
-    // where `outer` is a router of this file built with its own prefix.
+    // `app.include_router(r, prefix="/x")`; `outer.include_router(r)` where
+    // `outer` is a router of this file, itself mounted somewhere or built
+    // with its own prefix; and `app.include_router(r)`, a mount at no prefix.
     for m in PY_INCLUDE.find_iter(whole) {
         let open = m.end() - 1;
         let Some(close) = matching_close(whole, open) else {
@@ -1896,18 +1958,28 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
             .next()
             .unwrap_or("");
         let own = py_prefix(args, open, &constants).unwrap_or_default();
-        if own == MountPath::default() && !py_routers.contains(receiver) {
-            continue;
-        }
         let first = split_top(args, ',').first().map(|s| s.trim()).unwrap_or("");
         if !IDENT.is_match(first) {
             continue;
         }
-        let head = first.split('.').next().unwrap_or(first);
-        let lines = uses_of(whole, 0, head);
-        let mut r = mount_ref(whole, m.start(), "", None, &lines, Some(first));
-        r.detail.push_str(&format!("\non={receiver}"));
-        out.push(own.mark(r));
+        // A helper that mounts its parameter mounts what each call hands it.
+        let sites = py_helper_calls(whole, m.start(), receiver, first)
+            .unwrap_or_else(|| vec![(m.start(), receiver, first)]);
+        for (at, receiver, router) in sites {
+            let head = router.split('.').next().unwrap_or(router);
+            let lines = uses_of(whole, 0, head);
+            let mut r = mount_ref(whole, at, "", None, &lines, Some(router));
+            r.detail.push_str(&format!("\non={receiver}"));
+            if own == MountPath::default() && !py_routers.contains(receiver) {
+                r.detail.push_str("\nbare=1");
+            }
+            // Flask: the prefix a blueprint is registered with stands in for
+            // its own (`BlueprintSetupState`), where FastAPI joins the two.
+            if own != MountPath::default() && m.as_str().contains("register_blueprint") {
+                r.detail.push_str("\nreplaces=1");
+            }
+            out.push(own.clone().mark(r));
+        }
     }
     if let Some(all) = NEST_GLOBAL_PREFIX.find(whole)
         && let Some(close) = matching_close(whole, all.end() - 1)
@@ -2232,6 +2304,7 @@ const GROUP_VERBS: &[&str] = &[
     "group",
     "MapGroup",
     "PathPrefix",
+    "basePath",
     "Party",
     "Route",
     "Prefix",

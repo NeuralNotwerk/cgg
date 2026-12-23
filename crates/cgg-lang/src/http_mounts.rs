@@ -297,6 +297,91 @@ pub(crate) fn koa_mount(whole: &str, constants: &Constants<'_>, out: &mut Vec<Vi
     }
 }
 
+static ROUTER_OPTIONS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?m)^\s*(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*(?::[^=\n]+)?=\s*(?:new\s+)?(?:[\w$]+\.)*[\w$]*Router\s*(?:<[^>(]*>)?\(",
+    )
+    .unwrap()
+});
+static BASE_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?m)^\s*(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*(?::[^=\n]+)?=\s*new\s+[\w$.]+\s*(?:<[^(;]*>)?\([^()]*\)\s*\.\s*basePath\s*\(",
+    )
+    .unwrap()
+});
+static PREFIX_SET: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^\s*([\w$]+)\.prefix\s*\(").unwrap());
+static ROUTES_MOUNT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"([\w$]+)\s*\.\s*use\s*\(\s*([\w$]+)\.routes\(\)").unwrap()
+});
+
+/// A router's own prefix: Koa's `new Router({ prefix: '/x' })` and
+/// `router.prefix('/x')`, Hono's `new Hono().basePath('/x')`. What mounts
+/// the router puts its path in front; `r.use(x.routes())` mounts at none.
+pub(crate) fn own_prefixes(
+    whole: &str,
+    constants: &Constants<'_>,
+    out: &mut Vec<ViewRef>,
+) {
+    let mut own = |at: usize, var: &str, path: MountPath| {
+        let lines = uses_of(whole, 0, var);
+        let mut r = mount_ref(whole, at, "", None, &lines, None);
+        r.detail.push_str(&format!("\nvar={var}\nown=1"));
+        out.push(path.mark(r));
+    };
+    if whole.contains("basePath") {
+        for c in BASE_PATH.captures_iter(whole) {
+            let all = c.get(0).expect("match");
+            if let Some(close) = close_of(whole, all.end() - 1)
+                && let Some(p) =
+                    MountPath::read(&whole[all.end()..close], all.start(), constants)
+            {
+                own(c.get(1).expect("name").start(), &c[1], p);
+            }
+        }
+    }
+    if !whole.contains("prefix") && !whole.contains(".routes()") {
+        return;
+    }
+    let mut routers: Vec<&str> = Vec::new();
+    for c in ROUTER_OPTIONS.captures_iter(whole) {
+        let all = c.get(0).expect("match");
+        let name = c.get(1).expect("name");
+        routers.push(name.as_str());
+        let Some(close) = close_of(whole, all.end() - 1) else {
+            continue;
+        };
+        let options = &whole[all.end()..close];
+        if options.trim_start().starts_with('{')
+            && let Some(m) = PREFIX_OPTION.find(options)
+            && let Some(p) = MountPath::read(
+                crate::http_paths::statement(&options[m.end()..]),
+                name.start(),
+                constants,
+            )
+        {
+            own(name.start(), name.as_str(), p);
+        }
+    }
+    for c in PREFIX_SET.captures_iter(whole) {
+        let (all, name) = (c.get(0).expect("match"), c.get(1).expect("name"));
+        if routers.contains(&name.as_str())
+            && let Some(close) = close_of(whole, all.end() - 1)
+            && let Some(p) =
+                MountPath::read(&whole[all.end()..close], name.start(), constants)
+        {
+            own(name.start(), name.as_str(), p);
+        }
+    }
+    for c in ROUTES_MOUNT.captures_iter(whole) {
+        let start = c.get(1).expect("receiver").start();
+        if let Some(mut r) = mounted(whole, start, &c[2]) {
+            r.detail.push_str(&format!("\non={}", &c[1]));
+            out.push(r);
+        }
+    }
+}
+
 static KTOR_ROUTE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[^\w.])route\s*\(").unwrap());
 
