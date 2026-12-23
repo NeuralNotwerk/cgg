@@ -62,6 +62,34 @@ pub fn is_cast_intrinsic(lang: &str, name: &str) -> bool {
         .any(|(l, names)| *l == lang && names.contains(&name))
 }
 
+/// Macros written alone in a C++ class body that stand for members of it
+/// (Unreal Engine's), and annotate none.
+pub const CPP_CLASS_BODY_MACROS: &[&str] = &[
+    "GENERATED_BODY",
+    "GENERATED_BODY_LEGACY",
+    "GENERATED_UCLASS_BODY",
+    "GENERATED_UINTERFACE_BODY",
+    "GENERATED_USTRUCT_BODY",
+];
+
+/// The C++ functions that make a smart pointer to what their first template
+/// argument names (`std::make_unique<T>(…)`).
+pub const CPP_SMART_POINTER_MAKERS: &[&str] = &[
+    "make_unique",
+    "make_shared",
+    "make_unique_for_overwrite",
+    "make_shared_for_overwrite",
+    "allocate_shared",
+    "static_pointer_cast",
+    "dynamic_pointer_cast",
+    "const_pointer_cast",
+    "reinterpret_pointer_cast",
+];
+
+/// What `std::enable_shared_from_this` gives a class: a smart pointer to
+/// the object itself.
+pub const CPP_SHARED_FROM_THIS: &str = "shared_from_this";
+
 /// Methods the language itself defines to construct an instance of the
 /// class they are called on: Ruby's `Foo.new(…)` builds a `Foo`, an
 /// Objective-C `[Foo alloc]` an uninitialised `Foo`. A receiver written

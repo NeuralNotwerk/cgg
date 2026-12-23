@@ -18,6 +18,7 @@ mod class_scope;
 pub mod components;
 mod cpp_construct;
 pub mod cpp_scope;
+pub mod cpp_types;
 mod crate_scope;
 pub mod cross_file;
 mod cs_types;

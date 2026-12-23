@@ -92,6 +92,7 @@ impl LanguagePlugin for CppPlugin {
             bases: Vec::new(),
             extra_attrs: Vec::new(),
             call_frames: Vec::new(),
+            opened: super::cpp_ns_macros::Open::new(ctx.cpp_namespaces),
         };
         w.walk(tree.root_node());
         let mut out = facts;
@@ -105,6 +106,15 @@ impl LanguagePlugin for CppPlugin {
         out.macro_invocations =
             super::c_macro::scan_invocations(tree.root_node(), source, true);
         out.symbol_aliases = super::c_macro::scan_symbol_aliases(source);
+        if !ctx.cpp_namespaces.is_empty() {
+            for m in &mut out.macro_invocations {
+                let open =
+                    super::cpp_ns_macros::open_at(ctx.cpp_namespaces, m.start_byte);
+                m.scope.splice(0..0, open);
+            }
+        }
+        super::cpp_ns_macros::record_defines(source, &mut out);
+        super::cpp_ns_macros::record_uses(source, &mut out);
         if ctx.deadcode_signals {
             out.unreachable =
                 super::cfg::unreachable_after_terminator(tree, &super::cfg::C_LIKE);
@@ -142,6 +152,7 @@ pub(super) fn extract_fragment(
         bases: vec![Vec::new(); classes],
         extra_attrs: Vec::new(),
         call_frames: Vec::new(),
+        opened: super::cpp_ns_macros::Open::default(),
     };
     w.walk(tree.root_node());
     facts
@@ -169,10 +180,12 @@ struct CppWalker<'a> {
     /// The calls whose subtrees are being walked, outermost first (see
     /// [`super::c_macro::arg_nesting`]).
     call_frames: Vec<super::c_macro::ArgFrame>,
+    /// The namespaces macros open.
+    opened: super::cpp_ns_macros::Open<'a>,
 }
 
 impl<'a> CppWalker<'a> {
-    fn text(&self, n: Node) -> &str {
+    fn text(&self, n: Node) -> &'a str {
         n.utf8_text(self.source).unwrap_or("")
     }
 
@@ -185,6 +198,16 @@ impl<'a> CppWalker<'a> {
     }
 
     fn walk(&mut self, node: Node) {
+        for (path, within) in self.opened.advance(node, &mut self.scope) {
+            self.push_using(cgg_core::CppUsing {
+                path,
+                directive: true,
+                within,
+                block: None,
+                inline: true,
+            });
+        }
+        let depth = self.scope.len();
         match node.kind() {
             "namespace_definition" => {
                 let name = node
@@ -199,11 +222,12 @@ impl<'a> CppWalker<'a> {
                             directive: true,
                             within: self.scope.join("::"),
                             block: None,
+                            inline: true,
                         });
                     }
                     self.scope.push(name);
                     self.walk_children(node);
-                    self.scope.pop();
+                    self.opened.leave(&mut self.scope, depth);
                 } else {
                     // Each translation unit's anonymous namespace is a
                     // distinct scope. Leaving it unnamed made `helper` in
@@ -211,7 +235,7 @@ impl<'a> CppWalker<'a> {
                     // there would absorb an unrelated header prototype.
                     self.scope.push("(anonymous)".to_string());
                     self.walk_children(node);
-                    self.scope.pop();
+                    self.opened.leave(&mut self.scope, depth);
                 }
                 return;
             }
@@ -220,7 +244,15 @@ impl<'a> CppWalker<'a> {
                     .child_by_field_name("name")
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
-                let class_bases = super::attrs::base_types(node, self.source);
+                let mut class_bases = super::attrs::base_types(node, self.source);
+                // `template <class Core> struct D : Core`: no class of the
+                // tree called `Core`. Its path leads outside, as
+                // `Traits::Base` does.
+                for b in &mut class_bases {
+                    if self.is_template_parameter(node, b) {
+                        *b = format!("typename::{b}");
+                    }
+                }
                 // A forward declaration (`class X;`) or an elaborated type
                 // (`struct stat st;`) declares no bases.
                 if !name.is_empty() && node.child_by_field_name("body").is_some() {
@@ -237,7 +269,7 @@ impl<'a> CppWalker<'a> {
                     self.walk_children(node);
                     self.bases.pop();
                     self.class_stack.pop();
-                    self.scope.pop();
+                    self.opened.leave(&mut self.scope, depth);
                 } else {
                     self.bases.push(class_bases);
                     self.walk_children(node);
@@ -380,6 +412,7 @@ impl<'a> CppWalker<'a> {
                         directive,
                         within: self.scope.join("::"),
                         block,
+                        inline: false,
                     });
                 }
                 return;
@@ -619,7 +652,9 @@ impl<'a> CppWalker<'a> {
         attributes.extend(macros);
         attributes.extend(std::mem::take(&mut self.extra_attrs));
         let attributes = super::attrs::with_override_marker(node, attributes);
+        self.note_params(node);
         self.facts.definitions.push(DefRecord {
+            declared_return: self.written_return(node),
             simple_name: info.simple,
             qualified_name: qn,
             variant: info.variant,
@@ -789,6 +824,122 @@ impl<'a> CppWalker<'a> {
         (whole(), false)
     }
 
+    /// The return type a definition or prototype writes, `*` after it when
+    /// it returns a pointer.
+    fn written_return(&self, node: Node) -> String {
+        let Some(decl) = node.child_by_field_name("declarator") else {
+            return String::new();
+        };
+        let trailing = unwrap_function_declarator(decl).and_then(|f| {
+            let mut c = f.walk();
+            f.named_children(&mut c)
+                .find(|k| k.kind() == "trailing_return_type")
+        });
+        if let Some(t) = trailing {
+            return collapse_ws(self.text(t).trim_start_matches("->"));
+        }
+        let Some(ty) = node
+            .child_by_field_name("type")
+            .filter(|t| is_named_type(*t))
+        else {
+            return String::new();
+        };
+        let star = if is_pointer_declarator(decl) { "*" } else { "" };
+        format!("{}{star}", collapse_ws(self.text(ty)))
+    }
+
+    /// The parameters of `node` whose type only the tree settles.
+    fn note_params(&mut self, node: Node) {
+        let Some(list) = node
+            .child_by_field_name("declarator")
+            .and_then(unwrap_function_declarator)
+            .and_then(|f| f.child_by_field_name("parameters"))
+        else {
+            return;
+        };
+        let place = cgg_core::CppPlace::Param(node.start_byte() as u32);
+        let mut c = list.walk();
+        for p in list.named_children(&mut c) {
+            if let Some(d) = p.child_by_field_name("declarator") {
+                self.note_typed(p, d, place.clone());
+            }
+        }
+    }
+
+    /// Notes the variable `declarator` of the declaration `node` when its
+    /// type, or what its type's first argument names, is in lower case.
+    fn note_typed(&mut self, node: Node, declarator: Node, place: cgg_core::CppPlace) {
+        let Some(ty) = node
+            .child_by_field_name("type")
+            .filter(|t| is_named_type(*t))
+        else {
+            return;
+        };
+        let raw = self.text(ty);
+        if !names_lower_case(raw) {
+            return;
+        }
+        let Some(name) = variable_name(declarator, self.source) else {
+            return;
+        };
+        let typed = cgg_core::CppTyped {
+            name,
+            place,
+            written: collapse_ws(raw),
+            pointer: is_pointer_declarator(declarator),
+        };
+        self.facts.cpp_typed.push(typed);
+    }
+
+    /// Notes `name`, declared without a type, when `value` says it: a
+    /// construction, a cast or a call. A member initializer list, a copied
+    /// variable or any other expression says nothing here.
+    fn note_value(&mut self, name: String, value: Node, place: cgg_core::CppPlace) {
+        let mut value = value;
+        if value.kind() == "argument_list" && value.named_child_count() == 1 {
+            // `auto x(T(1));`
+            value = value.named_child(0).unwrap_or(value);
+        }
+        let pointed = value.kind() == "new_expression";
+        value = unwrap_parens(value);
+        let field = |f: &str| value.child_by_field_name(f);
+        let written = match value.kind() {
+            "new_expression" | "compound_literal_expression" => {
+                field("type").map(|t| self.text(t).to_string())
+            }
+            "this" => Some("this".to_string()),
+            "call_expression" => field("function").and_then(|f| match f.kind() {
+                "identifier" | "qualified_identifier" => {
+                    Some(format!("{}()", self.text(f)))
+                }
+                "template_function" => {
+                    let cast = f.child_by_field_name("name").is_some_and(|n| {
+                        cgg_core::stdlib::is_cast_intrinsic("cpp", self.text(n))
+                    });
+                    let to = f
+                        .child_by_field_name("arguments")
+                        .and_then(|a| a.named_child(0));
+                    match to.filter(|_| cast) {
+                        Some(t) => Some(self.text(t).to_string()),
+                        None => Some(format!("{}()", self.text(f))),
+                    }
+                }
+                _ => None,
+            }),
+            _ => None,
+        };
+        if let Some(written) = written {
+            let written = collapse_ws(&written);
+            let pointer = pointed || written.ends_with('*');
+            self.facts.cpp_typed.push(cgg_core::CppTyped {
+                name,
+                place,
+                written,
+                pointer,
+            });
+        }
+    }
+
     /// `StreamOutput* streams` inside `class Kernel`. The call
     /// `kernel->streams->printf()` is in another file; only the type
     /// travels, via [`FileFacts::field_types`].
@@ -800,6 +951,9 @@ impl<'a> CppWalker<'a> {
             return;
         };
         let (ty, pointee) = (nominal_type(raw), pointee_type(raw));
+        for d in declarator_fields(node) {
+            self.note_typed(node, d, cgg_core::CppPlace::Field(self.scope.join("::")));
+        }
         if ty.is_none() && pointee.is_none() {
             return;
         }
@@ -836,6 +990,10 @@ impl<'a> CppWalker<'a> {
         };
         let (ty, pointee) = (nominal_type(raw), pointee_type(raw));
         let scope_byte = at.start_byte() as u32;
+        let place = cgg_core::CppPlace::Local(scope_byte);
+        for d in declarator_fields(node) {
+            self.note_typed(node, d, place.clone());
+        }
         if ty.is_none() && pointee.is_none() {
             // `auto t = make();`: the bare call's result, recorded as
             // `make()` for type propagation to read the callee's declared
@@ -845,6 +1003,13 @@ impl<'a> CppWalker<'a> {
                     let Some(var_name) = variable_name(declarator, self.source) else {
                         continue;
                     };
+                    // `if (auto x = make())` holds its value itself.
+                    if let Some(v) = declarator
+                        .child_by_field_name("value")
+                        .or_else(|| node.child_by_field_name("value"))
+                    {
+                        self.note_value(var_name.clone(), v, place.clone());
+                    }
                     if let Some(f) = declarator
                         .child_by_field_name("value")
                         .filter(|v| v.kind() == "call_expression")
@@ -902,6 +1067,22 @@ impl<'a> CppWalker<'a> {
     /// `[](Part x) { x.m(); }`: a lambda is no definition, so its typed
     /// parameters are recorded with the span they are in scope over.
     fn record_lambda_params(&mut self, node: Node) {
+        let place =
+            cgg_core::CppPlace::Lambda(node.start_byte() as u32, node.end_byte() as u32);
+        if let Some(captures) = node.child_by_field_name("captures") {
+            let mut c = captures.walk();
+            for cap in captures.named_children(&mut c) {
+                if cap.kind() == "lambda_capture_initializer"
+                    && let (Some(name), Some(value)) = (
+                        cap.child_by_field_name("left"),
+                        cap.child_by_field_name("right"),
+                    )
+                {
+                    let name = self.text(name).to_string();
+                    self.note_value(name, value, place.clone());
+                }
+            }
+        }
         let Some(list) = node
             .child_by_field_name("declarator")
             .and_then(|d| d.child_by_field_name("parameters"))
@@ -916,6 +1097,7 @@ impl<'a> CppWalker<'a> {
             ) else {
                 continue;
             };
+            self.note_typed(p, declarator, place.clone());
             let Some(name) = variable_name(declarator, self.source) else {
                 continue;
             };
@@ -1113,7 +1295,9 @@ impl<'a> CppWalker<'a> {
                 k -= 1;
             }
             let name = std::str::from_utf8(&src[k..name_end]).unwrap_or("");
-            if !super::c_family::is_macro_case(name) {
+            if !super::c_family::is_macro_case(name)
+                || cgg_core::stdlib::CPP_CLASS_BODY_MACROS.contains(&name)
+            {
                 break;
             }
             let text = std::str::from_utf8(&src[k..=close]).unwrap_or("");
@@ -1365,7 +1549,7 @@ impl<'a> CppWalker<'a> {
     /// `T x;`, `T x(args);`, `T x{args};`: each declarator that is an
     /// object of the class named. A pointer, a reference, an `extern`
     /// declaration, `T y();` (a function) and `T x = …` (whose right side
-    /// makes the value) construct nothing here.
+    /// makes the value, unless it is `{…}`) construct nothing here.
     fn record_constructions(&mut self, node: Node) {
         let Some(type_name) = node
             .child_by_field_name("type")
@@ -1373,9 +1557,12 @@ impl<'a> CppWalker<'a> {
         else {
             return;
         };
-        // `if (T x = make())` holds its value on the declaration itself.
+        // A condition's holds its value on the declaration itself: `while
+        // (T x{1})`, `if (T x = make())`.
+        let value = node.child_by_field_name("value");
+        let braces = value.filter(|v| v.kind() == "initializer_list");
         let mut c = node.walk();
-        if node.child_by_field_name("value").is_some()
+        if value.is_some() && braces.is_none()
             || node.children(&mut c).any(|n| {
                 n.kind() == "storage_class_specifier" && self.text(n).trim() == "extern"
             })
@@ -1384,17 +1571,19 @@ impl<'a> CppWalker<'a> {
         }
         for d in declarator_fields(node) {
             let args = match d.kind() {
-                "identifier" => None,
+                "identifier" => braces,
+                // `T x[3];`: each element by the default constructor.
+                "array_declarator" if is_object_array(d) => None,
                 "init_declarator"
                     if d.child_by_field_name("declarator")
                         .is_some_and(|i| i.kind() == "identifier") =>
                 {
                     match d.child_by_field_name("value") {
                         Some(v)
-                            if v.kind() == "argument_list"
-                                || (v.kind() == "initializer_list"
-                                    && v.prev_sibling()
-                                        .is_none_or(|p| p.kind() != "=")) =>
+                            if matches!(
+                                v.kind(),
+                                "argument_list" | "initializer_list"
+                            ) =>
                         {
                             Some(v)
                         }
@@ -1911,6 +2100,13 @@ fn enclosing_table_name(node: Node, source: &[u8]) -> Option<String> {
     None
 }
 
+/// Whether `d` is `x[3]` or `x[2][2]`: an array of the objects themselves.
+fn is_object_array(d: Node) -> bool {
+    let of = std::iter::successors(Some(d), |n| n.child_by_field_name("declarator"))
+        .find(|n| n.kind() != "array_declarator");
+    of.is_some_and(|n| n.kind() == "identifier")
+}
+
 fn declarator_fields(node: Node) -> Vec<Node> {
     let mut cursor = node.walk();
     if !cursor.goto_first_child() {
@@ -2046,6 +2242,27 @@ fn nominal_type(raw: &str) -> Option<String> {
         return None;
     }
     Some(s.to_string())
+}
+
+/// A type written by name (`T`, `ns::T`, `T<U>`), not a scalar, `auto` or
+/// a class defined on the spot.
+fn is_named_type(ty: Node) -> bool {
+    matches!(
+        ty.kind(),
+        "type_identifier" | "qualified_identifier" | "template_type" | "dependent_type"
+    )
+}
+
+/// Whether the type `raw`, or its first template argument, names something
+/// in lower case that a tree may declare. What `std` declares is no such
+/// thing; what it holds (`std::unique_ptr<tracer>`) is.
+fn names_lower_case(raw: &str) -> bool {
+    let lower = |ty: &str| {
+        let ty = strip_cv(ty).trim_start_matches("::");
+        !ty.starts_with("std::")
+            && last_scope_segment(ty).starts_with(|c: char| c.is_lowercase() || c == '_')
+    };
+    lower(raw) || template_pointee(strip_cv(raw)).is_some_and(lower)
 }
 
 /// What `x->m()` reaches when `x` is declared with the class template

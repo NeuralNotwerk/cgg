@@ -549,6 +549,11 @@ fn push_scoped_base(
     }
 }
 
+/// The [`OUTSIDE_BASE`] of a C++ class template derived from its own
+/// parameter (`template <class T> struct D : T`): some class, which may be
+/// one of the tree.
+const TEMPLATE_BASE: &str = "^typename";
+
 /// [`push_scoped_base`] for C++.
 pub(crate) fn push_cpp_base(
     slot: &mut Vec<String>,
@@ -556,7 +561,11 @@ pub(crate) fn push_cpp_base(
     read: &crate::cpp_scope::CppBases,
 ) {
     if read.leaves_tree(b) {
-        let marked = format!("{OUTSIDE_BASE}{}", cpp_class_name(b));
+        let marked = if b.starts_with("typename::") {
+            TEMPLATE_BASE.to_string()
+        } else {
+            format!("{OUTSIDE_BASE}{}", cpp_class_name(b))
+        };
         if !slot.contains(&marked) {
             slot.push(marked);
         }
@@ -4177,6 +4186,21 @@ pub fn resolve(
             }
 
             drop(_sp_imports);
+            // C++: the `using`s written here or in the include closure.
+            let mut cpp_using: Vec<&cgg_core::CppUsing> = Vec::new();
+            if lang == "cpp" && !using_by_file.is_empty() {
+                let mut files: Vec<FileId> = file_mods.includes.keys().copied().collect();
+                files.push(facts.file);
+                files.sort_unstable();
+                files.dedup();
+                for f in files {
+                    let written =
+                        using_by_file.get(&f).into_iter().flat_map(|u| u.iter());
+                    cpp_using
+                        .extend(written.filter(|u| f == facts.file || u.block.is_none()));
+                }
+            }
+
             // C++: the constructors its declarations and `new`s run. A
             // `new` settled here is not read again as a reference.
             let mut constructed: std::collections::HashSet<(u32, &str)> =
@@ -4188,6 +4212,7 @@ pub fn resolve(
                     classes: &cpp_class_index,
                     by_owner_method: &by_owner_method,
                     signatures: &signatures,
+                    using: &cpp_using,
                     nearness: &|f| {
                         if f == facts.file {
                             Some(u8::MAX)
@@ -4247,20 +4272,6 @@ pub fn resolve(
                 }
             }
 
-            // C++: the `using`s written here or in the include closure.
-            let mut cpp_using: Vec<&cgg_core::CppUsing> = Vec::new();
-            if lang == "cpp" && !using_by_file.is_empty() {
-                let mut files: Vec<FileId> = file_mods.includes.keys().copied().collect();
-                files.push(facts.file);
-                files.sort_unstable();
-                files.dedup();
-                for f in files {
-                    let written =
-                        using_by_file.get(&f).into_iter().flat_map(|u| u.iter());
-                    cpp_using
-                        .extend(written.filter(|u| f == facts.file || u.block.is_none()));
-                }
-            }
             let cpp_rooted: std::collections::HashSet<(u32, &str)> = facts
                 .cpp_rooted
                 .iter()
@@ -5118,6 +5129,35 @@ pub fn resolve(
                             );
                         }
                         found.filter(|cids| !cids.is_empty())
+                    } else if r.path_receiver
+                        && !r.receiver_hint.is_empty()
+                        && let Some(src) = enclosing
+                        && let Some(named) = cpp_scope.relative(
+                            src,
+                            &r.receiver_hint,
+                            &cpp_using,
+                            match &resolved {
+                                Some(cids) => cids,
+                                None if capped > 0 || cpp_std_namesake(r) => by_simple
+                                    .get(&(lang.clone(), r.name.clone()))
+                                    .map_or(&[][..], Vec::as_slice),
+                                None => &[],
+                            },
+                            r.arity,
+                        )
+                        && (fanout_cap == 0 || named.len() <= fanout_cap)
+                    {
+                        capped = 0;
+                        module_certain = named.len() == 1
+                            && import_binding_certain(
+                                graph,
+                                named[0],
+                                facts.file,
+                                &qn_collisions,
+                                &by_simple,
+                                &file_mods,
+                            );
+                        Some(named)
                     } else if let (Some(cids), Some(src)) = (&resolved, enclosing)
                         && r.receiver_hint == "this"
                         && let Some(members) = cpp_scope.of_this(src, cids)
@@ -5135,6 +5175,9 @@ pub fn resolve(
                     } else if let (Some(cids), Some(src)) = (&resolved, enclosing)
                         && !by_name
                         && is_bare_call(r)
+                        // The class such a function is a member of is written
+                        // by the macro too, and so may be the call.
+                        && !(macro_body && cpp_scope.is_made_by_macro(src))
                         && let Some(mut found) = cpp_scope.lookup(
                             &crate::cpp_scope::NameCall {
                                 caller: src,
@@ -5384,13 +5427,14 @@ pub fn resolve(
                             || cpp_tables.names_type(&r.receiver_hint)
                             || cpp_unread_pointee(r)
                             || cpp_tables.is_base(&r.receiver_hint))
-                        && !with_ancestors(
+                        && (facts.cpp_type_params.contains(&r.receiver_hint)
+                            || !with_ancestors(
                             &lang,
                             vec![cpp_class_name(&r.receiver_hint).to_string()],
                             &bases_by_owner,
                         )
                         .iter()
-                        .any(|c| c.starts_with(OUTSIDE_BASE)))
+                        .any(|c| c.starts_with(OUTSIDE_BASE) && c != TEMPLATE_BASE)))
                         || (lang == "zig"
                             && refused_module.is_none()
                             && external.is_none())
@@ -16646,6 +16690,14 @@ fn try_resolve_ref(
     }
 
     None
+}
+
+/// Whether `A::f()` is written with a name `std` has too, outside `std`
+/// (`details::make_unique<T>()`): lookup by name set it aside, and its path
+/// may still place it.
+fn cpp_std_namesake(r: &cgg_core::RefRecord) -> bool {
+    r.receiver_hint.split("::").next() != Some("std")
+        && cgg_core::stdlib::stdlib_names("cpp").is_some_and(|s| s.contains(&*r.name))
 }
 
 /// Resolve a receiver's head segment to the crate it actually names,

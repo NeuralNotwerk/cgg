@@ -82,6 +82,7 @@ impl LanguagePlugin for CPlugin {
         out.macro_invocations =
             super::c_macro::scan_invocations(tree.root_node(), source, false);
         out.symbol_aliases = super::c_macro::scan_symbol_aliases(source);
+        super::cpp_ns_macros::record_defines(source, &mut out);
         if ctx.deadcode_signals {
             out.unreachable =
                 super::cfg::unreachable_after_terminator(tree, &super::cfg::C_LIKE);
