@@ -121,6 +121,21 @@ fn a_receiver_is_no_package_and_no_enclosing_class() {
     );
 }
 
+/// `Outer<?>.Inner<T>` is the inner class, in a parameter as in a local.
+#[test]
+fn a_member_type_of_a_generic_class_is_the_member() {
+    let got = edges(&[(
+        "p/R.java",
+        "package p;\nclass R<D> {\n  R(R<?>.B<D> b) { b.env(); }\n\
+         \x20 void f() { R<D>.B<D> l = null; l.env(); }\n\
+         \x20 class B<O> { void env() {} }\n}\n",
+    )]);
+    assert_eq!(
+        got,
+        ["p.R.R -> p.R.B.env (high)", "p.R.f -> p.R.B.env (high)"]
+    );
+}
+
 #[test]
 fn a_dotted_type_of_the_package_is_certain() {
     let nested = "public static class X { public void m() {} }";

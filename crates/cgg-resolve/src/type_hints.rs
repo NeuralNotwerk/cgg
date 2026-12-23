@@ -4347,6 +4347,22 @@ pub fn settle_implicit_receivers(all_facts: &mut [FileFacts]) {
     }
 }
 
+/// `Outer<?>.Inner<T> x` as `Outer.Inner x`.
+fn without_type_arguments(ty: &str) -> String {
+    let mut depth = 0usize;
+    ty.chars()
+        .filter(|c| {
+            let inside = depth > 0 || *c == '<';
+            match c {
+                '<' => depth += 1,
+                '>' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            !inside
+        })
+        .collect()
+}
+
 /// Parameter `(enclosing_start_byte, name, type)` triples from one
 /// definition's `signature_hint`.
 ///
@@ -4395,6 +4411,14 @@ pub(crate) fn collect_param_types(
         if param.is_empty() {
             continue;
         }
+        // Java's `Outer<?>.Inner<T> x` is an `Outer.Inner`.
+        let plain;
+        let param = if lang == "java" && param.contains(">.") {
+            plain = without_type_arguments(param);
+            plain.as_str()
+        } else {
+            param
+        };
 
         // Try "name: Type" pattern (Rust, Python, TS, Kotlin)
         let colon = if rust {
