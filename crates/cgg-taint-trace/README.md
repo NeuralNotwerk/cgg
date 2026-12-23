@@ -461,8 +461,16 @@ or an unresolved call makes of the value (`self.db = create_engine(url)`,
 `self.api = Client(url)`), or a member of one, does not: inside the function
 that made it, it stays tainted, but other methods read it clean. Handing
 `self` or `this` itself to a call does not carry what other methods left in
-it. Not followed: fields a base class, a subclass or another object sets, and
-a field set from a parameter whose value only some other caller supplies.
+it. State is followed only over calls cgg is certain of, not over a method
+matched by name alone. Not followed: fields a base class, a subclass or
+another object sets, and a field set from a parameter whose value only some
+other caller supplies.
+
+In JavaScript and TypeScript, a tainted value that a method or a constructor
+leaves in an object, or that is assigned three or more names deep
+(`app.service.provider.template = v`), taints reads of that field. It does not
+taint what else is read from the object (`app.get("other")`) or made of it. A
+sink given the object itself is still reported.
 
 Control flow is not path-sensitive, access paths are read to
 three segments after the root (one built up across calls is bounded to four,
