@@ -1484,6 +1484,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // `Span::Status(st)` / `Cmd::Run { opts }`: a workspace enum variant's
     // binding takes the payload type the variant declares.
     cgg_resolve::type_hints::settle_rust_variant_bindings(&mut all_facts);
+    // JS/TS calls of a name or member written more than once, as written.
+    all_facts
+        .par_iter_mut()
+        .for_each(cgg_resolve::js_objects::mark_rewritten);
     // `const f = obj.load; f()` is `obj.load()` (JS/TS, Go, Swift, Dart):
     // rewritten before propagation, so the receiver is typed like any other.
     all_facts
@@ -1722,7 +1726,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let components = cgg_resolve::components::ComponentRoots::from_paths(
         outcome.candidates.iter().map(|c| c.path.as_path()),
     );
-    let cf_out = {
+    let mut cf_out = {
         let _s = cgg_core::profile::span("resolve::cross-file");
         cgg_resolve::cross_file::resolve(
             &graph,
@@ -1752,6 +1756,13 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             }
         }
     }
+
+    cgg_resolve::js_objects::demote_rewritten(
+        &mut graph,
+        &mut all_facts,
+        &cf_out.overwritten,
+        &mut [&mut intra_top_level, &mut cf_out.top_level],
+    );
 
     // Handler factories (`app.get("/x", makeHandler(db))`): which
     // in-tree function each such call binds to, read now, while the
