@@ -2679,10 +2679,13 @@ pub fn link_file_in(
                 // nested class the member is in, neither of which the
                 // receiver calls it on; but Kotlin's `C.f()` reaches a
                 // companion object, `C.Factory.f`.
-                let jvm = matches!(facts.language.as_str(), "java" | "groovy");
+                // C# is the same: `sel.LookAt()` on a `Sel` is no member of
+                // the nested `Sel.NullSel`.
+                let owner_only =
+                    matches!(facts.language.as_str(), "java" | "groovy" | "csharp");
                 let kotlin = facts.language == "kotlin";
                 candidates.retain(|(_, d)| {
-                    if jvm {
+                    if owner_only {
                         return false;
                     }
                     let mut segs: Vec<&str> =
@@ -2697,10 +2700,13 @@ pub fn link_file_in(
                     segs.contains(&rh)
                 });
             }
-            // JVM: `C.f()` in a file that declares `Outer.C` means that
+            // JVM, C#: `C.f()` in a file that declares `Outer.C` means that
             // class only inside `Outer`. Elsewhere `C` is an inherited, an
             // imported or a package's class: cross-file reads the scopes.
-            if matches!(facts.language.as_str(), "java" | "groovy" | "kotlin")
+            if matches!(
+                facts.language.as_str(),
+                "java" | "groovy" | "kotlin" | "csharp"
+            )
                 && !rref.weak_receiver_type
                 && let Some(caller) = enclosing
             {
@@ -2718,6 +2724,14 @@ pub fn link_file_in(
                                 .is_some_and(|r| r.is_empty() || r.starts_with('.'))
                         })
                 });
+            }
+            // C#: the type of an inherited field is the one the file that
+            // declares it means, which cross-file looks up by its path.
+            if facts.language == "csharp"
+                && rref.retyped_receiver
+                && rref.receiver_module.is_some()
+            {
+                candidates.clear();
             }
         }
 

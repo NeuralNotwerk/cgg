@@ -10331,7 +10331,8 @@ fn import_names_callee(paths: Option<&Vec<String>>, name: &str, qn: &str) -> boo
 /// The type a C# extension method extends, from its signature
 /// (`static Box<P> Wrap(this P _)` → `P`), bare of namespace and
 /// type arguments, and whether that type is one of the method's own type
-/// parameters (`static T Or<T>(this T x, …)` extends every type).
+/// parameters (`static T Or<T>(this T x, …)` extends every type). An array
+/// is its element's name and `[]` (`this Foo[] xs`, any rank).
 /// `None` for a method whose first parameter is not `this`.
 fn csharp_extension_target(sig: &str) -> Option<(String, bool)> {
     // The parameter list's `(`: not one inside the method's type
@@ -10353,8 +10354,9 @@ fn csharp_extension_target(sig: &str) -> Option<(String, bool)> {
         .char_indices()
         .find(|(_, c)| c.is_whitespace() || matches!(c, '<' | '[' | '?' | ',' | ')'))
         .map_or(ty.len(), |(i, _)| i);
+    let mut rest = ty[end..].trim_start();
     let ty = &ty[..end];
-    let bare = ty.rsplit('.').next().unwrap_or(ty).to_string();
+    let mut bare = ty.rsplit('.').next().unwrap_or(ty).to_string();
     if bare.is_empty() {
         return None;
     }
@@ -10366,6 +10368,17 @@ fn csharp_extension_target(sig: &str) -> Option<(String, bool)> {
                 .split(',')
                 .any(|p| p.trim() == bare)
         });
+    if rest.starts_with('<') {
+        let mut depth = 0i32;
+        let close = rest.char_indices().find(|(_, c)| {
+            depth += i32::from(*c == '<') - i32::from(*c == '>');
+            depth == 0
+        });
+        rest = close.map_or("", |(i, _)| &rest[i + 1..]);
+    }
+    if rest.trim_start_matches([' ', '?']).starts_with('[') {
+        bare.push_str("[]");
+    }
     Some((bare, generic))
 }
 
@@ -14939,7 +14952,13 @@ fn try_resolve_ref(
                 || r.receiver_hint.trim().starts_with(char::is_uppercase)
                 || r.receiver_hint.contains(['.', ':']))
             && !heads.locals.shadows_receiver_head(r))
-        .then(|| cs_types.named(caller_file, r.site_byte, caller_qn, &r.receiver_hint));
+        .then(|| cs_types.named(caller_file, r.site_byte, caller_qn, &r.receiver_hint))
+        // A receiver another file typed is what that file's scopes say.
+        .or_else(|| {
+            let path = r.receiver_module.as_deref();
+            path.filter(|_| lang == "csharp" && r.retyped_receiver)
+                .map(|p| cs_types.at_path(p))
+        });
         if let Some(crate::cs_types::Named::One { path, others }) = &cs_named {
             // Its own member, else the nearest inherited one.
             let members = |ty: &str| -> Vec<CallableId> {
@@ -16049,9 +16068,14 @@ fn try_resolve_ref(
             && !r.paren_less
             && (rh.starts_with(char::is_uppercase) || r.typed_receiver)
         {
-            let recv = rh.rsplit('.').next().unwrap_or(rh);
-            let recv = recv.split('<').next().unwrap_or(recv).trim();
-            let family = with_ancestors(lang, vec![recv.to_string()], bases_by_owner);
+            let array = rh.trim_end_matches('?').ends_with(']');
+            let recv = rh.split(['<', '[', '?']).next().unwrap_or(rh);
+            let recv = recv.rsplit('.').next().unwrap_or(recv).trim();
+            let family = if array {
+                std::iter::once(format!("{recv}[]")).collect()
+            } else {
+                with_ancestors(lang, vec![recv.to_string()], bases_by_owner)
+            };
             if let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone())) {
                 let ext: Vec<CallableId> = cids
                     .iter()
@@ -16060,7 +16084,10 @@ fn try_resolve_ref(
                         signatures
                             .get(c)
                             .and_then(|sig| csharp_extension_target(sig))
-                            .is_some_and(|(t, generic)| generic || family.contains(&t))
+                            .is_some_and(|(t, generic)| {
+                                generic && (array || !t.ends_with("[]"))
+                                    || family.contains(&t)
+                            })
                     })
                     .collect();
                 // An extension method is called through a `using` of its

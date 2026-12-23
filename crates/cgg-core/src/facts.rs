@@ -751,6 +751,8 @@ pub struct RefRecord {
     /// declaration file sits — the qualifier says which module the
     /// written constructor path named. `None` when the type came from a
     /// bare spelling or a non-constructor source.
+    /// C#: the whole path of the type of a field another file declares,
+    /// `?` after it where that is not certain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receiver_module: Option<String>,
 
@@ -2192,7 +2194,8 @@ pub struct LocalType {
     /// for `x = pkg.samplers.Sampler(...)`), empty when the type
     /// spelling was bare (`x = Demo(...)`). Lets the resolver tell two
     /// same-named classes apart by where their declaration file sits.
-    /// Python only today.
+    /// Python, and C# for an inherited field: its type's whole path
+    /// ([`RefRecord::receiver_module`]).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub type_module: String,
 }

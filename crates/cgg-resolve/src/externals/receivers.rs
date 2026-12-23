@@ -1515,8 +1515,10 @@ impl Follow<'_, '_> {
                 return None;
             }
             // An array (`Hub[]`, `Map<K, V>[]`) is the language's own.
-            if matches!(lang.as_str(), "java" | "javascript" | "typescript")
-                && t.ends_with(']')
+            if matches!(
+                lang.as_str(),
+                "java" | "javascript" | "typescript" | "csharp"
+            ) && t.ends_with(']')
             {
                 return None;
             }

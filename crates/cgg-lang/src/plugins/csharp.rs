@@ -1027,6 +1027,7 @@ impl<'a> Walker<'a> {
                 || c.kind() == "generic_name"
                 || c.kind() == "implicit_type"
                 || c.kind() == "nullable_type"
+                || c.kind() == "array_type"
         });
         let Some(mut type_node) = type_node else {
             return;
@@ -1073,6 +1074,21 @@ impl<'a> Walker<'a> {
                 self.facts.local_types.push(cgg_core::LocalType {
                     var_name,
                     type_name: format!("{}()", self.text(callee)),
+                    scope_byte: node.start_byte() as u32,
+                    type_module: String::new(),
+                });
+                return;
+            }
+            // `var xs = new Foo[3]`: an array, whose methods are not `Foo`'s.
+            let array = declarator
+                .children(&mut declarator.walk())
+                .find(|c| c.kind() == "array_creation_expression")
+                .and_then(|a| a.child_by_field_name("type"))
+                .and_then(|t| super::field_type("csharp", self.text(t), &[]));
+            if let Some(type_name) = array {
+                self.facts.local_types.push(cgg_core::LocalType {
+                    var_name,
+                    type_name,
                     scope_byte: node.start_byte() as u32,
                     type_module: String::new(),
                 });

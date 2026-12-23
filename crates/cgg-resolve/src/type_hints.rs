@@ -339,7 +339,9 @@ impl<'a> ReturnTypeIndex<'a> {
     /// another language's class, or a member the type gets from an
     /// extension or a base, which the owner lookup may not reach.
     fn field_type_known(&self, language: &str, ty: &str, member: &str) -> bool {
-        if self.member_owners.is_empty() {
+        // A C# array declares none of its element's members, and is known
+        // to: read as written, the call would be matched by name.
+        if self.member_owners.is_empty() || language == "csharp" && ty.ends_with("[]") {
             return true;
         }
         let last = ty.rsplit(['.', ':', '\\']).next().unwrap_or(ty);
@@ -1682,30 +1684,36 @@ pub fn inherit_member_fields(all_facts: &mut [FileFacts], bases: &ClassBases) {
 
 /// [`inherit_member_fields`] for C#, where a class is known by its whole
 /// path ([`crate::cs_types::CsTypes`]) and not by its bare name: the
-/// fields its other `partial` parts and its ancestors declare.
+/// fields its other `partial` parts and its ancestors declare. Which type
+/// the name is, the file that wrote the field says, not the one that reads
+/// it: a type of the tree goes with it as
+/// [`cgg_core::LocalType::type_module`] ([`crate::cs_types::written_type`]).
 fn inherit_csharp_fields(all_facts: &mut [FileFacts]) {
+    /// The type as written, and the file and class that wrote it.
+    type Written<'a> = Option<(&'a str, Vec<(cgg_core::ids::FileId, &'a str)>)>;
     let types = crate::cs_types::CsTypes::build(all_facts);
     // Class path -> field -> type; `None` once two parts disagree.
-    let mut fields: HashMap<String, BTreeMap<&str, Option<&str>>> = HashMap::new();
+    let mut fields: HashMap<String, BTreeMap<&str, Written>> = HashMap::new();
     for f in all_facts.iter().filter(|f| f.language == "csharp") {
         for ft in &f.field_types {
+            let at = (f.file, ft.owner.as_str());
             fields
                 .entry(crate::cs_types::type_path(f, &ft.owner))
                 .or_default()
                 .entry(&ft.field)
-                .and_modify(|t| {
-                    if *t != Some(ft.type_name.as_str()) {
-                        *t = None;
-                    }
+                .and_modify(|t| match t {
+                    Some((ty, from)) if *ty == ft.type_name => from.push(at),
+                    _ => *t = None,
                 })
-                .or_insert(Some(&ft.type_name));
+                .or_insert_with(|| Some((&ft.type_name, vec![at])));
         }
     }
     if fields.is_empty() {
         return;
     }
     // The fields each class reaches, nearest declaration first.
-    let mut reached: HashMap<String, BTreeMap<&str, Option<&str>>> = HashMap::new();
+    let mut reached: HashMap<String, BTreeMap<&str, Option<(&str, String)>>> =
+        HashMap::new();
     let mut adds: Vec<(usize, Vec<cgg_core::LocalType>)> = Vec::new();
     for (i, f) in all_facts.iter().enumerate() {
         if f.language != "csharp" {
@@ -1724,24 +1732,28 @@ fn inherit_csharp_fields(all_facts: &mut [FileFacts]) {
             };
             let path = crate::cs_types::type_path(f, owner);
             let all = reached.entry(path).or_insert_with_key(|path| {
-                let mut out: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+                let mut out: BTreeMap<&str, Option<(&str, String)>> = BTreeMap::new();
                 for ty in std::iter::once(path.as_str()).chain(types.ancestors(path)) {
                     for (name, t) in fields.get(ty).into_iter().flatten() {
-                        out.entry(name).or_insert(*t);
+                        out.entry(name).or_insert_with(|| {
+                            t.as_ref().map(|(t, from)| {
+                                (*t, types.written_type(from, t).unwrap_or_default())
+                            })
+                        });
                     }
                 }
                 out
             });
             for (name, ty) in all.iter() {
                 let var_name = format!("this.{name}");
-                if let Some(ty) = ty
+                if let Some((ty, path)) = ty
                     && !existing.contains(&(d.start_byte, var_name.as_str()))
                 {
                     add.push(cgg_core::LocalType {
                         var_name,
                         type_name: ty.to_string(),
                         scope_byte: d.start_byte,
-                        type_module: String::new(),
+                        type_module: path.clone(),
                     });
                 }
             }
@@ -2123,6 +2135,8 @@ fn propagate_file_types(
     // call site (`lookup_local_type`) so two functions sharing a
     // variable name do not last-write-win.
     let mut self_field_map: HashMap<(u32, &str), &str> = HashMap::new();
+    // C#: the path of an inherited field's type (`inherit_csharp_fields`).
+    let mut field_paths: HashMap<(u32, &str), &str> = HashMap::new();
     // File-wide, last-write-wins map of ordinary locals: the lookup every
     // plugin except C++ was written against (see Strategy 3 below).
     let mut local_type_map: HashMap<&str, &str> = HashMap::new();
@@ -2144,6 +2158,12 @@ fn propagate_file_types(
         {
             self_field_map
                 .insert((lt.scope_byte, lt.var_name.as_str()), lt.type_name.as_str());
+            if !lt.type_module.is_empty() {
+                field_paths.insert(
+                    (lt.scope_byte, lt.var_name.as_str()),
+                    lt.type_module.as_str(),
+                );
+            }
             continue;
         }
         // A bare call's result (`make()`) is read where it is in scope,
@@ -2770,7 +2790,10 @@ fn propagate_file_types(
                         &rref.name,
                     ))
             {
-                if jvm && !own_field(rh.trim_start_matches("this."), ty) {
+                if let Some(path) = field_paths.get(&(enc.start_byte, rh)) {
+                    foreign.insert(i);
+                    ref_modules.insert(i, path.to_string());
+                } else if cs && !own_field(rh.trim_start_matches("this."), ty) {
                     foreign.insert(i);
                 }
                 rewrites.push((i, ty.to_string()));
@@ -2839,7 +2862,12 @@ fn propagate_file_types(
                 .binding_decl_at(rh, rref.site_byte)
                 .is_some_and(|b| b.start >= enc.start_byte || b.decl >= enc.start_byte)
         {
-            if !own_field(rh, ty) {
+            if let Some(path) =
+                field_paths.get(&(enc.start_byte, format!("this.{rh}").as_str()))
+            {
+                foreign.insert(i);
+                ref_modules.insert(i, path.to_string());
+            } else if !own_field(rh, ty) {
                 foreign.insert(i);
             }
             rewrites.push((i, ty.to_string()));
@@ -3109,7 +3137,12 @@ fn propagate_file_types(
                     && (matches!(facts.language.as_str(), "java" | "apex")
                         || !typed_local())
                 {
-                    if cs && !own_field(rh, ty) {
+                    if let Some(path) = field_paths
+                        .get(&(enc.start_byte, format!("this.{rh}").as_str()))
+                    {
+                        foreign.insert(i);
+                        ref_modules.insert(i, path.to_string());
+                    } else if cs && !own_field(rh, ty) {
                         foreign.insert(i);
                     }
                     rewrites.push((i, ty.to_string()));

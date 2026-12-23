@@ -83,6 +83,19 @@ pub(crate) fn type_path(f: &FileFacts, owner: &str) -> String {
     join(if whole { "" } else { ns }, owner)
 }
 
+/// A byte of `f` in the namespace the type `path` is declared in, below its
+/// `using`s.
+fn header_site(f: &FileFacts, path: &str) -> u32 {
+    f.inline_modules
+        .iter()
+        .filter(|m| {
+            path.strip_prefix(m.path.as_str())
+                .is_some_and(|r| r.starts_with('.'))
+        })
+        .max_by_key(|m| m.path.len())
+        .map_or(u32::MAX, |m| m.end_byte - 1)
+}
+
 fn join(scope: &str, name: &str) -> String {
     if scope.is_empty() {
         name.to_string()
@@ -144,15 +157,7 @@ impl<'a> CsTypes<'a> {
         // inherit: those are what is being built.
         let mut bases: Vec<(String, Vec<String>, bool)> = Vec::with_capacity(raw.len());
         for (path, f, written) in raw {
-            let site = f
-                .inline_modules
-                .iter()
-                .filter(|m| {
-                    path.strip_prefix(m.path.as_str())
-                        .is_some_and(|r| r.starts_with('.'))
-                })
-                .max_by_key(|m| m.path.len())
-                .map_or(u32::MAX, |m| m.end_byte - 1);
+            let site = header_site(f, &path);
             let around = path.rsplit_once('.').map_or("", |(o, _)| o);
             let (mut to, mut open) = (Vec::new(), false);
             for b in written {
@@ -161,9 +166,7 @@ impl<'a> CsTypes<'a> {
                     Named::One { .. } => {}
                     Named::Several(_) => open = true,
                     Named::Unknown => {
-                        open |= dotted_name(b).is_some_and(|b| {
-                            out.stems.contains(b.rsplit('.').next().unwrap_or(&b))
-                        });
+                        open |= out.may_name(b);
                     }
                 }
             }
@@ -217,6 +220,61 @@ impl<'a> CsTypes<'a> {
             site
         };
         self.named_from(f, site, &around, written)
+    }
+
+    /// The path of the type a field's declarations write as `written`, each
+    /// in the class of a file: what
+    /// [`cgg_core::RefRecord::receiver_module`] carries for a receiver typed
+    /// by another file, `?` after it where the choice is not certain.
+    /// `None` when it is no one type of the tree.
+    pub(crate) fn written_type(
+        &self,
+        from: &[(FileId, &str)],
+        written: &str,
+    ) -> Option<String> {
+        if !self.may_name(written) {
+            return None;
+        }
+        let mut found: Option<String> = None;
+        for (file, owner) in from {
+            let f = self.files.get(file)?;
+            let around = type_path(f, owner);
+            let Named::One { mut path, others } =
+                self.named_from(f, header_site(f, &around), &around, written)
+            else {
+                return None;
+            };
+            if !others.is_empty() {
+                path.push('?');
+            }
+            if found.as_ref().is_some_and(|p| *p != path) {
+                return None;
+            }
+            found = Some(path);
+        }
+        found
+    }
+
+    /// The type a [`Self::written_type`] path stands for.
+    pub(crate) fn at_path(&self, path: &str) -> Named {
+        let (path, others) = match path.strip_suffix('?') {
+            Some(p) => (p, vec![String::new()]),
+            None => (path, Vec::new()),
+        };
+        match self.types.contains_key(path) {
+            true => Named::One {
+                path: path.to_string(),
+                others,
+            },
+            false => Named::Unknown,
+        }
+    }
+
+    /// Whether some type of the tree has the last name of `written`.
+    fn may_name(&self, written: &str) -> bool {
+        dotted_name(written).is_some_and(|w| {
+            self.stems.contains(w.rsplit('.').next().unwrap_or(&w))
+        })
     }
 
     fn named_from(&self, f: &FileFacts, site: u32, around: &str, written: &str) -> Named {
