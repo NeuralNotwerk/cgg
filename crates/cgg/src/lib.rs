@@ -741,17 +741,6 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         let _s = cgg_core::profile::span("side::grpc");
                         cgg_lang::grpc::collect(lang, &out.tree, &bytes, &mut f);
                     }
-                    // HTTP requests and route prefixes (`cgg_lang::http`),
-                    // joined to route entries by `frameworks::http`.
-                    if cgg_lang::http::applies(lang, &f.imports, &bytes) && not_minified {
-                        let _s = cgg_core::profile::span("side::http");
-                        cgg_lang::http::collect(lang, &out.tree, &bytes, &mut f);
-                    }
-                    // Route mounts and groups written with a literal
-                    // path, joined to the routes under them.
-                    if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
-                        cgg_lang::http::collect_mounts(lang, &bytes, &mut f);
-                    }
                     // tRPC routers and proxy calls (`cgg_lang::trpc`).
                     if cgg_lang::trpc::applies(lang, &bytes) && not_minified {
                         let _s = cgg_core::profile::span("side::trpc");
@@ -921,6 +910,17 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             &bytes,
                             &f.locals,
                         );
+                    }
+                    // HTTP requests and route prefixes (`cgg_lang::http`),
+                    // joined to route entries by `frameworks::http`. After the
+                    // locals: a parameter is not the constant it hides.
+                    if cgg_lang::http::applies(lang, &f.imports, &bytes) && not_minified {
+                        let _s = cgg_core::profile::span("side::http");
+                        cgg_lang::http::collect(lang, &out.tree, &bytes, &mut f);
+                    }
+                    // Route mounts and groups, joined to the routes under them.
+                    if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
+                        cgg_lang::http::collect_mounts(lang, &bytes, &mut f);
                     }
                     // Calls that send SQL to a database
                     // (`cgg_lang::sql_text`): labels in the default

@@ -34,6 +34,8 @@ pub mod haml;
 mod header_sniff;
 pub mod html_sinks;
 pub mod http;
+mod http_mounts;
+mod http_paths;
 pub mod inversify;
 pub mod jinja;
 pub mod jsp;

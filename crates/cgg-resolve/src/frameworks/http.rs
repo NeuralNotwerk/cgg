@@ -39,8 +39,9 @@ use crate::type_hints::declared_param_types;
 use cgg_lang::angularjs::field;
 use cgg_lang::channels::CALL_KIND;
 use cgg_lang::http::{
-    METHOD_KIND, MOUNT_KIND, PREFIX_KIND, PROTOCOL, client_path, evidence_method,
-    key_segments, method_word, route_parts, server_segments,
+    METHOD_KIND, MOUNT_KIND, PREFIX_ATTRIBUTE_KIND, PREFIX_KIND, PREFIX_USE_KIND,
+    PROTOCOL, client_path, evidence_method, key_segments, method_word, route_parts,
+    server_segments,
 };
 
 /// Most handlers one exact client key may reach.
@@ -49,6 +50,10 @@ pub const CAP: usize = 5;
 struct Route {
     /// `None`: any method.
     method: Option<&'static str>,
+    /// The path starts at a part the tree does not write (a mount under a
+    /// configured prefix): `segs` is what follows, and no client's path is
+    /// known to be the whole of it.
+    open: bool,
     segs: Vec<String>,
     target: CallableId,
     /// The registration: its file and line. One registration naming a
@@ -132,7 +137,13 @@ fn declared_prefix<'a>(
     (set.len() == 1).then(|| *set.iter().next().expect("one prefix"))
 }
 
+/// The start of a path whose first part is unknown: nothing joins in front.
+const OPEN: char = '\u{1}';
+
 fn join(prefix: &str, path: &str) -> String {
+    if path.starts_with(OPEN) {
+        return path.to_string();
+    }
     let p = prefix.trim_end_matches('/');
     let s = path.trim_start_matches('/');
     match (p.is_empty(), s.is_empty()) {
@@ -142,39 +153,176 @@ fn join(prefix: &str, path: &str) -> String {
     }
 }
 
+/// The route prefix each class carries, by file and class: its own
+/// annotation's, or the one a route attribute of the project's own stands
+/// for, when every attribute of that name agrees.
+fn class_prefixes_of(facts: &[FileFacts]) -> BTreeMap<(FileId, &str), &str> {
+    let mut own: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for v in facts.iter().flat_map(|f| &f.view_refs) {
+        if v.kind == PREFIX_ATTRIBUTE_KIND
+            && let Some(class) = field(&v.detail, "class")
+        {
+            own.entry(class).or_default().insert(v.name.as_str());
+        }
+    }
+    let mut prefixes = BTreeMap::new();
+    for f in facts {
+        for v in &f.view_refs {
+            let prefix = match v.kind.as_str() {
+                PREFIX_KIND => Some(v.name.as_str()),
+                PREFIX_USE_KIND => v
+                    .name
+                    .split(',')
+                    .filter_map(|a| own.get(a))
+                    .find(|s| s.len() == 1)
+                    .and_then(|s| s.first().copied()),
+                _ => None,
+            };
+            if let (Some(prefix), Some(class)) = (prefix, field(&v.detail, "class")) {
+                prefixes.entry((f.file, class)).or_insert(prefix);
+            }
+        }
+    }
+    prefixes
+}
+
 /// A route mount or group the source writes ([`MOUNT_KIND`]).
 struct Mount<'a> {
-    prefix: &'a str,
+    /// Starts with [`OPEN`] when what comes first is not known.
+    prefix: String,
     start: u32,
+    /// The first line covered, where the routes are not at the mount: a
+    /// plugin function's, a router variable's.
+    from: Option<u32>,
     closure_end: Option<u32>,
     lines: BTreeSet<u32>,
     arg: Option<&'a str>,
     file: Option<&'a str>,
     /// A relative module loaded in place (`require('./api')`).
     module: Option<&'a str>,
+    /// The module's routes are served under the mount only.
+    held: bool,
     global: bool,
+    /// Rails' `scope "(:locale)"`: the routes are served without it too.
+    optional: bool,
     /// A group whose path is computed: its routes have none known.
     computed: bool,
+}
+
+impl Mount<'_> {
+    fn open(&self) -> bool {
+        self.prefix.starts_with(OPEN)
+    }
+
+    /// A group whose closure, written in place, holds line `line`.
+    fn encloses(&self, line: u32) -> bool {
+        self.from.is_none()
+            && self
+                .closure_end
+                .is_some_and(|end| self.start <= line && line <= end)
+    }
+
+    /// A group variable, plugin function or router variable the line
+    /// registers through, served under the mount only.
+    fn holds(&self, line: u32) -> bool {
+        match (self.from, self.closure_end) {
+            (Some(from), Some(end)) => from <= line && line <= end,
+            (_, None) => {
+                self.arg.is_none() && self.module.is_none() && self.lines.contains(&line)
+            }
+            _ => false,
+        }
+    }
+
+    /// A router this file mounts by name, served as written too.
+    fn names(&self, line: u32) -> bool {
+        self.arg.is_some() && self.lines.contains(&line)
+    }
 }
 
 fn mounts_of(f: &FileFacts) -> Vec<Mount<'_>> {
     f.view_refs
         .iter()
         .filter(|v| v.kind == MOUNT_KIND)
-        .map(|v| Mount {
-            prefix: v.name.as_str(),
-            start: v.site_line,
-            closure_end: field(&v.detail, "closure_end").and_then(|e| e.parse().ok()),
-            lines: field(&v.detail, "lines")
-                .map(|l| l.split(',').filter_map(|n| n.parse().ok()).collect())
-                .unwrap_or_default(),
-            arg: field(&v.detail, "arg"),
-            file: field(&v.detail, "file"),
-            module: field(&v.detail, "module"),
-            global: field(&v.detail, "global") == Some("1"),
-            computed: field(&v.detail, "computed") == Some("1"),
+        .map(|v| {
+            let set = |key| field(&v.detail, key) == Some("1");
+            Mount {
+                prefix: if set("open") {
+                    format!("{OPEN}{}", v.name)
+                } else {
+                    v.name.clone()
+                },
+                start: v.site_line,
+                from: field(&v.detail, "from").and_then(|e| e.parse().ok()),
+                closure_end: field(&v.detail, "closure_end").and_then(|e| e.parse().ok()),
+                lines: field(&v.detail, "lines")
+                    .map(|l| l.split(',').filter_map(|n| n.parse().ok()).collect())
+                    .unwrap_or_default(),
+                arg: field(&v.detail, "arg"),
+                file: field(&v.detail, "file"),
+                module: field(&v.detail, "module"),
+                held: set("held"),
+                global: set("global"),
+                optional: set("optional"),
+                computed: set("computed"),
+            }
+        })
+        // `app.use(cors, json)`: a first argument no file gives a path is
+        // no path.
+        .filter(|m| {
+            !(m.computed && (m.arg.is_some() || m.module.is_some() || m.from.is_some()))
         })
         .collect()
+}
+
+/// `path`, written at `line`, under the groups whose closures hold the
+/// line, outermost first; the first without the optional ones.
+fn in_groups(ms: &[Mount<'_>], line: u32, path: String) -> Vec<String> {
+    let mut groups: Vec<&Mount<'_>> = ms.iter().filter(|m| m.encloses(line)).collect();
+    groups.sort_by_key(|m| m.start);
+    let mut paths = vec![path];
+    for m in groups.iter().rev() {
+        let inside: Vec<String> = paths.iter().map(|p| join(&m.prefix, p)).collect();
+        if m.optional {
+            paths.extend(inside);
+        } else {
+            paths = inside;
+        }
+    }
+    paths
+}
+
+/// The paths `path`, written at `line`, is served under within its file:
+/// the groups around the line joined outermost first, then each group
+/// variable, plugin or router the line registers through, with that
+/// mount's own paths in front, to [`MOUNT_DEPTH`] mounts. Sorted. A router
+/// mounted by name is also served as written, since a client's own base
+/// (`axios.create({ baseURL })`) is not read; under a prefix the tree does
+/// not know it is not.
+fn paths_in_file(ms: &[Mount<'_>], line: u32, path: String, depth: usize) -> Vec<String> {
+    let paths = in_groups(ms, line, path);
+    let mut out = BTreeSet::new();
+    let mut written = true;
+    for m in ms {
+        let holds = m.holds(line);
+        if !holds && !m.names(line) {
+            continue;
+        }
+        // Where the mount is itself written.
+        let outer = if depth == 0 || m.start == line {
+            vec![m.prefix.clone()]
+        } else {
+            paths_in_file(ms, m.start, m.prefix.clone(), depth - 1)
+        };
+        for o in outer.iter().take(MOUNT_PREFIXES) {
+            out.extend(paths.iter().map(|p| join(o, p)));
+        }
+        written &= !holds && !m.open();
+    }
+    if written {
+        out.extend(paths);
+    }
+    out.into_iter().collect()
 }
 
 /// A file path without its extension.
@@ -280,11 +428,12 @@ fn module_file(
     let below = mounter.path_below_root().replace('\\', "/");
     let dir = below.rsplit_once('/').map_or("", |(d, _)| d);
     let want = relative_stem(dir, path);
-    let hits: Vec<FileId> = [want.clone(), format!("{want}/index")]
-        .iter()
-        .flat_map(|k| by_stem.get(k).into_iter().flatten().copied())
-        .filter(|f| *f != mounter.file)
-        .collect();
+    let hits: Vec<FileId> =
+        [want.clone(), format!("{want}/index"), format!("{want}/mod")]
+            .iter()
+            .flat_map(|k| by_stem.get(k).into_iter().flatten().copied())
+            .filter(|f| *f != mounter.file)
+            .collect();
     (hits.len() == 1).then(|| hits[0])
 }
 
@@ -299,8 +448,15 @@ fn mounted_prefixes(
     BTreeMap<FileId, BTreeSet<String>>,
     BTreeMap<FileId, BTreeSet<String>>,
 ) {
+    // The mount's prefix where it is written: under the groups around it,
+    // and the router or plugin it is written on.
+    let in_place = |ms: &[Mount<'_>], m: &Mount<'_>| {
+        let mut all = paths_in_file(ms, m.start, m.prefix.clone(), MOUNT_DEPTH);
+        all.truncate(MOUNT_PREFIXES);
+        all
+    };
     // (mounting file, mounted file, prefix, served only under it)
-    let mut hops: Vec<(FileId, FileId, &str, bool)> = Vec::new();
+    let mut hops: Vec<(FileId, FileId, String, bool)> = Vec::new();
     let by_file: BTreeMap<FileId, &FileFacts> =
         facts.iter().map(|f| (f.file, f)).collect();
     let all = mounts.values().flatten();
@@ -318,37 +474,43 @@ fn mounted_prefixes(
                 if let Some(arg) = m.arg {
                     let head = arg.split('.').next().unwrap_or(arg);
                     for t in router_files(f, head, &by_stem) {
-                        hops.push((f.file, t, m.prefix, false));
+                        for p in in_place(ms, m) {
+                            hops.push((f.file, t, p, m.held));
+                        }
                     }
                 }
                 if let Some(module) = m.module
                     && let Some(t) = module_file(f, module, &by_stem)
                 {
-                    hops.push((f.file, t, m.prefix, false));
+                    for p in in_place(ms, m) {
+                        hops.push((f.file, t, p, m.held));
+                    }
                 }
             }
         }
     }
     // Routes files a group loads whole (`->group(base_path('routes/api.php'))`,
     // `include("app.urls")`): the file, or the package it names.
-    let file_groups: Vec<(FileId, &str, &str)> = mounts
+    let file_groups: Vec<(FileId, &str, Vec<String>)> = mounts
         .iter()
         .flat_map(|(file, ms)| {
             ms.iter().filter_map(move |m| {
-                Some((*file, m.file?.trim_start_matches("./"), m.prefix))
+                Some((*file, m.file?.trim_start_matches("./"), in_place(ms, m)))
             })
         })
         .collect();
     if !file_groups.is_empty() {
         for f in facts {
             let below = f.path_below_root().replace('\\', "/");
-            for (from, path, prefix) in &file_groups {
+            for (from, path, prefixes) in &file_groups {
                 let package = path
                     .strip_suffix(".py")
                     .map(|stem| format!("{stem}/__init__.py"));
                 let hit = |p: &str| below == p || below.ends_with(&format!("/{p}"));
                 if hit(path) || package.as_deref().is_some_and(hit) {
-                    hops.push((*from, f.file, prefix, true));
+                    hops.extend(
+                        prefixes.iter().map(|p| (*from, f.file, p.clone(), true)),
+                    );
                 }
             }
         }
@@ -357,7 +519,7 @@ fn mounted_prefixes(
     let mut only: BTreeMap<FileId, BTreeSet<String>> = BTreeMap::new();
     for (_, to, prefix, held) in &hops {
         let set = if *held { &mut only } else { &mut also };
-        set.entry(*to).or_default().insert((*prefix).to_string());
+        set.entry(*to).or_default().insert(prefix.clone());
     }
     for _ in 0..MOUNT_DEPTH {
         let mut grew = false;
@@ -408,14 +570,7 @@ fn served_routes(
             )
         })
         .collect();
-    let mut prefixes: BTreeMap<(FileId, &str), &str> = BTreeMap::new();
-    for f in facts {
-        for v in f.view_refs.iter().filter(|v| v.kind == PREFIX_KIND) {
-            if let Some(class) = field(&v.detail, "class") {
-                prefixes.entry((f.file, class)).or_insert(v.name.as_str());
-            }
-        }
-    }
+    let prefixes = class_prefixes_of(facts);
     // An entry moved from an interface's abstract declaration onto its
     // in-tree implementation keeps the interface's class prefix.
     let mut class_prefixes: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -449,7 +604,7 @@ fn served_routes(
                 .into_iter()
                 .flatten()
                 .filter(|m| m.global)
-                .map(move |m| (f.language.as_str(), m.prefix))
+                .map(move |m| (f.language.as_str(), m.prefix.as_str()))
         })
         .collect();
     let channel_rules: BTreeSet<&str> = CHANNEL_SERVERS
@@ -579,67 +734,32 @@ fn served_routes(
         if full.contains("**") {
             continue;
         }
-        // The groups whose closure registers the route, outermost first
-        // (`m.Group("/api", func() { m.Get("/x", h) })`).
         let line = e.site_line;
         let file_mounts = mounts.get(&e.file).map(Vec::as_slice).unwrap_or(&[]);
-        let covers = |m: &Mount<'_>| {
-            m.closure_end
-                .is_some_and(|end| m.start <= line && line <= end)
-                || (m.closure_end.is_none() && m.lines.contains(&line))
-        };
         // Under a group whose path is computed (`r.Group(conf.BaseUri(
         // "/api/v1"))`): the route's path is unknown, and a guess at it
         // links some other route's clients.
-        if file_mounts.iter().any(|m| m.computed && covers(m)) {
+        if file_mounts
+            .iter()
+            .any(|m| m.computed && (m.encloses(line) || m.holds(line)))
+        {
             continue;
         }
-        let mut groups: Vec<&Mount<'_>> = file_mounts
-            .iter()
-            .filter(|m| {
-                m.closure_end
-                    .is_some_and(|end| m.start <= line && line <= end)
-            })
-            .collect();
-        groups.sort_by_key(|m| m.start);
-        let full = groups
-            .iter()
-            .rev()
-            .fold(full, |acc, m| join(m.prefix, &acc));
-        // A group held in a variable (`v1 := r.Group("/v1")`) registering
-        // the route: its path is the group's alone. A router a mount names
-        // (`app.use('/api', router)`, here or in a file mounting this
-        // one's router) is served under the mount as well as as written,
-        // since a client's own base (`axios.create({ baseURL })`) is not
-        // read.
-        let mut held: Vec<&str> = file_mounts
-            .iter()
-            .filter(|m| {
-                m.closure_end.is_none() && m.arg.is_none() && m.lines.contains(&line)
-            })
-            .map(|m| m.prefix)
-            .collect();
-        held.extend(
-            file_held
-                .get(&e.file)
-                .into_iter()
-                .flatten()
-                .map(String::as_str),
-        );
-        let mut fulls: Vec<String> = if held.is_empty() {
-            let mut v = vec![full.clone()];
-            v.extend(
-                file_mounts
-                    .iter()
-                    .filter(|m| m.arg.is_some() && m.lines.contains(&line))
-                    .map(|m| join(m.prefix, &full)),
-            );
-            v
-        } else {
-            held.iter().map(|p| join(p, &full)).collect()
+        let inner = paths_in_file(file_mounts, line, full, MOUNT_DEPTH);
+        let under = |prefixes: &mut dyn Iterator<Item = &str>| -> Vec<String> {
+            prefixes
+                .flat_map(|p| inner.iter().map(move |f| join(p, f)))
+                .collect()
         };
+        // The one place the file is loaded under a group.
+        let held = file_held.get(&e.file).into_iter().flatten();
+        let mut fulls = under(&mut held.map(String::as_str));
+        if fulls.is_empty() {
+            fulls.clone_from(&inner);
+        }
         // A router another file mounts (`include_router(r, prefix=…)`)
-        // or an application-wide prefix: served under it too.
+        // or an application-wide prefix: served under it too, and as
+        // written unless every such prefix is unknown.
         let lang = files.get(&e.file).map_or("", |(_, _, l)| *l);
         let outer: Vec<&str> = mounted_from
             .get(&e.file)
@@ -650,6 +770,9 @@ fn served_routes(
             .collect();
         if !outer.is_empty() {
             let inner = fulls.clone();
+            if outer.iter().all(|p| p.starts_with(OPEN)) {
+                fulls.clear();
+            }
             for p in outer {
                 fulls.extend(inner.iter().map(|f| join(p, f)));
             }
@@ -683,11 +806,13 @@ fn served_routes(
         }
         let local_lines = own_lines.filter(|_| strict);
         for full in fulls {
-            let Some(segs) = server_segments(&full) else {
+            let open = full.starts_with(OPEN);
+            let Some(segs) = server_segments(full.trim_start_matches(OPEN)) else {
                 continue;
             };
             out.push(Route {
                 method,
+                open,
                 segs,
                 target: e.target,
                 registration: (e.file, e.site_line),
@@ -745,14 +870,7 @@ pub fn full_routes(
     facts: &[FileFacts],
     entries: &[FrameworkEntry],
 ) -> Vec<Option<String>> {
-    let mut prefixes: BTreeMap<(FileId, &str), &str> = BTreeMap::new();
-    for f in facts {
-        for v in f.view_refs.iter().filter(|v| v.kind == PREFIX_KIND) {
-            if let Some(class) = field(&v.detail, "class") {
-                prefixes.entry((f.file, class)).or_insert(v.name.as_str());
-            }
-        }
-    }
+    let prefixes = class_prefixes_of(facts);
     let mut class_prefixes: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for ((_, class), prefix) in &prefixes {
         class_prefixes.entry(class).or_default().insert(prefix);
@@ -801,40 +919,23 @@ pub fn full_routes(
                 .replace("[action]", own);
             let line = e.site_line;
             let file_mounts = mounts.get(&e.file).map(Vec::as_slice).unwrap_or(&[]);
-            let covers = |m: &Mount<'_>| {
-                m.closure_end
-                    .is_some_and(|end| m.start <= line && line <= end)
-                    || (m.closure_end.is_none() && m.lines.contains(&line))
-            };
-            if file_mounts.iter().any(|m| m.computed && covers(m)) {
+            if file_mounts
+                .iter()
+                .any(|m| m.computed && (m.encloses(line) || m.holds(line)))
+            {
                 return None;
             }
-            let mut groups: Vec<&Mount<'_>> = file_mounts
-                .iter()
-                .filter(|m| {
-                    m.closure_end
-                        .is_some_and(|end| m.start <= line && line <= end)
-                })
-                .collect();
-            groups.sort_by_key(|m| m.start);
-            full = groups
-                .iter()
-                .rev()
-                .fold(full, |acc, m| join(m.prefix, &acc));
-            // The variable the route registers through: a group's, else a
-            // router this file mounts by name.
-            let held: BTreeSet<&str> = file_mounts
-                .iter()
-                .filter(|m| {
-                    m.closure_end.is_none()
-                        && m.module.is_none()
-                        && m.lines.contains(&line)
-                })
-                .map(|m| m.prefix)
-                .collect();
-            if let Some(p) = only_outermost(held.iter().copied()) {
-                full = join(p, &full);
-            } else if held.is_empty() {
+            // The whole path in this file, when one holds all the others;
+            // an optional scope is not part of the name.
+            let grouped = in_groups(file_mounts, line, full.clone()).swap_remove(0);
+            let at = paths_in_file(file_mounts, line, full, MOUNT_DEPTH);
+            full = if file_mounts.iter().any(|m| m.optional && m.encloses(line)) {
+                grouped
+            } else {
+                only_outermost(at.iter().map(String::as_str))
+                    .map_or(grouped, str::to_string)
+            };
+            if !file_mounts.iter().any(|m| m.holds(line) || m.names(line)) {
                 // Then the file's own: the routes file a group loads, else
                 // the one place another file mounts it.
                 let outer = file_held
@@ -846,6 +947,11 @@ pub fn full_routes(
                 {
                     full = join(p, &full);
                 }
+            }
+            // Under a prefix the tree does not write, the route is named as
+            // its registration writes it.
+            if full.starts_with(OPEN) {
+                return None;
             }
             if full == path {
                 return None;
@@ -1075,7 +1181,7 @@ pub fn edges(
                 {
                     continue;
                 }
-                let Some(sc) = score(abs, &segs, &r.segs) else {
+                let Some(sc) = score(abs && !r.open, &segs, &r.segs) else {
                     continue;
                 };
                 match best {
