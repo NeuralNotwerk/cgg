@@ -2792,6 +2792,43 @@ fn is_property(function: &Function) -> bool {
         .any(|decorator| decorator.text.ends_with("property"))
 }
 
+/// The `get` accessors of JavaScript classes, by property name. Classes
+/// are not modelled there, so a read is answered by name.
+fn javascript_getters<'a>(
+    graph: &'a Graph,
+    files: &'a HashMap<FileId, ParsedFile>,
+    functions: &HashMap<CallableId, Function>,
+) -> HashMap<&'a str, Vec<CallableId>> {
+    let mut getters: HashMap<&str, Vec<CallableId>> = HashMap::new();
+    let mut written: HashSet<&[u8]> = HashSet::new();
+    let mut methods: Vec<&Function> = functions
+        .values()
+        .filter(|function| is_method(function))
+        .filter(|function| files[&function.file].language.is_javascript_family())
+        .collect();
+    methods.sort_by_key(|function| (function.file, function.start));
+    for function in methods {
+        let file = &files[&function.file];
+        // `get` follows modifiers only, before the name.
+        let text = &file.source[function.start..function.end];
+        let head = text.split(|byte| *byte == b'(').next().unwrap_or(text);
+        // Accessors written alike answer alike.
+        if head
+            .split(|byte| byte.is_ascii_whitespace())
+            .rev()
+            .skip(1)
+            .any(|word| word == b"get")
+            && written.insert(text)
+        {
+            getters
+                .entry(graph.callables[&function.id].simple_name.as_str())
+                .or_default()
+                .push(function.id);
+        }
+    }
+    getters
+}
+
 fn is_method(function: &Function) -> bool {
     function.class.is_some() && !is_static(function) && !function.specs.is_empty()
 }
@@ -3402,6 +3439,44 @@ fn class_state(start: usize) -> String {
     format!("\u{2}class@{start}")
 }
 
+/// Whether an unresolved call of `written` yields its argument in another
+/// form, rather than an object made with it.
+fn yields_its_argument(written: &str, javascript: bool) -> bool {
+    if javascript {
+        matches!(
+            written,
+            "String"
+                | "Number"
+                | "Buffer.from"
+                | "JSON.parse"
+                | "JSON.stringify"
+                | "Object.assign"
+                | "decodeURIComponent"
+                | "encodeURIComponent"
+                | "path.join"
+                | "path.resolve"
+                | "structuredClone"
+        )
+    } else {
+        matches!(
+            written,
+            "str"
+                | "bytes"
+                | "int"
+                | "float"
+                | "list"
+                | "tuple"
+                | "set"
+                | "dict"
+                | "sorted"
+                | "json.loads"
+                | "json.dumps"
+                | "copy.copy"
+                | "copy.deepcopy"
+        ) || written.starts_with("os.path.")
+    }
+}
+
 /// `value` with only the labels a source put there: a parameter's label
 /// means nothing outside the unit it belongs to.
 fn real_only(mut value: Value) -> Value {
@@ -3520,6 +3595,10 @@ struct Engine<'a> {
     /// Where the class of each method starts: a class is known by its place,
     /// because names repeat.
     class_starts: RefCell<HashMap<CallableId, usize>>,
+    /// JavaScript `get` accessors by the property they answer.
+    getters: HashMap<&'a str, Vec<CallableId>>,
+    /// Units that are JavaScript function expressions, arrows included.
+    js_closures: RefCell<HashSet<CallableId>>,
     /// Callables stored under a key of a module-level mapping, by the
     /// mapping's file and name, then the key as an access segment.
     registries: RefCell<HashMap<(FileId, String), BTreeMap<String, Value>>>,
@@ -4157,6 +4236,8 @@ impl<'a> Engine<'a> {
             temp: Cell::new(0),
             module_files: python_module_files(files),
             class_starts: RefCell::new(HashMap::new()),
+            getters: javascript_getters(graph, files, functions),
+            js_closures: RefCell::new(HashSet::new()),
             registries: RefCell::new(HashMap::new()),
             state_writers: RefCell::new(HashSet::new()),
             registrars: RefCell::new(HashMap::new()),
@@ -4383,9 +4464,7 @@ impl<'a> Engine<'a> {
             Unit::Function(id)
                 if carries
                     && (self.functions[&id].parent.is_some()
-                        || self.files[&self.functions[&id].file]
-                            .language
-                            .is_javascript_family()) =>
+                        || self.js_closures.borrow().contains(&id)) =>
             {
                 true
             }
@@ -4871,6 +4950,12 @@ impl<'a> Engine<'a> {
                 Unit::Function(id) => is_classmethod(&self.functions[id]),
                 Unit::Module(_) => false,
             };
+            if let Unit::Function(id) = unit
+                && file.language.is_javascript_family()
+                && file.language.lower(node) == FlowKind::Closure
+            {
+                self.js_closures.borrow_mut().insert(*id);
+            }
             let mut writes_globals = false;
             let mut state: Vec<(FileId, String, bool)> = Vec::new();
             let mut registry_files: Vec<FileId> = Vec::new();
@@ -5359,7 +5444,13 @@ impl<'a> Engine<'a> {
                     }
                 }
                 if self.carried.get() {
+                    let javascript = file.language.is_javascript_family();
                     for name in &module.globals {
+                        // The result of a call only (see `made_by`).
+                        if javascript && frame.given.get(name).is_some_and(|built| *built)
+                        {
+                            continue;
+                        }
                         if let Some(value) = frame.lookup(name) {
                             self.hold_state(unit, file_id, name, value);
                         }
@@ -5609,6 +5700,11 @@ struct Frame<'e, 'a> {
     bindings: Vec<(CallableId, Binding)>,
     /// Receiver fields `seed_fields` filled and this frame has not written.
     seeded: HashSet<String>,
+    /// The paths this frame assigns by name, and whether every assignment
+    /// so far gave one an object some unresolved call built (`made_by`).
+    given: HashMap<String, bool>,
+    /// The last unresolved call whose arguments were tainted.
+    maker: Option<usize>,
     /// Names this frame to the cap recorder while it lives.
     _caps: CapGuard,
 }
@@ -5667,6 +5763,8 @@ impl<'e, 'a> Frame<'e, 'a> {
             origins: Vec::new(),
             bindings: Vec::new(),
             seeded: HashSet::new(),
+            given: HashMap::new(),
+            maker: None,
             _caps: caps,
         }
     }
@@ -5965,7 +6063,10 @@ impl<'e, 'a> Frame<'e, 'a> {
             && !self.assigned.contains(receiver)
         {
             let mut held = Value::default();
-            for key in &self.written {
+            let given = self.given.iter().filter(|(_, built)| !**built);
+            let mut given: Vec<&String> = given.map(|(key, _)| key).collect();
+            given.sort_unstable();
+            for key in given {
                 let Some(field) = key
                     .strip_prefix(receiver)
                     .filter(|field| field.starts_with('.'))
@@ -6696,6 +6797,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             self.assigned.insert(root.clone());
         }
         if strong {
+            self.seeded.remove(&key);
             let doomed: Vec<String> = below(&self.env, &key)
                 .map(|(candidate, _)| candidate.clone())
                 .collect();
@@ -7487,6 +7589,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             // Python does (`a, b = b, a`).
             let value = parts.value.clone();
             self.bind_destructured(left, parts, line);
+            self.give(left, false);
             return value;
         }
         let mut value = if self.lower(right) == FlowKind::Assign {
@@ -7510,11 +7613,81 @@ impl<'e, 'a> Frame<'e, 'a> {
             } else {
                 self.bind(left, value.clone(), line);
             }
+            let built = self.made_by(right);
+            self.give(left, built);
             if self.lower(left) == FlowKind::Name && self.lower(right) == FlowKind::Name {
                 self.alias(self.text(left), self.text(right));
             }
         }
         value
+    }
+
+    /// Records that `target` is assigned here, `built` when to an object
+    /// an unresolved call built.
+    fn give(&mut self, target: Node<'a>, built: bool) {
+        match self.lower(target) {
+            FlowKind::Name | FlowKind::Field | FlowKind::Index => {
+                if let Some(key) = self.key_of(target) {
+                    *self.given.entry(key).or_insert(true) &= built;
+                }
+            }
+            _ => {
+                for child in children(target) {
+                    self.give(child, built);
+                }
+            }
+        }
+    }
+
+    /// Whether an unresolved call of `names` had a source's value to make its
+    /// result of: in an argument, or as the function called itself (a
+    /// factory that such a call made).
+    fn makes_object(&self, names: &[String], args: &CallArgs, called: &Value) -> bool {
+        let given = args
+            .positional
+            .iter()
+            .chain(args.keywords.iter().map(|(_, arg)| arg))
+            .chain(&args.dsplat)
+            .any(|arg| arg.value.all().holds_real());
+        let javascript = self.file.language.is_javascript_family();
+        (given || called.all().holds_real())
+            && !names
+                .iter()
+                .any(|name| yields_its_argument(name, javascript))
+    }
+
+    /// Whether `value`, just evaluated, is what an unresolved call made of
+    /// tainted arguments: a client opened with a tainted address holds the
+    /// address, but what the client later returns is not it. Inside one
+    /// function such a result stays tainted; it is not state other
+    /// functions read.
+    fn made_by(&self, value: Node<'a>) -> bool {
+        let mut node = self.unparenthesized(value);
+        while matches!(
+            node.kind(),
+            "await" | "await_expression" | "as_expression" | "non_null_expression"
+        ) && let Some(inner) = first_named(node)
+        {
+            node = self.unparenthesized(inner);
+        }
+        self.maker == Some(node.id())
+            || (self.given.values().any(|built| *built) && self.reads_built(node))
+    }
+
+    /// Whether `node` reads a name or field holding such an object.
+    fn reads_built(&self, node: Node<'a>) -> bool {
+        if matches!(
+            self.lower(node),
+            FlowKind::Name | FlowKind::Field | FlowKind::Index
+        ) && self
+            .key_of(node)
+            .is_some_and(|key| self.given.get(&key).is_some_and(|built| *built))
+        {
+            return true;
+        }
+        children(node)
+            .into_iter()
+            .any(|child| self.reads_built(child))
     }
 
     /// A Python tuple or list target assigned a literal tuple or list of
@@ -8497,10 +8670,22 @@ impl<'e, 'a> Frame<'e, 'a> {
         out
     }
 
+    /// Takes from the receiver `name`'s bare `value`, handed to something
+    /// else, what other methods left in its fields: a method reads that on
+    /// its own account (`seed_fields`).
+    fn drop_seeded(&self, name: &str, value: &mut Value) {
+        if !self.seeded.is_empty() && self.is_self_name(name) {
+            value
+                .fields
+                .retain(|(field, _)| !self.seeded.contains(&format!("{name}{field}")));
+        }
+    }
+
     fn eval_name(&mut self, node: Node<'a>) -> Value {
         let name = self.text(node);
         let line = line_of(node);
-        let mut value = if let Some(value) = self.lookup(name) {
+        let mut value = if let Some(mut value) = self.lookup(name) {
+            self.drop_seeded(name, &mut value);
             value
         } else if let Some(value) = self.read_global(name, line) {
             value
@@ -8545,6 +8730,43 @@ impl<'e, 'a> Frame<'e, 'a> {
             ))));
         }
         value
+    }
+
+    /// What the JavaScript `get` accessors named `attribute` return for
+    /// `object`, which holds a tainted value but none under that name.
+    fn read_getter(&mut self, object: Node<'a>, attribute: &str, line: u32) -> Value {
+        let mut out = Value::default();
+        if !self.file.language.is_javascript_family() {
+            return out;
+        }
+        let value = self.eval(object);
+        if value.is_clean() {
+            return out;
+        }
+        let e = self.e;
+        let getters = e.getters.get(attribute).map_or(&[][..], Vec::as_slice);
+        if getters.len() > MAX_OVERRIDES {
+            note(Cap::Overrides);
+            return out;
+        }
+        let receiver = ArgVal {
+            value,
+            key: self.key_of(object),
+            index: None,
+        };
+        let mut entries = Vec::new();
+        for getter in getters {
+            let returned = self.invoke(
+                &Callee::function(*getter),
+                Some(receiver.clone()),
+                &CallArgs::default(),
+                line,
+                &mut entries,
+            );
+            out.join(&returned);
+        }
+        self.resolve_entries(line, entries);
+        out
     }
 
     fn eval_attribute(&mut self, node: Node<'a>) -> Value {
@@ -8661,6 +8883,9 @@ impl<'e, 'a> Frame<'e, 'a> {
                 value
             }
         };
+        if value.is_clean() && self.e.getters.contains_key(attribute) {
+            value = self.read_getter(object, attribute, line);
+        }
         // An attribute the instance does not hold itself is read from its
         // class, nearest in the MRO first.
         let own = key.as_deref().is_some_and(|key| {
@@ -9603,8 +9828,10 @@ impl<'e, 'a> Frame<'e, 'a> {
     fn super_receiver(&self) -> Option<ArgVal> {
         let function = self.current_function()?;
         let name = &function.specs.first()?.name;
+        let mut value = self.lookup(name).unwrap_or_default();
+        self.drop_seeded(name, &mut value);
         Some(ArgVal {
-            value: self.lookup(name).unwrap_or_default(),
+            value,
             key: Some(name.clone()),
             index: None,
         })
@@ -9944,6 +10171,13 @@ impl<'e, 'a> Frame<'e, 'a> {
             self.bindings = outer;
             result
         };
+        if plans
+            .iter()
+            .all(|plan| matches!(plan.callee.target, Target::External(_)))
+            && self.makes_object(&names, &args, &callee_value)
+        {
+            self.maker = Some(call.id());
+        }
         if untyped_receiver
             && transform.is_none()
             && !plans.is_empty()
@@ -11603,20 +11837,18 @@ impl<'e, 'a> Frame<'e, 'a> {
                 continue;
             };
             let step = mutation_step(self, *param);
-            let value = self.substitute(
+            // An argument stored whole keeps its fields apart.
+            let mut value = self.substitute(
                 taint,
                 &mut actuals,
                 &mut |frame, index| step_in(frame, index),
                 &step,
-                false,
+                true,
             );
             if !value.is_clean() {
-                self.bind_key(
-                    &format!("{key}{suffix}"),
-                    Value::from_taint(value.all()),
-                    line,
-                    false,
-                );
+                value.types.clear();
+                value.callables.clear();
+                self.bind_key(&format!("{key}{suffix}"), value, line, false);
             }
         }
 
@@ -12060,7 +12292,30 @@ impl<'e, 'a> Frame<'e, 'a> {
             return None;
         }
         let method = method?;
-        let receiver = args.receiver.as_ref()?.value.clone();
+        let held = args.receiver.as_ref()?;
+        let mut receiver = held.value.clone();
+        // A parameter's label on what a call returned (`Object.entries(p)`)
+        // says the value came of the parameter, not where in it an element
+        // is: read below, it may be anywhere in it. One of a part of the
+        // parameter stays on the result, as an unknown call would leave it.
+        let mut kept = Taint::default();
+        if held.key.is_none() {
+            for (label, witness) in &held.value.taint.0 {
+                match *label {
+                    Label::Param {
+                        index,
+                        path: 0,
+                        ops,
+                    } => {
+                        receiver.taint.insert(anywhere(index, ops), witness.clone());
+                    }
+                    Label::Param { .. } => {
+                        kept.insert(*label, witness.clone());
+                    }
+                    Label::Real { .. } => {}
+                }
+            }
+        }
         if method == "then" {
             // The settled value reaches the first callback alone; what the
             // callbacks return is what the new promise yields.
@@ -12068,6 +12323,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             if let Some(rejected) = args.positional.get(1) {
                 out.join(&self.run_callback(rejected, Vec::new(), line, entries));
             }
+            out.taint.union(&kept);
             return Some(out);
         }
         if !runs_on_elements(method) {
@@ -12111,6 +12367,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             out.field_mut("[*]").union(&item.all());
         }
         out.field_mut("[*]").union(&returned.taint);
+        out.taint.union(&kept);
         for (field, taint) in &returned.fields {
             out.field_mut(&bound_path(&format!("x[*]{field}"))[1..])
                 .union(taint);
