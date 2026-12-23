@@ -1890,6 +1890,9 @@ fn edge_role(via: &Via) -> EdgeRole {
         Via::Dispatch(protocol) if RESPONSE_PROTOCOLS.contains(&protocol.as_str()) => {
             EdgeRole::Response
         }
+        // `this.repo.find(id)` on an object the injector supplied is an
+        // ordinary call: `inversify-di`, `nestjs-di`, `spring-di`.
+        Via::Dispatch(family) if family.ends_with("-di") => EdgeRole::Dynamic,
         Via::Descriptor(_) | Via::Dispatch(_) | Via::FrameworkEntry(_) => {
             EdgeRole::Handoff
         }
@@ -3598,6 +3601,7 @@ mod tests {
             (Via::Dispatch("http".into()), EdgeRole::Response),
             (Via::Dispatch("grpc".into()), EdgeRole::Response),
             (Via::Dispatch("celery".into()), EdgeRole::Handoff),
+            (Via::Dispatch("inversify-di".into()), EdgeRole::Dynamic),
             (Via::FrameworkEntry("flask".into()), EdgeRole::Handoff),
             (Via::External, EdgeRole::Boundary),
             (Via::Stdlib, EdgeRole::Boundary),

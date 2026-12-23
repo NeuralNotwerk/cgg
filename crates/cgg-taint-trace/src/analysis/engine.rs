@@ -6468,7 +6468,9 @@ impl<'e, 'a> Frame<'e, 'a> {
             return;
         }
         let target = must_target(&self.env, other).unwrap_or_else(|| Rc::from(other));
-        if &*target == name || !self.env_has_root(other) {
+        // `const self = this` names the object before anything is known of it.
+        let own = other == "this" && self.file.language.is_javascript_family();
+        if &*target == name || !(own || self.env_has_root(other)) {
             return;
         }
         for key in root_keys(&self.env, name) {
@@ -10467,10 +10469,33 @@ impl<'e, 'a> Frame<'e, 'a> {
                     &mut entries,
                 )
             } else {
+                // `this.getHeader("type")` does not give what every other
+                // field of the object holds.
+                let own = self.file.language.is_javascript_family()
+                    && method.is_some()
+                    && args
+                        .receiver
+                        .as_ref()
+                        .and_then(|receiver| receiver.key.as_deref())
+                        .is_some_and(|key| {
+                            key == "this"
+                                || self.canonical(key).as_deref() == Some("this")
+                        });
+                let stripped;
+                let args = if own {
+                    let mut own = args.clone();
+                    if let Some(receiver) = own.receiver.as_mut() {
+                        receiver.value.fields.clear();
+                    }
+                    stripped = own;
+                    &stripped
+                } else {
+                    &args
+                };
                 self.unknown_call(
                     &written,
                     method,
-                    &args,
+                    args,
                     &callee_value,
                     line,
                     &mut entries,
@@ -10491,6 +10516,10 @@ impl<'e, 'a> Frame<'e, 'a> {
             // never carries its class here.
             certain = self.file.language.is_javascript_family()
                 && !bindings.is_empty()
+                // An interface's method says nothing of what it returns.
+                && plans
+                    .iter()
+                    .all(|plan| matches!(plan.callee.target, Target::Function(_)))
                 && bindings.iter().all(|(_, binding)| {
                     matches!(binding, Binding::Graph(Confidence::High, _))
                 });
