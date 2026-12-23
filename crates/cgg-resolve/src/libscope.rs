@@ -307,9 +307,63 @@ impl<'a> LibIndex<'a> {
         ix.build_scala(graph, facts);
         ix.build_elixir(graph, facts);
         ix.build_fsharp(graph, facts);
-        if !facts.iter().any(|f| f.language == "dart") {
-            return ix;
+        ix.build_dart_callables(graph);
+        ix.build_dart(facts);
+        ix
+    }
+
+    /// Only what [`Self::type_outside`] reads.
+    pub(crate) fn of_types(graph: &'a Graph, facts: &'a [FileFacts]) -> Self {
+        let mut ix = LibIndex::default();
+        ix.build_scala(graph, facts);
+        ix.build_dart(facts);
+        ix
+    }
+
+    /// Whether the type `ty`, as `file` writes it (`Client`, Dart
+    /// `http.Client`), is one its imports bring from outside the tree.
+    pub(crate) fn type_outside(&self, file: FileId, lang: &str, ty: &str) -> bool {
+        match lang {
+            "dart" => match ty.split_once('.') {
+                Some((prefix, _)) => {
+                    let lib = self.dart_library_of(file);
+                    self.dart_files.get(&lib).is_some_and(|df| {
+                        let mut named =
+                            df.imports.iter().filter(|d| d.prefix == prefix).peekable();
+                        named.peek().is_some()
+                            && named.all(|d| {
+                                matches!(self.target_of(lib, d), Target::External(_))
+                            })
+                    })
+                }
+                None => self.dart_outside_type(file, ty).is_some(),
+            },
+            "scala" => {
+                let head = ty.split('.').next().unwrap_or(ty);
+                self.scala_imports
+                    .get(&file)
+                    .and_then(|im| im.exact.get(head))
+                    .is_some_and(|target| {
+                        let owner = target.rsplit_once('.').map_or("", |(o, _)| o);
+                        let pkg = self
+                            .scala_file_types
+                            .get(&file)
+                            .and_then(|t| t.first())
+                            .map_or("", |&i| self.scala_types[i].package);
+                        let relative = format!("{pkg}.{owner}");
+                        !owner.is_empty()
+                            && [owner, relative.as_str()].iter().all(|o| {
+                                !self.scala_packages.contains(*o)
+                                    && !self.scala_by_fqn.contains_key(*o)
+                            })
+                    })
+            }
+            _ => false,
         }
+    }
+
+    fn build_dart_callables(&mut self, graph: &'a Graph) {
+        let ix = self;
         // Top-level: a callable no other callable of its file contains,
         // with no owner in its qualified name.
         let mut spans: HashMap<FileId, Vec<(u32, u32)>> = HashMap::new();
@@ -367,6 +421,10 @@ impl<'a> LibIndex<'a> {
                 .or_default()
                 .push(c.id);
         }
+    }
+
+    fn build_dart(&mut self, facts: &'a [FileFacts]) {
+        let ix = self;
         for f in facts.iter().filter(|f| f.language == "dart") {
             ix.paths.insert(f.file, f.path.as_path());
             let types = f.declared_types.iter().map(String::as_str);
@@ -481,7 +539,6 @@ impl<'a> LibIndex<'a> {
                 df.library_files = lib_files;
             }
         }
-        ix
     }
 
     fn target_of(&self, from: FileId, d: &Directive) -> Target {

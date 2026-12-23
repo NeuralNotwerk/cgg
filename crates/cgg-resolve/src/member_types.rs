@@ -1,4 +1,4 @@
-//! Types read off a member of a type (`Db.shared()`, `Db.inst`,
+//! Types read off a member of a type (`Db.shared()`, `App.main.store`,
 //! `Foo.apply()`), and names a Swift module shares between its files.
 //!
 //! The Dart, Scala and Swift plugins write the type of a variable or field
@@ -8,7 +8,9 @@
 //! read: [`settle_type_members`] replaces each such entry by that type, or
 //! drops it.
 
-use cgg_core::{DefRecord, DefVariant, FileFacts, ids::FileId};
+use crate::type_hints::ClassBases;
+use cgg_core::{DefRecord, DefVariant, FileFacts, Graph, ids::FileId};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Whether `lang`'s plugin writes types [`settle_type_members`] settles.
@@ -16,18 +18,33 @@ pub(crate) fn typed_by_value(lang: &str) -> bool {
     matches!(lang, "dart" | "scala" | "swift")
 }
 
-/// What the declarations of one member agree it is: `None` when they do
-/// not, or when one names no class.
-type Agreed = Option<String>;
+/// What the declarations of one member agree it is.
+#[derive(Clone, PartialEq)]
+enum MemberType {
+    /// A value of the class it names.
+    Of(String),
+    /// A value of a type its file imports from outside the tree.
+    Outside,
+    /// They disagree, or one names no class.
+    Unknown,
+}
 
-#[derive(Default)]
+struct Member {
+    ty: MemberType,
+    /// Declared by a function, not a field.
+    function: bool,
+}
+
 struct Members<'a> {
     /// (language, type, member) → its declared type.
-    of: HashMap<(&'a str, &'a str, &'a str), Agreed>,
+    of: HashMap<(&'a str, &'a str, &'a str), Member>,
     /// (language, type) the tree declares.
     types: HashSet<(&'a str, &'a str)>,
     /// (language, name) of every function that is no constructor.
     functions: HashSet<(&'a str, &'a str)>,
+    bases: ClassBases,
+    aliases: &'a HashMap<String, String>,
+    lib: crate::libscope::LibIndex<'a>,
 }
 
 fn last_segment(path: &str) -> &str {
@@ -41,24 +58,48 @@ fn owner_of(d: &DefRecord) -> Option<&str> {
     (!head.is_empty()).then(|| last_segment(head))
 }
 
+/// Whether `d` is the Dart constructor `Db.named(…)` of `owner`.
+fn names_constructor(lang: &str, owner: &str, d: &DefRecord) -> bool {
+    let head = d.signature_hint.split('(').next().unwrap_or_default();
+    let written = head.split_whitespace().next_back().unwrap_or_default();
+    lang == "dart" && written.split_once('.') == Some((owner, d.simple_name.as_str()))
+}
+
+/// The simple names of the types `f` declares.
+pub(crate) fn declared_types(f: &FileFacts) -> impl Iterator<Item = &str> {
+    let spans = f.type_spans.iter().map(|t| t.name.as_str());
+    let based = f
+        .view_refs
+        .iter()
+        .filter(|v| v.kind == cgg_lang::plugins::CLASS_BASES_KIND)
+        .map(|v| v.name.as_str());
+    spans.chain(based).map(last_segment)
+}
+
 impl<'a> Members<'a> {
-    fn build(facts: &'a [FileFacts], aliases: &HashMap<String, String>) -> Self {
-        let mut m = Self::default();
+    fn build(
+        graph: &'a Graph,
+        facts: &'a [FileFacts],
+        aliases: &'a HashMap<String, String>,
+    ) -> Self {
+        let mut m = Self {
+            of: HashMap::new(),
+            types: HashSet::new(),
+            functions: HashSet::new(),
+            bases: crate::type_hints::class_base_index(facts),
+            aliases,
+            lib: crate::libscope::LibIndex::of_types(graph, facts),
+        };
+        for f in facts.iter().filter(|f| typed_by_value(&f.language)) {
+            let owners = f.definitions.iter().filter_map(owner_of);
+            for name in declared_types(f).chain(owners) {
+                m.types.insert((f.language.as_str(), name));
+            }
+        }
         for f in facts.iter().filter(|f| typed_by_value(&f.language)) {
             let lang = f.language.as_str();
-            for t in &f.type_spans {
-                m.types.insert((lang, last_segment(&t.name)));
-            }
-            for v in &f.view_refs {
-                if v.kind == cgg_lang::plugins::CLASS_BASES_KIND {
-                    m.types.insert((lang, last_segment(&v.name)));
-                }
-            }
             for d in &f.definitions {
                 let owner = owner_of(d);
-                if let Some(o) = owner {
-                    m.types.insert((lang, o));
-                }
                 // What a case class generates is the class's own.
                 if d.variant == DefVariant::Constructor
                     || d.attributes.iter().any(|a| a.starts_with("derive:"))
@@ -67,112 +108,282 @@ impl<'a> Members<'a> {
                 }
                 m.functions.insert((lang, d.simple_name.as_str()));
                 if let Some(o) = owner.filter(|_| !d.is_nested_fn()) {
-                    let ty = crate::type_hints::declared_return(lang, d);
-                    m.add(lang, o, &d.simple_name, ty.map(str::to_string));
+                    let ty = match crate::type_hints::declared_return(lang, d) {
+                        Some(ty) => m.read(f, ty),
+                        None if names_constructor(lang, o, d) => {
+                            MemberType::Of(o.to_string())
+                        }
+                        None => MemberType::Unknown,
+                    };
+                    m.add((lang, o, &d.simple_name), ty, true);
                 }
             }
         }
         // A field may itself be typed by another's (`static let main =
         // Pool.shared`): two rounds.
-        for _ in 0..2 {
+        for last in [false, true] {
             let mut found = Vec::new();
             for f in facts.iter().filter(|f| typed_by_value(&f.language)) {
                 let lang = f.language.as_str();
                 for ft in &f.field_types {
-                    let owner = last_segment(&ft.owner);
-                    m.types.insert((lang, owner));
-                    if let Some(ty) = m.settled(lang, &ft.type_name, aliases) {
-                        found.push((lang, owner, ft.field.as_str(), ty));
-                    }
+                    let ty = match m.settled(f, &ft.type_name) {
+                        Settled::Type(ty) => m.read(f, &ty),
+                        Settled::Outside(_) => MemberType::Outside,
+                        Settled::Unknown if last => MemberType::Unknown,
+                        Settled::Unknown => continue,
+                    };
+                    found.push(((lang, last_segment(&ft.owner), ft.field.as_str()), ty));
                 }
             }
-            for (lang, owner, field, ty) in found {
-                m.add(lang, owner, field, Some(ty));
+            for (key, ty) in found {
+                m.types.insert((key.0, key.1));
+                m.add(key, ty, false);
             }
         }
         m
     }
 
-    fn add(&mut self, lang: &'a str, owner: &'a str, member: &'a str, ty: Agreed) {
-        self.of
-            .entry((lang, owner, member))
-            .and_modify(|t| {
-                if *t != ty {
-                    *t = None;
-                }
-            })
-            .or_insert(ty);
+    /// Whether `ty`, as `f` writes it, comes from outside the tree although
+    /// the tree declares a type of the name.
+    fn outside(&self, f: &FileFacts, ty: &str) -> bool {
+        self.types
+            .contains(&(f.language.as_str(), last_segment(ty)))
+            && self.lib.type_outside(f.file, &f.language, ty)
     }
 
-    /// `written` as the name of a class; `None` when it is a member no
-    /// declaration types.
-    fn settled(
-        &self,
-        lang: &str,
-        written: &str,
-        aliases: &HashMap<String, String>,
-    ) -> Option<String> {
-        let class = |t: &str| {
-            aliases
-                .get(t)
-                .filter(|_| lang == "swift")
-                .cloned()
-                .unwrap_or_else(|| t.to_string())
-        };
-        let member = written.rsplit_once('.').filter(|(o, m)| {
-            o.starts_with(char::is_uppercase) && m.starts_with(char::is_lowercase)
-        });
-        let Some((owner, member)) = member else {
-            return Some(class(written));
-        };
-        let owner = class(owner);
-        let name = member.strip_suffix("()").unwrap_or(member);
-        let declared = self.of.get(&(lang, last_segment(&owner), name));
-        match (lang, declared) {
-            (_, Some(Some(ty))) if ty == "Self" => Some(owner),
-            (_, Some(ty)) => ty.as_deref().map(class),
-            // `Foo(…)`: the class, unless a function has the name.
-            ("scala", None) if member == "apply()" => {
-                let last = last_segment(&owner);
-                (!self.functions.contains(&(lang, last))).then_some(owner)
-            }
-            // `Db.named(…)`: a named constructor. An outside type's may be
-            // a static function returning anything.
-            ("dart", None) if member.ends_with(')') => self
-                .types
-                .contains(&(lang, last_segment(&owner)))
-                .then_some(owner),
-            _ => None,
+    /// `ty`, as a declaration in `f` writes it.
+    fn read(&self, f: &FileFacts, ty: &str) -> MemberType {
+        if self.outside(f, ty) {
+            MemberType::Outside
+        } else {
+            MemberType::Of(ty.to_string())
         }
     }
+
+    fn add(&mut self, key: (&'a str, &'a str, &'a str), ty: MemberType, function: bool) {
+        let m = self.of.entry(key).or_insert_with(|| Member {
+            ty: ty.clone(),
+            function,
+        });
+        if m.ty != ty {
+            m.ty = MemberType::Unknown;
+        }
+        m.function &= function;
+    }
+
+    /// The member `name` of `ty`, its own or the nearest base's. Of several
+    /// types of the name, one that has the member is meant.
+    fn member<'s>(
+        &'s self,
+        lang: &'s str,
+        ty: &'s str,
+        name: &'s str,
+    ) -> Option<&'s Member> {
+        let mut frontier = vec![last_segment(ty)];
+        let mut seen: HashSet<&str> = HashSet::new();
+        for _ in 0..8 {
+            let mut next = Vec::new();
+            for t in frontier {
+                if !seen.insert(t) {
+                    continue;
+                }
+                if let Some(m) = self.of.get(&(lang, t, name)) {
+                    return Some(m);
+                }
+                next.extend(self.bases.bases_of(lang, t));
+            }
+            frontier = next;
+        }
+        None
+    }
+
+    /// The class a Swift `typealias` names, unless an `extension` of the
+    /// alias declares members under its own name.
+    fn named(&self, lang: &str, ty: String) -> String {
+        match self.aliases.get(&ty) {
+            Some(class)
+                if lang == "swift"
+                    && !self.types.contains(&(lang, last_segment(&ty))) =>
+            {
+                class.clone()
+            }
+            _ => ty,
+        }
+    }
+
+    /// The type of what `written` names in `f`: a class, or a chain of
+    /// members starting at one ([`cgg_lang::receiver::member_chain`]).
+    fn settled(&self, f: &FileFacts, written: &str) -> Settled {
+        let lang = f.language.as_str();
+        let segments: Vec<&str> = written.split('.').collect();
+        let is_type = |s: &&&str| s.starts_with(char::is_uppercase);
+        // `NS.Db.shared`: the type is written by its path.
+        let path = segments.iter().take_while(is_type).count();
+        let called = segments.iter().position(|s| s.ends_with(')'));
+        if path == 0 || path == segments.len() && called.is_none() {
+            return Settled::Type(written.to_string());
+        }
+        // `NS.Db()`: a construction ends the path.
+        let path = called.map_or(path, |c| path.min(c + 1));
+        let built = segments[path - 1].ends_with(')');
+        let head = segments[..path].join(".");
+        let head = head.trim_end_matches("()");
+        let mut ty = head.to_string();
+        let mut outside = self.outside(f, head);
+        let mut members = &segments[path..];
+        if built && lang == "scala" {
+            members = &segments[path - 1..];
+        }
+        for (i, segment) in members.iter().enumerate() {
+            // `Foo(…)` is `Foo.apply(…)`.
+            let constructed = i == 0 && built && lang == "scala";
+            let segment = if constructed { "apply()" } else { segment };
+            let name = segment.strip_suffix("()").unwrap_or(segment);
+            let call = segment.ends_with(')');
+            let applied = i == 0 && lang == "scala" && call && name == "apply";
+            let in_tree = !outside
+                && (self.types.contains(&(lang, last_segment(&ty)))
+                    || lang == "swift" && self.aliases.contains_key(&ty));
+            if !in_tree {
+                // `Logger(…)`: the class, as below.
+                if applied && !self.functions.contains(&(lang, last_segment(&ty))) {
+                    if outside {
+                        ty = format!("{ty}.{name}");
+                    }
+                    continue;
+                }
+                // A property of an outside type's value is one too; what a
+                // call of it returns may be anything the caller hands it.
+                if call {
+                    return Settled::Unknown;
+                }
+                return Settled::Outside(format!("{ty}.{name}"));
+            }
+            // A base's companion lends no `apply`, and Dart inherits no
+            // static member: `Db.named()` is `Db`'s constructor, whatever a
+            // base calls `named`.
+            let own = applied || lang == "dart" && i == 0 && !built;
+            let found = if own {
+                self.of.get(&(lang, last_segment(&ty), name))
+            } else {
+                let aliased = self.aliases.get(&ty).filter(|_| lang == "swift");
+                self.member(lang, &ty, name)
+                    .or_else(|| self.member(lang, aliased?, name))
+            };
+            let next = match found {
+                // A closure or an `apply` of the field's value.
+                Some(m) if call && !m.function => return Settled::Unknown,
+                Some(m) => match &m.ty {
+                    MemberType::Of(t) if t == "Self" => ty,
+                    MemberType::Of(t) => t.clone(),
+                    MemberType::Outside => {
+                        outside = true;
+                        format!("{ty}.{name}")
+                    }
+                    MemberType::Unknown => return Settled::Unknown,
+                },
+                // `Foo(…)`: the class, unless a function has the name.
+                None if applied => {
+                    let last = last_segment(&ty);
+                    if self.functions.contains(&(lang, last)) {
+                        return Settled::Unknown;
+                    }
+                    ty
+                }
+                None if lang == "swift" && call && name == "init" => ty,
+                // `Db.named(…)`: a named constructor.
+                None if lang == "dart" && call && i == 0 && !built => ty,
+                None => return Settled::Unknown,
+            };
+            ty = next;
+        }
+        if outside {
+            Settled::Outside(ty)
+        } else {
+            Settled::Type(ty)
+        }
+    }
+}
+
+/// What [`Members::settled`] reads a written value as.
+enum Settled {
+    Type(String),
+    /// A value from outside the tree, by the member it was read off
+    /// (`URLSession.shared`): a receiver written so reaches nothing in it.
+    Outside(String),
+    Unknown,
 }
 
 /// Replace each type written as a member of a type by the type that member
 /// is declared to have, and a Swift `typealias` by what it names. An entry
 /// no declaration types is dropped: the variable is then an untyped one.
-pub fn settle_type_members(facts: &mut [FileFacts], aliases: &HashMap<String, String>) {
-    let edits: Vec<(usize, [Vec<Option<String>>; 3])> = {
-        if !facts.iter().any(|f| typed_by_value(&f.language)) {
-            return;
+/// A receiver written as such a chain (`App.shared.store.save()`) is read the
+/// same way.
+pub fn settle_type_members(
+    graph: &Graph,
+    facts: &mut [FileFacts],
+    aliases: &HashMap<String, String>,
+) {
+    if !facts.iter().any(|f| typed_by_value(&f.language)) {
+        return;
+    }
+    for f in facts.iter_mut() {
+        if typed_by_value(&f.language) && f.language != "swift" {
+            f.written_types = written_types(f);
         }
-        let members = Members::build(facts, aliases);
+    }
+    let _s = cgg_core::profile::span("resolve::member-types");
+    let extensions = extension_members(facts);
+    type Edits = ([Vec<Option<String>>; 3], Vec<(usize, String)>);
+    let edits: Vec<(usize, Edits)> = {
+        let members = Members::build(graph, facts, aliases);
         facts
-            .iter()
+            .par_iter()
             .enumerate()
             .filter(|(_, f)| typed_by_value(&f.language))
             .map(|(i, f)| {
-                let settle = |ty: &str| members.settled(&f.language, ty, aliases);
-                (
-                    i,
-                    [
-                        f.local_types.iter().map(|t| settle(&t.type_name)).collect(),
-                        f.field_types.iter().map(|t| settle(&t.type_name)).collect(),
-                        f.module_types
-                            .iter()
-                            .map(|t| settle(&t.type_name))
-                            .collect(),
-                    ],
-                )
+                let settle = |ty: &str| match members.settled(f, ty) {
+                    Settled::Type(ty) => Some(members.named(&f.language, ty)),
+                    Settled::Outside(ty) => Some(ty),
+                    Settled::Unknown => None,
+                };
+                let receivers = f
+                    .references
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| {
+                        r.receiver_hint.starts_with(char::is_uppercase)
+                            && r.receiver_hint.contains('.')
+                            && !r.typed_receiver
+                    })
+                    .filter_map(|(j, r)| {
+                        let chain = cgg_lang::receiver::member_chain(&r.receiver_hint)?;
+                        // `NS.Db.make()`: the receiver is a type itself.
+                        let value = |s: &str| {
+                            s.ends_with(')') || !s.starts_with(char::is_uppercase)
+                        };
+                        if !chain.split('.').any(value) {
+                            return None;
+                        }
+                        let Settled::Type(ty) = members.settled(f, &chain) else {
+                            return None;
+                        };
+                        // An extension of the tree may declare it.
+                        let known = members.member(&f.language, &ty, &r.name).is_some();
+                        let extended = !known
+                            && extensions.contains(&(f.language.clone(), r.name.clone()));
+                        (!extended).then_some((j, ty))
+                    })
+                    .collect();
+                let types = [
+                    f.local_types.iter().map(|t| settle(&t.type_name)).collect(),
+                    f.field_types.iter().map(|t| settle(&t.type_name)).collect(),
+                    f.module_types
+                        .iter()
+                        .map(|t| settle(&t.type_name))
+                        .collect(),
+                ];
+                (i, (types, receivers))
             })
             .collect()
     };
@@ -190,14 +401,18 @@ pub fn settle_type_members(facts: &mut [FileFacts], aliases: &HashMap<String, St
             None => false,
         });
     }
-    for (i, [locals, fields, modules]) in edits {
+    for (i, ([locals, fields, modules], receivers)) in edits {
         let f = &mut facts[i];
-        if f.language != "swift" {
-            f.written_types = written_types(f);
-        }
         apply(&mut f.local_types, locals, |t| &mut t.type_name);
         apply(&mut f.field_types, fields, |t| &mut t.type_name);
         apply(&mut f.module_types, modules, |t| &mut t.type_name);
+        for (j, ty) in receivers {
+            let r = &mut f.references[j];
+            let written = std::mem::replace(&mut r.receiver_hint, ty);
+            r.typed_receiver = true;
+            f.written_receivers
+                .push((r.site_byte, r.name.clone(), written));
+        }
     }
 }
 

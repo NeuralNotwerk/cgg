@@ -1359,7 +1359,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let link_started = Instant::now();
     // Dart, Scala, Swift: `let x = Db.shared()` is what `shared` returns.
     let swift_aliases = cgg_resolve::type_hints::swift_type_alias_index(&all_facts);
-    cgg_resolve::member_types::settle_type_members(&mut all_facts, &swift_aliases);
+    cgg_resolve::member_types::settle_type_members(
+        &graph,
+        &mut all_facts,
+        &swift_aliases,
+    );
     cgg_resolve::member_types::settle_scala_applies(&mut all_facts);
     cgg_resolve::member_types::share_swift_globals(&mut all_facts);
     let return_types_owned: HashMap<(String, String), String> = {

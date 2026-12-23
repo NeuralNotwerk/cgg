@@ -205,6 +205,17 @@ impl<'a> ReturnTypeIndex<'a> {
         self
     }
 
+    /// Swift: whether an `extension` of the alias `alias` declares `member`,
+    /// which `target`, the type it names, does not.
+    fn alias_declares(&self, alias: &str, target: &str, member: &str) -> bool {
+        let has = |ty: &str| {
+            let ty = ty.rsplit('.').next().unwrap_or(ty).to_string();
+            let key = ("swift".to_string(), ty, member.to_string());
+            self.member_owners.contains(&key)
+        };
+        has(alias) && !has(target)
+    }
+
     /// Whether `member`, called on a field declared `ty` in `file`, is an
     /// outside type's: `ty` comes from outside the tree and no in-tree
     /// class names it as a base (the field could hold that class).
@@ -215,7 +226,11 @@ impl<'a> ReturnTypeIndex<'a> {
         ty: &str,
         member: &str,
     ) -> bool {
-        self.outside.leaves(file, language, ty, member)
+        self.outside.contains(file, ty)
+            // A value of one still takes the tree's extension methods.
+            && !self
+                .extension_members
+                .contains(&(language.to_string(), member.to_string()))
             && !self.base_names.contains(&(
                 language.to_string(),
                 ty.rsplit('.').next().unwrap_or(ty).to_string(),
@@ -994,6 +1009,25 @@ pub(crate) fn declared_return<'a>(lang: &str, def: &'a DefRecord) -> Option<&'a 
     written.filter(|ret| ret.starts_with(char::is_uppercase) && !is_primitive(ret))
 }
 
+/// The one-letter type a Dart, Scala or Swift function outside every type
+/// declares it returns, where it is no type parameter of its own
+/// ([`declared_return`] takes every such name for one).
+fn one_letter_return<'a>(lang: &str, def: &'a DefRecord) -> Option<&'a str> {
+    let sig = def.signature_hint.as_str();
+    let (open, close) = param_list_span(sig)?;
+    let ty = match lang {
+        "scala" => def.declared_return.as_str(),
+        "swift" => return_type_text(sig[close + 1..].trim_start().strip_prefix("->")?),
+        _ => *param_words(sig[..open].rsplit_once(def.simple_name.as_str())?.0).last()?,
+    };
+    let ty = ty.trim().trim_end_matches('?');
+    let mut chars = ty.chars();
+    (chars.next()?.is_uppercase()
+        && chars.next().is_none()
+        && !def_type_params(sig).contains(&ty))
+    .then_some(ty)
+}
+
 /// Folds one more definition of a name into what its definitions agree
 /// on: `Some(ty)` while each declared `ty`, `None` once one declares
 /// another type or none at all.
@@ -1019,6 +1053,15 @@ pub fn build_return_type_map<'a>(
     all_facts: &'a [FileFacts],
 ) -> HashMap<(&'a str, &'a str), &'a str> {
     let mut seen: HashMap<(&'a str, &'a str), Option<Option<&'a str>>> = HashMap::new();
+    let one_letter: std::collections::HashSet<(&str, &str)> = all_facts
+        .iter()
+        .filter(|f| crate::member_types::typed_by_value(&f.language))
+        .flat_map(|f| {
+            crate::member_types::declared_types(f)
+                .filter(|t| t.chars().count() == 1)
+                .map(|t| (f.language.as_str(), t))
+        })
+        .collect();
     for facts in all_facts {
         // Kotlin (WS35): only a top-level function is what a bare call
         // names wherever it is written; members, extensions and local
@@ -1029,7 +1072,13 @@ pub fn build_return_type_map<'a>(
             if kotlin_top.as_ref().is_some_and(|t| !t[i]) || def.is_nested_fn() {
                 continue;
             }
-            let ret = declared_return(&facts.language, def);
+            let ret = declared_return(&facts.language, def).or_else(|| {
+                if one_letter.is_empty() || def.qualified_name != def.simple_name {
+                    return None;
+                }
+                one_letter_return(&facts.language, def)
+                    .filter(|t| one_letter.contains(&(facts.language.as_str(), *t)))
+            });
             agree(
                 seen.entry((facts.language.as_str(), def.simple_name.as_str()))
                     .or_default(),
@@ -1189,7 +1238,7 @@ pub fn groovy_script_functions(
 pub struct ClassBases(HashMap<(String, String), Vec<String>>);
 
 impl ClassBases {
-    fn bases_of<'s>(
+    pub(crate) fn bases_of<'s>(
         &'s self,
         language: &str,
         class: &str,
@@ -2371,6 +2420,7 @@ fn propagate_file_types(
         // `typealias G = F`: `G.make()` and `G().run()` are calls on `F`.
         if facts.language == "swift"
             && let Some(ty) = aliases.get(rh)
+            && !return_types.alias_declares(rh, ty, &rref.name)
         {
             rewrites.push((i, ty.clone()));
             continue;
@@ -3336,7 +3386,19 @@ fn propagate_file_types(
         // A local typed `Rect` is a `TRect` when `Rect` is an alias (C++
         // `using`, Kotlin `typealias`; the caller passes each its own).
         let ty = if matches!(facts.language.as_str(), "cpp" | "kotlin" | "swift") {
-            aliases.get(&ty).cloned().unwrap_or(ty)
+            match aliases.get(&ty) {
+                Some(target)
+                    if facts.language != "swift"
+                        || !return_types.alias_declares(
+                            &ty,
+                            target,
+                            &facts.references[i].name,
+                        ) =>
+                {
+                    target.clone()
+                }
+                _ => ty,
+            }
         } else {
             ty
         };
@@ -7472,6 +7534,13 @@ fn extract_return_type<'a>(lang: &str, sig: &'a str) -> Option<&'a str> {
         && let Some(ret) = type_first_return(lang, sig)
     {
         return Some(ret);
+    }
+    // Dart `static Db get instance => …`.
+    if lang == "dart"
+        && let Some((before, _)) = sig.split_once(" get ")
+        && !before.contains(['(', '='])
+    {
+        return nominal_return(lang, param_words(before).last()?);
     }
     // Kotlin (WS35): `fun make(): Tool` — the type after the parameter
     // list, read as the type-first languages read theirs: `?` stripped, a
