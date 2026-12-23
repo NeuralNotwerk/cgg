@@ -2713,6 +2713,7 @@ pub fn resolve(
     drop(_sp_idx);
     let _sp_loop = cgg_core::profile::span("xfile::parallel-loop");
     let sql_routines = crate::sql_names::SqlRoutines::build(facts, &callables_by_span);
+    let vhdl_units = crate::vhdl::VhdlUnits::build(facts, &callables_by_span);
     let jvm_names = jvm_declared_names(facts);
     let resolve_file = |facts: &FileFacts, file_has_scoped: bool| -> CrossFileOutput {
         if facts.language == "sql" {
@@ -2720,6 +2721,14 @@ pub fn resolve(
                 graph,
                 facts,
                 &sql_routines,
+                &callables_by_span,
+                fanout_cap,
+            );
+        }
+        if facts.language == "vhdl" {
+            return crate::vhdl::resolve_file(
+                facts,
+                &vhdl_units,
                 &callables_by_span,
                 fanout_cap,
             );
@@ -8761,19 +8770,40 @@ fn bare_qn_lookup(
     if zig {
         // The module's own functions, before the members of its containers
         // (`log.err`, which `log.zig` aliases out of the struct `scoped`
-        // returns).
-        let (own, members): (Vec<CallableId>, Vec<CallableId>) =
-            copies.iter().copied().partition(|c| {
-                graph
-                    .callables
-                    .get(c)
-                    .is_some_and(|n| n.qualified_name == name)
+        // returns). `narrow_copies` keeps those in a file of the module's
+        // name; most copies of `init` are told apart by that name alone.
+        let last: Vec<&str> = module_files
+            .iter()
+            .map(|m| m.rsplit('/').next().unwrap_or(m))
+            .collect();
+        let (mut own, mut members) = (Vec::new(), Vec::new());
+        for &c in &copies {
+            let Some(n) = graph.callables.get(&c) else {
+                continue;
+            };
+            let named = graph.files.get(&n.file).is_some_and(|f| {
+                [f.path.file_stem(), f.path.file_name()]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| s.to_str())
+                    .any(|s| last.iter().any(|m| s.eq_ignore_ascii_case(m)))
             });
+            if named && n.qualified_name == name {
+                own.push(c);
+            } else if named {
+                members.push(c);
+            }
+        }
         if let Some(cids) = [&own, &members]
             .into_iter()
             .find_map(|set| narrow_copies(graph, set, caller_file, &module_files, true))
         {
             return BareQn::Found(cids);
+        }
+        // `const Decl = Walk.Decl;` through a module of the build script:
+        // the one file of the name the alias ends in.
+        if let [one] = own.as_slice() {
+            return BareQn::Found(vec![*one]);
         }
         // An alias the module lookup lost (`zls.Analyser` re-exporting
         // `analysis.zig`): the one function of the name, a guess — unless

@@ -575,13 +575,13 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Haskell | import | — | Top-level bindings | `.hs` `.lhs` |
 | OCaml | open, include | — | let/let rec, modules | `.ml` `.mli` |
 | PowerShell | Import-Module, dot-source (`$PSScriptRoot\x.ps1` too), using | — | Cmdlets, classes, filters; `.psd1` `FunctionsToExport` | `.ps1` `.psm1` `.psd1` |
-| Solidity | import "./X.sol" | `T x` locals and state variables | Contracts, libraries, modifiers; overloads narrowed by argument count | `.sol` |
+| Solidity | import "./X.sol" | `T x` locals and state variables | Contracts, libraries, modifiers, `fallback`/`receive`; overloads narrowed by argument count | `.sol` |
 | F# | open | — | let bindings, members, type defs | `.fs` `.fsi` `.fsx` |
 | Starlark | load("//path:f.bzl", …) | — | def/call/attribute; Bazel/Buck/Pants | `.bzl` `.star` `.bazel`, `BUILD`, `BUILD.bazel`, `WORKSPACE`, `BUCK` |
 | CMake | include(), add_subdirectory() | — | function()/macro()/normal commands | `.cmake`, `CMakeLists.txt` |
 | Nix | import &lt;path&gt; | — | function-valued bindings, apply expressions | `.nix` |
 | Verilog / SV | — | — | Modules, tasks, functions; module instantiation as edges. Task/function *calls* are not captured, so `` `include `` yields no edges | `.v` `.vh` `.sv` `.svh` |
-| VHDL | library, use clauses | — | Entities, architectures, procedures/functions | `.vhd` `.vhdl` |
+| VHDL | library, use clauses | — | Entities, architectures, processes, procedures/functions; component, entity and configuration instantiations | `.vhd` `.vhdl` |
 | Assembly | — | — | x86 / ARM / RISC-V / MIPS: labels + `call`/`jmp`/`bl`/`jal` | `.s` `.S` `.asm` |
 | Kivy KV | KV → Python methods | — | `.kv` event bindings (`on_release: root.foo()`, indented suites, `app.root`) resolve into Python; indent-sensitive, vendored grammar | `.kv` |
 | QL | `import a.b.C` → `a/b/C.qll`, re-exported transitively; `as` aliases, `module M = N<…>` | declared variables (`Expr e`), `result`, casts (`x.(T)`, `(T)x`), `this`, `super`, `B.super` | CodeQL queries and libraries: classless, member and characteristic predicates, `newtype` branches, the `select` clause; names qualified by file and `module` (`DataFlow::Node::getType`); predicates overloaded by arity; an unqualified call is the innermost enclosing module's or class's; vendored upstream grammar | `.ql` `.qll` |

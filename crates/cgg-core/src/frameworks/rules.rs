@@ -18129,7 +18129,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for VHDL, and hardware has no caller: the simulator or synthesizer elaborates one top-level entity and drives its ports. The entry points are that entity - the one no other architecture instantiates - the testbench entity, which is recognisable by having no port list at all, the processes inside each architecture, which cgg does not extract (a procedure called only from a process body therefore reads as unreferenced), and anything bound through a configuration declaration or a VHPI/foreign attribute. cgg does record entities, architectures and subprograms, and treats an architecture's `of <entity>` as a reference, so entities with no incoming edge are the candidate tops. Read those and each testbench's stimulus process by hand.",
+        gap: "cgg mints no entry nodes for VHDL, and hardware has no caller: the simulator or synthesizer elaborates one top-level entity and drives its ports. Processes, architectures and testbenches (entities without ports) are roots of the dead-code report. A design top that has ports is not told apart from an unused entity: an entity with no incoming edge is a candidate top, and which one is built is the project file's or the constraint file's to say. Subprograms bound through a VHPI/foreign attribute, and resolution functions named in a subtype, are not seen as called.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },

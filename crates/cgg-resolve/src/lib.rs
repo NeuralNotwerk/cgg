@@ -49,6 +49,7 @@ pub mod ts_namespaces;
 pub mod type_hints;
 pub mod unreachable;
 pub mod value_refs;
+mod vhdl;
 
 use cgg_core::{CallableId, FileId};
 use serde::{Deserialize, Serialize};

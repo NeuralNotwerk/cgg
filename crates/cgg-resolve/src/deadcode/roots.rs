@@ -1295,6 +1295,32 @@ pub(crate) fn discover_with(
             continue;
         }
 
+        // The simulator (or the hardware) elaborates these and runs them.
+        if lang == "vhdl"
+            && let Some((kind, rule, why)) =
+                node.attributes.iter().find_map(|a| match a.as_str() {
+                    cgg_core::VHDL_PROCESS_ATTR => Some((
+                        RootKind::LifecycleCallback,
+                        "vhdl:process",
+                        "run by the simulator",
+                    )),
+                    cgg_core::VHDL_ARCHITECTURE_ATTR => Some((
+                        RootKind::LifecycleCallback,
+                        "vhdl:architecture",
+                        "elaborated with its entity",
+                    )),
+                    cgg_core::VHDL_TESTBENCH_ATTR => Some((
+                        RootKind::TestEntry,
+                        "vhdl:testbench",
+                        "an entity without ports, simulated as the top",
+                    )),
+                    _ => None,
+                })
+        {
+            set.push(graph, *id, kind, rule, why.to_string(), &mut seen);
+            continue;
+        }
+
         // The database fires a trigger; nothing calls it by name.
         if lang == "sql"
             && node

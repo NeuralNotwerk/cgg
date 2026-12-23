@@ -68,9 +68,10 @@ pub use facts::{
     NsCall, NsHidden, OBJC_SELECTOR_RECEIVER, OPTION_PAYLOAD_SUFFIX, PARTIAL_DECLARATION,
     QUALIFIER_SLOT, REASSIGNED_LOCAL, RefRecord, SQL_TRIGGER_ATTR, STRING_REF_HINT,
     ScopedType, TestRole, TsHiding, TsMemberKind, TsScope, TsScopeMember, TypeSpan,
-    UnifiedDecl, UnreachableRegion, VALUE_REF_HINT, ValueCopy, ViewRef, Vis,
-    first_template_arg, is_declaration_file, last_scope_segment, looks_like_type_name,
-    template_pointee,
+    UnifiedDecl, UnreachableRegion, VALUE_REF_HINT, VHDL_ARCHITECTURE_ATTR,
+    VHDL_PROCESS_ATTR, VHDL_TESTBENCH_ATTR, ValueCopy, VhdlFacts, VhdlSite, VhdlUse,
+    ViewRef, Vis, first_template_arg, is_declaration_file, last_scope_segment,
+    looks_like_type_name, template_pointee,
 };
 pub use frameworks::{
     EntryShape, FRAMEWORK_ENTRY_DISCLAIMER, FRAMEWORK_ENTRY_SENTINEL, FrameworkCoverage,

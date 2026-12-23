@@ -1081,6 +1081,9 @@ pub struct FileFacts {
     /// a library's object from being called by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub php_built_fields: Vec<(String, String)>,
+    /// What only the VHDL linker reads (see [`VhdlFacts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vhdl: Option<Box<VhdlFacts>>,
     /// The objects a file keeps in dicts it builds (see [`KeyedObject`]).
     /// Python only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1744,6 +1747,77 @@ pub struct LocalType {
     pub type_module: String,
 }
 
+/// `DefRecord::attributes` entry of a VHDL process: the simulator runs it,
+/// and no call can name it.
+pub const VHDL_PROCESS_ATTR: &str = "process";
+/// `DefRecord::attributes` entry of a VHDL architecture. It is elaborated
+/// with its entity, so whether that is used is asked of the entity.
+pub const VHDL_ARCHITECTURE_ATTR: &str = "architecture";
+/// `DefRecord::attributes` entry of a VHDL entity without ports: nothing
+/// can connect to it, so it is what a simulation starts from.
+pub const VHDL_TESTBENCH_ATTR: &str = "testbench";
+
+/// The declarations of one VHDL file, for `cgg_resolve::vhdl`. Names are in
+/// lower case, as VHDL compares them. A *region* is the path of the entity
+/// (`top`), architecture (`top.rtl`), package, subprogram, process or
+/// protected type a declaration is made in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VhdlFacts {
+    /// What the call sites are, by `RefRecord::site_byte`; a site not here
+    /// is a call of a function.
+    pub sites: Vec<(u32, VhdlSite)>,
+    /// `(region, name, type)` of every signal, constant, variable, file,
+    /// port, generic, parameter and type (whose own `type` is empty).
+    pub objects: Vec<(String, String, String)>,
+    /// Parameters of each subprogram, by `DefRecord::start_byte`: name and
+    /// whether it has a default.
+    pub params: Vec<(u32, Vec<(String, bool)>)>,
+    /// Names of the packages declared here, with or without a body.
+    pub packages: Vec<String>,
+    /// `(package, subprogram)` each package declaration makes visible.
+    pub exports: Vec<(String, String)>,
+    /// `package p is new work.gp …`: `(p, gp)`.
+    pub instances: Vec<(String, String)>,
+    /// Use clauses.
+    pub uses: Vec<VhdlUse>,
+    /// Contexts referred to (`context lib.ctx;`) as `(lib, ctx)`.
+    pub contexts: Vec<(String, String)>,
+    /// `configuration c of e`: `(c, e)`.
+    pub configurations: Vec<(String, String)>,
+    /// `for u : comp use entity work.e`: `(comp, e)`.
+    pub bindings: Vec<(String, String)>,
+}
+
+/// `use lib.pkg.all;` or `use lib.pkg.name;`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VhdlUse {
+    /// The context declaration holding the clause; empty for the file's own.
+    pub context: String,
+    pub library: String,
+    pub package: String,
+    /// `None` for `.all`.
+    pub name: Option<String>,
+}
+
+/// What a VHDL call site names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VhdlSite {
+    /// `u : entity work.x port map (…)`.
+    Entity,
+    /// `u : x port map (…)`, `u : component x …`.
+    Component,
+    /// `u : configuration work.c …`.
+    Configuration,
+    /// `p(…);`.
+    Procedure,
+    /// `f(…)` or `p(…);` under a name the standard packages declare
+    /// (`to_string`), which the tree may overload.
+    Predefined,
+    /// `u : x;`, a procedure without arguments or a component without
+    /// ports.
+    ProcedureOrComponent,
+}
+
 /// One value of a dict the file builds: `AGENTS = {"writer": Writer()}`,
 /// `self.agents["editor"] = Editor()`. A call through the dict
 /// (`AGENTS[name].run()`) reaches the classes of its values.
@@ -2019,6 +2093,7 @@ impl FileFacts {
             module_returns: Vec::new(),
             php_traits: Vec::new(),
             php_built_fields: Vec::new(),
+            vhdl: None,
             keyed_objects: Vec::new(),
             host_global_writes: Vec::new(),
             import_lists: Vec::new(),

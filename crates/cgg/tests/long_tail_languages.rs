@@ -402,3 +402,120 @@ fn zig_same_named_containers_are_told_apart() {
         r.edges
     );
 }
+
+/// VHDL: an entity reaches its architectures, an architecture what it
+/// instantiates, in whatever case it is written; nothing outside the tree
+/// is matched by name.
+#[test]
+fn vhdl_instances_reach_their_entities() {
+    let r = run(&[
+        (
+            "sub.vhd",
+            "entity Sub is port (a : in bit); end entity;\n\
+             architecture rtl of sub is begin end architecture;\n",
+        ),
+        (
+            "two.vhd",
+            "entity two is port (a : in bit); end entity;\n\
+             architecture sim of two is begin end architecture;\n\
+             architecture syn of two is begin end architecture;\n",
+        ),
+        (
+            "cfg.vhd",
+            "configuration c of two is for sim end for; end configuration;\n",
+        ),
+        (
+            "tb.vhd",
+            "library ieee, vendor;\n\
+             entity tb is end entity;\n\
+             architecture t of tb is\n\
+               component SUB is port (a : in bit); end component;\n\
+               component ghost is port (a : in bit); end component;\n\
+             begin\n\
+               u0 : sub port map (a => '0');\n\
+               u1 : entity WORK.two(sim) port map (a => '0');\n\
+               u2 : ghost port map (a => '0');\n\
+               u3 : entity vendor.two port map (a => '0');\n\
+               u4 : entity ieee.sub port map (a => '0');\n\
+               u5 : configuration work.c port map (a => '0');\n\
+             end architecture;\n",
+        ),
+    ]);
+    assert_eq!(
+        r.edges,
+        [
+            "Sub -> sub.rtl high @sub",
+            "tb -> tb.t high @tb",
+            "tb.t -> Sub high @sub",
+            "tb.t -> two high @two",
+            "tb.t -> two high @two",
+            "tb.t -> two medium @two",
+            "two -> two.sim medium @two",
+            "two -> two.syn medium @two",
+        ]
+    );
+    assert!(r.dead.is_empty(), "{:?}", r.dead);
+}
+
+/// VHDL: a call is looked up from its process outward, then in the used
+/// packages; an array of the name hides the function, and overloads are
+/// told apart by their arguments.
+#[test]
+fn vhdl_calls_are_looked_up_by_scope() {
+    let pkg = |name: &str, body: &str| {
+        format!(
+            "package {name} is\n\
+             function dbl(x : integer) return integer;\n\
+             end package;\n\
+             package body {name} is\n\
+             function dbl(x : integer) return integer is begin return {body}; end;\n\
+             function hidden(x : integer) return integer is begin return x; end;\n\
+             end package body;\n"
+        )
+    };
+    let (a, b) = (pkg("pa", "hidden(x)"), pkg("pb", "x"));
+    let r = run(&[
+        ("pa.vhd", &a),
+        ("pb.vhd", &b),
+        (
+            "top.vhd",
+            "use work.pa.all;\n\
+             entity top is end entity;\n\
+             architecture rtl of top is\n\
+               type t_arr is array (0 to 3) of integer;\n\
+               procedure p(x : integer) is begin null; end;\n\
+               procedure p(x, y : integer) is begin null; end;\n\
+               procedure unused is begin null; end;\n\
+             begin\n\
+               p1 : process\n\
+                 procedure loc is begin null; end;\n\
+               begin\n\
+                 LOC;\n\
+                 p(DBL(1));\n\
+                 p(1, y => work.pb.dbl(2));\n\
+                 nowhere(3);\n\
+                 p(hidden(1));\n\
+               end process;\n\
+               p2 : process\n\
+                 variable dbl : t_arr;\n\
+               begin\n\
+                 dbl(1) := dbl(2);\n\
+               end process;\n\
+             end architecture;\n",
+        ),
+    ]);
+    assert_eq!(
+        r.edges,
+        [
+            "pa.dbl -> pa.hidden high @pa",
+            "top -> top.rtl high @top",
+            "top.rtl.p1 -> pa.dbl high @pa",
+            "top.rtl.p1 -> pb.dbl high @pb",
+            "top.rtl.p1 -> top.rtl.p high @top",
+            "top.rtl.p1 -> top.rtl.p high @top",
+            "top.rtl.p1 -> top.rtl.p high @top",
+            "top.rtl.p1 -> top.rtl.p1.loc high @top",
+        ]
+    );
+    assert_eq!(r.dead, ["pb.hidden", "top.rtl.unused"]);
+}

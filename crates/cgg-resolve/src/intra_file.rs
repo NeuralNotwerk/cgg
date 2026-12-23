@@ -1469,8 +1469,12 @@ pub fn link_file_in(
 
         // SQL routines are named by schema, whatever file creates them: the
         // cross-file pass binds every SQL call (`sql_names`), with the
-        // whole run in view.
-        if facts.language == "sql" {
+        // whole run in view. VHDL's design units likewise (`vhdl`), where
+        // `f(x)` is as often an array element as a call.
+        if facts.language == "vhdl" && rref.paren_less {
+            continue;
+        }
+        if matches!(facts.language.as_str(), "sql" | "vhdl") {
             out.unresolved.push(AuditUnresolvedCall::new(
                 src.or(module_src),
                 facts.file,
