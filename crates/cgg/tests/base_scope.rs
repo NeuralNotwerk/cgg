@@ -559,3 +559,22 @@ fn python_local_class_is_constructed_through_its_own_base() {
         assert!(got.contains(&want), "{want}: {got:#?}");
     }
 }
+
+/// `new Visitor()` in a class whose base is the outside `Visitor` is not a
+/// construction of the tree's own `Visitor`.
+#[test]
+fn java_construction_of_the_outside_base() {
+    let got = edges(&[
+        (
+            "a/Scan.java",
+            "package a;\nimport ext.Visitor;\nclass Scan extends Visitor {\n\
+             \x20 Visitor sub() { return new Visitor(1) { }; }\n}\n",
+        ),
+        (
+            "b/Deps.java",
+            "package b;\nclass Deps {\n  class Visitor extends ext.Visitor {\n\
+             \x20   Visitor(int n) { }\n  }\n}\n",
+        ),
+    ]);
+    assert!(got.iter().all(|e| !e.contains("b.Deps")), "{got:#?}");
+}

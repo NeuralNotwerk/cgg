@@ -9328,13 +9328,14 @@ impl InheritedCall<'_> {
         let own = self.class_of(self.caller);
         // `Widget(3)` that reached a constructor is on `Widget`, not on the
         // caller's own class.
-        let receiver = if self.receiver.is_empty()
+        let constructs = self.receiver.is_empty()
             && cgg_core::looks_like_type_name(self.method)
             && cids.iter().all(|c| {
                 self.graph.callables.get(c).is_some_and(|n| {
                     n.simple_name != self.method || n.kind == CallableKind::Constructor
                 })
-            }) {
+            });
+        let receiver = if constructs {
             self.method
         } else {
             self.receiver
@@ -9356,11 +9357,17 @@ impl InheritedCall<'_> {
                 continue;
             };
             let stem = crate::class_scope::key_stem(target);
+            // `new Visitor()` in a class whose base is the outside `Visitor`:
+            // one name in one scope.
+            let from = match own.map(crate::class_scope::key_stem) {
+                Some(own) if constructs && stem == on => own,
+                _ => on,
+            };
             // A base outside the tree has its name, and none of the tree's
             // does: the member was found by that name.
-            if stem != on
-                && self.up(on, &format!("{OUTSIDE_BASE}{stem}"))
-                && !self.up(on, stem)
+            if stem != from
+                && self.up(from, &format!("{OUTSIDE_BASE}{stem}"))
+                && !self.up(from, stem)
             {
                 *certain = false;
                 continue;
@@ -9377,7 +9384,7 @@ impl InheritedCall<'_> {
                     caller.file,
                     own,
                     &caller.qualified_name,
-                    self.receiver,
+                    receiver,
                 ),
             });
             let kin: Vec<Kinship> = classes
