@@ -81,7 +81,7 @@ Supported shapes:
   - Annotations on a primary or secondary `constructor(…)` are carried too (0.15.1, `kotlin.rs::constructor_attributes`; fixture: `class Q @Inject constructor(…)` gives `p.Q` attributes `['@Inject']`).
 - **Secondary constructor and `init {}` blocks**: no node of their own. Their calls are attributed to the class's `Constructor` node, because its span covers them. Fixture f8: edges `u.Op -> u.Op.compute` from `init { compute() }` (L11) and from `constructor(x: Int) : this() { compute() }` (L12).
 - **Nested and inner classes** `class Op { class Nested { fun n() {} } }` → `u.Op.Nested` (constructor) and `u.Op.Nested.n`. Fixture f8.
-- **Named object** `object Registry { fun lookup() }` → `com.acme.Registry.lookup`. A `ClassDecl` is recorded, but no constructor node is emitted (kotlin.rs:209-231). Fixture f1.
+- **Named object** `object Registry { fun lookup() }` → `com.acme.Registry.lookup`. A `ClassDecl` is recorded, but no constructor node is emitted; an object whose properties or `init` make a call has `Registry.<clinit>` for them. Fixture f1.
 - **Companion object** (named or unnamed): **transparent**. Its members are filed under the enclosing class (kotlin.rs:232-236). Fixture f1: `com.acme.Square.make`. Fixture f8: `companion object Factory { fun create() }` → `u.Op.create`. cross_file.rs:4041-4049 (`kotlin_import_path`) strips `.Companion.` from imports to match.
 - **Extension function** `fun String.shout()` → `InherentMethod` named `shout`, owner = enclosing scope (the package). The receiver type is **not** in the QN (kotlin.rs:323-333). Fixture f1: `com.acme.util.shout`. Test `extension_function` (kotlin.rs:1091).
   - Extensions are recognised later from the signature text (`is_kotlin_extension`, cross_file.rs:5026; test `kotlin_extension_signatures_are_recognised`, cross_file.rs:11341).
@@ -366,7 +366,7 @@ Missing compared with Java:
 - **Built-in `TEST_ATTRS`** includes `Test` (roots.rs:211-225), so `@Test` is also a `builtin:test-attr` root without the junit import.
 - **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: Python/PHP/Ruby only (rules.rs `TEST_CLASS_MEMBERS_ARE_ROOTS`). Kotlin test-class helpers stay reportable (fixture f5: `w.CtlTest.helperT`).
 - **Test-file gating**: by path only (`src/test/`, `*Test.kt`, `*Tests.kt`; testfile.rs:61, 103). The plugin does not tag `TestRole` (`test_defs` not declared). The dead-code capabilities show `test_tagging: none` (fixture f4/f5).
-- **Kotest and Spek 2** specs are entered through their constructor, which holds the tests (`kotest` rule); a spec written as an `object` is not.
+- **Kotest and Spek 2** specs are entered through their constructor, which holds the tests (`kotest` rule); a spec written as an `object` through its `<clinit>`.
 - **Not supported**: MockK DSLs (lambda bodies, no rule); Android instrumentation (`androidTest/` not a recognised test path).
 
 ## 12. Dead-code analysis

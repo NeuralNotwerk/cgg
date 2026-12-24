@@ -984,3 +984,24 @@ fn an_objects_own_code_calls() {
     only(&es, "o.O.m", "go", &["o.Helper.go high"]);
     only(&es, "o.C", "make", &["o.make high"]);
 }
+
+/// The initializer spans the object without being a scope: a nested
+/// class's member is not in reach of it, and the object's own functions
+/// are told from a nested class's.
+#[test]
+fn an_objects_initializer_is_no_scope() {
+    let es = edges(&graph(
+        &[(
+            "o/O.kt",
+            "package o\nobject O {\n  val a = rem()\n  val b = both()\n\
+             \x20 class T {\n    fun rem(n: Long = 0): Long { return 0 }\n    fun both() {}\n\
+             \x20   fun run(): Int {\n      val rem = rem(1)\n\
+             \x20     return if (rem(1) <= 0) 2 else 3\n    }\n  }\n\
+             \x20 private fun both() {}\n}\n",
+        )],
+        &[],
+    ));
+    only(&es, "o.O.<clinit>", "rem", &[]);
+    only(&es, "o.O.<clinit>", "both", &["o.O.both high"]);
+    only(&es, "o.O.T.run", "rem", &["o.O.T.rem high"]);
+}

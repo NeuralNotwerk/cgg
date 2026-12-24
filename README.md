@@ -1749,7 +1749,8 @@ manager known to enter as its library's object, and a library factory
 taken out by name such as `from sqlalchemy import create_engine`), or one
 another in-tree module binds (`imported-receiver`: `from core import hub;
 hub.on(…)` with `hub = fancyfw.Hub()` in `core.py`; Python, JS/TS, Go,
-Lua, Rust statics, JVM static members and Kotlin top-level properties), or
+Lua, Rust statics, JVM static members, Kotlin top-level properties and
+`object` members), or
 one holding an operator result its library type defines to return that
 type (`operator-result-receiver`: `d = Path.cwd() / name; d.mkdir()`, Rust
 `Instant::now() + d`, Kotlin `p / "x"` under `kotlin.io.path.div`). In
