@@ -671,6 +671,13 @@ Left for later releases:
   impl.** `trait W { fn emit(&self); }` with `f(j: J) { j.emit(); }` reports
   `W::emit` (0.22.2 too; more generic receivers reach their impl since
   0.22.3, so `AuditWriter::emit` in cgg is now one).
+- **Rust extension-trait results on an outside type.** When two crates of a
+  workspace both declare `get_db` on a trait for an outside `Context`,
+  `let db = ctx.get_db().await; db.mute()` has no edge (app-robbb-serenity, 8
+  sites); with one declaration it does.
+- **Rust: a call on a map whose trait is implemented for `HashMap<K, V>` has no
+  edge** (`self.m.gc()`), while `Vec<T>` and `Option<T>` reach their impl.
+  app-pydantic-core lists 14 `py_gc_traverse` impls as `medium` dead.
 - **An untyped Rust value of another crate still binds by name.** A
   `tree_sitter::Node` returned by a function of another file, or held in a
   field, still gets a `medium` edge to `cs_project::Using::kind` (439 such
@@ -707,6 +714,10 @@ Left for later releases:
 
 ### Python
 
+- **A Python value made by an awaited classmethod has no type.**
+  `feed = await SessionFeed.new(…)` and `client = await self._get_client()`
+  leave `feed.publish(…)` without an edge. In a file named `feed.py` it had one
+  before 0.22.3, by the module's name.
 - **Cloud rule rows (Python).** azure-functions
   `generic_`/`kafka_`/`sql_`/`warm_up_`/dapr triggers; firebase v2 decorators;
   powertools `resolver`/`idempotent*`; dash `layout` in `register_page` modules.
@@ -1003,6 +1014,11 @@ Left for later releases:
   `graph.inject(this)` fans out by name at `medium`.
 - **Kotlin's implicit `it` has no type.** `all.forEach { it.f() }` with
   `val all: List<T>` binds every in-tree `f` by name at `medium`.
+- **Kotlin smart casts do not type a receiver.** Inside
+  `if (leftFragment is OCFileListFragment)`, `leftFragment.searchEvent` has no
+  type, so a call through it has no edge (it was a guess before 0.22.3). A
+  local `val l by lazy { Conn() }`, and a lazy property read without its
+  object, are guesses still.
 - **Java calls on what a Kotlin companion returns are unresolved.**
   `Builder.forSite(1).build()` in Java reaches `forSite`, not `build`.
 - **A Kotlin type body closed on its last member's line**

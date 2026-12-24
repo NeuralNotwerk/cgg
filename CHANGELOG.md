@@ -34,9 +34,10 @@ longer borrows a method of the tree with the same name.
   `info.host()` in `info.rs` binds `ConnectionInfo::host` at `medium`; it was
   `high`.
 - **Kotlin receivers are typed by the expression that made them.**
-  `val c = connect()`, a property set by a call, `by lazy { … }`, an
+  `val c = connect()`, a property set by a call or by `lazy { … }`, an
   expression body and a chain (`b.gate.open()`) give their value a type
-  across files, and the call reaches that class's method at `high`. A value
+  across files, and the call reaches that class's method at `high`. (A local
+  `val l by lazy { Conn() }` is still a guess.) A value
   whose type is outside the tree no longer reaches an in-tree method by name.
 - **An inner class constructed through a value is that value's class.**
   `val i = cache.Iterator(0); i.next()` reaches `Cache.Iterator`, also when a
@@ -139,7 +140,30 @@ longer borrows a method of the tree with the same name.
 
 ### Performance
 
-PERFORMANCE_TBD
+Release comparison against v0.22.2 (`scripts/compare-release.py`, all 500
+corpus repos, one at a time, cgg on its default threads; 0.22.2's timings
+read from the cache, only 0.22.3 timed): **769.4 s → 724.9 s (−5.8%), median
+per-repo delta −3.3%**. That is the machine, not cgg: the 403 repos whose
+graph kept its size read 6.4% faster, the 97 that changed 4.9%. No repo is
+past the max(10%, 1 s) runway.
+
+Both builds were timed again side by side, elapsed on default threads
+(median of three runs):
+
+| Repositories | 0.22.2 | 0.22.3 | Change |
+| --- | ---: | ---: | ---: |
+| 6 Kotlin projects | 13.8 s | 15.0 s | +8.6% |
+| 3 PHP projects | 16.8 s | 16.5 s | −2.2% |
+| 2 Rust projects | 1.07 s | 1.09 s | +2.3% |
+| 3 in languages this release does not target | 1.56 s | 1.51 s | −3.5% |
+
+Kotlin pays for reading and typing its values, 0.02 to 0.53 s a repo
+(app-trailblaze-koog 5.1 → 5.6 s); in CPU time on one thread the largest two
+take about 20% more. php-laravel is 10% slower (2.6 → 2.9 s).
+
+The largest edge losses were read against source in 29 repositories, besides
+those read for each fix. Nearly all were guesses by name on a library's type.
+The true calls found among them are listed under Compatibility.
 
 ### Compatibility
 
@@ -172,6 +196,16 @@ PERFORMANCE_TBD
   library's method are the commonest.
 - **`--externals`** lists fewer Kotlin libraries: okio 84 to 39, others by 3 to
   9.
+- **Some true calls lose their edge**, a few dozen in the repositories read,
+  most of them guesses before: a Rust extension trait's result when two crates
+  of the workspace declare the method (`let db = ctx.get_db().await`), a
+  Kotlin property narrowed by `is`, and a Python variable named as its own
+  module (`feed.publish()` in `feed.py`), which was `high` by accident.
+- **`--dead-code` can list many more findings in a PHP project whose test
+  classes are now recognised.** cgg reports what only dead code reaches once a
+  quarter of the callables have a known root; app-elasticsuite-magento passes
+  that mark (1,971 → 3,103 findings) though its candidates fell from 4,138 to
+  3,549.
 
 ## [0.22.2] - 2026-12-24
 

@@ -540,7 +540,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 | Language | Cross-file resolution | Type inference | Notes | Files |
 | -------- | --------------------- | -------------- | ----- | ----- |
-| Rust | pub-use chains, Cargo.toml crate names | params, `Foo::new()` | Module paths from src/ | `.rs` |
+| Rust | pub-use chains, Cargo.toml crate names | params, `Foo::new()`, tuple results, unit structs | Module paths from src/ | `.rs` |
 | Python | from-import, import-as | params, `Foo()`, `self.x = Foo()`, `x: Foo` | `__init__.py` package walk; `.ipynb` supported; Jinja/Django templates read as a function `Jinja_<file>` (rendered, included, macros imported) | `.py` `.pyi` `.ipynb`, templates `.j2` `.jinja` `.jinja2` and `.html` `.htm` `.xml` `.txt` under `templates/` with a template tag |
 | JavaScript | ESM import, CJS require() | `new Foo()` | exports.fn, defineGetter; AngularJS 1.x injection by service name (`dispatch`, low), `$routeProvider`/`$stateProvider` routes and template `ng-click`-style bindings as entries | `.js` `.mjs` `.cjs` `.jsx` |
 | TypeScript | ESM import | params, `new Foo()` | Delegates to JS walker; InversifyJS `@inject` calls to the bound class (`dispatch`, low); Angular template and `host` bindings (`templateUrl` file or inline `template`) as `ui` entries on the component members they call, or on those of a field declared as a class | `.ts` `.tsx` `.mts` `.cts` |
@@ -548,7 +548,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Java | import, import static | params, `Type var`, `new Foo()` | Local variable types; Lombok and record members as synthetic call targets, named by the `lombok.config` chain's accessor, `noIsPrefix` and builder-class defaults; `@Delegate` fields expanded into the delegate type's public methods | `.java`, JSP `.jsp` `.jspf` `.jspx` `.tag` `.tagx` |
 | Apex | none (classes are global) | params, `Type var`, `new Foo()` | Local variable types | `.cls` (not LaTeX), `.trigger` |
 | SQL (procedural) | none (a call's schema, else the caller's, `dbo`/`public`) | — | Db2 SQL PL, PL/pgSQL, T-SQL, MySQL `CREATE PROCEDURE`/`FUNCTION`/`TRIGGER` (a trigger calls its function); `CALL`, `EXEC`, `PERFORM`, function calls; `dynamic-sql` attribute (`:parameter` when built from a parameter); top-level script calls under `--module-scope-calls`; reached from C/C++ `EXEC SQL CALL` (`embedded-sql` FFI edge) and from a labelled SQL call in any host language that names the procedure or function (`host-sql` FFI edge, names compared ignoring case; see [SQL labelling](#sql-labelling)) | `.sql` `.db2` `.sqlsp` |
-| Kotlin | import, as alias | params, `val x: T`, `Foo()` | Class-as-constructor | `.kt` `.kts` |
+| Kotlin | import, as alias | params, `val x: T`, `Foo()`, call results, property chains, lambda receivers | Class-as-constructor | `.kt` `.kts` |
 | Lean 4 | import, open | — | def/theorem/abbrev/instance, structures/inductives, tactic lemma refs; macro/typeclass edges need the kernel | `.lean` |
 | C | `#include` transitive (depth 8) | — | Macros as callables; embedded SQL (`EXEC SQL CALL p` → the SQL procedure, `PREPARE` → `dynamic-sql`) | `.c` `.h` `.sqc` `.pgc` |
 | C++ | `#include` transitive | params, locals, field chains, results of functions called by name (not of methods called on an object), lambda captures, `new T()`, object-like macro receivers | Templates, operators; `T x;`, `T x(1);`, `T x{1};` and `T x[2];` call the constructor; namespaces the tree's own macros open; prototypes unify with out-of-line bodies; virtual and member-pointer-table fan-out with `--dynamic-dispatch`; a `.h` is parsed as C++ when it has C++-only syntax (`namespace`, `template<`, `::`, a struct with a member function, a reference parameter, a C++ standard header, `__global__`…) or a same-stem C++, CUDA or HIP file sits beside it, otherwise as C; CUDA/HIP `__global__` kernels are entries and their launches (`k<<<…>>>`, `hipLaunchKernelGGL`, `cudaLaunchKernel`, loads by name) link host to kernel; SYCL kernel lambdas and functors handed to `parallel_for`/`single_task` are entries | `.cc` `.cpp` `.cxx` `.C` `.hpp` `.hh` `.hxx` `.sqC` `.sqx` `.cu` `.cuh` `.hip`, C++ `.h` |
@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(13760 callables, 45534 edges, 11737 cross-file, 2293ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(13760 callables, 45534 edges, 11737 cross-file, 2330ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1375,10 +1375,11 @@ and a call count (`18x`) — `N0 --> N1`, `N0 -->|3x| N1`, `N0 -->|?| N1`,
 
 **An unmarked arrow is `high` confidence**: at least one of its call
 sites was bound through structure — an exact or imported path, a
-receiver whose declared type one class owns, the caller's own class, or
-an overload set the argument count narrows to one. **A leading `?`**
-means no site on that arrow was: it was matched by name, chosen among
-candidates, or reached through an inferred type, so check the call site
+receiver whose type one class owns (declared, or read from the in-tree
+expression that made the value), the caller's own class, or an overload
+set the arguments narrow to one. **A leading `?`** means no site on that
+arrow was: it was matched by name, chosen among candidates, or reached
+through a guessed type, so check the call site
 (or `-t json`'s `resolver` field) before relying on it. Arrows whose tag
 already says they are not a resolved call — dispatch fan-out (`dyn`),
 framework entries (`entry`) and exit nodes (`ext`/`std`) — are never
@@ -1642,7 +1643,7 @@ function each call site actually targets:
 
 Edges carry confidence levels and resolver provenance so downstream
 tools can filter by quality. `high` = structurally certain; `medium` = plausible
-but chosen (by name, among candidates, or through an inferred type);
+but chosen (by name, among candidates, or through a guessed type);
 `low` = opt-in guesses, synthesized framework entries, and most
 framework and channel links tagged `dispatch`.
 
@@ -1917,7 +1918,8 @@ its first segment), and the per-language status lives in
 
 Every call that sends SQL to a database is labelled in the default graph,
 with no flag: the function holding the call (a closure's calls belong to
-the function around it) carries `sql-call:<library>` (`sql-call:sqlite3`,
+the function around it, unless the closure has its own node, as a route
+handler `handler_at_<line>` does) carries `sql-call:<library>` (`sql-call:sqlite3`,
 `sql-call:pg`, `sql-call:prisma`), and `dynamic-sql` when the text is built
 at run time (`dynamic-sql:parameter` when the built part names one of the
 function's parameters), the same attributes SQL procedures already carry.
@@ -2125,7 +2127,7 @@ surface.
 | **A** marker on the definition | `@app.route`, `@GetMapping`, `#[get("/")]` | Flask, FastAPI, Spring, Jakarta/Quarkus, Micronaut, NestJS, ASP.NET MVC, Symfony, Rocket, Actix, Celery, Click |
 | **B** callable passed as a value | `app.get("/x", handler)` | Express, Gin, Echo, Fiber, Chi, net/http, Axum, Django `urls.py`, Temporal |
 | **B′** a call builds the handler | `app.get("/x", makeHandler(db))` enters `makeHandler` when the call binds at `high` to one in-tree function and every value that function returns is a function written in it, or another such factory's call. The returned closure gets no node of its own; a `medium` or ambiguous binding keeps the registrar reading. An object constructed in place (`mux.Handle("/api", &Api{})`, `app.use("/m", new MessageService())`) enters the methods its rule names | any registrar rule (Express, Koa, Macaron, …) in JS/TS, Python, Go, Ruby, PHP, Java, C#, Swift, Lua, Elixir, Rust, Perl and Julia, and C++ through user rules. Not Kotlin, Scala or Dart (they record no registrar arguments), nor C or Fortran (no closures) |
-| **C** inline closure at the call site | `app.get("/x", (req,res)=>{})` | Express, Sinatra, Grape, Roda, Padrino, Rake tasks, RSpec and Minitest blocks |
+| **C** inline closure at the call site | `app.get("/x", (req,res)=>{})` | Express, Axum, Tide, Actix, ntex, Sinatra, Grape, Roda, Padrino, Rake tasks, RSpec and Minitest blocks |
 | **D** base class / interface | `nn.Module.forward`, `IJob.Execute` | PyTorch, Quartz, MassTransit, Sidekiq, Akka, Hanami, Flutter, Flame, `BackgroundService`, `Runnable` |
 | **E** string names the target | `'photos#index'`, `"App\C@method"`, `handler="app.lambda_handler"` | Rails and Phoenix (their `resources` and `namespace`/`scope` blocks expanded), Laravel (both the `@` string and the `[C::class,'m']` array), WordPress, AWS CDK |
 | **F** separate unit by path/pragma | `new Worker('./w.js')`, `new Worker(path.join(__dirname, 'w.js'))`, CUDA `__global__` | `worker_threads`, piscina, CUDA |
@@ -2426,7 +2428,9 @@ only for the framework that owns its receiver, and Java and Kotlin route
 annotations written with constants are read. 0.22.2 changed it for Go: each
 route belongs to one framework, and closures in Cobra and Echo handler
 fields are entered. 0.22.3 changed it for Rust route
-closures, Kotlin specs written as an `object` and PHP class route prefixes.
+closures and handlers named by path, crates brought in with
+`extern crate`, Kotlin specs written as an `object`, Ktor modules named
+through `@file:JvmName` and PHP class route prefixes.
 The table has not been regenerated.
 
 Those numbers are what cgg could see, not what exists. crates.io
