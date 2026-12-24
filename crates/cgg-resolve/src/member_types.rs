@@ -35,7 +35,7 @@ struct Member {
     function: bool,
 }
 
-struct Members<'a> {
+pub(crate) struct Members<'a> {
     /// (language, type, member) → its declared type.
     of: HashMap<(&'a str, &'a str, &'a str), Member>,
     /// (language, type) the tree declares.
@@ -44,7 +44,7 @@ struct Members<'a> {
     functions: HashSet<(&'a str, &'a str)>,
     bases: ClassBases,
     aliases: &'a HashMap<String, String>,
-    lib: crate::libscope::LibIndex<'a>,
+    pub(crate) lib: crate::libscope::LibIndex<'a>,
 }
 
 fn last_segment(path: &str) -> &str {
@@ -77,7 +77,7 @@ pub(crate) fn declared_types(f: &FileFacts) -> impl Iterator<Item = &str> {
 }
 
 impl<'a> Members<'a> {
-    fn build(
+    pub(crate) fn build(
         graph: &'a Graph,
         facts: &'a [FileFacts],
         aliases: &'a HashMap<String, String>,
@@ -213,7 +213,7 @@ impl<'a> Members<'a> {
 
     /// The type of what `written` names in `f`: a class, or a chain of
     /// members starting at one ([`cgg_lang::receiver::member_chain`]).
-    fn settled(&self, f: &FileFacts, written: &str) -> Settled {
+    pub(crate) fn settled(&self, f: &FileFacts, written: &str) -> Settled {
         let lang = f.language.as_str();
         let segments: Vec<&str> = written.split('.').collect();
         let is_type = |s: &&&str| s.starts_with(char::is_uppercase);
@@ -306,7 +306,7 @@ impl<'a> Members<'a> {
 }
 
 /// What [`Members::settled`] reads a written value as.
-enum Settled {
+pub(crate) enum Settled {
     Type(String),
     /// A value from outside the tree, by the member it was read off
     /// (`URLSession.shared`): a receiver written so reaches nothing in it.

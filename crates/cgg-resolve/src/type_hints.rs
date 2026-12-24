@@ -345,7 +345,10 @@ impl<'a> ReturnTypeIndex<'a> {
     fn field_type_known(&self, language: &str, ty: &str, member: &str) -> bool {
         // A C# array declares none of its element's members, and is known
         // to: read as written, the call would be matched by name.
-        if self.member_owners.is_empty() || language == "csharp" && ty.ends_with("[]") {
+        if self.member_owners.is_empty()
+            || language == "csharp" && ty.ends_with("[]")
+            || member == crate::scala_chains::HEAD
+        {
             return true;
         }
         let last = ty.rsplit(['.', ':', '\\']).next().unwrap_or(ty);

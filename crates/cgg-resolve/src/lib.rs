@@ -55,6 +55,7 @@ pub use scope::local_receiver_heads;
 pub mod renames;
 mod spans;
 mod sql_names;
+pub mod scala_chains;
 pub mod stack_graphs_resolver;
 pub mod ts_namespaces;
 pub mod type_hints;

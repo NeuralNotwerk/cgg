@@ -1568,10 +1568,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     cgg_resolve::r_packages::settle(&mut all_facts);
     cgg_resolve::julia_modules::settle(&mut all_facts);
     cgg_resolve::ocaml_modules::settle(&mut all_facts);
-    {
+    let scala_chains: Vec<Vec<(usize, String)>> = {
         // Per-file and independent: each call only mutates its own facts.
         let _s = cgg_core::profile::span("resolve::type-propagate");
-        all_facts.par_iter_mut().for_each(|facts| {
+        let typed = all_facts.par_iter_mut().map(|facts| {
+            let chains = cgg_resolve::scala_chains::open(facts);
             cgg_resolve::type_hints::propagate_types_with_fields(
                 facts,
                 &return_types,
@@ -1583,8 +1584,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     _ => &type_aliases,
                 },
             );
+            cgg_resolve::scala_chains::close(facts, chains)
         });
-    }
+        typed.collect()
+    };
+    cgg_resolve::scala_chains::settle(&graph, &mut all_facts, scala_chains);
     cgg_resolve::type_hints::settle_implicit_receivers(&mut all_facts);
     {
         let _s = cgg_core::profile::span("resolve::ts-namespaces");

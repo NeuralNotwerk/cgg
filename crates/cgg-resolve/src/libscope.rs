@@ -1386,6 +1386,35 @@ impl<'a> LibIndex<'a> {
         Some(out)
     }
 
+    /// `chain` from its first type on, where the names before that are the
+    /// type's package (`p.Config.db` is `Config.db`).
+    pub(crate) fn scala_without_package<'s>(
+        &self,
+        file: FileId,
+        chain: &'s str,
+    ) -> Option<&'s str> {
+        let at = chain
+            .split('.')
+            .take_while(|s| !s.starts_with(char::is_uppercase))
+            .map(|s| s.len() + 1)
+            .sum::<usize>();
+        let rest = chain.get(at..).filter(|r| r.contains('.'))?;
+        let ty = rest.split(['.', '(']).next()?;
+        let package = &chain[..at.checked_sub(1)?];
+        let here = self.scala_file_types.get(&file).and_then(|v| v.first());
+        let own = here.map_or("", |&i| self.scala_types[i].package);
+        // A package is named in full, or from one around the file's own.
+        std::iter::successors(Some(own), |p| {
+            (!p.is_empty()).then(|| p.rsplit_once('.').map_or("", |(a, _)| a))
+        })
+        .any(|around| {
+            let dot = if around.is_empty() { "" } else { "." };
+            self.scala_by_fqn
+                .contains_key(&format!("{around}{dot}{package}.{ty}"))
+        })
+        .then_some(rest)
+    }
+
     /// The class / trait `written` denotes in `file`, outside any type.
     fn scala_class_seen_from(&self, file: FileId, written: &str) -> Option<ScalaTypes> {
         let package = self
