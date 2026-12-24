@@ -2285,10 +2285,36 @@ pub fn resolve(
     // no `use` — which is how rustc resolves a relative path.
     let mut rust_path_heads = RustPathVocab::default();
     for f in facts {
-        for (at, ty) in &f.rust_builtin_receivers {
+        for (at, method, ty) in &f.rust_declared_receivers {
             rust_path_heads
-                .builtin_receivers
-                .insert((f.file, *at), ty.clone());
+                .declared_receivers
+                .insert((f.file, *at, method.clone()), ty.clone());
+        }
+        if !f.rust_outside_receivers.is_empty()
+            && let Some(deps) = f.manifest_deps.as_ref()
+        {
+            let patched = deps.patched.iter().map(|p| p.replace('-', "_")).collect();
+            rust_path_heads.patched.insert(f.file, patched);
+        }
+        for o in &f.rust_outside_receivers {
+            if !rust_types_of_dependencies(f, &o.types) {
+                continue;
+            }
+            rust_path_heads
+                .outside_receivers
+                .insert((f.file, o.site_byte, o.method.clone()), o.clone());
+        }
+    }
+    for f in facts.iter().filter(|f| f.language == "rust") {
+        for d in &f.definitions {
+            let in_trait = d.variant == cgg_core::DefVariant::TraitDefaultMethod
+                || f.rust_trait_spans
+                    .iter()
+                    .any(|(s, e)| *s <= d.start_byte && d.end_byte <= *e);
+            if in_trait {
+                rust_path_heads.trait_items.insert((f.file, d.start_byte));
+                rust_path_heads.trait_methods.insert(d.simple_name.clone());
+            }
         }
     }
     for (lang_key, qn) in by_qn.keys() {
@@ -2689,6 +2715,11 @@ pub fn resolve(
     //   => `cgg_core::AuditEvent` resolves to whatever
     //      `cgg_core::audit::AuditEvent` resolves to.
     let mut reexports: HashMap<(String, String), String> = HashMap::new();
+    // The types a module's private `use`s name, which the modules below it
+    // reach (`use super::FieldElement;`). `None` where two (`#[cfg]` twins)
+    // give one name different types.
+    let mut private_types: std::collections::BTreeMap<String, Option<String>> =
+        std::collections::BTreeMap::new();
     for f in facts {
         if f.language != "rust" {
             continue;
@@ -2784,7 +2815,31 @@ pub fn resolve(
                 reexports
                     .entry(("rust".to_string(), local_qn))
                     .or_insert(target);
+            } else if imp.kind == "use"
+                && local_qn != target
+                && (imp.scope.is_none() || in_module != own_module)
+                && exported_name.starts_with(char::is_uppercase)
+                && target
+                    .split("::")
+                    .next()
+                    .is_some_and(|h| rust_path_heads.crate_roots.contains(h))
+            {
+                private_types
+                    .entry(local_qn)
+                    .and_modify(|t| {
+                        if t.as_ref() != Some(&target) {
+                            *t = None;
+                        }
+                    })
+                    .or_insert(Some(target));
             }
+        }
+    }
+    for (name, target) in private_types {
+        if let Some(target) = target {
+            reexports
+                .entry(("rust".to_string(), name))
+                .or_insert(target);
         }
     }
 
@@ -4547,7 +4602,17 @@ pub fn resolve(
                                 .find(|i| i.alias == q && !i.path.is_empty())
                                 .map(|i| seg(i.path.trim_matches('"')))
                                 .unwrap_or_else(|| seg(q));
-                            cands
+                            // Rust: `Self::m`, and a type's name without
+                            // its parameters.
+                            let rust = lang == "rust";
+                            let owner = match graph.callables.get(&src) {
+                                Some(c) if rust && owner == "Self" => {
+                                    owner_from_qn(&c.qualified_name)
+                                        .map_or(owner, str::to_string)
+                                }
+                                _ => owner,
+                            };
+                            let mut of_owner: Vec<CallableId> = cands
                                 .iter()
                                 .copied()
                                 .filter(|id| {
@@ -4560,9 +4625,30 @@ pub fn resolve(
                                             .is_some_and(|h| {
                                                 !h.is_empty() && seg(h) == owner
                                             })
+                                            || rust
+                                                && owner_from_qn(&c.qualified_name)
+                                                    == Some(owner.as_str())
                                     })
                                 })
-                                .collect()
+                                .collect();
+                            // Two crates' `util::settle`: the whole path.
+                            if rust && of_owner.len() > 1 {
+                                let path = q.trim_start_matches("crate::");
+                                let path = format!("{path}::{}", r.name);
+                                let whole = |id: &CallableId| {
+                                    graph.callables.get(id).is_some_and(|c| {
+                                        c.qualified_name
+                                            .strip_suffix(path.as_str())
+                                            .is_some_and(|h| {
+                                                h.is_empty() || h.ends_with("::")
+                                            })
+                                    })
+                                };
+                                if of_owner.iter().any(whole) {
+                                    of_owner.retain(whole);
+                                }
+                            }
+                            of_owner
                         }
                         _ => Vec::new(),
                     };
@@ -5101,6 +5187,18 @@ pub fn resolve(
                     }
                     !outside
                 });
+                // Rust: `reply!(…)` runs the macro and `reply(…)` the
+                // function of the name.
+                let resolved = if lang == "rust" {
+                    resolved.and_then(|cids| {
+                        let found =
+                            rust_written_form(graph, &by_simple, r.macro_call, &cids);
+                        module_certain &= found.len() == 1;
+                        (!found.is_empty()).then_some(found)
+                    })
+                } else {
+                    resolved
+                };
                 // C++: the scopes around the caller decide which of the
                 // names the include closure brings is meant.
                 let mut adl_open = false;
@@ -9797,23 +9895,173 @@ fn rust_bare_in_scope(
         .collect()
 }
 
-/// Whether a value of the builtin type `ty` may have the method `c`: not
-/// an impl for another type, nor an inherent method (no crate but `core`
-/// writes one on a builtin). A type parameter's impl may be its own.
-fn rust_builtin_has(c: &cgg_core::graph::CallableNode, ty: &str) -> bool {
-    let Some(target) = c
+/// Whether a value declared `ty`, a builtin type or a container that
+/// dereferences to no type of the tree, may have the method `c`: not an
+/// impl for another type, nor an inherent method (no crate but `core` or
+/// `std` writes one on such a type). `None` for any other `ty`.
+fn rust_builtin_has(c: &cgg_core::graph::CallableNode, ty: &str) -> Option<bool> {
+    let head = ty.split(['<', '[']).next().unwrap_or(ty);
+    let builtin = head.is_empty()
+        || !ty.contains('<')
+        || matches!(head, "Vec" | "Option" | "Result" | "HashMap" | "HashSet");
+    if !builtin {
+        return None;
+    }
+    let target = c
         .qualified_name
-        .rsplit_once(" as ")
-        .and_then(|(l, _)| l.rsplit_once('<'))
-        .map(|(_, t)| t.trim_start_matches('&').trim())
-    else {
+        .contains(" as ")
+        .then(|| crate::names::full_owner_from_qn(&c.qualified_name))
+        .flatten();
+    let Some(target) = target else {
         // A trait's own items are written without one.
-        return c.kind != CallableKind::Method || c.visibility.is_empty();
+        return Some(c.kind != CallableKind::Method || c.visibility.is_empty());
     };
-    target == ty
-        || ty == "String" && target == "str"
-        || target.len() == 1
-        || target.contains(['>', '['])
+    Some(
+        ty == "String" && target.trim_start_matches('&') == "str"
+            || rust_type_fits(target, ty) != Fit::No,
+    )
+}
+
+/// How a type an `impl` is written for relates to a value's.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    No,
+    /// A name of the impl's may be its type parameter.
+    Maybe,
+    Same,
+}
+
+/// Whether `impl … for target` covers a value of the type `ty`, both as
+/// written. A one-letter name is a type parameter; a longer one that is an
+/// argument may be.
+fn rust_type_fits(target: &str, ty: &str) -> Fit {
+    let strip = |t: &str| -> String {
+        let mut t = t.trim();
+        while let Some(rest) = t.strip_prefix('&') {
+            t = rest.trim_start();
+            if let Some(life) = t.strip_prefix('\'') {
+                t = life.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+            }
+            t = t.trim_start().trim_start_matches("mut ").trim_start();
+        }
+        t.to_string()
+    };
+    let (target, ty) = (strip(target), strip(ty));
+    let (target, ty) = (target.as_str(), ty.as_str());
+    if ty == "_" || target.len() == 1 && target.starts_with(char::is_uppercase) {
+        return Fit::Maybe;
+    }
+    let inside = |t: &str| {
+        t.strip_prefix('[')
+            .and_then(|t| t.strip_suffix(']'))
+            .map(|t| t.split(';').next().unwrap_or(t).trim().to_string())
+    };
+    // `[T]`, and the `Vec<T>` or array that dereferences to it.
+    if let Some(element) = inside(target) {
+        let of = inside(ty).or_else(|| {
+            let (head, args) = rust_type_args(ty)?;
+            (head == "Vec" && args.len() == 1).then(|| args[0].to_string())
+        });
+        return of.map_or(Fit::No, |of| rust_type_fits(&element, &of));
+    }
+    match (rust_type_args(target), rust_type_args(ty)) {
+        (Some((a, xs)), Some((b, ys))) if a == b && xs.len() == ys.len() => xs
+            .iter()
+            .zip(&ys)
+            .map(|(x, y)| {
+                let parameter = x.starts_with(char::is_uppercase)
+                    && x.chars().all(char::is_alphanumeric)
+                    && !matches!(*x, "String" | "Vec" | "Option" | "Box");
+                match rust_type_fits(x, y) {
+                    Fit::No if parameter => Fit::Maybe,
+                    fit => fit,
+                }
+            })
+            .min()
+            .unwrap_or(Fit::Same),
+        (None, None) => {
+            let last = |t: &str| t.rsplit("::").next().unwrap_or(t).to_string();
+            if last(target) == last(ty) {
+                Fit::Same
+            } else {
+                Fit::No
+            }
+        }
+        _ => Fit::No,
+    }
+}
+
+/// `a::Map<K, V>` as `Map` and its arguments, lifetimes left out.
+fn rust_type_args(ty: &str) -> Option<(&str, Vec<&str>)> {
+    let open = ty.find('<')?;
+    let inner = ty[open + 1..].strip_suffix('>')?;
+    let (mut args, mut depth, mut from) = (Vec::new(), 0i32, 0);
+    for (i, c) in inner.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                args.push(inner[from..i].trim());
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    args.push(inner[from..].trim());
+    args.retain(|a| !a.is_empty() && !a.starts_with('\''));
+    let head = &ty[..open];
+    Some((head.rsplit("::").next().unwrap_or(head).trim(), args))
+}
+
+/// The candidates of the form a Rust call is written in, a macro's or a
+/// function's, each of the other form replaced by its namesake at the same
+/// path (the by-path lookups keep one callable a path).
+fn rust_written_form(
+    graph: &Graph,
+    by_simple: &HashMap<(String, String), Vec<CallableId>>,
+    macro_call: bool,
+    cids: &[CallableId],
+) -> Vec<CallableId> {
+    let node = |c: &CallableId| graph.callables.get(c);
+    // A `#[proc_macro] pub fn schema(…)` is run by `schema!(…)`.
+    let of_form = |c: &CallableId| {
+        node(c).is_none_or(|n| {
+            let has = |f: fn(&str) -> bool| n.attributes.iter().any(|a| f(a));
+            n.language != "rust"
+                || has(|a| a == "macro") == macro_call
+                || macro_call && has(|a| a.starts_with("#[proc_macro"))
+        })
+    };
+    if cids.iter().all(of_form) {
+        return cids.to_vec();
+    }
+    let mut found: Vec<CallableId> = Vec::new();
+    for c in cids {
+        let namesakes = node(c)
+            .filter(|_| !of_form(c))
+            .and_then(|n| {
+                by_simple
+                    .get(&("rust".to_string(), n.simple_name.clone()))
+                    .map(|v| (n, v))
+            })
+            .map(|(n, v)| {
+                v.iter()
+                    .filter(|o| {
+                        of_form(o)
+                            && node(o)
+                                .is_some_and(|m| m.qualified_name == n.qualified_name)
+                    })
+                    .copied()
+                    .collect()
+            })
+            .unwrap_or_else(|| if of_form(c) { vec![*c] } else { Vec::new() });
+        for f in namesakes {
+            if !found.contains(&f) {
+                found.push(f);
+            }
+        }
+    }
+    found
 }
 
 fn rust_candidate_reachable(
@@ -10437,6 +10685,29 @@ fn rust_imports_only_outside(
             && !vocab.crate_roots.contains(&head)
             && !vocab.module_names.contains(&head)
             && (matches!(head.as_str(), "std" | "core" | "alloc") || declared(&head))
+    })
+}
+
+/// Whether every path of `types` leads into a crate the file's manifest
+/// declares, or the standard library. `foo::Context` of a task macro's
+/// generated `mod foo` leads into none. Without a manifest, a path the file
+/// `use`s.
+fn rust_types_of_dependencies(f: &FileFacts, types: &[String]) -> bool {
+    types.iter().all(|t| {
+        let head = t.split("::").next().unwrap_or(t);
+        matches!(head, "std" | "core" | "alloc")
+            || match &f.manifest_deps {
+                Some(d) => [&d.normal, &d.dev, &d.build]
+                    .into_iter()
+                    .flatten()
+                    .any(|n| n == head || n.replace('-', "_") == head),
+                None => f.imports.iter().any(|i| {
+                    i.path
+                        .trim_start_matches("::")
+                        .strip_prefix(head)
+                        .is_some_and(|r| r.is_empty() || r.starts_with("::"))
+                }),
+            }
     })
 }
 
@@ -15543,6 +15814,14 @@ fn try_resolve_ref(
             }
         }
         let rh = rh_buf.as_str();
+        // The type the receiver's variable is declared with, whole.
+        let declared_as = (lang == "rust")
+            .then(|| {
+                let key = (caller_file, r.site_byte, r.name.clone());
+                rust_path_heads.declared_receivers.get(&key)
+            })
+            .flatten()
+            .map(String::as_str);
         // `State<AppState>` (see `deref_wrapper_split`): steps 4/4c judge
         // the wrapper; its argument is tried only after the wrapper misses.
         let deref_inner = if lang == "rust" {
@@ -15768,6 +16047,68 @@ fn try_resolve_ref(
                     let last = o.rsplit([':', '.']).next().unwrap_or(o);
                     cert.owner_name(lang, crate::names::normalize_owner(last))
                 };
+                // Rust: `impl Writer for Vec<u8>` is keyed by the type
+                // whole, which the bare `Vec` misses; without it the trait
+                // answers with its own declaration. `Option::from(x)` is
+                // one of the standard library's many before it is the
+                // tree's, and a standard type's own method comes first.
+                if lang == "rust"
+                    && !(STD_CORE_TYPES.contains(&owner_rh)
+                        && (r.path_receiver
+                            || cgg_core::stdlib::stdlib_names(lang)
+                                .is_some_and(|std| std.contains(r.name.as_str()))))
+                    && !by_owner_method.contains_key(&(
+                        lang.to_string(),
+                        owner_rh.to_string(),
+                        r.name.clone(),
+                    ))
+                    && let Some(impls) = std_owner_trait_impls.get(&(
+                        lang.to_string(),
+                        owner_rh.to_string(),
+                        r.name.clone(),
+                    ))
+                {
+                    let fit = |c: &CallableId| {
+                        let n = graph.callables.get(c)?;
+                        let target = crate::names::full_owner_from_qn(&n.qualified_name)?;
+                        let fit = declared_as
+                            .filter(|ty| ty.contains('<'))
+                            .map_or(Fit::Maybe, |ty| rust_type_fits(target, ty));
+                        (fit != Fit::No).then_some(fit)
+                    };
+                    let best = impls.iter().filter_map(fit).max();
+                    let found: Vec<CallableId> = impls
+                        .iter()
+                        .copied()
+                        .filter(|c| best.is_some() && fit(c) == best)
+                        .collect();
+                    if !found.is_empty() {
+                        let found = narrow_rust_crate_head(graph, &found, rh);
+                        let found = narrow_rust_own_file(graph, &found, rh, caller_file);
+                        let found = narrow_trait_overloads(
+                            graph,
+                            &found,
+                            r,
+                            fanout_cap,
+                            capped,
+                            by_owner_method,
+                        )?;
+                        if found.len() > fanout_cap && fanout_cap > 0 {
+                            *capped = found.len() as u32;
+                            return None;
+                        }
+                        *module_certain = found.len() == 1
+                            && rust_owner_certain(
+                                graph,
+                                &found,
+                                rh,
+                                caller_qn,
+                                direct_imports,
+                                &cert,
+                            );
+                        return Some(found);
+                    }
+                }
                 // An inherited method is declared on a base, not on the
                 // class the receiver names. Tried after every direct owner
                 // match below, so a subclass override always wins.
@@ -16115,6 +16456,33 @@ fn try_resolve_ref(
                 if own_class_miss {
                     return None;
                 }
+                // Rust: a type of the tree without the method, inherent or
+                // of a trait it implements: a trait of the tree implemented
+                // for any type (`impl<T: Client> Yank for T`) has it.
+                if lang == "rust"
+                    && !r.path_receiver
+                    && !rh.contains("::")
+                    && rust_path_heads.trait_methods.contains(&r.name)
+                    && workspace_owner_names.contains(owner_rh)
+                    && !cgg_core::stdlib::stdlib_names(lang)
+                        .is_some_and(|std| std.contains(r.name.as_str()))
+                    && let Some(named) =
+                        by_simple.get(&(lang.to_string(), r.name.clone()))
+                {
+                    let mut blanket = named.iter().copied().filter(|c| {
+                        graph
+                            .callables
+                            .get(c)
+                            .and_then(|n| rust_impl_parts(&n.qualified_name))
+                            .is_some_and(|(o, ..)| {
+                                let o = o.trim_start_matches('&');
+                                o.len() == 1 && o.starts_with(char::is_uppercase)
+                            })
+                    });
+                    if let (Some(one), None) = (blanket.next(), blanket.next()) {
+                        return Some(vec![one]);
+                    }
+                }
                 if lang == "rust"
                     && !r.path_receiver
                     && !cgg_core::stdlib::stdlib_names(lang)
@@ -16347,6 +16715,48 @@ fn try_resolve_ref(
             return None;
         }
 
+        // A value made of other crates' types (`n.parent().unwrap()`, `n:
+        // tree_sitter::Node`) has no inherent method of the tree's, nor an
+        // outside trait's implementation in it (that is one for a type of
+        // the tree). A trait of the tree may be implemented for it.
+        let outside_value = (lang == "rust")
+            .then(|| {
+                let key = (caller_file, r.site_byte, r.name.clone());
+                rust_path_heads.outside_receivers.get(&key)
+            })
+            .flatten()
+            .filter(|o| {
+                !o.via
+                    .iter()
+                    .any(|m| rust_path_heads.trait_methods.contains(m))
+                    && o.types.iter().all(|t| {
+                        is_external_rust_head(
+                            t.split("::").next().unwrap_or(t),
+                            rust_path_heads,
+                            workspace_owner_names,
+                            direct_imports,
+                            module_aliases,
+                            caller_qn,
+                        )
+                    })
+            });
+        // The patched crates such a value may come from after all.
+        let patched = outside_value
+            .filter(|o| {
+                !o.types.iter().all(|t| {
+                    matches!(t.split("::").next(), Some("std" | "core" | "alloc"))
+                })
+            })
+            .and_then(|_| rust_path_heads.patched.get(&caller_file))
+            .filter(|p| !p.is_empty());
+        if let Some(o) = outside_value
+            && patched.is_none()
+            && !rust_path_heads.trait_methods.contains(&r.name)
+        {
+            *external_out = o.types.first().cloned();
+            return None;
+        }
+
         // Step 5: Trait/interface method dispatch.
         // When receiver_hint is a variable name (lowercase) and the method
         // name exists on definitions in other files, find all callables
@@ -16517,18 +16927,25 @@ fn try_resolve_ref(
                 // Drop a Rust candidate this fan-out cannot actually
                 // reach: a private item outside the caller's module tree,
                 // or a `mod tests` helper the caller does not share.
-                let builtin = rust_path_heads
-                    .builtin_receivers
-                    .get(&(caller_file, r.site_byte));
+                let builtin = declared_as;
                 let cids: Vec<CallableId> = if lang == "rust" {
                     cids.into_iter()
                         .filter(|c| {
                             builtin.is_none_or(|ty| {
-                                graph
-                                    .callables
-                                    .get(c)
-                                    .is_none_or(|n| rust_builtin_has(n, ty))
+                                graph.callables.get(c).is_none_or(|n| {
+                                    rust_builtin_has(n, ty) != Some(false)
+                                })
                             })
+                        })
+                        .filter(|c| {
+                            outside_value.is_none()
+                                || graph.callables.get(c).is_none_or(|n| {
+                                    let krate = n.qualified_name.split("::").next();
+                                    rust_path_heads.is_trait_item(n)
+                                        || patched
+                                            .zip(krate)
+                                            .is_some_and(|(p, k)| p.contains(k))
+                                })
                         })
                         .filter(|c| {
                             rust_candidate_reachable(
@@ -16836,8 +17253,26 @@ struct RustPathVocab {
     /// The last segment of every module path: a `use` head naming one
     /// may be a module in scope rather than a crate.
     module_names: std::collections::HashSet<String>,
-    /// [`FileFacts::rust_builtin_receivers`] of every file.
-    builtin_receivers: HashMap<(FileId, u32), String>,
+    /// [`FileFacts::rust_declared_receivers`] of every file.
+    declared_receivers: HashMap<(FileId, u32, String), String>,
+    /// [`FileFacts::rust_outside_receivers`] of every file, by the call's
+    /// file, first byte and method.
+    outside_receivers: HashMap<(FileId, u32, String), cgg_core::OutsideReceiver>,
+    /// The crates of the tree a file's outside dependencies are built with
+    /// (`[patch]`): a value of such a dependency may be one of theirs.
+    patched: HashMap<FileId, std::collections::HashSet<String>>,
+    /// The methods the workspace's traits declare, with a body or without,
+    /// by file and first byte; and their names.
+    trait_items: std::collections::HashSet<(FileId, u32)>,
+    trait_methods: std::collections::HashSet<String>,
+}
+
+impl RustPathVocab {
+    /// Whether `n` is one of [`Self::trait_items`] or an implementation.
+    fn is_trait_item(&self, n: &cgg_core::graph::CallableNode) -> bool {
+        n.qualified_name.contains(" as ")
+            || self.trait_items.contains(&(n.file, n.start_byte))
+    }
 }
 
 /// The `::`-segments of a Rust qualified name up to (not including) the
@@ -21219,6 +21654,7 @@ mod tests {
                 receiver_hint: "".into(),
                 site_line: 5,
                 site_byte: 60,
+                macro_call: true,
                 ..Default::default()
             }],
             // An unrelated import so step-1d's `has_imports` gate is open.

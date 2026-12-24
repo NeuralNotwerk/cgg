@@ -144,6 +144,7 @@ pub mod root_spelling;
 pub mod route_prefixes;
 pub mod rust_method_locals;
 pub mod rust_names;
+pub mod rust_receiver_values;
 pub mod rust_roots;
 pub mod scope_fixes_0192;
 pub mod scoped_imports;

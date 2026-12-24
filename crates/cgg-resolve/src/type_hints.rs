@@ -3671,7 +3671,7 @@ fn propagate_file_types(
     // receivers above are; a variable none of them types leaves the
     // argument's type unknown.
     let mut arg_rewrites: Vec<(usize, Option<String>)> = Vec::new();
-    let mut builtin_receivers: Vec<(u32, String)> = Vec::new();
+    let mut declared_receivers: Vec<(u32, String, String)> = Vec::new();
     if rust {
         // The type a variable is declared with, as a site sees it.
         let declared = |var: &str, site: u32| -> Option<&str> {
@@ -3729,13 +3729,18 @@ fn propagate_file_types(
                 let ty = ty.trim_start_matches('&');
                 if ty.starts_with(char::is_lowercase) && is_primitive(ty)
                     || matches!(ty, "String" | "i128" | "u128")
+                    || ty.contains(['<', '['])
                 {
-                    builtin_receivers.push((rref.site_byte, ty.to_string()));
+                    declared_receivers.push((
+                        rref.site_byte,
+                        rref.name.clone(),
+                        ty.to_string(),
+                    ));
                 }
             }
         }
     }
-    facts.rust_builtin_receivers.extend(builtin_receivers);
+    facts.rust_declared_receivers.extend(declared_receivers);
     for (i, ty) in arg_rewrites {
         facts.references[i].arg_type = ty;
     }
@@ -5890,6 +5895,11 @@ struct RustMethodRet {
 #[derive(Debug, Default)]
 pub struct RustMethodIndex {
     by_owner_method: HashMap<(String, String), Vec<RustMethodRet>>,
+    /// The functions without `self` a chain starts at
+    /// ([`cgg_core::RUST_FN_BASE`]), by their own name, with their path.
+    functions: HashMap<String, Vec<(String, RustMethodRet)>>,
+    /// The types [`Self::by_owner_method`] has methods of.
+    owners: std::collections::HashSet<String>,
     /// The crate roots the tree's definitions sit in (`codegraph_core`):
     /// a type path headed by one names a type of the tree.
     crates: std::collections::HashSet<String>,
@@ -5908,6 +5918,16 @@ pub fn rust_method_index(all_facts: &[FileFacts]) -> RustMethodIndex {
     if !wanted {
         return idx;
     }
+    let called: std::collections::HashSet<&str> = all_facts
+        .iter()
+        .filter(|f| f.language == "rust")
+        .flat_map(|f| &f.local_types)
+        .filter(|lt| is_rust_call_marker(&lt.type_name))
+        .filter_map(|lt| {
+            let (_, path) = lt.type_name.split_once(cgg_core::RUST_FN_BASE)?;
+            path.split('|').next()?.rsplit("::").next()
+        })
+        .collect();
     for f in all_facts.iter().filter(|f| f.language == "rust") {
         for d in &f.definitions {
             if let Some(root) = d.qualified_name.split("::").next()
@@ -5915,24 +5935,38 @@ pub fn rust_method_index(all_facts: &[FileFacts]) -> RustMethodIndex {
             {
                 idx.crates.insert(root.to_string());
             }
-            if crate::cross_file::rust_takes_self(&d.signature_hint) != Some(true) {
+            let takes_self =
+                crate::cross_file::rust_takes_self(&d.signature_hint) == Some(true);
+            if !takes_self && !called.contains(d.simple_name.as_str()) {
+                continue;
+            }
+            let head = d.signature_hint.split("fn ").next().unwrap_or("");
+            let returns = || RustMethodRet {
+                file: f.file,
+                ret: rust_declared_return(&d.signature_hint).map(str::to_string),
+                is_async: d.variant == cgg_core::DefVariant::AsyncFunction
+                    || head.split_whitespace().any(|w| w == "async"),
+                generics: rust_def_generic_bounds(d),
+            };
+            if !takes_self {
+                if !d.attributes.iter().any(|a| a == "macro") {
+                    idx.functions
+                        .entry(d.simple_name.clone())
+                        .or_default()
+                        .push((d.qualified_name.clone(), returns()));
+                }
                 continue;
             }
             let Some(owner) = crate::names::owner_from_qn(&d.qualified_name) else {
                 continue;
             };
-            let ret = rust_declared_return(&d.signature_hint).map(str::to_string);
-            let head = d.signature_hint.split("fn ").next().unwrap_or("");
+            if !idx.owners.contains(owner) {
+                idx.owners.insert(owner.to_string());
+            }
             idx.by_owner_method
                 .entry((owner.to_string(), d.simple_name.clone()))
                 .or_default()
-                .push(RustMethodRet {
-                    file: f.file,
-                    ret,
-                    is_async: d.variant == cgg_core::DefVariant::AsyncFunction
-                        || head.split_whitespace().any(|w| w == "async"),
-                    generics: rust_def_generic_bounds(d),
-                });
+                .push(returns());
         }
     }
     idx
@@ -6090,7 +6124,8 @@ fn settle_rust_method_call_locals(
             continue;
         }
         let steps: Vec<&str> = parts.collect();
-        let element = steps.last().is_some_and(|s| s.starts_with('#'));
+        let element = steps.last().is_some_and(|s| s.starts_with('#'))
+            || base.starts_with(cgg_core::RUST_UNIT_BASE);
         let ty = rust_chain_type(facts, spans, &bindings, methods, i, at, base, &steps)
             .unwrap_or_else(|| if element { UNTYPED_ELEMENT } else { "" }.to_string());
         // Later chains read this one's type through the entry itself.
@@ -6132,6 +6167,149 @@ fn rust_unwrapped(ty: &str) -> Option<String> {
     (!first.is_empty()).then_some(first)
 }
 
+/// `(Self, Box<Self>)` with `Self` written as `owner`.
+fn with_self_named(ty: &str, owner: &str) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(ty.len() + owner.len());
+    let mut rest = ty;
+    while let Some(at) = rest.find("Self") {
+        let whole = !rest[..at].ends_with(word) && !rest[at + 4..].starts_with(word);
+        out.push_str(&rest[..at]);
+        out.push_str(if whole { owner } else { "Self" });
+        rest = &rest[at + 4..];
+    }
+    out + rest
+}
+
+/// What the declarations a call may mean are declared to return, `Self`
+/// read as `owner`, and whether awaited: the caller's own file's first,
+/// else every one, which must agree.
+fn rust_agreed_return(
+    decls: &[RustMethodRet],
+    caller_file: cgg_core::FileId,
+    owner: &str,
+) -> Option<(String, bool)> {
+    let own: Vec<&RustMethodRet> =
+        decls.iter().filter(|d| d.file == caller_file).collect();
+    let pick: Vec<&RustMethodRet> = if own.is_empty() {
+        decls.iter().collect()
+    } else {
+        own
+    };
+    let mut agreed: Option<(String, bool)> = None;
+    for d in pick {
+        let ret = d.ret.as_deref()?;
+        let peeled_ret = peel_rust_pointers(ret);
+        let head = rust_owner_key(peeled_ret);
+        // `Self::Output`: an associated type, not one to look up.
+        if peeled_ret.starts_with("Self::") {
+            return None;
+        }
+        // A tuple naming a type parameter in an element, or `Self`.
+        let words = || peeled_ret.split(|c: char| !c.is_alphanumeric() && c != '_');
+        let tuple = peeled_ret.starts_with('(');
+        if tuple && words().any(|w| d.generics.iter().any(|(p, _)| p == w)) {
+            return None;
+        }
+        let named;
+        let peeled_ret = if tuple && words().any(|w| w == "Self") {
+            if owner.is_empty() || peeled_ret.contains("Self::") {
+                return None;
+            }
+            named = with_self_named(peeled_ret, owner);
+            named.as_str()
+        } else {
+            peeled_ret
+        };
+        let ty = if head == "Self" {
+            owner.to_string()
+        } else {
+            match rust_generic_substitute(peeled_ret, &d.generics) {
+                Ok(Some(b)) => b,
+                Ok(None) => {
+                    // `T::Output`, `Vec<T>`: a parameter in a
+                    // path or argument is no type to look up.
+                    let first = peeled_ret.split("::").next().unwrap_or("");
+                    if d.generics.iter().any(|(p, _)| p == first)
+                        && peeled_ret.contains("::")
+                    {
+                        return None;
+                    }
+                    peeled_ret.to_string()
+                }
+                Err(()) => return None,
+            }
+        };
+        match &agreed {
+            None => agreed = Some((ty, d.is_async)),
+            Some((t, a)) if *t == ty && *a == d.is_async => {}
+            Some(_) => return None,
+        }
+    }
+    agreed
+}
+
+/// What the function a chain starts at (`pair`, `t::pair`, `A::two`) is
+/// declared to return: the path's function where the file's `use`s and the
+/// tree's paths place it, a bare name of no `use` the file's own first.
+fn rust_function_return(
+    facts: &FileFacts,
+    methods: &RustMethodIndex,
+    path: &str,
+    self_type: Option<&str>,
+) -> Option<(String, bool)> {
+    let name = path.rsplit("::").next().unwrap_or(path);
+    let known = methods.functions.get(name)?;
+    let (head, rest) = path.split_once("::").unwrap_or((path, ""));
+    // The one path a `use` gives the head, written out.
+    let mut uses = facts.imports.iter().filter(|i| {
+        matches!(i.kind.as_str(), "use" | "pub-use")
+            && if i.alias.is_empty() {
+                i.path.rsplit("::").next() == Some(head)
+            } else {
+                i.alias == head
+            }
+    });
+    let used = uses.next();
+    if uses.any(|u| used.is_some_and(|f| f.path != u.path)) {
+        return None;
+    }
+    let full = match used {
+        Some(u) if rest.is_empty() => u.path.trim().to_string(),
+        Some(u) => format!("{}::{rest}", u.path.trim()),
+        None => path.to_string(),
+    };
+    let mut segments: Vec<&str> = full.split("::").collect();
+    while segments.len() > 1 && matches!(segments[0], "crate" | "self" | "super" | "") {
+        segments.remove(0);
+    }
+    segments.pop();
+    let owner = match segments.last() {
+        Some(&"Self") => Some(self_type?),
+        Some(o) if o.starts_with(char::is_uppercase) => Some(*o),
+        _ => None,
+    };
+    let module = format!("::{}", segments.join("::"));
+    let named: Vec<RustMethodRet> = known
+        .iter()
+        .filter(|(qn, _)| {
+            let of = crate::names::split_last_segment(qn).map_or("", |(o, _)| o);
+            match owner {
+                Some(o) => crate::names::owner_from_qn(qn) == Some(o),
+                None => {
+                    !crate::names::owner_from_qn(qn)
+                        .is_some_and(|o| o.starts_with(char::is_uppercase))
+                        && (segments.is_empty() || format!("::{of}").ends_with(&module))
+                }
+            }
+        })
+        .map(|(_, r)| r.clone())
+        .collect();
+    let caller = facts.file;
+    rust_agreed_return(&named, caller, owner.unwrap_or(""))
+        .filter(|(t, _)| owner.is_some() || rust_owner_key(t) != "Self")
+}
+
 /// The type [`settle_rust_method_call_locals`] gives one chain, `None`
 /// when it cannot say.
 #[allow(clippy::too_many_arguments)]
@@ -6159,8 +6337,37 @@ fn rust_chain_type(
             })
             .max_by_key(|d| (d.start_byte, std::cmp::Reverse(d.end_byte)))
     };
+    let mut pending_async = false;
+    if let Some(path) = base.strip_prefix(cgg_core::RUST_UNIT_BASE) {
+        let mut segments = path.rsplit("::");
+        let name = segments.next()?;
+        // `Shape::Circle`, or a `use` of it, is a variant.
+        let variant =
+            |p: Option<&str>| p.is_some_and(|p| p.starts_with(char::is_uppercase));
+        let brought_as_variant = facts.imports.iter().any(|i| {
+            let mut segments = i.path.rsplit("::");
+            matches!(segments.next(), Some(l) if l == name || l == "*")
+                && variant(segments.next())
+        });
+        return (!variant(segments.next())
+            && !brought_as_variant
+            && methods.owners.contains(name))
+        .then(|| name.to_string());
+    }
     // (type, the type a guard taken from it holds)
-    let (mut cur, mut guard_of): (String, Option<String>) = if base == "self" {
+    let (mut cur, mut guard_of): (String, Option<String>) = if let Some(path) =
+        base.strip_prefix(cgg_core::RUST_FN_BASE)
+    {
+        if enclosing.is_some_and(|enc| bindings.shadowed_since(path, enc.start_byte, at))
+        {
+            return None;
+        }
+        let own = method().or(enclosing);
+        let own = own.and_then(|m| crate::names::owner_from_qn(&m.qualified_name));
+        let (ty, is_async) = rust_function_return(facts, methods, path, own)?;
+        pending_async = is_async;
+        (ty, None)
+    } else if base == "self" {
         let m = method()?;
         (
             crate::names::owner_from_qn(&m.qualified_name)?.to_string(),
@@ -6224,7 +6431,6 @@ fn rust_chain_type(
         }
     };
     let caller_file = facts.file;
-    let mut pending_async = false;
     let mut absorb = false;
     for step in steps {
         match *step {
@@ -6308,58 +6514,7 @@ fn rust_chain_type(
                     }
                     return None;
                 };
-                let own: Vec<&RustMethodRet> =
-                    decls.iter().filter(|d| d.file == caller_file).collect();
-                let pick: Vec<&RustMethodRet> = if own.is_empty() {
-                    decls.iter().collect()
-                } else {
-                    own
-                };
-                let mut agreed: Option<(String, bool)> = None;
-                for d in pick {
-                    let ret = d.ret.as_deref()?;
-                    let peeled_ret = peel_rust_pointers(ret);
-                    let head = rust_owner_key(peeled_ret);
-                    // `Self::Output`: an associated type, not one to look up.
-                    if peeled_ret.starts_with("Self::") {
-                        return None;
-                    }
-                    // A tuple naming a type parameter or `Self` in an element.
-                    if peeled_ret.starts_with('(')
-                        && peeled_ret
-                            .split(|c: char| !c.is_alphanumeric() && c != '_')
-                            .any(|w| {
-                                w == "Self" || d.generics.iter().any(|(p, _)| p == w)
-                            })
-                    {
-                        return None;
-                    }
-                    let ty = if head == "Self" {
-                        peeled.clone()
-                    } else {
-                        match rust_generic_substitute(peeled_ret, &d.generics) {
-                            Ok(Some(b)) => b,
-                            Ok(None) => {
-                                // `T::Output`, `Vec<T>`: a parameter in a
-                                // path or argument is no type to look up.
-                                let first = peeled_ret.split("::").next().unwrap_or("");
-                                if d.generics.iter().any(|(p, _)| p == first)
-                                    && peeled_ret.contains("::")
-                                {
-                                    return None;
-                                }
-                                peeled_ret.to_string()
-                            }
-                            Err(()) => return None,
-                        }
-                    };
-                    match &agreed {
-                        None => agreed = Some((ty, d.is_async)),
-                        Some((t, a)) if *t == ty && *a == d.is_async => {}
-                        Some(_) => return None,
-                    }
-                }
-                let (ty, is_async) = agreed?;
+                let (ty, is_async) = rust_agreed_return(decls, caller_file, &peeled)?;
                 cur = ty;
                 pending_async = is_async;
             }
@@ -6391,7 +6546,19 @@ fn rust_chain_type(
             ty.trim()
         ));
     }
-    ok.then(|| ty.trim_start_matches("dyn ").trim().to_string())
+    let ty = ty.trim_start_matches("dyn ").trim();
+    // `Main<crate::tests::Flash, Map>` is no path, as its arguments' `::`
+    // would have a receiver read.
+    let head = ty.split('<').next().unwrap_or(ty);
+    let ty = if !head.contains("::")
+        && ty.contains("::")
+        && cgg_core::rust_types::deref_wrapper_split(ty).is_none()
+    {
+        head
+    } else {
+        ty
+    };
+    ok.then(|| ty.to_string())
 }
 
 /// The type [`rust_chain_type`] gives a chain ending in an `Option` /

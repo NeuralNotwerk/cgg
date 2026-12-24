@@ -1195,6 +1195,30 @@ pub const TS_DECLARED_CALL_MARKER: &str = " as ReturnType";
 /// not a type.
 pub const ARG_VAR_PREFIX: &str = "=";
 
+/// Heads the base of a Rust chain marker that starts at a function
+/// (`let (a, b) = t::pair()?;`), before the function's path.
+pub const RUST_FN_BASE: &str = "()";
+
+/// Heads the base of a Rust chain marker that is a path alone, a unit
+/// struct's value if it names one (`let b = B;`).
+pub const RUST_UNIT_BASE: &str = "=";
+
+/// A Rust method call on a value reached only from types that other crates
+/// declare (`n.parent().unwrap().kind()`, `n: tree_sitter::Node`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OutsideReceiver {
+    /// The call's [`RefRecord::site_byte`] and [`RefRecord::name`]: the
+    /// calls of one chain share their first byte.
+    pub site_byte: u32,
+    pub method: String,
+    /// The paths of the types the value is made of; none for builtin and
+    /// prelude types alone.
+    pub types: Vec<String>,
+    /// The methods it was reached through. One a trait of the tree declares
+    /// may have returned a type of the tree.
+    pub via: Vec<String>,
+}
+
 /// The two-phase AST pass output for a single file.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FileFacts {
@@ -1752,10 +1776,20 @@ pub struct FileFacts {
     /// of one name. In-memory only.
     #[serde(skip)]
     pub star_imports: Vec<String>,
-    /// Rust: the calls (`site_byte`) through a variable declared with a
-    /// builtin type (`n: i32`), and that type. In-memory only.
+    /// Rust: the calls (`site_byte`, method) through a variable declared
+    /// with a builtin type (`n: i32`) or one with type arguments
+    /// (`v: Vec<u8>`), and that type whole. In-memory only.
     #[serde(skip)]
-    pub rust_builtin_receivers: Vec<(u32, String)>,
+    pub rust_declared_receivers: Vec<(u32, String, String)>,
+    /// Rust: the method calls whose receiver is made of types written with
+    /// another crate's path. In-memory only.
+    #[serde(skip)]
+    pub rust_outside_receivers: Vec<OutsideReceiver>,
+
+    /// The crates a Rust file names with `extern crate x;`: evidence of
+    /// the framework, as a `use` is. No name of the file leads through it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rust_extern_crates: Vec<String>,
     /// Rust: the byte spans of the file's `trait` bodies, so a member is
     /// known to be declared by a trait whatever variant it was recorded
     /// as (an `async fn` default method is `AsyncFunction`).
@@ -2978,7 +3012,9 @@ impl FileFacts {
             inline_modules: Vec::new(),
             rust_pattern_locals: Vec::new(),
             star_imports: Vec::new(),
-            rust_builtin_receivers: Vec::new(),
+            rust_declared_receivers: Vec::new(),
+            rust_outside_receivers: Vec::new(),
+            rust_extern_crates: Vec::new(),
             rust_trait_spans: Vec::new(),
             c_macro_directives: Vec::new(),
             c_macro_body_refs: Vec::new(),
