@@ -1565,6 +1565,11 @@ pub struct FileFacts {
     /// trait's method comes before an inherited one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub php_traits: Vec<String>,
+    /// PHP: each class whose body mixes traits in (`use T;`), by its fully
+    /// qualified name, with the traits as written. They are among the
+    /// class's bases too, where an interface looks the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub php_mixes: Vec<(String, Vec<String>)>,
     /// PHP: `$this-><name>` of each property assigned a construction, with
     /// the class as written (`$this->own = new Tmpl()`). Read only to keep
     /// a library's object from being called by name.
@@ -2922,6 +2927,7 @@ impl FileFacts {
             ns_members: std::collections::HashSet::new(),
             module_returns: Vec::new(),
             php_traits: Vec::new(),
+            php_mixes: Vec::new(),
             php_built_fields: Vec::new(),
             zig_type_results: Vec::new(),
             vhdl: None,

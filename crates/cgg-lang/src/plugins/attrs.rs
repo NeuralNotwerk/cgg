@@ -604,7 +604,12 @@ fn is_type_name(s: &str) -> bool {
     // the type arguments means the splitter handed over two types it
     // could not separate (`A implements B`), not one type with a space
     // in it.
-    let head_ok = head.starts_with(|c: char| c.is_alphabetic() || c == '_')
+    // PHP writes an absolute name with a leading `\` (`extends \Exception`),
+    // which decides what class it is.
+    let head_ok = head
+        .strip_prefix('\\')
+        .unwrap_or(head)
+        .starts_with(|c: char| c.is_alphabetic() || c == '_')
         && head
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '\\'));

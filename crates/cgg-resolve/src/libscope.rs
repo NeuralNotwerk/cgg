@@ -2923,6 +2923,8 @@ impl<'a> LibIndex<'a> {
 pub(crate) struct PhpIndex {
     /// Lowercase FQNs of the tree's traits.
     traits: HashSet<String>,
+    /// `(file, class FQN)` → the traits its body mixes in, as written.
+    mixes: HashMap<(FileId, String), Vec<String>>,
     /// File → the file names its `require`/`include` statements name.
     requires: HashMap<FileId, Vec<String>>,
     /// File name → files of that name.
@@ -3015,6 +3017,10 @@ impl PhpIndex {
             }
             ix.traits
                 .extend(f.php_traits.iter().map(|t| t.to_ascii_lowercase()));
+            for (class, traits) in &f.php_mixes {
+                ix.mixes
+                    .insert((f.file, class.to_ascii_lowercase()), traits.clone());
+            }
             for c in &f.classes {
                 let files = ix
                     .classes
@@ -3277,30 +3283,124 @@ impl PhpIndex {
         if !found.is_empty() {
             return ClassLookup::Found(found, files.len() == 1);
         }
-        // Inherited: the first trait or base that provides it. A base the tree does
-        // not declare settles the call only when no other one (a trait
-        // the class uses) provides the method.
+        // Inherited: the first trait or base that provides it. PHP reads
+        // the traits a class uses before the class it extends, and that
+        // before its interfaces, so the first one is certain unless one
+        // read before it is not known in full (a dependency's class or
+        // trait), or a second trait provides the method too (`insteadof`
+        // chooses). A base the tree does not declare settles the call only
+        // when no other one provides the method.
         let mut external = false;
         for f in files {
-            let Some((at, bases)) = self.bases.get(&(*f, fqn.to_string())) else {
+            let key = (*f, fqn.to_string());
+            let Some((at, bases)) = self.bases.get(&key) else {
                 continue;
             };
-            // PHP reads the traits a class uses before the class it extends.
-            let mut bases: Vec<String> =
-                bases.iter().map(|b| self.class_fqn(*f, *at, b)).collect();
-            bases.sort_by_key(|b| !self.traits.contains(b));
-            for base in &bases {
-                match self.class_method(base, method, depth + 1) {
-                    ClassLookup::Found(ids, _) => return ClassLookup::Found(ids, false),
-                    ClassLookup::External => external = true,
-                    ClassLookup::Unknown => {}
+            let mixes = self.mixes.get(&key).map_or(&[][..], Vec::as_slice);
+            let mut open = files.len() > 1;
+            let mut found: Option<(Vec<CallableId>, bool)> = None;
+            let (traits, others): (Vec<&String>, Vec<&String>) =
+                bases.iter().partition(|b| mixes.contains(b));
+            let used = traits.len();
+            for (i, base) in traits.into_iter().chain(others).enumerate() {
+                if found.is_some() && i >= used {
+                    break;
                 }
+                let base = self.class_fqn(*f, *at, base);
+                match self.class_method(&base, method, depth + 1) {
+                    ClassLookup::Found(ids, sure) => {
+                        found = match found {
+                            Some((first, _)) => Some((first, false)),
+                            None => Some((ids, sure && !open)),
+                        };
+                    }
+                    ClassLookup::External => (external, open) = (true, true),
+                    ClassLookup::Unknown => open |= !self.classes.contains_key(&base),
+                }
+            }
+            if let Some((ids, sure)) = found {
+                return ClassLookup::Found(ids, sure);
             }
         }
         if external {
             return ClassLookup::External;
         }
         ClassLookup::Unknown
+    }
+
+    /// The FQN of the class a PHP method belongs to.
+    fn owner_fqn(&self, n: &cgg_core::graph::CallableNode) -> Option<String> {
+        let (owner, _) = n.qualified_name.split_once("::")?;
+        Some(self.own_class(n.file, n.start_byte, owner))
+    }
+
+    /// Whether a call on the calling object from `caller`, bound to
+    /// `callee`, runs `over` when the object is of `over`'s class: that
+    /// class derives from the calling one, by the namespaces and `use`s
+    /// that wrote its bases, and `callee` can be overridden. A `private`
+    /// method is the calling class's own whatever the object is, except a
+    /// trait's, which the class using the trait replaces with its own.
+    pub(crate) fn overrides(
+        &self,
+        caller: &cgg_core::graph::CallableNode,
+        callee: &cgg_core::graph::CallableNode,
+        over: &cgg_core::graph::CallableNode,
+    ) -> bool {
+        let is = |n: &cgg_core::graph::CallableNode, word: &str| {
+            n.signature_hint
+                .split('(')
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .any(|w| w.eq_ignore_ascii_case(word))
+        };
+        let (Some(own), Some(at), Some(sub)) = (
+            self.owner_fqn(caller),
+            self.owner_fqn(callee),
+            self.owner_fqn(over),
+        ) else {
+            return false;
+        };
+        if is(callee, "private") {
+            return own == at
+                && self.traits.contains(&own)
+                && self.base_fqns(&sub).contains(&own);
+        }
+        // `final` binds the classes below, not the one using the trait.
+        if is(callee, "final") && !self.traits.contains(&at) {
+            return false;
+        }
+        let mut seen: HashSet<String> = HashSet::from([sub.clone()]);
+        let mut frontier = vec![sub];
+        for _ in 0..8 {
+            let mut next = Vec::new();
+            for c in frontier {
+                for b in self.base_fqns(&c) {
+                    if b == own {
+                        return true;
+                    }
+                    if seen.insert(b.clone()) {
+                        next.push(b);
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        false
+    }
+
+    /// The bases and traits the class `fqn` names, fully qualified.
+    fn base_fqns(&self, fqn: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for f in self.classes.get(fqn).into_iter().flatten() {
+            if let Some((at, bases)) = self.bases.get(&(*f, fqn.to_string())) {
+                out.extend(bases.iter().map(|b| self.class_fqn(*f, *at, b)));
+            }
+        }
+        out
     }
 
     /// Namespace-scoped resolution of one PHP call. `None`: not a call

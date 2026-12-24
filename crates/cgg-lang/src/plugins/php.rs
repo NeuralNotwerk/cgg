@@ -191,6 +191,7 @@ impl<'a> PhpWalker<'a> {
                 // `use T1, T2;` in the body mixes the traits' methods in:
                 // `$this->m()` reaches them as it reaches a base's.
                 let mut bases = super::attrs::base_types(node, self.source);
+                let mut mixes: Vec<String> = Vec::new();
                 if let Some(body) = node.child_by_field_name("body") {
                     let mut c = body.walk();
                     for u in body
@@ -204,8 +205,9 @@ impl<'a> PhpWalker<'a> {
                         {
                             let t = self.text(n).to_string();
                             if !bases.contains(&t) {
-                                bases.push(t);
+                                bases.push(t.clone());
                             }
+                            mixes.push(t);
                         }
                     }
                 }
@@ -214,6 +216,10 @@ impl<'a> PhpWalker<'a> {
                 // {}`, `class Job { use Runs; }`) still links the chain.
                 if let Some(i) = class_decl {
                     self.facts.classes[i].base_types.clone_from(&bases);
+                    if !mixes.is_empty() {
+                        let class = self.facts.classes[i].class_qn.clone();
+                        self.facts.php_mixes.push((class, mixes));
+                    }
                 }
                 // `#[AsTool('name', method: 'run')]` on the class registers
                 // the class's `run` (`__invoke` when no method is named):
