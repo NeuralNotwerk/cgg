@@ -773,9 +773,23 @@ struct FileCtx<'a> {
     /// a as b`, `import { a as b } from 'm'`, Dart `show a`): the local
     /// name → the name the module exports it under (`b` → `a`).
     members: HashMap<String, String>,
+    /// Kotlin: the import paths that end in a declaration, which is every
+    /// one without a `.*`. A top-level function's (`kotlinx.coroutines
+    /// .launch`) is spelled like a package below its own.
+    declarations: HashSet<&'a str>,
 }
 
 impl FileCtx<'_> {
+    /// The library `module`, an import of this file, belongs to
+    /// ([`library_of`]).
+    fn library(&self, module: &str, class: Class) -> String {
+        let package = match module.rsplit_once('.') {
+            Some((package, _)) if self.declarations.contains(module) => package,
+            _ => module,
+        };
+        library_of(self.lang, package, class)
+    }
+
     /// Java: the package a whole-package import supplies the type `name`
     /// from, nothing nearer declaring it: the imported JDK package that
     /// declares it (two declaring it would not compile), or the only
@@ -1079,6 +1093,16 @@ impl Pass {
             default_imports: HashSet::new(),
             renames: HashMap::new(),
             members: HashMap::new(),
+            declarations: if lang == "kotlin" {
+                facts
+                    .imports
+                    .iter()
+                    .map(|i| i.path.as_str())
+                    .filter(|p| !facts.star_imports.iter().any(|s| s == p))
+                    .collect()
+            } else {
+                HashSet::new()
+            },
             refs: facts
                 .references
                 .iter()
@@ -1387,6 +1411,15 @@ impl Pass {
                                 ctx.type_wildcards.push((module, class));
                             }
                             continue;
+                        }
+                        // `import a.b.f as g`: a call of `g` is one of `f`.
+                        if lang == "kotlin"
+                            && let Some((_, f)) = module.rsplit_once('.')
+                            && f.starts_with(char::is_lowercase)
+                            && !local_alias.is_empty()
+                            && f != local_alias
+                        {
+                            ctx.renames.insert(local_alias.clone(), f.to_string());
                         }
                         if ns_alias {
                             bind(
@@ -2016,7 +2049,7 @@ impl Pass {
         {
             let bound = ctx.binds.get(&head).filter(|b| b.class != Class::Internal);
             let library =
-                bound.map_or("typing".into(), |b| library_of(lang, &b.module, b.class));
+                bound.map_or("typing".into(), |b| ctx.library(&b.module, b.class));
             let named = match bound {
                 Some(b) if b.module_binding => qual.rsplit('.').next().unwrap_or(&qual),
                 _ => ctx.members.get(&head).map_or(head.as_str(), String::as_str),
@@ -2040,7 +2073,7 @@ impl Pass {
                     && receivers::follows(lang)
                     && receivers::chain_leaves_library(
                         lang,
-                        &library_of(lang, &b.module, b.class),
+                        &ctx.library(&b.module, b.class),
                         &b.module,
                         &qual,
                         &name,
@@ -2065,7 +2098,7 @@ impl Pass {
                     };
                     found = Some((
                         kind_of(b.class),
-                        library_of(lang, &b.module, b.class),
+                        ctx.library(&b.module, b.class),
                         b.module.clone(),
                         ev,
                     ));
@@ -2276,7 +2309,7 @@ impl Pass {
                 };
                 found = Some((
                     kind_of(b.class),
-                    library_of(lang, &b.module, b.class),
+                    ctx.library(&b.module, b.class),
                     written,
                     ExternalEvidence::ConstructedReceiver,
                 ));
@@ -2354,7 +2387,7 @@ impl Pass {
         {
             found = Some((
                 kind_of(b.class),
-                library_of(lang, &b.module, b.class),
+                ctx.library(&b.module, b.class),
                 b.module.clone(),
                 ExternalEvidence::SelectiveImport,
             ));
@@ -2383,7 +2416,7 @@ impl Pass {
             };
             found = Some((
                 kind_of(class),
-                library_of(lang, module, class),
+                ctx.library(module, class),
                 module.clone(),
                 ExternalEvidence::ResolverRefusal,
             ));
@@ -3196,7 +3229,7 @@ pub fn inventory(
                 continue;
             }
             let class = imp.class;
-            let lib = library_of(&lang, &imp.module, class);
+            let lib = ctx.library(&imp.module, class);
             let acc = libs.entry((kind, lang.clone(), lib)).or_default();
             acc.outside_tests |= !file_test;
             acc.modules.insert(imp.module.clone());
@@ -3592,7 +3625,7 @@ pub fn inventory(
                         callable: c.id,
                         qualified_name: c.qualified_name.clone(),
                         language: lang.clone(),
-                        library: library_of(&lang, &b.module, b.class),
+                        library: ctx.library(&b.module, b.class),
                         attribute: attr.clone(),
                         file: rec.file,
                     });

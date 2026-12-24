@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use cgg_core::graph::{CallableKind, CallableNode, Graph};
 use cgg_core::ids::{CallableId, FileId};
+use cgg_core::kotlin::KtValueKind;
 use cgg_core::{FileFacts, facts::Vis};
 
 /// What the implicit receivers at a call say about a name.
@@ -159,15 +160,15 @@ impl KotlinNames {
                         );
                     }
                 }
-                let spans = crate::spans::SpanIndex::build(&f.definitions);
-                for l in &f.locals {
-                    if let Some(d) = spans.enclosing(&f.definitions, l.decl_byte)
-                        && f.definitions[d].variant == cgg_core::DefVariant::Constructor
-                    {
+                // By the class the declaration is written in: what encloses it
+                // may be an `object`'s initializer, or, where the object runs
+                // nothing, the class around the object.
+                for v in f.kotlin.iter().flat_map(|k| &k.values) {
+                    if matches!(v.kind, KtValueKind::Property | KtValueKind::CtorParam) {
                         s.values
-                            .entry(f.definitions[d].qualified_name.clone())
+                            .entry(v.owner.clone())
                             .or_default()
-                            .insert(l.name.clone());
+                            .insert(v.name.clone());
                     }
                 }
             }

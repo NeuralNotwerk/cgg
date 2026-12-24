@@ -55,8 +55,10 @@ impl LanguagePlugin for KotlinPlugin {
             scope: Vec::new(),
             implicit: Vec::new(),
             in_lambda: false,
+            initializer_calls: false,
         };
         w.walk(tree.root_node());
+        w.record_file_class(tree.root_node());
         // A data class's `copy`/`componentN`/… : call targets the source
         // never writes.
         super::generated::kotlin(tree.root_node(), source, &mut facts);
@@ -83,6 +85,9 @@ struct KtWalker<'a, 'c> {
     /// Whether the node being walked sits in a lambda, whose receiver (a
     /// `T.() -> R` parameter's) the source does not show.
     in_lambda: bool,
+    /// Whether the innermost function, class or object being walked has
+    /// recorded a call outside the declarations nested in it.
+    initializer_calls: bool,
     /// Implicit receivers of the `x.run { … }` / `x.apply { … }` /
     /// `with(x) { … }` lambdas being walked, innermost last; `""` where a
     /// declaration nested in one (a local `fun`, a class, an object
@@ -106,6 +111,12 @@ impl<'a> KtWalker<'a, '_> {
     fn walk(&mut self, node: Node) {
         // A declaration's body starts over with its own receivers.
         let outer = self.in_lambda;
+        let declares = matches!(
+            node.kind(),
+            "function_declaration" | "class_declaration" | "object_declaration"
+        );
+        let outer_calls =
+            declares.then(|| std::mem::replace(&mut self.initializer_calls, false));
         match node.kind() {
             "lambda_literal" => self.in_lambda = true,
             "function_declaration"
@@ -116,6 +127,32 @@ impl<'a> KtWalker<'a, '_> {
         }
         self.walk_node(node);
         self.in_lambda = outer;
+        if let Some(outer_calls) = outer_calls {
+            self.initializer_calls = outer_calls;
+        }
+    }
+
+    /// The code an `object` runs when it is first used, its superclass's
+    /// arguments, `init` blocks and property initializers: one `<clinit>`,
+    /// as the JVM and the Java plugin name it, spanning the object the way
+    /// a class's constructor spans the class. Only where that code makes a
+    /// call: any other object is no callable.
+    fn record_object_initializer(&mut self, node: Node, bases: &[String]) {
+        if !self.initializer_calls {
+            return;
+        }
+        self.facts.definitions.push(DefRecord {
+            simple_name: cgg_core::STATIC_INITIALIZER_NAME.to_string(),
+            qualified_name: self.qn(cgg_core::STATIC_INITIALIZER_NAME),
+            variant: DefVariant::Constructor,
+            start_line: (node.start_position().row as u32) + 1,
+            end_line: (node.end_position().row as u32) + 1,
+            start_byte: node.start_byte() as u32,
+            end_byte: node.end_byte() as u32,
+            signature_hint: super::extract_signature(self.text(node)),
+            base_types: bases.to_vec(),
+            ..Default::default()
+        });
     }
 
     fn walk_node(&mut self, node: Node) {
@@ -139,7 +176,10 @@ impl<'a> KtWalker<'a, '_> {
             self.implicit.push(String::new());
             self.bases.push(Vec::new());
             self.scope.push(name);
+            let outer_calls = std::mem::replace(&mut self.initializer_calls, false);
             self.walk_children(body);
+            self.record_object_initializer(node, &[]);
+            self.initializer_calls = outer_calls;
             self.scope.pop();
             self.bases.pop();
             self.implicit.pop();
@@ -304,10 +344,11 @@ impl<'a> KtWalker<'a, '_> {
                 if !name.is_empty() {
                     self.record_class(node, &name, &object_bases);
                 }
-                self.bases.push(object_bases);
+                self.bases.push(object_bases.clone());
                 if !name.is_empty() {
                     self.scope.push(name);
                     self.walk_children(node);
+                    self.record_object_initializer(node, &object_bases);
                     self.scope.pop();
                 } else {
                     self.walk_children(node);
@@ -346,7 +387,11 @@ impl<'a> KtWalker<'a, '_> {
                         && !node
                             .children(&mut node.walk())
                             .any(|c| c.kind() == "function_body")
-                        && !has_modifier_token(node, &["external", "expect"]);
+                        && !has_modifier_token(
+                            node,
+                            self.source,
+                            &["external", "expect"],
+                        );
                     super::attrs::mark_abstract_from(
                         &mut self.facts.definitions,
                         recorded,
@@ -411,6 +456,40 @@ impl<'a> KtWalker<'a, '_> {
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    /// The class `@file:JvmName("Server")` (alone or in a list,
+    /// `@file:[JvmName("Server") JvmMultifileClass]`) gives the file's
+    /// top-level functions.
+    fn record_file_class(&mut self, root: Node) {
+        let mut c = root.walk();
+        for a in root
+            .children(&mut c)
+            .take_while(|n| !n.kind().ends_with("_declaration"))
+            .filter(|n| n.kind() == "file_annotation")
+        {
+            let name = self.text(a).split_once("JvmName").and_then(|(_, rest)| {
+                let args = rest.trim_start().strip_prefix('(')?;
+                let args = args.trim_start();
+                let value = match args.strip_prefix("name") {
+                    Some(v) => v.trim_start().strip_prefix('=')?.trim_start(),
+                    None => args,
+                };
+                value.strip_prefix('"')?.split_once('"').map(|(n, _)| n)
+            });
+            let Some(name) = name.filter(|n| !n.is_empty() && !n.contains('$')) else {
+                continue;
+            };
+            let name = name.to_string();
+            self.facts.view_refs.push(cgg_core::facts::ViewRef {
+                kind: super::KOTLIN_FILE_CLASS_KIND.into(),
+                name,
+                site_line: a.start_position().row as u32 + 1,
+                site_byte: a.start_byte() as u32,
+                detail: String::new(),
+            });
+            return;
+        }
     }
 
     /// Every class and object with its supertypes, including one with no
@@ -507,7 +586,7 @@ impl<'a> KtWalker<'a, '_> {
             end_byte: node.end_byte() as u32,
             signature_hint: self.function_signature(node),
             visibility: String::new(),
-            vis: kotlin_vis(node),
+            vis: kotlin_vis(node, self.source),
             attributes: super::attrs::with_override_marker(
                 node,
                 super::attrs::collect(node, self.source),
@@ -596,7 +675,7 @@ impl<'a> KtWalker<'a, '_> {
             .any(|c| c.kind() == ".");
         if node.parent().is_none_or(|p| p.kind() != "source_file")
             || extension
-            || kotlin_vis(node) == cgg_core::Vis::Private
+            || kotlin_vis(node, self.source) == cgg_core::Vis::Private
         {
             return;
         }
@@ -747,6 +826,7 @@ impl<'a> KtWalker<'a, '_> {
             }
             _ => return,
         };
+        self.initializer_calls = true;
         let (mut recv, typed_receiver) = recv;
         // `Foo.Companion.m()` is `Foo.m()`: a companion's members are
         // recorded as its class's.
@@ -1358,7 +1438,7 @@ fn collapse_ws(s: &str) -> String {
 }
 
 /// Whether one of `node`'s `modifiers` is a token of one of `kinds`.
-fn has_modifier_token(node: Node, kinds: &[&str]) -> bool {
+fn has_modifier_token(node: Node, source: &[u8], kinds: &[&str]) -> bool {
     fn any_token(n: Node, kinds: &[&str]) -> bool {
         if kinds.contains(&n.kind()) {
             return true;
@@ -1370,6 +1450,9 @@ fn has_modifier_token(node: Node, kinds: &[&str]) -> bool {
     node.children(&mut c)
         .filter(|c| c.kind() == "modifiers")
         .any(|m| any_token(m, kinds))
+        || super::kotlin_headers::left_out(node, source)
+            .iter()
+            .any(|w| kinds.contains(w))
 }
 
 /// Project the declaration's visibility modifier onto the shared
@@ -1381,7 +1464,7 @@ fn has_modifier_token(node: Node, kinds: &[&str]) -> bool {
 /// Java and C#. It used to be read from the signature text cut at the
 /// first `(`, which an annotation argument ends early: `@Suppress("x")
 /// private fun f()` read as public.
-pub(super) fn kotlin_vis(node: Node) -> cgg_core::Vis {
+pub(super) fn kotlin_vis(node: Node, source: &[u8]) -> cgg_core::Vis {
     let mut c = node.walk();
     for m in node.children(&mut c).filter(|c| c.kind() == "modifiers") {
         let mut mc = m.walk();
@@ -1399,13 +1482,23 @@ pub(super) fn kotlin_vis(node: Node) -> cgg_core::Vis {
             }
         }
     }
-    cgg_core::Vis::Public
+    super::kotlin_headers::left_out(node, source)
+        .iter()
+        .find_map(|w| match *w {
+            "private" => Some(cgg_core::Vis::Private),
+            "internal" => Some(cgg_core::Vis::Internal),
+            _ => None,
+        })
+        .unwrap_or(cgg_core::Vis::Public)
 }
 
 /// The name and body of a top-level `object X { … }` the grammar read as
 /// an infix expression: an `object_literal` that is the bare keyword, a
 /// `simple_identifier`, and a `lambda_literal` holding the members.
-fn misparsed_object<'t>(node: Node<'t>, source: &[u8]) -> Option<(String, Node<'t>)> {
+pub(crate) fn misparsed_object<'t>(
+    node: Node<'t>,
+    source: &[u8],
+) -> Option<(String, Node<'t>)> {
     if node.kind() != "infix_expression" || node.parent()?.kind() != "source_file" {
         return None;
     }
@@ -1486,7 +1579,7 @@ fn call_labels(call: Node, source: &[u8]) -> Vec<String> {
 }
 
 /// The modifiers a member declaration may open with.
-const DECLARATION_MODIFIERS: &[&[u8]] = &[
+pub(super) const DECLARATION_MODIFIERS: &[&[u8]] = &[
     b"public",
     b"private",
     b"protected",
@@ -1533,7 +1626,10 @@ const DECLARATION_KEYWORDS: &[&[u8]] = &[
 /// every offset holds. A `}` in a string or comment only changes text the
 /// grammar reads as a string or comment; `} else`, `} catch` and an
 /// accessor's `} private set` name no declaration and are left alone.
-/// [`one_line_separators`] adds the places no `}` shows.
+/// [`one_line_separators`] adds the places no `}` shows, and
+/// [`super::kotlin_headers::blanks`] the parts of a top-level declaration's
+/// header (and [`type_annotations`](super::kotlin_headers::type_annotations))
+/// the grammar must not see, written blank.
 fn separate_same_line_declarations(source: &[u8]) -> Option<Vec<u8>> {
     let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     let mut out: Option<Vec<u8>> = None;
@@ -1575,6 +1671,15 @@ fn separate_same_line_declarations(source: &[u8]) -> Option<Vec<u8>> {
     }
     for at in one_line_separators(source) {
         out.get_or_insert_with(|| source.to_vec())[at] = b';';
+    }
+    let mut gaps = super::kotlin_headers::blanks(source);
+    gaps.extend(super::kotlin_headers::type_annotations(source));
+    for gap in gaps {
+        for b in &mut out.get_or_insert_with(|| source.to_vec())[gap] {
+            if !matches!(b, b'\n' | b'\r') {
+                *b = b' ';
+            }
+        }
     }
     out
 }

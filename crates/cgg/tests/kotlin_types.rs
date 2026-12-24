@@ -324,6 +324,49 @@ fun sha() {}
     only(&es, "q.T.a", "it2", &["p.Named.it2 high"]);
 }
 
+/// An `object`'s properties are the object's, whether or not it runs code
+/// of its own when first used (`Obj.<clinit>`): a receiver in it and
+/// outside it, and a value of a function type hiding an outer function.
+#[test]
+fn an_objects_properties_are_values_of_the_object() {
+    let doc = graph(
+        &[
+            TYPES,
+            (
+                "q/Use.kt",
+                r##"package q
+import p.Gate
+import p.Yard
+object Runs {
+  val gate = Gate()
+  private val door by lazy { Yard().make().inner }
+  val hook: () -> Unit = {}
+  init { gate.open() ; door.shut() }
+  fun a() { gate.open() ; door.shut() }
+  fun b() { hook() }
+}
+object Idle { val plain: Gate? = null ; fun c() { plain?.open() } }
+class T {
+  object In { val hook: () -> Unit = {} }
+  fun d() { Runs.gate.open() ; Idle.plain!!.open() }
+  fun e() { hook() }
+}
+"##,
+            ),
+            ("q/Hook.kt", "package q\nfun hook() {}\n"),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    for caller in ["q.Runs.<clinit>", "q.Runs.a", "q.Idle.c", "q.T.d"] {
+        only(&es, caller, "open", &["p.Gate.open high"]);
+    }
+    only(&es, "q.Runs.<clinit>", "shut", &["p.Door.shut high"]);
+    only(&es, "q.Runs.a", "shut", &["p.Door.shut high"]);
+    only(&es, "q.Runs.b", "hook", &["q.hook medium"]);
+    only(&es, "q.T.e", "hook", &["q.hook high"]);
+}
+
 /// `super.f()` walks the class's own bases by path.
 #[test]
 fn super_reaches_an_inherited_method_through_an_import() {

@@ -552,6 +552,15 @@ impl DefRecord {
             && self.attributes.iter().any(|a| a == "synthetic")
     }
 
+    /// Whether this is what a Kotlin `object` runs when it is first used:
+    /// a `<clinit>` spanning the object, as a class's constructor spans
+    /// the class. It holds the object's members and is no scope of
+    /// theirs: a property declared in it is the object's, not a local.
+    pub fn is_object_initializer(&self) -> bool {
+        self.variant == DefVariant::Constructor
+            && self.simple_name == crate::STATIC_INITIALIZER_NAME
+    }
+
     /// Whether `self` and `other` sit in different branches of one
     /// preprocessor chain, so that no configuration compiles both
     /// ([`DefRecord::preproc_branches`]).

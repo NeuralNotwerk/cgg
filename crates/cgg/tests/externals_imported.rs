@@ -259,9 +259,39 @@ const ROWS: &[Row] = &[
                 "Use.kt",
                 "package com.ex.use\nimport com.ex.client\nfun f() { client.newCall(null) }\n",
             ),
+            // An object's and a companion's members: imported by name,
+            // through a nested type, `Companion` or `by lazy`, and of an
+            // object the grammar reads as an expression.
+            (
+                "Own.kt",
+                "package com.ex\nimport okhttp3.OkHttpClient\n\
+                 object Net { val a = OkHttpClient()\n  val lz by lazy { OkHttpClient() }\n\
+                 \x20 val two by lazy { warm(); OkHttpClient() }\n\
+                 \x20 object Deep { val d = OkHttpClient() }\n}\n\
+                 class H { companion object { val s = OkHttpClient() } }\n\
+                 object Odd {\n  fun x() {}\n  val o = OkHttpClient() }\n\
+                 fun warm() {}\n",
+            ),
+            (
+                "UseOwn.kt",
+                "package com.ex.use\nimport com.ex.H\nimport com.ex.H.Companion.s\nimport com.ex.Net\n\
+                 import com.ex.Net.a\nimport com.ex.Odd\n\
+                 fun g() { a.dispatcher() }\nfun h() { Net.lz.connectionPool() }\n\
+                 fun i() { Net.Deep.d.cache() }\nfun j() { H.Companion.s.dns() }\n\
+                 fun k() { s.proxy() }\nfun l() { Odd.o.cookieJar() }\n\
+                 fun m() { Net.two.untold() }\n",
+            ),
         ],
-        expect: &[("OkHttpClient.newCall", IR)],
-        unattributed: &[],
+        expect: &[
+            ("OkHttpClient.newCall", IR),
+            ("OkHttpClient.dispatcher", IR),
+            ("OkHttpClient.connectionPool", IR),
+            ("OkHttpClient.cache", IR),
+            ("OkHttpClient.dns", IR),
+            ("OkHttpClient.proxy", IR),
+            ("OkHttpClient.cookieJar", IR),
+        ],
+        unattributed: &["untold"],
     },
     Row {
         lang: "scala",
@@ -474,5 +504,43 @@ fn the_report_does_not_depend_on_worker_count() {
         let one = run(tmp.path(), &args("1"));
         let four = run(tmp.path(), &args("4"));
         assert_eq!(one, four, "{}: report differs by --jobs", row.lang);
+    }
+}
+
+/// A Kotlin import without `.*` ends in a declaration, so a top-level
+/// function's own name is no part of the library it comes from.
+#[test]
+fn a_lowercase_kotlin_import_belongs_to_its_package() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "lib/Help.kt",
+        "package demo.lib\nfun helper() {}\n",
+    );
+    write(
+        tmp.path(),
+        "A.kt",
+        "package demo.app\nimport demo.lib.helper\nimport io.mockk.every\n\
+         import kotlinx.coroutines.delay as pause\nimport kotlinx.coroutines.flow.*\n\
+         import kotlinx.coroutines.launch\nimport kotlinx.coroutines.runBlocking\n\
+         fun f() { runBlocking { launch { }; pause(1); every { }; helper() } }\n",
+    );
+    let doc = report(tmp.path());
+    let libs: Vec<&str> = doc["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l["library"].as_str().or(l["name"].as_str()))
+        .collect();
+    assert_eq!(
+        libs.iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        ["io.mockk", "kotlinx.coroutines", "kotlinx.coroutines.flow"].into(),
+        "{doc:#}"
+    );
+    let got = sites(&doc);
+    for name in ["runBlocking", "launch", "delay", "every"] {
+        assert!(got.iter().any(|(s, _, _)| s == name), "{name}: {got:?}");
     }
 }

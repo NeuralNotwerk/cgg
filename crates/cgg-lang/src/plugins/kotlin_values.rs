@@ -392,7 +392,7 @@ pub(super) fn values(node: Node, src: &[u8], owner: &str, out: &mut Vec<KtValue>
         ty,
         ..Default::default()
     };
-    let private = |n: Node| super::kotlin::kotlin_vis(n) == cgg_core::Vis::Private;
+    let private = |n: Node| super::kotlin::kotlin_vis(n, src) == cgg_core::Vis::Private;
     match node.kind() {
         "parameter" | "when_subject" => {
             let decl = child_of_kind(node, "variable_declaration").unwrap_or(node);

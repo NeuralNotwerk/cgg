@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(13474 callables, 46585 edges, 13686 cross-file, 2421ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(13509 callables, 46711 edges, 13714 cross-file, 2647ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1322,7 +1322,7 @@ flowchart LR
   N74 -->|?| N143
   N74 -->|?| N144
   N74 --> N149
-  N74 --> N73
+  N74 -->|?| N73
   N74 --> N76
   N75 --> N149
   N8 --> N7
@@ -1749,7 +1749,8 @@ manager known to enter as its library's object, and a library factory
 taken out by name such as `from sqlalchemy import create_engine`), or one
 another in-tree module binds (`imported-receiver`: `from core import hub;
 hub.on(…)` with `hub = fancyfw.Hub()` in `core.py`; Python, JS/TS, Go,
-Lua, Rust statics, JVM static members and Kotlin top-level properties), or
+Lua, Rust statics, JVM static members, Kotlin top-level properties and
+`object` members), or
 one holding an operator result its library type defines to return that
 type (`operator-result-receiver`: `d = Path.cwd() / name; d.mkdir()`, Rust
 `Instant::now() + d`, Kotlin `p / "x"` under `kotlin.io.path.div`). In
