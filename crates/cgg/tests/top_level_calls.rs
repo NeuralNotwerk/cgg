@@ -215,7 +215,7 @@ fn script_languages_credit_sourced_and_imported_callees() {
         "module Tests\nopen Expecto\nopen Lib\n[<Tests>]\nlet tests =\n  testList \"lib\" [\n    \
          testCase \"add\" <| fun _ -> Expect.equal (add 1 2) 3 \"sum\"\n  ]\nlet r = add 2 3\n",
     );
-    // ScalaTest: a test body outside every callable.
+    // ScalaTest: a test body is its class's constructor.
     write(
         dir.path(),
         "scala/Util.scala",
@@ -234,10 +234,14 @@ fn script_languages_credit_sourced_and_imported_callees() {
         "My::Util::helper",
         "My::Util::qualified",
         "Lib.add",
-        "Util::helper",
     ] {
         assert!(rooted(&roots, qn, "toplevel:invocation"), "{qn}: {roots:?}");
     }
+    assert!(
+        rooted(&roots, "UtilSpec::UtilSpec", "builtin:lifecycle"),
+        "{roots:?}"
+    );
+    assert!(!findings.contains("Util::helper"), "{findings:?}");
     for qn in [
         "unused",
         "sh_unused",

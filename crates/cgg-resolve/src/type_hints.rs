@@ -3839,7 +3839,8 @@ fn propagate_file_types(
         // in scope only in the body, never in the signature the type was
         // written in, so a local-head check must not read the type's
         // package as a local of that name (WS27).
-        if go && facts.references[i].receiver_hint != ty {
+        // Scala: a value of the class, never its companion object.
+        if (go || facts.language == "scala") && facts.references[i].receiver_hint != ty {
             facts.references[i].retyped_receiver = true;
         }
         // The receiver as written, for the externals pass (never read by

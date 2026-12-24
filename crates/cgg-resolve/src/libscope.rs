@@ -147,7 +147,10 @@ fn scala_width(ty: &str) -> Option<u8> {
 
 /// Whether a value of the number type `from` is widened to a `to`.
 fn scala_widens(from: &str, to: &str) -> bool {
-    to != "Char" && scala_width(from).zip(scala_width(to)).is_some_and(|(a, b)| a < b)
+    to != "Char"
+        && scala_width(from)
+            .zip(scala_width(to))
+            .is_some_and(|(a, b)| a < b)
 }
 
 /// The type an extension's header (`[T <: Foo](private val x: T)(…)`, from
@@ -1776,7 +1779,7 @@ impl<'a> LibIndex<'a> {
         };
         // A receiver typed from a value is the class; one written as a
         // name is the object (a companion's members are not the class's).
-        let want_object = !r.typed_receiver;
+        let want_object = !r.typed_receiver && !r.retyped_receiver;
         // `new KK()` with `import a.{K => KK}` constructs a `K`.
         let name = if r.name == rh {
             target.rsplit('.').next().unwrap_or(target)
@@ -1830,8 +1833,9 @@ impl<'a> LibIndex<'a> {
 
     /// A member called through `name`, a type the calling file declares at
     /// its top or names by its full path, else one of a package it
-    /// wildcard-imports, else one of its own package: visible without an import of its own, so a type of the
-    /// name in any other package is not meant. `None` where the file does
+    /// wildcard-imports, else one of its own package: visible without an
+    /// import of its own, so a type of the name in any other package is not
+    /// meant. `None` where the file does
     /// not write the name itself (a type read off another file's
     /// declaration may be any package's), where it nests a type of the name
     /// or two wildcard imports bring one, or where the type has no such
@@ -1888,7 +1892,7 @@ impl<'a> LibIndex<'a> {
             [one] => typed(one)?,
             _ => return None,
         };
-        let want_object = !r.typed_receiver;
+        let want_object = !r.typed_receiver && !r.retyped_receiver;
         let kinds = [want_object, !want_object];
         kinds.into_iter().find_map(|object| {
             let found: Vec<(Vec<CallableId>, bool)> = types
@@ -1966,9 +1970,14 @@ impl<'a> LibIndex<'a> {
     }
 
     /// Whether at most one type above the one around `site` declares
-    /// `name`: which of several an inherited call reaches is not claimed. A companion object is no
-    /// base.
-    pub(crate) fn scala_one_inherited(&self, file: FileId, site: u32, name: &str) -> bool {
+    /// `name`: which of several an inherited call reaches is not claimed. A
+    /// companion object is no base.
+    pub(crate) fn scala_one_inherited(
+        &self,
+        file: FileId,
+        site: u32,
+        name: &str,
+    ) -> bool {
         self.scala_around(file, site)
             .into_iter()
             .map(|t| self.scala_declaring_above(t, name).0.len())
@@ -1986,7 +1995,10 @@ impl<'a> LibIndex<'a> {
     ) -> Option<Scoped> {
         let t = *self.scala_around(file, r.site_byte).first()?;
         let (above, sure) = self.scala_declaring_above(t, &r.name);
-        let cids = self.scala_members.get(above.first()?)?.get(r.name.as_str())?;
+        let cids = self
+            .scala_members
+            .get(above.first()?)?
+            .get(r.name.as_str())?;
         Some(Scoped::Bound {
             cids: cids.clone(),
             certain: sure && above.len() == 1 && self.scala_types[t].kind != "trait",
