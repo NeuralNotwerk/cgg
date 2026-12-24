@@ -284,6 +284,13 @@ impl Walker<'_> {
         self.in_method = in_method;
     }
 
+    /// Whether a colon is half of an Objective-C++ `::`, which the grammar
+    /// reads as a keyword's colon and a stray one.
+    fn in_scope_operator(&self, colon: Node) -> bool {
+        self.source[colon.end_byte()..].starts_with(b":")
+            || self.source[..colon.start_byte()].ends_with(b":")
+    }
+
     fn message_selector(&self, node: Node) -> String {
         let (mut out, mut word) = (String::new(), "");
         let mut c = node.walk();
@@ -294,7 +301,7 @@ impl Walker<'_> {
             let n = c.node();
             if c.field_name() == Some("method") {
                 word = self.text(n);
-            } else if n.kind() == ":" {
+            } else if n.kind() == ":" && !self.in_scope_operator(n) {
                 out.push_str(word);
                 out.push(':');
                 word = "";
@@ -315,6 +322,14 @@ impl Walker<'_> {
         let Some(ty) = node.child_by_field_name("type") else {
             return;
         };
+        // `SOME_MACRO` above `@class Store;` reads as a variable `Store`.
+        let mut c = node.walk();
+        if node
+            .children(&mut c)
+            .any(|k| k.is_error() && self.text(k).starts_with('@'))
+        {
+            return;
+        }
         let base = self.type_of(ty);
         let mut c = node.walk();
         let declared: Vec<Node> = node
