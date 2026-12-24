@@ -1544,7 +1544,7 @@ class Service {
     fn every_module_of_an_import_is_recorded() {
         for (src, want) in [
             ("Import-Module 'Pester'", vec!["Pester"]),
-            ("Import-Module \"ImportExcel\" -Force", vec!["ImportExcel"]),
+            ("Import-Module \"SomeTools\" -Force", vec!["SomeTools"]),
             ("Import-Module A, 'B', C", vec!["A", "B", "C"]),
             ("Import-Module A,B", vec!["A", "B"]),
             ("Import-Module -Name D, E -Force", vec!["D", "E"]),
