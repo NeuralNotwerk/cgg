@@ -5516,10 +5516,13 @@ pub fn resolve(
                     resolved
                         .map(|mut cids| {
                             cids.retain(|c| {
-                                graph
-                                    .callables
-                                    .get(c)
-                                    .is_none_or(|n| n.kind != CallableKind::Function)
+                                graph.callables.get(c).is_none_or(|n| {
+                                    n.kind != CallableKind::Function
+                                        && crate::intra_file::powershell_member_reaches(
+                                            r,
+                                            &n.qualified_name,
+                                        )
+                                })
                             });
                             cids
                         })

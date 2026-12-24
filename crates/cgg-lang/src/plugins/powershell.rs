@@ -704,17 +704,7 @@ impl<'a> PowerShellWalker<'a> {
         // `ps-export` names; an empty name marks the command itself
         // (with no `-Function`, no function is exported).
         if name.eq_ignore_ascii_case("export-modulemember") {
-            let args = self
-                .child_kind(node, "command_elements")
-                .map(|e| self.text(e).to_string())
-                .unwrap_or_default();
-            for n in std::iter::once(String::new()).chain(ps_exported_functions(&args)) {
-                self.facts.exports.push(cgg_core::ExportRecord {
-                    name: n,
-                    kind: PS_EXPORT_KIND.to_string(),
-                    target: String::new(),
-                });
-            }
+            self.record_exports(name_node);
         }
         if dot && !name.contains(' ') && name.contains(['\\', '/']) {
             self.record_include(node, &name, "dot-source");
@@ -827,6 +817,17 @@ impl<'a> PowerShellWalker<'a> {
         }
     }
 
+    fn record_exports(&mut self, name: Node) {
+        let rest = self.statement_rest(name);
+        for n in std::iter::once(String::new()).chain(ps_exported_functions(rest)) {
+            self.facts.exports.push(cgg_core::ExportRecord {
+                name: n,
+                kind: PS_EXPORT_KIND.to_string(),
+                target: String::new(),
+            });
+        }
+    }
+
     /// A command whose arguments the grammar could not read: its name is
     /// still the one called.
     fn record_broken_command(&mut self, name: Node) {
@@ -834,6 +835,9 @@ impl<'a> PowerShellWalker<'a> {
         if is_import_command(&text) {
             self.record_import(name, name);
         } else if is_command_word(&text) {
+            if text.eq_ignore_ascii_case("export-modulemember") {
+                self.record_exports(name);
+            }
             self.facts.references.push(RefRecord {
                 name: text,
                 site_line: (name.start_position().row as u32) + 1,
@@ -1262,7 +1266,7 @@ fn ps_exported_functions(args: &str) -> Vec<String> {
     let mut taking = true;
     for tok in args.split(|c: char| c.is_whitespace() || c == ',') {
         let tok = tok.trim();
-        if tok.is_empty() {
+        if tok.is_empty() || tok == "`" {
             continue;
         }
         if let Some(param) = tok.strip_prefix('-')
@@ -1325,6 +1329,12 @@ mod tests {
             .map(|e| e.name.as_str())
             .collect();
         assert_eq!(got, vec!["", "Get-A", "Set-*", "", "Get-B", ""]);
+        // A list of bare names, one to a line, with a comment after it.
+        let f = extract(
+            "Export-ModuleMember -Function Get-A, Get-B\nExport-ModuleMember -Function `\n  Get-C, `\n  Get-D # Get-E\nGet-F\n",
+        );
+        let got: Vec<&str> = f.exports.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(got, vec!["", "Get-A", "Get-B", "", "Get-C", "Get-D"]);
     }
 
     #[test]
