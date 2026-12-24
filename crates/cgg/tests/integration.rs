@@ -127,6 +127,7 @@ pub mod module_scoped_imports;
 pub mod native_extraction_cfam;
 pub mod native_extraction_rustnix;
 pub mod native_misc;
+pub mod objc_messages;
 pub mod php_dispatch;
 pub mod php_scope;
 pub mod property_edges;

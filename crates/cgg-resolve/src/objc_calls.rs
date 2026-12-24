@@ -731,7 +731,8 @@ pub fn settle(
     edges.retain(|e| {
         let Some((i, dst)) = site_of(e) else {
             // A selector value names methods of the whole selector.
-            if e.via != Via::Reference {
+            // (tagged a reference later on).
+            if values.is_empty() {
                 return true;
             }
             let Some(src) = callables.get(&e.src) else {

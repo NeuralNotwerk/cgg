@@ -181,8 +181,10 @@ impl<'a> ObjcWalker<'a> {
                     .map(|d| super::c::fn_name_from_declarator(d, self.source))
                     .unwrap_or_default();
                 if !name.is_empty() {
+                    // Not at a macro on the line above, an item of its own.
+                    let start = super::c::after_macro_type(node).unwrap_or(node);
                     let (sl, el) = (
-                        (node.start_position().row as u32) + 1,
+                        (start.start_position().row as u32) + 1,
                         (node.end_position().row as u32) + 1,
                     );
                     self.facts.definitions.push(DefRecord {
@@ -191,9 +193,14 @@ impl<'a> ObjcWalker<'a> {
                         variant: DefVariant::FreeFunction,
                         start_line: sl,
                         end_line: el,
-                        start_byte: node.start_byte() as u32,
+                        start_byte: start.start_byte() as u32,
                         end_byte: node.end_byte() as u32,
-                        signature_hint: super::extract_signature(self.text(node)),
+                        signature_hint: super::extract_signature(
+                            std::str::from_utf8(
+                                &self.source[start.start_byte()..node.end_byte()],
+                            )
+                            .unwrap_or(""),
+                        ),
                         visibility: String::new(),
                         attributes: Vec::new(),
                         has_body: true,

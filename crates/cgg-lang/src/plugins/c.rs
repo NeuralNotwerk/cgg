@@ -119,6 +119,16 @@ pub(super) fn extract_fragment(
     facts
 }
 
+/// Where a definition's own return type is: `LIST(DECL)\nint g(void) {…}`
+/// parses the invocation as the type (`macro_type_specifier`) and the real
+/// one as an error.
+pub(super) fn after_macro_type(node: Node) -> Option<Node> {
+    node.child_by_field_name("type")
+        .filter(|t| t.kind() == "macro_type_specifier")
+        .and_then(|t| t.next_named_sibling())
+        .filter(|n| n.is_error())
+}
+
 /// Records a prototype, a macro definition or another directive of an
 /// Objective-C file, which are C's.
 pub(super) fn record_item(
@@ -338,16 +348,9 @@ impl<'a> CWalker<'a> {
         // The definition starts at its own header's return type, not at
         // the invocations the grammar folded in front of it: those are
         // items of their own (see `c_macro`).
-        // `LIST(DECL)\nint g(void) {…}` parses the invocation as the return
-        // type (`macro_type_specifier`) and the real one as an error.
-        let after_macro_type = node
-            .child_by_field_name("type")
-            .filter(|t| t.kind() == "macro_type_specifier")
-            .and_then(|t| t.next_named_sibling())
-            .filter(|n| n.is_error());
         let start = swallowed
             .and_then(|call| call.prev_named_sibling())
-            .or(after_macro_type)
+            .or(after_macro_type(node))
             .unwrap_or(node);
         attributes.extend(self.string_macros_before(node));
         attributes.extend(self.declarator_attributes(node, decl));
