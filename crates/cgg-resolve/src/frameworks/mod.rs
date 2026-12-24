@@ -358,7 +358,7 @@ pub fn detect_with_templates(
     entries.extend(angularjs::entries(graph, facts, ng_templates));
     // Servlets, filters, listeners, beans and interceptors named in XML.
     entries.extend(spring::xml_entries(graph, facts, spring_cfg));
-    entries.extend(jvm::config_entries(graph, jvm_config));
+    entries.extend(jvm::config_entries(graph, facts, jvm_config));
     entries.extend(csharp_di::entries(graph, facts));
     entries.extend(serverless_plugins::entries(graph, facts, sls_manifests));
     // tRPC procedures and GraphQL resolvers, routed by procedure path and

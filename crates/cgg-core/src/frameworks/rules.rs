@@ -22112,7 +22112,7 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         string_targets: false,
         node: true,
-        gap: "A Kotest or Spek 2 spec class is entered through its constructor, which holds its tests. Not covered: a spec written as an `object` (cgg mints no callable for an object, so its tests' calls have no caller), and the individual test names.",
+        gap: "A Kotest or Spek 2 spec class is entered through its constructor, which holds its tests, and one written as an `object` through its `<clinit>`. Not covered: the individual test names.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },

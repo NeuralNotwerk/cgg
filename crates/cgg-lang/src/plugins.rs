@@ -44,6 +44,7 @@ mod js_objects;
 pub mod julia;
 pub mod kivy;
 pub mod kotlin;
+mod kotlin_headers;
 pub mod lean;
 pub mod lua;
 pub(crate) mod manifest;
@@ -307,6 +308,10 @@ pub(crate) fn record_class_annotations(
 /// (`cgg_resolve::frameworks`, the base-type index), so a chain passes
 /// through a class with no members (`class EmptyBase: XCTestCase {}`).
 pub const CLASS_BASES_KIND: &str = "class-bases";
+
+/// The [`cgg_core::facts::ViewRef`] kind naming the JVM class of a Kotlin
+/// file with `@file:JvmName`.
+pub const KOTLIN_FILE_CLASS_KIND: &str = "kotlin-file-class";
 
 /// Records a [`CLASS_BASES_KIND`] view ref for the class `name` declared
 /// at `node`.

@@ -540,6 +540,14 @@ impl<'a> Imported<'a> {
         let (package, name) = match bind {
             Some(m) => {
                 let (pkg, name) = m.rsplit_once('.')?;
+                // `import com.ex.Core.client`: an object's or companion's.
+                let owner = pkg.strip_suffix(".Companion").unwrap_or(pkg);
+                let owner = owner.rsplit('.').next().unwrap_or(owner);
+                if owner.starts_with(char::is_uppercase) {
+                    return self
+                        .type_member("kotlin", owner, &[name.to_string()])
+                        .map(|(o, _)| (o, 0));
+                }
                 (pkg.to_string(), name.to_string())
             }
             None => (f.packages.first()?.clone(), head.to_string()),
@@ -576,7 +584,25 @@ impl CrossFile for Imported<'_> {
             "rust" => self.rust(file, bind),
             _ if TYPE_MEMBER_LANGS.contains(&lang) => {
                 if head.starts_with(char::is_uppercase) && !members.is_empty() {
-                    self.type_member(lang, head, members)
+                    // Kotlin's `Outer.Core.client` and
+                    // `Core.Companion.client` are `Core.client`; a
+                    // capitalized segment may be a constant instead
+                    // (`Outer.Core.CLIENT`).
+                    let types = members
+                        .iter()
+                        .take_while(|m| {
+                            lang == "kotlin" && m.starts_with(char::is_uppercase)
+                        })
+                        .count();
+                    (0..=types).rev().find_map(|n| {
+                        let owner = members[..n]
+                            .iter()
+                            .rev()
+                            .find(|m| *m != "Companion")
+                            .map_or(head, String::as_str);
+                        self.type_member(lang, owner, &members[n..])
+                            .map(|(o, used)| (o, n + used))
+                    })
                 } else if lang == "kotlin" {
                     self.kotlin_top_level(file, head, bind)
                 } else {

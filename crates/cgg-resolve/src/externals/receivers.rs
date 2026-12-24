@@ -963,7 +963,7 @@ impl Follow<'_, '_> {
             Class::System => ExternalKind::System,
             _ => ExternalKind::ThirdParty,
         };
-        let library = library_of(lang, &b.module, b.class);
+        let library = self.ctx.library(&b.module, b.class);
         // The members up to the first call, and that call.
         let first_call = chain.links.iter().position(|l| *l == Link::Call);
         let members: Vec<&str> = chain.links[..first_call.unwrap_or(chain.links.len())]
@@ -1541,7 +1541,7 @@ impl Follow<'_, '_> {
                 Class::System => ExternalKind::System,
                 _ => ExternalKind::ThirdParty,
             };
-            let library = library_of(&lang, &b.module, b.class);
+            let library = self.ctx.library(&b.module, b.class);
             let exported = self.ctx.members.get(head).map_or(last, String::as_str);
             let named = if segs.len() == 1 { exported } else { last };
             if cgg_core::stdlib::is_receiver_opaque_type(&lang, &library, named) {

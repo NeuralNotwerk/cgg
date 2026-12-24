@@ -76,7 +76,7 @@ static CASE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"\bcase\s+((?:@?"[^"\n]*"|'[^'\n]*')(?:\s*,\s*(?:@?"[^"\n]*"|'[^'\n]*'))*)\s*:"#).unwrap()
 });
 static WHEN_ARM: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?m)^\s*((?:"[^"\n]*")(?:\s*,\s*"[^"\n]*")*)\s*->"#).unwrap()
+    Regex::new(r#"(?m)(?:^|[{};])\s*((?:"[^"\n]*")(?:\s*,\s*"[^"\n]*")*)\s*->"#).unwrap()
 });
 static COMPARE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -385,6 +385,16 @@ mod tests {
             r.iter()
                 .all(|(k, s, _)| k == "channel-bridge-serve" && s == "native")
         );
+    }
+
+    #[test]
+    fn a_kotlin_when_on_one_line_serves_each_arm() {
+        let r = refs(
+            "kotlin",
+            "fun f(e: E) { MethodChannel(e.m, \"c\").setMethodCallHandler { call, r -> when (call.method) { \"one\" -> a(\"x\"); \"two\", \"three\" -> { b() } \"four\" -> c(); else -> r.notImplemented() } } }\n",
+        );
+        let keys: Vec<&str> = r.iter().map(|(_, _, k)| k.as_str()).collect();
+        assert_eq!(keys, vec!["c#one", "c#two", "c#three", "c#four"]);
     }
 
     #[test]

@@ -190,6 +190,17 @@ fn text<'s>(n: Node<'_>, src: &'s [u8]) -> &'s str {
 /// The frame a node opens, if any.
 fn frame_of(lang: &str, n: Node<'_>, src: &[u8]) -> Option<Frame> {
     let k = n.kind();
+    // A top-level `object` the grammar read as an expression: its body is
+    // the object's, not a lambda's.
+    if lang == "kotlin" {
+        let object = |n| crate::plugins::kotlin::misparsed_object(n, src);
+        if let Some((name, _)) = object(n) {
+            return Some(Frame::Class(name));
+        }
+        if k == "lambda_literal" && n.parent().and_then(object).is_some() {
+            return None;
+        }
+    }
     let class = match lang {
         "python" => k == "class_definition",
         "javascript" | "typescript" => matches!(
@@ -341,6 +352,22 @@ fn simple_type_name(t: &str) -> String {
         .unwrap_or("")
         .trim()
         .to_string()
+}
+
+/// Kotlin: `E` of `by lazy { E }`, a lambda of that one expression.
+fn lazy_value<'t>(delegate: Node<'t>, src: &[u8]) -> Option<Node<'t>> {
+    let call = first_kind(delegate, "call_expression")?;
+    if text(call.child(0)?, src) != "lazy" {
+        return None;
+    }
+    let lambda = first_kind(first_kind(call, "call_suffix")?, "annotated_lambda")?;
+    let body = first_kind(first_kind(lambda, "lambda_literal")?, "statements")?;
+    let mut c = body.walk();
+    let mut of = body
+        .named_children(&mut c)
+        .filter(|n| !n.kind().ends_with("comment"));
+    let value = of.next()?;
+    of.next().is_none().then_some(value)
 }
 
 /// The binding statements `n` makes, as raw parts.
@@ -676,13 +703,14 @@ fn statement<'t>(
                 .named_children(&mut vc)
                 .find(|t| t.kind() != "simple_identifier");
             r.decl = true;
-            // The value follows `=`; a delegated property (`by lazy`) has
-            // none to follow.
+            // The value follows `=`; a delegated property has none to
+            // follow, but for `by lazy { E }`, which holds `E`.
             let eq = kids.iter().position(|ch| ch.kind() == "=");
             r.value =
                 eq.and_then(|i| kids[i + 1..].iter().find(|ch| ch.is_named()).copied());
-            if kids.iter().any(|ch| ch.kind() == "property_delegate") {
-                r.opaque = true;
+            if let Some(by) = kids.iter().find(|ch| ch.kind() == "property_delegate") {
+                r.value = lazy_value(*by, src);
+                r.opaque = r.value.is_none();
             }
             out.push(r);
         }

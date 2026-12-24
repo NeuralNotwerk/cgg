@@ -578,10 +578,11 @@ impl MemberReach {
         }
         // A definition nested in the calling one is in its lexical scope,
         // whatever its qualified name says.
-        if callers
-            .iter()
-            .any(|c| c.start_byte <= d.start_byte && d.end_byte <= c.end_byte)
-        {
+        if callers.iter().any(|c| {
+            c.start_byte <= d.start_byte
+                && d.end_byte <= c.end_byte
+                && !c.is_object_initializer()
+        }) {
             return true;
         }
         // Scala, Elixir and Fortran record a member as a function with an
@@ -834,12 +835,14 @@ impl Nesting {
                 .then(a.cmp(&b))
         });
         // `innermost` must never return the module scope either — a
-        // caller of last resort is not a lexical container.
+        // caller of last resort is not a lexical container. Nor is what
+        // an object runs the function its members are declared in.
         by_start.retain(|&i| {
-            !defs[i]
-                .attributes
-                .iter()
-                .any(|a| a == cgg_core::MODULE_SCOPE_ATTR)
+            !defs[i].is_object_initializer()
+                && !defs[i]
+                    .attributes
+                    .iter()
+                    .any(|a| a == cgg_core::MODULE_SCOPE_ATTR)
         });
         let mut parent = vec![None; defs.len()];
         let mut open: Vec<usize> = Vec::new();
