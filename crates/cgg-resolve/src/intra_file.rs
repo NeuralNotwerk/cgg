@@ -943,6 +943,10 @@ pub(crate) fn lexically_scoped(language: &str) -> bool {
             | "nix"
             | "starlark"
             | "r"
+            // A function declared in another is gone when that one returns;
+            // what it calls meanwhile still sees it, so one out of scope is
+            // a guess, not refused.
+            | "powershell"
             // Only its `letfn` local functions nest (WS37).
             | "clojure"
     )
@@ -1767,6 +1771,14 @@ pub fn link_file_in(
             .collect();
         if php_namespaces && !rref.value_ref && !rref.receiver_hint.starts_with('$') {
             candidates.clear();
+        }
+        // PowerShell: `$x.M()` runs a method of a class, never a function,
+        // whatever `$x` is.
+        if facts.language == "powershell"
+            && !rref.value_ref
+            && (rref.dot_call || !rref.receiver_hint.is_empty())
+        {
+            candidates.retain(|(_, d)| d.variant != DefVariant::FreeFunction);
         }
 
         // C#: a receiver that names a type of this file means it only when

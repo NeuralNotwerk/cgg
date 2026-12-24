@@ -1209,6 +1209,22 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         }
         cgg_lang::plugins::apex::settle_case(&mut apex_facts);
     }
+    // PowerShell names ignore case, and a module-qualified call or a typed
+    // receiver is read by the modules and classes of the tree.
+    {
+        let mut ps_facts: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && let Some(facts) = fr.facts.as_mut()
+                && facts.language == "powershell"
+            {
+                ps_facts.push(facts);
+            }
+        }
+        if !ps_facts.is_empty() {
+            cgg_lang::plugins::powershell::settle(&mut ps_facts);
+        }
+    }
     // The `dune` file above an OCaml file says which modules it sees.
     {
         let mut ocaml_facts: Vec<&mut FileFacts> = Vec::new();

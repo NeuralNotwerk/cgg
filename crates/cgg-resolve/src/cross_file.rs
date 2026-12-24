@@ -5508,6 +5508,25 @@ pub fn resolve(
                 } else {
                     resolved
                 };
+                // PowerShell: `$x.M()` runs a method, never a function.
+                let resolved = if lang == "powershell"
+                    && !r.value_ref
+                    && (r.dot_call || !r.receiver_hint.is_empty())
+                {
+                    resolved
+                        .map(|mut cids| {
+                            cids.retain(|c| {
+                                graph
+                                    .callables
+                                    .get(c)
+                                    .is_none_or(|n| n.kind != CallableKind::Function)
+                            });
+                            cids
+                        })
+                        .filter(|cids| !cids.is_empty())
+                } else {
+                    resolved
+                };
                 let resolved = if r.receiver_hint.is_empty()
                     && matches!(
                         lang.as_str(),
