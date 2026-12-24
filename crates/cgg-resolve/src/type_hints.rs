@@ -8374,7 +8374,8 @@ fn lookup_local_type_where<'a>(
 /// stopped resolving). Its own parameters are read first where they
 /// matter ([`innermost_minted`]). An object's initializer
 /// ([`DefRecord::is_object_initializer`]) is no function either: its
-/// values are the file's.
+/// values are the file's. A Scala one reads the object's fields, which the
+/// plugin records for it as for a method.
 pub(crate) fn enclosing_def<'f>(
     facts: &'f FileFacts,
     spans: &SpanIndex,
@@ -8382,7 +8383,8 @@ pub(crate) fn enclosing_def<'f>(
 ) -> Option<&'f DefRecord> {
     spans
         .enclosing_filtered(&facts.definitions, byte, &|d| {
-            !d.is_minted_closure() && !d.is_object_initializer()
+            !d.is_minted_closure()
+                && (facts.language == "scala" || !d.is_object_initializer())
         })
         .map(|i| &facts.definitions[i])
 }

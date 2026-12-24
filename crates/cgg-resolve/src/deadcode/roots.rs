@@ -140,6 +140,7 @@ const LIFECYCLE: &[(&str, &[&str])] = &[
     // `run`, `call` and the Android callbacks: `CONTRACT_LIFECYCLE`.
     // `<clinit>`: what an `object` runs when it is first used.
     ("kotlin", &["<clinit>", "main"]),
+    ("scala", &["<clinit>"]),
     (
         "csharp",
         &[
@@ -1455,6 +1456,12 @@ pub(crate) fn discover_with(
                 .signature_hint
                 .split_whitespace()
                 .any(|w| w == "static");
+        // The body of a Scala class or trait written without a parameter
+        // list runs whenever a class below it is built, which the source
+        // shows only as `extends Base`, or a test runner builds a suite.
+        let class_body = lang == "scala"
+            && node.kind == CallableKind::Constructor
+            && !scala_takes_parameters(&node.signature_hint, &node.simple_name);
         // The garbage collector runs a finalizer (`~Type()`).
         let finalizer = lang == "csharp" && node.kind == CallableKind::Destructor;
         // A JSP page's body (`cgg_lang::jsp`): the servlet container runs
@@ -1497,6 +1504,7 @@ pub(crate) fn discover_with(
             || contract
             || jinja_template
             || static_ctor
+            || class_body
             || finalizer
             || jsp_page
             || razor_view
@@ -1902,6 +1910,29 @@ fn outside_contract_members(
             seen,
         );
     }
+}
+
+/// Whether the Scala class `name` is declared with a parameter list
+/// (`class Box[T] private (x: Int) extends Base(x)`), read off its header.
+fn scala_takes_parameters(header: &str, name: &str) -> bool {
+    let Some(at) = header
+        .match_indices(name)
+        .find(|(i, _)| header[..*i].ends_with([' ', '\n']))
+        .map(|(i, _)| i + name.len())
+    else {
+        return false;
+    };
+    let mut depth = 0usize;
+    for (i, c) in header[at..].char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            '(' if depth == 0 => return true,
+            _ if depth == 0 && header[at + i..].starts_with("extends") => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Whether a callable carrying a [`CONTRACT_LIFECYCLE`] name sits where

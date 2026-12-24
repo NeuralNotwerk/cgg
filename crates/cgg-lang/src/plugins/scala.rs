@@ -43,6 +43,7 @@ impl LanguagePlugin for ScalaPlugin {
             scope: Vec::new(),
             package: String::new(),
             value_fields: Vec::new(),
+            last_call: None,
         };
         w.walk(tree.root_node());
         // A case class's `copy`/`apply`/…: call targets the source never
@@ -82,6 +83,9 @@ struct ScalaWalker<'a> {
     /// Members with no written type and what their value makes them: class
     /// path, name, type (`super::field_value_type`).
     value_fields: Vec<(String, String, String)>,
+    /// The last call the innermost method, class or object being walked
+    /// makes outside the declarations nested in it.
+    last_call: Option<u32>,
 }
 
 impl<'a> ScalaWalker<'a> {
@@ -129,6 +133,22 @@ impl<'a> ScalaWalker<'a> {
     }
 
     fn walk(&mut self, node: Node) {
+        if matches!(
+            node.kind(),
+            "function_definition"
+                | "class_definition"
+                | "object_definition"
+                | "trait_definition"
+        ) {
+            let outer = self.last_call.take();
+            self.walk_node(node);
+            self.last_call = outer;
+        } else {
+            self.walk_node(node);
+        }
+    }
+
+    fn walk_node(&mut self, node: Node) {
         crate::closure_types::record("scala", node, self.source, self.facts);
         match node.kind() {
             "package_clause" => {
@@ -227,6 +247,7 @@ impl<'a> ScalaWalker<'a> {
                         self.record_primary_constructor(node);
                     }
                     self.walk_children(node);
+                    self.record_body_code(node, first_def);
                     self.record_member_fields(node, first_def, first_field);
                     self.bases.pop();
                     self.scope.pop();
@@ -616,6 +637,7 @@ impl<'a> ScalaWalker<'a> {
     }
 
     fn record_call(&mut self, node: Node) {
+        self.last_call = self.last_call.max(Some(node.start_byte() as u32));
         let Some(mut function) = node.child_by_field_name("function") else {
             return;
         };
@@ -754,11 +776,54 @@ impl<'a> ScalaWalker<'a> {
         });
     }
 
+    /// The code a type's body runs, its member values and statements: an
+    /// object's `<clinit>`, as the JVM and the Kotlin plugin name it, and a
+    /// class's or trait's constructor. Either spans the whole type, and is
+    /// recorded only where that code makes a call; the constructor of a
+    /// class with a parameter list is there already, spanning its header.
+    fn record_body_code(&mut self, node: Node, first_def: usize) {
+        let body = node
+            .child_by_field_name("body")
+            .map_or(node.end_byte(), |b| b.start_byte());
+        let Some(last_call) = self.last_call else {
+            return;
+        };
+        let end = (node.end_byte() as u32, (node.end_position().row as u32) + 1);
+        if node.child_by_field_name("class_parameters").is_some()
+            && let Some(d) = self.facts.definitions.get_mut(first_def)
+        {
+            if last_call >= body as u32 {
+                (d.end_byte, d.end_line) = end;
+            }
+            return;
+        }
+        let name = match (node.kind(), self.scope.last()) {
+            ("object_definition", _) => cgg_core::STATIC_INITIALIZER_NAME.to_string(),
+            (_, Some(class)) => class.clone(),
+            _ => return,
+        };
+        let header = std::str::from_utf8(&self.source[node.start_byte()..body]);
+        self.facts.definitions.push(DefRecord {
+            base_types: self.bases.last().cloned().unwrap_or_default(),
+            qualified_name: self.qn(&name),
+            simple_name: name,
+            variant: DefVariant::Constructor,
+            start_line: (node.start_position().row as u32) + 1,
+            end_line: end.1,
+            start_byte: node.start_byte() as u32,
+            end_byte: end.0,
+            signature_hint: super::extract_signature(header.unwrap_or("")),
+            attributes: super::attrs::collect_with_preceding(node, self.source),
+            ..Default::default()
+        });
+    }
+
     /// `new Box(1)` / `new Box[Int]()` / `new Base(3) { … }`: a call of
     /// the constructed type's constructor, named after the type and looked
     /// up on it as a construction receiver is. An anonymous class body
     /// runs its base's constructor first.
     fn record_construction(&mut self, node: Node) {
+        self.last_call = self.last_call.max(Some(node.start_byte() as u32));
         let mut c = node.walk();
         let Some(ty) = node.named_children(&mut c).find(|c| {
             matches!(
