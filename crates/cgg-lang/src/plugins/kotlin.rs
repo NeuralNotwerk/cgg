@@ -56,6 +56,7 @@ impl LanguagePlugin for KotlinPlugin {
             implicit: Vec::new(),
             in_lambda: false,
             initializer_calls: false,
+            exprs: super::kotlin_values::Reader::new(source),
         };
         w.walk(tree.root_node());
         w.record_file_class(tree.root_node());
@@ -93,6 +94,8 @@ struct KtWalker<'a, 'c> {
     /// declaration nested in one (a local `fun`, a class, an object
     /// expression) starts a scope of its own.
     implicit: Vec<String>,
+    /// What the calls and values are read with (`kotlin_values`).
+    exprs: super::kotlin_values::Reader<'a>,
 }
 
 impl<'a> KtWalker<'a, '_> {
@@ -202,15 +205,15 @@ impl<'a> KtWalker<'a, '_> {
             | "enum_entry"
             | "property_declaration" => {
                 let owner = self.scope.join(".");
-                super::kotlin_values::values(node, self.source, &owner, &mut k.values);
+                super::kotlin_values::values(node, &self.exprs, &owner, &mut k.values);
             }
             "check_expression" | "as_expression" | "type_test" => {
-                if let Some(e) = super::kotlin_values::narrowed(node, self.source) {
+                if let Some(e) = super::kotlin_values::narrowed(node, &self.exprs) {
                     k.narrowed.push((node.start_byte() as u32, e));
                 }
             }
             "call_expression" => {
-                super::kotlin_values::lambdas(node, self.source, &mut k.lambdas);
+                super::kotlin_values::lambdas(node, &self.exprs, &mut k.lambdas);
             }
             "function_declaration" => {
                 let mut c = node.walk();
@@ -219,9 +222,10 @@ impl<'a> KtWalker<'a, '_> {
                     .take_while(|c| c.kind() != ":")
                     .find(|c| c.kind() == "function_body");
                 if let Some(body) = body {
-                    let e = super::kotlin_values::body(body, self.source);
+                    let e = super::kotlin_values::body(body, &self.exprs);
                     if e != cgg_core::kotlin::KtExpr::Unknown {
-                        k.bodies.push((node.start_byte() as u32, e));
+                        let at = body.start_byte() as u32;
+                        k.bodies.push((node.start_byte() as u32, at, e));
                     }
                 }
             }
@@ -865,7 +869,7 @@ impl<'a> KtWalker<'a, '_> {
                 Some(_) => call_labels(node, self.source),
                 None => Vec::new(),
             },
-            kotlin: super::kotlin_values::site(node, self.source),
+            kotlin: super::kotlin_values::site(node, &self.exprs),
             ..Default::default()
         });
         // A registration call (Ktor's `get("/x") { … }`, `onCallReceive
@@ -1165,12 +1169,12 @@ impl<'a> KtWalker<'a, '_> {
         };
         let context = format!("{}{value}", cgg_core::OPERATOR_USE_CONTEXT);
         let site = cgg_core::kotlin::KtSite {
-            receiver: super::kotlin_values::expr(recv, self.source),
+            receiver: super::kotlin_values::expr(recv, &self.exprs),
             args: arg
                 .iter()
                 .map(|a| cgg_core::kotlin::KtArg {
                     label: String::new(),
-                    value: super::kotlin_values::expr(*a, self.source),
+                    value: super::kotlin_values::expr(*a, &self.exprs),
                 })
                 .collect(),
             ..Default::default()

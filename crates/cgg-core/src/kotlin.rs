@@ -3,6 +3,8 @@
 //! values a file declares, the expressions they are given, and the lambdas
 //! it passes. In-memory only.
 
+use std::sync::Arc;
+
 /// An expression, as far as its type can be read from declarations.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum KtExpr {
@@ -16,8 +18,8 @@ pub enum KtExpr {
     Typed(String),
     /// A lambda, anonymous function or callable reference.
     Lambda,
-    Member(Box<KtExpr>, String),
-    Call(Box<KtCall>),
+    Member(Arc<KtExpr>, String),
+    Call(Arc<KtCall>),
     /// `a ?: b`, `if (c) a else b`: one of them.
     OneOf(Vec<KtExpr>),
 }
@@ -103,7 +105,7 @@ pub struct KtLambda {
     pub start: u32,
     pub end: u32,
     /// The call it is passed to.
-    pub call: KtCall,
+    pub call: Arc<KtCall>,
     /// Which of the call's arguments it is.
     pub slot: u32,
     /// It is written after the parentheses: the last parameter's.
@@ -115,8 +117,8 @@ pub struct KtLambda {
 pub struct KtFacts {
     pub values: Vec<KtValue>,
     /// By start byte, the expression a function without a written return
-    /// type is (`fun f() = g()`).
-    pub bodies: Vec<(u32, KtExpr)>,
+    /// type is (`fun f() = g()`), and where its body starts.
+    pub bodies: Vec<(u32, u32, KtExpr)>,
     pub lambdas: Vec<KtLambda>,
     /// The values a check or cast narrows (`x is T`, `x as T`), by where
     /// it is written, in order.

@@ -15,6 +15,7 @@
 //! is known to be outside only when nothing passed to it could be of the
 //! tree.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -58,9 +59,13 @@ struct FileScopes {
     values: HashMap<String, Vec<usize>>,
     lambdas: Vec<usize>,
     bodies: HashMap<u32, usize>,
+    /// The functions declared in another's body, by name: where each is
+    /// visible, and its definition.
+    local_functions: HashMap<String, Vec<(u32, u32, usize)>>,
 }
 
-struct Types<'a> {
+/// What the tree declares, for every file's readings.
+struct Declared<'a> {
     facts: &'a [FileFacts],
     names: &'a KotlinNames,
     scopes: Vec<OnceLock<FileScopes>>,
@@ -77,6 +82,31 @@ struct Types<'a> {
     extension_properties: HashSet<&'a str>,
     /// Names a scope declares more than one function of.
     overloaded: HashSet<&'a str>,
+}
+
+/// What a reading was of: a call written in the source, by address, or the
+/// type of a value or of what a function returns.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Read {
+    Call(usize),
+    Value(At),
+    Returned(At),
+}
+
+/// One file's readings. The calls of a chain share its links, and many
+/// sites one declaration, so each is read once.
+struct Types<'a, 'd> {
+    declared: &'d Declared<'a>,
+    /// With how many declarations it could follow.
+    read: RefCell<HashMap<Read, (u32, Option<Val>)>>,
+}
+
+impl<'a> std::ops::Deref for Types<'a, '_> {
+    type Target = Declared<'a>;
+
+    fn deref(&self) -> &Declared<'a> {
+        self.declared
+    }
 }
 
 /// Where an expression is written.
@@ -115,9 +145,9 @@ fn is_type_name(name: &str) -> bool {
         .is_some_and(|n| n.starts_with(char::is_uppercase))
 }
 
-impl<'a> Types<'a> {
+impl<'a> Declared<'a> {
     fn build(facts: &'a [FileFacts], names: &'a KotlinNames) -> Self {
-        let mut t = Types {
+        let mut t = Declared {
             facts,
             names,
             scopes: facts.iter().map(|_| OnceLock::new()).collect(),
@@ -194,6 +224,26 @@ impl<'a> Types<'a> {
         }
         t
     }
+}
+
+impl<'a> Types<'a, '_> {
+    /// `read`, once for each `of`. One that failed is tried again with more
+    /// `depth`.
+    fn once(
+        &self,
+        of: Read,
+        depth: u32,
+        read: impl FnOnce() -> Option<Val>,
+    ) -> Option<Val> {
+        if let Some((had, v)) = self.read.borrow().get(&of)
+            && (v.is_some() || *had >= depth)
+        {
+            return v.clone();
+        }
+        let v = read();
+        self.read.borrow_mut().insert(of, (depth, v.clone()));
+        v
+    }
 
     fn scopes(&self, file: usize) -> &FileScopes {
         self.scopes[file].get_or_init(|| {
@@ -204,7 +254,16 @@ impl<'a> Types<'a> {
                 values: HashMap::new(),
                 lambdas: Vec::new(),
                 bodies: HashMap::new(),
+                local_functions: HashMap::new(),
             };
+            for (i, d) in f.definitions.iter().enumerate() {
+                if let Some(&(start, end)) = f.local_functions.get(&d.start_byte) {
+                    s.local_functions
+                        .entry(d.simple_name.clone())
+                        .or_default()
+                        .push((start, end, i));
+                }
+            }
             if let Some(k) = &f.kotlin {
                 for (i, v) in k.values.iter().enumerate() {
                     s.values.entry(v.name.clone()).or_default().push(i);
@@ -215,7 +274,7 @@ impl<'a> Types<'a> {
                     .bodies
                     .iter()
                     .enumerate()
-                    .map(|(i, (at, _))| (*at, i))
+                    .map(|(i, (at, ..))| (*at, i))
                     .collect();
             }
             s
@@ -340,7 +399,10 @@ impl<'a> Types<'a> {
                 let v = self.eval(at, base)?;
                 self.property(&v, n, at.file, at.depth)
             }
-            KtExpr::Call(c) => self.call(at, c),
+            KtExpr::Call(c) => {
+                let of = Read::Call(std::sync::Arc::as_ptr(c) as usize);
+                self.once(of, at.depth, || self.call(at, c))
+            }
             KtExpr::OneOf(es) => {
                 let mut it = es.iter().map(|e| self.eval(at, e));
                 let first = it.next()??;
@@ -435,6 +497,10 @@ impl<'a> Types<'a> {
     }
 
     fn value_type(&self, at: At, depth: u32) -> Option<Val> {
+        self.once(Read::Value(at), depth, || self.read_value(at, depth))
+    }
+
+    fn read_value(&self, at: At, depth: u32) -> Option<Val> {
         let v = self.value(at);
         let p = self.place(at.0, v.start, &v.owner, depth);
         if v.ty.is_empty() {
@@ -617,6 +683,10 @@ impl<'a> Types<'a> {
 
     /// What `m` returns: the type it writes, or its body's.
     fn returned(&self, m: At, depth: u32) -> Option<Val> {
+        self.once(Read::Returned(m), depth, || self.read_returned(m, depth))
+    }
+
+    fn read_returned(&self, m: At, depth: u32) -> Option<Val> {
         let d = self.def(m);
         let f = &self.facts[m.0];
         let around = self.names.class_above(&d.qualified_name).unwrap_or("");
@@ -634,10 +704,8 @@ impl<'a> Types<'a> {
             return self.written(m.0, around, sig, ret);
         }
         let body = *self.scopes(m.0).bodies.get(&d.start_byte)?;
-        let (_, e) = f.kotlin.as_ref()?.bodies.get(body)?;
-        // Past the parameters, which are in scope there.
-        let site = d.end_byte.saturating_sub(1);
-        let at = self.place(m.0, site, "", depth);
+        let (_, site, e) = f.kotlin.as_ref()?.bodies.get(body)?;
+        let at = self.place(m.0, *site, "", depth);
         // `fun port(n: Int) = apply { port = n }` hands back the instance.
         if let KtExpr::Call(c) = e
             && let KtExpr::Name(name) = &c.callee
@@ -748,19 +816,15 @@ impl<'a> Types<'a> {
     }
 
     fn bare_callees(&self, at: Place<'_>, f: &str, c: &KtCall) -> Vec<At> {
-        let facts = &self.facts[at.file];
         // A function local to the one around.
-        let local: Vec<At> = facts
+        let local: Vec<At> = self
+            .scopes(at.file)
             .local_functions
-            .iter()
-            .filter(|(_, (s, e))| *s <= at.site && at.site < *e)
-            .filter_map(|(start, _)| {
-                let i = facts
-                    .definitions
-                    .iter()
-                    .position(|d| d.start_byte == *start && d.simple_name == f)?;
-                Some((at.file, i))
-            })
+            .get(f)
+            .into_iter()
+            .flatten()
+            .filter(|(s, e, _)| *s <= at.site && at.site < *e)
+            .map(|&(.., i)| (at.file, i))
             .collect();
         if !local.is_empty() {
             return local;
@@ -1088,12 +1152,18 @@ pub fn settle(all_facts: &mut [FileFacts]) {
         return;
     }
     let names = KotlinNames::build(all_facts);
-    let types = Types::build(all_facts, &names);
+    let declared = Declared::build(all_facts, &names);
     let found: Vec<Vec<(usize, Found)>> = (0..all_facts.len())
         .into_par_iter()
-        .map(|fi| types.of_file(fi))
+        .map(|fi| {
+            let types = Types {
+                declared: &declared,
+                read: RefCell::default(),
+            };
+            types.of_file(fi)
+        })
         .collect();
-    drop(types);
+    drop(declared);
     for (f, found) in all_facts.iter_mut().zip(found) {
         for (i, what) in found {
             let r = &mut f.references[i];
@@ -1127,7 +1197,7 @@ pub fn settle(all_facts: &mut [FileFacts]) {
     }
 }
 
-impl Types<'_> {
+impl Types<'_, '_> {
     fn of_file(&self, fi: usize) -> Vec<(usize, Found)> {
         let f = &self.facts[fi];
         if f.kotlin.is_none() {
@@ -1202,7 +1272,7 @@ impl Types<'_> {
             callee: if bare {
                 KtExpr::Name(name)
             } else {
-                KtExpr::Member(Box::new(site.receiver.clone()), name)
+                KtExpr::Member(std::sync::Arc::new(site.receiver.clone()), name)
             },
             args: site.args.clone(),
             open: r.arity.is_none(),
