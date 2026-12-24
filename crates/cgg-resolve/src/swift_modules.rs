@@ -134,6 +134,46 @@ pub(crate) fn outside_base(language: &str, written: &str) -> bool {
     language == "swift" && written.contains('.')
 }
 
+/// The Swift types all of whose members the tree shows, by last segment: a
+/// call through a value of one reaches its own members and no other type's.
+/// The bases of each are such types or [`INERT_BASES`].
+pub fn settled_types(facts: &[FileFacts]) -> HashSet<String> {
+    let mut bases: HashMap<&str, Vec<&str>> = HashMap::new();
+    for f in facts.iter().filter(is_swift) {
+        for v in view_refs(f, TYPE_KIND).filter(|v| v.detail != "extension") {
+            bases.entry(last(&v.name)).or_default();
+        }
+    }
+    for f in facts.iter().filter(is_swift) {
+        for a in &f.type_aliases {
+            bases.remove(last(&a.name));
+        }
+        for v in view_refs(f, cgg_lang::plugins::CLASS_BASES_KIND) {
+            if let Some(of) = bases.get_mut(last(&v.name)) {
+                of.extend(v.detail.lines());
+            }
+        }
+    }
+    // What each open type opens, from the bases the tree does not show.
+    let mut derived: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut open: Vec<&str> = Vec::new();
+    for (ty, of) in &bases {
+        for b in of {
+            if bases.contains_key(b) {
+                derived.entry(b).or_default().push(ty);
+            } else if !INERT_BASES.contains(b) {
+                open.push(ty);
+            }
+        }
+    }
+    while let Some(ty) = open.pop() {
+        if bases.remove(ty).is_some() {
+            open.extend(derived.get(ty).into_iter().flatten());
+        }
+    }
+    bases.into_keys().map(str::to_string).collect()
+}
+
 /// What the innermost type around `caller` declaring a `typealias` of `name`
 /// says it is.
 pub(crate) fn alias_around<'a>(
@@ -203,6 +243,9 @@ pub(crate) struct SwiftModules {
     types: HashMap<String, bool>,
     /// `typealias G = F`: `G`, by its full path, to what it names.
     aliases: HashMap<String, String>,
+    /// The methods of each `extension [Item]` and `extension [Key: Item]`, by
+    /// `Array` or `Dictionary` and name.
+    sugared: HashMap<(&'static str, String), Vec<CallableId>>,
 }
 
 impl SwiftModules {
@@ -215,8 +258,21 @@ impl SwiftModules {
         out.aliases = crate::type_hints::swift_type_alias_index(facts);
         let mut by_start: HashMap<(FileId, u32), CallableId> = HashMap::new();
         for n in graph.callables.values() {
-            if n.language == "swift" && !n.synthetic && n.kind == CallableKind::Function {
+            if n.language != "swift" || n.synthetic {
+                continue;
+            }
+            if n.kind == CallableKind::Function {
                 by_start.insert((n.file, n.start_byte), n.id);
+            }
+            if n.qualified_name.starts_with('[')
+                && let Some(owner) = n.qualified_name.strip_suffix(&n.simple_name)
+                && let Some(ty) =
+                    crate::type_hints::swift_literal_type(owner.trim_end_matches('.'))
+            {
+                out.sugared
+                    .entry((ty, n.simple_name.clone()))
+                    .or_default()
+                    .push(n.id);
             }
         }
         for f in facts.iter().filter(is_swift) {
@@ -380,6 +436,29 @@ impl SwiftModules {
             .and_then(|c| alias_around(&self.aliases, name, c))
             .or_else(|| self.aliases.get(name))
             .map(|ty| last(ty))
+    }
+
+    /// The methods `name` the tree gives some arrays or dictionaries.
+    pub(crate) fn sugared(&self, ty: &str, name: &str) -> &[CallableId] {
+        let ty = match ty {
+            "Array" => "Array",
+            "Dictionary" => "Dictionary",
+            _ => return &[],
+        };
+        let of = self.sugared.get(&(ty, name.to_string()));
+        of.map_or(&[], Vec::as_slice)
+    }
+
+    /// The standard protocols of the standard type `ty`, unless the tree
+    /// declares a type of the name.
+    pub(crate) fn std_conformances(
+        &self,
+        ty: &str,
+    ) -> Option<&'static [&'static str]> {
+        if self.types.contains_key(ty) {
+            return None;
+        }
+        cgg_core::stdlib::swift_conformances(ty)
     }
 
     /// The members among `ids` that a call in `file` can name: not another

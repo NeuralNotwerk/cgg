@@ -14222,6 +14222,37 @@ fn try_resolve_ref(
         return None;
     }
 
+    // Swift `s.words()` on a `String`, which an `extension Collection` or
+    // another of the type's protocols declares: the type being outside the
+    // tree does not make the method so.
+    if lang == "swift"
+        && !r.value_ref
+        && let Some(protocols) = swift.std_conformances(&r.receiver_hint)
+    {
+        let declared = |owner: &str| {
+            by_owner_method.get(&(
+                lang.to_string(),
+                owner.to_string(),
+                r.name.clone(),
+            ))
+        };
+        let own = declared(&r.receiver_hint);
+        // `extension [Item]`: of some arrays only, and which this one is of
+        // is not read.
+        let some = swift.sugared(&r.receiver_hint, &r.name);
+        let lent = protocols.iter().filter_map(|p| declared(p));
+        let ids: Vec<CallableId> = if some.is_empty() && own.is_some() {
+            Vec::new()
+        } else {
+            let own = own.into_iter().flatten();
+            own.chain(some).chain(lent.flatten()).copied().collect()
+        };
+        if !ids.is_empty() {
+            *by_name = true;
+            return Some(ids);
+        }
+    }
+
     // Step 0: a call written through a dependency — a module, package,
     // namespace or class the file imports from outside the tree, or a
     // bare name imported from one (`external_out` says which). Every step below would match it by

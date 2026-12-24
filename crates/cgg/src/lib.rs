@@ -1508,6 +1508,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .with_member_bases(class_bases.clone())
         .with_extension_members(cgg_resolve::member_types::extension_members(&all_facts))
         .with_groovy_scripts(cgg_resolve::type_hints::groovy_script_functions(&all_facts))
+        .with_swift_settled(cgg_resolve::swift_modules::settled_types(&all_facts))
         .with_rust_methods(cgg_resolve::type_hints::rust_method_index(&all_facts))
         .with_outside_types({
             let _s = cgg_core::profile::span("resolve::outside-types");

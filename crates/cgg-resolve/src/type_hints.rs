@@ -66,6 +66,8 @@ pub struct ReturnTypeIndex<'a> {
     /// `(script, function)` for the functions a Groovy script file declares
     /// ([`groovy_script_functions`]).
     groovy_scripts: std::collections::HashSet<(String, String)>,
+    /// [`crate::swift_modules::settled_types`].
+    swift_settled: std::collections::HashSet<String>,
     /// The member names of [`Self::member_owners`], by language, for the
     /// languages [`crate::member_types::typed_by_value`] names.
     member_names: HashMap<String, std::collections::HashSet<String>>,
@@ -299,6 +301,22 @@ impl<'a> ReturnTypeIndex<'a> {
             && !self.field_type_known(language, ty, member)
     }
 
+    /// With the run's Swift types whose members the tree shows.
+    pub fn with_swift_settled(mut self, idx: std::collections::HashSet<String>) -> Self {
+        self.swift_settled = idx;
+        self
+    }
+
+    /// Whether a value of the Swift type `ty` has the members the tree
+    /// shows and no other: a call through it reaches no other type's.
+    fn swift_settled(&self, language: &str, ty: &str) -> bool {
+        language == "swift"
+            && (self
+                .swift_settled
+                .contains(ty.rsplit('.').next().unwrap_or(ty))
+                || cgg_core::stdlib::swift_conformances(ty).is_some())
+    }
+
     /// With the run's Groovy script functions ([`groovy_script_functions`]).
     pub fn with_groovy_scripts(
         mut self,
@@ -413,6 +431,7 @@ impl<'a> ReturnTypeIndex<'a> {
             member_bases: Default::default(),
             base_names: Default::default(),
             groovy_scripts: Default::default(),
+            swift_settled: Default::default(),
             rust_methods: Default::default(),
             outside: Default::default(),
         }
@@ -2875,6 +2894,7 @@ fn propagate_file_types(
                 && (!js || return_types.ts_classes.field_call_typable(ty, &rref.name))
                 && (member_prefix.is_none()
                     || return_types.field_type_known(&facts.language, ty, &rref.name)
+                    || return_types.swift_settled(&facts.language, ty)
                     || return_types.field_type_outside(
                         facts.file,
                         &facts.language,
@@ -3198,6 +3218,7 @@ fn propagate_file_types(
                     read(format!("{p}{rh}"))
                         .filter(|ty| {
                             return_types.field_type_known(&facts.language, ty, &rref.name)
+                                || return_types.swift_settled(&facts.language, ty)
                                 || outside(ty)
                         })
                         .or_else(|| {
@@ -6750,15 +6771,40 @@ fn parse_colon_param<'a>(lang: &str, param: &'a str) -> Option<(&'a str, &'a str
         .trim();
     // Take just the type identifier (before any <, [, etc.)
     let ty = cgg_core::js_array_type(lang, ty)
+        .or_else(|| swift_literal_type(ty).filter(|_| lang == "swift"))
         .unwrap_or_else(|| ty.split(['<', '[', ',', ')']).next().unwrap_or(ty).trim());
     if name.is_empty() || ty.is_empty() {
         return None;
     }
-    // Skip primitive types; Kotlin declares extensions on them.
-    if is_primitive(ty) && lang != "kotlin" {
+    // Skip primitive types; Kotlin and Swift declare extensions on them.
+    if is_primitive(ty) && !matches!(lang, "kotlin" | "swift") {
         return None;
     }
     Some((name, ty))
+}
+
+/// The type a Swift `[Int]` or `[String: Int]` is short for.
+pub(crate) fn swift_literal_type(ty: &str) -> Option<&'static str> {
+    let of = ty.strip_prefix('[')?;
+    let mut depth = 0i32;
+    for (i, c) in of.char_indices() {
+        match c {
+            '[' | '(' | '<' => depth += 1,
+            ']' if depth == 0 => {
+                // `[Int].Element`
+                return of[i + 1..]
+                    .trim_start_matches(['?', '!'])
+                    .trim()
+                    .is_empty()
+                    .then_some("Array");
+            }
+            ']' | ')' => depth -= 1,
+            '>' if !of[..i].ends_with('-') => depth -= 1,
+            ':' if depth == 0 => return Some("Dictionary"),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// `s` up to a top-level `=` that starts a default value — not one of
