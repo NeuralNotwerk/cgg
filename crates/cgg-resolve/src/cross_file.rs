@@ -5044,12 +5044,25 @@ pub fn resolve(
                                 &r.name,
                                 caller_qn,
                                 &by_owner_method,
+                                facts.file,
                                 cids,
                             )
                         } else {
                             Some(cids)
                         }
                     });
+                // Scala: never an extension for a type the receiver's is
+                // no kind of.
+                let resolved = resolved.and_then(|mut cids| {
+                    if lang == "scala"
+                        && !r.weak_receiver_type
+                        && !heads.locals.shadows_receiver_head(r)
+                        && let Some(on) = libix.scala_extensions_for(facts.file, r)
+                    {
+                        cids.retain(|c| !on.refused.contains(c));
+                    }
+                    (!cids.is_empty()).then_some(cids)
+                });
                 // JVM: a member of a class another language declares is no
                 // same-language class's of its name (`jvm_calls` binds it).
                 let resolved = match (&jvm_scope, resolved) {
@@ -6808,6 +6821,7 @@ pub fn resolve(
             &bases_by_owner,
             &derived_by_any_base,
             &phpix,
+            &libix,
         );
         let mut doubted: std::collections::HashSet<(CallableId, CallableId, u32)> =
             doubts.iter().map(|d| d.key).collect();
@@ -7171,6 +7185,7 @@ fn self_call_doubts<'e>(
     bases_by_owner: &HashMap<(String, String), Vec<String>>,
     derived_by_base: &HashMap<(String, String), Vec<String>>,
     phpix: &crate::libscope::PhpIndex,
+    libix: &crate::libscope::LibIndex<'_>,
 ) -> Vec<SelfCallDoubt> {
     // `true` for a bare site, whose callee must be a member the calling
     // class declares or inherits.
@@ -7303,8 +7318,17 @@ fn self_call_doubts<'e>(
             continue;
         }
         let ambiguous = inherited
-            && lang != "php"
-            && !one_declaring_ancestor(lang, own, name, by_owner_method, bases_by_owner);
+            && match lang {
+                "php" => false,
+                "scala" => !libix.scala_one_inherited(src.file, e.site_byte, name),
+                _ => !one_declaring_ancestor(
+                    lang,
+                    own,
+                    name,
+                    by_owner_method,
+                    bases_by_owner,
+                ),
+            };
         if (!overrides.is_empty() || ambiguous)
             && seen.insert((e.src, e.dst, e.site_byte))
         {
@@ -9805,6 +9829,7 @@ fn without_own_class(
     method: &str,
     caller_qn: Option<&str>,
     by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    caller_file: FileId,
     cids: Vec<CallableId>,
 ) -> Option<Vec<CallableId>> {
     // Compare the full owner path, not the bare name. QL's explicit
@@ -9819,9 +9844,15 @@ fn without_own_class(
     if lang != "ql" {
         // Released behaviour: a bare owner name. Only QL needs the full
         // path, for `class C extends Impl::C`.
+        // A Scala class is written in one file: a namesake in another is a
+        // base (`class Writer extends streaming.Writer`).
+        let elsewhere = |c: &CallableId| {
+            let file = graph.callables.get(c).map(|n| n.file);
+            lang == "scala" && file != Some(caller_file)
+        };
         let kept: Vec<CallableId> = cids
             .into_iter()
-            .filter(|c| !mine.is_some_and(|m| m.contains(c)))
+            .filter(|c| !mine.is_some_and(|m| m.contains(c)) || elsewhere(c))
             .collect();
         return if kept.is_empty() { None } else { Some(kept) };
     }
@@ -13967,6 +13998,15 @@ fn try_resolve_ref(
                 return Some(set);
             }
         }
+        // Scala: likewise; a base's companion object is no base.
+        if lang == "scala"
+            && let Some(crate::modules::Scoped::Bound { cids, certain }) =
+                libix.resolve_scala_super(caller_file, r)
+        {
+            *module_certain = certain
+                && (cids.len() == 1 || one_method(graph, &cids, fanout_cap.max(1)));
+            return Some(cids);
+        }
         // C#: the bases by path; one that could not be told leaves the
         // chain by bare name below.
         if lang == "csharp"
@@ -14742,6 +14782,17 @@ fn try_resolve_ref(
     // Scala: `Util.f()` through `import p.Util` is `p.Util`'s `f` — Scala
     // qualified names carry no package, so the by-name and owner lookups
     // below cannot tell it from a same-named `q.Util`.
+    if lang == "scala"
+        && !r.receiver_hint.is_empty()
+        && !heads.locals.shadows_receiver_head(r)
+        && let Some(on) = libix.scala_extensions_for(caller_file, r)
+        && !on.taken.is_empty()
+    {
+        // `d.show()` with `d: Db`, by an extension for `Db`: the type
+        // declares no `show` itself. Whether the extension is imported is
+        // not read.
+        return Some(on.taken);
+    }
     if lang == "scala"
         && !r.receiver_hint.is_empty()
         && !heads.locals.shadows_receiver_head(r)

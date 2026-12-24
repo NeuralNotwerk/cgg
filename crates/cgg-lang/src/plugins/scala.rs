@@ -63,6 +63,7 @@ impl LanguagePlugin for ScalaPlugin {
             scope: Vec::new(),
             package: String::new(),
             value_fields: Vec::new(),
+            last_call: None,
             bodies: if tree.root_node().has_error() {
                 super::scala_types::type_bodies(source)
             } else {
@@ -109,6 +110,9 @@ struct ScalaWalker<'a> {
     /// Members with no written type and what their value makes them: class
     /// path, name, type (`super::field_value_type`).
     value_fields: Vec<(String, String, String)>,
+    /// The last call the innermost method, class or object being walked
+    /// makes outside the declarations nested in it.
+    last_call: Option<u32>,
     /// In a file whose tree has errors, its types as the text delimits
     /// them ([`super::scala_types`]).
     bodies: Vec<TypeBody>,
@@ -250,6 +254,16 @@ impl<'a> ScalaWalker<'a> {
         super::record_member_fields(self.facts, first_def, owner, "::", "this.", &fields);
     }
 
+    /// `val Red = Value("red")` of an `object … extends Enumeration`: the
+    /// `Value` is that library class's, not one of the tree's.
+    fn enumeration_value(&self, ty: &str) -> bool {
+        let bases = self.bases.last().into_iter().flatten();
+        ty.split(['.', '(']).next() == Some("Value")
+            && bases
+                .map(String::as_str)
+                .any(|b| b.ends_with("Enumeration"))
+    }
+
     fn qn(&self, simple: &str) -> String {
         if self.scope.is_empty() {
             simple.to_string()
@@ -264,7 +278,19 @@ impl<'a> ScalaWalker<'a> {
         } else {
             self.enter_recovered(node)
         };
-        self.walk_node(node);
+        if matches!(
+            node.kind(),
+            "function_definition"
+                | "class_definition"
+                | "object_definition"
+                | "trait_definition"
+        ) {
+            let outer = self.last_call.take();
+            self.walk_node(node);
+            self.last_call = outer;
+        } else {
+            self.walk_node(node);
+        }
         self.scope.truncate(self.scope.len() - entered);
         self.bases.truncate(self.bases.len() - entered);
     }
@@ -368,6 +394,7 @@ impl<'a> ScalaWalker<'a> {
                         self.record_primary_constructor(node);
                     }
                     self.walk_children(node);
+                    self.record_body_code(node, first_def);
                     self.record_member_fields(node, first_def, first_field);
                     self.bases.pop();
                     self.scope.pop();
@@ -383,16 +410,23 @@ impl<'a> ScalaWalker<'a> {
                     .child_by_field_name("name")
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
-                if std::iter::successors(node.parent(), |p| p.parent())
+                if let Some(ext) = std::iter::successors(node.parent(), |p| p.parent())
                     .take(2)
-                    .any(|p| p.kind() == "extension_definition")
+                    .find(|p| p.kind() == "extension_definition")
                 {
+                    // `[T](x: T)`: whose member it is, for `LibIndex`.
+                    let mut c = ext.walk();
+                    let header: String = ext
+                        .children(&mut c)
+                        .filter(|n| matches!(n.kind(), "type_parameters" | "parameters"))
+                        .map(|n| self.text(n))
+                        .collect();
                     self.facts.view_refs.push(cgg_core::ViewRef {
                         kind: EXTENSION_METHOD_KIND.into(),
                         name: name.clone(),
                         site_line: node.start_position().row as u32 + 1,
                         site_byte: node.start_byte() as u32,
-                        detail: String::new(),
+                        detail: header,
                     });
                 }
                 // `def this(…) = …`: an auxiliary constructor, named after
@@ -408,7 +442,9 @@ impl<'a> ScalaWalker<'a> {
                             node,
                             &["function_definition"],
                             &["template_body"],
-                        ) && let Some(d) = self.facts.definitions.last_mut()
+                        )
+                        .or_else(|| body_block(node))
+                            && let Some(d) = self.facts.definitions.last_mut()
                         {
                             super::mark_nested(d, block);
                         }
@@ -463,6 +499,7 @@ impl<'a> ScalaWalker<'a> {
                     if node.child_by_field_name("type").is_none()
                         && let Some(v) = node.child_by_field_name("value")
                         && let Some(ty) = super::field_value_type("scala", v, self.source)
+                        && !self.enumeration_value(&ty)
                     {
                         self.value_fields
                             .push((self.scope.join("::"), name.clone(), ty));
@@ -811,6 +848,7 @@ impl<'a> ScalaWalker<'a> {
     }
 
     fn record_call(&mut self, node: Node) {
+        self.last_call = self.last_call.max(Some(node.start_byte() as u32));
         let Some(mut function) = node.child_by_field_name("function") else {
             return;
         };
@@ -958,11 +996,85 @@ impl<'a> ScalaWalker<'a> {
         });
     }
 
+    /// The code a type's body runs, its member values and statements: an
+    /// object's `<clinit>`, as the JVM and the Kotlin plugin name it, and a
+    /// class's or trait's constructor. Either spans the whole type, and is
+    /// recorded only where that code makes a call; the constructor of a
+    /// class with a parameter list is there already, spanning its header.
+    fn record_body_code(&mut self, node: Node, first_def: usize) {
+        let body = node
+            .child_by_field_name("body")
+            .map_or(node.end_byte(), |b| b.start_byte());
+        let Some(last_call) = self.last_call else {
+            return;
+        };
+        let end = (node.end_byte() as u32, (node.end_position().row as u32) + 1);
+        if node.child_by_field_name("class_parameters").is_some()
+            && let Some(d) = self.facts.definitions.get_mut(first_def)
+        {
+            if last_call >= body as u32 {
+                (d.end_byte, d.end_line) = end;
+                d.has_body = true;
+            }
+            return;
+        }
+        let name = match (node.kind(), self.scope.last()) {
+            ("object_definition", _) => cgg_core::STATIC_INITIALIZER_NAME.to_string(),
+            (_, Some(class)) => class.clone(),
+            _ => return,
+        };
+        // `class Box @Inject() (x: Int)`: the grammar reads the parameters
+        // as a second argument list of the annotation, which is no part of
+        // the signature.
+        let class_name = node.child_by_field_name("name");
+        let written = class_name.map_or(node.start_byte(), |n| n.end_byte());
+        let mut c = node.walk();
+        let params = node
+            .named_children(&mut c)
+            .filter(|n| n.kind() == "annotation" && n.start_byte() >= written)
+            .map(|n| {
+                let mut c = n.walk();
+                let lists = n
+                    .named_children(&mut c)
+                    .filter(|a| a.kind() == "arguments")
+                    .collect::<Vec<_>>();
+                match lists.as_slice() {
+                    [_, .., last] => last.start_byte(),
+                    _ => n.end_byte(),
+                }
+            })
+            .last()
+            .unwrap_or(written);
+        let part = |from: usize, to: usize| {
+            std::str::from_utf8(&self.source[from..to]).unwrap_or("")
+        };
+        let header = format!(
+            "{} {}",
+            part(node.start_byte(), written),
+            part(params, body.max(params)).trim_start()
+        );
+        self.facts.definitions.push(DefRecord {
+            base_types: self.bases.last().cloned().unwrap_or_default(),
+            qualified_name: self.qn(&name),
+            simple_name: name,
+            variant: DefVariant::Constructor,
+            start_line: (node.start_position().row as u32) + 1,
+            end_line: end.1,
+            start_byte: node.start_byte() as u32,
+            end_byte: end.0,
+            signature_hint: super::extract_signature(&header),
+            attributes: super::attrs::collect_with_preceding(node, self.source),
+            has_body: true,
+            ..Default::default()
+        });
+    }
+
     /// `new Box(1)` / `new Box[Int]()` / `new Base(3) { … }`: a call of
     /// the constructed type's constructor, named after the type and looked
     /// up on it as a construction receiver is. An anonymous class body
     /// runs its base's constructor first.
     fn record_construction(&mut self, node: Node) {
+        self.last_call = self.last_call.max(Some(node.start_byte() as u32));
         let mut c = node.walk();
         let Some(ty) = node.named_children(&mut c).find(|c| {
             matches!(
@@ -1005,6 +1117,18 @@ impl<'a> ScalaWalker<'a> {
             .filter(|a| a.kind() == "arguments")
             .map(super::arg_count)
     }
+}
+
+/// The block a `def` sits in when that is part of a class body and of no
+/// function (`"spec" in { def go = … }`): in scope there only.
+fn body_block(def: Node) -> Option<(u32, u32)> {
+    let block = def
+        .parent()
+        .filter(|p| matches!(p.kind(), "block" | "indented_block" | "case_clause"))?;
+    let body = std::iter::successors(Some(block), |n| n.parent())
+        .find(|n| n.kind() == "template_body")?;
+    (!super::misread_before(def, body))
+        .then(|| (block.start_byte() as u32, block.end_byte() as u32))
 }
 
 fn is_plain_name(s: &str) -> bool {

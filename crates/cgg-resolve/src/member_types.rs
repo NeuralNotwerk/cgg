@@ -31,13 +31,13 @@ enum MemberType {
     Unknown,
 }
 
-struct Member {
+pub(crate) struct Member {
     ty: MemberType,
     /// Declared by a function, not a field.
     function: bool,
 }
 
-struct Members<'a> {
+pub(crate) struct Members<'a> {
     /// (language, type, member) → its declared type.
     of: HashMap<(&'a str, &'a str, &'a str), Member>,
     /// (language, type) the tree declares.
@@ -46,7 +46,7 @@ struct Members<'a> {
     functions: HashSet<(&'a str, &'a str)>,
     bases: ClassBases,
     aliases: &'a HashMap<String, String>,
-    lib: crate::libscope::LibIndex<'a>,
+    pub(crate) lib: crate::libscope::LibIndex<'a>,
     /// Dart's top-level names.
     globals: dart::Globals<'a>,
     /// (class, constructor) of Dart's named constructors, which may share
@@ -58,12 +58,12 @@ struct Members<'a> {
     based_on: HashSet<String>,
 }
 
-fn last_segment(path: &str) -> &str {
+pub(crate) fn last_segment(path: &str) -> &str {
     path.rsplit(['.', ':']).next().unwrap_or(path)
 }
 
 /// The type `qualified_name` is a member of, by its last segment.
-fn owner_of(d: &DefRecord) -> Option<&str> {
+pub(crate) fn owner_of(d: &DefRecord) -> Option<&str> {
     let head = d.qualified_name.strip_suffix(d.simple_name.as_str())?;
     let head = head.trim_end_matches(['.', ':']);
     (!head.is_empty()).then(|| last_segment(head))
@@ -114,7 +114,7 @@ pub(crate) fn declared_types(f: &FileFacts) -> impl Iterator<Item = &str> {
 }
 
 impl<'a> Members<'a> {
-    fn build(
+    pub(crate) fn build(
         graph: &'a Graph,
         facts: &'a [FileFacts],
         aliases: &'a HashMap<String, String>,
@@ -263,7 +263,7 @@ impl<'a> Members<'a> {
 
     /// The member `name` of `ty`, its own or the nearest base's. Of several
     /// types of the name, one that has the member is meant.
-    fn member<'s>(
+    pub(crate) fn member<'s>(
         &'s self,
         lang: &'s str,
         ty: &'s str,
@@ -312,7 +312,7 @@ impl<'a> Members<'a> {
 
     /// The type of what `written` names in `f`: a class, or a chain of
     /// members starting at one ([`cgg_lang::receiver::member_chain`]).
-    fn settled(&self, f: &FileFacts, written: &str) -> Settled {
+    pub(crate) fn settled(&self, f: &FileFacts, written: &str) -> Settled {
         let lang = f.language.as_str();
         if written.is_empty() {
             return Settled::Unknown;
@@ -454,19 +454,20 @@ impl<'a> Members<'a> {
         f: &FileFacts,
         j: usize,
         chain: &str,
-        extensions: &HashSet<(String, String)>,
+        extensions: &Extensions,
     ) -> Option<String> {
         let Settled::Type(ty) = self.settled(f, chain) else {
             return None;
         };
+        // An extension of the tree may declare it.
         let name = &f.references[j].name;
         let known = self.member(&f.language, &ty, name).is_some();
-        (known || !extensions.contains(&(f.language.clone(), name.clone()))).then_some(ty)
+        (known || !extensions.may_declare(&f.language, &ty, name)).then_some(ty)
     }
 }
 
 /// What [`Members::settled`] reads a written value as.
-enum Settled {
+pub(crate) enum Settled {
     Type(String),
     /// A value from outside the tree, by the member it was read off
     /// (`URLSession.shared`): a receiver written so reaches nothing in it.
@@ -588,8 +589,7 @@ pub fn settle_type_members(
                                     }
                                     None => return None,
                                 };
-                            let extended = extensions
-                                .contains(&(f.language.clone(), r.name.clone()));
+                            let extended = extensions.declare(&f.language, &r.name);
                             members
                                 .dart_receiver(f, place(), chain, &r.name, extended)
                                 .map(|ty| (j, ty))
@@ -674,8 +674,8 @@ enum ChainHead {
     Probe(usize),
 }
 
-/// Finds the Swift calls whose receiver is a chain of members of a value
-/// (`a.store.log.put()`, `self.store.log.put()`), and adds a probe reference
+/// Finds the Swift and Scala calls whose receiver is a chain of members of a
+/// value (`a.store.log.put()`, `self.store.log.put()`), and adds a probe reference
 /// for the value, so that the type propagation reads it as any receiver.
 /// [`settle_value_chains`] follows the members and takes the probes away.
 pub fn open_value_chains(facts: &mut [FileFacts]) -> Vec<ValueChains> {
@@ -687,7 +687,8 @@ fn open_chains(f: &mut FileFacts) -> ValueChains {
         before: f.references.len(),
         calls: Vec::new(),
     };
-    if f.language != "swift" {
+    let scala = f.language == "scala";
+    if !scala && f.language != "swift" {
         return out;
     }
     let spans = crate::spans::SpanIndex::build(&f.definitions);
@@ -703,7 +704,12 @@ fn open_chains(f: &mut FileFacts) -> ValueChains {
         let Some(chain) = cgg_lang::receiver::member_chain(hint) else {
             continue;
         };
-        let Some((head, members)) = chain.split_once('.') else {
+        let split = if scala {
+            crate::scala_chains::split_head(&chain)
+        } else {
+            chain.split_once('.')
+        };
+        let Some((head, members)) = split else {
             continue;
         };
         // The propagation reads `self.store` itself.
@@ -746,7 +752,7 @@ pub fn settle_value_chains(
     aliases: &HashMap<String, String>,
     chains: Vec<ValueChains>,
 ) {
-    let mut typed: Vec<(usize, usize, String)> = Vec::new();
+    let mut typed: Vec<(usize, Vec<(usize, String)>)> = Vec::new();
     for (i, (f, chains)) in facts.iter_mut().zip(chains).enumerate() {
         if chains.calls.is_empty() {
             continue;
@@ -756,6 +762,8 @@ pub fn settle_value_chains(
             f.untyped_receivers.retain(|(_, n, _)| n != PROBE);
             f.written_receivers.retain(|(_, n, _)| n != PROBE);
         }
+        let scala = f.language == "scala";
+        let mut calls = Vec::new();
         for c in chains.calls {
             let ty = match &c.head {
                 ChainHead::Within(ty) => ty.as_str(),
@@ -768,9 +776,15 @@ pub fn settle_value_chains(
                 }
             };
             let path = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.');
-            if ty.starts_with(char::is_uppercase) && ty.chars().all(path) {
-                typed.push((i, c.call, format!("{ty}().{}", c.members)));
+            if scala {
+                // One left as written may be a package.
+                calls.push((c.call, format!("{ty}.{}", c.members)));
+            } else if ty.starts_with(char::is_uppercase) && ty.chars().all(path) {
+                calls.push((c.call, format!("{ty}().{}", c.members)));
             }
+        }
+        if !calls.is_empty() {
+            typed.push((i, calls));
         }
     }
     if typed.is_empty() {
@@ -778,18 +792,27 @@ pub fn settle_value_chains(
     }
     let _s = cgg_core::profile::span("resolve::member-types");
     let extensions = extension_members(facts);
-    let settled: Vec<(usize, usize, String)> = {
+    let settled: Vec<(usize, Vec<(usize, String)>)> = {
         let members = Members::build(graph, facts, aliases);
+        let scala = crate::scala_chains::Reader::new(&members, facts);
         typed
             .into_par_iter()
-            .filter_map(|(i, j, chain)| {
-                let ty = members.receiver(&facts[i], j, &chain, &extensions)?;
-                Some((i, j, ty))
+            .map(|(i, calls)| {
+                let f = &facts[i];
+                if f.language == "scala" {
+                    return (i, scala.receivers(f, calls));
+                }
+                let read = |(j, chain): (usize, String)| {
+                    Some((j, members.receiver(f, j, &chain, &extensions)?))
+                };
+                (i, calls.into_iter().filter_map(read).collect())
             })
             .collect()
     };
-    for (i, j, ty) in settled {
-        type_receiver(&mut facts[i], j, ty);
+    for (i, calls) in settled {
+        for (j, ty) in calls {
+            type_receiver(&mut facts[i], j, ty);
+        }
     }
 }
 
@@ -833,6 +856,39 @@ fn written_types(f: &FileFacts) -> Vec<String> {
     out
 }
 
+/// Scala `case x @ Foo(…)`: `x` is a `Foo` where `Foo` names a case class.
+/// Where an object of the name declares an `unapply`, or no case class of
+/// the tree has it, `x` has the type of the value matched, not known here.
+pub fn settle_scala_patterns(facts: &mut [FileFacts]) {
+    use cgg_lang::closure_types::CONSTRUCTOR_PATTERN;
+    let (mut classes, mut extractors) = (HashSet::new(), HashSet::new());
+    for f in facts.iter().filter(|f| f.language == "scala") {
+        for d in f.definitions.iter() {
+            if !matches!(d.simple_name.as_str(), "unapply" | "unapplySeq") {
+                continue;
+            }
+            let generated = d.attributes.iter().any(|a| a.starts_with("derive:"));
+            let into = if generated {
+                &mut classes
+            } else {
+                &mut extractors
+            };
+            into.extend(owner_of(d).map(str::to_string));
+        }
+    }
+    for f in facts.iter_mut().filter(|f| f.language == "scala") {
+        f.scoped_types.retain_mut(|t| {
+            let Some(ty) = t.type_name.strip_suffix(CONSTRUCTOR_PATTERN) else {
+                return true;
+            };
+            let name = last_segment(ty);
+            let class = classes.contains(name) && !extractors.contains(name);
+            t.type_name = ty.to_string();
+            class
+        });
+    }
+}
+
 /// One Scala `object` declaring its own `apply`.
 struct ScalaApplies {
     file: FileId,
@@ -846,13 +902,25 @@ struct ScalaApplies {
     generated: Vec<String>,
 }
 
+/// What the wildcard imports of `f` in scope at `site` import from.
+fn wildcards(f: &FileFacts, site: u32) -> impl Iterator<Item = &str> {
+    let imports = f
+        .imports
+        .iter()
+        .filter(move |i| i.kind == "import" && i.alias.is_empty() && i.visible_at(site));
+    imports.filter_map(|i| {
+        let path = i.path.trim();
+        path.strip_suffix("._").or_else(|| path.strip_suffix(".*"))
+    })
+}
+
 /// Scala `Foo(…)` where an `object Foo` in scope declares an `apply` taking
 /// that many arguments is a call of it, not of the class's constructor,
 /// which only `new Foo(…)` names: read as the `Foo.apply(…)` it is. Where
 /// a case class's generated `apply` takes that many too, the argument types
 /// decide, which cgg does not read: the call keeps naming the class. The
 /// object is the calling file's, else one an import names, else one of the
-/// calling file's package.
+/// calling file's package, else the one a wildcard import brings.
 pub fn settle_scala_applies(facts: &mut [FileFacts]) {
     let mut by_name: HashMap<String, Vec<ScalaApplies>> = HashMap::new();
     for f in facts.iter().filter(|f| f.language == "scala") {
@@ -916,6 +984,26 @@ pub fn settle_scala_applies(facts: &mut [FileFacts]) {
     if by_name.is_empty() {
         return;
     }
+    // The packages declaring a type of each such name, and the names a `def`
+    // has too: inherited, it hides what a wildcard import brings.
+    let mut declared: HashSet<(String, String)> = HashSet::new();
+    let mut defs: HashSet<String> = HashSet::new();
+    for f in facts.iter().filter(|f| f.language == "scala") {
+        for d in &f.definitions {
+            if d.variant != DefVariant::Constructor
+                && by_name.contains_key(&d.simple_name)
+            {
+                defs.insert(d.simple_name.clone());
+            }
+        }
+        for t in f
+            .type_spans
+            .iter()
+            .filter(|t| by_name.contains_key(&t.name))
+        {
+            declared.insert((t.package.clone(), t.name.clone()));
+        }
+    }
     for f in facts.iter_mut().filter(|f| f.language == "scala") {
         let here: HashSet<&str> = f
             .type_spans
@@ -965,7 +1053,25 @@ pub fn settle_scala_applies(facts: &mut [FileFacts]) {
                 .collect();
             let object = objects.iter().find(|o| o.file == f.file).or_else(|| {
                 if imported.is_empty() {
-                    objects.iter().find(|o| here.contains(o.package.as_str()))
+                    objects
+                        .iter()
+                        .find(|o| here.contains(o.package.as_str()))
+                        .or_else(|| {
+                            let own = defs.contains(&r.name)
+                                || here.iter().any(|p| {
+                                    declared.contains(&(p.to_string(), r.name.clone()))
+                                });
+                            let mut brought = objects.iter().filter(|o| {
+                                !own && wildcards(f, r.site_byte).any(|w| {
+                                    o.path
+                                        .strip_suffix(r.name.as_str())
+                                        .and_then(|h| h.strip_suffix('.'))
+                                        == Some(w)
+                                })
+                            });
+                            let one = brought.next();
+                            one.filter(|_| brought.next().is_none())
+                        })
                 } else {
                     objects.iter().find(|o| {
                         imported.iter().any(|p| {
@@ -994,14 +1100,71 @@ pub fn settle_scala_applies(facts: &mut [FileFacts]) {
     }
 }
 
-/// `(language, member)` a Dart `extension`, a Scala implicit class or a
-/// Scala `extension` clause declares: callable through a receiver whose own
-/// type declares no such member.
-pub fn extension_members(facts: &[FileFacts]) -> HashSet<(String, String)> {
+impl Extensions {
+    /// Whether an extension of the tree may be what declares `member` of
+    /// `ty`, which no lookup by the type would find. In Scala one would, for
+    /// a type of the tree or a final one of the standard library.
+    pub(crate) fn may_declare(&self, language: &str, ty: &str, member: &str) -> bool {
+        !self.read_by_type(language, ty) && self.declare(language, member)
+    }
+
+    /// Whether an extension declares `member`, and a lookup by `ty` tells
+    /// if it is one `ty` takes.
+    pub(crate) fn settle(&self, language: &str, ty: &str, member: &str) -> bool {
+        self.read_by_type(language, ty) && self.declare(language, member)
+    }
+
+    fn read_by_type(&self, language: &str, ty: &str) -> bool {
+        language == "scala"
+            && (self.scala_types.contains(last_segment(ty))
+                || crate::libscope::scala_final(ty))
+    }
+
+    fn declare(&self, language: &str, member: &str) -> bool {
+        self.members
+            .contains(&(language.to_string(), member.to_string()))
+    }
+}
+
+/// The implicit conversions `f` declares (`implicit def ops(x: T): Ops`),
+/// each with the class its result is.
+pub(crate) fn scala_conversions(
+    f: &FileFacts,
+) -> impl Iterator<Item = (&DefRecord, &str)> {
+    let defs = f.definitions.iter().filter(|_| f.language == "scala");
+    defs.filter_map(|d| {
+        let (mods, _) = d.signature_hint.split_once("def ")?;
+        let made = crate::type_hints::declared_return("scala", d)?;
+        mods.split_whitespace()
+            .any(|w| w == "implicit")
+            .then_some((d, made))
+    })
+}
+
+/// What the run's extensions declare.
+#[derive(Debug, Default)]
+pub struct Extensions {
+    /// `(language, member)` a Dart `extension`, a Scala implicit class or a
+    /// Scala `extension` clause declares: callable through a receiver whose
+    /// own type declares no such member.
+    pub members: HashSet<(String, String)>,
+    /// The simple names of the tree's Scala classes and traits, and of its
+    /// Java and Kotlin types: which extensions one takes is known
+    /// (`LibIndex::scala_extensions_for`).
+    pub scala_types: HashSet<String>,
+}
+
+/// See [`Extensions`].
+pub fn extension_members(facts: &[FileFacts]) -> Extensions {
     let mut out = HashSet::new();
     let mut add = |f: &FileFacts, name: &str| {
         out.insert((f.language.clone(), name.to_string()));
     };
+    let converted: HashSet<&str> = facts
+        .iter()
+        .flat_map(scala_conversions)
+        .map(|(_, made)| last_segment(made))
+        .collect();
     for f in facts {
         match f.language.as_str() {
             // The plugin records an extension's member under no owner.
@@ -1015,14 +1178,19 @@ pub fn extension_members(facts: &[FileFacts]) -> HashSet<(String, String)> {
                     .definitions
                     .iter()
                     .filter(|d| {
-                        d.signature_hint.contains("implicit ")
-                            && d.signature_hint.contains("class ")
+                        d.signature_hint.split_once("class ").is_some_and(|(m, _)| {
+                            m.split_whitespace().any(|w| w == "implicit")
+                        })
                     })
                     .map(|d| d.simple_name.as_str())
                     .collect();
                 f.definitions
                     .iter()
-                    .filter(|d| owner_of(d).is_some_and(|o| implicit.contains(o)))
+                    .filter(|d| {
+                        owner_of(d).is_some_and(|o| {
+                            implicit.contains(o) || converted.contains(o)
+                        })
+                    })
                     .for_each(|d| add(f, &d.simple_name));
                 f.view_refs
                     .iter()
@@ -1032,7 +1200,29 @@ pub fn extension_members(facts: &[FileFacts]) -> HashSet<(String, String)> {
             _ => {}
         }
     }
-    out
+    let mut scala_types = HashSet::new();
+    if facts.iter().any(|f| f.language == "scala") {
+        for f in facts {
+            match f.language.as_str() {
+                "scala" => scala_types.extend(
+                    f.type_spans
+                        .iter()
+                        .filter(|t| t.kind != "object" && !t.name.is_empty())
+                        .map(|t| last_segment(&t.name).to_string()),
+                ),
+                "java" | "kotlin" => {
+                    let owners = f.definitions.iter().filter_map(owner_of);
+                    let types = declared_types(f).chain(owners);
+                    scala_types.extend(types.map(str::to_string));
+                }
+                _ => {}
+            }
+        }
+    }
+    Extensions {
+        members: out,
+        scala_types,
+    }
 }
 
 /// A Swift global is seen by every file of its module: each file calling

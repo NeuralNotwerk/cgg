@@ -1477,6 +1477,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         &swift_aliases,
     );
     cgg_resolve::member_types::settle_scala_applies(&mut all_facts);
+    cgg_resolve::member_types::settle_scala_patterns(&mut all_facts);
     cgg_resolve::member_types::share_swift_globals(&mut all_facts);
     let return_types_owned: HashMap<(String, String), String> = {
         let _s = cgg_core::profile::span("resolve::type-hints");
@@ -1572,8 +1573,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     cgg_resolve::r_packages::settle(&mut all_facts);
     cgg_resolve::julia_modules::settle(&mut all_facts);
     cgg_resolve::ocaml_modules::settle(&mut all_facts);
-    // Swift `a.store.log.put()`: `a` is typed by the propagation, the
-    // members after it by their declarations.
+    // Swift and Scala `a.store.log.put()`: `a` is typed by the propagation,
+    // the members after it by their declarations.
     let value_chains = cgg_resolve::member_types::open_value_chains(&mut all_facts);
     {
         // Per-file and independent: each call only mutates its own facts.

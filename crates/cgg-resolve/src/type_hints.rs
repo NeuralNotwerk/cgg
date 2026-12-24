@@ -71,8 +71,8 @@ pub struct ReturnTypeIndex<'a> {
     /// The member names of [`Self::member_owners`], by language, for the
     /// languages [`crate::member_types::typed_by_value`] names.
     member_names: HashMap<String, std::collections::HashSet<String>>,
-    /// See [`crate::member_types::extension_members`].
-    extension_members: std::collections::HashSet<(String, String)>,
+    /// See [`crate::member_types::Extensions`].
+    extensions: crate::member_types::Extensions,
     /// Rust methods by owner and name, with what each returns
     /// ([`rust_method_index`]).
     rust_methods: RustMethodIndex,
@@ -246,7 +246,8 @@ impl<'a> ReturnTypeIndex<'a> {
         self.outside.contains(file, ty)
             // A value of one still takes the tree's extension methods.
             && !self
-                .extension_members
+                .extensions
+                .members
                 .contains(&(language.to_string(), member.to_string()))
             && !self.base_names.contains(&(
                 language.to_string(),
@@ -287,17 +288,16 @@ impl<'a> ReturnTypeIndex<'a> {
     /// With the members the run's extensions declare.
     pub fn with_extension_members(
         mut self,
-        idx: std::collections::HashSet<(String, String)>,
+        idx: crate::member_types::Extensions,
     ) -> Self {
-        self.extension_members = idx;
+        self.extensions = idx;
         self
     }
 
     /// Whether `member`, which an extension of the tree declares, is no
     /// member of `ty`: a lookup by the type would miss the extension's.
     fn only_an_extensions(&self, language: &str, ty: &str, member: &str) -> bool {
-        self.extension_members
-            .contains(&(language.to_string(), member.to_string()))
+        self.extensions.may_declare(language, ty, member)
             && !self.field_type_known(language, ty, member)
     }
 
@@ -365,6 +365,7 @@ impl<'a> ReturnTypeIndex<'a> {
         if self.member_owners.is_empty()
             || language == "csharp" && ty.ends_with("[]")
             || member == crate::member_types::PROBE
+            || self.extensions.settle(language, ty, member)
         {
             return true;
         }
@@ -426,7 +427,7 @@ impl<'a> ReturnTypeIndex<'a> {
             ts_classes: Default::default(),
             member_owners: Default::default(),
             member_names: Default::default(),
-            extension_members: Default::default(),
+            extensions: Default::default(),
             member_bases: Default::default(),
             base_names: Default::default(),
             groovy_scripts: Default::default(),
@@ -3086,6 +3087,14 @@ fn propagate_file_types(
             continue;
         }
 
+        // Scala: a parameter of a primitive type is read as one only for a
+        // call an extension of the tree may take.
+        let reads = |ty: &str| {
+            facts.language != "scala"
+                || !is_primitive(ty)
+                || return_types.extensions.settle("scala", ty, &rref.name)
+        };
+
         cgg_core::profile::count(t.enclosing_scans, facts.definitions.len() as u64);
         let enclosing = {
             let _s = cgg_core::profile::span("types::enclosing-def");
@@ -3102,6 +3111,7 @@ fn propagate_file_types(
         if has_minted
             && let Some(own) = innermost_minted(facts, rref.site_byte, enclosing)
             && let Some(&ty) = type_map.get(&(own.start_byte, rh))
+            && reads(ty)
         {
             if go {
                 fallback.insert(i);
@@ -3143,6 +3153,7 @@ fn propagate_file_types(
                 .as_deref()
                 .and_then(|k| type_map.get(&(enc.start_byte, k)))
                 .or_else(|| type_map.get(&(enc.start_byte, rh)))
+            && reads(ty)
             && !rust_bindings
                 .as_ref()
                 .is_some_and(|b| b.shadowed_since(rh, enc.start_byte, rref.site_byte))
@@ -3185,6 +3196,7 @@ fn propagate_file_types(
                 .filter(|d| d.variant != cgg_core::DefVariant::Constructor)
                 .max_by_key(|d| (d.start_byte, std::cmp::Reverse(d.end_byte)))
                 .and_then(|d| type_map.get(&(d.start_byte, rh)))
+            && reads(ty)
         {
             // `CacheRequest?` is a `CacheRequest` once the call is made.
             rewrites.push((i, ty.trim_end_matches('?').to_string()));
@@ -3874,7 +3886,8 @@ fn propagate_file_types(
         // in scope only in the body, never in the signature the type was
         // written in, so a local-head check must not read the type's
         // package as a local of that name (WS27).
-        if go && facts.references[i].receiver_hint != ty {
+        // Scala: a value of the class, never its companion object.
+        if (go || facts.language == "scala") && facts.references[i].receiver_hint != ty {
             facts.references[i].retyped_receiver = true;
         }
         // The receiver as written, for the externals pass (never read by
@@ -6798,8 +6811,8 @@ fn parse_colon_param<'a>(lang: &str, param: &'a str) -> Option<(&'a str, &'a str
     if name.is_empty() || ty.is_empty() {
         return None;
     }
-    // Skip primitive types; Kotlin and Swift declare extensions on them.
-    if is_primitive(ty) && !matches!(lang, "kotlin" | "swift") {
+    // Skip primitive types; Kotlin, Scala and Swift declare extensions on them.
+    if is_primitive(ty) && !matches!(lang, "kotlin" | "scala" | "swift") {
         return None;
     }
     Some((name, ty))
@@ -8459,7 +8472,8 @@ fn lookup_local_type_where<'a>(
 /// stopped resolving). Its own parameters are read first where they
 /// matter ([`innermost_minted`]). An object's initializer
 /// ([`DefRecord::is_object_initializer`]) is no function either: its
-/// values are the file's.
+/// values are the file's. A Scala one reads the object's fields, which the
+/// plugin records for it as for a method.
 pub(crate) fn enclosing_def<'f>(
     facts: &'f FileFacts,
     spans: &SpanIndex,
@@ -8467,7 +8481,8 @@ pub(crate) fn enclosing_def<'f>(
 ) -> Option<&'f DefRecord> {
     spans
         .enclosing_filtered(&facts.definitions, byte, &|d| {
-            !d.is_minted_closure() && !d.is_object_initializer()
+            !d.is_minted_closure()
+                && (facts.language == "scala" || !d.is_object_initializer())
         })
         .map(|i| &facts.definitions[i])
 }

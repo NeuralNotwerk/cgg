@@ -140,6 +140,7 @@ const LIFECYCLE: &[(&str, &[&str])] = &[
     // `run`, `call` and the Android callbacks: `CONTRACT_LIFECYCLE`.
     // `<clinit>`: what an `object` runs when it is first used.
     ("kotlin", &["<clinit>", "main"]),
+    ("scala", &["<clinit>"]),
     (
         "csharp",
         &[
@@ -1135,6 +1136,15 @@ pub(crate) fn discover_with(
         }
     }
 
+    // Scala constructors that run their class's body.
+    let scala_bodies: HashSet<(FileId, u32)> = facts
+        .iter()
+        .filter(|f| f.language == "scala")
+        .flat_map(|f| f.definitions.iter().map(move |d| (f.file, d)))
+        .filter(|(_, d)| d.variant == cgg_core::DefVariant::Constructor && d.has_body)
+        .map(|(file, d)| (file, d.start_byte))
+        .collect();
+
     // --- Rule: a member of a well-known outside contract ---------------
     //
     // A member of a class deriving, directly or through the tree's own
@@ -1459,6 +1469,12 @@ pub(crate) fn discover_with(
                 .signature_hint
                 .split_whitespace()
                 .any(|w| w == "static");
+        // The body of a Scala class or trait runs whenever an instance is
+        // built, often by what the source does not show: a class below it
+        // (`extends Base`), a test runner, an injector.
+        let class_body = lang == "scala"
+            && node.kind == CallableKind::Constructor
+            && scala_bodies.contains(&(node.file, node.start_byte));
         // The garbage collector runs a finalizer (`~Type()`).
         let finalizer = lang == "csharp" && node.kind == CallableKind::Destructor;
         // A JSP page's body (`cgg_lang::jsp`): the servlet container runs
@@ -1501,6 +1517,7 @@ pub(crate) fn discover_with(
             || contract
             || jinja_template
             || static_ctor
+            || class_body
             || finalizer
             || jsp_page
             || razor_view

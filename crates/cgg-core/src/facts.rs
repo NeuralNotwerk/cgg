@@ -456,7 +456,8 @@ pub struct DefRecord {
     /// nothing in the tree defines it — stays, with this flag false. The
     /// C, C++ and Objective-C plugins set it from the grammar node;
     /// `..Default::default()` leaves it false and the prototype is never
-    /// absorbed. Not copied onto the graph.
+    /// absorbed. Not copied onto the graph. On a Scala constructor: the
+    /// class body's own code is part of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_body: bool,
 
@@ -784,6 +785,7 @@ pub struct RefRecord {
     /// C#, Java, Groovy: the type was written in another file (a method's
     /// declared return type, an inherited field's type), so this file's
     /// scopes and imports do not say which type of that name it is.
+    /// Scala: the receiver is a value of the type, not its companion object.
     /// In-memory only.
     #[serde(skip)]
     pub retyped_receiver: bool,

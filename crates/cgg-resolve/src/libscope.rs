@@ -18,7 +18,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use cgg_core::{
     FileFacts, ImportRecord, RefRecord,
@@ -77,6 +77,158 @@ struct DartFile {
     /// [`LibIndex::dart_outside_type`] of each name asked: a file writes the
     /// same few types over and over.
     outside: Mutex<HashMap<String, Option<String>>>,
+}
+
+/// The type a Scala extension adds its members to.
+#[derive(Debug, Clone)]
+enum ExtensionOf {
+    /// An unbounded type parameter's, `Any`'s.
+    Any,
+    Type(String),
+    /// Not a plain type name (`A with B`, a function type).
+    Unread,
+}
+
+#[derive(Debug)]
+struct ScalaExtension {
+    id: CallableId,
+    file: FileId,
+    of: ExtensionOf,
+    /// By an `implicit def`: the class it makes may declare what the
+    /// converted type has itself.
+    converted: bool,
+}
+
+impl ScalaExtension {
+    fn new(c: &cgg_core::graph::CallableNode, of: ExtensionOf) -> Self {
+        Self {
+            id: c.id,
+            file: c.file,
+            of,
+            converted: false,
+        }
+    }
+}
+
+/// What a Scala receiver's type says of the extensions declaring the
+/// called name. One in neither list is not settled.
+#[derive(Default)]
+pub(crate) struct ScalaReceiver {
+    pub taken: Vec<CallableId>,
+    /// Extensions for a type the receiver's is no kind of.
+    pub refused: Vec<CallableId>,
+}
+
+/// `Foo` of `a.b.Foo[Int]`.
+fn scala_type_name(ty: &str) -> &str {
+    let ty = ty.split(['[', '(']).next().unwrap_or(ty).trim();
+    ty.rsplit('.').next().unwrap_or(ty)
+}
+
+/// A final type of the standard library: no other type derives from it.
+pub(crate) fn scala_final(ty: &str) -> bool {
+    scala_number(ty) || matches!(ty, "String" | "Boolean" | "Unit" | "Symbol" | "Array")
+}
+
+fn scala_number(ty: &str) -> bool {
+    scala_width(ty).is_some()
+}
+
+/// Where a number type stands among those a value of it is widened to:
+/// `Byte`, `Short`, `Int`, `Long`, `Float`, `Double`.
+fn scala_width(ty: &str) -> Option<u8> {
+    ["Byte", "Short", "Int", "Long", "Float", "Double"]
+        .iter()
+        .zip(0..)
+        .find_map(|(t, n)| (*t == ty).then_some(n))
+        // A `Char` is widened as a `Short` is, though not from a `Byte`.
+        .or_else(|| (ty == "Char").then_some(1))
+}
+
+/// Whether a value of the number type `from` is widened to a `to`.
+fn scala_widens(from: &str, to: &str) -> bool {
+    to != "Char"
+        && scala_width(from)
+            .zip(scala_width(to))
+            .is_some_and(|(a, b)| a < b)
+}
+
+/// The type an extension's header (`[T <: Foo](private val x: T)(…)`, from
+/// the type parameters on) takes.
+fn extension_of(header: &str) -> ExtensionOf {
+    let group = |s: &str, open: char, close: char| -> Option<usize> {
+        let mut depth = 0i32;
+        s.char_indices()
+            .filter(|&(i, c)| !(c == '>' && s[..i].ends_with(['=', '-'])))
+            .find_map(|(i, c)| {
+                depth += (c == open) as i32 - (c == close) as i32;
+                (depth == 0).then_some(i)
+            })
+    };
+    let mut rest = header.trim();
+    let mut params = "";
+    if rest.starts_with('[')
+        && let Some(end) = group(rest, '[', ']')
+    {
+        (params, rest) = (&rest[1..end], &rest[end + 1..]);
+    }
+    let value = loop {
+        let Some(open) = rest.find('(') else {
+            return ExtensionOf::Unread;
+        };
+        rest = &rest[open..];
+        let Some(end) = group(rest, '(', ')') else {
+            return ExtensionOf::Unread;
+        };
+        let inner = rest[1..end].trim();
+        if !inner.starts_with("using ") {
+            break inner;
+        }
+        rest = &rest[end + 1..];
+    };
+    let Some((_, ty)) = value.split_once(':') else {
+        return ExtensionOf::Unread;
+    };
+    let ty = ty.trim().trim_start_matches("=>").trim();
+    let plain = |ty: &str| {
+        let head = ty.split('[').next().unwrap_or(ty).trim();
+        let end = ty.find('[').map_or(ty.len(), |at| {
+            group(&ty[at..], '[', ']').map_or(0, |e| at + e + 1)
+        });
+        (end == ty.len()
+            && !head.is_empty()
+            && head
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.')))
+        .then(|| head.to_string())
+    };
+    let Some(head) = plain(ty) else {
+        return ExtensionOf::Unread;
+    };
+    if matches!(head.as_str(), "Any" | "AnyRef" | "AnyVal" | "Object") {
+        return ExtensionOf::Any;
+    }
+    // `T`, `T <: Foo`, `T : Numeric` of the type parameters.
+    let mut depth = 0i32;
+    let own = params
+        .split(|c: char| {
+            depth += (c == '[') as i32 - (c == ']') as i32;
+            c == ',' && depth == 0
+        })
+        .map(|p| p.trim().trim_start_matches(['+', '-']))
+        .find(|p| {
+            p.strip_prefix(head.as_str()).is_some_and(|r| {
+                !r.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+            })
+        });
+    match own.map(|p| p[head.len()..].trim()) {
+        None => ExtensionOf::Type(head),
+        Some("") => ExtensionOf::Any,
+        Some(bound) => bound
+            .strip_prefix("<:")
+            .and_then(|b| plain(b.trim()))
+            .map_or(ExtensionOf::Unread, ExtensionOf::Type),
+    }
 }
 
 /// A Scala type declaration (WS14b).
@@ -273,6 +425,10 @@ pub(crate) struct LibIndex<'a> {
     perl_isa: HashMap<String, Vec<String>>,
     /// Scala: every class / trait / object / anonymous class (WS14b).
     scala_types: Vec<ScalaType<'a>>,
+    /// By type, [`Self::scala_bases`] and [`Self::scala_line`], each read
+    /// when first asked for.
+    scala_bases: Vec<OnceLock<Vec<Option<ScalaTypes>>>>,
+    scala_lines: Vec<OnceLock<(Vec<usize>, bool)>>,
     /// Scala: fully qualified name → types carrying it.
     scala_by_fqn: HashMap<String, Vec<usize>>,
     /// Scala: simple name → named types.
@@ -285,6 +441,11 @@ pub(crate) struct LibIndex<'a> {
     scala_imports: HashMap<FileId, ScalaImports>,
     /// Scala: type → the callables declared directly in it, by name.
     scala_members: HashMap<usize, HashMap<&'a str, Vec<CallableId>>>,
+    /// Scala: method name → the extensions declaring it (an implicit
+    /// class's member, an `extension` clause's).
+    scala_extensions: HashMap<&'a str, Vec<ScalaExtension>>,
+    /// Scala: `(type, field)` of the values its types declare.
+    scala_fields: HashSet<(&'a str, &'a str)>,
     /// Scala: every package the tree declares (JVM packages of its
     /// Java / Kotlin files too), with each of their ancestors.
     scala_packages: HashSet<String>,
@@ -1125,6 +1286,10 @@ impl<'a> LibIndex<'a> {
                     self.scala_by_name.entry(simple).or_default().push(i);
                 }
             }
+            self.scala_fields.extend(f.class_fields.iter().map(|c| {
+                let owner = c.class_qn.rsplit("::").next().unwrap_or(&c.class_qn);
+                (owner, c.field_name.as_str())
+            }));
             self.scala_written
                 .insert(f.file, f.written_types.iter().map(String::as_str).collect());
             let mut im = ScalaImports::default();
@@ -1165,7 +1330,25 @@ impl<'a> LibIndex<'a> {
             .filter(|c| !c.attributes.iter().any(|a| a == cgg_core::NESTED_FN_ATTR))
             .collect();
         ids.sort_by_key(|c| (c.file, c.start_byte, c.id));
+        let clauses: HashMap<(FileId, u32), &str> = facts
+            .iter()
+            .filter(|f| f.language == "scala")
+            .flat_map(|f| f.view_refs.iter().map(move |v| (f.file, v)))
+            .filter(|(_, v)| v.kind == cgg_lang::plugins::scala::EXTENSION_METHOD_KIND)
+            .map(|(file, v)| ((file, v.site_byte), v.detail.as_str()))
+            .collect();
+        let types = self.scala_types.len();
+        self.scala_bases.resize_with(types, OnceLock::new);
+        self.scala_lines.resize_with(types, OnceLock::new);
+        // Implicit classes, by type, with the type their value has.
+        let mut implicit: Vec<(usize, FileId, ExtensionOf, bool)> = Vec::new();
         for c in ids {
+            if let Some(header) = clauses.get(&(c.file, c.start_byte)) {
+                let of = extension_of(header);
+                let ext = ScalaExtension::new(c, of);
+                let name = c.simple_name.as_str();
+                self.scala_extensions.entry(name).or_default().push(ext);
+            }
             let Some(here) = self.scala_file_types.get(&c.file) else {
                 continue;
             };
@@ -1181,6 +1364,13 @@ impl<'a> LibIndex<'a> {
                     (e - s, s)
                 });
             if let Some(i) = inner {
+                if c.kind == cgg_core::graph::CallableKind::Constructor
+                    && let Some((mods, header)) = c.signature_hint.split_once("class ")
+                    && mods.split_whitespace().any(|w| w == "implicit")
+                    && let Some(at) = header.find(['[', '('])
+                {
+                    implicit.push((i, c.file, extension_of(&header[at..]), false));
+                }
                 self.scala_members
                     .entry(i)
                     .or_default()
@@ -1189,6 +1379,188 @@ impl<'a> LibIndex<'a> {
                     .push(c.id);
             }
         }
+        // `implicit def ops(x: T): Ops`: what `Ops` declares is `T`'s too.
+        for (f, d, made) in facts.iter().flat_map(|f| {
+            let converts = crate::member_types::scala_conversions(f);
+            converts.map(move |(d, made)| (f, d, made))
+        }) {
+            let params = d.signature_hint.split_once(d.simple_name.as_str());
+            let of = extension_of(params.map_or("", |(_, p)| p));
+            for t in self
+                .scala_class_seen_from(f.file, made)
+                .into_iter()
+                .flat_map(|(types, _)| types)
+            {
+                implicit.push((t, f.file, of.clone(), true));
+            }
+        }
+        for (i, file, of, converted) in implicit {
+            for (name, ids) in self.scala_members.get(&i).into_iter().flatten() {
+                let exts = ids.iter().filter_map(|id| graph.callables.get(id));
+                let exts = exts
+                    .filter(|c| c.kind != cgg_core::graph::CallableKind::Constructor)
+                    .map(|c| ScalaExtension {
+                        id: c.id,
+                        file,
+                        of: of.clone(),
+                        converted,
+                    });
+                self.scala_extensions.entry(name).or_default().extend(exts);
+            }
+        }
+    }
+
+    /// The extensions `r` may call on a receiver typed as its hint: those
+    /// for that type or one it derives from, and whether each other one is
+    /// refused ([`ScalaReceiver`]). `None` where no extension has the name,
+    /// or the type declares a member of it.
+    pub(crate) fn scala_extensions_for(
+        &self,
+        file: FileId,
+        r: &RefRecord,
+    ) -> Option<ScalaReceiver> {
+        // What every value has is no extension's.
+        if cgg_core::stdlib::is_receiver_object_method("scala", &r.name) {
+            return None;
+        }
+        let exts = self.scala_extensions.get(r.name.as_str())?;
+        let rh = r.receiver_hint.trim();
+        let ty = scala_type_name(rh);
+        if ty.is_empty() || !cgg_core::looks_like_type_name(ty) {
+            return None;
+        }
+        let of = self.scala_class_seen_from(file, ty);
+        // An object of the name may be the receiver itself (`Foo.bar()`).
+        let objects = self.scala_by_name.get(ty).into_iter().flatten();
+        let objects = objects.filter(|&&t| self.scala_types[t].kind == "object");
+        let classes = of.iter().flat_map(|(types, _)| types);
+        if classes
+            .chain(objects)
+            .any(|&t| self.scala_member(t, &r.name).is_some())
+        {
+            return None;
+        }
+        let closed =
+            of.is_none() && scala_final(ty) && !self.scala_by_name.contains_key(ty);
+        // The receiver's type and every one it derives from: in the tree
+        // (`true`), and by the names written. A base found by its simple
+        // name alone neither applies an extension nor refuses one.
+        let mut line: HashMap<usize, bool> = HashMap::new();
+        let mut names: HashSet<&str> = HashSet::from([ty]);
+        let mut todo: Vec<(usize, bool)> = Vec::new();
+        if let Some((types, guessed)) = &of {
+            todo.extend(types.iter().map(|&t| (t, !guessed)));
+        }
+        while let Some((t, sure)) = todo.pop() {
+            if line.get(&t).is_some_and(|&s| s || !sure) {
+                continue;
+            }
+            line.insert(t, sure);
+            let bases = self.scala_types[t].bases.iter();
+            let bases = bases.chain(self.scala_types[t].self_types);
+            names.extend(bases.map(|b| scala_type_name(b)));
+            for (ts, guessed) in self.scala_bases(t).iter().flatten() {
+                todo.extend(ts.iter().map(|&u| (u, sure && !guessed)));
+            }
+        }
+        let mut out = ScalaReceiver::default();
+        let field = names
+            .iter()
+            .any(|t| self.scala_fields.contains(&(*t, r.name.as_str())));
+        if field {
+            out.refused = exts.iter().map(|e| e.id).collect();
+            return Some(out);
+        }
+        for e in exts {
+            let takes = match &e.of {
+                ExtensionOf::Unread => continue,
+                // Any type's: certain to apply to a type known to have no
+                // such member itself.
+                ExtensionOf::Any if of.is_some() => {
+                    out.taken.push(e.id);
+                    continue;
+                }
+                ExtensionOf::Any => continue,
+                ExtensionOf::Type(t) => t.as_str(),
+            };
+            let simple = scala_type_name(takes);
+            let theirs = self.scala_class_seen_from(e.file, takes);
+            let known = theirs.is_some()
+                || scala_final(simple) && !self.scala_by_name.contains_key(simple);
+            let (applies, may) = match &theirs {
+                Some((ts, _)) => {
+                    let on = |t| line.get(t).copied();
+                    let sure = ts.iter().any(|t| on(t) == Some(true));
+                    (sure, ts.iter().any(|t| on(t).is_some()))
+                }
+                None => (names.contains(simple) || scala_widens(ty, simple), false),
+            };
+            // `Seq` has a `length` of its own, whatever a class its values
+            // convert to declares.
+            let own = e.converted
+                && theirs.is_none()
+                && cgg_core::stdlib::stdlib_names("scala")
+                    .is_some_and(|n| n.contains(r.name.as_str()));
+            if own {
+                continue;
+            }
+            if applies {
+                out.taken.push(e.id);
+            } else if known && !may && (closed || of.is_some()) {
+                out.refused.push(e.id);
+            }
+        }
+        Some(out)
+    }
+
+    /// Whether an extension of the tree adds `member` to `ty`.
+    pub(crate) fn scala_extends(&self, file: FileId, ty: &str, member: &str) -> bool {
+        let r = RefRecord {
+            name: member.to_string(),
+            receiver_hint: ty.to_string(),
+            ..Default::default()
+        };
+        self.scala_extensions_for(file, &r)
+            .is_some_and(|on| !on.taken.is_empty())
+    }
+
+    /// `chain` from its first type on, where the names before that are the
+    /// type's package (`p.Config.db` is `Config.db`).
+    pub(crate) fn scala_without_package<'s>(
+        &self,
+        file: FileId,
+        chain: &'s str,
+    ) -> Option<&'s str> {
+        let at = chain
+            .split('.')
+            .take_while(|s| !s.starts_with(char::is_uppercase))
+            .map(|s| s.len() + 1)
+            .sum::<usize>();
+        let rest = chain.get(at..).filter(|r| r.contains('.'))?;
+        let ty = rest.split(['.', '(']).next()?;
+        let package = &chain[..at.checked_sub(1)?];
+        let here = self.scala_file_types.get(&file).and_then(|v| v.first());
+        let own = here.map_or("", |&i| self.scala_types[i].package);
+        // A package is named in full, or from one around the file's own.
+        std::iter::successors(Some(own), |p| {
+            (!p.is_empty()).then(|| p.rsplit_once('.').map_or("", |(a, _)| a))
+        })
+        .any(|around| {
+            let dot = if around.is_empty() { "" } else { "." };
+            self.scala_by_fqn
+                .contains_key(&format!("{around}{dot}{package}.{ty}"))
+        })
+        .then_some(rest)
+    }
+
+    /// The class / trait `written` denotes in `file`, outside any type.
+    fn scala_class_seen_from(&self, file: FileId, written: &str) -> Option<ScalaTypes> {
+        let package = self
+            .scala_file_types
+            .get(&file)
+            .and_then(|v| v.first())
+            .map_or("", |&i| self.scala_types[i].package);
+        self.scala_class(file, package, written)
     }
 
     /// The class / trait a base name written in type `of` denotes:
@@ -1197,8 +1569,27 @@ impl<'a> LibIndex<'a> {
     /// relative), the type's package, a wildcard import; ambiguity is
     /// `None`. Only when none of those names a type in the tree, the one
     /// type of that simple name, flagged as a by-name fallback.
+    /// What each base of the type, then each of its self-types, names.
+    fn scala_bases(&self, of: usize) -> &[Option<ScalaTypes>] {
+        self.scala_bases[of].get_or_init(|| {
+            let t = &self.scala_types[of];
+            let written = t.bases.iter().chain(t.self_types);
+            written.map(|b| self.scala_base(of, b)).collect()
+        })
+    }
+
     fn scala_base(&self, of: usize, written: &str) -> Option<ScalaTypes> {
         let t = &self.scala_types[of];
+        self.scala_class(t.file, t.package, written)
+    }
+
+    /// [`Self::scala_base`], for a name written in `file` under `package`.
+    fn scala_class(
+        &self,
+        file: FileId,
+        package: &str,
+        written: &str,
+    ) -> Option<ScalaTypes> {
         let name: String = written
             .split(['[', '('])
             .next()
@@ -1220,7 +1611,7 @@ impl<'a> LibIndex<'a> {
                 .unwrap_or_default()
         };
         let empty = ScalaImports::default();
-        let im = self.scala_imports.get(&t.file).unwrap_or(&empty);
+        let im = self.scala_imports.get(&file).unwrap_or(&empty);
         let (head, rest) = match name.split_once('.') {
             Some((h, r)) => (h, Some(r)),
             None => (name.as_str(), None),
@@ -1233,7 +1624,7 @@ impl<'a> LibIndex<'a> {
         if rest.is_none() {
             let local: Vec<usize> = self
                 .scala_file_types
-                .get(&t.file)
+                .get(&file)
                 .into_iter()
                 .flatten()
                 .copied()
@@ -1255,13 +1646,13 @@ impl<'a> LibIndex<'a> {
             for w in &im.wild {
                 v.push(format!("{w}.{}", with_rest(target)));
             }
-            if !t.package.is_empty() {
-                v.push(format!("{}.{}", t.package, with_rest(target)));
+            if !package.is_empty() {
+                v.push(format!("{package}.{}", with_rest(target)));
             }
             tries.push(v);
         }
-        if !t.package.is_empty() {
-            tries.push(vec![format!("{}.{name}", t.package)]);
+        if !package.is_empty() {
+            tries.push(vec![format!("{package}.{name}")]);
         }
         tries.push(im.wild.iter().map(|w| format!("{w}.{name}")).collect());
         if rest.is_some() {
@@ -1291,6 +1682,14 @@ impl<'a> LibIndex<'a> {
             .flatten()
             .copied()
             .filter(|&i| self.scala_types[i].kind != "object")
+            // `import q.Foo` names no other package's `Foo`.
+            .filter(|&i| {
+                let t = &self.scala_types[i];
+                im.exact.get(head).is_none_or(|target| {
+                    format!(".{}.{}", t.package, t.path)
+                        .ends_with(&format!(".{}", with_rest(target)))
+                })
+            })
             .collect();
         let mut fqns: Vec<(&str, &str)> = by_name
             .iter()
@@ -1498,7 +1897,7 @@ impl<'a> LibIndex<'a> {
         };
         // A receiver typed from a value is the class; one written as a
         // name is the object (a companion's members are not the class's).
-        let want_object = !r.typed_receiver;
+        let want_object = !r.typed_receiver && !r.retyped_receiver;
         // `new KK()` with `import a.{K => KK}` constructs a `K`.
         let name = if r.name == rh {
             target.rsplit('.').next().unwrap_or(target)
@@ -1552,8 +1951,9 @@ impl<'a> LibIndex<'a> {
 
     /// A member called through `name`, a type the calling file declares at
     /// its top or names by its full path, else one of a package it
-    /// wildcard-imports, else one of its own package: visible without an import of its own, so a type of the
-    /// name in any other package is not meant. `None` where the file does
+    /// wildcard-imports, else one of its own package: visible without an
+    /// import of its own, so a type of the name in any other package is not
+    /// meant. `None` where the file does
     /// not write the name itself (a type read off another file's
     /// declaration may be any package's), where it nests a type of the name
     /// or two wildcard imports bring one, or where the type has no such
@@ -1567,7 +1967,18 @@ impl<'a> LibIndex<'a> {
         // `a.b.Foo` written in full names its type itself.
         let in_full = name.contains('.');
         if !in_full && !self.scala_written.get(&file)?.contains(name) {
-            return None;
+            // The type of a value another file declares: the one class of
+            // the name, up its own bases.
+            let classes = self.scala_by_name.get(name)?.iter().copied();
+            let mut classes = classes.filter(|&t| self.scala_is_class(t));
+            let (one, None) = (classes.next()?, classes.next()) else {
+                return None;
+            };
+            let (cids, guessed) = self.scala_member(one, &r.name)?;
+            return (!guessed).then_some(Scoped::Bound {
+                cids,
+                certain: true,
+            });
         }
         let here = self.scala_file_types.get(&file)?;
         let package = self.scala_types[*here.first()?].package;
@@ -1578,6 +1989,7 @@ impl<'a> LibIndex<'a> {
             .filter(named)
             .map(|&i| self.scala_types[i].path)
             .collect();
+        let nested = self.scala_nested_at(here, name, r.site_byte);
         let im = self.scala_imports.get(&file)?.at(r.site_byte);
         let typed = |p: &str| self.scala_by_fqn.get(&format!("{p}.{name}"));
         let mut imported: Vec<&str> = im
@@ -1590,6 +2002,7 @@ impl<'a> LibIndex<'a> {
         imported.dedup();
         let types = match imported.as_slice() {
             _ if in_full => self.scala_by_fqn.get(name)?,
+            _ if !nested.is_empty() => &nested,
             // Its own, declared at the top of the file, is meant anywhere.
             _ if own.iter().any(|p| *p != name) => return None,
             [] => typed(package)?,
@@ -1597,7 +2010,7 @@ impl<'a> LibIndex<'a> {
             [one] => typed(one)?,
             _ => return None,
         };
-        let want_object = !r.typed_receiver;
+        let want_object = !r.typed_receiver && !r.retyped_receiver;
         let kinds = [want_object, !want_object];
         kinds.into_iter().find_map(|object| {
             let found: Vec<(Vec<CallableId>, bool)> = types
@@ -1614,6 +2027,140 @@ impl<'a> LibIndex<'a> {
                 _ => None,
             }
         })
+    }
+
+    fn scala_is_class(&self, t: usize) -> bool {
+        !matches!(self.scala_types[t].kind, "object" | "anon")
+    }
+
+    /// The types around `site` in `file`, innermost first.
+    fn scala_around(&self, file: FileId, site: u32) -> Vec<usize> {
+        let here = self.scala_file_types.get(&file).into_iter().flatten();
+        let span = |i: &usize| self.scala_types[*i].span;
+        let mut around: Vec<usize> = here
+            .copied()
+            .filter(|i| span(i).0 <= site && site < span(i).1)
+            .collect();
+        around.sort_by_key(|i| (span(i).1 - span(i).0, span(i).0));
+        around
+    }
+
+    /// The types `t` derives from in the order Scala looks a member up in
+    /// (its linearization, `t` first), and whether every base on the way
+    /// was placed by where it is written.
+    fn scala_line(
+        &self,
+        t: usize,
+        seen: &mut HashMap<usize, (Vec<usize>, bool)>,
+    ) -> (Vec<usize>, bool) {
+        if let Some(line) = seen.get(&t) {
+            return line.clone();
+        }
+        // A class among its own bases (a guessed one) ends there.
+        seen.insert(t, (vec![t], true));
+        let (mut line, mut sure): (Vec<usize>, bool) = (Vec::new(), true);
+        let written = self.scala_types[t].bases.len();
+        for b in &self.scala_bases(t)[..written] {
+            // One outside the tree may declare any member.
+            let Some((types, guessed)) = b else {
+                sure = false;
+                continue;
+            };
+            sure &= !guessed && types.len() == 1;
+            for &b in types {
+                let (mut above, s) = self.scala_line(b, seen);
+                sure &= s;
+                above.retain(|x| *x != t && !line.contains(x));
+                above.append(&mut line);
+                line = above;
+            }
+        }
+        line.insert(0, t);
+        seen.insert(t, (line.clone(), sure));
+        (line, sure)
+    }
+
+    /// The types above `t` declaring `name`, in [`Self::scala_line`]'s order.
+    fn scala_declaring_above(&self, t: usize, name: &str) -> (Vec<usize>, bool) {
+        let read = || self.scala_line(t, &mut HashMap::new());
+        let (line, sure) = self.scala_lines[t].get_or_init(read);
+        let declares = |b: &usize| {
+            let members = self.scala_members.get(b);
+            *b != t && members.is_some_and(|m| m.contains_key(name))
+        };
+        (line.iter().copied().filter(declares).collect(), *sure)
+    }
+
+    /// Whether at most one type above the one around `site` declares
+    /// `name`: which of several an inherited call reaches is not claimed. A
+    /// companion object is no base.
+    pub(crate) fn scala_one_inherited(
+        &self,
+        file: FileId,
+        site: u32,
+        name: &str,
+    ) -> bool {
+        self.scala_around(file, site)
+            .into_iter()
+            .map(|t| self.scala_declaring_above(t, name).0.len())
+            .find(|&n| n > 0)
+            .is_none_or(|n| n == 1)
+    }
+
+    /// `super.m()`: the member of the type nearest above the one around the
+    /// call. In a trait, what is above depends on the class it is mixed
+    /// into. A base's constructor (`extends Base(x)`) is that base's alone.
+    pub(crate) fn resolve_scala_super(
+        &self,
+        file: FileId,
+        r: &RefRecord,
+    ) -> Option<Scoped> {
+        let t = *self.scala_around(file, r.site_byte).first()?;
+        let (above, sure) = self.scala_declaring_above(t, &r.name);
+        let cids = self
+            .scala_members
+            .get(above.first()?)?
+            .get(r.name.as_str())?;
+        Some(Scoped::Bound {
+            cids: cids.clone(),
+            certain: sure && above.len() == 1 && self.scala_types[t].kind != "trait",
+        })
+    }
+
+    /// The types of `here`, one file's, that are named `name` and nested in
+    /// a type around `site`: those of the innermost one (`Optimize` of the
+    /// suite the call is in, not of the next suite).
+    fn scala_nested_at(&self, here: &[usize], name: &str, site: u32) -> Vec<usize> {
+        let spans = |i: usize| self.scala_types[i].span;
+        let holds = |(a, b): (u32, u32), at: u32| a <= at && at < b;
+        let mut best: Vec<usize> = Vec::new();
+        let mut inner = u32::MAX;
+        for &i in here {
+            let t = &self.scala_types[i];
+            let Some((_, last)) = t.path.rsplit_once('.') else {
+                continue;
+            };
+            if last != name {
+                continue;
+            }
+            let around = here
+                .iter()
+                .filter(|&&o| o != i && !self.scala_types[o].path.is_empty())
+                .map(|&o| spans(o))
+                .filter(|&s| holds(s, t.span.0) && s.1 >= t.span.1)
+                .min_by_key(|s| s.1 - s.0);
+            let Some(around) = around.filter(|&s| holds(s, site)) else {
+                continue;
+            };
+            let width = around.1 - around.0;
+            if width < inner {
+                (inner, best) = (width, Vec::new());
+            }
+            if width == inner {
+                best.push(i);
+            }
+        }
+        best
     }
 
     /// `name` declared in type `t` or up its bases (breadth-first, depth
@@ -1653,11 +2200,8 @@ impl<'a> LibIndex<'a> {
                     guessed |= g;
                     continue;
                 }
-                let ty = &self.scala_types[u];
-                for b in ty.bases.iter().chain(ty.self_types) {
-                    if let Some((ts, by_name)) = self.scala_base(u, b) {
-                        next.extend(ts.into_iter().map(|x| (x, g || by_name)));
-                    }
+                for (ts, by_name) in self.scala_bases(u).iter().flatten() {
+                    next.extend(ts.iter().map(|&x| (x, g || *by_name)));
                 }
             }
             if !found.is_empty() {
@@ -3782,6 +4326,36 @@ fn zig_return_type(sig: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scala_extension_says_the_type_it_takes() {
+        let of = |h: &str| match extension_of(h) {
+            ExtensionOf::Any => "any".to_string(),
+            ExtensionOf::Type(t) => t,
+            ExtensionOf::Unread => "unread".to_string(),
+        };
+        for (header, takes) in [
+            ("(i: Int)", "Int"),
+            ("[T <: Shape](private val s: T) extends AnyVal", "Shape"),
+            ("[A](a: A)", "any"),
+            ("[K, V](r: a.Rdd[(K, V)])(implicit o: Ordering[K])", "a.Rdd"),
+            ("(using c: Ctx)(q: Q)", "Q"),
+            ("(x: => Db)", "Db"),
+            ("[T: Numeric](x: T)", "unread"),
+            ("(x: A with B)", "unread"),
+            ("(f: Int => Int)", "unread"),
+            ("()", "unread"),
+        ] {
+            assert_eq!(of(header), takes, "{header}");
+        }
+    }
+
+    #[test]
+    fn scala_numbers_widen_one_way() {
+        assert!(scala_widens("Int", "Long") && scala_widens("Char", "Int"));
+        assert!(!scala_widens("Long", "Int") && !scala_widens("Int", "Int"));
+        assert!(!scala_widens("Byte", "Char") && !scala_widens("String", "Int"));
+    }
 
     /// WS14b: a Zig function's declared return type, peeled to the type a
     /// receiver it initializes has; anything else is no type.

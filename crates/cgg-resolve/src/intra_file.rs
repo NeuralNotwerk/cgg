@@ -578,11 +578,14 @@ impl MemberReach {
             return container.is_none_or(|t| t.start_byte <= site && site < t.end_byte);
         }
         // A definition nested in the calling one is in its lexical scope,
-        // whatever its qualified name says.
+        // whatever its qualified name says. A Scala constructor spans its
+        // class: what a type nested in the class declares is not in the
+        // class's scope.
         if callers.iter().any(|c| {
             c.start_byte <= d.start_byte
                 && d.end_byte <= c.end_byte
                 && !c.is_object_initializer()
+                && !(facts.language == "scala" && c.variant == DefVariant::Constructor)
         }) {
             return true;
         }
@@ -2783,6 +2786,13 @@ pub fn link_file_in(
                     if owner_as_written {
                         return crate::names::raw_owner(&d.qualified_name) == Some(rh)
                             || named_for_module && owner(d).split("::").any(|s| s == rh);
+                    }
+                    // `Outer.Item(…)` constructs the nested `Outer::Item`;
+                    // an `object ->` is no path the lookups above split.
+                    if facts.language == "scala" {
+                        return crate::names::raw_owner(&d.qualified_name) == Some(rh)
+                            || d.variant == DefVariant::Constructor
+                                && crate::names::raw_owner(&owner(d)) == Some(rh);
                     }
                     let mut segs: Vec<&str> =
                         d.qualified_name.split([':', '.']).collect();
