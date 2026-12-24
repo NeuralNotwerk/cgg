@@ -135,7 +135,34 @@ it calls. **Default graphs change in these languages** (see Compatibility).
 
 ### Performance
 
-PERFORMANCE_TBD
+Release comparison against v0.22.3 (`scripts/compare-release.py`, all 500
+corpus repos, one at a time, cgg on its default threads; 0.22.3's timings
+read from the cache, only 0.22.4 timed): **724.9 s → 729.2 s (+0.6%), median
+per-repo delta −0.1%**. The 49 repos whose graph changed size take 3.9% more,
+the 451 others 0.4% less. Edges go from 14,325,430 to 14,779,916 and
+unresolved calls from 7,766,396 to 7,475,836.
+
+Two repos were past the max(10%, 1 s) runway. scala-spark (19.6 → 24.1 s) has
+twice the edges, 328,713 → 704,918. app-bamboobsc-struts, whose graph is
+unchanged, was noise: 16% faster when timed again.
+
+Both builds were timed again side by side, elapsed on default threads
+(median of three runs; two for dart-flutter and app-nussknacker-flink, one
+for scala-spark):
+
+| Repositories | 0.22.3 | 0.22.4 | Change |
+| --- | ---: | ---: | ---: |
+| scala-spark | 18.4 s | 22.5 s | +21.9% |
+| 3 other Scala projects | 8.2 s | 9.0 s | +10.2% |
+| 4 Dart projects | 25.3 s | 26.7 s | +5.8% |
+| 2 Swift projects | 0.77 s | 0.84 s | +9.9% |
+
+app-piliplus-getx pays most among the Dart projects (3.9 → 4.7 s) for 63%
+more edges.
+
+Only four repos end with fewer edges, by 113 at most. The edges lost there and
+in the largest Scala applications were sampled against source: nearly all were
+guesses by name, or the same call under its method's full name.
 
 ### Compatibility
 

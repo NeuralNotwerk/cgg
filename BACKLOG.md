@@ -1082,8 +1082,8 @@ Left for later releases:
 - **iris and machinery can enumerate.** iris verbs/`Party`/`Done`/`OnErrorCode`
   (app-kubepi-iris: 199); machinery `RegisterTask`/`RegisterPeriodicTask` with
   `literal_value` descent; Buffalo `Resource` later.
-- **APPS claims (Go).** Fix photoprism and kubepi-iris gorilla-mux/chi false
-  claims; claim go-testing, grpc-go, urfave-cli, grpc-gateway on real apps; move
+- **APPS claims (Go).** Check photoprism's gorilla-mux/chi claims for false
+  ones; claim go-testing, grpc-go, urfave-cli, grpc-gateway on real apps; move
   aws-lambda-go/temporal/hertz/fiber/asynq off example repos.
 - **P2 Go rows.** ginkgo `Describe`/`It`/`BeforeEach` closures, bun hooks,
   go-nsq `HandleMessage`, gocron v2 `NewTask`, `huma.Get`/`Register`, gcp-pubsub

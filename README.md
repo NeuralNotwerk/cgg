@@ -559,10 +559,10 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | PHP | require_once/include | params (closures included), `$x = new Foo()` locals, `catch` variables | — | `.php` `.phtml` |
 | Objective-C | #import | — | Message expressions; superclass, protocol and category fan-out with `--dynamic-dispatch` (`@interface` relations read from `.h` headers too) | `.m` `.mm` |
 | R | library(), source(), `tar_source()`, the files beside a `DESCRIPTION` as one namespace, `pkg::f` | — | `<-` and `=` assignment; only the R chunks of `.Rmd`/`.qmd` are read | `.r` `.R` `.Rmd` `.rmd` `.qmd` |
-| Swift | import Module | params, fields, globals and locals, by annotation or value (`T(…)`, `make()`, `T.shared`) | init → Constructor | `.swift` |
+| Swift | import Module; the module's other files need none | params, fields, globals and locals, by annotation or value (`T(…)`, `make()`, `T.shared`) | init → Constructor | `.swift` |
 | Lua | require('mod') | — | Colon method syntax | `.lua` |
-| Dart | import 'file.dart' | params, fields and locals, by annotation or value (`T()`, `make()`, `T.open()`) | — | `.dart` |
-| Scala | import pkg.Class | params, fields and locals, by annotation or value (`new T`, `T(…)`, `make()`) | Object declarations | `.scala` `.sc` |
+| Dart | import 'file.dart', `as`, `show`/`hide`, exports | params, fields and locals, by annotation or value (`T()`, `make()`, `T.open()`) | cascades are calls; `@pragma('vm:entry-point')` is a dead-code root | `.dart` |
+| Scala | import pkg.Class, wildcards | params, fields and locals, by annotation or value (`new T`, `T(…)`, `make()`) | Object declarations; a class body calls from its constructor, an object body from `<clinit>` | `.scala` `.sc` |
 | HCL | — | — | Block labels as definitions | `.tf` `.hcl` `.tfvars` |
 | Zig | @import("std") | params, `x: T` locals, `@This()`, values of a generic's instance (`List(u8){}`) | — | `.zig` |
 | Groovy | import (`as`, `.*`, static) | params | Closures, methods | `.groovy` `.gradle` |
@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(14046 callables, 46334 edges, 11962 cross-file, 2382ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(14046 callables, 46334 edges, 11962 cross-file, 2436ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -2113,7 +2113,7 @@ is part of the qualified name, so it is filterable:
 | **`queue`** | Celery task, BullMQ consumer, Sidekiq job, Kafka listener | depends who can enqueue |
 | **`schedule`** | `@Scheduled`, cron, timer | no |
 | **`cli`** | `@click.command`, argv entry | local trust boundary |
-| **`ffi`** | `#[no_mangle]`, pyo3/napi/JNI export, Dart `@pragma('vm:entry-point')` | depends on the host |
+| **`ffi`** | `#[no_mangle]`, pyo3/napi/JNI export | depends on the host |
 | **`lifecycle`** | `forward`, `onCreate`, `ServeHTTP` on an internal type | no |
 | **`test`** | test harness entry | no |
 | **`public`** | Solidity `public`/`external` contract function | yes — any address on the chain can call it |
@@ -2197,7 +2197,8 @@ CloudFormation template (`AWS::Serverless::Function`,
 `AWS::Lambda::Function`, YAML or JSON) or a `serverless.yml` in the
 analyzed tree declares becomes an entry on the callable its `Handler`
 names: `path/file.export` for Node.js, Python and Ruby (under `CodeUri`),
-`pkg.Class::method` for Java and `Assembly::Ns.Class::Method` for .NET.
+`pkg.Class::method` for Java and Scala, and
+`Assembly::Ns.Class::Method` for .NET.
 The entry's kind follows the function's event source: an API or URL is
 `network`, a queue, stream or `EventSourceMapping` is `queue`, a schedule
 is `schedule`, and a function with no declared event (an authorizer) is
@@ -2444,7 +2445,9 @@ route belongs to one framework, and closures in Cobra and Echo handler
 fields are entered. 0.22.3 changed it for Rust route
 closures and handlers named by path, crates brought in with
 `extern crate`, Kotlin specs written as an `object`, Ktor modules named
-through `@file:JvmName` and PHP class route prefixes.
+through `@file:JvmName` and PHP class route prefixes. 0.22.4 changed it
+for Dart widgets and Riverpod notifiers declared with a primary
+constructor, and for Scala handlers named in a SAM template.
 The table has not been regenerated.
 
 Those numbers are what cgg could see, not what exists. crates.io
@@ -2689,7 +2692,8 @@ kept; the paired release comparison puts 0.17.1 at +2.0% over 0.17.0).
 graphs in most languages, for 0.22.1, which changes them mainly in Python,
 JavaScript, TypeScript and Java, for 0.22.2, which changes them in C#, Go, C
 and C++, for 0.22.3, which changes them mainly in Kotlin, Rust and PHP,
-or for 0.22.4, which changes them in Swift, Dart and Scala**:
+or for 0.22.4, which changes them in Swift, Dart and Scala, and in Java,
+Kotlin and Groovy trees that call Scala or mix JVM languages**:
 with 0.22.0, edges on the whole
 UVVM repository (VHDL) go from 896 to 41,138, and on Alamofire from 9,700
 to 7,517.
@@ -2850,8 +2854,9 @@ know](#adding-a-framework-cgg-does-not-know).
   (`requests.get(…).raw.read()`); a call that the graph binds in-tree by a
   guess is not listed as leaving it, such as `this.field.send()` with one
   `send` in the tree when no import shows where the field's type is from (a
-  Swift or Dart type beside several imports, a Scala, Swift or Dart field
-  typed only by what it is built with); Apex is not attributed at all (it
+  Swift type beside several imports, a Scala or Swift field typed only by
+  what it is built with, a Dart field built by a call whose result type the
+  tree does not state); Apex is not attributed at all (it
   has no import mechanism). A program or library name built at run time is
   `<dynamic>`, and dependency manifests are never read for attribution (Rust
   `Cargo.toml` dependency tables feed crate scope only), so a
