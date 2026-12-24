@@ -3825,6 +3825,10 @@ fn propagate_file_types(
         {
             facts.references[i].typed_receiver = true;
         }
+        // A private Dart class (`_Store`), likewise.
+        if facts.language == "dart" && !weak.contains(&i) && ty.starts_with('_') {
+            facts.references[i].typed_receiver = true;
+        }
         facts.references[i].weak_receiver_type = weak.contains(&i);
         if cs {
             facts.references[i].retyped_receiver = foreign.contains(&i);
@@ -6911,7 +6915,9 @@ fn parse_type_first_param<'a>(lang: &str, param: &'a str) -> Option<(&'a str, &'
     } else {
         ty
     };
-    if !named.starts_with(char::is_uppercase) {
+    // `_Store store`: a private Dart class.
+    let private = lang == "dart" && cgg_lang::receiver::dart_type_name(named);
+    if !named.starts_with(char::is_uppercase) && !private {
         return None;
     }
     if is_primitive(ty) {

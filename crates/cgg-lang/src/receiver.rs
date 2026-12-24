@@ -202,6 +202,34 @@ fn dart_type_path(path: &str) -> bool {
     }
 }
 
+/// The grammar reads `() => a.b` as `(() => a).b`: what the `.b` behind the
+/// closure `n` is read off, the last operand of its expression body (`Foo`
+/// of `() => x == null ? y : Foo`).
+pub(crate) fn dart_closure_value(n: Node<'_>) -> Option<Node<'_>> {
+    let body = n
+        .child_by_field_name("body")
+        .filter(|b| b.kind() == "function_expression_body")?;
+    let mut value = body.named_child(0).filter(|e| e.kind() != "block")?;
+    while matches!(
+        value.kind(),
+        "assignment_expression"
+            | "conditional_expression"
+            | "if_null_expression"
+            | "logical_or_expression"
+            | "logical_and_expression"
+            | "equality_expression"
+            | "relational_expression"
+            | "additive_expression"
+            | "multiplicative_expression"
+            | "throw_expression"
+            | "await_expression"
+            | "unary_expression"
+    ) {
+        value = last_named_child(value)?;
+    }
+    Some(value)
+}
+
 /// A Dart value as the names and calls it is read through: `a.store.log`,
 /// `p.open().await.db` for `(await p.open()).db`, `Foo().bar` for `(x as
 /// Foo).bar` and for `Foo(1).bar`. `None` for any other expression.
@@ -247,17 +275,7 @@ fn dart_chain_into(n: Node<'_>, src: &[u8], out: &mut String, depth: u8) -> Opti
         }
         // `a ?? b` is an `a`.
         "if_null_expression" => inner(n.named_child(0)?, out)?,
-        // The grammar reads `() => a.b` as `(() => a).b`.
-        "function_expression" => {
-            let body = n.child_by_field_name("body")?;
-            let expr = body.named_child(0).filter(|e| {
-                body.kind() == "function_expression_body" && e.kind() != "block"
-            })?;
-            let assigned = expr
-                .child_by_field_name("right")
-                .filter(|_| expr.kind() == "assignment_expression");
-            inner(assigned.unwrap_or(expr), out)?;
-        }
+        "function_expression" => inner(dart_closure_value(n)?, out)?,
         _ => {
             let ty = shape_type("dart", n, src)?;
             out.push_str(Some(ty.as_str()).filter(|t| dart_type_name(t))?);

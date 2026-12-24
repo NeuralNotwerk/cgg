@@ -49,6 +49,9 @@ struct Members<'a> {
     lib: crate::libscope::LibIndex<'a>,
     /// Dart's top-level names.
     globals: dart::Globals<'a>,
+    /// (class, constructor) of Dart's named constructors, which may share
+    /// their name with a field.
+    constructors: HashSet<(&'a str, &'a str)>,
     /// (class, type parameter) of the Dart classes.
     type_params: HashSet<(&'a str, &'a str)>,
     /// Every type some Dart class extends, implements or mixes in.
@@ -69,7 +72,13 @@ fn owner_of(d: &DefRecord) -> Option<&str> {
 /// Whether `written` is a Dart chain starting at a name in scope rather than
 /// at a type.
 fn dart_chained(written: &str) -> bool {
-    !written.starts_with(char::is_uppercase) && written.contains('.')
+    !names_type("dart", written) && written.contains('.')
+}
+
+/// Whether `written` starts with a type's name (Dart's may be a `_Foo`).
+fn names_type(lang: &str, written: &str) -> bool {
+    written.starts_with(char::is_uppercase)
+        || lang == "dart" && cgg_lang::receiver::dart_type_name(written)
 }
 
 /// Whether `d` is the Dart constructor `Db.named(…)` of `owner`.
@@ -83,7 +92,11 @@ fn names_constructor(lang: &str, owner: &str, d: &DefRecord) -> bool {
 /// Db.named(…)`, `factory Db.of(…)`, or without the class `const new
 /// named(…)`, `factory of(…)`.
 pub(crate) fn dart_named_constructor(sig: &str) -> bool {
-    let head = sig.split('(').next().unwrap_or_default();
+    // `Foo get shared => Foo.make(…)` has its first bracket in the body.
+    let Some((head, _)) = sig.split_once('(').filter(|(h, _)| !h.contains(['=', '{']))
+    else {
+        return false;
+    };
     let mut words = head.split_whitespace().rev();
     words.next().is_some_and(|name| name.contains('.'))
         || words.next().is_some_and(|w| matches!(w, "new" | "factory"))
@@ -114,6 +127,7 @@ impl<'a> Members<'a> {
             aliases,
             lib: crate::libscope::LibIndex::of_types(graph, facts),
             globals: dart::Globals::build(facts),
+            constructors: HashSet::new(),
             type_params: HashSet::new(),
             based_on: HashSet::new(),
         };
@@ -144,7 +158,9 @@ impl<'a> Members<'a> {
                     continue;
                 }
                 m.functions.insert((lang, d.simple_name.as_str()));
-                if let Some(o) = owner.filter(|_| !d.is_nested_fn()) {
+                if let Some(o) = owner.filter(|o| names_constructor(lang, o, d)) {
+                    m.constructors.insert((o, d.simple_name.as_str()));
+                } else if let Some(o) = owner.filter(|_| !d.is_nested_fn()) {
                     let ty = m.returned(f, lang, d);
                     m.add((lang, o, &d.simple_name), ty, true);
                 }
@@ -202,10 +218,7 @@ impl<'a> Members<'a> {
                 other => other,
             };
         }
-        match owner_of(d) {
-            Some(o) if names_constructor(lang, o, d) => MemberType::Of(o.to_string()),
-            _ => MemberType::Unknown,
-        }
+        MemberType::Unknown
     }
 
     /// The type a field or top-level variable of `f` is `written` with, in
@@ -214,7 +227,7 @@ impl<'a> Members<'a> {
         if written.is_empty() {
             return Settled::Unknown;
         }
-        if f.language == "dart" && !written.starts_with(char::is_uppercase) {
+        if f.language == "dart" && !names_type("dart", written) {
             return self.dart_value(f, dart::Place { site: None, owner }, written);
         }
         self.settled(f, written)
@@ -305,7 +318,7 @@ impl<'a> Members<'a> {
             return Settled::Unknown;
         }
         let segments: Vec<&str> = written.split('.').collect();
-        let is_type = |s: &&&str| s.starts_with(char::is_uppercase);
+        let is_type = |s: &&&str| names_type(lang, s);
         // `NS.Db.shared`: the type is written by its path.
         let path = segments.iter().take_while(is_type).count();
         let called = segments.iter().position(|s| s.ends_with(')'));
@@ -386,6 +399,9 @@ impl<'a> Members<'a> {
             // static member: `Db.named()` is `Db`'s constructor, whatever a
             // base calls `named`.
             let own = applied || lang == "dart" && i == 0 && of_type;
+            if own && call && self.constructors.contains(&(last_segment(&ty), name)) {
+                continue;
+            }
             let found = if own {
                 self.of.get(&(lang, last_segment(&ty), name))
             } else {
@@ -507,7 +523,7 @@ pub fn settle_type_members(
                     .iter()
                     .enumerate()
                     .filter(|(_, r)| {
-                        r.receiver_hint.starts_with(char::is_uppercase)
+                        names_type(&f.language, &r.receiver_hint)
                             && r.receiver_hint.contains('.')
                             && !r.typed_receiver
                     })
@@ -515,7 +531,7 @@ pub fn settle_type_members(
                         let chain = cgg_lang::receiver::member_chain(&r.receiver_hint)?;
                         // `NS.Db.make()`: the receiver is a type itself.
                         let value = |s: &str| {
-                            s.ends_with(')') || !s.starts_with(char::is_uppercase)
+                            s.ends_with(')') || !names_type(&f.language, s)
                         };
                         if !chain.split('.').any(value) {
                             return None;

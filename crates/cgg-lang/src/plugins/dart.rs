@@ -1115,19 +1115,10 @@ impl<'a> DartWalker<'a> {
 /// call is made on that body expression, inside the closure — where `x`
 /// is the closure's parameter. Any other receiver is itself.
 fn closure_body_receiver(recv: Node) -> Node {
-    if recv.kind() == "function_expression"
-        && let Some(body) = recv.child_by_field_name("body")
-        && body.kind() == "function_expression_body"
-        && let Some(expr) = body.named_child(0)
-        && expr.kind() != "block"
-    {
-        // `() => a = b.c()`: made on what is assigned.
-        return expr
-            .child_by_field_name("right")
-            .filter(|_| expr.kind() == "assignment_expression")
-            .unwrap_or(expr);
-    }
-    recv
+    Some(recv)
+        .filter(|n| n.kind() == "function_expression")
+        .and_then(crate::receiver::dart_closure_value)
+        .unwrap_or(recv)
 }
 
 #[cfg(test)]

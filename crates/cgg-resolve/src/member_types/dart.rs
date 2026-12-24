@@ -137,7 +137,7 @@ impl<'a> Members<'a> {
             return Settled::Unknown;
         }
         let segments: Vec<&str> = written.split('.').collect();
-        if segments[0].starts_with(char::is_uppercase) {
+        if super::names_type("dart", segments[0]) {
             return self.settled(f, written);
         }
         let (ty, used) = match self.dart_head(f, at, &segments, depth) {
@@ -299,7 +299,7 @@ impl<'a> Members<'a> {
             .into_iter()
             .find(|(_, n, _)| n == name)?;
         let bare = ty.split('<').next().unwrap_or(&ty).trim_end_matches('?');
-        let known = bare.starts_with(char::is_uppercase)
+        let known = super::names_type("dart", bare)
             // A one-letter name is a type parameter far more often than a class.
             && (bare.chars().count() > 1 || self.types.contains(&("dart", bare)))
             && !cgg_core::stdlib::is_top_type("dart", bare)
@@ -325,7 +325,10 @@ impl<'a> Members<'a> {
             return None;
         }
         if self.types.contains(&("dart", ty.as_str())) {
-            return self.member("dart", &ty, call).is_some().then_some(ty);
+            // `p.Foo.named(…)`.
+            let known = self.member("dart", &ty, call).is_some()
+                || self.constructors.contains(&(ty.as_str(), call));
+            return known.then_some(ty);
         }
         // A class of the tree may stand behind an outside base.
         (!extended && !self.based_on.contains(ty.as_str())).then_some(ty)
