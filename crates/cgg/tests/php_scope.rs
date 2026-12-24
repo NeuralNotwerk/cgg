@@ -157,9 +157,9 @@ class Remote extends \Vendor\Y { use \Lib\Logs; function go() { $this->log(); } 
     assert_eq!(
         edges(tmp.path()),
         [
-            "Remote::go -> Logs::log@a.php:4 medium",
-            "c -> Base::run@a.php:3 medium",
-            "c -> Logs::log@a.php:4 medium",
+            "Remote::go -> Logs::log@a.php:4 high",
+            "c -> Base::run@a.php:3 high",
+            "c -> Logs::log@a.php:4 high",
             "d -> Other::run@a.php:6 high",
         ]
     );
@@ -357,11 +357,11 @@ function f() { (new Mid())->go(); $m = new Mid(); $m->go(); }
     let e = edges(tmp.path());
     assert!(e.iter().all(|l| !l.contains("Root::go")), "{e:?}");
     assert!(
-        e.contains(&"Leaf::go -> Goes::go@a.php:3 medium".to_string()),
+        e.contains(&"Leaf::go -> Goes::go@a.php:3 high".to_string()),
         "{e:?}"
     );
     assert!(
-        e.contains(&"f -> Goes::go@a.php:3 medium".to_string()),
+        e.contains(&"f -> Goes::go@a.php:3 high".to_string()),
         "{e:?}"
     );
 }

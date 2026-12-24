@@ -1434,7 +1434,7 @@ fn annotation_path(args: &str) -> Option<String> {
 
 /// [`annotation_path`], keeping `{name}` template segments as written when
 /// `keep_braces`.
-fn annotation_path_with(args: &str, keep_braces: bool) -> Option<String> {
+pub(crate) fn annotation_path_with(args: &str, keep_braces: bool) -> Option<String> {
     if let Some(m) = PATH_KEY.find(args) {
         let v = split_top(&args[m.end()..], ',')[0];
         if let Some(t) = scan_literals_with(v.trim(), keep_braces) {

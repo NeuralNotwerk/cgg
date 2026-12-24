@@ -191,6 +191,7 @@ impl<'a> PhpWalker<'a> {
                 // `use T1, T2;` in the body mixes the traits' methods in:
                 // `$this->m()` reaches them as it reaches a base's.
                 let mut bases = super::attrs::base_types(node, self.source);
+                let mut mixes: Vec<String> = Vec::new();
                 if let Some(body) = node.child_by_field_name("body") {
                     let mut c = body.walk();
                     for u in body
@@ -204,8 +205,9 @@ impl<'a> PhpWalker<'a> {
                         {
                             let t = self.text(n).to_string();
                             if !bases.contains(&t) {
-                                bases.push(t);
+                                bases.push(t.clone());
                             }
+                            mixes.push(t);
                         }
                     }
                 }
@@ -214,11 +216,19 @@ impl<'a> PhpWalker<'a> {
                 // {}`, `class Job { use Runs; }`) still links the chain.
                 if let Some(i) = class_decl {
                     self.facts.classes[i].base_types.clone_from(&bases);
+                    if !mixes.is_empty() {
+                        let class = self.facts.classes[i].class_qn.clone();
+                        self.facts.php_mixes.push((class, mixes));
+                    }
                 }
                 // `#[AsTool('name', method: 'run')]` on the class registers
                 // the class's `run` (`__invoke` when no method is named):
                 // the attribute is handed to that method.
-                let attrs = super::attrs::collect(node, self.source)
+                let attrs = super::attrs::collect(node, self.source);
+                let mut marks: Vec<String> =
+                    attrs.iter().flat_map(|a| self.attribute_names(a)).collect();
+                marks.extend(self.docblock_annotations(node));
+                let attrs = attrs
                     .into_iter()
                     .map(|a| {
                         let target = class_attribute_target(&a);
@@ -232,6 +242,7 @@ impl<'a> PhpWalker<'a> {
                     let first_def = self.facts.definitions.len();
                     self.walk_children(node);
                     self.record_member_fields(node, first_def);
+                    self.record_class_marks(node, class_decl, &marks, first_def);
                     self.scope.pop();
                 } else {
                     self.walk_children(node);
@@ -485,6 +496,117 @@ impl<'a> PhpWalker<'a> {
         out
     }
 
+    /// The attributes of an attribute group (`#[Route('/x'), Cache]`) as
+    /// docblock annotations read: `@` and the full name, with the
+    /// arguments. One no `use` names, and one of PHP's own, is left out.
+    fn attribute_names(&self, group: &str) -> Vec<String> {
+        let Some(inner) = group
+            .trim()
+            .strip_prefix("#[")
+            .and_then(|g| g.trim_end().strip_suffix(']'))
+        else {
+            return Vec::new();
+        };
+        cgg_core::stdlib::split_top_level_commas(inner)
+            .into_iter()
+            .filter_map(|a| {
+                let a = a.trim();
+                let (name, args) = a.split_at(a.find('(').unwrap_or(a.len()));
+                Some(format!("@{}{args}", self.annotation_class(name.trim())?))
+            })
+            .collect()
+    }
+
+    /// What a class's own annotations say of it: the path its route
+    /// annotation puts before its methods' routes, and under
+    /// `--dead-code` the classes it names (`FileFacts::php_contracts`).
+    /// `marks` are the class's, as [`Self::attribute_names`] gives them.
+    fn record_class_marks(
+        &mut self,
+        node: Node,
+        class_decl: Option<usize>,
+        marks: &[String],
+        first_def: usize,
+    ) {
+        let split = |m: &str| -> Option<(String, String)> {
+            let m = m.strip_prefix('@')?;
+            let (name, args) = m.split_at(m.find('(').unwrap_or(m.len()));
+            name.contains('\\')
+                .then(|| (name.to_string(), args.to_string()))
+        };
+        let route = marks
+            .iter()
+            .filter_map(|m| split(m))
+            .find_map(|(name, args)| {
+                let (library, last) = name.rsplit_once('\\')?;
+                let args = args.strip_prefix('(')?.strip_suffix(')')?;
+                cgg_core::frameworks::rules::HTTP_PREFIX_ANNOTATIONS
+                    .contains(&last)
+                    .then(|| crate::http::annotation_path_with(args, true))
+                    .flatten()
+                    .filter(|p| !p.is_empty())
+                    .map(|p| (library.to_string(), p))
+            });
+        if route.is_none() && !self.ctx.deadcode_signals {
+            return;
+        }
+        // The members' own (an attribute of the class handed to a method
+        // is the method's route already, never a prefix of itself).
+        let class_attrs: Vec<&String> = self
+            .class_attrs
+            .last()
+            .into_iter()
+            .flatten()
+            .map(|(a, _)| a)
+            .collect();
+        let members: Vec<String> = self.facts.definitions[first_def..]
+            .iter()
+            .flat_map(|d| &d.attributes)
+            .filter(|a| !class_attrs.contains(a))
+            .flat_map(|a| match a.starts_with('@') {
+                true => vec![a.clone()],
+                false => self.attribute_names(a),
+            })
+            .filter_map(|m| split(&m).map(|(name, _)| name))
+            .collect();
+        if let Some((library, path)) = route
+            && members.iter().any(|m| {
+                m.rsplit_once('\\').is_some_and(|(l, last)| {
+                    l == library
+                        && cgg_core::frameworks::rules::HTTP_ROUTE_VERBS
+                            .contains(&last.to_ascii_lowercase().as_str())
+                })
+            })
+        {
+            let class = self.scope.last().cloned().unwrap_or_default();
+            let at = node.child_by_field_name("name").unwrap_or(node);
+            self.facts.view_refs.push(cgg_core::ViewRef {
+                kind: crate::http::PREFIX_KIND.into(),
+                name: path,
+                site_line: at.start_position().row as u32 + 1,
+                site_byte: at.start_byte() as u32,
+                detail: format!("class={class}"),
+            });
+        }
+        let Some(decl) = class_decl.filter(|_| self.ctx.deadcode_signals) else {
+            return;
+        };
+        let decl = &self.facts.classes[decl];
+        let mut names: Vec<String> = decl
+            .base_types
+            .iter()
+            .filter_map(|b| self.annotation_class(b))
+            .chain(marks.iter().filter_map(|m| split(m)).map(|(name, _)| name))
+            .chain(members)
+            .collect();
+        names.sort();
+        names.dedup();
+        if !names.is_empty() {
+            let class = decl.class_qn.clone();
+            self.facts.php_contracts.push((class, names));
+        }
+    }
+
     /// The class a docblock annotation names: absolute, or through a `use`.
     fn annotation_class(&self, tag: &str) -> Option<String> {
         if let Some(abs) = tag.strip_prefix('\\') {
@@ -671,8 +793,20 @@ impl<'a> PhpWalker<'a> {
         if self.ctx.reference_sites {
             self.record_callable_arg(node, &func, &recv);
         }
+        // `$x()`, `($this->f)()`, `(new Foo())()`: calling an object runs
+        // its class's `__invoke` (see `FileFacts::php_value_calls`).
+        let (name, recv) = match self.called_value(node) {
+            Some((value, typed)) => {
+                typed_receiver = typed;
+                self.facts
+                    .php_value_calls
+                    .push((node.start_byte() as u32, func));
+                ("__invoke".to_string(), value)
+            }
+            None => (func, recv),
+        };
         self.facts.references.push(RefRecord {
-            name: func,
+            name,
             receiver_hint: recv,
             site_line: (node.start_position().row as u32) + 1,
             site_byte: node.start_byte() as u32,
@@ -689,6 +823,26 @@ impl<'a> PhpWalker<'a> {
 }
 
 impl PhpWalker<'_> {
+    /// The value a call of a value calls, or the class it constructs
+    /// (`true`): a variable, or one of the object's own properties.
+    fn called_value(&self, call: Node) -> Option<(String, bool)> {
+        let f = call.child_by_field_name("function").filter(|f| {
+            matches!(f.kind(), "variable_name" | "parenthesized_expression")
+        })?;
+        let p = crate::receiver::peel("php", f, self.source);
+        if let Some(class) = p.type_name() {
+            return Some((class, true));
+        }
+        let text = self.text(p.node);
+        let named =
+            |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
+        let value = match text.strip_prefix("$this->") {
+            Some(property) => named(property),
+            None => text != "$this" && text.strip_prefix('$').is_some_and(named),
+        };
+        value.then(|| (text.to_string(), false))
+    }
+
     /// Name the closures a registrar call hands off — Pest's
     /// `it('works', function () { … })`, `beforeEach(fn () => …)` — so a
     /// rule has a callable to enter: `handler_at_<line>`, routed by the

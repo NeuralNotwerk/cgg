@@ -6665,7 +6665,6 @@ pub fn resolve(
                 || crate::intra_file::self_receiver_reaches_bases(lang, "this")
                 || BARE_MEMBER_DISPATCH_LANGS.contains(&lang)
                 || SELF_SITE_ONLY_LANGS.contains(&lang)
-                || lang == "php"
         });
         let retracted: std::collections::HashSet<(CallableId, CallableId, u32)> =
             out.retracted.iter().copied().collect();
@@ -6680,6 +6679,7 @@ pub fn resolve(
             &by_owner_method,
             &bases_by_owner,
             &derived_by_any_base,
+            &phpix,
         );
         let mut doubted: std::collections::HashSet<(CallableId, CallableId, u32)> =
             doubts.iter().map(|d| d.key).collect();
@@ -6867,7 +6867,7 @@ const BARE_MEMBER_DISPATCH_LANGS: &[&str] = &[
 /// type, read by [`self_call_doubts`] only: a bare call there never
 /// reaches a member, and the inherited lookup is not
 /// [`crate::intra_file::self_receiver_reaches_bases`]'s.
-const SELF_SITE_ONLY_LANGS: &[&str] = &["objc", "perl", "powershell", "fsharp"];
+const SELF_SITE_ONLY_LANGS: &[&str] = &["objc", "perl", "powershell", "fsharp", "php"];
 
 /// Whether `r` calls a member of the calling object in one of the
 /// languages of [`SELF_SITE_ONLY_LANGS`]. F# names its instance per member
@@ -6880,6 +6880,8 @@ fn self_site_only(
     match lang {
         "objc" => r.receiver_hint == "self",
         "perl" => r.invocant,
+        // `static::m()` binds late; `self::m()` does not.
+        "php" => matches!(r.receiver_hint.as_str(), "this" | "static"),
         "powershell" => r.receiver_hint.eq_ignore_ascii_case("this"),
         "fsharp" => {
             !r.receiver_hint.is_empty()
@@ -7040,6 +7042,7 @@ fn self_call_doubts<'e>(
     by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
     bases_by_owner: &HashMap<(String, String), Vec<String>>,
     derived_by_base: &HashMap<(String, String), Vec<String>>,
+    phpix: &crate::libscope::PhpIndex,
 ) -> Vec<SelfCallDoubt> {
     // `true` for a bare site, whose callee must be a member the calling
     // class declares or inherits.
@@ -7141,6 +7144,13 @@ fn self_call_doubts<'e>(
         .into_iter()
         .filter(|c| *c != e.dst)
         .filter(|c| {
+            lang != "php"
+                || graph
+                    .callables
+                    .get(c)
+                    .is_some_and(|n| phpix.overrides(src, dst, n))
+        })
+        .filter(|c| {
             lang != "perl"
                 || graph
                     .callables
@@ -7159,10 +7169,13 @@ fn self_call_doubts<'e>(
                 })
         })
         .collect();
-        if !dispatched_member(graph, dst, &overrides) {
+        // PHP: `PhpIndex` read what is dispatched, and whether an inherited
+        // member is the one its order of bases reaches.
+        if lang != "php" && !dispatched_member(graph, dst, &overrides) {
             continue;
         }
         let ambiguous = inherited
+            && lang != "php"
             && !one_declaring_ancestor(lang, own, name, by_owner_method, bases_by_owner);
         if (!overrides.is_empty() || ambiguous)
             && seen.insert((e.src, e.dst, e.site_byte))

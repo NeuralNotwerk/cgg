@@ -1574,6 +1574,23 @@ pub struct FileFacts {
     /// trait's method comes before an inherited one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub php_traits: Vec<String>,
+    /// PHP: each class whose body mixes traits in (`use T;`), by its fully
+    /// qualified name, with the traits as written. They are among the
+    /// class's bases too, where an interface looks the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub php_mixes: Vec<(String, Vec<String>)>,
+    /// PHP: each call of a value (`$x()`, `($this->f)()`), by site, with
+    /// the callee as written. The call is recorded as `__invoke` on the
+    /// value until receivers are typed, and as written again where that
+    /// finds no class of the tree with an `__invoke`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub php_value_calls: Vec<(u32, String)>,
+    /// PHP: each class (fully qualified) with the classes its header and
+    /// its members' attributes name through a `use` or absolutely: bases,
+    /// traits, `#[AsTool]`. Filled only under `--dead-code`, where one a
+    /// library declares means the library may construct the class.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub php_contracts: Vec<(String, Vec<String>)>,
     /// PHP: `$this-><name>` of each property assigned a construction, with
     /// the class as written (`$this->own = new Tmpl()`). Read only to keep
     /// a library's object from being called by name.
@@ -2931,6 +2948,9 @@ impl FileFacts {
             ns_members: std::collections::HashSet::new(),
             module_returns: Vec::new(),
             php_traits: Vec::new(),
+            php_mixes: Vec::new(),
+            php_value_calls: Vec::new(),
+            php_contracts: Vec::new(),
             php_built_fields: Vec::new(),
             zig_type_results: Vec::new(),
             vhdl: None,
