@@ -1241,6 +1241,21 @@ impl<'a> LibIndex<'a> {
                     .push(c.id);
             }
         }
+        // `implicit def ops(x: T): Ops`: what `Ops` declares is `T`'s too.
+        for (f, d, made) in facts.iter().flat_map(|f| {
+            let converts = crate::member_types::scala_conversions(f);
+            converts.map(move |(d, made)| (f, d, made))
+        }) {
+            let params = d.signature_hint.split_once(d.simple_name.as_str());
+            let of = extension_of(params.map_or("", |(_, p)| p));
+            for t in self
+                .scala_class_seen_from(f.file, made)
+                .into_iter()
+                .flat_map(|(types, _)| types)
+            {
+                implicit.push((t, f.file, of.clone()));
+            }
+        }
         for (i, file, of) in implicit {
             for (name, ids) in self.scala_members.get(&i).into_iter().flatten() {
                 let exts = ids.iter().filter_map(|id| graph.callables.get(id));

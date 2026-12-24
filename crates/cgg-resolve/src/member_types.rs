@@ -608,6 +608,21 @@ pub fn settle_scala_applies(facts: &mut [FileFacts]) {
     }
 }
 
+/// The implicit conversions `f` declares (`implicit def ops(x: T): Ops`),
+/// each with the class its result is.
+pub(crate) fn scala_conversions(
+    f: &FileFacts,
+) -> impl Iterator<Item = (&DefRecord, &str)> {
+    let defs = f.definitions.iter().filter(|_| f.language == "scala");
+    defs.filter_map(|d| {
+        let (mods, _) = d.signature_hint.split_once("def ")?;
+        let made = crate::type_hints::declared_return("scala", d)?;
+        mods.split_whitespace()
+            .any(|w| w == "implicit")
+            .then_some((d, made))
+    })
+}
+
 /// What the run's extensions declare.
 #[derive(Debug, Default)]
 pub struct Extensions {
@@ -626,6 +641,11 @@ pub fn extension_members(facts: &[FileFacts]) -> Extensions {
     let mut add = |f: &FileFacts, name: &str| {
         out.insert((f.language.clone(), name.to_string()));
     };
+    let converted: HashSet<&str> = facts
+        .iter()
+        .flat_map(scala_conversions)
+        .map(|(_, made)| last_segment(made))
+        .collect();
     for f in facts {
         match f.language.as_str() {
             // The plugin records an extension's member under no owner.
@@ -639,14 +659,18 @@ pub fn extension_members(facts: &[FileFacts]) -> Extensions {
                     .definitions
                     .iter()
                     .filter(|d| {
-                        d.signature_hint.contains("implicit ")
-                            && d.signature_hint.contains("class ")
+                        d.signature_hint.split_once("class ").is_some_and(|(m, _)| {
+                            m.split_whitespace().any(|w| w == "implicit")
+                        })
                     })
                     .map(|d| d.simple_name.as_str())
                     .collect();
                 f.definitions
                     .iter()
-                    .filter(|d| owner_of(d).is_some_and(|o| implicit.contains(o)))
+                    .filter(|d| {
+                        owner_of(d)
+                            .is_some_and(|o| implicit.contains(o) || converted.contains(o))
+                    })
                     .for_each(|d| add(f, &d.simple_name));
                 f.view_refs
                     .iter()
