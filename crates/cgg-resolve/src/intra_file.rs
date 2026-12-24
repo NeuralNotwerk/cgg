@@ -2554,6 +2554,8 @@ pub fn link_file_in(
             }
         }
         let is_self = rh == "self" || rh == "Self" || rh == "cls" || rh == "this";
+        // A Rust value whose type is only guessed from its name.
+        let mut named_for_module = false;
         // Zig: the receiver names a container, found from the call's scope
         // outward, and only that container's own functions are its
         // members. One this file does not declare is the cross-file
@@ -2684,6 +2686,30 @@ pub fn link_file_in(
                 let owner_only =
                     matches!(facts.language.as_str(), "java" | "groovy" | "csharp");
                 let kotlin = facts.language == "kotlin";
+                // Nor a member of a class nested in the receiver's, or of one
+                // in a module of the receiver's name: `json.dumps()` in
+                // `provider/json.py` is not that file's `Provider.dumps`,
+                // and a re-export (`a::f()` for `a::b::f`) is cross-file's.
+                // What is left is an owner written as the receiver is, with
+                // its type arguments (`Args<'t>`).
+                let owner_as_written = matches!(
+                    facts.language.as_str(),
+                    "python"
+                        | "typescript"
+                        | "javascript"
+                        | "rust"
+                        | "swift"
+                        | "apex"
+                        | "perl"
+                );
+                // An untyped Rust value named as the module of the member's
+                // type (`info.host()` in `info.rs`) is most often of that
+                // type: a guess, `medium`. A path (`info::host()`) names the
+                // module itself, whose types' members it does not reach.
+                named_for_module = facts.language == "rust"
+                    && !rref.path_receiver
+                    && !rref.typed_receiver
+                    && rh.starts_with(char::is_lowercase);
                 // Nor is a C++ `s.look()` a member of the nested `Sel::Null`,
                 // but `ns::Vec<T>`, written or declared, is the owner `Vec`.
                 let cpp = facts.language == "cpp";
@@ -2705,6 +2731,10 @@ pub fn link_file_in(
                         let owner = owner(d);
                         return cpp_same_class(&owner, rh)
                             || primary && same_type_prefix(&owner, rh);
+                    }
+                    if owner_as_written {
+                        return crate::names::raw_owner(&d.qualified_name) == Some(rh)
+                            || named_for_module && owner(d).split("::").any(|s| s == rh);
                     }
                     let mut segs: Vec<&str> =
                         d.qualified_name.split([':', '.']).collect();
@@ -2797,7 +2827,7 @@ pub fn link_file_in(
         // With nothing of the file left, the call is the cross-file resolver's, which follows the
         // base chain out of the file. A derived class's member is a guess
         // about the run-time type: `medium`.
-        let mut dispatch_guess = false;
+        let mut dispatch_guess = named_for_module;
         let lang = facts.language.as_str();
         // Python attribute lookup on `self`/`cls` reads the instance and
         // its class chain, never the module's globals: a module function
