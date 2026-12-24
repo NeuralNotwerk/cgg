@@ -333,7 +333,7 @@ pub fn settle_type_members(
         }
     }
     let _s = cgg_core::profile::span("resolve::member-types");
-    let extensions = extension_members(facts).members;
+    let extensions = extension_members(facts);
     type Edits = ([Vec<Option<String>>; 3], Vec<(usize, String)>);
     let edits: Vec<(usize, Edits)> = {
         let members = Members::build(graph, facts, aliases);
@@ -371,7 +371,7 @@ pub fn settle_type_members(
                         // An extension of the tree may declare it.
                         let known = members.member(&f.language, &ty, &r.name).is_some();
                         let extended = !known
-                            && extensions.contains(&(f.language.clone(), r.name.clone()));
+                            && extensions.may_declare(&f.language, &ty, &r.name);
                         (!extended).then_some((j, ty))
                     })
                     .collect();
@@ -605,6 +605,21 @@ pub fn settle_scala_applies(facts: &mut [FileFacts]) {
             let r = &mut f.references[i];
             r.receiver_hint = std::mem::replace(&mut r.name, "apply".to_string());
         }
+    }
+}
+
+impl Extensions {
+    /// Whether an extension of the tree may be what declares `member` of
+    /// `ty`, which no lookup by the type would find. In Scala one would, for
+    /// a type of the tree or a final one of the standard library.
+    pub(crate) fn may_declare(&self, language: &str, ty: &str, member: &str) -> bool {
+        let settled = language == "scala"
+            && (self.scala_types.contains(last_segment(ty))
+                || crate::libscope::scala_final(ty));
+        !settled
+            && self
+                .members
+                .contains(&(language.to_string(), member.to_string()))
     }
 }
 

@@ -293,16 +293,9 @@ impl<'a> ReturnTypeIndex<'a> {
     }
 
     /// Whether `member`, which an extension of the tree declares, is no
-    /// member of `ty`: a lookup by the type would miss the extension's. In
-    /// Scala it would not where `ty` is a type of the tree or a final one of
-    /// the standard library.
+    /// member of `ty`: a lookup by the type would miss the extension's.
     fn only_an_extensions(&self, language: &str, ty: &str, member: &str) -> bool {
-        self.extensions
-            .members
-            .contains(&(language.to_string(), member.to_string()))
-            && !(language == "scala"
-                && (self.extensions.scala_types.contains(ty)
-                    || crate::libscope::scala_final(ty)))
+        self.extensions.may_declare(language, ty, member)
             && !self.field_type_known(language, ty, member)
     }
 
