@@ -456,6 +456,11 @@ impl SwiftModules {
         of.map_or(&[], Vec::as_slice)
     }
 
+    /// Whether the tree declares, not only extends, a type `name`.
+    pub(crate) fn declares(&self, name: &str) -> bool {
+        self.types.contains_key(name)
+    }
+
     /// The standard protocols of the standard type `ty`, unless the tree
     /// declares a type of the name.
     pub(crate) fn std_conformances(&self, ty: &str) -> Option<&'static [&'static str]> {

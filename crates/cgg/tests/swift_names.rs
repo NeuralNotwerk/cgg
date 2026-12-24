@@ -171,6 +171,18 @@ fn a_member_hides_the_modules_function() {
     ]);
     only(&es, "K.m", &["K.dup high"]);
     only(&es, "Sub.n", &["K.dup medium"]);
+    // The library may declare another `send` of a type the tree extends.
+    let es = edges(&[
+        (
+            "a.swift",
+            "import Net\nextension Conn { func send(x: Int) {} }\n",
+        ),
+        (
+            "b.swift",
+            "import Net\nextension Conn { func m() { send(y: 1) } }\n",
+        ),
+    ]);
+    only(&es, "Conn.m", &["Conn.send medium"]);
 }
 
 /// `Ext.Widget` is not the tree's `Widget`; `Outer.Inner` is the tree's.

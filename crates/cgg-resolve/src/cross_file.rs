@@ -14889,7 +14889,10 @@ fn try_resolve_ref(
                     .collect();
                 let (members, one_type) = swift.own_members(graph, caller_file, &members);
                 if !members.is_empty() {
-                    *module_certain = one_type || cert.path(&members);
+                    // An imported type the tree extends may have the member
+                    // too.
+                    *module_certain =
+                        swift.declares(own) && (one_type || cert.path(&members));
                     return Some(members);
                 }
             }
