@@ -615,8 +615,8 @@ pub struct Extensions {
     /// Scala `extension` clause declares: callable through a receiver whose
     /// own type declares no such member.
     pub members: HashSet<(String, String)>,
-    /// The simple names of the tree's Scala classes and traits: which
-    /// extensions one takes is known (`LibIndex::scala_extensions_for`).
+    /// The simple names of the tree's Scala classes and traits, and of its
+    /// Java and Kotlin types: which extensions one takes is known (`LibIndex::scala_extensions_for`).
     pub scala_types: HashSet<String>,
 }
 
@@ -656,13 +656,23 @@ pub fn extension_members(facts: &[FileFacts]) -> Extensions {
             _ => {}
         }
     }
-    let scala_types = facts
-        .iter()
-        .filter(|f| f.language == "scala")
-        .flat_map(|f| f.type_spans.iter())
-        .filter(|t| t.kind != "object" && !t.name.is_empty())
-        .map(|t| last_segment(&t.name).to_string())
-        .collect();
+    let mut scala_types = HashSet::new();
+    if facts.iter().any(|f| f.language == "scala") {
+        for f in facts {
+            match f.language.as_str() {
+                "scala" => scala_types.extend(
+                    f.type_spans
+                        .iter()
+                        .filter(|t| t.kind != "object" && !t.name.is_empty())
+                        .map(|t| last_segment(&t.name).to_string()),
+                ),
+                "java" | "kotlin" => {
+                    scala_types.extend(declared_types(f).map(str::to_string));
+                }
+                _ => {}
+            }
+        }
+    }
     Extensions {
         members: out,
         scala_types,

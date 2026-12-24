@@ -1289,7 +1289,7 @@ impl<'a> LibIndex<'a> {
         let mut line: HashMap<usize, bool> = HashMap::new();
         let mut names: HashSet<&str> = HashSet::from([ty]);
         let mut todo: Vec<(usize, bool)> = Vec::new();
-        for (types, guessed) in &of {
+        if let Some((types, guessed)) = &of {
             todo.extend(types.iter().map(|&t| (t, !guessed)));
         }
         while let Some((t, sure)) = todo.pop() {

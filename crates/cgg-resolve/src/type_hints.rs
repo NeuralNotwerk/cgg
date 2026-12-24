@@ -244,7 +244,8 @@ impl<'a> ReturnTypeIndex<'a> {
         self.outside.contains(file, ty)
             // A value of one still takes the tree's extension methods.
             && !self
-                .extension_members
+                .extensions
+                .members
                 .contains(&(language.to_string(), member.to_string()))
             && !self.base_names.contains(&(
                 language.to_string(),
