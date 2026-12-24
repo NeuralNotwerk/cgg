@@ -684,18 +684,20 @@ impl<'a> Tree<'a> {
         {
             return None;
         }
-        let mut writes = Vec::new();
-        for c in classes {
-            for (decl, at, chain) in self.classes[c]
+        let all = classes.iter().flat_map(|&c| {
+            self.classes[c]
                 .ivars
                 .iter()
                 .filter(|((n, object), _)| *n == name && *object == me.object)
-                .flat_map(|(_, w)| w)
-            {
-                writes.push((*decl, *at, (*chain)?));
-            }
+                .flat_map(|(_, w)| w.iter().copied())
+        });
+        // A test's own reopening says nothing of a class of the program.
+        let (tests, own): (Vec<_>, Vec<_>) =
+            all.partition(|((fi, _), ..)| self.test[*fi]);
+        let mut writes = Vec::new();
+        for (decl, at, chain) in if own.is_empty() { tests } else { own } {
+            writes.push((decl, at, chain?));
         }
-        // A test's own reopening says nothing of the class.
         let mut out = Vec::new();
         for ((fi, ti), byte, chain) in writes {
             let at = At {

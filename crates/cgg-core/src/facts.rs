@@ -1625,7 +1625,8 @@ pub struct FileFacts {
     /// no longer change places; a call absent here is no namespace's.
     /// R: the package function a call names (`r_packages`). Julia: the
     /// function `M.f()` names (`julia_modules`). OCaml: what a bare or
-    /// qualified name leads to (`ocaml_modules`).
+    /// qualified name leads to (`ocaml_modules`). Ruby: the method of the
+    /// class a receiver is built with (`ruby_types`).
     /// In-memory only.
     #[serde(skip)]
     pub ns_calls: HashMap<usize, NsCall>,

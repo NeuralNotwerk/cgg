@@ -253,3 +253,45 @@ fn a_struct_with_a_block_is_a_class() {
     )]);
     assert_eq!(e, ["pt::dist -> pt::norm high", "u::t -> pt::dist high"]);
 }
+
+/// `initialize` of a base in another namespace is the class's own; a module
+/// outside the tree prepended to it may answer first.
+#[test]
+fn a_constructor_is_the_one_the_class_inherits() {
+    let e = edges(&[
+        (
+            "base.rb",
+            "module Other\n  class Base\n    def initialize(a); end\n  end\nend\n\
+             class Pre\n  prepend Outside::Enc\n  def initialize(a); end\nend\n",
+        ),
+        (
+            "kid.rb",
+            "module Lib\n  class Kid < Other::Base; end\nend\nclass PKid < Pre; end\n",
+        ),
+        (
+            "u.rb",
+            "class U\n  def a; Lib::Kid.new(1); end\n  def b; PKid.new(1); end\nend\n",
+        ),
+    ]);
+    assert_eq!(from(&e, "u::a"), ["other::base::initialize high"]);
+    assert_eq!(from(&e, "u::b"), ["pre::initialize medium"]);
+}
+
+#[test]
+fn a_spec_that_reopens_a_class_does_not_change_the_program() {
+    let e = edges(&[
+        ("foo.rb", TWO),
+        (
+            "store.rb",
+            "class Store\n  attr_accessor :dep\n  def initialize; @dep = Foo.new; @log = Foo.new; end\n\
+             \x20 def a; @log.run; end\n  def b; dep.run; end\n  def c; extra; end\nend\n",
+        ),
+        (
+            "store_spec.rb",
+            "class Store\n  def swap; @log = Bar.new; end\n  def extra; end\nend\n\
+             describe Store do\n  it('x') { s = Store.new; s.dep = Bar.new; s.a }\nend\n",
+        ),
+    ]);
+    assert_eq!(from(&e, "store::a"), ["foo::run high"]);
+    assert_eq!(from(&e, "store::b"), ["foo::run high"]);
+}
