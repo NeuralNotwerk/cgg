@@ -351,6 +351,12 @@ pub(super) fn site(call: Node, r: &Reader) -> Option<Box<cgg_core::kotlin::KtSit
 
 /// The lambdas `node`, a call, passes.
 pub(super) fn lambdas(node: Node, r: &Reader, out: &mut Vec<KtLambda>) {
+    let KtExpr::Call(call) = expr(node, r) else {
+        return;
+    };
+    if call.args.iter().all(|a| a.value != KtExpr::Lambda) {
+        return;
+    }
     let mut found: Vec<(Node, u32, bool)> = Vec::new();
     let mut slot = 0;
     for_each_argument(node, &mut |a| {
@@ -371,12 +377,6 @@ pub(super) fn lambdas(node: Node, r: &Reader, out: &mut Vec<KtLambda>) {
         }
         slot += 1;
     });
-    if found.is_empty() {
-        return;
-    }
-    let KtExpr::Call(call) = expr(node, r) else {
-        return;
-    };
     for (l, slot, trailing) in found {
         out.push(KtLambda {
             start: l.start_byte() as u32,
