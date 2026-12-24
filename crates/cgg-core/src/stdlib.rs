@@ -2899,6 +2899,7 @@ pub const BUILTIN_CONTAINER_TYPES: &[(&str, &[&str])] = &[
     ),
     ("javascript", &["Array", "String"]),
     ("typescript", &["Array", "String"]),
+    ("scala", &["Array", "String"]),
 ];
 
 /// Python modules whose types name no one concrete object of the module:

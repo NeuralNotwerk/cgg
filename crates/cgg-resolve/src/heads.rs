@@ -1358,6 +1358,10 @@ impl FileHeads {
                         && !vocab.cs_types.contains(leading_ident(ty))
                 }
                 "dart" | "swift" => self.sole_module_type(lang, ty, vocab).is_some(),
+                "scala" => {
+                    cgg_core::stdlib::is_builtin_container_type(lang, ty)
+                        && !vocab.scala_owners.contains(ty)
+                }
                 _ => false,
             },
         }

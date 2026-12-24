@@ -2769,6 +2769,11 @@ pub fn link_file_in(
                         return crate::names::raw_owner(&d.qualified_name) == Some(rh)
                             || named_for_module && owner(d).split("::").any(|s| s == rh);
                     }
+                    // `Outer.Item(…)` constructs the nested `Outer::Item`.
+                    if facts.language == "scala" {
+                        return d.variant == DefVariant::Constructor
+                            && crate::names::raw_owner(&owner(d)) == Some(rh);
+                    }
                     let mut segs: Vec<&str> =
                         d.qualified_name.split([':', '.']).collect();
                     if kotlin {
