@@ -796,6 +796,7 @@ impl<'a> ScalaWalker<'a> {
         {
             if last_call >= body as u32 {
                 (d.end_byte, d.end_line) = end;
+                d.has_body = true;
             }
             return;
         }
@@ -845,6 +846,7 @@ impl<'a> ScalaWalker<'a> {
             end_byte: end.0,
             signature_hint: super::extract_signature(&header),
             attributes: super::attrs::collect_with_preceding(node, self.source),
+            has_body: true,
             ..Default::default()
         });
     }

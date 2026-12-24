@@ -577,11 +577,14 @@ impl MemberReach {
             return container.is_none_or(|t| t.start_byte <= site && site < t.end_byte);
         }
         // A definition nested in the calling one is in its lexical scope,
-        // whatever its qualified name says.
+        // whatever its qualified name says. A Scala constructor spans its
+        // class: what a type nested in the class declares is not in the
+        // class's scope.
         if callers.iter().any(|c| {
             c.start_byte <= d.start_byte
                 && d.end_byte <= c.end_byte
                 && !c.is_object_initializer()
+                && !(facts.language == "scala" && c.variant == DefVariant::Constructor)
         }) {
             return true;
         }
