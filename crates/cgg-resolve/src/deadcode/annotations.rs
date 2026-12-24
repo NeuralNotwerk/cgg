@@ -106,7 +106,7 @@ impl<'a> FrameworkAnnotations<'a> {
                 continue;
             }
             for name in annotation_names(&nd.language, attr) {
-                let simple = name.rsplit(['.', '\\']).next().unwrap_or(name);
+                let simple = name.rsplit(['.', '\\', '@']).next().unwrap_or(name);
                 if simple.is_empty()
                     || !simple.starts_with(|c: char| c.is_ascii_uppercase())
                     || cgg_core::stdlib::INERT_ANNOTATIONS.contains(&simple)
@@ -181,7 +181,8 @@ impl<'a> FrameworkAnnotations<'a> {
     /// PHP: an attribute named absolutely or through a `use` in scope. One
     /// no `use` names is a class of the file's own namespace.
     fn php_owner(&self, facts: &FileFacts, name: &str, at: u32) -> Option<String> {
-        let full = match name.strip_prefix('\\') {
+        // `@Full\Name`: a docblock annotation, already read through its `use`.
+        let full = match name.strip_prefix(['\\', '@']) {
             Some(abs) => abs.to_string(),
             None => {
                 let (head, rest) = match name.split_once('\\') {
@@ -280,9 +281,13 @@ impl<'a> FrameworkAnnotations<'a> {
             let p = p.trim_end_matches(['.', '\\']);
             (*l == lang
                 && qualified.starts_with(p)
-                && (qualified[p.len()..].starts_with(['.', '\\'])
-                    // PHP names some classes whole, an attribute among them.
-                    || lang == "php" && qualified.len() == p.len()))
+                && qualified[p.len()..].starts_with(['.', '\\'])
+                // A PHP rule may name one class (`…\Attribute\Route`):
+                // its namespace is the library's.
+                || *l == lang
+                    && lang == "php"
+                    && p.rsplit_once('\\').map(|(ns, _)| ns)
+                        == qualified.rsplit_once('\\').map(|(ns, _)| ns))
             .then_some(*f)
         })
     }
@@ -333,6 +338,11 @@ fn annotation_names<'s>(lang: &str, attr: &'s str) -> Vec<&'s str> {
         return Vec::new();
     };
     let name = rest.split('(').next().unwrap_or("").trim();
+    // A PHP docblock annotation is stored under its full name: the `@` says so.
+    let name = match lang {
+        "php" => attr.trim().split('(').next().unwrap_or("").trim(),
+        _ => name,
+    };
     if name.is_empty() {
         Vec::new()
     } else {
