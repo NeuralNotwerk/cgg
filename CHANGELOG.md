@@ -195,7 +195,35 @@ C++ names change inside namespaces a macro opens (see Compatibility).
 
 ### Performance
 
-PERFORMANCE_TBD
+Release comparison against v0.22.1 (`scripts/compare-release.py`, all 500
+corpus repos, one at a time, cgg on its default threads; 0.22.1's timings
+read from the cache, only 0.22.2 timed): **748.5 s → 769.4 s (+2.8%), median
+per-repo delta +1.5%**. The 398 repos whose graph kept its size read 2.9%
+slower and the 102 that changed 2.7%, so most of that is the machine.
+
+Both builds were timed again side by side, in CPU seconds with one thread
+(best of three runs, two for `--dead-code`):
+
+| Repositories | 0.22.1 | 0.22.2 | Change |
+| --- | ---: | ---: | ---: |
+| 8 in languages this release does not target | 51.0 s | 51.5 s | +1.0% |
+| 5 Go and C# projects | 26.0 s | 26.3 s | +1.1% |
+| 5 C++ projects | 25.4 s | 29.2 s | +15.0% |
+| 2 C# projects, `--dead-code` | 31.2 s | 31.8 s | +1.9% |
+
+C++ pays for its new types. The cost shows most in small, template-heavy
+trees: cpp-spdlog takes 1.6 s of CPU for 0.9 s (0.30 → 0.45 s elapsed) and
+cpp-nlohmann-json 5.3 s for 3.6 s (0.97 → 1.41 s); app-pdns-boosttest is 6.0%
+slower with 3,000 more edges. Two repos of the corpus run are past the
+max(10%, 1 s) runway, app-eddi-quarkus and app-equibles-mcp; neither is
+slower side by side.
+
+The largest edge losses were read against source in 17 repositories before
+the tag, besides those read for each fix. Where a sampled call site is left
+with no edge at all, the lost one was a guess by name on a library's type: a
+logger's `Warn` bound to a test mock, an HTTP header's `Set` to a cache. Two
+Go repositories list fewer entry points because a route is no longer entered
+under two frameworks; its handler is still entered.
 
 ### Compatibility
 

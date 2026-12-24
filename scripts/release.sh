@@ -370,7 +370,8 @@ if [ "$SKIP_PERF" != 1 ] && [ -n "$BASELINE" ]; then
             {
                 echo "## Latency and graph output vs $BASELINE"
                 echo
-                echo "Measured with --jobs 1, the setting for published numbers."
+                echo "One repository at a time (compare-release.py --jobs 1); each cgg run"
+                echo "uses its default thread count, so these are not single-threaded times."
                 echo '```text'
                 tail -25 "$OUT/compare.log"
                 echo '```'

@@ -544,14 +544,14 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Python | from-import, import-as | params, `Foo()`, `self.x = Foo()`, `x: Foo` | `__init__.py` package walk; `.ipynb` supported; Jinja/Django templates read as a function `Jinja_<file>` (rendered, included, macros imported) | `.py` `.pyi` `.ipynb`, templates `.j2` `.jinja` `.jinja2` and `.html` `.htm` `.xml` `.txt` under `templates/` with a template tag |
 | JavaScript | ESM import, CJS require() | `new Foo()` | exports.fn, defineGetter; AngularJS 1.x injection by service name (`dispatch`, low), `$routeProvider`/`$stateProvider` routes and template `ng-click`-style bindings as entries | `.js` `.mjs` `.cjs` `.jsx` |
 | TypeScript | ESM import | params, `new Foo()` | Delegates to JS walker; InversifyJS `@inject` calls to the bound class (`dispatch`, low); Angular template and `host` bindings (`templateUrl` file or inline `template`) as `ui` entries on the component members they call, or on those of a field declared as a class | `.ts` `.tsx` `.mts` `.cts` |
-| Go | package imports | params, `var T`, `New*()`, struct fields | Interface methods, func literals | `.go` |
+| Go | package imports | params, `var T`, `New*()`, struct fields, call and method results, slice elements and `range` values, channel values, type assertions and type switch cases | Interface methods, func literals | `.go` |
 | Java | import, import static | params, `Type var`, `new Foo()` | Local variable types; Lombok and record members as synthetic call targets, named by the `lombok.config` chain's accessor, `noIsPrefix` and builder-class defaults; `@Delegate` fields expanded into the delegate type's public methods | `.java`, JSP `.jsp` `.jspf` `.jspx` `.tag` `.tagx` |
 | Apex | none (classes are global) | params, `Type var`, `new Foo()` | Local variable types | `.cls` (not LaTeX), `.trigger` |
 | SQL (procedural) | none (a call's schema, else the caller's, `dbo`/`public`) | — | Db2 SQL PL, PL/pgSQL, T-SQL, MySQL `CREATE PROCEDURE`/`FUNCTION`/`TRIGGER` (a trigger calls its function); `CALL`, `EXEC`, `PERFORM`, function calls; `dynamic-sql` attribute (`:parameter` when built from a parameter); top-level script calls under `--module-scope-calls`; reached from C/C++ `EXEC SQL CALL` (`embedded-sql` FFI edge) and from a labelled SQL call in any host language that names the procedure or function (`host-sql` FFI edge, names compared ignoring case; see [SQL labelling](#sql-labelling)) | `.sql` `.db2` `.sqlsp` |
 | Kotlin | import, as alias | params, `val x: T`, `Foo()` | Class-as-constructor | `.kt` `.kts` |
 | Lean 4 | import, open | — | def/theorem/abbrev/instance, structures/inductives, tactic lemma refs; macro/typeclass edges need the kernel | `.lean` |
 | C | `#include` transitive (depth 8) | — | Macros as callables; embedded SQL (`EXEC SQL CALL p` → the SQL procedure, `PREPARE` → `dynamic-sql`) | `.c` `.h` `.sqc` `.pgc` |
-| C++ | `#include` transitive | params, locals, field chains, call results, lambda captures, `new T()`, object-like macro receivers | Templates, operators; `T x;`, `T x(1);`, `T x{1};` and `T x[2];` call the constructor; namespaces the tree's own macros open; prototypes unify with out-of-line bodies; virtual and member-pointer-table fan-out with `--dynamic-dispatch`; a `.h` is parsed as C++ when it has C++-only syntax (`namespace`, `template<`, `::`, a struct with a member function, a reference parameter, a C++ standard header, `__global__`…) or a same-stem C++, CUDA or HIP file sits beside it, otherwise as C; CUDA/HIP `__global__` kernels are entries and their launches (`k<<<…>>>`, `hipLaunchKernelGGL`, `cudaLaunchKernel`, loads by name) link host to kernel; SYCL kernel lambdas and functors handed to `parallel_for`/`single_task` are entries | `.cc` `.cpp` `.cxx` `.C` `.hpp` `.hh` `.hxx` `.sqC` `.sqx` `.cu` `.cuh` `.hip`, C++ `.h` |
+| C++ | `#include` transitive | params, locals, field chains, results of functions called by name (not of methods called on an object), lambda captures, `new T()`, object-like macro receivers | Templates, operators; `T x;`, `T x(1);`, `T x{1};` and `T x[2];` call the constructor; namespaces the tree's own macros open; prototypes unify with out-of-line bodies; virtual and member-pointer-table fan-out with `--dynamic-dispatch`; a `.h` is parsed as C++ when it has C++-only syntax (`namespace`, `template<`, `::`, a struct with a member function, a reference parameter, a C++ standard header, `__global__`…) or a same-stem C++, CUDA or HIP file sits beside it, otherwise as C; CUDA/HIP `__global__` kernels are entries and their launches (`k<<<…>>>`, `hipLaunchKernelGGL`, `cudaLaunchKernel`, loads by name) link host to kernel; SYCL kernel lambdas and functors handed to `parallel_for`/`single_task` are entries | `.cc` `.cpp` `.cxx` `.C` `.hpp` `.hh` `.hxx` `.sqC` `.sqx` `.cu` `.cuh` `.hip`, C++ `.h` |
 | GLSL | `#include` (`GL_GOOGLE_include_directive`) | — | OpenGL/Vulkan shaders, read by the C walker over the GLSL grammar; each shader's `main` is an entry, reached from host code in any language that names the shader file (`"particle.comp.spv"`, `'shaders/x.frag'`) | `.glsl` `.comp` `.vert` `.frag` `.geom` `.tesc` `.tese` `.rgen` `.rint` `.rahit` `.rchit` `.rmiss` `.rcall` |
 | C# | using, using static, alias | params, `Type var`, `new Foo()` | Accessors; a program's top-level statements read as `Program.<Main>`; Razor views read as a class `Razor_<stem>` whose `Execute()` holds the view's code, `View()` in an MVC controller linked to the view it renders (`dispatch`, low) | `.cs` `.csx`, Razor `.cshtml` |
 | Bash | `source ./file.sh`, `source "$DIR/file.sh"` | — | Builtin filter; calls inside `$(…)`; bats `@test` blocks are test-case callables | `.sh` `.bash` `.bats`, `PKGBUILD` |
@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(13474 callables, 46585 edges, 13686 cross-file, 2127ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(13474 callables, 46585 edges, 13686 cross-file, 2421ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -1587,9 +1587,10 @@ Two limits, both stated by the tool rather than left to be discovered:
 
 A node cgg minted rather than read from a definition carries
 `"synthetic": true` and a `synthetic_kind` saying which sort it is.
-`closure` (a callback handed to a registrar or test block, named
+`closure` (a callback handed to a registrar or test block, or a Go function
+literal in a listed Cobra or Echo handler field such as `RunE`, named
 `handler_at_<line>` (`handler_at_<line>_<column>` when two start on one
-line), or by its key path when it is written in an options object:
+line); one written in an options object is named by its key path instead:
 `serve.fetch`, `methods.tasks.insert`), `generated` (a derive, record
 or Lombok member), `module` and `toplevel` are code in the tree, with a real
 file (only a closure's span is its own: a generated member's may be empty, and
