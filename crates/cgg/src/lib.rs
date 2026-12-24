@@ -1468,6 +1468,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         let _s = cgg_core::profile::span("resolve::kotlin-types");
         cgg_resolve::kotlin_types::settle(&mut all_facts);
     }
+    cgg_resolve::swift_modules::settle_bases(&mut all_facts);
     // Dart, Scala, Swift: `let x = Db.shared()` is what `shared` returns.
     let swift_aliases = cgg_resolve::type_hints::swift_type_alias_index(&all_facts);
     cgg_resolve::member_types::settle_type_members(

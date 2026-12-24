@@ -56,6 +56,7 @@ pub mod renames;
 mod spans;
 mod sql_names;
 pub mod stack_graphs_resolver;
+pub mod swift_modules;
 pub mod ts_namespaces;
 pub mod type_hints;
 pub mod unreachable;

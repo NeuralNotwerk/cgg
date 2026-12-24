@@ -162,7 +162,7 @@ impl<'f> BasesElsewhere<'f> {
                 | "typescript"
                 | "php"
         );
-        let qualified = imports_types || matches!(lang, "ruby" | "cpp" | "dart");
+        let qualified = imports_types || matches!(lang, "ruby" | "cpp" | "dart" | "swift");
         let mut imported = std::collections::HashMap::new();
         for i in facts.imports.iter().filter(|_| imports_types) {
             // C# imports a type only under an alias.

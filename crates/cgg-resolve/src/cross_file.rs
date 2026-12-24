@@ -3111,6 +3111,7 @@ pub fn resolve(
     // Import → file, for calls written through a workspace module
     // (FINDINGS A4/A5; see `modules`).
     let modix = crate::modules::ModuleIndex::build(graph, facts, &vocab);
+    let swift = crate::swift_modules::SwiftModules::build(graph, facts);
     // Library scope (Dart imports, exports, parts; WS14; see `libscope`).
     let libix = crate::libscope::LibIndex::build(graph, facts);
     let phpix = crate::libscope::PhpIndex::build(graph, facts);
@@ -4996,6 +4997,7 @@ pub fn resolve(
                             &super_chains,
                             &kotlin_extensions,
                             &modix,
+                            &swift,
                             &file_mods,
                             &libix,
                             &phpix,
@@ -5629,6 +5631,7 @@ pub fn resolve(
                                     &super_chains,
                                     &kotlin_extensions,
                                     &modix,
+                                    &swift,
                                     &file_mods,
                                     &libix,
                                     &phpix,
@@ -13719,6 +13722,8 @@ fn try_resolve_ref(
     // Module-scoped resolution (FINDINGS A4/A5): the run's import→file
     // index and the calling file's module bindings.
     modix: &crate::modules::ModuleIndex<'_>,
+    // Swift: each file's module, and the functions it sees.
+    swift: &crate::swift_modules::SwiftModules,
     file_mods: &crate::modules::FileModules,
     // Library scope for languages whose imports name files (WS14).
     libix: &crate::libscope::LibIndex<'_>,
@@ -14822,6 +14827,61 @@ fn try_resolve_ref(
             )
         {
             return member;
+        }
+        // Swift: a member of the calling type, its extensions or its bases
+        // hides every function; else a function of the file's module or of
+        // one it imports (`swift_modules`).
+        if lang == "swift" && !r.dot_call {
+            if let Some(caller) = caller_qn
+                && let Some(member) = member_of_calling_class(
+                    graph,
+                    lang,
+                    &r.name,
+                    caller,
+                    caller_file,
+                    by_owner_method,
+                    bases_by_owner,
+                    derived_by_base,
+                    fanout_cap,
+                    capped,
+                    &cert,
+                    module_certain,
+                    &fit,
+                    cs_types,
+                )
+            {
+                return member;
+            }
+            if !cgg_core::stdlib::stdlib_names(lang)
+                .is_some_and(|s| s.contains(r.name.as_str()))
+                && let Some(found) =
+                    swift.visible(caller_file, &r.name, |v| fit.any_fits(graph, v))
+            {
+                let mut ids = found.ids;
+                if !found.settled {
+                    ids = overrides_seen_from(graph, caller_file, ids);
+                }
+                if ids.is_empty() {
+                    return None;
+                }
+                if ids.len() > 3 && !one_method(graph, &ids, fanout_cap) {
+                    *capped = ids.len() as u32;
+                    return None;
+                }
+                let bases = |t: &str| {
+                    bases_by_owner
+                        .get(&(lang.to_string(), t.to_string()))
+                        .map_or(&[][..], Vec::as_slice)
+                };
+                *module_certain = found.settled
+                    && !r.value_ref
+                    && fit.any_fits(graph, &ids)
+                    && caller_qn
+                        .and_then(owner_from_qn)
+                        .is_none_or(|o| swift.closed(o, &r.name, bases));
+                *by_name = !found.settled;
+                return Some(ids);
+            }
         }
         // Kotlin: a member the calling class inherits, or an extension's
         // receiver has, comes before every import and the package.

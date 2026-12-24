@@ -1333,7 +1333,10 @@ impl ClassBases {
 
     fn add(&mut self, language: &str, class: &str, base: &str) {
         let base = base.trim();
-        if base.is_empty() || base.contains('(') {
+        if base.is_empty()
+            || base.contains('(')
+            || crate::swift_modules::outside_base(language, base)
+        {
             return;
         }
         let bare = base.split(['<', '[']).next().unwrap_or(base).trim();
