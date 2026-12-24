@@ -39,11 +39,22 @@ const CALLEES: &[&str] = &["java", "kotlin", "groovy"];
 struct Class<'a> {
     /// Its declarations: the file it sits in and the bases written there.
     decls: Vec<(usize, Vec<&'a str>)>,
-    language: &'a str,
+    /// The languages declaring it: more than one where a tree holds a
+    /// project of each with the same names.
+    languages: Vec<&'a str>,
     methods: HashMap<&'a str, Vec<&'a CallableNode>>,
-    /// The names a Scala class or its companion declares, fields included:
-    /// one that is no method of the class ends the search there.
+    /// The methods a Scala class or its companion declares, by name: one
+    /// that is no method of the class ends the search there. A `val` does
+    /// not: it implements the base's declaration, which the call then names.
     scala_members: HashSet<&'a str>,
+}
+
+impl<'a> Class<'a> {
+    fn declared_in(&mut self, language: &'a str) {
+        if !self.languages.contains(&language) {
+            self.languages.push(language);
+        }
+    }
 }
 
 /// The names one file can write for a class.
@@ -315,21 +326,14 @@ fn add_scala_classes<'a>(
     }
     // Outer types first.
     spans.sort_by_key(|(t, _)| (t.start_byte, std::cmp::Reverse(t.end_byte)));
-    let mut fields: HashMap<&str, Vec<&str>> = HashMap::new();
-    for d in &f.class_fields {
-        let of = fields.entry(d.class_qn.as_str()).or_default();
-        of.push(d.field_name.as_str());
-    }
     for (t, name) in &spans {
         let Some(name) = name else { continue };
-        let own = fields.get(t.name.replace('.', "::").as_str());
         let c = classes.entry(name.clone()).or_default();
-        c.language = "scala";
-        c.scala_members.extend(own.into_iter().flatten());
+        c.declared_in("scala");
         let bases = t.bases.iter().map(String::as_str).collect();
         if t.kind == "object" {
             let o = classes.entry(format!("{name}$")).or_default();
-            o.language = "scala";
+            o.declared_in("scala");
             o.decls.push((idx, bases));
         } else {
             c.decls.push((idx, bases));
@@ -370,7 +374,7 @@ fn add_scala_classes<'a>(
         };
         owners.insert(node.id, key.clone());
         let c = classes.entry(key).or_default();
-        c.language = "scala";
+        c.declared_in("scala");
         if c.decls.is_empty() {
             c.decls.push((idx, Vec::new()));
         }
@@ -463,7 +467,7 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
         }
         for (qn, bases) in here {
             let c = classes.entry(qn.to_string()).or_default();
-            c.language = f.language.as_str();
+            c.declared_in(f.language.as_str());
             c.decls.push((idx, bases));
         }
     }
@@ -511,13 +515,15 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                     continue;
                 }
                 let Some(c) = classes.get(&key) else { continue };
-                let crossed = crossed || c.language != lang;
+                // Declared in the caller's language as well: that one.
+                let own = c.languages.contains(&lang);
+                let crossed = crossed || !own;
                 certain &= c.decls.len() == 1;
                 // `super.m()` starts above the class it is written in.
                 let above = seen.len() == 1 && r.receiver_hint.trim() == "super";
                 if let Some(ms) = c.methods.get(r.name.as_str()).filter(|_| !above) {
                     left |= crossed;
-                    hits.extend(ms.iter().copied());
+                    hits.extend(ms.iter().filter(|m| !own || m.language == lang));
                     // Its supertypes are overridden here.
                     continue;
                 }
@@ -530,7 +536,7 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                         let found = n.class(b, Some(&key), &classes).or_else(|| {
                             // A Scala file may open one package in another.
                             let same = format!("{}.{}", package_of(&key), type_head(b)?);
-                            (c.language == "scala" && classes.contains_key(&same))
+                            (c.languages == ["scala"] && classes.contains_key(&same))
                                 .then_some(same)
                         });
                         match found {

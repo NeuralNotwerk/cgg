@@ -25,6 +25,25 @@ impl LanguagePlugin for ScalaPlugin {
     fn ts_language(&self) -> tree_sitter::Language {
         tree_sitter_scala::LANGUAGE.into()
     }
+    /// The annotations of a primary constructor are blanked: the grammar
+    /// reads the parameter list after one as more of its arguments
+    /// (`class C @Inject() (db: Db)`), which loses the parameters, and the
+    /// whole class where a second list follows.
+    fn parse_source(&self, _path: &Path, source: &[u8]) -> Option<Vec<u8>> {
+        let spans = constructor_annotations(source);
+        if spans.is_empty() {
+            return None;
+        }
+        let mut out = source.to_vec();
+        for (from, to) in spans {
+            for b in &mut out[from..to] {
+                if !matches!(b, b'\n' | b'\r') {
+                    *b = b' ';
+                }
+            }
+        }
+        Some(out)
+    }
 
     fn extract(
         &self,
@@ -710,6 +729,15 @@ impl<'a> ScalaWalker<'a> {
         let header = &self.source[class.start_byte()..end];
         let header = std::str::from_utf8(header).unwrap_or("");
         let bases = self.bases.last().cloned().unwrap_or_default();
+        let mut attributes = super::attrs::collect_with_preceding(class, self.source);
+        // The constructor's own, which the parsed copy leaves blank.
+        let written = &self.source[class.start_byte()..params.start_byte()];
+        for (from, to) in constructor_annotations(written) {
+            let own = String::from_utf8_lossy(&written[from..to]).into_owned();
+            if !attributes.contains(&own) {
+                attributes.push(own);
+            }
+        }
         self.facts.definitions.push(DefRecord {
             base_types: bases,
             simple_name: name.clone(),
@@ -721,7 +749,7 @@ impl<'a> ScalaWalker<'a> {
             end_byte: end as u32,
             signature_hint: super::extract_signature(header),
             visibility: String::new(),
-            attributes: super::attrs::collect_with_preceding(class, self.source),
+            attributes,
             ..Default::default()
         });
         // `extends Base(x)`: the base constructor the arguments select.
@@ -801,6 +829,85 @@ impl<'a> ScalaWalker<'a> {
             .filter(|a| a.kind() == "arguments")
             .map(super::arg_count)
     }
+}
+
+/// The annotations written between a class's name (and type parameters)
+/// and its parameter list, as byte ranges, in source order.
+fn constructor_annotations(src: &[u8]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for at in (0..src.len()).filter(|&i| src[i..].starts_with(b"class ")) {
+        if at > 0 && (src[at - 1].is_ascii_alphanumeric() || src[at - 1] == b'_') {
+            continue;
+        }
+        let mut i = skip_space(src, at + 6);
+        while src.get(i).is_some_and(|b| is_word(*b) || *b == b'`') {
+            i += 1;
+        }
+        i = skip_space(src, i);
+        if src.get(i) == Some(&b'[') {
+            i = skip_space(src, past_group(src, i));
+        }
+        let first = out.len();
+        while src.get(i) == Some(&b'@') {
+            let from = i;
+            i += 1;
+            while src.get(i).is_some_and(|b| is_word(*b) || *b == b'.') {
+                i += 1;
+            }
+            // `@Since("1.0") (…)`: the first list is the annotation's when
+            // it follows at once; one after a space is the parameters.
+            if src.get(i) == Some(&b'(') {
+                i = past_group(src, i);
+            }
+            out.push((from, i));
+            i = skip_space(src, i);
+        }
+        let rest = &src[i.min(src.len())..];
+        if ![&b"("[..], b"private", b"protected"]
+            .iter()
+            .any(|w| rest.starts_with(w))
+        {
+            out.truncate(first);
+        }
+    }
+    out
+}
+
+fn is_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
+}
+
+fn skip_space(src: &[u8], mut i: usize) -> usize {
+    while src.get(i).is_some_and(u8::is_ascii_whitespace) {
+        i += 1;
+    }
+    i
+}
+
+/// The offset after the bracketed group opening at `i`; string literals in
+/// it are passed over. The end of the source where it never closes.
+fn past_group(src: &[u8], mut i: usize) -> usize {
+    let mut depth = 0usize;
+    while let Some(b) = src.get(i) {
+        match b {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            b'"' => {
+                i += 1;
+                while src.get(i).is_some_and(|b| *b != b'"') {
+                    i += if src[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    src.len()
 }
 
 /// Each name an `import` clause list brings in, as `(offset, path, alias)`:
