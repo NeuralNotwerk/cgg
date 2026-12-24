@@ -179,7 +179,8 @@ pub(super) fn merge_cpp(
         }
         // Bodies nest only as class members in local classes.
         let i = bodies.partition_point(|b| b.0 <= d.start_byte);
-        !starts.contains(&d.start_byte) && !(i > 0 && d.end_byte <= bodies[i - 1].1)
+        let inside = i > 0 && d.end_byte <= bodies[i - 1].1;
+        !inside && !starts.contains(&d.start_byte)
     });
     // A function whose return type (`std::map<A, B>`) the Objective-C
     // grammar cannot read.
@@ -330,7 +331,10 @@ fn pairs(code: &[u8]) -> std::collections::HashMap<usize, usize> {
             b'}' => b'{',
             _ => continue,
         };
-        if let Some(at) = open.pop_if(|o| code[*o] == of) {
+        if let Some(&at) = open.last()
+            && code[at] == of
+        {
+            open.pop();
             out.insert(at, i);
         }
     }

@@ -2954,10 +2954,11 @@ flight.
   Python, Java, C#, Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP,
   Ruby, Solidity, Apex and QL, Objective-C superclasses, protocols and
   categories, Go interfaces, and Clojure protocols and multimethods.
-  An Objective-C protocol declared in a `.h` header has no callable (a
-  `.h` is read as C or C++), so only its adopters' overrides are linked,
-  and C++ classes inside `.mm` files are not extracted. (Function-as-value
-  capture covers 30 plugins.)
+  An Objective-C protocol in a header that C or C++ reads too
+  (`#ifdef __OBJC__`, or C++ beside it) has no callable, so only its
+  adopters' overrides are linked. The members of a C++ class in an `.mm`
+  file are extracted; a call through a C++ object there (`e.run()`) is
+  not. (Function-as-value capture covers 30 plugins.)
 - **Frameworks written in markup.** `.razor` (Blazor), `.vue` and `.astro`
   files are not parsed, so their routes and handlers are reported as a gap.
   A Blazor `.razor.cs` code-behind is read.

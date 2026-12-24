@@ -2072,8 +2072,7 @@ pub fn link_file_in(
             && !candidates.is_empty()
         {
             // Inside a C++ member of an Objective-C++ file, C++'s rules.
-            let in_cpp =
-                enclosing.is_some_and(|d| facts.definitions[d as usize].cpp_member);
+            let in_cpp = enclosing.is_some_and(|d| facts.definitions[d].cpp_member);
             let scope = if in_cpp {
                 MemberScope::Delegating
             } else {
