@@ -1570,6 +1570,12 @@ pub struct FileFacts {
     /// class's bases too, where an interface looks the same.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub php_mixes: Vec<(String, Vec<String>)>,
+    /// PHP: each call of a value (`$x()`, `($this->f)()`), by site, with
+    /// the callee as written. The call is recorded as `__invoke` on the
+    /// value until receivers are typed, and as written again where that
+    /// finds no class of the tree with an `__invoke`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub php_value_calls: Vec<(u32, String)>,
     /// PHP: `$this-><name>` of each property assigned a construction, with
     /// the class as written (`$this->own = new Tmpl()`). Read only to keep
     /// a library's object from being called by name.
@@ -2928,6 +2934,7 @@ impl FileFacts {
             module_returns: Vec::new(),
             php_traits: Vec::new(),
             php_mixes: Vec::new(),
+            php_value_calls: Vec::new(),
             php_built_fields: Vec::new(),
             zig_type_results: Vec::new(),
             vhdl: None,

@@ -677,8 +677,20 @@ impl<'a> PhpWalker<'a> {
         if self.ctx.reference_sites {
             self.record_callable_arg(node, &func, &recv);
         }
+        // `$x()`, `($this->f)()`, `(new Foo())()`: calling an object runs
+        // its class's `__invoke` (see `FileFacts::php_value_calls`).
+        let (name, recv) = match self.called_value(node) {
+            Some((value, typed)) => {
+                typed_receiver = typed;
+                self.facts
+                    .php_value_calls
+                    .push((node.start_byte() as u32, func));
+                ("__invoke".to_string(), value)
+            }
+            None => (func, recv),
+        };
         self.facts.references.push(RefRecord {
-            name: func,
+            name,
             receiver_hint: recv,
             site_line: (node.start_position().row as u32) + 1,
             site_byte: node.start_byte() as u32,
@@ -695,6 +707,27 @@ impl<'a> PhpWalker<'a> {
 }
 
 impl PhpWalker<'_> {
+    /// The value a call of a value calls, or the class it constructs
+    /// (`true`): a variable, or one of the object's own properties.
+    fn called_value(&self, call: Node) -> Option<(String, bool)> {
+        let f = call
+            .child_by_field_name("function")
+            .filter(|f| matches!(f.kind(), "variable_name" | "parenthesized_expression"))?;
+        let p = crate::receiver::peel("php", f, self.source);
+        if let Some(class) = p.type_name() {
+            return Some((class, true));
+        }
+        let text = self.text(p.node);
+        let named = |s: &str| {
+            !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+        };
+        let value = match text.strip_prefix("$this->") {
+            Some(property) => named(property),
+            None => text != "$this" && text.strip_prefix('$').is_some_and(named),
+        };
+        value.then(|| (text.to_string(), false))
+    }
+
     /// Name the closures a registrar call hands off — Pest's
     /// `it('works', function () { … })`, `beforeEach(fn () => …)` — so a
     /// rule has a callable to enter: `handler_at_<line>`, routed by the

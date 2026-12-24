@@ -1812,6 +1812,35 @@ pub fn propagate_types_with_fields(
     propagate_file_types(facts, return_types, fields, macros, aliases);
     settle_copies(facts, copied, return_types);
     crate::go_fields::settle(facts, &return_types.go_types, go);
+    settle_php_value_calls(facts, return_types);
+}
+
+/// The PHP calls of a value whose class is one of the tree's with an
+/// `__invoke`, declared or inherited, stay calls of that method; any other
+/// (a closure, a function's name, a library's object) is written as the
+/// source has it (`FileFacts::php_value_calls`).
+fn settle_php_value_calls(facts: &mut FileFacts, return_types: &ReturnTypeIndex<'_>) {
+    if facts.php_value_calls.is_empty() {
+        return;
+    }
+    let written: HashMap<u32, String> =
+        std::mem::take(&mut facts.php_value_calls).into_iter().collect();
+    for r in facts.references.iter_mut().filter(|r| r.name == "__invoke") {
+        let Some(callee) = written.get(&r.site_byte) else {
+            continue;
+        };
+        let typed = !r.receiver_hint.starts_with('$')
+            && return_types.field_type_known("php", &r.receiver_hint, "__invoke");
+        if !typed {
+            r.name = callee.clone();
+            r.receiver_hint = String::new();
+            r.typed_receiver = false;
+            r.weak_receiver_type = false;
+        }
+    }
+    let restored = |site: &u32, name: &str| name == "__invoke" && written.contains_key(site);
+    facts.written_receivers.retain(|(s, n, _)| !restored(s, n));
+    facts.untyped_receivers.retain(|(s, n, _)| !restored(s, n));
 }
 
 /// A receiver [`read_through_copies`] replaced: the reference's index, the
