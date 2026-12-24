@@ -2043,6 +2043,31 @@ impl<'a> Walker<'a> {
             return;
         }
         // Check if value is a call_expression with a path that starts with a type
+        // `let b = B;`, `let b = t::B;`: a unit struct's value, where the tree
+        // has a type of the name (`type_hints` knows).
+        if matches!(val.kind(), "identifier" | "scoped_identifier") {
+            let path = self.text(val);
+            let last = path.rsplit("::").next().unwrap_or(path);
+            if last.starts_with(|c: char| c.is_ascii_uppercase())
+                && (last.len() == 1 || last.contains(|c: char| c.is_ascii_lowercase()))
+                && path
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':'))
+            {
+                self.facts.local_types.push(cgg_core::LocalType {
+                    var_name,
+                    type_name: format!(
+                        "{}Call:{}:{}{path}",
+                        cgg_core::ARG_VAR_PREFIX,
+                        val.start_byte(),
+                        cgg_core::RUST_UNIT_BASE
+                    ),
+                    scope_byte: node.end_byte() as u32,
+                    type_module: String::new(),
+                });
+            }
+            return;
+        }
         let call = if val.kind() == "call_expression" {
             Some(val)
         } else if val.kind() == "try_expression" || val.kind() == "await_expression" {
@@ -2662,6 +2687,16 @@ impl<'a> Walker<'a> {
                     {
                         f = inner;
                     }
+                    // `let (a, b) = pair();`, `t::pair()`, `A::two()`.
+                    if element.is_some()
+                        && matches!(f.kind(), "identifier" | "scoped_identifier")
+                        && self
+                            .text(f)
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':'))
+                    {
+                        break format!("{}{}", cgg_core::RUST_FN_BASE, self.text(f));
+                    }
                     if f.kind() != "field_expression" {
                         return;
                     }
@@ -2710,9 +2745,10 @@ impl<'a> Walker<'a> {
         steps.reverse();
         // Only a chain holding a method call: `let c = x.unwrap();` is
         // [`Self::bind_unwrap_call`]'s, `let y = x;` names no call.
-        if !steps
-            .iter()
-            .any(|s| !matches!(s.as_str(), "?" | "!" | ".await"))
+        if !base.starts_with(cgg_core::RUST_FN_BASE)
+            && !steps
+                .iter()
+                .any(|s| !matches!(s.as_str(), "?" | "!" | ".await"))
         {
             return;
         }
@@ -4891,6 +4927,25 @@ fn rust_type_links(root: Node, source: &[u8]) -> Vec<cgg_core::ClassDecl> {
     while let Some(n) = stack.pop() {
         match n.kind() {
             "impl_item" => {
+                // `impl Hooks for Board {}`: the trait's default methods, which
+                // no definition of the block's says the type has.
+                if let (Some(tr), Some(ty), Some(body)) = (
+                    n.child_by_field_name("trait"),
+                    n.child_by_field_name("type"),
+                    n.child_by_field_name("body"),
+                ) && !body
+                    .named_children(&mut body.walk())
+                    .any(|i| i.kind() == "function_item")
+                {
+                    let (tr, ty) = (bare(&text(tr)), bare(&text(ty)));
+                    if tr != "Deref" && ty.len() > 1 {
+                        out.push(cgg_core::ClassDecl {
+                            class_qn: ty,
+                            base_types: vec![tr],
+                            line: n.start_position().row as u32 + 1,
+                        });
+                    }
+                }
                 let is_deref = n
                     .child_by_field_name("trait")
                     .is_some_and(|t| bare(&text(t)) == "Deref");

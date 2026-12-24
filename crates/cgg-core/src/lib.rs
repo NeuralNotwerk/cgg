@@ -73,12 +73,12 @@ pub use facts::{
     OBJC_SELECTOR_RECEIVER, OPERATOR_USE_CONTEXT, OPTION_PAYLOAD_SUFFIX, OcamlBinding,
     OcamlBound, OcamlInterface, OcamlLibrary, OcamlModuleExpr, OcamlUnit,
     OutsideReceiver, PARTIAL_DECLARATION, ParamField, PropertyAccessor, PropertyUses,
-    PyFacts, QUALIFIER_SLOT, REASSIGNED_LOCAL, RPackage, RefRecord, SQL_TRIGGER_ATTR,
-    STRING_REF_HINT, ScopedType, TestRole, TsHiding, TsMemberKind, TsScope,
-    TsScopeMember, TypeSpan, UnifiedDecl, UnreachableRegion, VALUE_REF_HINT,
-    VHDL_ARCHITECTURE_ATTR, VHDL_PROCESS_ATTR, ValueCopy, VhdlFacts, VhdlSite, VhdlUse,
-    ViewRef, Vis, VuexCall, VuexFacts, VuexOn, first_template_arg, is_declaration_file,
-    last_scope_segment, looks_like_type_name, template_pointee,
+    PyFacts, QUALIFIER_SLOT, REASSIGNED_LOCAL, RPackage, RUST_FN_BASE, RUST_UNIT_BASE,
+    RefRecord, SQL_TRIGGER_ATTR, STRING_REF_HINT, ScopedType, TestRole, TsHiding,
+    TsMemberKind, TsScope, TsScopeMember, TypeSpan, UnifiedDecl, UnreachableRegion,
+    VALUE_REF_HINT, VHDL_ARCHITECTURE_ATTR, VHDL_PROCESS_ATTR, ValueCopy, VhdlFacts,
+    VhdlSite, VhdlUse, ViewRef, Vis, VuexCall, VuexFacts, VuexOn, first_template_arg,
+    is_declaration_file, last_scope_segment, looks_like_type_name, template_pointee,
 };
 pub use frameworks::{
     EntryShape, FRAMEWORK_ENTRY_DISCLAIMER, FRAMEWORK_ENTRY_SENTINEL, FrameworkCoverage,

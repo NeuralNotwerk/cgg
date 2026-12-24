@@ -1186,6 +1186,14 @@ pub const TS_DECLARED_CALL_MARKER: &str = " as ReturnType";
 /// not a type.
 pub const ARG_VAR_PREFIX: &str = "=";
 
+/// Heads the base of a Rust chain marker that starts at a function
+/// (`let (a, b) = t::pair()?;`), before the function's path.
+pub const RUST_FN_BASE: &str = "()";
+
+/// Heads the base of a Rust chain marker that is a path alone, a unit
+/// struct's value if it names one (`let b = B;`).
+pub const RUST_UNIT_BASE: &str = "=";
+
 /// A Rust method call on a value reached only from types that other crates
 /// declare (`n.parent().unwrap().kind()`, `n: tree_sitter::Node`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

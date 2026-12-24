@@ -2305,20 +2305,17 @@ pub fn resolve(
                 .insert((f.file, o.site_byte, o.method.clone()), o.clone());
         }
     }
-    if !rust_path_heads.outside_receivers.is_empty() {
-        rust_path_heads.trait_methods = facts
-            .iter()
-            .filter(|f| f.language == "rust")
-            .flat_map(|f| {
-                f.definitions.iter().filter(|d| {
-                    d.variant == cgg_core::DefVariant::TraitDefaultMethod
-                        || f.rust_trait_spans
-                            .iter()
-                            .any(|(s, e)| *s <= d.start_byte && d.end_byte <= *e)
-                })
-            })
-            .map(|d| d.simple_name.clone())
-            .collect();
+    for f in facts.iter().filter(|f| f.language == "rust") {
+        for d in &f.definitions {
+            let in_trait = d.variant == cgg_core::DefVariant::TraitDefaultMethod
+                || f.rust_trait_spans
+                    .iter()
+                    .any(|(s, e)| *s <= d.start_byte && d.end_byte <= *e);
+            if in_trait {
+                rust_path_heads.trait_items.insert((f.file, d.start_byte));
+                rust_path_heads.trait_methods.insert(d.simple_name.clone());
+            }
+        }
     }
     for (lang_key, qn) in by_qn.keys() {
         if lang_key != "rust" {
@@ -16416,6 +16413,33 @@ fn try_resolve_ref(
                 if own_class_miss {
                     return None;
                 }
+                // Rust: a type of the tree without the method, inherent or
+                // of a trait it implements: a trait of the tree implemented
+                // for any type (`impl<T: Client> Yank for T`) has it.
+                if lang == "rust"
+                    && !r.path_receiver
+                    && !rh.contains("::")
+                    && rust_path_heads.trait_methods.contains(&r.name)
+                    && workspace_owner_names.contains(owner_rh)
+                    && !cgg_core::stdlib::stdlib_names(lang)
+                        .is_some_and(|std| std.contains(r.name.as_str()))
+                    && let Some(named) =
+                        by_simple.get(&(lang.to_string(), r.name.clone()))
+                {
+                    let mut blanket = named.iter().copied().filter(|c| {
+                        graph
+                            .callables
+                            .get(c)
+                            .and_then(|n| rust_impl_parts(&n.qualified_name))
+                            .is_some_and(|(o, ..)| {
+                                let o = o.trim_start_matches('&');
+                                o.len() == 1 && o.starts_with(char::is_uppercase)
+                            })
+                    });
+                    if let (Some(one), None) = (blanket.next(), blanket.next()) {
+                        return Some(vec![one]);
+                    }
+                }
                 if lang == "rust"
                     && !r.path_receiver
                     && !cgg_core::stdlib::stdlib_names(lang)
@@ -16874,8 +16898,7 @@ fn try_resolve_ref(
                             outside_value.is_none()
                                 || graph.callables.get(c).is_none_or(|n| {
                                     let krate = n.qualified_name.split("::").next();
-                                    n.visibility.is_empty()
-                                        || n.kind != CallableKind::Method
+                                    rust_path_heads.is_trait_item(n)
                                         || patched
                                             .zip(krate)
                                             .is_some_and(|(p, k)| p.contains(k))
@@ -17195,9 +17218,18 @@ struct RustPathVocab {
     /// The crates of the tree a file's outside dependencies are built with
     /// (`[patch]`): a value of such a dependency may be one of theirs.
     patched: HashMap<FileId, std::collections::HashSet<String>>,
-    /// The names of the methods the workspace's traits declare. Empty when
-    /// there is no outside receiver.
+    /// The methods the workspace's traits declare, with a body or without,
+    /// by file and first byte; and their names.
+    trait_items: std::collections::HashSet<(FileId, u32)>,
     trait_methods: std::collections::HashSet<String>,
+}
+
+impl RustPathVocab {
+    /// Whether `n` is one of [`Self::trait_items`] or an implementation.
+    fn is_trait_item(&self, n: &cgg_core::graph::CallableNode) -> bool {
+        n.qualified_name.contains(" as ")
+            || self.trait_items.contains(&(n.file, n.start_byte))
+    }
 }
 
 /// The `::`-segments of a Rust qualified name up to (not including) the
