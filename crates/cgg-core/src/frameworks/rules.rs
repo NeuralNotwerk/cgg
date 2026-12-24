@@ -37646,10 +37646,11 @@ pub fn detect_bases(rule_id: &str, language: &str) -> &'static [&'static str] {
 
 /// Option keys of a rule's registrars that name the members a
 /// registration applies to rather than the handler it registers: Rails'
-/// `before_action :login, only: [:show], except: :index`.
+/// `before_action :login, only: [:show], except: :index`, `after_commit
+/// :ping, on: :create`.
 pub fn scope_slots(rule_id: &str, language: &str) -> &'static [&'static str] {
     match (rule_id, language) {
-        ("rails-callbacks", "ruby") => &["only", "except"],
+        ("rails-callbacks", "ruby") => &["only", "except", "on"],
         _ => &[],
     }
 }

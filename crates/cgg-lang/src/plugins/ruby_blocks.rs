@@ -129,14 +129,14 @@ pub(crate) fn route(
         );
     }
     if bare
-        && !ctx.test_file
         && matches!(
             verb,
             "get" | "post" | "put" | "patch" | "delete" | "head" | "options"
         )
         && (dsl.grape
-            || ancestors(call, source)
-                .any(|(_, m)| matches!(m, "resource" | "resources" | "route_param")))
+            || !ctx.test_file
+                && ancestors(call, source)
+                    .any(|(_, m)| matches!(m, "resource" | "resources" | "route_param")))
     {
         return Some(grape_path(call, dsl.grape, source).unwrap_or_default());
     }
@@ -469,6 +469,44 @@ end
                 "post "
             ]
         );
+    }
+
+    #[test]
+    fn grape_endpoints_need_no_path() {
+        let body = "  resource :users do
+    get do
+    end
+    route_param :id do
+      delete do
+      end
+      namespace :posts do
+        post 'new' do
+        end
+      end
+    end
+  end
+  get :hello do
+  end
+  get name do
+  end
+end
+";
+        assert_eq!(
+            routes("api.rb", &format!("class Users < Grape::API\n{body}")),
+            [
+                "get /users",
+                "delete /users/:id",
+                "post /users/:id/posts/new",
+                "get /hello",
+                "get "
+            ]
+        );
+        // Unnamed, the blocks around say it; the `namespace` is a mount.
+        assert_eq!(
+            routes("api.rb", &format!("class Users < Base\n{body}")),
+            ["get /users", "delete /users/:id", "post /users/:id/new"]
+        );
+        assert!(routes("client.rb", "class C\n  get do\n  end\nend\n").is_empty());
     }
 
     #[test]

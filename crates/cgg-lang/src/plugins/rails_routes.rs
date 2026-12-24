@@ -45,6 +45,8 @@ const ROUTELESS: &[&str] = &[
     "lambda",
     "proc",
     "require",
+    "extend",
+    "include",
     "raise",
     "puts",
 ];
@@ -96,6 +98,8 @@ struct Scope {
     action: Option<String>,
     /// `scope to: "c#a" do` / `with_options to: "c#a" do`.
     to: Option<String>,
+    /// Its `to:` is a redirect or a Rack application.
+    outside: bool,
     only: Option<Vec<String>>,
     except: Option<Vec<String>>,
     path: String,
@@ -166,6 +170,7 @@ pub(crate) fn read(root: Node, source: &[u8]) -> Vec<ViewRef> {
         controller: None,
         action: None,
         to: None,
+        outside: false,
         only: None,
         except: None,
         path: String::new(),
@@ -637,6 +642,7 @@ impl<'t> Reader<'_, 't> {
         }
         if let Some(t) = args.get("to") {
             s.to = self.endpoint(t);
+            s.outside = s.to.is_none();
             if s.to.is_none() && self.computes(t) {
                 s.unknown = true;
             }
@@ -818,15 +824,23 @@ impl<'t> Reader<'_, 't> {
             None => s.to.clone(),
         };
         // `to: redirect("/y")`, `to: RackApp`: the tree serves nothing by name.
-        let served = to.is_none() || to_text.is_some();
+        let served = to_text.is_some() || to.is_none() && !s.outside;
         if to
             .into_iter()
             .chain(args.options.iter().filter(|o| o.2).map(|(_, v, _)| *v))
             .any(|t| self.endpoint(t).is_none() && self.computes(t))
-            || args.positional.is_empty() && !args.options.iter().any(|o| o.2)
-            || args.positional.iter().any(|a| self.literal(*a).is_none())
         {
             self.unread(node, "", &[]);
+        }
+        let paths_read = !(args.positional.is_empty()
+            && !args.options.iter().any(|o| o.2))
+            && args.positional.iter().all(|a| self.literal(*a).is_some());
+        if served && !paths_read {
+            // `get path, to: "home#index"`: the path alone is computed.
+            match to_text.as_deref().and_then(|t| t.split_once('#')) {
+                Some((c, _)) => self.unread(node, "#", &[c.to_string()]),
+                None => self.unread(node, "", &[]),
+            }
         }
         let paths: Vec<(String, bool, Option<Node<'t>>)> = args
             .positional
@@ -1274,6 +1288,118 @@ end
                 "match /*x Auth::Gate#check",
                 "get /g Api::V1/p#g",
             ]
+        );
+    }
+
+    /// `kind|name|detail` of the records of `kind`.
+    fn records(src: &str, kind: &str) -> Vec<String> {
+        let mut p = tree_sitter::Parser::new();
+        p.set_language(&tree_sitter_ruby::LANGUAGE.into()).unwrap();
+        let tree = p.parse(src, None).unwrap();
+        read(tree.root_node(), src.as_bytes())
+            .iter()
+            .filter(|v| v.kind == kind)
+            .map(|v| {
+                format!("{} {} {}", v.site_line, v.name, v.detail.replace('\n', ","))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_namespace_in_a_resource_follows_its_path() {
+        let src = "resources :posts do
+  namespace :inner do
+    resources :notes, only: :index
+  end
+  collection do
+    namespace(:move) { get 'users', to: '/m#u' }
+  end
+  scope 'front' do
+    get :raw
+  end
+end
+api_version(module: 'V1', path: {value: 'v1'}) do
+  get 'x', to: 'p#x'
+end
+scope '(:locale)' do
+end
+scope name do
+end
+";
+        assert_eq!(
+            records(src, crate::http::MOUNT_KIND),
+            [
+                "2 /posts/:post_id/inner closure_end=4",
+                "6 /posts/move closure_end=6",
+                "8 /front closure_end=10",
+                "12 /v1 closure_end=14",
+                "15 /:locale closure_end=16,optional=1",
+            ]
+        );
+        assert_eq!(
+            routes(src)[8..],
+            [
+                "get /notes inner/notes#index",
+                "get /users m#u",
+                "get /posts/:post_id/raw posts#raw",
+                "get /x V1/p#x",
+            ]
+        );
+        // A concern's scopes are its user's.
+        assert_eq!(
+            routes(
+                "concern :c do\n  namespace :n do\n    get 'x', to: 'p#x'\n  end\nend\nresources :a, only: [], concerns: :c"
+            ),
+            ["get /a/:a_id/n/x n/p#x"]
+        );
+    }
+
+    #[test]
+    fn a_target_given_to_a_scope_serves_the_routes_in_it() {
+        assert_eq!(
+            routes(
+                "with_options to: 'live#index' do\n  get '/a'\n  get '/b', to: 'c#d'\nend\nwith_options to: redirect('/z') do\n  get '/r'\nend"
+            ),
+            ["get /a live#index", "get /b c#d", "get  #"]
+        );
+    }
+
+    #[test]
+    fn what_a_routes_file_computes_is_recorded() {
+        let unread = |src: &str| records(src, crate::ROUTE_UNREAD_KIND);
+        for whole in [
+            "resources :a do\n  get :b\nend\nmount X => '/x'\nroot to: redirect('/y')",
+            "constraints(host: 'x') do\n  get '/r', to: redirect('/a')\nend\ndraw :admin",
+            "match '/x', to: App, via: :all\nget '/y' => ->(e) { e }",
+        ] {
+            assert!(unread(whole).is_empty(), "{:?}", unread(whole));
+        }
+        for part in [
+            "KINDS.each { |k| resources k }",
+            "resources(*KINDS)",
+            "get '/x', to: target",
+            "get ':controller/:action', to: 'a#b'",
+            "send(:get, '/x')",
+            "Extra.routes(self)",
+            "scope module: mod do\n  get '/x', to: 'a#b'\nend",
+            "resources :a, concerns: :missing",
+        ] {
+            assert!(
+                unread(part)
+                    .iter()
+                    .any(|u| u.starts_with("1  ") || u.starts_with("2  ")),
+                "{part}: {:?}",
+                unread(part)
+            );
+        }
+        assert_eq!(
+            unread("devise_for :users, controllers: { sessions: 'my/sessions' }"),
+            ["1 devise_for users,sessions,my/sessions"]
+        );
+        // The target is known where the path alone is computed.
+        assert_eq!(
+            unread("P.each { |p| get p, to: 'home#index' }"),
+            ["1 # home"]
         );
     }
 

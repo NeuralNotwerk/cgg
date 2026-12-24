@@ -203,7 +203,7 @@ fn unrouted(
     }
     let ruby = || facts.iter().filter(|f| f.language == "ruby");
     // The controllers something else may route to, by last name.
-    let mut kept = unfound.clone();
+    let mut kept: HashSet<String> = HashSet::new();
     let controller = |s: &str| {
         let k = ruby_key(s);
         let k = last(&k);
@@ -220,14 +220,25 @@ fn unrouted(
         macros.insert(&v.name);
         kept.extend(v.detail.lines().map(controller));
     }
+    // Every class and module of the tree, with what it derives.
     let mut bases: HashMap<String, Vec<String>> = HashMap::new();
+    let mut modules: HashSet<&str> = HashSet::new();
+    for v in ruby().flat_map(|f| &f.view_refs) {
+        if v.kind == cgg_lang::RUBY_MODULE_KIND {
+            modules.insert(&v.name);
+            bases.entry(ruby_key(&v.name)).or_default();
+        }
+    }
     let mut routers: HashSet<String> = HashSet::new();
     for f in ruby() {
-        // A macro the tree defines draws what its method does.
-        if f.definitions
-            .iter()
-            .any(|d| macros.contains(d.simple_name.as_str()))
-        {
+        // A macro the tree defines, in a module the mapper is extended
+        // with or in the mapper itself, draws what its method does.
+        if f.definitions.iter().any(|d| {
+            macros.contains(d.simple_name.as_str())
+                && d.qualified_name
+                    .rsplit_once("::")
+                    .is_none_or(|(o, _)| modules.contains(o) || o.ends_with("Mapper"))
+        }) {
             return Vec::new();
         }
         let test = graph
@@ -255,11 +266,6 @@ fn unrouted(
                     kept.insert(controller(&r.receiver_hint));
                 }
                 _ => {}
-            }
-        }
-        for v in &f.view_refs {
-            if v.kind == cgg_lang::RUBY_MODULE_KIND {
-                bases.entry(ruby_key(&v.name)).or_default();
             }
         }
         for c in &f.classes {
@@ -317,7 +323,14 @@ fn unrouted(
                 p.split_once("app/controllers/")
                     .is_some_and(|(app, _)| routers.contains(app))
             });
-            own_app && !kept.contains(last(&owner)) && in_tree(&owner)
+            own_app
+                && !kept.contains(last(&owner))
+                && !unfound.iter().any(|k| {
+                    owner
+                        .strip_suffix(k.as_str())
+                        .is_some_and(|p| p.is_empty() || p.ends_with('/'))
+                })
+                && in_tree(&owner)
         })
         .map(|n| n.id)
         .collect()
@@ -339,8 +352,7 @@ pub(super) fn extend(
     let mut out: Vec<FrameworkEntry> = Vec::new();
     // Actions a `resources` leaves out by `only:` or `except:`.
     let mut left_out: HashSet<CallableId> = HashSet::new();
-    // Last names of the controllers routes name and the tree does not have
-    // under that name, or has several of.
+    // The controllers routes name that the tree has none or several of.
     let mut unfound: HashSet<String> = HashSet::new();
     for f in facts {
         for v in f
@@ -380,7 +392,7 @@ pub(super) fn extend(
                     owners.find(&controller, '/')
                 };
                 if owner.is_none() {
-                    unfound.insert(last(&controller).to_string());
+                    unfound.insert(controller.clone());
                 }
                 // Rails serves an action by name, and only a public
                 // instance method is one.
