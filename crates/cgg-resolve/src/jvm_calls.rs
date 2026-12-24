@@ -627,6 +627,15 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                 .callables
                 .get(&src)
                 .and_then(|c| owner_of(&c.qualified_name));
+            // The class as a field's record names it.
+            let field_owner = match lang {
+                "scala" => graph
+                    .callables
+                    .get(&src)
+                    .and_then(|c| c.qualified_name.rsplit_once("::"))
+                    .map(|(o, _)| o),
+                _ => owner,
+            };
             // Scala names carry no package.
             let class = scala_owners.get(&src).map(String::as_str).or(owner);
             let within = class.map(|c| c.trim_end_matches('$'));
@@ -673,7 +682,7 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                 continue;
             } else if let Some(k) = {
                 let field = fields.get(&(
-                    owner.unwrap_or_default(),
+                    field_owner.unwrap_or_default(),
                     hint.strip_prefix("this.").unwrap_or(hint),
                 ));
                 on_class = field.is_none()

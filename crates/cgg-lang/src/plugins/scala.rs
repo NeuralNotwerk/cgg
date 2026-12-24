@@ -719,6 +719,11 @@ impl<'a> ScalaWalker<'a> {
                 "with_template_body",
             ],
         );
+        // A body the tree closes early goes on to its brace.
+        let scope = scope.map(|(from, to)| {
+            let body = self.bodies.iter().find(|b| b.open as u32 == from);
+            (from, body.map_or(to, |b| to.max(b.end as u32)))
+        });
         // tree-sitter-scala flattens the import: `import a.b.{X,Y}` =>
         // `import` `a` `.` `b` `.` `namespace_selectors{X,Y}`, so its names
         // are read from its text, one record each.
