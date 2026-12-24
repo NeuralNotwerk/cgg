@@ -989,6 +989,117 @@ pub struct RPackage {
     pub load_order: Option<u32>,
 }
 
+/// What Ruby code says of its classes and of the values its names hold
+/// ([`FileFacts::ruby`]). A value is written as the chain of names that
+/// yields it, without arguments: `Foo.new`, `@store.log`, `make` (a call on
+/// `self`), `%x` (the local `x`), `self.class`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RubyFacts {
+    /// Every `class`, `module` and `X = Class.new(…)`, in source order.
+    pub types: Vec<RubyType>,
+    /// Every `def` inside one of them, in source order.
+    pub methods: Vec<RubyMethod>,
+    /// Every assignment of an instance or class variable, and of an
+    /// attribute through `self`.
+    pub ivars: Vec<RubyIvar>,
+    /// The constants given a value: the type around them, the name, the
+    /// value (`None`: one no chain of names yields).
+    pub consts: Vec<(Option<u32>, String, Option<String>)>,
+    /// The receiver of a call where it is a chain of names: the call's
+    /// first byte, the length of its receiver hint, the chain.
+    pub receivers: Vec<(u32, u32, String)>,
+    /// Constructions no class is written at: `new` on `self`,
+    /// `self.class.new`. The call's first byte, its line, the value.
+    pub built: Vec<(u32, u32, String)>,
+    /// Locals holding what a chain of names yields, over the code where
+    /// that is certain.
+    pub locals: Vec<ScopedType>,
+    /// The attributes assigned through a receiver other than `self`.
+    pub sets: Vec<String>,
+}
+
+/// One declaration of a Ruby class or module; a reopened one has several.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RubyType {
+    /// `A::B`, by the declarations around it.
+    pub qn: String,
+    /// The type it is written in, by its index in [`RubyFacts::types`].
+    pub parent: Option<u32>,
+    pub start_byte: u32,
+    pub end_byte: u32,
+    pub module: bool,
+    /// The superclass as written; `?` for one a call computes.
+    pub superclass: Option<String>,
+    /// What it mixes in, as written, in source order.
+    pub mixins: Vec<(RubyMixin, String)>,
+    /// `attr_reader`, `attr_accessor`, `attr_writer`: the name, whether it
+    /// is the class object's, readable, writable.
+    pub attrs: Vec<(String, bool, bool, bool)>,
+    /// `alias_method :new, :old`, `alias new old`.
+    pub aliases: Vec<(String, String)>,
+    /// `delegate :m, to: :x`: the method and the value it is called on.
+    pub forwards: Vec<(String, String)>,
+}
+
+/// How a Ruby module joins a class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RubyMixin {
+    Include,
+    Prepend,
+    /// Its methods become the class object's.
+    Extend,
+    /// What a module extends the classes that include it with
+    /// (`def self.included(base) = base.extend(X)`).
+    ExtendIncluder,
+}
+
+/// Whose method a Ruby `def` is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RubyLevel {
+    #[default]
+    Instance,
+    /// The class object's: `def self.m`, a `def` in `class << self`.
+    Singleton,
+    /// Both (`module_function`).
+    Both,
+    /// The class object's of every class including the module
+    /// (`class_methods do … end`).
+    IncluderSingleton,
+    /// An instance method of the type around the one it is written in
+    /// (`extension do … end`).
+    Outer,
+    /// No type cgg can name (a `def` in another method's block).
+    Unowned,
+}
+
+/// One Ruby `def`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RubyMethod {
+    pub start_byte: u32,
+    pub end_byte: u32,
+    /// The type it is written in.
+    pub owner: u32,
+    pub name: String,
+    pub level: RubyLevel,
+    /// What it returns, when every way out of it yields a chain of names or
+    /// `nil`; empty otherwise.
+    pub returns: Vec<String>,
+}
+
+/// One assignment of a Ruby instance or class variable.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RubyIvar {
+    /// The type it is written in.
+    pub owner: u32,
+    /// Whether `self` is the class object there.
+    pub singleton: bool,
+    /// `@name`.
+    pub name: String,
+    pub at: u32,
+    /// `None`: a value no chain of names yields.
+    pub value: Option<String>,
+}
+
 /// What a call through a TypeScript namespace, or on a Go receiver typed
 /// through struct fields, names ([`FileFacts::ns_calls`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1537,6 +1648,10 @@ pub struct FileFacts {
     /// OCaml: how `dune` builds the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocaml_unit: Option<OcamlUnit>,
+    /// Ruby: the classes and modules of the file, what they mix in, and the
+    /// values its names hold (`cgg_resolve::ruby_types`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ruby: Option<Box<RubyFacts>>,
     /// R: the package the file belongs to, read by the driver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r_package: Option<RPackage>,
@@ -2999,6 +3114,7 @@ impl FileFacts {
             ocaml_bindings: Vec::new(),
             ocaml_interface: None,
             ocaml_unit: None,
+            ruby: None,
             r_package: None,
             dep_receivers: HashMap::new(),
             field_values: Vec::new(),

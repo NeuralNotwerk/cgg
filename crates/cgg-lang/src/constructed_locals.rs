@@ -25,6 +25,8 @@ use std::collections::BTreeMap;
 use cgg_core::{FileFacts, ScopedType};
 use tree_sitter::Node;
 
+use crate::plugins::ruby::facts::{chain as ruby_chain, mark_local};
+
 struct Binding<'t> {
     /// The class of the value, when it is a construction or written.
     ty: Option<String>,
@@ -51,11 +53,8 @@ pub fn record(lang: &str, root: Node, src: &[u8], facts: &mut FileFacts) {
     let _s = cgg_core::profile::span("extract::constructed-locals");
     // Nothing in the file gives a local a class.
     let text = std::str::from_utf8(src).unwrap_or("");
-    let typed = match lang {
-        "php" => ["new ", "catch", "fn", "function"].as_slice(),
-        _ => [".new"].as_slice(),
-    };
-    if !typed.iter().any(|t| text.contains(t)) {
+    let typed = ["new ", "catch", "fn", "function"];
+    if lang == "php" && !typed.iter().any(|t| text.contains(t)) {
         return;
     }
     let mut out = Vec::new();
@@ -114,7 +113,19 @@ pub fn record(lang: &str, root: Node, src: &[u8], facts: &mut FileFacts) {
                         &b.name,
                     ))
                 });
-                facts.scoped_types.append(&mut out);
+                // A Ruby local that holds what a chain of names yields.
+                let (chains, mut built): (Vec<_>, Vec<_>) =
+                    out.into_iter().partition(|t| t.type_name.starts_with('='));
+                facts.scoped_types.append(&mut built);
+                if let Some(ruby) = &mut facts.ruby {
+                    ruby.locals = chains
+                        .into_iter()
+                        .map(|mut t| {
+                            t.type_name.remove(0);
+                            t
+                        })
+                        .collect();
+                }
                 return;
             }
         }
@@ -196,7 +207,14 @@ fn visit<'t>(lang: &str, node: Node<'t>, src: &[u8], frames: &mut [(usize, Frame
                 .child_by_field_name("operator")
                 .is_some_and(|o| matches!(text(o, src), "??=" | "||="));
             let ty = (plain || memoizes)
-                .then(|| constructed_class(lang, right, src))
+                .then(|| {
+                    constructed_class(lang, right, src).or_else(|| {
+                        (lang == "ruby")
+                            .then(|| ruby_chain(right, src, &|_| false))
+                            .flatten()
+                            .map(|c| format!("={c}"))
+                    })
+                })
                 .flatten();
             bind(left, &|| Binding {
                 ty: ty.clone(),
@@ -464,8 +482,14 @@ fn settle(f: Frame, out: &mut Vec<ScopedType>) {
     if f.opaque {
         return;
     }
-    for (name, bs) in &f.bindings {
+    let bindings = &f.bindings;
+    for (name, bs) in bindings {
         let mut emit = |ty: &str, from: u32, to: u32| {
+            // Only now are the names known that a chain may start at.
+            let ty = &match ty.strip_prefix('=') {
+                Some(c) => format!("={}", mark_local(c, &|n| bindings.contains_key(n))),
+                None => ty.to_string(),
+            };
             let mut at = from;
             for &(s, e) in f.holes.iter().filter(|(s, _)| from <= *s && *s < to) {
                 if s < at {

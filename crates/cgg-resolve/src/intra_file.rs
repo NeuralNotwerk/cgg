@@ -2752,6 +2752,7 @@ pub fn link_file_in(
                         | "swift"
                         | "apex"
                         | "perl"
+                        | "ruby"
                 );
                 // An untyped Rust value named as the module of the member's
                 // type (`info.host()` in `info.rs`) is most often of that

@@ -70,7 +70,7 @@ pub use facts::{
     JsMemberValue, JsObject, JsRead, JsWrite, JuliaModule, JuliaScopes, KeyedObject,
     LocalBinding, LocalType, MODULE_SCOPE_ATTR, MODULE_SCOPE_DEF_INDEX, MacroAlias,
     MacroInvocation, ManifestDeps, ManifestTarget, MarkupBinding, MemberAlias,
-    MemberPtrTake, ModuleType, NESTED_FN_ATTR, NameMention, NsCall, NsHidden,
+    MemberPtrTake, ModuleType, NESTED_FN_ATTR, NameMention, NsCall, NsHidden, RubyFacts, RubyIvar, RubyLevel, RubyMethod, RubyMixin, RubyType,
     OBJC_SELECTOR_RECEIVER, OPERATOR_USE_CONTEXT, OPTION_PAYLOAD_SUFFIX, OcamlBinding,
     OcamlBound, OcamlInterface, OcamlLibrary, OcamlModuleExpr, OcamlUnit,
     OutsideReceiver, PARTIAL_DECLARATION, ParamField, PropertyAccessor, PropertyUses,
