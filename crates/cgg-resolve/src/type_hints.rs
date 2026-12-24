@@ -7957,18 +7957,20 @@ fn lookup_call_local_decl<'a>(
     // The calling function's declarations before the site, latest first,
     // then the file's top-level ones: the first whose binding is the one
     // in scope (an inner block's that has ended is not).
-    let mut decls: Vec<&cgg_core::LocalType> =
-        ix.types(name)
-            .iter()
-            .copied()
-            .filter(|lt| lt.scope_byte <= site_byte)
-            .filter(|lt| {
-                in_enclosing(lt.scope_byte)
-                    || !facts.definitions.iter().any(|d| {
-                        d.start_byte <= lt.scope_byte && lt.scope_byte < d.end_byte
-                    })
-            })
-            .collect();
+    let mut decls: Vec<&cgg_core::LocalType> = ix
+        .types(name)
+        .iter()
+        .copied()
+        .filter(|lt| lt.scope_byte <= site_byte)
+        .filter(|lt| {
+            in_enclosing(lt.scope_byte)
+                || !facts.definitions.iter().any(|d| {
+                    d.start_byte <= lt.scope_byte
+                        && lt.scope_byte < d.end_byte
+                        && !d.is_object_initializer()
+                })
+        })
+        .collect();
     decls.sort_by_key(|lt| {
         (
             !in_enclosing(lt.scope_byte),
