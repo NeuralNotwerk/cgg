@@ -348,6 +348,7 @@ impl<'a> ReturnTypeIndex<'a> {
         if self.member_owners.is_empty()
             || language == "csharp" && ty.ends_with("[]")
             || member == crate::scala_chains::HEAD
+            || self.extensions.settle(language, ty, member)
         {
             return true;
         }
@@ -3044,6 +3045,14 @@ fn propagate_file_types(
             continue;
         }
 
+        // Scala: a parameter of a primitive type is read as one only for a
+        // call an extension of the tree may take.
+        let reads = |ty: &str| {
+            facts.language != "scala"
+                || !is_primitive(ty)
+                || return_types.extensions.settle("scala", ty, &rref.name)
+        };
+
         cgg_core::profile::count(t.enclosing_scans, facts.definitions.len() as u64);
         let enclosing = {
             let _s = cgg_core::profile::span("types::enclosing-def");
@@ -3060,6 +3069,7 @@ fn propagate_file_types(
         if has_minted
             && let Some(own) = innermost_minted(facts, rref.site_byte, enclosing)
             && let Some(&ty) = type_map.get(&(own.start_byte, rh))
+            && reads(ty)
         {
             if go {
                 fallback.insert(i);
@@ -3101,6 +3111,7 @@ fn propagate_file_types(
                 .as_deref()
                 .and_then(|k| type_map.get(&(enc.start_byte, k)))
                 .or_else(|| type_map.get(&(enc.start_byte, rh)))
+            && reads(ty)
             && !rust_bindings
                 .as_ref()
                 .is_some_and(|b| b.shadowed_since(rh, enc.start_byte, rref.site_byte))
@@ -3143,6 +3154,7 @@ fn propagate_file_types(
                 .filter(|d| d.variant != cgg_core::DefVariant::Constructor)
                 .max_by_key(|d| (d.start_byte, std::cmp::Reverse(d.end_byte)))
                 .and_then(|d| type_map.get(&(d.start_byte, rh)))
+            && reads(ty)
         {
             // `CacheRequest?` is a `CacheRequest` once the call is made.
             rewrites.push((i, ty.trim_end_matches('?').to_string()));
@@ -6742,8 +6754,8 @@ fn parse_colon_param<'a>(lang: &str, param: &'a str) -> Option<(&'a str, &'a str
     if name.is_empty() || ty.is_empty() {
         return None;
     }
-    // Skip primitive types; Kotlin declares extensions on them.
-    if is_primitive(ty) && lang != "kotlin" {
+    // Skip primitive types; Kotlin and Scala declare extensions on them.
+    if is_primitive(ty) && !matches!(lang, "kotlin" | "scala") {
         return None;
     }
     Some((name, ty))

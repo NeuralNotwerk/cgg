@@ -646,13 +646,24 @@ impl Extensions {
     /// `ty`, which no lookup by the type would find. In Scala one would, for
     /// a type of the tree or a final one of the standard library.
     pub(crate) fn may_declare(&self, language: &str, ty: &str, member: &str) -> bool {
-        let settled = language == "scala"
+        !self.read_by_type(language, ty) && self.declare(language, member)
+    }
+
+    /// Whether an extension declares `member`, and a lookup by `ty` tells
+    /// if it is one `ty` takes.
+    pub(crate) fn settle(&self, language: &str, ty: &str, member: &str) -> bool {
+        self.read_by_type(language, ty) && self.declare(language, member)
+    }
+
+    fn read_by_type(&self, language: &str, ty: &str) -> bool {
+        language == "scala"
             && (self.scala_types.contains(last_segment(ty))
-                || crate::libscope::scala_final(ty));
-        !settled
-            && self
-                .members
-                .contains(&(language.to_string(), member.to_string()))
+                || crate::libscope::scala_final(ty))
+    }
+
+    fn declare(&self, language: &str, member: &str) -> bool {
+        self.members
+            .contains(&(language.to_string(), member.to_string()))
     }
 }
 
@@ -679,7 +690,8 @@ pub struct Extensions {
     /// own type declares no such member.
     pub members: HashSet<(String, String)>,
     /// The simple names of the tree's Scala classes and traits, and of its
-    /// Java and Kotlin types: which extensions one takes is known (`LibIndex::scala_extensions_for`).
+    /// Java and Kotlin types: which extensions one takes is known
+    /// (`LibIndex::scala_extensions_for`).
     pub scala_types: HashSet<String>,
 }
 

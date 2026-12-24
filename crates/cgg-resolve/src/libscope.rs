@@ -130,12 +130,24 @@ pub(crate) fn scala_final(ty: &str) -> bool {
     scala_number(ty) || matches!(ty, "String" | "Boolean" | "Unit" | "Symbol" | "Array")
 }
 
-/// One of these may be widened to another before an extension applies.
 fn scala_number(ty: &str) -> bool {
-    matches!(
-        ty,
-        "Int" | "Long" | "Double" | "Float" | "Short" | "Byte" | "Char"
-    )
+    scala_width(ty).is_some()
+}
+
+/// Where a number type stands among those a value of it is widened to:
+/// `Byte`, `Short`, `Int`, `Long`, `Float`, `Double`.
+fn scala_width(ty: &str) -> Option<u8> {
+    ["Byte", "Short", "Int", "Long", "Float", "Double"]
+        .iter()
+        .zip(0..)
+        .find_map(|(t, n)| (*t == ty).then_some(n))
+        // A `Char` is widened as a `Short` is, though not from a `Byte`.
+        .or_else(|| (ty == "Char").then_some(1))
+}
+
+/// Whether a value of the number type `from` is widened to a `to`.
+fn scala_widens(from: &str, to: &str) -> bool {
+    to != "Char" && scala_width(from).zip(scala_width(to)).is_some_and(|(a, b)| a < b)
 }
 
 /// The type an extension's header (`[T <: Foo](private val x: T)(…)`, from
@@ -1369,7 +1381,7 @@ impl<'a> LibIndex<'a> {
                     let sure = ts.iter().any(|t| on(t) == Some(true));
                     (sure, ts.iter().any(|t| on(t).is_some()))
                 }
-                None => (names.contains(simple), false),
+                None => (names.contains(simple) || scala_widens(ty, simple), false),
             };
             // `Seq` has a `length` of its own, whatever a class its values
             // convert to declares.
@@ -1382,11 +1394,7 @@ impl<'a> LibIndex<'a> {
             }
             if applies {
                 out.taken.push(e.id);
-            } else if known
-                && !may
-                && (closed || of.is_some())
-                && !(scala_number(ty) && scala_number(simple))
-            {
+            } else if known && !may && (closed || of.is_some()) {
                 out.refused.push(e.id);
             }
         }
