@@ -54,6 +54,7 @@ impl LanguagePlugin for KotlinPlugin {
             scope: Vec::new(),
             implicit: Vec::new(),
             in_lambda: false,
+            initializer_calls: false,
         };
         w.walk(tree.root_node());
         // A data class's `copy`/`componentN`/… : call targets the source
@@ -82,6 +83,9 @@ struct KtWalker<'a, 'c> {
     /// Whether the node being walked sits in a lambda, whose receiver (a
     /// `T.() -> R` parameter's) the source does not show.
     in_lambda: bool,
+    /// Whether the innermost function, class or object being walked has
+    /// recorded a call outside the declarations nested in it.
+    initializer_calls: bool,
     /// Implicit receivers of the `x.run { … }` / `x.apply { … }` /
     /// `with(x) { … }` lambdas being walked, innermost last; `""` where a
     /// declaration nested in one (a local `fun`, a class, an object
@@ -105,6 +109,12 @@ impl<'a> KtWalker<'a, '_> {
     fn walk(&mut self, node: Node) {
         // A declaration's body starts over with its own receivers.
         let outer = self.in_lambda;
+        let declares = matches!(
+            node.kind(),
+            "function_declaration" | "class_declaration" | "object_declaration"
+        );
+        let outer_calls =
+            declares.then(|| std::mem::replace(&mut self.initializer_calls, false));
         match node.kind() {
             "lambda_literal" => self.in_lambda = true,
             "function_declaration"
@@ -115,6 +125,32 @@ impl<'a> KtWalker<'a, '_> {
         }
         self.walk_node(node);
         self.in_lambda = outer;
+        if let Some(outer_calls) = outer_calls {
+            self.initializer_calls = outer_calls;
+        }
+    }
+
+    /// The code an `object` runs when it is first used, its superclass's
+    /// arguments, `init` blocks and property initializers: one `<clinit>`,
+    /// as the JVM and the Java plugin name it, spanning the object the way
+    /// a class's constructor spans the class. Only where that code makes a
+    /// call: any other object is no callable.
+    fn record_object_initializer(&mut self, node: Node, bases: &[String]) {
+        if !self.initializer_calls {
+            return;
+        }
+        self.facts.definitions.push(DefRecord {
+            simple_name: cgg_core::STATIC_INITIALIZER_NAME.to_string(),
+            qualified_name: self.qn(cgg_core::STATIC_INITIALIZER_NAME),
+            variant: DefVariant::Constructor,
+            start_line: (node.start_position().row as u32) + 1,
+            end_line: (node.end_position().row as u32) + 1,
+            start_byte: node.start_byte() as u32,
+            end_byte: node.end_byte() as u32,
+            signature_hint: super::extract_signature(self.text(node)),
+            base_types: bases.to_vec(),
+            ..Default::default()
+        });
     }
 
     fn walk_node(&mut self, node: Node) {
@@ -137,7 +173,10 @@ impl<'a> KtWalker<'a, '_> {
             self.implicit.push(String::new());
             self.bases.push(Vec::new());
             self.scope.push(name);
+            let outer_calls = std::mem::replace(&mut self.initializer_calls, false);
             self.walk_children(body);
+            self.record_object_initializer(node, &[]);
+            self.initializer_calls = outer_calls;
             self.scope.pop();
             self.bases.pop();
             self.implicit.pop();
@@ -261,10 +300,11 @@ impl<'a> KtWalker<'a, '_> {
                 if !name.is_empty() {
                     self.record_class(node, &name, &object_bases);
                 }
-                self.bases.push(object_bases);
+                self.bases.push(object_bases.clone());
                 if !name.is_empty() {
                     self.scope.push(name);
                     self.walk_children(node);
+                    self.record_object_initializer(node, &object_bases);
                     self.scope.pop();
                 } else {
                     self.walk_children(node);
@@ -694,6 +734,7 @@ impl<'a> KtWalker<'a, '_> {
             }
             _ => return,
         };
+        self.initializer_calls = true;
         let (mut recv, typed_receiver) = recv;
         // `Foo.Companion.m()` is `Foo.m()`: a companion's members are
         // recorded as its class's.

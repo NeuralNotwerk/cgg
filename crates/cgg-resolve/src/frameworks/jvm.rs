@@ -95,10 +95,16 @@ pub(super) fn match_parameter_annotations(
     }
 }
 
+/// Whether a node is what a Kotlin `object` runs when it is first used.
+fn is_object_initializer(node: &CallableNode) -> bool {
+    node.language == "kotlin" && node.simple_name == cgg_core::STATIC_INITIALIZER_NAME
+}
+
 /// The path of the class a constructor builds. Kotlin's class node is its
-/// primary constructor and carries the class's own path.
+/// primary constructor and carries the class's own path; an `object`'s
+/// initializer sits under it.
 fn constructed_class(node: &CallableNode) -> &str {
-    if node.language == "kotlin" {
+    if node.language == "kotlin" && !is_object_initializer(node) {
         &node.qualified_name
     } else {
         crate::names::split_last_segment(&node.qualified_name)
@@ -152,6 +158,9 @@ pub(super) fn match_host_constructed(
         if node.language != rule.language
             || node.synthetic
             || node.kind != CallableKind::Constructor
+            // A harness reads a spec's `object`; anything else constructs
+            // a class, never an object.
+            || rule.kind != TrustKind::Test && is_object_initializer(node)
         {
             continue;
         }
@@ -280,6 +289,9 @@ pub(super) fn config_entries(
             continue;
         }
         if node.kind == CallableKind::Constructor {
+            if is_object_initializer(node) {
+                continue;
+            }
             if node.language == "kotlin" || !declares_parameters(node) {
                 providers
                     .entry(constructed_class(node).to_string())

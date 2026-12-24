@@ -138,7 +138,8 @@ const LIFECYCLE: &[(&str, &[&str])] = &[
     ("groovy", &["<clinit>", "<instance-init>"]),
     ("java", &["<clinit>", "<instance-init>", "main"]),
     // `run`, `call` and the Android callbacks: `CONTRACT_LIFECYCLE`.
-    ("kotlin", &["main"]),
+    // `<clinit>`: what an `object` runs when it is first used.
+    ("kotlin", &["<clinit>", "main"]),
     (
         "csharp",
         &[

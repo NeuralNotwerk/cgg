@@ -8109,6 +8109,7 @@ fn lookup_local_type_where<'a>(
             d.start_byte <= lt.scope_byte
                 && lt.scope_byte < d.end_byte
                 && d.simple_name != cgg_core::TOP_LEVEL_STATEMENTS_NAME
+                && !d.is_object_initializer()
         });
         if !inside_other && best_file.is_none_or(|(b, _)| lt.scope_byte >= b) {
             best_file = Some((lt.scope_byte, lt.type_name.as_str()));
@@ -8123,14 +8124,18 @@ fn lookup_local_type_where<'a>(
 /// around it and sees that function's parameters and locals; read as
 /// its own scope, it lost them (`files.CreateVersion` in a Go handler
 /// stopped resolving). Its own parameters are read first where they
-/// matter ([`innermost_minted`]).
+/// matter ([`innermost_minted`]). An object's initializer
+/// ([`DefRecord::is_object_initializer`]) is no function either: its
+/// values are the file's.
 pub(crate) fn enclosing_def<'f>(
     facts: &'f FileFacts,
     spans: &SpanIndex,
     byte: u32,
 ) -> Option<&'f DefRecord> {
     spans
-        .enclosing_filtered(&facts.definitions, byte, &|d| !d.is_minted_closure())
+        .enclosing_filtered(&facts.definitions, byte, &|d| {
+            !d.is_minted_closure() && !d.is_object_initializer()
+        })
         .map(|i| &facts.definitions[i])
 }
 
