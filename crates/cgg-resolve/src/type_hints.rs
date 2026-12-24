@@ -66,6 +66,8 @@ pub struct ReturnTypeIndex<'a> {
     /// `(script, function)` for the functions a Groovy script file declares
     /// ([`groovy_script_functions`]).
     groovy_scripts: std::collections::HashSet<(String, String)>,
+    /// [`crate::swift_modules::settled_types`].
+    swift_settled: std::collections::HashSet<String>,
     /// The member names of [`Self::member_owners`], by language, for the
     /// languages [`crate::member_types::typed_by_value`] names.
     member_names: HashMap<String, std::collections::HashSet<String>>,
@@ -299,6 +301,21 @@ impl<'a> ReturnTypeIndex<'a> {
             && !self.field_type_known(language, ty, member)
     }
 
+    /// With the run's Swift types whose members the tree shows.
+    pub fn with_swift_settled(mut self, idx: std::collections::HashSet<String>) -> Self {
+        self.swift_settled = idx;
+        self
+    }
+
+    /// Whether a value of the Swift type `ty` has the members the tree
+    /// shows and no other: a call through it reaches no other type's.
+    fn swift_settled(&self, language: &str, ty: &str) -> bool {
+        language == "swift"
+            && self
+                .swift_settled
+                .contains(ty.rsplit('.').next().unwrap_or(ty))
+    }
+
     /// With the run's Groovy script functions ([`groovy_script_functions`]).
     pub fn with_groovy_scripts(
         mut self,
@@ -347,7 +364,7 @@ impl<'a> ReturnTypeIndex<'a> {
         // to: read as written, the call would be matched by name.
         if self.member_owners.is_empty()
             || language == "csharp" && ty.ends_with("[]")
-            || member == crate::scala_chains::HEAD
+            || member == crate::member_types::PROBE
             || self.extensions.settle(language, ty, member)
         {
             return true;
@@ -414,6 +431,7 @@ impl<'a> ReturnTypeIndex<'a> {
             member_bases: Default::default(),
             base_names: Default::default(),
             groovy_scripts: Default::default(),
+            swift_settled: Default::default(),
             rust_methods: Default::default(),
             outside: Default::default(),
         }
@@ -1335,9 +1353,23 @@ impl ClassBases {
             .map(String::as_str)
     }
 
+    /// Every type some class of `language` names as a base.
+    pub(crate) fn all_of<'s>(
+        &'s self,
+        language: &'s str,
+    ) -> impl Iterator<Item = &'s str> {
+        self.0
+            .iter()
+            .filter(move |((l, _), _)| l == language)
+            .flat_map(|(_, bases)| bases.iter().map(String::as_str))
+    }
+
     fn add(&mut self, language: &str, class: &str, base: &str) {
         let base = base.trim();
-        if base.is_empty() || base.contains('(') {
+        if base.is_empty()
+            || base.contains('(')
+            || crate::swift_modules::outside_base(language, base)
+        {
             return;
         }
         let bare = base.split(['<', '[']).next().unwrap_or(base).trim();
@@ -2627,11 +2659,20 @@ fn propagate_file_types(
         let table = file_locals.get_or_init(|| crate::scope::FileLocals::build(facts));
         cpp_bound_local(facts, table, local_index_of(), &spans, name, arrow, site)
     };
+    let nested_aliases =
+        facts.language == "swift" && aliases.keys().any(|k| k.contains('.'));
     for (i, rref) in facts.references.iter().enumerate() {
         let rh = rref.receiver_hint.as_str();
         // `typealias G = F`: `G.make()` and `G().run()` are calls on `F`.
         if facts.language == "swift"
-            && let Some(ty) = aliases.get(rh)
+            && let Some(ty) = aliases.get(rh).or_else(|| {
+                // An alias of the calling type, or of one around it.
+                if !nested_aliases || !rh.starts_with(char::is_uppercase) {
+                    return None;
+                }
+                let caller = enclosing_def(facts, &spans, rref.site_byte)?;
+                crate::swift_modules::alias_around(aliases, rh, &caller.qualified_name)
+            })
             && !return_types.alias_declares(rh, ty, &rref.name)
         {
             rewrites.push((i, ty.clone()));
@@ -2864,6 +2905,7 @@ fn propagate_file_types(
                 && (!js || return_types.ts_classes.field_call_typable(ty, &rref.name))
                 && (member_prefix.is_none()
                     || return_types.field_type_known(&facts.language, ty, &rref.name)
+                    || return_types.swift_settled(&facts.language, ty)
                     || return_types.field_type_outside(
                         facts.file,
                         &facts.language,
@@ -3198,6 +3240,7 @@ fn propagate_file_types(
                     read(format!("{p}{rh}"))
                         .filter(|ty| {
                             return_types.field_type_known(&facts.language, ty, &rref.name)
+                                || return_types.swift_settled(&facts.language, ty)
                                 || outside(ty)
                         })
                         .or_else(|| {
@@ -3829,6 +3872,10 @@ fn propagate_file_types(
         {
             facts.references[i].typed_receiver = true;
         }
+        // A private Dart class (`_Store`), likewise.
+        if facts.language == "dart" && !weak.contains(&i) && ty.starts_with('_') {
+            facts.references[i].typed_receiver = true;
+        }
         facts.references[i].weak_receiver_type = weak.contains(&i);
         if cs {
             facts.references[i].retyped_receiver = foreign.contains(&i);
@@ -4452,7 +4499,7 @@ fn find_word(s: &str, word: &str) -> Option<usize> {
 
 /// The declared type parameters of a definition (`def f[T, U](…)`,
 /// `void F<T>(…)`, `R f<R>(…)`): names that are never a concrete class.
-fn def_type_params(sig: &str) -> Vec<&str> {
+pub(crate) fn def_type_params(sig: &str) -> Vec<&str> {
     let Some(params) = param_list(sig) else {
         return Vec::new();
     };
@@ -4840,7 +4887,7 @@ pub(crate) fn declared_param_count(sig: &str) -> Option<usize> {
 
 /// The byte positions of [`param_list`]'s opening parenthesis and of its
 /// end (the closing parenthesis).
-fn param_list_span(sig: &str) -> Option<(usize, usize)> {
+pub(crate) fn param_list_span(sig: &str) -> Option<(usize, usize)> {
     let bytes = sig.as_bytes();
     let mut depth = 0u32; // `[` / `{` nesting
     let mut i = 0usize;
@@ -5544,6 +5591,14 @@ fn split_top_level(s: &str, is_sep: impl Fn(char) -> bool, rust: bool) -> Vec<&s
     }
     out.push(&s[start..]);
     out
+}
+
+/// The parameters of a list written between parentheses.
+pub(crate) fn split_params(list: &str) -> impl Iterator<Item = &str> {
+    split_top_level(list, |c| c == ',', false)
+        .into_iter()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
 }
 
 /// Advance past a string literal whose opening `quote` was just read,
@@ -6751,15 +6806,40 @@ fn parse_colon_param<'a>(lang: &str, param: &'a str) -> Option<(&'a str, &'a str
         .trim();
     // Take just the type identifier (before any <, [, etc.)
     let ty = cgg_core::js_array_type(lang, ty)
+        .or_else(|| swift_literal_type(ty).filter(|_| lang == "swift"))
         .unwrap_or_else(|| ty.split(['<', '[', ',', ')']).next().unwrap_or(ty).trim());
     if name.is_empty() || ty.is_empty() {
         return None;
     }
-    // Skip primitive types; Kotlin and Scala declare extensions on them.
-    if is_primitive(ty) && !matches!(lang, "kotlin" | "scala") {
+    // Skip primitive types; Kotlin, Scala and Swift declare extensions on them.
+    if is_primitive(ty) && !matches!(lang, "kotlin" | "scala" | "swift") {
         return None;
     }
     Some((name, ty))
+}
+
+/// The type a Swift `[Int]` or `[String: Int]` is short for.
+pub(crate) fn swift_literal_type(ty: &str) -> Option<&'static str> {
+    let of = ty.strip_prefix('[')?;
+    let mut depth = 0i32;
+    for (i, c) in of.char_indices() {
+        match c {
+            '[' | '(' | '<' => depth += 1,
+            ']' if depth == 0 => {
+                // `[Int].Element`
+                return of[i + 1..]
+                    .trim_start_matches(['?', '!'])
+                    .trim()
+                    .is_empty()
+                    .then_some("Array");
+            }
+            ']' | ')' => depth -= 1,
+            '>' if !of[..i].ends_with('-') => depth -= 1,
+            ':' if depth == 0 => return Some("Dictionary"),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// `s` up to a top-level `=` that starts a default value — not one of
@@ -6916,7 +6996,9 @@ fn parse_type_first_param<'a>(lang: &str, param: &'a str) -> Option<(&'a str, &'
     } else {
         ty
     };
-    if !named.starts_with(char::is_uppercase) {
+    // `_Store store`: a private Dart class.
+    let private = lang == "dart" && cgg_lang::receiver::dart_type_name(named);
+    if !named.starts_with(char::is_uppercase) && !private {
         return None;
     }
     if is_primitive(ty) {
@@ -7697,13 +7779,13 @@ impl<'a> RustBindings<'a> {
 
 /// A file's local declarations and scope-spanned bindings by name, for
 /// the WS23 scoped lookups (built once per file, on first use).
-struct LocalIndex<'a> {
+pub(crate) struct LocalIndex<'a> {
     types: HashMap<&'a str, Vec<&'a cgg_core::LocalType>>,
     binds: HashMap<&'a str, Vec<&'a cgg_core::LocalBinding>>,
 }
 
 impl<'a> LocalIndex<'a> {
-    fn build(facts: &'a FileFacts) -> Self {
+    pub(crate) fn build(facts: &'a FileFacts) -> Self {
         let mut types: HashMap<&'a str, Vec<&'a cgg_core::LocalType>> = HashMap::new();
         for lt in &facts.local_types {
             types.entry(lt.var_name.as_str()).or_default().push(lt);
@@ -7758,7 +7840,7 @@ fn bound_local<'a>(
 /// The type record of the declaration that makes the binding `b` of `name`:
 /// it starts where the binding's does, or inside it (`if (o instanceof T
 /// x)`), and before its scope.
-fn declared_as<'a>(
+pub(crate) fn declared_as<'a>(
     ix: &LocalIndex<'a>,
     name: &str,
     b: &crate::scope::Binding,

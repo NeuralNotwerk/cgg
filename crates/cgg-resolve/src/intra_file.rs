@@ -162,7 +162,8 @@ impl<'f> BasesElsewhere<'f> {
                 | "typescript"
                 | "php"
         );
-        let qualified = imports_types || matches!(lang, "ruby" | "cpp" | "dart");
+        let qualified =
+            imports_types || matches!(lang, "ruby" | "cpp" | "dart" | "swift");
         let mut imported = std::collections::HashMap::new();
         for i in facts.imports.iter().filter(|_| imports_types) {
             // C# imports a type only under an alias.
@@ -874,11 +875,25 @@ impl Nesting {
             // The innermost open span that strictly encloses this one.
             parent[i] = open.iter().rev().copied().find(|&o| {
                 let (os, oe) = (defs[o].start_byte, defs[o].end_byte);
-                os <= s && e <= oe && (os, oe) != (s, e)
+                os <= s && e <= oe && (os, oe) != (s, e) && !Self::beside(defs, o, i)
             });
             open.push(i);
         }
         Nesting { parent, by_start }
+    }
+
+    /// Whether `inner` is a member of the type whose merged initializer
+    /// `outer` is (`plugins::merge_class_initializers`): one that spans it,
+    /// written between two properties, and is no function around it.
+    fn beside(defs: &[DefRecord], outer: usize, inner: usize) -> bool {
+        let (o, i) = (&defs[outer], &defs[inner]);
+        matches!(
+            o.simple_name.as_str(),
+            cgg_core::STATIC_INITIALIZER_NAME | cgg_core::INSTANCE_INITIALIZER_NAME
+        ) && !i.is_minted_closure()
+            && !i.is_nested_fn()
+            && o.qualified_name.strip_suffix(&o.simple_name)
+                == i.qualified_name.strip_suffix(&i.simple_name)
     }
 
     /// The innermost definition containing `byte`.
@@ -2772,10 +2787,12 @@ pub fn link_file_in(
                         return crate::names::raw_owner(&d.qualified_name) == Some(rh)
                             || named_for_module && owner(d).split("::").any(|s| s == rh);
                     }
-                    // `Outer.Item(…)` constructs the nested `Outer::Item`.
+                    // `Outer.Item(…)` constructs the nested `Outer::Item`;
+                    // an `object ->` is no path the lookups above split.
                     if facts.language == "scala" {
-                        return d.variant == DefVariant::Constructor
-                            && crate::names::raw_owner(&owner(d)) == Some(rh);
+                        return crate::names::raw_owner(&d.qualified_name) == Some(rh)
+                            || d.variant == DefVariant::Constructor
+                                && crate::names::raw_owner(&owner(d)) == Some(rh);
                     }
                     let mut segs: Vec<&str> =
                         d.qualified_name.split([':', '.']).collect();

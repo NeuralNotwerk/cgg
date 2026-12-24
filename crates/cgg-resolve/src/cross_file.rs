@@ -3111,6 +3111,7 @@ pub fn resolve(
     // Import → file, for calls written through a workspace module
     // (FINDINGS A4/A5; see `modules`).
     let modix = crate::modules::ModuleIndex::build(graph, facts, &vocab);
+    let swift = crate::swift_modules::SwiftModules::build(graph, facts);
     // Library scope (Dart imports, exports, parts; WS14; see `libscope`).
     let libix = crate::libscope::LibIndex::build(graph, facts);
     let phpix = crate::libscope::PhpIndex::build(graph, facts);
@@ -4840,8 +4841,9 @@ pub fn resolve(
                 }
 
                 // Go: a call of a struct field (`s.hook()`) runs whatever
-                // function the field holds, no method of the name.
-                if lang == "go"
+                // function the field holds, no method of the name. Nor does
+                // a Swift `hook?()`.
+                if matches!(lang.as_str(), "go" | "swift")
                     && facts.ns_calls.get(&ri).is_some_and(|c| c.defs.is_empty())
                 {
                     if by_simple
@@ -4996,6 +4998,7 @@ pub fn resolve(
                             &super_chains,
                             &kotlin_extensions,
                             &modix,
+                            &swift,
                             &file_mods,
                             &libix,
                             &phpix,
@@ -5642,6 +5645,7 @@ pub fn resolve(
                                     &super_chains,
                                     &kotlin_extensions,
                                     &modix,
+                                    &swift,
                                     &file_mods,
                                     &libix,
                                     &phpix,
@@ -13750,6 +13754,8 @@ fn try_resolve_ref(
     // Module-scoped resolution (FINDINGS A4/A5): the run's import→file
     // index and the calling file's module bindings.
     modix: &crate::modules::ModuleIndex<'_>,
+    // Swift: each file's module, and the functions it sees.
+    swift: &crate::swift_modules::SwiftModules,
     file_mods: &crate::modules::FileModules,
     // Library scope for languages whose imports name files (WS14).
     libix: &crate::libscope::LibIndex<'_>,
@@ -13941,7 +13947,8 @@ fn try_resolve_ref(
             && let Some(crate::modules::Scoped::Bound { cids, certain }) =
                 libix.resolve_scala_super(caller_file, r)
         {
-            *module_certain = certain && one_method(graph, &cids, fanout_cap.max(1));
+            *module_certain = certain
+                && (cids.len() == 1 || one_method(graph, &cids, fanout_cap.max(1)));
             return Some(cids);
         }
         // C#: the bases by path; one that could not be told leaves the
@@ -14254,6 +14261,37 @@ fn try_resolve_ref(
                 .join("."),
         );
         return None;
+    }
+
+    // Swift `s.words()` on a `String`, which an `extension Collection` or
+    // another of the type's protocols declares: the type being outside the
+    // tree does not make the method so.
+    // One the standard library has a method of the name of is as likely that.
+    if lang == "swift"
+        && !r.value_ref
+        && r.name != "init"
+        && !cgg_core::stdlib::stdlib_names(lang)
+            .is_some_and(|std| std.contains(r.name.as_str()))
+        && let Some(protocols) = swift.std_conformances(&r.receiver_hint)
+    {
+        let declared = |owner: &str| {
+            by_owner_method.get(&(lang.to_string(), owner.to_string(), r.name.clone()))
+        };
+        let own = declared(&r.receiver_hint);
+        // `extension [Item]`: of some arrays only, and which this one is of
+        // is not read.
+        let some = swift.sugared(&r.receiver_hint, &r.name);
+        let lent = protocols.iter().filter_map(|p| declared(p));
+        let ids: Vec<CallableId> = if some.is_empty() && own.is_some() {
+            Vec::new()
+        } else {
+            let own = own.into_iter().flatten();
+            own.chain(some).chain(lent.flatten()).copied().collect()
+        };
+        if !ids.is_empty() {
+            *by_name = true;
+            return Some(ids);
+        }
     }
 
     // Step 0: a call written through a dependency — a module, package,
@@ -14872,6 +14910,94 @@ fn try_resolve_ref(
             )
         {
             return member;
+        }
+        // Swift: a member of the calling type, its extensions or its bases
+        // hides every function; else a function of the file's module or of
+        // one it imports (`swift_modules`).
+        if lang == "swift" && !r.dot_call {
+            // The type's parts (its extensions) are no copies of it.
+            if let Some((path, own)) = caller_qn
+                .and_then(crate::names::split_last_segment)
+                .and_then(|(path, _)| Some((path, owner_from_qn(caller_qn?)?)))
+                && let Some(members) = by_owner_method.get(&(
+                    lang.to_string(),
+                    own.to_string(),
+                    r.name.clone(),
+                ))
+            {
+                let members: Vec<CallableId> = members
+                    .iter()
+                    .copied()
+                    .filter(|c| {
+                        graph
+                            .callables
+                            .get(c)
+                            .and_then(|n| {
+                                crate::names::split_last_segment(&n.qualified_name)
+                            })
+                            .is_some_and(|(o, _)| o == path)
+                            && fit.any_fits(graph, &[*c])
+                    })
+                    .collect();
+                let (members, one_type) = swift.own_members(graph, caller_file, &members);
+                if !members.is_empty() {
+                    // An imported type the tree extends may have the member
+                    // too.
+                    *module_certain =
+                        swift.declares(own) && (one_type || cert.path(&members));
+                    return Some(members);
+                }
+            }
+            if let Some(caller) = caller_qn
+                && let Some(member) = member_of_calling_class(
+                    graph,
+                    lang,
+                    &r.name,
+                    caller,
+                    caller_file,
+                    by_owner_method,
+                    bases_by_owner,
+                    derived_by_base,
+                    fanout_cap,
+                    capped,
+                    &cert,
+                    module_certain,
+                    &fit,
+                    cs_types,
+                )
+            {
+                return member;
+            }
+            if !cgg_core::stdlib::stdlib_names(lang)
+                .is_some_and(|s| s.contains(r.name.as_str()))
+                && let Some(found) =
+                    swift.visible(caller_file, &r.name, |v| fit.any_fits(graph, v))
+            {
+                let mut ids = found.ids;
+                if !found.settled {
+                    ids = overrides_seen_from(graph, caller_file, ids);
+                }
+                if ids.is_empty() {
+                    return None;
+                }
+                if ids.len() > 3 && !one_method(graph, &ids, fanout_cap) {
+                    *capped = ids.len() as u32;
+                    return None;
+                }
+                let bases = |t: &str| {
+                    bases_by_owner
+                        .get(&(lang.to_string(), t.to_string()))
+                        .map_or(&[][..], Vec::as_slice)
+                };
+                *module_certain = found.settled
+                    && !r.value_ref
+                    && fit.any_fits(graph, &ids)
+                    && caller_qn
+                        .and_then(owner_from_qn)
+                        .is_none_or(|o| swift.closed(o, &r.name, bases));
+                *by_name = !found.settled;
+                return Some(ids);
+            }
         }
         // Kotlin: a member the calling class inherits, or an extension's
         // receiver has, comes before every import and the package.
@@ -16999,6 +17125,28 @@ fn try_resolve_ref(
             }
         }
 
+        // Dart: `Text('a').t()` on a constructed or cast value whose class
+        // declares no such member is an `extension`'s (or an enum's), which
+        // the plugin records under no owner.
+        if lang == "dart"
+            && r.typed_receiver
+            && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
+        {
+            let ownerless: Vec<CallableId> = cids
+                .iter()
+                .copied()
+                .filter(|c| {
+                    graph.callables.get(c).is_some_and(|n| {
+                        n.kind == CallableKind::Method
+                            && n.qualified_name == n.simple_name
+                    })
+                })
+                .collect();
+            if !ownerless.is_empty() && ownerless.len() <= fanout_cap {
+                return Some(ownerless);
+            }
+        }
+
         // Step 4e (Solidity): `x.f()` on a receiver typed `T` that `T`
         // does not declare — a library function attached by `using L for
         // T;` (or `using L for *;`) in the calling file: `L.f(x)`.
@@ -17117,8 +17265,20 @@ fn try_resolve_ref(
                 || lang == "rust"
                     && cgg_core::stdlib::RUST_UNTYPED_ADAPTER_METHODS
                         .contains(&r.name.as_str());
+            // A Dart named constructor is called through its class alone.
+            let instance = by_simple.get(&(lang.to_string(), r.name.clone())).map(|v| {
+                if lang != "dart" {
+                    return std::borrow::Cow::Borrowed(v);
+                }
+                let method = |c: &CallableId| {
+                    !signatures
+                        .get(c)
+                        .is_some_and(|s| crate::member_types::dart_named_constructor(s))
+                };
+                std::borrow::Cow::Owned(v.iter().copied().filter(method).collect())
+            });
             if !is_stdlib_method
-                && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
+                && let Some(cids) = instance.as_deref()
                 && !cids.is_empty()
             {
                 // Above the cap the fan-out is too speculative to emit.
@@ -17377,17 +17537,22 @@ fn try_resolve_ref(
     // Last, so a function of the same name always wins. When the
     // class declares no initializer, an inherited one still counts.
     if r.receiver_hint.is_empty() {
+        // Swift `G()` for a `typealias G = F` is `F()`.
+        let class = (lang == "swift")
+            .then(|| swift.aliased(&r.name, caller_qn))
+            .flatten()
+            .unwrap_or(&r.name);
         for ctor in constructor_names(lang) {
             if let Some(cids) = by_owner_method.get(&(
                 lang.to_string(),
-                r.name.clone(),
+                class.to_string(),
                 (*ctor).to_string(),
             )) && !cids.is_empty()
             {
                 return Some(cids.clone());
             }
             if let Some(cids) =
-                resolve_via_bases(lang, &r.name, ctor, by_owner_method, bases_by_owner)
+                resolve_via_bases(lang, class, ctor, by_owner_method, bases_by_owner)
             {
                 return Some(cids);
             }
@@ -17396,7 +17561,7 @@ fn try_resolve_ref(
         // callable to point at, which is a different fact from "cgg
         // has never heard of this name".
         if !constructor_names(lang).is_empty()
-            && known_owners.contains(&(lang.to_string(), r.name.clone()))
+            && known_owners.contains(&(lang.to_string(), class.to_string()))
         {
             *no_ctor = true;
         }

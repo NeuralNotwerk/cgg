@@ -20,7 +20,7 @@ struct Case {
     reached: usize,
     /// How many of them are `high`; the rest are `medium` wherever the base
     /// is declared (a Kotlin `super` call, a Groovy bare call that may mean a
-    /// closure's delegate, a Scala `super` a stacked trait).
+    /// closure's delegate).
     high: usize,
 }
 
@@ -110,7 +110,7 @@ const CASES: &[Case] = &[
         outside: "ext.lib",
         inside: "t",
         reached: 4,
-        high: 3,
+        high: 4,
     },
     Case {
         lang: "csharp",

@@ -129,8 +129,7 @@ fn a_bases_companion_object_is_no_base() {
         &[
             ("Use.a", &["Base.run high"]),
             ("Use.b", &["Base.run high"]),
-            // A trait stacked on a subclass may come first.
-            ("Use.c", &["Base.run medium"]),
+            ("Use.c", &["Base.run high"]),
             ("Use.d", &["Base.run high"]),
         ],
     );
@@ -158,7 +157,28 @@ fn super_reaches_the_trait_mixed_in_last_and_a_base_of_the_same_name() {
         ],
         &[
             ("Leaf.go", &["Right.go medium"]),
-            ("Writer.put", &["Writer.put medium"]),
+            ("Writer.put", &["Writer.put high"]),
+        ],
+    );
+}
+
+#[test]
+fn super_is_certain_only_where_every_base_is_known() {
+    check(
+        &[(
+            "a.scala",
+            "package a\nimport ext.lib.Outside\n\
+             class Base(x: Int) { def go(): Unit = {} }\n\
+             class Known(x: Int) extends Base(x) { def a(): Unit = super.go() }\n\
+             class Mixed extends Base(1) with Outside { def b(): Unit = super.go() }\n\
+             trait Late extends Base { def c(): Unit = super.go() }\n",
+        )],
+        &[
+            ("Known.Known", &["Base.Base high"]),
+            ("Known.a", &["Base.go high"]),
+            ("Mixed.b", &["Base.go medium"]),
+            // The class it is mixed into decides.
+            ("Late.c", &["Base.go medium"]),
         ],
     );
 }
@@ -223,8 +243,9 @@ fn a_constructor_pattern_types_its_variable_an_extractor_does_not() {
     assert_eq!(from(&g, "M.f"), ["Up.go high"], "{g:#?}");
     assert_eq!(from(&g, "M.g"), ["Lit.go high"], "{g:#?}");
     assert_eq!(from(&g, "M.h"), ["Lit.go high"], "{g:#?}");
+    // The extractor runs; what `a` is stays unknown.
     assert!(
-        from(&g, "M.x").iter().all(|e| !e.ends_with("high")),
+        from(&g, "M.x").iter().all(|e| !e.ends_with("go high")),
         "{g:#?}"
     );
 }

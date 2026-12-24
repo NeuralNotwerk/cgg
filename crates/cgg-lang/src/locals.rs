@@ -793,6 +793,13 @@ pub fn collect(lang: &str, tree: &Tree, source: &[u8]) -> Vec<LocalBinding> {
                 if lang == "lua" {
                     lua_chunk_locals(tree, source, &mut out);
                 }
+                if lang == "scala" {
+                    for b in &mut out {
+                        if b.name.starts_with('`') {
+                            b.name = crate::plugins::scala::unquoted(&b.name);
+                        }
+                    }
+                }
                 out.sort_by_key(|b| (b.start_byte, b.end_byte));
                 out.dedup();
                 return out;

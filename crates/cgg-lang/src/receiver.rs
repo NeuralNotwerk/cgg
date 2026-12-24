@@ -152,6 +152,19 @@ pub fn value_type(lang: &str, value: Node<'_>, src: &[u8]) -> Option<String> {
         s.chars().all(|c| c.is_alphanumeric() || c == '_')
             && !s.starts_with(|c: char| c.is_ascii_digit())
     };
+    if lang == "dart" {
+        let chain = dart_chain(value, src)?;
+        let one = !chain.contains('.');
+        return Some(match chain.strip_suffix("()") {
+            // `Foo(…)`, `p.Foo(…)`: the class.
+            Some(ty) if dart_type_path(ty) => ty.to_string(),
+            None if one => return None,
+            _ => match chain.strip_prefix("this.") {
+                Some(own) if own.ends_with("()") && !own.contains('.') => own.to_string(),
+                _ => chain,
+            },
+        });
+    }
     let p = peel(lang, value, src);
     if let Some(ty) = p.ty {
         let applied = lang == "scala" && p.node.kind() == "call_expression";
@@ -177,6 +190,106 @@ pub fn value_type(lang: &str, value: Node<'_>, src: &[u8]) -> Option<String> {
         return chain(&callee).map(|c| format!("{c}()"));
     }
     chain(p.node.utf8_text(src).ok()?)
+}
+
+/// Whether `path` is a type, or one behind an import's prefix (`p.Foo`).
+fn dart_type_path(path: &str) -> bool {
+    match path.split_once('.') {
+        Some((prefix, ty)) => {
+            !dart_type_name(prefix) && !ty.contains('.') && dart_type_name(ty)
+        }
+        None => dart_type_name(path),
+    }
+}
+
+/// The grammar reads `() => a.b` as `(() => a).b`: what the `.b` behind the
+/// closure `n` is read off, the last operand of its expression body (`Foo`
+/// of `() => x == null ? y : Foo`).
+pub(crate) fn dart_closure_value(n: Node<'_>) -> Option<Node<'_>> {
+    let body = n
+        .child_by_field_name("body")
+        .filter(|b| b.kind() == "function_expression_body")?;
+    let mut value = body.named_child(0).filter(|e| e.kind() != "block")?;
+    while matches!(
+        value.kind(),
+        "assignment_expression"
+            | "conditional_expression"
+            | "if_null_expression"
+            | "logical_or_expression"
+            | "logical_and_expression"
+            | "equality_expression"
+            | "relational_expression"
+            | "additive_expression"
+            | "multiplicative_expression"
+            | "throw_expression"
+            | "await_expression"
+            | "unary_expression"
+    ) {
+        value = last_named_child(value)?;
+    }
+    Some(value)
+}
+
+/// A Dart value as the names and calls it is read through: `a.store.log`,
+/// `p.open().await.db` for `(await p.open()).db`, `Foo().bar` for `(x as
+/// Foo).bar` and for `Foo(1).bar`. `None` for any other expression.
+pub fn dart_chain(value: Node<'_>, src: &[u8]) -> Option<String> {
+    let mut out = String::new();
+    dart_chain_into(value, src, &mut out, 0)?;
+    Some(out)
+}
+
+fn dart_chain_into(n: Node<'_>, src: &[u8], out: &mut String, depth: u8) -> Option<()> {
+    // Chains nest a handful deep.
+    if depth > 24 {
+        return None;
+    }
+    let text = |n: Node| n.utf8_text(src).ok().map(str::trim);
+    let inner = |n: Node, out: &mut String| dart_chain_into(n, src, out, depth + 1);
+    match n.kind() {
+        "identifier" | "this" | "super" => out.push_str(text(n)?),
+        "member_expression" | "null_aware_member_expression" => {
+            // `this` and `super` sit in no field.
+            inner(n.child_by_field_name("object").or_else(|| n.child(0))?, out)?;
+            out.push('.');
+            out.push_str(text(n.child_by_field_name("property")?)?);
+        }
+        "call_expression" => {
+            let mut callee = n.child_by_field_name("function")?;
+            if callee.kind() == "instantiation_expression" {
+                callee = callee.child_by_field_name("function")?;
+            }
+            inner(callee, out)?;
+            out.push_str("()");
+        }
+        "parenthesized_expression" => inner(only_named_child(n)?, out)?,
+        "null_assertion_expression" => {
+            inner(
+                n.child_by_field_name("value")
+                    .or_else(|| n.named_child(0))?,
+                out,
+            )?;
+        }
+        "unary_expression" => {
+            inner(
+                only_named_child(n).filter(|c| c.kind() == "await_expression")?,
+                out,
+            )?;
+        }
+        "await_expression" => {
+            inner(last_named_child(n)?, out)?;
+            out.push_str(".await");
+        }
+        // `a ?? b` is an `a`.
+        "if_null_expression" => inner(n.named_child(0)?, out)?,
+        "function_expression" => inner(dart_closure_value(n)?, out)?,
+        _ => {
+            let ty = shape_type("dart", n, src)?;
+            out.push_str(Some(ty.as_str()).filter(|t| dart_type_name(t))?);
+            out.push_str("()");
+        }
+    }
+    Some(())
 }
 
 /// `written`, a chain of names and calls (`Db.shared`, `App.main.store()`),
@@ -314,6 +427,9 @@ fn shape_type<'t>(lang: &str, n: Node<'t>, src: &'t [u8]) -> Option<String> {
         "object_creation_expression" => n.child_by_field_name("type").or_else(|| {
             named_children(n).find(|c| matches!(c.kind(), "name" | "qualified_name"))
         })?,
+        "const_object_expression" | "new_expression" if lang == "dart" => {
+            return dart_construction(n, src).map(|(ty, _)| ty);
+        }
         // JS/TS `new Foo(…)`; C++ `new Foo(…)`.
         "new_expression" => n
             .child_by_field_name("constructor")
@@ -358,6 +474,31 @@ fn shape_type<'t>(lang: &str, n: Node<'t>, src: &'t [u8]) -> Option<String> {
         _ => return None,
     };
     clean_type(lang, ty.utf8_text(src).ok()?)
+}
+
+/// The class a Dart `const p.Foo<T>.named(…)` or `new Foo(…)` builds, with
+/// its prefix, and the constructor it names. The grammar reads the
+/// constructor's name as part of the type where it can.
+pub(crate) fn dart_construction(
+    n: Node<'_>,
+    src: &[u8],
+) -> Option<(String, Option<String>)> {
+    let written = n.child_by_field_name("type")?.utf8_text(src).ok()?;
+    let path = clean_type("dart", written)?;
+    if let Some(c) = n.child_by_field_name("constructor") {
+        return Some((path, Some(c.utf8_text(src).ok()?.to_string())));
+    }
+    Some(match path.rsplit_once('.') {
+        Some((ty, name)) if !dart_type_name(name) => {
+            (ty.to_string(), Some(name.to_string()))
+        }
+        _ => (path, None),
+    })
+}
+
+/// Whether `name` is written as Dart types are: `Foo`, or `_Foo`.
+pub fn dart_type_name(name: &str) -> bool {
+    name.trim_start_matches('_').starts_with(char::is_uppercase)
 }
 
 /// A call that is a cast (`static_cast<Foo*>(o)`) or, in a language that

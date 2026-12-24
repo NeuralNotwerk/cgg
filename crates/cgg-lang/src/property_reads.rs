@@ -264,6 +264,11 @@ pub fn collect(lang: &str, tree: &Tree, src: &[u8], facts: &mut FileFacts) {
                     end_line: last.end_position().row as u32 + 1,
                     start_byte: n.start_byte() as u32,
                     end_byte: last.end_byte().max(n.end_byte()) as u32,
+                    attributes: if lang == "swift" {
+                        crate::plugins::attrs::collect(n, src)
+                    } else {
+                        Vec::new()
+                    },
                     ..Default::default()
                 });
             }

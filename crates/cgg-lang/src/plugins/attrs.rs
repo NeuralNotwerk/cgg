@@ -367,6 +367,18 @@ pub(crate) fn base_types_with_ctor_args(node: Node, source: &[u8]) -> Vec<String
     base_types_impl(node, source, true)
 }
 
+/// The types of a Scala supertype clause given as text (`A(x) with B[T]`).
+pub(crate) fn base_types_in(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in split_type_list(text) {
+        let part = strip_ctor_args(&part).to_string();
+        if is_type_name(&part) && !out.contains(&part) {
+            out.push(part);
+        }
+    }
+    out
+}
+
 fn base_types_impl(node: Node, source: &[u8], ctor_args: bool) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let consider = |n: Node, out: &mut Vec<String>| {

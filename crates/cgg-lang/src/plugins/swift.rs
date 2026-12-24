@@ -5,6 +5,22 @@ use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::F
 use std::path::Path;
 use tree_sitter::{Node, Tree};
 
+/// A build target a `Package.swift` declares ([`cgg_core::ViewRef`]): its
+/// name, and in `detail` the factory that builds it and, on a second line,
+/// the `path:` it is given, if any.
+pub const TARGET_KIND: &str = "swift-target";
+/// A type declaration ([`cgg_core::ViewRef`]): its full path, and in `detail`
+/// the keyword that declares it (`struct`, `protocol`, `extension` …).
+pub const TYPE_KIND: &str = "swift-type";
+/// An `@testable` or `@_exported` import: the module, and in `detail` the
+/// attribute's name.
+pub const IMPORT_ATTR_KIND: &str = "swift-import";
+
+/// A call written so that only a value can be called
+/// ([`cgg_core::ViewRef`]): `done?(x)` and `self.done?(x)` run the closure an
+/// optional holds, never a function of the name.
+pub const VALUE_CALL_KIND: &str = "swift-value-call";
+
 #[derive(Debug)]
 pub struct SwiftPlugin;
 
@@ -56,7 +72,71 @@ impl LanguagePlugin for SwiftPlugin {
             bases: Vec::new(),
         };
         w.walk(tree.root_node());
+        if path.file_name().is_some_and(|n| n == "Package.swift") {
+            record_targets(tree.root_node(), source, &mut facts);
+        }
         facts
+    }
+}
+
+/// The targets a package manifest declares: each `.target(name: "Core",
+/// path: "Source")`, by whatever factory builds it. One written inside
+/// another's `dependencies:` only names that target.
+fn record_targets(root: Node, src: &[u8], facts: &mut FileFacts) {
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "call_expression"
+            && let Some(callee) = n.child(0).and_then(|c| c.utf8_text(src).ok())
+            && let Some((_, factory)) = callee.rsplit_once('.')
+            && matches!(
+                factory,
+                "target" | "executableTarget" | "testTarget" | "macro" | "plugin"
+            )
+        {
+            let literal = |label: &str| {
+                let suffix = n.child_by_kind("call_suffix")?;
+                let args = suffix.child_by_kind("value_arguments")?;
+                let mut c = args.walk();
+                let value = args
+                    .named_children(&mut c)
+                    .find(|a| {
+                        a.child_by_field_name("name")
+                            .and_then(|l| l.utf8_text(src).ok())
+                            == Some(label)
+                    })?
+                    .child_by_field_name("value")?;
+                let text = value.utf8_text(src).ok()?;
+                let inner = text.strip_prefix('"')?.strip_suffix('"')?;
+                (!inner.contains(['"', '\\'])).then(|| inner.to_string())
+            };
+            if let Some(name) = literal("name") {
+                facts.view_refs.push(cgg_core::ViewRef {
+                    kind: TARGET_KIND.into(),
+                    name,
+                    site_line: n.start_position().row as u32 + 1,
+                    site_byte: n.start_byte() as u32,
+                    detail: match literal("path") {
+                        Some(path) => format!("{factory}\n{path}"),
+                        None => factory.to_string(),
+                    },
+                });
+            }
+            continue;
+        }
+        let mut c = n.walk();
+        stack.extend(n.named_children(&mut c));
+    }
+}
+
+/// The first child of a kind.
+trait ChildByKind<'t> {
+    fn child_by_kind(&self, kind: &str) -> Option<Node<'t>>;
+}
+
+impl<'t> ChildByKind<'t> for Node<'t> {
+    fn child_by_kind(&self, kind: &str) -> Option<Node<'t>> {
+        let mut c = self.walk();
+        self.named_children(&mut c).find(|n| n.kind() == kind)
     }
 }
 
@@ -181,12 +261,24 @@ impl<'a> SwiftWalker<'a> {
                 if !name.is_empty() {
                     let full = self.qn(&name);
                     super::record_class_bases(self.facts, node, &full, &bases);
+                    let keyword = match node.child_by_field_name("declaration_kind") {
+                        Some(k) => self.text(k).to_string(),
+                        None => "protocol".to_string(),
+                    };
+                    self.facts.view_refs.push(cgg_core::ViewRef {
+                        kind: TYPE_KIND.into(),
+                        name: full,
+                        site_line: node.start_position().row as u32 + 1,
+                        site_byte: node.start_byte() as u32,
+                        detail: keyword,
+                    });
                 }
                 self.bases.push(bases);
                 if !name.is_empty() {
                     self.scope.push(name);
                     let first_def = self.facts.definitions.len();
                     self.walk_children(node);
+                    self.merge_initializers(node, first_def);
                     self.record_member_fields(node, first_def);
                     self.record_type_attributes(node, first_def);
                     self.scope.pop();
@@ -246,6 +338,7 @@ impl<'a> SwiftWalker<'a> {
             }
             "property_declaration" => {
                 self.record_local_type(node);
+                self.record_property_initializer(node);
             }
             "if_statement" | "guard_statement" => self.record_optional_bindings(node),
             // `typealias G = F`.
@@ -270,6 +363,96 @@ impl<'a> SwiftWalker<'a> {
         self.walk_children(node);
     }
 
+    /// `static let x = make()`, `let y = make()` in the body of a type: a
+    /// stored property's value that calls anything runs when the property
+    /// is first used (a static one's) or with every initializer (an
+    /// instance one's). Its calls, a closure's included, belong to the
+    /// type's `<clinit>` / `<instance-init>`, as in Java and C#. A computed
+    /// property's body and an observer's are not part of it.
+    fn record_property_initializer(&mut self, node: Node) {
+        if self.scope.is_empty() || !is_member_property(node) {
+            return;
+        }
+        let mut c = node.walk();
+        let values: Vec<Node> = node
+            .children_by_field_name("value", &mut c)
+            .filter(|v| calls_anything(*v))
+            .collect();
+        let (Some(first), Some(last)) = (values.first(), values.last()) else {
+            return;
+        };
+        let static_member = node.child_by_kind("modifiers").is_some_and(|m| {
+            let mut c = m.walk();
+            m.named_children(&mut c).any(|k| {
+                k.kind() == "property_modifier"
+                    && matches!(self.text(k).trim(), "static" | "class")
+            })
+        });
+        let (name, variant) = if static_member {
+            (cgg_core::STATIC_INITIALIZER_NAME, DefVariant::StaticMethod)
+        } else {
+            (
+                cgg_core::INSTANCE_INITIALIZER_NAME,
+                DefVariant::InherentMethod,
+            )
+        };
+        let line = first.start_position().row as u32 + 1;
+        self.facts.definitions.push(DefRecord {
+            simple_name: name.to_string(),
+            qualified_name: self.qn(name),
+            variant,
+            start_line: line,
+            end_line: last.end_position().row as u32 + 1,
+            start_byte: first.start_byte() as u32,
+            end_byte: last.end_byte() as u32,
+            signature_hint: format!("{name} at line {line}"),
+            base_types: self.bases.last().cloned().unwrap_or_default(),
+            ..Default::default()
+        });
+    }
+
+    /// One initializer of each kind per run of the type's properties
+    /// (`super::merge_class_initializers`).
+    fn merge_initializers(&mut self, node: Node, first_def: usize) {
+        let own = [
+            self.qn(cgg_core::STATIC_INITIALIZER_NAME),
+            self.qn(cgg_core::INSTANCE_INITIALIZER_NAME),
+        ];
+        let is_own = |d: &DefRecord| own.contains(&d.qualified_name);
+        if self.facts.definitions[first_def..]
+            .iter()
+            .filter(|d| is_own(d))
+            .nth(1)
+            .is_none()
+        {
+            return;
+        }
+        let Some(body) = node.child_by_field_name("body") else {
+            return;
+        };
+        let breakers = super::initializer_breakers(
+            body,
+            &[
+                "property_declaration",
+                "function_declaration",
+                "init_declaration",
+                "typealias_declaration",
+                "protocol_function_declaration",
+            ],
+            &[],
+            |m| {
+                m.child_by_field_name("computed_value").is_some()
+                    || m.child_by_kind("willset_didset_block").is_some()
+            },
+        );
+        super::merge_class_initializers(
+            self.facts,
+            first_def,
+            [&own[0], &own[1]],
+            &breakers,
+        );
+    }
+
     /// `let x: Svc = …`, `let x = Svc(…)`, `let x = Svc.init(…)` written in
     /// a function (or at file scope): the local's declared or constructed
     /// type, so `x.m()` binds through `Svc` rather than by name (or by a
@@ -277,9 +460,7 @@ impl<'a> SwiftWalker<'a> {
     /// fields (`record_member_fields`); a declaration binding several
     /// names, or a value that is not a construction, records nothing.
     fn record_local_type(&mut self, node: Node) {
-        if node.parent().is_some_and(|p| {
-            matches!(p.kind(), "class_body" | "enum_class_body" | "protocol_body")
-        }) {
+        if is_member_property(node) {
             return;
         }
         let mut nc = node.walk();
@@ -375,9 +556,7 @@ impl<'a> SwiftWalker<'a> {
             "property_declaration" => {
                 // A property a type declares is data: a bare name of it is
                 // that property, not a same-named function.
-                if node.parent().is_some_and(|p| {
-                    matches!(p.kind(), "class_body" | "enum_class_body" | "protocol_body")
-                }) {
+                if is_member_property(node) {
                     let mut c = node.walk();
                     for pat in node.children_by_field_name("name", &mut c) {
                         if let Some(id) = pat.child_by_field_name("bound_identifier") {
@@ -537,6 +716,23 @@ impl<'a> SwiftWalker<'a> {
         if path.is_empty() {
             return;
         }
+        if let Some(m) = node.child_by_kind("modifiers") {
+            let attrs = self.text(m).to_string();
+            for attr in ["testable", "_exported"] {
+                if attrs
+                    .split_whitespace()
+                    .any(|a| a.strip_prefix('@') == Some(attr))
+                {
+                    self.facts.view_refs.push(cgg_core::ViewRef {
+                        kind: IMPORT_ATTR_KIND.into(),
+                        name: path.clone(),
+                        site_line: (node.start_position().row as u32) + 1,
+                        site_byte: node.start_byte() as u32,
+                        detail: attr.to_string(),
+                    });
+                }
+            }
+        }
         self.facts.imports.push(ImportRecord {
             scope: None,
             kind: "import".into(),
@@ -598,6 +794,28 @@ impl<'a> SwiftWalker<'a> {
         } else {
             format!("{recv}.{name}")
         };
+        // `done?(x)`. On another receiver `o.done?(x)` may call an optional
+        // requirement of an `@objc` protocol. (`done!(x)` is not recorded.)
+        let calls_value = matches!(recv.as_str(), "" | "self")
+            && node.child(1).is_some_and(|next| {
+                let end = if next.kind() == "call_suffix" {
+                    next.start_byte()
+                } else {
+                    next.end_byte()
+                };
+                self.source[callee.start_byte()..end]
+                    .trim_ascii_end()
+                    .ends_with(b"?")
+            });
+        if calls_value {
+            self.facts.view_refs.push(cgg_core::ViewRef {
+                kind: VALUE_CALL_KIND.into(),
+                name: name.clone(),
+                site_line: (node.start_position().row as u32) + 1,
+                site_byte: node.start_byte() as u32,
+                detail: String::new(),
+            });
+        }
         self.facts.references.push(RefRecord {
             name,
             receiver_hint: recv,
@@ -652,6 +870,26 @@ impl<'a> SwiftWalker<'a> {
             });
         }
     }
+}
+
+/// Whether `node` declares a property in the body of a type.
+fn is_member_property(node: Node) -> bool {
+    node.parent().is_some_and(|p| {
+        matches!(p.kind(), "class_body" | "enum_class_body" | "protocol_body")
+    })
+}
+
+/// Whether a value calls anything or holds a closure.
+fn calls_anything(value: Node) -> bool {
+    let mut stack = vec![value];
+    while let Some(n) = stack.pop() {
+        if matches!(n.kind(), "call_expression" | "lambda_literal") {
+            return true;
+        }
+        let mut c = n.walk();
+        stack.extend(n.named_children(&mut c));
+    }
+    false
 }
 
 /// [`crate::receiver::value_type`], with `Svc.init(…)` read as the `Svc` it
@@ -764,14 +1002,14 @@ fn misparsed_generic_member_call(call: Node, src: &[u8]) -> Option<(String, Stri
     Some((text(member), text(ty)))
 }
 
-/// The types a Swift type declaration inherits from or conforms to, as
-/// written minus generic arguments (`Base<T>` -> `Base`).
 /// A function's attributes as written (`@Test("adds")`, `@IBAction`), with
 /// the override marker its keyword stands for.
 fn swift_attributes(node: Node, source: &[u8]) -> Vec<String> {
     super::attrs::with_override_marker(node, super::attrs::collect(node, source))
 }
 
+/// The types a Swift type declaration inherits from or conforms to, as
+/// written minus generic arguments (`Ext.Base<T>` -> `Ext.Base`).
 fn swift_bases(node: Node, source: &[u8]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for c in node.children(&mut node.walk()) {
@@ -783,7 +1021,6 @@ fn swift_bases(node: Node, source: &[u8]) -> Vec<String> {
         };
         let text = t.utf8_text(source).unwrap_or("");
         let bare = text.split('<').next().unwrap_or(text).trim();
-        let bare = bare.rsplit('.').next().unwrap_or(bare);
         if !bare.is_empty() && !out.iter().any(|x| x == bare) {
             out.push(bare.to_string());
         }

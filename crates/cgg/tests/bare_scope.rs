@@ -809,7 +809,7 @@ function Caller { Helper }
             ),
         ],
         absent: &[],
-        present: &[("Svc.run", "Base.inh", "medium")],
+        present: &[("Svc.run", "Base.inh", "high")],
     },
     // A lambda with receiver (Kotlin) or a closure delegate (Groovy) can
     // supply the receiver: the member is kept, never `high`. Outside a

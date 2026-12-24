@@ -160,6 +160,9 @@ const LIFECYCLE: &[(&str, &[&str])] = &[
     (
         "swift",
         &[
+            // Stored properties' values (`cgg_lang`'s Swift plugin).
+            "<clinit>",
+            "<instance-init>",
             "viewDidLoad",
             "viewWillAppear",
             "applicationDidFinishLaunching",
@@ -325,6 +328,7 @@ const FFI_EXPORT_ATTRS: &[&str] = &[
     "napi",
     "uniffi::export",
     "unsafe(no_mangle)",
+    cgg_core::facts::DART_ENTRY_POINT,
 ];
 
 /// Attribute markers for framework-invoked callables.
