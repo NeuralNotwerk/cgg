@@ -888,7 +888,8 @@ impl<'a> PowerShellWalker<'a> {
         let member = self
             .child_kind(node, "member_name")
             .and_then(|m| self.child_kind(m, "simple_name").or(Some(m)))
-            .map(|n| self.text(n).to_string())
+            // `GetValue[string]`: a generic method's type arguments.
+            .map(|n| self.text(n).split('[').next().unwrap_or("").to_string())
             .unwrap_or_default();
         if member.is_empty() {
             return;

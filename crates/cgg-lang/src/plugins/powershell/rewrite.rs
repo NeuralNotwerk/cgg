@@ -4,7 +4,7 @@
 /// a stray quote cannot make every list of a file scan to its end.
 const MAX_PARAM_BYTES: usize = 64 * 1024;
 
-/// `source` with two forms rewritten, when it holds either:
+/// `source` with three forms rewritten, when it holds any:
 ///
 /// * A statement on the line of a `param(…)` block (`function F { param($x)
 ///   Get-Y $x }`). The grammar wants a line end or `;` there, and reads the
@@ -12,18 +12,26 @@ const MAX_PARAM_BYTES: usize = 64 * 1024;
 ///   blank after the list becomes `;`.
 /// * A line continuation before a closing bracket (`` @( 'a' ` `` and `)` on
 ///   the next line): the backtick is blanked.
+/// * The type arguments of a generic method call (`$n.GetValue[string]()`,
+///   PowerShell 7.3), written as part of the method's name: the error they
+///   made ran on into the functions below.
 pub(super) fn rewrite(source: &[u8]) -> Option<Vec<u8>> {
     let mut out: Option<Vec<u8>> = None;
     let mut i = 0;
     while let Some(at) = source[i..]
         .iter()
-        .position(|b| matches!(b, b'`' | b'p' | b'P'))
+        .position(|b| matches!(b, b'`' | b'p' | b'P' | b'['))
         .map(|p| p + i)
     {
         i = at + 1;
         if source[at] == b'`' {
             if closes_after_continuation(&source[at + 1..]) {
                 out.get_or_insert_with(|| source.to_vec())[at] = b' ';
+            }
+        } else if source[at] == b'[' {
+            if let Some(end) = type_arguments(source, at) {
+                out.get_or_insert_with(|| source.to_vec())[at..end].fill(b'_');
+                i = end;
             }
         } else if let Some(open) = param_list(source, at) {
             let Some(end) = list_end(source, open) else {
@@ -53,6 +61,36 @@ fn closes_after_continuation(rest: &[u8]) -> bool {
     rest.iter()
         .find(|b| !b.is_ascii_whitespace())
         .is_some_and(|b| matches!(b, b')' | b'}'))
+}
+
+/// The end of the type arguments that open at `at`, when they stand between
+/// a member's name and its argument list.
+fn type_arguments(source: &[u8], at: usize) -> Option<usize> {
+    let word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    let name = source[..at].iter().rev().take_while(|b| word(b)).count();
+    if name == 0
+        || !matches!(source.get((at - name).checked_sub(1)?), Some(b'.' | b':'))
+        || !source.get(at + 1)?.is_ascii_alphabetic()
+    {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (i, b) in source[at..].iter().enumerate().take(256) {
+        match b {
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    let end = at + i + 1;
+                    return (source.get(end) == Some(&b'(')).then_some(end);
+                }
+            }
+            b'.' | b',' | b' ' => {}
+            b if word(b) => {}
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// The byte after the `(` of a `param (` keyword written at `at`.
@@ -168,6 +206,19 @@ mod tests {
             "Get-Param ($x) A",
             "{ param($x",
         ] {
+            assert!(rewrite(src.as_bytes()).is_none(), "{src:?}");
+        }
+    }
+
+    #[test]
+    fn type_arguments_join_the_name_of_a_generic_method() {
+        assert_eq!(rewritten("$n.Get[string]()"), "$n.Get________()");
+        assert_eq!(
+            rewritten("[A]::Of[Map[string, int]](1)"),
+            "[A]::Of__________________(1)"
+        );
+        // Near misses: an index, a type, a call of what an index gives.
+        for src in ["$x.Items[0]", "[string]($x)", "$x.Get[$k]()", "a[b](c)"] {
             assert!(rewrite(src.as_bytes()).is_none(), "{src:?}");
         }
     }
