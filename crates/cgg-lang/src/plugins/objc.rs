@@ -42,8 +42,10 @@ impl LanguagePlugin for ObjcPlugin {
             .map(|d| (d.start_byte, d.end_byte))
             .collect();
         facts.definitions.extend(macro_methods);
+        let regions = super::objc_regions::Regions::read(source);
         let mut w = ObjcWalker {
             source,
+            regions: &regions,
             facts: &mut facts,
             scope: Vec::new(),
             ctx: *ctx,
@@ -51,7 +53,7 @@ impl LanguagePlugin for ObjcPlugin {
             macro_spans,
         };
         w.walk(tree.root_node());
-        let mut objc = super::objc_types::collect(tree, source);
+        let mut objc = super::objc_types::collect(tree, source, &regions);
         for m in &mut objc.methods {
             // A method a macro defines starts at the macro.
             if let Some((start, _)) = w
@@ -63,6 +65,7 @@ impl LanguagePlugin for ObjcPlugin {
             }
         }
         facts.objc = Some(Box::new(objc));
+        super::objc_regions::merge_cpp(ctx, (file, path), source, &regions, &mut facts);
         facts.macro_invocations =
             super::c_macro::scan_invocations(tree.root_node(), source, false);
         // Superclasses, adopted protocols and protocol inheritance, for the
@@ -84,6 +87,7 @@ impl LanguagePlugin for ObjcPlugin {
 
 struct ObjcWalker<'a> {
     source: &'a [u8],
+    regions: &'a super::objc_regions::Regions,
     facts: &'a mut FileFacts,
     scope: Vec<String>,
     ctx: crate::ExtractCtx<'a>,
@@ -109,6 +113,18 @@ impl<'a> ObjcWalker<'a> {
         } else {
             format!("{}::{s}", self.scope.join("::"))
         }
+    }
+
+    /// Whether a declaration can be a prototype: at file scope, and not
+    /// what error recovery made of `std::move(x)` or `@property(copy) …`.
+    fn declares(&self, node: Node) -> bool {
+        let (at, end) = (node.start_byte(), node.end_byte());
+        let mut c = node.walk();
+        !self.regions.in_body(at)
+            && node.child_by_field_name("type").is_some()
+            && !node.children(&mut c).any(|k| k.is_error())
+            && !self.source[..at].trim_ascii_end().ends_with(b":")
+            && !self.source[at..end].starts_with(b"property")
     }
 
     fn walk(&mut self, node: Node) {
@@ -193,7 +209,7 @@ impl<'a> ObjcWalker<'a> {
                 super::c::record_item(&self.ctx, node, self.source, self.facts);
                 return;
             }
-            "declaration" if at_file_scope(node) => {
+            "declaration" if self.declares(node) => {
                 super::c::record_item(&self.ctx, node, self.source, self.facts);
             }
             // `@import UIKit;`, `@import Foundation.NSString;`.
@@ -385,6 +401,12 @@ impl<'a> ObjcWalker<'a> {
             DefVariant::InherentMethod
         };
         let mut qn = self.qn(&name);
+        // The class of a method whose class the grammar could not read.
+        if self.scope.is_empty()
+            && let Some(r) = self.regions.at(node.start_byte()).filter(|r| !r.protocol)
+        {
+            qn = format!("{}::{name}", r.name);
+        }
         // A protocol requirement is the protocol's.
         let mut up = node.parent();
         while let Some(p) = up {
@@ -441,18 +463,6 @@ impl<'a> ObjcWalker<'a> {
             ..Default::default()
         });
     }
-}
-
-/// Whether no function, method or block holds `node`.
-fn at_file_scope(node: Node) -> bool {
-    let mut up = node.parent();
-    while let Some(p) = up {
-        if p.kind() == "compound_statement" {
-            return false;
-        }
-        up = p.parent();
-    }
-    true
 }
 
 /// `source` with the item macros the grammar cannot read rewritten in
@@ -895,7 +905,7 @@ fn split_args(args: &str) -> Vec<&str> {
 /// `source` with every comment and string or character literal replaced
 /// by spaces (newlines kept), so bracket matching and line scanning see
 /// code only. Offsets are unchanged.
-fn blank_comments_and_strings(source: &[u8]) -> Vec<u8> {
+pub(super) fn blank_comments_and_strings(source: &[u8]) -> Vec<u8> {
     let mut out = source.to_vec();
     let mut i = 0;
     let blank = |out: &mut Vec<u8>, from: usize, to: usize| {

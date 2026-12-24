@@ -499,6 +499,11 @@ pub struct DefRecord {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub class_member: bool,
 
+    /// Objective-C++: a member of a C++ class, read by the C++ plugin. Its
+    /// node is a `cpp` one, so C++ files and headers find it.
+    #[serde(skip)]
+    pub cpp_member: bool,
+
     /// Rust: the generic parameters of the `impl` block the method is
     /// written in, with their bounds and the block's `where` clause
     /// (`B: Backend, T` for `impl<B: Backend, T> S<B, T>`), so a parameter

@@ -2964,9 +2964,14 @@ pub fn resolve(
                             };
                             let (file, start, lang) =
                                 (body_file.file, *start, body_file.language.as_str());
-                            let found = by_simple
-                                .get(&(lang.to_string(), d.simple_name.clone()))
+                            // An `.mm` file's C++ members are C++ nodes.
+                            let cpp = (lang == "objc").then_some("cpp");
+                            let found = [Some(lang), cpp]
                                 .into_iter()
+                                .flatten()
+                                .filter_map(|l| {
+                                    by_simple.get(&(l.to_string(), d.simple_name.clone()))
+                                })
                                 .flatten()
                                 .copied()
                                 .filter(|c| {
@@ -7305,10 +7310,7 @@ fn self_call_doubts<'e>(
         .filter(|c| {
             lang != "objc"
                 || graph.callables.get(c).is_none_or(|n| {
-                    cgg_core::objc::same_selector(
-                        &n.signature_hint,
-                        &dst.signature_hint,
-                    )
+                    cgg_core::objc::same_selector(&n.signature_hint, &dst.signature_hint)
                 })
         })
         .collect();

@@ -6,12 +6,15 @@ use std::collections::HashMap;
 use cgg_core::objc::{ObjcExpr, ObjcFacts, ObjcMember, ObjcMethod, ObjcSend, ObjcType};
 use tree_sitter::{Node, Tree};
 
+use super::objc_regions::Regions;
+
 /// A receiver nested deeper than this is not read.
 const MAX_CHAIN: usize = 32;
 
-pub(super) fn collect(tree: &Tree, source: &[u8]) -> ObjcFacts {
+pub(super) fn collect(tree: &Tree, source: &[u8], regions: &Regions) -> ObjcFacts {
     let mut w = Walker {
         source,
+        regions,
         out: ObjcFacts::default(),
         owner: String::new(),
         protocol: false,
@@ -24,6 +27,12 @@ pub(super) fn collect(tree: &Tree, source: &[u8]) -> ObjcFacts {
         w.scopes.swap_remove(0).into_iter().collect();
     globals.sort_by(|a, b| a.0.cmp(&b.0));
     w.out.globals = globals;
+    // A class whose body the grammar could not read.
+    for r in regions.list.iter().filter(|r| r.main) {
+        if !w.out.implemented.iter().any(|(n, _)| *n == r.name) {
+            w.out.implemented.push((r.name.clone(), String::new()));
+        }
+    }
     w.out
 }
 
@@ -40,13 +49,14 @@ pub(super) fn collect_header(source: &[u8]) -> ObjcFacts {
     let Some(tree) = parser.parse(source, None) else {
         return ObjcFacts::default();
     };
-    let mut facts = collect(&tree, source);
+    let mut facts = collect(&tree, source, &Regions::read(source));
     facts.sends.clear();
     facts
 }
 
 struct Walker<'a> {
     source: &'a [u8],
+    regions: &'a Regions,
     out: ObjcFacts,
     /// The class or protocol being read.
     owner: String,
@@ -136,7 +146,11 @@ impl Walker<'_> {
                         "," => assigned = false,
                         "identifier" if assigned => {
                             let ivar = self.text(k).to_string();
-                            self.out.synthesized.push((owner.clone(), ivar, last.clone()));
+                            self.out.synthesized.push((
+                                owner.clone(),
+                                ivar,
+                                last.clone(),
+                            ));
                         }
                         "identifier" => last = self.text(k).to_string(),
                         _ => {}
@@ -223,16 +237,24 @@ impl Walker<'_> {
             }
         }
         let owner = std::mem::replace(&mut self.owner, name);
-        let protocol = std::mem::replace(
-            &mut self.protocol,
-            node.kind() == "protocol_declaration",
-        );
+        let protocol =
+            std::mem::replace(&mut self.protocol, node.kind() == "protocol_declaration");
         self.children(node);
         self.owner = owner;
         self.protocol = protocol;
     }
 
     fn method(&mut self, node: Node) {
+        if self.owner.is_empty()
+            && let Some(r) = self.regions.at(node.start_byte())
+        {
+            self.owner = r.name.clone();
+            let was = std::mem::replace(&mut self.protocol, r.protocol);
+            self.method(node);
+            self.protocol = was;
+            self.owner.clear();
+            return;
+        }
         let mut c = node.walk();
         let kids: Vec<Node> = node.children(&mut c).collect();
         let class_side = kids.first().is_some_and(|k| k.kind() == "+");
@@ -332,9 +354,8 @@ impl Walker<'_> {
         }
         let base = self.type_of(ty);
         let mut c = node.walk();
-        let declared: Vec<Node> = node
-            .children_by_field_name("declarator", &mut c)
-            .collect();
+        let declared: Vec<Node> =
+            node.children_by_field_name("declarator", &mut c).collect();
         for d in declared {
             // `Store *make(void)`, `Store *(^make)(void)`, `Store *xs[2]`.
             let ty = if plain_declarator(d) {
@@ -599,7 +620,10 @@ impl Walker<'_> {
 }
 
 fn is_name(n: Node) -> bool {
-    matches!(n.kind(), "identifier" | "field_identifier" | "type_identifier")
+    matches!(
+        n.kind(),
+        "identifier" | "field_identifier" | "type_identifier"
+    )
 }
 
 /// `x`, `*x`, `*x = …`: a declarator that adds nothing but a pointer.

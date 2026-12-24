@@ -133,9 +133,7 @@ fn sets(selector: &str, name: &str) -> bool {
     };
     let (mut a, mut b) = (rest.chars(), name.chars());
     match (a.next(), b.next()) {
-        (Some(x), Some(y)) => {
-            x == y.to_ascii_uppercase() && a.as_str() == b.as_str()
-        }
+        (Some(x), Some(y)) => x == y.to_ascii_uppercase() && a.as_str() == b.as_str(),
         _ => false,
     }
 }
@@ -169,7 +167,8 @@ impl<'a> Program<'a> {
             if f.language == "swift" {
                 p.foreign
                     .extend(f.classes.iter().map(|c| c.class_qn.as_str()));
-                p.foreign.extend(f.declared_types.iter().map(String::as_str));
+                p.foreign
+                    .extend(f.declared_types.iter().map(String::as_str));
             }
             let Some(o) = f.objc.as_deref() else { continue };
             let path = graph
@@ -291,7 +290,9 @@ impl<'a> Program<'a> {
         let mut seen = HashSet::new();
         let mut skip = above;
         while seen.insert(cur) {
-            let Some(c) = self.classes.get(cur) else { break };
+            let Some(c) = self.classes.get(cur) else {
+                break;
+            };
             if !skip {
                 if let Some(all) = c.methods.get(&slot) {
                     let near = nearest(&self.paths, all, from);
@@ -513,7 +514,8 @@ impl<'a> Program<'a> {
                         return own;
                     }
                     let above = self.above(ps);
-                    let mut of = above.iter().map(|p| self.result(p, (false, name), f.file));
+                    let mut of =
+                        above.iter().map(|p| self.result(p, (false, name), f.file));
                     of.find(|v| !matches!(v, Value::Unknown))
                         .unwrap_or(Value::Unknown)
                 }
@@ -629,7 +631,15 @@ pub fn settle(
     let mut by_span: HashMap<(FileId, u32, u32), CallableId> = HashMap::new();
     {
         let mut at: HashMap<(FileId, u32), CallableId> = HashMap::new();
-        for c in graph.callables.values().filter(|c| c.language == "objc") {
+        // A C++ member of an `.mm` file sends messages too.
+        let sources: HashSet<FileId> = facts
+            .iter()
+            .filter(|f| f.language == "objc")
+            .map(|f| f.file)
+            .collect();
+        for c in graph.callables.values().filter(|c| {
+            c.language == "objc" || c.language == "cpp" && sources.contains(&c.file)
+        }) {
             at.entry((c.file, c.start_byte)).or_insert(c.id);
             by_span.insert((c.file, c.start_byte, c.end_byte), c.id);
         }
@@ -698,7 +708,7 @@ pub fn settle(
     let site_of = |e: &CallEdge| -> Option<(usize, CallableId)> {
         let src = callables.get(&e.src)?;
         let dst = callables.get(&e.dst)?;
-        if src.language != "objc" || dst.language != "objc" || e.via != Via::Direct {
+        if dst.language != "objc" || e.via != Via::Direct {
             return None;
         }
         let i = *site_at.get(&(src.file, e.site_byte))?;
@@ -867,7 +877,9 @@ fn verdict<'a>(
                 (c, (false, selector))
             } else {
                 return Verdict::Edges(
-                    required.chain(ids.into_iter().map(|i| (i, false))).collect(),
+                    required
+                        .chain(ids.into_iter().map(|i| (i, false)))
+                        .collect(),
                 );
             }
         }

@@ -454,12 +454,11 @@ impl<'a> TraitSurfaces<'a> {
                 .same_file_named
                 .get(&(nd.file, nd.simple_name.as_str()))
         {
-            let bodies: Vec<CallableId> =
-                named
-                    .iter()
-                    .copied()
-                    .filter(|c| *c != nd.id && contracts.same_member(nd, *c))
-                    .collect();
+            let bodies: Vec<CallableId> = named
+                .iter()
+                .copied()
+                .filter(|c| *c != nd.id && contracts.same_member(nd, *c))
+                .collect();
             let called_impls =
                 bodies.iter().filter(|c| self.called.contains(c)).count() as u32;
             let unresolved_sites = unresolved.sites_named(&nd.language, &nd.simple_name);

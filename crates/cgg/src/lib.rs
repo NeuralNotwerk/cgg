@@ -1373,7 +1373,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             qualified_name: d.qualified_name.clone(),
                             simple_name: d.simple_name.clone(),
                             kind: variant_to_kind(d.variant),
-                            language: fr.lang.clone(),
+                            language: if d.cpp_member {
+                                "cpp".to_string()
+                            } else {
+                                fr.lang.clone()
+                            },
                             file: file_id,
                             start_line: d.start_line,
                             end_line: d.end_line,

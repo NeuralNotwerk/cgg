@@ -2071,6 +2071,17 @@ pub fn link_file_in(
             && let Some(scope) = member_scope(&facts.language)
             && !candidates.is_empty()
         {
+            // Inside a C++ member of an Objective-C++ file, C++'s rules.
+            let in_cpp =
+                enclosing.is_some_and(|d| facts.definitions[d as usize].cpp_member);
+            let scope = if in_cpp {
+                MemberScope::Delegating
+            } else {
+                scope
+            };
+            if in_cpp {
+                candidates.retain(|(_, d)| d.cpp_member || !is_method_variant(d.variant));
+            }
             let reach = member_reach.get_or_insert_with(|| MemberReach::build(facts));
             let callers = caller_chain(&facts.definitions, &nesting, enclosing);
             let before = candidates.len();
@@ -2151,6 +2162,7 @@ pub fn link_file_in(
                     // reopened class (`loose_self`) keeps the other only
                     // when the calling scope reaches nothing of the name.
                     if (facts.language == "cpp"
+                        || in_cpp
                         || rref.loose_self && scope != MemberScope::Delegating)
                         && !typeless
                     {

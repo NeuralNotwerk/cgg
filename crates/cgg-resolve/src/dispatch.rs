@@ -760,7 +760,10 @@ mod tests {
 
     #[test]
     fn objc_selectors_read_from_signatures() {
-        assert_eq!(cgg_core::objc::selector_of("- (void)draw").as_deref(), Some("-draw"));
+        assert_eq!(
+            cgg_core::objc::selector_of("- (void)draw").as_deref(),
+            Some("-draw")
+        );
         assert_eq!(
             cgg_core::objc::selector_of(
                 "- (id)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p"

@@ -53,6 +53,7 @@ pub(crate) mod manifest;
 mod markup;
 pub mod nix;
 pub mod objc;
+mod objc_regions;
 mod objc_types;
 pub mod ocaml;
 pub mod openapi;
