@@ -14832,6 +14832,36 @@ fn try_resolve_ref(
         // hides every function; else a function of the file's module or of
         // one it imports (`swift_modules`).
         if lang == "swift" && !r.dot_call {
+            // The type's parts (its extensions) are no copies of it.
+            if let Some((path, own)) = caller_qn
+                .and_then(crate::names::split_last_segment)
+                .and_then(|(path, _)| Some((path, owner_from_qn(caller_qn?)?)))
+                && let Some(members) = by_owner_method.get(&(
+                    lang.to_string(),
+                    own.to_string(),
+                    r.name.clone(),
+                ))
+            {
+                let members: Vec<CallableId> = members
+                    .iter()
+                    .copied()
+                    .filter(|c| {
+                        graph
+                            .callables
+                            .get(c)
+                            .and_then(|n| {
+                                crate::names::split_last_segment(&n.qualified_name)
+                            })
+                            .is_some_and(|(o, _)| o == path)
+                            && fit.any_fits(graph, &[*c])
+                    })
+                    .collect();
+                let (members, one_type) = swift.own_members(graph, caller_file, &members);
+                if !members.is_empty() {
+                    *module_certain = one_type || cert.path(&members);
+                    return Some(members);
+                }
+            }
             if let Some(caller) = caller_qn
                 && let Some(member) = member_of_calling_class(
                     graph,

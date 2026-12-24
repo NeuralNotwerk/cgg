@@ -6,7 +6,8 @@ use std::path::Path;
 use tree_sitter::{Node, Tree};
 
 /// A build target a `Package.swift` declares ([`cgg_core::ViewRef`]): its
-/// name, and in `detail` the `path:` it is given, if any.
+/// name, and in `detail` the factory that builds it and, on a second line,
+/// the `path:` it is given, if any.
 pub const TARGET_KIND: &str = "swift-target";
 /// A type declaration ([`cgg_core::ViewRef`]): its full path, and in `detail`
 /// the keyword that declares it (`struct`, `protocol`, `extension` …).
@@ -109,7 +110,10 @@ fn record_targets(root: Node, src: &[u8], facts: &mut FileFacts) {
                     name,
                     site_line: n.start_position().row as u32 + 1,
                     site_byte: n.start_byte() as u32,
-                    detail: literal("path").unwrap_or_default(),
+                    detail: match literal("path") {
+                        Some(path) => format!("{factory}\n{path}"),
+                        None => factory.to_string(),
+                    },
                 });
             }
             continue;

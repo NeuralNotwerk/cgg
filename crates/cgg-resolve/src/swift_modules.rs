@@ -75,8 +75,12 @@ pub fn settle_bases(facts: &mut [FileFacts]) {
         return;
     }
     let mut own: HashSet<String> = HashSet::new();
+    let mut declared: HashSet<String> = HashSet::new();
     for f in facts.iter().filter(is_swift) {
         for v in view_refs(f, TYPE_KIND) {
+            if v.detail != "extension" {
+                declared.insert(last(&v.name).to_string());
+            }
             own.extend(v.name.split('.').map(str::to_string));
         }
         own.extend(f.type_aliases.iter().map(|a| last(&a.name).to_string()));
@@ -95,10 +99,14 @@ pub fn settle_bases(facts: &mut [FileFacts]) {
             .map(|m| m.trim().to_string())
             .collect();
         // A module the file does not import is the project's own, by a name
-        // the tree does not show.
+        // the tree does not show; a type the tree only extends is the one
+        // its extensions name.
         let outside = |b: &str| {
-            b.split_once('.')
-                .is_some_and(|(head, _)| !own.contains(head) && imported.contains(head))
+            b.split_once('.').is_some_and(|(head, _)| {
+                !own.contains(head)
+                    && imported.contains(head)
+                    && declared.contains(last(b))
+            })
         };
         let read = |b: &str| {
             if outside(b) {
@@ -247,8 +255,8 @@ impl SwiftModules {
             root: String,
             /// `(module, path below the root with its `/`)`.
             pathed: Vec<(String, String)>,
-            /// Modules named with no `path:`.
-            plain: Vec<String>,
+            /// Modules named with no `path:`, and whether of tests.
+            plain: Vec<(String, bool)>,
         }
         let mut packages: Vec<Package> = Vec::new();
         for f in facts.iter().filter(is_swift) {
@@ -269,10 +277,13 @@ impl SwiftModules {
                 plain: Vec::new(),
             };
             for v in view_refs(f, TARGET_KIND) {
-                let dir = v.detail.trim_start_matches("./").trim_end_matches('/');
-                if v.detail.is_empty() {
-                    p.plain.push(module_name(&v.name));
-                } else if matches!(dir, "" | ".") {
+                let Some((_, dir)) = v.detail.split_once('\n') else {
+                    let test = v.detail == "testTarget";
+                    p.plain.push((module_name(&v.name), test));
+                    continue;
+                };
+                let dir = dir.trim_start_matches("./").trim_end_matches('/');
+                if matches!(dir, "" | ".") {
                     p.pathed.push((module_name(&v.name), String::new()));
                 } else {
                     p.pathed.push((module_name(&v.name), format!("{dir}/")));
@@ -309,18 +320,23 @@ impl SwiftModules {
                 .find(|(_, dir)| below.starts_with(dir.as_str()))
                 .map(|(m, _)| m.clone());
             let module = given.or_else(|| {
-                let mut parts = below.split('/');
-                let top = parts.next().filter(|d| TARGET_DIRS.contains(d))?;
-                let dir = parts.next()?;
-                if parts.next().is_some() {
-                    let m = module_name(dir);
-                    // A lone target may take `Sources/` for itself.
-                    if top == "Tests" || p.plain.len() != 1 || p.plain.contains(&m) {
-                        return Some(m);
-                    }
+                let (top, rest) = below.split_once('/')?;
+                if !TARGET_DIRS.contains(&top) {
+                    return None;
                 }
-                match p.plain.as_slice() {
-                    [one] if top != "Tests" => Some(one.clone()),
+                let dir = rest.split_once('/').map(|(dir, _)| module_name(dir));
+                let declared = |m: &String| p.plain.iter().any(|(t, _)| t == m);
+                if let Some(m) = dir.filter(|m| {
+                    // The manifest computes its targets' names.
+                    declared(m) || p.plain.is_empty() && p.pathed.is_empty()
+                }) {
+                    return Some(m);
+                }
+                // A lone target may take the whole directory for itself.
+                let mut of_kind =
+                    p.plain.iter().filter(|(_, test)| *test == (top == "Tests"));
+                match (of_kind.next(), of_kind.next()) {
+                    (Some((one, _)), None) => Some(one.clone()),
                     _ => None,
                 }
             });
@@ -331,6 +347,36 @@ impl SwiftModules {
                 self.named.entry(module).or_default().push(id);
             }
             self.module_of.insert(f.file, id);
+        }
+    }
+
+    /// The members among `ids` that a call in `file` can name: not another
+    /// file's `private` one, nor one of a same-named type of another
+    /// target. With whether they are known to be of one type.
+    pub(crate) fn own_members(
+        &self,
+        graph: &Graph,
+        file: FileId,
+        ids: &[CallableId],
+    ) -> (Vec<CallableId>, bool) {
+        let own = self.module_of.get(&file);
+        let nodes: Vec<_> = ids
+            .iter()
+            .filter_map(|c| graph.callables.get(c))
+            .filter(|n| {
+                n.file == file || access(&n.signature_hint) != Access::File
+            })
+            .collect();
+        // An extension of an imported type: its members are in both.
+        let near: Vec<CallableId> = nodes
+            .iter()
+            .filter(|n| own.is_some() && self.module_of.get(&n.file) == own)
+            .map(|n| n.id)
+            .collect();
+        if near.is_empty() {
+            (nodes.iter().map(|n| n.id).collect(), false)
+        } else {
+            (near, true)
         }
     }
 
