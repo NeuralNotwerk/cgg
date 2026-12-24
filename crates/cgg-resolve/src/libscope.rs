@@ -18,7 +18,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use cgg_core::{
     FileFacts, ImportRecord, RefRecord,
@@ -425,6 +425,10 @@ pub(crate) struct LibIndex<'a> {
     perl_isa: HashMap<String, Vec<String>>,
     /// Scala: every class / trait / object / anonymous class (WS14b).
     scala_types: Vec<ScalaType<'a>>,
+    /// By type, [`Self::scala_bases`] and [`Self::scala_line`], each read
+    /// when first asked for.
+    scala_bases: Vec<OnceLock<Vec<Option<ScalaTypes>>>>,
+    scala_lines: Vec<OnceLock<(Vec<usize>, bool)>>,
     /// Scala: fully qualified name → types carrying it.
     scala_by_fqn: HashMap<String, Vec<usize>>,
     /// Scala: simple name → named types.
@@ -1333,6 +1337,9 @@ impl<'a> LibIndex<'a> {
             .filter(|(_, v)| v.kind == cgg_lang::plugins::scala::EXTENSION_METHOD_KIND)
             .map(|(file, v)| ((file, v.site_byte), v.detail.as_str()))
             .collect();
+        let types = self.scala_types.len();
+        self.scala_bases.resize_with(types, OnceLock::new);
+        self.scala_lines.resize_with(types, OnceLock::new);
         // Implicit classes, by type, with the type their value has.
         let mut implicit: Vec<(usize, FileId, ExtensionOf, bool)> = Vec::new();
         for c in ids {
@@ -1450,11 +1457,10 @@ impl<'a> LibIndex<'a> {
             }
             line.insert(t, sure);
             let bases = self.scala_types[t].bases.iter();
-            for b in bases.chain(self.scala_types[t].self_types) {
-                names.insert(scala_type_name(b));
-                if let Some((ts, guessed)) = self.scala_base(t, b) {
-                    todo.extend(ts.into_iter().map(|u| (u, sure && !guessed)));
-                }
+            let bases = bases.chain(self.scala_types[t].self_types);
+            names.extend(bases.map(|b| scala_type_name(b)));
+            for (ts, guessed) in self.scala_bases(t).iter().flatten() {
+                todo.extend(ts.iter().map(|&u| (u, sure && !guessed)));
             }
         }
         let mut out = ScalaReceiver::default();
@@ -1563,6 +1569,15 @@ impl<'a> LibIndex<'a> {
     /// relative), the type's package, a wildcard import; ambiguity is
     /// `None`. Only when none of those names a type in the tree, the one
     /// type of that simple name, flagged as a by-name fallback.
+    /// What each base of the type, then each of its self-types, names.
+    fn scala_bases(&self, of: usize) -> &[Option<ScalaTypes>] {
+        self.scala_bases[of].get_or_init(|| {
+            let t = &self.scala_types[of];
+            let written = t.bases.iter().chain(t.self_types);
+            written.map(|b| self.scala_base(of, b)).collect()
+        })
+    }
+
     fn scala_base(&self, of: usize, written: &str) -> Option<ScalaTypes> {
         let t = &self.scala_types[of];
         self.scala_class(t.file, t.package, written)
@@ -2044,14 +2059,15 @@ impl<'a> LibIndex<'a> {
         // A class among its own bases (a guessed one) ends there.
         seen.insert(t, (vec![t], true));
         let (mut line, mut sure): (Vec<usize>, bool) = (Vec::new(), true);
-        for b in self.scala_types[t].bases {
+        let written = self.scala_types[t].bases.len();
+        for b in &self.scala_bases(t)[..written] {
             // One outside the tree may declare any member.
-            let Some((types, guessed)) = self.scala_base(t, b) else {
+            let Some((types, guessed)) = b else {
                 sure = false;
                 continue;
             };
             sure &= !guessed && types.len() == 1;
-            for b in types {
+            for &b in types {
                 let (mut above, s) = self.scala_line(b, seen);
                 sure &= s;
                 above.retain(|x| *x != t && !line.contains(x));
@@ -2066,12 +2082,13 @@ impl<'a> LibIndex<'a> {
 
     /// The types above `t` declaring `name`, in [`Self::scala_line`]'s order.
     fn scala_declaring_above(&self, t: usize, name: &str) -> (Vec<usize>, bool) {
-        let (mut line, sure) = self.scala_line(t, &mut HashMap::new());
-        line.retain(|b| {
+        let read = || self.scala_line(t, &mut HashMap::new());
+        let (line, sure) = self.scala_lines[t].get_or_init(read);
+        let declares = |b: &usize| {
             let members = self.scala_members.get(b);
             *b != t && members.is_some_and(|m| m.contains_key(name))
-        });
-        (line, sure)
+        };
+        (line.iter().copied().filter(declares).collect(), *sure)
     }
 
     /// Whether at most one type above the one around `site` declares
@@ -2183,11 +2200,8 @@ impl<'a> LibIndex<'a> {
                     guessed |= g;
                     continue;
                 }
-                let ty = &self.scala_types[u];
-                for b in ty.bases.iter().chain(ty.self_types) {
-                    if let Some((ts, by_name)) = self.scala_base(u, b) {
-                        next.extend(ts.into_iter().map(|x| (x, g || by_name)));
-                    }
+                for (ts, by_name) in self.scala_bases(u).iter().flatten() {
+                    next.extend(ts.iter().map(|&x| (x, g || *by_name)));
                 }
             }
             if !found.is_empty() {
