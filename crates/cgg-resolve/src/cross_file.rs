@@ -17074,6 +17074,28 @@ fn try_resolve_ref(
             }
         }
 
+        // Dart: `Text('a').t()` on a constructed or cast value whose class
+        // declares no such member is an `extension`'s (or an enum's), which
+        // the plugin records under no owner.
+        if lang == "dart"
+            && r.typed_receiver
+            && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
+        {
+            let ownerless: Vec<CallableId> = cids
+                .iter()
+                .copied()
+                .filter(|c| {
+                    graph.callables.get(c).is_some_and(|n| {
+                        n.kind == CallableKind::Method
+                            && n.qualified_name == n.simple_name
+                    })
+                })
+                .collect();
+            if !ownerless.is_empty() && ownerless.len() <= fanout_cap {
+                return Some(ownerless);
+            }
+        }
+
         // Step 4e (Solidity): `x.f()` on a receiver typed `T` that `T`
         // does not declare — a library function attached by `using L for
         // T;` (or `using L for *;`) in the calling file: `L.f(x)`.
@@ -17192,8 +17214,20 @@ fn try_resolve_ref(
                 || lang == "rust"
                     && cgg_core::stdlib::RUST_UNTYPED_ADAPTER_METHODS
                         .contains(&r.name.as_str());
+            // A Dart named constructor is called through its class alone.
+            let instance = by_simple.get(&(lang.to_string(), r.name.clone())).map(|v| {
+                if lang != "dart" {
+                    return std::borrow::Cow::Borrowed(v);
+                }
+                let method = |c: &CallableId| {
+                    !signatures
+                        .get(c)
+                        .is_some_and(|s| crate::member_types::dart_named_constructor(s))
+                };
+                std::borrow::Cow::Owned(v.iter().copied().filter(method).collect())
+            });
             if !is_stdlib_method
-                && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
+                && let Some(cids) = instance.as_deref()
                 && !cids.is_empty()
             {
                 // Above the cap the fan-out is too speculative to emit.

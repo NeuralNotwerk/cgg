@@ -13,6 +13,8 @@ use cgg_core::{DefRecord, DefVariant, FileFacts, Graph, RefRecord, ids::FileId};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod dart;
+
 /// Whether `lang`'s plugin writes types [`settle_type_members`] settles.
 pub(crate) fn typed_by_value(lang: &str) -> bool {
     matches!(lang, "dart" | "scala" | "swift")
@@ -45,6 +47,15 @@ struct Members<'a> {
     bases: ClassBases,
     aliases: &'a HashMap<String, String>,
     lib: crate::libscope::LibIndex<'a>,
+    /// Dart's top-level names.
+    globals: dart::Globals<'a>,
+    /// (class, constructor) of Dart's named constructors, which may share
+    /// their name with a field.
+    constructors: HashSet<(&'a str, &'a str)>,
+    /// (class, type parameter) of the Dart classes.
+    type_params: HashSet<(&'a str, &'a str)>,
+    /// Every type some Dart class extends, implements or mixes in.
+    based_on: HashSet<String>,
 }
 
 fn last_segment(path: &str) -> &str {
@@ -58,11 +69,37 @@ fn owner_of(d: &DefRecord) -> Option<&str> {
     (!head.is_empty()).then(|| last_segment(head))
 }
 
+/// Whether `written` is a Dart chain starting at a name in scope rather than
+/// at a type.
+fn dart_chained(written: &str) -> bool {
+    !names_type("dart", written) && written.contains('.')
+}
+
+/// Whether `written` starts with a type's name (Dart's may be a `_Foo`).
+fn names_type(lang: &str, written: &str) -> bool {
+    written.starts_with(char::is_uppercase)
+        || lang == "dart" && cgg_lang::receiver::dart_type_name(written)
+}
+
 /// Whether `d` is the Dart constructor `Db.named(…)` of `owner`.
 fn names_constructor(lang: &str, owner: &str, d: &DefRecord) -> bool {
-    let head = d.signature_hint.split('(').next().unwrap_or_default();
-    let written = head.split_whitespace().next_back().unwrap_or_default();
-    lang == "dart" && written.split_once('.') == Some((owner, d.simple_name.as_str()))
+    lang == "dart"
+        && dart_named_constructor(&d.signature_hint)
+        && owner_of(d) == Some(owner)
+}
+
+/// Whether the Dart signature `sig` is a named constructor's: `const
+/// Db.named(…)`, `factory Db.of(…)`, or without the class `const new
+/// named(…)`, `factory of(…)`.
+pub(crate) fn dart_named_constructor(sig: &str) -> bool {
+    // `Foo get shared => Foo.make(…)` has its first bracket in the body.
+    let Some((head, _)) = sig.split_once('(').filter(|(h, _)| !h.contains(['=', '{']))
+    else {
+        return false;
+    };
+    let mut words = head.split_whitespace().rev();
+    words.next().is_some_and(|name| name.contains('.'))
+        || words.next().is_some_and(|w| matches!(w, "new" | "factory"))
 }
 
 /// The simple names of the types `f` declares.
@@ -89,7 +126,21 @@ impl<'a> Members<'a> {
             bases: crate::type_hints::class_base_index(facts),
             aliases,
             lib: crate::libscope::LibIndex::of_types(graph, facts),
+            globals: dart::Globals::build(facts),
+            constructors: HashSet::new(),
+            type_params: HashSet::new(),
+            based_on: HashSet::new(),
         };
+        m.based_on = m.bases.all_of("dart").map(str::to_string).collect();
+        for ft in facts
+            .iter()
+            .filter(|f| f.language == "dart")
+            .flat_map(|f| &f.field_types)
+        {
+            if let Some(param) = cgg_lang::plugins::dart_type_parameter(ft) {
+                m.type_params.insert((last_segment(&ft.owner), param));
+            }
+        }
         for f in facts.iter().filter(|f| typed_by_value(&f.language)) {
             let owners = f.definitions.iter().filter_map(owner_of);
             for name in declared_types(f).chain(owners) {
@@ -107,14 +158,10 @@ impl<'a> Members<'a> {
                     continue;
                 }
                 m.functions.insert((lang, d.simple_name.as_str()));
-                if let Some(o) = owner.filter(|_| !d.is_nested_fn()) {
-                    let ty = match crate::type_hints::declared_return(lang, d) {
-                        Some(ty) => m.read(f, ty),
-                        None if names_constructor(lang, o, d) => {
-                            MemberType::Of(o.to_string())
-                        }
-                        None => MemberType::Unknown,
-                    };
+                if let Some(o) = owner.filter(|o| names_constructor(lang, o, d)) {
+                    m.constructors.insert((o, d.simple_name.as_str()));
+                } else if let Some(o) = owner.filter(|_| !d.is_nested_fn()) {
+                    let ty = m.returned(f, lang, d);
                     m.add((lang, o, &d.simple_name), ty, true);
                 }
             }
@@ -126,7 +173,13 @@ impl<'a> Members<'a> {
             for f in facts.iter().filter(|f| typed_by_value(&f.language)) {
                 let lang = f.language.as_str();
                 for ft in &f.field_types {
-                    let ty = match m.settled(f, &ft.type_name) {
+                    if lang == "dart"
+                        && cgg_lang::plugins::dart_type_parameter(ft).is_some()
+                    {
+                        continue;
+                    }
+                    let owner = Some(last_segment(&ft.owner));
+                    let ty = match m.declared(f, owner, &ft.type_name) {
                         Settled::Type(ty) => m.read(f, &ty),
                         Settled::Outside(_) => MemberType::Outside,
                         Settled::Unknown if last => MemberType::Unknown,
@@ -141,6 +194,43 @@ impl<'a> Members<'a> {
             }
         }
         m
+    }
+
+    /// What `d`, a function of `f`, is declared to return.
+    fn returned(&self, f: &FileFacts, lang: &str, d: &DefRecord) -> MemberType {
+        let own = |ty: &str| {
+            lang == "dart"
+                && !self.types.contains(&(lang, ty))
+                && (crate::type_hints::def_type_params(&d.signature_hint).contains(&ty)
+                    || owner_of(d).is_some_and(|o| self.type_params.contains(&(o, ty))))
+        };
+        if let Some(ty) = crate::type_hints::declared_return(lang, d) {
+            if own(ty) {
+                return MemberType::Unknown;
+            }
+            return self.read(f, ty);
+        }
+        if lang == "dart"
+            && let Some(ty) = dart::future_return(d).filter(|ty| !own(ty))
+        {
+            return match self.read(f, ty) {
+                MemberType::Of(ty) => MemberType::Of(format!("Future<{ty}>")),
+                other => other,
+            };
+        }
+        MemberType::Unknown
+    }
+
+    /// The type a field or top-level variable of `f` is `written` with, in
+    /// the class `owner`.
+    fn declared(&self, f: &FileFacts, owner: Option<&str>, written: &str) -> Settled {
+        if written.is_empty() {
+            return Settled::Unknown;
+        }
+        if f.language == "dart" && !names_type("dart", written) {
+            return self.dart_value(f, dart::Place { site: None, owner }, written);
+        }
+        self.settled(f, written)
     }
 
     /// Whether `ty`, as `f` writes it, comes from outside the tree although
@@ -197,6 +287,15 @@ impl<'a> Members<'a> {
         None
     }
 
+    /// Whether a Dart value of `ty` is a `Future` of something unsaid.
+    fn dart_awaitable(&self, ty: &str) -> bool {
+        cgg_core::stdlib::is_awaitable_type("dart", ty)
+            || self
+                .bases
+                .bases_of("dart", ty)
+                .any(|b| cgg_core::stdlib::is_awaitable_type("dart", b))
+    }
+
     /// The class a Swift `typealias` names, unless an `extension` of the
     /// alias declares members under its own name.
     fn named(&self, lang: &str, ty: String) -> String {
@@ -215,8 +314,11 @@ impl<'a> Members<'a> {
     /// members starting at one ([`cgg_lang::receiver::member_chain`]).
     fn settled(&self, f: &FileFacts, written: &str) -> Settled {
         let lang = f.language.as_str();
+        if written.is_empty() {
+            return Settled::Unknown;
+        }
         let segments: Vec<&str> = written.split('.').collect();
-        let is_type = |s: &&&str| s.starts_with(char::is_uppercase);
+        let is_type = |s: &&&str| names_type(lang, s);
         // `NS.Db.shared`: the type is written by its path.
         let path = segments.iter().take_while(is_type).count();
         let called = segments.iter().position(|s| s.ends_with(')'));
@@ -228,16 +330,50 @@ impl<'a> Members<'a> {
         let built = segments[path - 1].ends_with(')');
         let head = segments[..path].join(".");
         let head = head.trim_end_matches("()");
-        let mut ty = head.to_string();
-        let mut outside = self.outside(f, head);
         let mut members = &segments[path..];
         if built && lang == "scala" {
             members = &segments[path - 1..];
         }
+        let outside = self.outside(f, head);
+        self.walk(lang, head.to_string(), outside, members, !built, built)
+    }
+
+    /// The type of the `members` read one off another from a value of `ty`,
+    /// or from the type itself (`of_type`). `built`: the value is a `ty(…)`.
+    fn walk(
+        &self,
+        lang: &str,
+        mut ty: String,
+        mut outside: bool,
+        members: &[&str],
+        of_type: bool,
+        built: bool,
+    ) -> Settled {
         for (i, segment) in members.iter().enumerate() {
             // `Foo(…)` is `Foo.apply(…)`.
             let constructed = i == 0 && built && lang == "scala";
             let segment = if constructed { "apply()" } else { segment };
+            if lang == "dart" {
+                let future = ty.strip_prefix("Future<").and_then(|t| t.strip_suffix('>'));
+                if let Some(value) = future.filter(|_| segment == "await") {
+                    ty = value.to_string();
+                    continue;
+                }
+                // A `Future`'s own members, and a type that says not of what.
+                if future.is_some()
+                    || segment == "await" && self.dart_awaitable(&ty)
+                    // `Db.all.first`: a member of an outside type may be
+                    // a value of the tree's.
+                    || (i > 0 || !of_type)
+                        && segment != "await"
+                        && (outside || !self.types.contains(&(lang, ty.as_str())))
+                {
+                    return Settled::Unknown;
+                }
+                if segment == "await" {
+                    continue;
+                }
+            }
             let name = segment.strip_suffix("()").unwrap_or(segment);
             let call = segment.ends_with(')');
             let applied = i == 0 && lang == "scala" && call && name == "apply";
@@ -262,7 +398,10 @@ impl<'a> Members<'a> {
             // A base's companion lends no `apply`, and Dart inherits no
             // static member: `Db.named()` is `Db`'s constructor, whatever a
             // base calls `named`.
-            let own = applied || lang == "dart" && i == 0 && !built;
+            let own = applied || lang == "dart" && i == 0 && of_type;
+            if own && call && self.constructors.contains(&(last_segment(&ty), name)) {
+                continue;
+            }
             let found = if own {
                 self.of.get(&(lang, last_segment(&ty), name))
             } else {
@@ -292,10 +431,14 @@ impl<'a> Members<'a> {
                 }
                 None if lang == "swift" && call && name == "init" => ty,
                 // `Db.named(…)`: a named constructor.
-                None if lang == "dart" && call && i == 0 && !built => ty,
+                None if lang == "dart" && call && i == 0 && of_type => ty,
                 None => return Settled::Unknown,
             };
             ty = next;
+        }
+        // An un-awaited `Future`.
+        if lang == "dart" && ty.contains('<') {
+            return Settled::Unknown;
         }
         if outside {
             Settled::Outside(ty)
@@ -359,26 +502,56 @@ pub fn settle_type_members(
             .enumerate()
             .filter(|(_, f)| typed_by_value(&f.language))
             .map(|(i, f)| {
-                let settle = |ty: &str| match members.settled(f, ty) {
+                let typed = |ty: Settled| match ty {
                     Settled::Type(ty) => Some(members.named(&f.language, ty)),
                     Settled::Outside(ty) => Some(ty),
                     Settled::Unknown => None,
                 };
-                let receivers = f
+                let settle = |ty: &str| typed(members.settled(f, ty));
+                let dart = f.language == "dart";
+                let scopes = dart.then(|| dart::Scopes::build(f));
+                let at = |site: u32| dart::Place {
+                    site: scopes.as_ref().map(|s| (site, s)),
+                    owner: scopes
+                        .as_ref()
+                        .and_then(|s| Members::dart_owner(f, s, site)),
+                };
+                // Fields a class records once per method.
+                let mut fields: HashMap<(Option<&str>, String), Option<String>> =
+                    HashMap::new();
+                let mut local = |t: &cgg_core::LocalType| {
+                    if !dart || !dart_chained(&t.type_name) {
+                        return settle(&t.type_name);
+                    }
+                    let place = at(t.scope_byte);
+                    if !t.var_name.starts_with("this.") {
+                        return typed(members.dart_value(f, place, &t.type_name));
+                    }
+                    let place = dart::Place {
+                        site: None,
+                        ..place
+                    };
+                    fields
+                        .entry((place.owner, t.type_name.clone()))
+                        .or_insert_with(|| {
+                            typed(members.dart_value(f, place, &t.type_name))
+                        })
+                        .clone()
+                };
+                let mut receivers: Vec<(usize, String)> = f
                     .references
                     .iter()
                     .enumerate()
                     .filter(|(_, r)| {
-                        r.receiver_hint.starts_with(char::is_uppercase)
+                        names_type(&f.language, &r.receiver_hint)
                             && r.receiver_hint.contains('.')
                             && !r.typed_receiver
                     })
                     .filter_map(|(j, r)| {
                         let chain = cgg_lang::receiver::member_chain(&r.receiver_hint)?;
                         // `NS.Db.make()`: the receiver is a type itself.
-                        let value = |s: &str| {
-                            s.ends_with(')') || !s.starts_with(char::is_uppercase)
-                        };
+                        let value =
+                            |s: &str| s.ends_with(')') || !names_type(&f.language, s);
                         if !chain.split('.').any(value) {
                             return None;
                         }
@@ -386,12 +559,60 @@ pub fn settle_type_members(
                         Some((j, ty))
                     })
                     .collect();
+                if dart {
+                    let done: HashSet<usize> =
+                        receivers.iter().map(|(j, _)| *j).collect();
+                    let chains: HashMap<(u32, u32), &str> = f
+                        .receiver_chains
+                        .iter()
+                        .map(|(site, len, c)| ((*site, *len), c.as_str()))
+                        .collect();
+                    receivers.extend(f.references.iter().enumerate().filter_map(
+                        |(j, r)| {
+                            let plain = r.receiver_hint.as_str();
+                            if r.typed_receiver || plain.is_empty() || done.contains(&j) {
+                                return None;
+                            }
+                            let place = || at(r.site_byte);
+                            let chain =
+                                match chains.get(&(r.site_byte, plain.len() as u32)) {
+                                    Some(c) if dart_chained(c) => c,
+                                    Some(_) => return None,
+                                    None if members.dart_from_elsewhere(
+                                        f,
+                                        place(),
+                                        plain,
+                                    ) =>
+                                    {
+                                        plain
+                                    }
+                                    None => return None,
+                                };
+                            let extended = extensions
+                                .contains(&(f.language.clone(), r.name.clone()));
+                            members
+                                .dart_receiver(f, place(), chain, &r.name, extended)
+                                .map(|ty| (j, ty))
+                        },
+                    ));
+                }
                 let types = [
-                    f.local_types.iter().map(|t| settle(&t.type_name)).collect(),
-                    f.field_types.iter().map(|t| settle(&t.type_name)).collect(),
+                    f.local_types.iter().map(&mut local).collect(),
+                    f.field_types
+                        .iter()
+                        .map(|t| {
+                            let owner = Some(last_segment(&t.owner));
+                            typed(members.declared(f, owner, &t.type_name))
+                        })
+                        .collect(),
                     f.module_types
                         .iter()
-                        .map(|t| settle(&t.type_name))
+                        .map(|t| {
+                            typed(members.declared(f, None, &t.type_name)).or_else(|| {
+                                let call = dart && !dart_chained(&t.type_name);
+                                settle(&t.type_name).filter(|_| call)
+                            })
+                        })
                         .collect(),
                 ];
                 (i, (types, receivers))
@@ -414,6 +635,7 @@ pub fn settle_type_members(
     }
     for (i, ([locals, fields, modules], receivers)) in edits {
         let f = &mut facts[i];
+        f.receiver_chains = Vec::new();
         apply(&mut f.local_types, locals, |t| &mut t.type_name);
         apply(&mut f.field_types, fields, |t| &mut t.type_name);
         apply(&mut f.module_types, modules, |t| &mut t.type_name);

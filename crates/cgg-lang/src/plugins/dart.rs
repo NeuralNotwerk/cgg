@@ -22,6 +22,12 @@ impl LanguagePlugin for DartPlugin {
         tree_sitter_dart::LANGUAGE.into()
     }
 
+    /// Primary constructors (`class const X(final int a)`) in the syntax
+    /// the grammar knows.
+    fn parse_source(&self, _path: &Path, source: &[u8]) -> Option<Vec<u8>> {
+        super::dart_headers::rewrite(source)
+    }
+
     fn extract(
         &self,
         ctx: &crate::ExtractCtx<'_>,
@@ -124,9 +130,13 @@ impl<'a> DartWalker<'a> {
                     .child_by_field_name("name")
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
+                let primary = self.primary_constructor(node);
                 // `extends A with M implements I`: superclass, mixins and
                 // interfaces, which a call typed to any of them reaches.
                 let mut bases = super::attrs::base_types(node, self.source);
+                if let Some(p) = &primary {
+                    bases.extend(p.bases(self.source));
+                }
                 // `mixin M on B`: the grammar leaves the `on` types as bare
                 // `type` children, in no clause node.
                 if node.kind() == "mixin_declaration" {
@@ -151,8 +161,24 @@ impl<'a> DartWalker<'a> {
                 if !name.is_empty() {
                     self.scope.push(name);
                     let first_def = self.facts.definitions.len();
+                    // `class X._(…)` declares the constructor `X._`.
+                    if let Some(p) = &primary
+                        && let Some(named) = p.name(self.source)
+                    {
+                        let named = named.to_string();
+                        self.record_def(&named, node, DefVariant::InherentMethod);
+                        if let Some(d) = self.facts.definitions.last_mut() {
+                            // Its parameters, not the class's body.
+                            d.end_byte = p.params.end as u32;
+                            d.end_line = d.start_line
+                                + self.source[node.start_byte()..p.params.end]
+                                    .iter()
+                                    .filter(|b| **b == b'\n')
+                                    .count() as u32;
+                        }
+                    }
                     self.walk_children(node);
-                    self.record_fields(node, first_def);
+                    self.record_fields(node, primary.as_ref(), first_def);
                     self.scope.pop();
                 } else {
                     self.walk_children(node);
@@ -183,6 +209,12 @@ impl<'a> DartWalker<'a> {
                     }
                     return;
                 }
+                // `Sub.named();`, `const Sub.c() : x = 1;`: a constructor
+                // whose whole work is its initializers. Without it a call
+                // of it read as one of a base's member of the name.
+                if let Some(name) = self.bodiless_constructor_name(node) {
+                    self.record_def(&name, node, DefVariant::InherentMethod);
+                }
                 self.walk_children(node);
                 return;
             }
@@ -208,6 +240,15 @@ impl<'a> DartWalker<'a> {
                             self.record_top_level_type(item, ty);
                         }
                     }
+                }
+                self.walk_children(node);
+                return;
+            }
+            // `Db get store => …` at the top of the file is read like one.
+            "getter_declaration" => {
+                if let Some(sig) = node.child_by_field_name("signature") {
+                    let ty = sig.child_by_field_name("return_type");
+                    self.record_top_level_type(sig, ty);
                 }
                 self.walk_children(node);
                 return;
@@ -323,6 +364,12 @@ impl<'a> DartWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            "const_object_expression"
+            | "new_expression"
+            | "initializer_list_entry"
+            | "redirecting_factory_constructor_signature" => {
+                self.record_named_construction(node);
+            }
             _ => {}
         }
         self.walk_children(node);
@@ -359,17 +406,22 @@ impl<'a> DartWalker<'a> {
         Some((self.text(name).to_string(), type_name))
     }
 
+    /// The type is empty where nothing says it.
     fn record_top_level_type(&mut self, item: Node, ty: Option<Node>) {
-        if let Some((var_name, type_name)) = self.typed_variable(item, ty) {
-            self.facts.module_types.push(cgg_core::ModuleType {
-                var_name,
-                type_name,
-                decl_byte: item.start_byte() as u32,
-                start_byte: 0,
-                end_byte: self.source.len() as u32,
-                mutable: false,
-            });
-        }
+        let Some(name) = item.child_by_field_name("name") else {
+            return;
+        };
+        let (var_name, type_name) = self
+            .typed_variable(item, ty)
+            .unwrap_or_else(|| (self.text(name).to_string(), String::new()));
+        self.facts.module_types.push(cgg_core::ModuleType {
+            var_name,
+            type_name,
+            decl_byte: item.start_byte() as u32,
+            start_byte: 0,
+            end_byte: self.source.len() as u32,
+            mutable: false,
+        });
     }
 
     fn record_local_type(&mut self, item: Node, ty: Option<Node>, statement: Node) {
@@ -547,7 +599,7 @@ impl<'a> DartWalker<'a> {
                     return n
                         .children_by_field_name("name", &mut c)
                         .last()
-                        .map(|x| self.text(x).to_string());
+                        .map(|x| self.constructor_name(x));
                 }
                 "operator_signature" => {
                     return n
@@ -560,24 +612,87 @@ impl<'a> DartWalker<'a> {
         None
     }
 
-    /// `["@override"]` when a member carries Dart's `@override`
-    /// annotation: a child of the `method_declaration`, or of the
-    /// `class_member` holding a bodiless `declaration`. Only that marker
-    /// is recorded; Dart does not declare attribute capture.
-    fn override_marker(&self, node: Node) -> Vec<String> {
+    /// The name of the named constructor a `declaration` without a body
+    /// declares; `None` for an unnamed one and for any other member.
+    fn bodiless_constructor_name(&self, decl: Node) -> Option<String> {
+        let mut c = decl.walk();
+        let sig = decl.named_children(&mut c).find(|n| {
+            matches!(
+                n.kind(),
+                "constructor_signature"
+                    | "constant_constructor_signature"
+                    | "factory_constructor_signature"
+                    | "redirecting_factory_constructor_signature"
+            )
+        })?;
+        let mut c = sig.walk();
+        let names: Vec<Node> = sig
+            .children_by_field_name("name", &mut c)
+            .filter(|n| n.is_named())
+            .collect();
+        let name = self.constructor_name(*names.last()?);
+        // `X()`, and `factory X()`, name the class alone.
+        (!name.is_empty() && name != "new" && self.scope.last() != Some(&name))
+            .then_some(name)
+    }
+
+    /// The name of the constructor whose signature ends its name at `n`:
+    /// the class's where it is written `new(…)`, `factory(…)` or, a
+    /// primary constructor's body, `this {…}` (`dart_headers::rewrite`).
+    fn constructor_name(&self, n: Node) -> String {
+        let text = self.text(n);
+        let own = match text {
+            "factory" => true,
+            "new" => n.prev_sibling().is_none_or(|p| p.kind() != "."),
+            "t" => self.source[n.start_byte()..].starts_with(b"this"),
+            _ => false,
+        };
+        match self.scope.last() {
+            Some(class) if own => class.clone(),
+            _ => text.to_string(),
+        }
+    }
+
+    /// The primary constructor in the header of `class`, if it has one.
+    fn primary_constructor(&self, class: Node) -> Option<super::dart_headers::Primary> {
+        let name = class.child_by_field_name("name")?;
+        super::dart_headers::primary(self.source, name.end_byte())
+            .filter(|p| !p.params.is_empty())
+    }
+
+    /// `@override` and `@pragma('vm:entry-point')`, where the member or
+    /// function carries them: a child of the declaration, or of the
+    /// `class_member` holding a bodiless `declaration`. Only those markers
+    /// are recorded; Dart does not declare attribute capture.
+    fn markers(&self, node: Node) -> Vec<String> {
         let holders = [
             Some(node),
             node.parent().filter(|p| p.kind() == "class_member"),
         ];
-        let marked = holders.into_iter().flatten().any(|h| {
-            h.children(&mut h.walk())
-                .any(|c| c.kind() == "annotation" && self.text(c).trim() == "@override")
-        });
-        if marked {
-            vec!["@override".to_string()]
-        } else {
-            Vec::new()
+        let written: Vec<&str> = holders
+            .into_iter()
+            .flatten()
+            .flat_map(|h| {
+                let mut c = h.walk();
+                h.children(&mut c)
+                    .filter(|n| n.kind() == "annotation")
+                    .map(|n| self.text(n).trim())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let mut out = Vec::new();
+        if written.contains(&"@override") {
+            out.push("@override".to_string());
         }
+        let entry_point = |a: &&str| {
+            a.strip_prefix("@pragma(")
+                .map(|args| args.trim_start().trim_start_matches(['\'', '"']))
+                .is_some_and(|name| name.starts_with(cgg_core::facts::DART_ENTRY_POINT))
+        };
+        if written.iter().any(entry_point) {
+            out.push(cgg_core::facts::DART_ENTRY_POINT.to_string());
+        }
+        out
     }
 
     /// `final Svc realm;`, `late Svc? realm;`, `static Svc realm = …;` in
@@ -585,7 +700,13 @@ impl<'a> DartWalker<'a> {
     /// `this.<field>` local type of each of the class's own methods (see
     /// `super::record_member_fields`). A bare `realm` in a method reaches
     /// the field where no local or parameter of the name is in scope.
-    fn record_fields(&mut self, class: Node, first_def: usize) {
+    /// A primary constructor's `final Svc realm` declares one too.
+    fn record_fields(
+        &mut self,
+        class: Node,
+        primary: Option<&super::dart_headers::Primary>,
+        first_def: usize,
+    ) {
         let Some(body) = class.child_by_field_name("body") else {
             return;
         };
@@ -594,6 +715,17 @@ impl<'a> DartWalker<'a> {
                 .unwrap_or("");
         let params = super::header_type_params(header);
         let mut fields: Vec<(String, String)> = Vec::new();
+        // Those of no type a class has, which hide a name outside the class.
+        let mut untyped: Vec<String> = Vec::new();
+        for (name, ty) in primary.map_or_else(Vec::new, |p| p.fields(self.source)) {
+            match super::field_type("dart", &ty, &params) {
+                Some(ty) => fields.push((name.clone(), ty)),
+                None => untyped.push(name.clone()),
+            }
+            if self.reference_sites && !self.facts.data_members.contains(&name) {
+                self.facts.data_members.push(name);
+            }
+        }
         let mut c = body.walk();
         for member in body.named_children(&mut c) {
             let mut mc = member.walk();
@@ -606,9 +738,7 @@ impl<'a> DartWalker<'a> {
                 let written = children.iter().find(|n| n.kind() == "type");
                 let ty = written
                     .and_then(|t| super::field_type("dart", self.text(*t), &params));
-                if written.is_some() && ty.is_none() {
-                    continue;
-                }
+                let outside_types = written.is_some() && ty.is_none();
                 for list in &children {
                     if !matches!(
                         list.kind(),
@@ -624,20 +754,46 @@ impl<'a> DartWalker<'a> {
                         });
                         // `final z = Zz();` names its type by its value.
                         let ty = ty.clone().or_else(|| {
-                            let v = item.child_by_field_name("value")?;
-                            super::field_value_type("dart", v, self.source)
+                            let v = item
+                                .child_by_field_name("value")
+                                .filter(|_| !outside_types)?;
+                            crate::receiver::value_type("dart", v, self.source)
                         });
-                        if let (Some(n), Some(ty)) = (name, ty) {
-                            fields.push((self.text(n).to_string(), ty));
+                        match (name, ty) {
+                            (Some(n), Some(ty)) => {
+                                fields.push((self.text(n).to_string(), ty));
+                            }
+                            (Some(n), None) => untyped.push(self.text(n).to_string()),
+                            _ => {}
                         }
                     }
                 }
             }
         }
         let owner = self.scope.join("::");
+        // Read back by `super::dart_type_parameter`.
+        untyped.extend(params.iter().map(|p| format!("<{p}>")));
+        for field in untyped {
+            self.facts.field_types.push(cgg_core::FieldType {
+                owner: owner.clone(),
+                field,
+                type_name: String::new(),
+            });
+        }
         super::record_member_fields(
             self.facts, first_def, &owner, "::", "this.", &fields,
         );
+    }
+
+    /// The text of a declaration, past the annotations in front of it, whose
+    /// arguments (`@Tag(4) bool has()`) read as its parameters.
+    fn declaration_text(&self, node: Node) -> &str {
+        let mut c = node.walk();
+        let from = node
+            .children(&mut c)
+            .find(|n| n.kind() != "annotation" && !n.kind().contains("comment"))
+            .map_or(node.start_byte(), |n| n.start_byte());
+        std::str::from_utf8(&self.source[from..node.end_byte()]).unwrap_or("")
     }
 
     fn record_def(&mut self, name: &str, node: Node, variant: DefVariant) {
@@ -654,9 +810,9 @@ impl<'a> DartWalker<'a> {
             end_line: el,
             start_byte: node.start_byte() as u32,
             end_byte: node.end_byte() as u32,
-            signature_hint: super::extract_signature(self.text(node)),
+            signature_hint: super::extract_signature(self.declaration_text(node)),
             visibility: String::new(),
-            attributes: self.override_marker(node),
+            attributes: self.markers(node),
             base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
         });
@@ -825,6 +981,51 @@ impl<'a> DartWalker<'a> {
         });
     }
 
+    /// A named constructor called without the shape of a call: `const
+    /// X.of(1)`, `new X.of(1)`, `: this.of(1)`, `: super.of(1)` and `factory
+    /// X() = Y.of;`.
+    fn record_named_construction(&mut self, node: Node) {
+        let (receiver, name) = match node.kind() {
+            "initializer_list_entry" => {
+                let mut c = node.walk();
+                let kids: Vec<Node> = node.children(&mut c).collect();
+                match kids[..] {
+                    [on, _, name, _]
+                        if name.kind() == "identifier"
+                            && matches!(self.text(on), "this" | "super") =>
+                    {
+                        (self.text(on).to_string(), self.text(name).to_string())
+                    }
+                    _ => return,
+                }
+            }
+            "redirecting_factory_constructor_signature" => {
+                let target = node.child_by_field_name("target");
+                let Some((ty, name)) = target.and_then(|t| self.text(t).rsplit_once('.'))
+                else {
+                    return;
+                };
+                if crate::receiver::dart_type_name(name) {
+                    return;
+                }
+                let ty = ty.split('<').next().unwrap_or(ty);
+                (ty.trim().to_string(), name.trim().to_string())
+            }
+            _ => match crate::receiver::dart_construction(node, self.source) {
+                Some((ty, Some(name))) => (ty, name),
+                _ => return,
+            },
+        };
+        self.facts.references.push(RefRecord {
+            typed_receiver: receiver.starts_with(char::is_uppercase),
+            name,
+            receiver_hint: receiver,
+            site_line: (node.start_position().row as u32) + 1,
+            site_byte: node.start_byte() as u32,
+            ..Default::default()
+        });
+    }
+
     fn record_call(&mut self, node: Node) {
         // call_expression layout:
         //   call_expression -> [identifier | member_expression] arguments
@@ -844,6 +1045,7 @@ impl<'a> DartWalker<'a> {
             callee = inner;
         }
         let mut typed_receiver = false;
+        let mut chain = None;
         let (name, receiver) = match callee.kind() {
             "identifier" => (self.text(callee).to_string(), String::new()),
             // `x?.m()` is `x.m()` when `x` is not null.
@@ -877,6 +1079,9 @@ impl<'a> DartWalker<'a> {
                 let name = name_node
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
+                chain = recv_node
+                    .and_then(|n| crate::receiver::dart_chain(n, self.source))
+                    .filter(|c| c.contains(['.', '(']));
                 // `(f).m()`, `(o as Foo).m()`, `Foo().m()`, `(await f).m()`:
                 // the value or the type the receiver's shape stands for
                 // (`crate::receiver`).
@@ -904,6 +1109,12 @@ impl<'a> DartWalker<'a> {
             return;
         }
 
+        if let Some(chain) = chain.filter(|_| !typed_receiver) {
+            let site = node.start_byte() as u32;
+            self.facts
+                .receiver_chains
+                .push((site, receiver.len() as u32, chain));
+        }
         self.facts.references.push(RefRecord {
             name,
             receiver_hint: receiver,
@@ -920,15 +1131,10 @@ impl<'a> DartWalker<'a> {
 /// call is made on that body expression, inside the closure — where `x`
 /// is the closure's parameter. Any other receiver is itself.
 fn closure_body_receiver(recv: Node) -> Node {
-    if recv.kind() == "function_expression"
-        && let Some(body) = recv.child_by_field_name("body")
-        && body.kind() == "function_expression_body"
-        && let Some(expr) = body.named_child(0)
-        && expr.kind() != "block"
-    {
-        return expr;
-    }
-    recv
+    Some(recv)
+        .filter(|n| n.kind() == "function_expression")
+        .and_then(crate::receiver::dart_closure_value)
+        .unwrap_or(recv)
 }
 
 #[cfg(test)]

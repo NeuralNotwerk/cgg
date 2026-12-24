@@ -1336,6 +1336,13 @@ pub struct FileFacts {
     /// by Kotlin's extension lookup for the latter.
     #[serde(skip)]
     pub written_receivers: Vec<(u32, String, String)>,
+    /// Dart: the receiver of a call as a chain of names, as (site_byte,
+    /// length of the receiver hint, `cgg_lang::receiver::dart_chain`), where
+    /// it is more than one name. The length tells the calls of `a.b().b()`
+    /// apart, which start at one byte. Read, and emptied, where the resolver
+    /// settles types.
+    #[serde(skip)]
+    pub receiver_chains: Vec<(u32, u32, String)>,
     /// Statements that control flow cannot reach.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unreachable: Vec<UnreachableRegion>,
@@ -2527,6 +2534,9 @@ pub struct LocalType {
     pub type_module: String,
 }
 
+/// `DefRecord::attributes` entry of a Dart function marked
+/// `@pragma('vm:entry-point')`: the VM or native code calls it by name.
+pub const DART_ENTRY_POINT: &str = "vm:entry-point";
 /// `DefRecord::attributes` entry of a VHDL process: the simulator runs it,
 /// and no call can name it.
 pub const VHDL_PROCESS_ATTR: &str = "process";
@@ -2945,6 +2955,7 @@ impl FileFacts {
             external_uses: Vec::new(),
             receiver_bindings: Vec::new(),
             written_receivers: Vec::new(),
+            receiver_chains: Vec::new(),
             unreachable: Vec::new(),
             class_fields: Vec::new(),
             classes: Vec::new(),

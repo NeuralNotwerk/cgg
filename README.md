@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(13828 callables, 45718 edges, 11792 cross-file, 2397ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(13912 callables, 45984 edges, 11865 cross-file, 2254ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -2111,7 +2111,7 @@ is part of the qualified name, so it is filterable:
 | **`queue`** | Celery task, BullMQ consumer, Sidekiq job, Kafka listener | depends who can enqueue |
 | **`schedule`** | `@Scheduled`, cron, timer | no |
 | **`cli`** | `@click.command`, argv entry | local trust boundary |
-| **`ffi`** | `#[no_mangle]`, pyo3/napi/JNI export | depends on the host |
+| **`ffi`** | `#[no_mangle]`, pyo3/napi/JNI export, Dart `@pragma('vm:entry-point')` | depends on the host |
 | **`lifecycle`** | `forward`, `onCreate`, `ServeHTTP` on an internal type | no |
 | **`test`** | test harness entry | no |
 | **`public`** | Solidity `public`/`external` contract function | yes — any address on the chain can call it |

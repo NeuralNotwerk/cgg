@@ -16,6 +16,7 @@ pub mod cpp_ns_macros;
 pub mod csharp;
 pub(crate) mod csharp_properties;
 pub mod dart;
+mod dart_headers;
 pub mod dynuse;
 pub mod elixir;
 pub mod erlang;
@@ -145,6 +146,9 @@ pub(crate) fn field_type(
         .chars()
         .next()
         .is_some_and(|c| c.is_ascii_uppercase() || array && c.is_ascii_lowercase())
+        // A private class: `_Store store`.
+        || lang == "dart" && crate::receiver::dart_type_name(named);
+    let ok = ok
         && t.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '\\'))
         && !type_params.iter().any(|p| p == t);
@@ -221,6 +225,12 @@ pub(crate) fn field_value_type(
 ) -> Option<String> {
     crate::receiver::value_type(lang, value, source)
         .filter(|t| t.starts_with(char::is_uppercase))
+}
+
+/// The type parameter `ft` records for its owner, a generic Dart class: the
+/// field is written `<T>`, and has no type.
+pub fn dart_type_parameter(ft: &cgg_core::FieldType) -> Option<&str> {
+    ft.field.strip_prefix('<')?.strip_suffix('>')
 }
 
 /// The type parameters a class header declares (`class Box<T, U extends
