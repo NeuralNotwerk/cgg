@@ -103,7 +103,20 @@ pub(super) struct Collector {
 }
 
 impl Collector {
-    pub(super) fn finish(mut self) -> Option<Box<RubyFacts>> {
+    /// Whether some chain read so far starts at a local.
+    fn reads_locals(&self) -> bool {
+        let f = &self.facts;
+        let local = |c: &str| c.starts_with('%');
+        f.receivers.iter().any(|(_, _, c)| local(c))
+            || f.built.iter().any(|(_, _, c)| local(c))
+            || f.methods.iter().flat_map(|m| &m.returns).any(|c| local(c))
+            || f.ivars.iter().filter_map(|v| v.value.as_deref()).any(local)
+            || f.consts.iter().filter_map(|c| c.2.as_deref()).any(local)
+    }
+
+    /// The facts, and whether the file's locals matter to them.
+    pub(super) fn finish(mut self) -> (Option<Box<RubyFacts>>, bool) {
+        let locals = self.reads_locals();
         for (ty, name) in &self.both {
             for m in &mut self.facts.methods {
                 if m.owner == *ty && m.name == *name {
@@ -112,8 +125,8 @@ impl Collector {
             }
         }
         let f = &self.facts;
-        (!f.types.is_empty() || !f.receivers.is_empty() || !f.consts.is_empty())
-            .then(|| Box::new(self.facts))
+        let any = !f.types.is_empty() || !f.receivers.is_empty() || !f.consts.is_empty();
+        (any.then(|| Box::new(self.facts)), locals)
     }
 }
 
@@ -320,7 +333,11 @@ impl super::RubyWalker<'_> {
         };
         match node.kind() {
             "nil" | "return" | "comment" => {}
-            "body_statement" | "then" | "else" | "begin" | "block_body"
+            "body_statement"
+            | "then"
+            | "else"
+            | "begin"
+            | "block_body"
             | "parenthesized_statements" => {
                 let want = last(node);
                 let mut c = node.walk();
@@ -464,7 +481,10 @@ impl super::RubyWalker<'_> {
     /// The receiver of a call recorded as `hint`.
     pub(super) fn record_receiver(&mut self, call: Node, receiver: Node, hint: &str) {
         // A constant's name says as much, and `self` needs no record.
-        if hint == "self" || hint.starts_with(|c: char| c.is_uppercase() || c == ':') && !hint.contains('.') {
+        if hint == "self"
+            || hint.starts_with(|c: char| c.is_uppercase() || c == ':')
+                && !hint.contains('.')
+        {
             return;
         }
         if let Some(c) = self.chain(receiver) {
@@ -491,6 +511,22 @@ impl super::RubyWalker<'_> {
     pub(super) fn record_type_call(&mut self, node: Node, method: &str) {
         let place = self.ruby.place;
         let Some(ty) = place.ty else { return };
+        if !matches!(
+            method,
+            "include"
+                | "prepend"
+                | "extend"
+                | "send"
+                | "delegate"
+                | "alias_method"
+                | "module_function"
+                | "attr"
+                | "attr_reader"
+                | "attr_writer"
+                | "attr_accessor"
+        ) {
+            return;
+        }
         let receiver = node.child_by_field_name("receiver");
         let args = node.child_by_field_name("arguments");
         if place.in_method {
@@ -542,7 +578,10 @@ impl super::RubyWalker<'_> {
                 if !matches!(place.level, RubyLevel::Instance | RubyLevel::Singleton) {
                     return;
                 }
-                let (r, w) = (method != "attr_writer", method.ends_with("or") || method.ends_with("writer"));
+                let (r, w) = (
+                    method != "attr_writer",
+                    method.ends_with("or") || method.ends_with("writer"),
+                );
                 let names = self.symbols(args);
                 let ty = &mut self.ruby.facts.types[ty as usize];
                 ty.attrs
@@ -604,7 +643,8 @@ impl super::RubyWalker<'_> {
             }
         }
         let Some(to) = to.filter(|t| {
-            t.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '@'))
+            t.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '@'))
         }) else {
             return;
         };
@@ -654,7 +694,8 @@ impl super::RubyWalker<'_> {
     ) -> Option<(String, Option<String>, bool, Node<'t>)> {
         let left = node.child_by_field_name("left")?;
         let call = node.child_by_field_name("right")?;
-        if left.kind() != "constant" || call.kind() != "call" || self.ruby.place.in_method {
+        if left.kind() != "constant" || call.kind() != "call" || self.ruby.place.in_method
+        {
             return None;
         }
         let of = self.text(call.child_by_field_name("receiver")?);
@@ -690,4 +731,3 @@ pub(crate) fn mark_local(chain: &str, bound: &dyn Fn(&str) -> bool) -> String {
         chain.to_string()
     }
 }
-

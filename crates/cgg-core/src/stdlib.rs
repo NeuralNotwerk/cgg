@@ -2547,10 +2547,24 @@ pub const RUBY_SAME_OBJECT: &[&str] = &["tap", "itself", "dup", "clone", "freeze
 /// Ruby modules a class mixes in without gaining a method an in-tree name
 /// is likely to mean: they answer the names listed only.
 pub const RUBY_PLAIN_MIXINS: &[(&str, &[&str])] = &[
-    ("ActiveSupport::Concern", &["included", "prepended", "class_methods", "append_features"]),
-    ("Forwardable", &["def_delegator", "def_delegators", "instance_delegate", "delegate"]),
+    (
+        "ActiveSupport::Concern",
+        &["included", "prepended", "class_methods", "append_features"],
+    ),
+    (
+        "Forwardable",
+        &[
+            "def_delegator",
+            "def_delegators",
+            "instance_delegate",
+            "delegate",
+        ],
+    ),
     ("Singleton", &["instance"]),
-    ("Comparable", &["<", "<=", "==", ">", ">=", "between?", "clamp"]),
+    (
+        "Comparable",
+        &["<", "<=", "==", ">", ">=", "between?", "clamp"],
+    ),
 ];
 
 /// JavaScript/TypeScript `Function.prototype` methods that return the

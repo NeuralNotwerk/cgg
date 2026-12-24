@@ -144,6 +144,7 @@ pub mod resolve;
 pub mod rollup;
 pub mod root_spelling;
 pub mod route_prefixes;
+pub mod ruby_types;
 pub mod rust_method_locals;
 pub mod rust_names;
 pub mod rust_receiver_values;

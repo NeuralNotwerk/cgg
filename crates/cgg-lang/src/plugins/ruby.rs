@@ -65,9 +65,17 @@ impl LanguagePlugin for RubyPlugin {
         w.walk(tree.root_node());
         w.drop_memoized_calls();
         w.apply_named_vis();
-        let ruby = std::mem::take(&mut w.ruby).finish();
+        let (ruby, reads_locals) = std::mem::take(&mut w.ruby).finish();
         facts.ruby = ruby;
-        crate::constructed_locals::record("ruby", tree.root_node(), source, &mut facts);
+        // No receiver is a local: what one holds says nothing of a call.
+        if reads_locals {
+            crate::constructed_locals::record(
+                "ruby",
+                tree.root_node(),
+                source,
+                &mut facts,
+            );
+        }
         if super::rails_routes::is_routes_file(path) {
             facts
                 .view_refs

@@ -19,8 +19,7 @@ use std::collections::{HashMap, HashSet};
 
 use cgg_core::stdlib::{RUBY_PLAIN_MIXINS, RUBY_SAME_OBJECT};
 use cgg_core::{
-    FileFacts, NsCall, RefRecord, RubyFacts, RubyLevel, RubyMixin,
-    classify_test_file,
+    FileFacts, NsCall, RefRecord, RubyFacts, RubyLevel, RubyMixin, classify_test_file,
 };
 
 /// How far a value is followed.
@@ -30,6 +29,13 @@ const MAX_ANCESTORS: usize = 64;
 
 /// One declaration: a file (by index) and a type of it.
 type Decl = (usize, u32);
+
+/// An assignment of an instance variable: where, and the value.
+type Write<'a> = (Decl, u32, Option<&'a str>);
+
+/// What a local holds from one byte to another: a chain of names, or
+/// (`true`) the class it is constructed with.
+type Held<'a> = (u32, u32, &'a str, bool);
 
 /// What a class holds under one name.
 #[derive(Clone, Copy, Debug)]
@@ -44,8 +50,8 @@ enum Member<'a> {
     Forward(&'a str, Decl),
 }
 
-/// An ancestor; `None` for one the tree does not declare, with the name
-/// written.
+/// An ancestor: the class, or the name written of one the tree does not
+/// declare.
 type Link<'a> = Result<usize, &'a str>;
 
 #[derive(Default)]
@@ -63,7 +69,7 @@ struct Class<'a> {
     writable: HashSet<&'a str>,
     /// The type around it, whose methods an `extension do` block adds to.
     outer: Option<usize>,
-    ivars: HashMap<(&'a str, bool), Vec<(Decl, u32, Option<&'a str>)>>,
+    ivars: HashMap<(&'a str, bool), Vec<Write<'a>>>,
 }
 
 /// What a value is.
@@ -106,7 +112,7 @@ struct Tree<'a> {
     test: Vec<bool>,
     /// Attributes assigned through some receiver.
     sets: HashSet<&'a str>,
-    locals: HashMap<(usize, &'a str), Vec<(u32, u32, &'a str, bool)>>,
+    locals: HashMap<(usize, &'a str), Vec<Held<'a>>>,
     order: Vec<Vec<Link<'a>>>,
     results: HashMap<(usize, usize, Value), Option<Value>>,
 }
@@ -149,8 +155,11 @@ impl<'a> Tree<'a> {
                 .iter()
                 .map(|f| {
                     f.ruby.is_some()
-                        && classify_test_file(std::path::Path::new(&*f.path_below_root()), "ruby")
-                            .is_some()
+                        && classify_test_file(
+                            std::path::Path::new(&*f.path_below_root()),
+                            "ruby",
+                        )
+                        .is_some()
                 })
                 .collect(),
             sets: HashSet::new(),
@@ -461,7 +470,11 @@ impl<'a> Tree<'a> {
             let a = match l {
                 Ok(a) => a,
                 Err(written) => {
-                    doubtful |= !skipping && Self::may_answer(written, name);
+                    // A superclass outside the tree ends the order, so this is
+                    // a module; including one gives the class object nothing
+                    // unless the module says so.
+                    doubtful |=
+                        !on.object && !skipping && Self::may_answer(written, name);
                     continue;
                 }
             };
@@ -532,8 +545,7 @@ impl<'a> Tree<'a> {
                         for l in &self.order[m] {
                             match l {
                                 Ok(k) => {
-                                    if let Some(m) = self.classes[*k].instance.get(name)
-                                    {
+                                    if let Some(m) = self.classes[*k].instance.get(name) {
                                         return Some(Hit {
                                             owner: *k,
                                             members: m.clone(),
@@ -706,13 +718,7 @@ impl<'a> Tree<'a> {
     }
 
     /// What `name` called on `on` returns.
-    fn result(
-        &mut self,
-        on: Value,
-        name: &str,
-        at: At,
-        depth: usize,
-    ) -> Option<Value> {
+    fn result(&mut self, on: Value, name: &str, at: At, depth: usize) -> Option<Value> {
         if depth > MAX_DEPTH {
             return None;
         }
@@ -722,12 +728,14 @@ impl<'a> Tree<'a> {
                 return Some(Value { object: true, ..on });
             }
             let singleton = name == "instance"
-                && self.order[on.class]
-                    .iter()
-                    .any(|l| matches!(l, Err(w) if w.trim_start_matches("::") == "Singleton"));
+                && self.order[on.class].iter().any(
+                    |l| matches!(l, Err(w) if w.trim_start_matches("::") == "Singleton"),
+                );
             if on.object && (name == "new" || singleton) {
-                return (!self.classes[on.class].module)
-                    .then_some(Value { object: false, ..on });
+                return (!self.classes[on.class].module).then_some(Value {
+                    object: false,
+                    ..on
+                });
             }
             // The object an `extension do` extends, by its class's name.
             if let Some(o) = self.classes[on.class].outer.filter(|_| !on.object) {
@@ -768,7 +776,13 @@ impl<'a> Tree<'a> {
         }
     }
 
-    fn returned(&mut self, fi: usize, mi: usize, on: Value, depth: usize) -> Option<Value> {
+    fn returned(
+        &mut self,
+        fi: usize,
+        mi: usize,
+        on: Value,
+        depth: usize,
+    ) -> Option<Value> {
         let key = (fi, mi, on);
         if let Some(known) = self.results.get(&key) {
             return *known;
@@ -794,7 +808,9 @@ impl<'a> Tree<'a> {
     }
 
     /// The type around `byte` of file `fi`, and `self` there.
-    fn around(&self, fi: usize, byte: u32) -> At {
+    /// `block`: the site is in a block, which in a class body may run on any
+    /// object.
+    fn around(&self, fi: usize, byte: u32, block: bool) -> At {
         let r = ruby(&self.facts[fi]).expect("a Ruby file");
         let mut ty = r
             .types
@@ -821,6 +837,7 @@ impl<'a> Tree<'a> {
             let object = match method.map(|m| r.methods[m].level) {
                 Some(RubyLevel::Instance) => false,
                 Some(RubyLevel::Singleton) => true,
+                None if block => return None,
                 // Code of the body itself.
                 None => true,
                 Some(RubyLevel::Outer) => {
@@ -861,7 +878,8 @@ impl<'a> Tree<'a> {
             if self.test[fi] && !self.test[at.decl.0] {
                 return None;
             }
-            let below = after.is_none() && self.overridden(on, name, self.test[at.decl.0]);
+            let below =
+                after.is_none() && self.overridden(on, name, self.test[at.decl.0]);
             return Some(((fi, mi), hit.doubtful || below, hit.owner));
         }
         if depth > 3 || hit.doubtful {
@@ -920,7 +938,7 @@ impl<'a> Tree<'a> {
                     continue;
                 }
                 let hint = rf.receiver_hint.as_str();
-                let at = self.around(fi, rf.site_byte);
+                let at = self.around(fi, rf.site_byte, rf.loose_self);
                 let mut after = None;
                 let on = if hint.is_empty() || matches!(hint, "self" | "super") {
                     let Some(me) = at.me else { continue };
@@ -944,9 +962,9 @@ impl<'a> Tree<'a> {
                     let chain = receivers.get(&(rf.site_byte, hint.len() as u32));
                     let chain = match chain {
                         Some(c) => *c,
-                        None if hint.starts_with(|c: char| {
-                            c.is_uppercase() || c == ':'
-                        }) && !hint.contains('.') =>
+                        None if hint
+                            .starts_with(|c: char| c.is_uppercase() || c == ':')
+                            && !hint.contains('.') =>
                         {
                             hint
                         }
@@ -971,23 +989,14 @@ impl<'a> Tree<'a> {
                 if on_self && doubtful && !self.classes[on.class].module {
                     continue;
                 }
-                // A block may run on another object.
-                let loose = rf.loose_self
-                    && (on_self
-                        || receivers
-                            .get(&(rf.site_byte, hint.len() as u32))
-                            .is_some_and(|c| {
-                                c.starts_with(|c: char| c.is_lowercase() || c == '@')
-                            }));
-                out.push((fi, ri, self.call(def, doubtful || loose)));
+                out.push((fi, ri, self.call(def, doubtful)));
             }
             for (byte, line, chain) in &r.built {
-                let at = self.around(fi, *byte);
+                let at = self.around(fi, *byte, false);
                 let Some(v) = self.value(chain, at, 0).filter(|v| !v.object) else {
                     continue;
                 };
-                let Some((def, doubtful, _)) =
-                    self.target(v, "initialize", None, at, 0)
+                let Some((def, doubtful, _)) = self.target(v, "initialize", None, at, 0)
                 else {
                     continue;
                 };
