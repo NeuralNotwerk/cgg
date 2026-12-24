@@ -2684,6 +2684,22 @@ pub fn link_file_in(
                 let owner_only =
                     matches!(facts.language.as_str(), "java" | "groovy" | "csharp");
                 let kotlin = facts.language == "kotlin";
+                // Nor a member of a class nested in the receiver's, or of one
+                // in a module of the receiver's name: `json.dumps()` in
+                // `provider/json.py` is not that file's `Provider.dumps`,
+                // and a re-export (`a::f()` for `a::b::f`) is cross-file's.
+                // What is left is an owner written as the receiver is, with
+                // its type arguments (`Args<'t>`).
+                let owner_as_written = matches!(
+                    facts.language.as_str(),
+                    "python"
+                        | "typescript"
+                        | "javascript"
+                        | "rust"
+                        | "swift"
+                        | "apex"
+                        | "perl"
+                );
                 // Nor is a C++ `s.look()` a member of the nested `Sel::Null`,
                 // but `ns::Vec<T>`, written or declared, is the owner `Vec`.
                 let cpp = facts.language == "cpp";
@@ -2705,6 +2721,9 @@ pub fn link_file_in(
                         let owner = owner(d);
                         return cpp_same_class(&owner, rh)
                             || primary && same_type_prefix(&owner, rh);
+                    }
+                    if owner_as_written {
+                        return crate::names::raw_owner(&d.qualified_name) == Some(rh);
                     }
                     let mut segs: Vec<&str> =
                         d.qualified_name.split([':', '.']).collect();

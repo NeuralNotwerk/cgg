@@ -595,3 +595,241 @@ fn a_csharp_using_through_the_global_alias_makes_a_type_visible() {
         "{es:#?}"
     );
 }
+
+/// `s.look()` on a `Sel` is no member of a type nested in `Sel`, and
+/// `m.f()` none of a type in module `m`: the receiver is the member's own
+/// owner, or the call is the cross-file resolver's.
+#[test]
+fn a_nested_types_member_is_not_the_outer_types() {
+    // `(files, wrong callee)`: no `high` edge.
+    type Row = (&'static [(&'static str, &'static str)], &'static str);
+    let rows: &[Row] = &[
+        (
+            &[(
+                "a.py",
+                "class Sel:\n    class Null:\n        def look(self): return 1\n\
+                 def f(s: Sel):\n    s.look()\n",
+            )],
+            "a.Sel.Null.look",
+        ),
+        (
+            &[(
+                "a.py",
+                "class Sel:\n    class Null:\n        @staticmethod\n        \
+                 def make(): return 2\ndef f():\n    Sel.make()\n",
+            )],
+            "a.Sel.Null.make",
+        ),
+        // `json.dumps` in a file called `json.py` is the library's.
+        (
+            &[(
+                "p/json.py",
+                "import json\nclass Provider:\n    def dumps(self, o): return o\n\
+                 def f(o):\n    return json.dumps(o)\n",
+            )],
+            "p.json.Provider.dumps",
+        ),
+        // A module and its function are not a method of the function's name.
+        (
+            &[(
+                "a.py",
+                "import copy\nclass Params:\n    def copy(self): return 1\n\
+                 def f(x):\n    return copy.copy(x)\n",
+            )],
+            "a.Params.copy",
+        ),
+        (
+            &[(
+                "a.ts",
+                "class Sel { x = class In { look() {} } }\n\
+                 function f(s: Sel) { s.look(); }\n",
+            )],
+            "Sel.In.look",
+        ),
+        (
+            &[(
+                "a.js",
+                "class Sel { x = class In { static make() {} } }\n\
+                 function f() { Sel.make(); }\n",
+            )],
+            "Sel.In.make",
+        ),
+        (
+            &[(
+                "src/lib.rs",
+                "mod sel { pub struct Null; impl Null { pub fn make() {} } }\n\
+                 fn f() { sel::make(); }\n",
+            )],
+            "crate::sel::Null::make",
+        ),
+        (
+            &[(
+                "a.swift",
+                "class Sel { class Null { func look() {} } }\n\
+                 func f(s: Sel) { s.look() }\n",
+            )],
+            "Sel.Null.look",
+        ),
+        (
+            &[(
+                "a.swift",
+                "class Sel { class Null { static func make() {} } }\n\
+                 func f() { Sel.make() }\n",
+            )],
+            "Sel.Null.make",
+        ),
+        (
+            &[(
+                "Sel.cls",
+                "public class Sel {\n  public class Null { public void look() {} }\n\
+                 public static void f(Sel s) { s.look(); }\n}\n",
+            )],
+            "Sel.Null.look",
+        ),
+        (
+            &[(
+                "a.pl",
+                "package Sel::In; sub make { 1 }\npackage main;\n\
+                 sub f { Sel->make(); }\n",
+            )],
+            "Sel::In::make",
+        ),
+    ];
+    for (files, callee) in rows {
+        let es = edges(files);
+        assert!(
+            !es.iter().any(|(_, d, c)| d == callee && c == "high"),
+            "{files:?}: {es:?}"
+        );
+    }
+}
+
+/// What the receiver does own, or inherits, or a module re-exports, is
+/// still bound at `high`.
+#[test]
+fn an_owners_own_member_is_kept_beside_a_nested_types() {
+    // `(files, caller, callees)`: each a `high` edge.
+    type Row = (
+        &'static [(&'static str, &'static str)],
+        &'static str,
+        &'static [&'static str],
+    );
+    let rows: &[Row] = &[
+        (
+            &[(
+                "a.py",
+                "class Base:\n    def look(self): return 0\nclass Sel(Base):\n    \
+                 class Null:\n        def look(self): return 1\n        \
+                 @staticmethod\n        def make(): return 2\n    \
+                 def own(self): return 1\n\
+                 def f(s: Sel):\n    s.look()\n    s.own()\n    Sel.Null.make()\n",
+            )],
+            "a.f",
+            &["a.Base.look", "a.Sel.own", "a.Sel.Null.make"],
+        ),
+        // Through the module, its package, and a package's re-export.
+        (
+            &[
+                ("pkg/__init__.py", "from .util import solo\n"),
+                (
+                    "pkg/util.py",
+                    "import pkg\nfrom pkg import util\ndef solo(): pass\n\
+                     def other(): pass\ndef f():\n    pkg.solo()\n    util.other()\n",
+                ),
+            ],
+            "pkg.util.f",
+            &["pkg.util.solo", "pkg.util.other"],
+        ),
+        (
+            &[
+                (
+                    "base.ts",
+                    "export class Base { look() {} static make() {} }\n",
+                ),
+                (
+                    "a.ts",
+                    "import { Base } from './base';\n\
+                     class Sel extends Base { x = class In { look() {} static make() {} } }\n\
+                     function f(s: Sel) { s.look(); Sel.make(); }\n",
+                ),
+            ],
+            "f",
+            &["Base.look", "Base.make"],
+        ),
+        (
+            &[(
+                "a.ts",
+                "namespace NS {\n  export function g() {}\n  \
+                 export class C { static mk() {} }\n  \
+                 export namespace Deep { export function d() {} }\n}\n\
+                 function f() { NS.g(); NS.C.mk(); NS.Deep.d(); }\n",
+            )],
+            "f",
+            &["NS.g", "NS.C.mk", "NS.Deep.d"],
+        ),
+        (
+            &[(
+                "src/lib.rs",
+                "mod sel {\n  pub fn free() {}\n  pub mod deep { pub fn d() {} }\n  \
+                 pub use self::deep::d;\n  pub struct N; impl N { pub fn mk() {} }\n}\n\
+                 fn f() { sel::free(); sel::d(); sel::deep::d(); sel::N::mk(); }\n",
+            )],
+            "crate::f",
+            &[
+                "crate::sel::free",
+                "crate::sel::deep::d",
+                "crate::sel::N::mk",
+            ],
+        ),
+        // A receiver typed with its arguments, as the `impl` writes them.
+        (
+            &[(
+                "src/lib.rs",
+                "pub struct Args<'t>(&'t str);\n\
+                 impl<'t> Args<'t> { fn get(&self) {} }\n\
+                 fn f<'t>(a: Args<'t>) { a.get(); }\n",
+            )],
+            "crate::f",
+            &["crate::Args<'t>::get"],
+        ),
+        (
+            &[(
+                "a.swift",
+                "class Sel { class Null { static func make() {} }\n  func own() {} }\n\
+                 extension Sel { func more() {} }\n\
+                 func f(s: Sel) { s.own(); s.more(); Sel.Null.make() }\n",
+            )],
+            "f",
+            &["Sel.own", "Sel.more", "Sel.Null.make"],
+        ),
+        (
+            &[(
+                "Sel.cls",
+                "public class Sel {\n  public class Null { public Null() {} \
+                 public void look() {} }\n  public void own() {}\n\
+                 public static void f(Sel s) { s.own(); Sel.Null n = new Sel.Null(); n.look(); }\n}\n",
+            )],
+            "Sel.f",
+            &["Sel.own", "Sel.Null.Null", "Sel.Null.look"],
+        ),
+        (
+            &[(
+                "a.pl",
+                "package Sel::In; sub make { 1 }\npackage Sel; sub own { 1 }\n\
+                 package main;\nsub f { Sel->own(); Sel::In->make(); }\n",
+            )],
+            "main::f",
+            &["Sel::own", "Sel::In::make"],
+        ),
+    ];
+    for (files, caller, callees) in rows {
+        let es = edges(files);
+        for callee in *callees {
+            assert_eq!(
+                conf(&es, caller, callee).as_deref(),
+                Some("high"),
+                "{callee}: {es:?}"
+            );
+        }
+    }
+}
