@@ -2633,8 +2633,11 @@ fn propagate_file_types(
             rewrites.push((i, ty.clone()));
             continue;
         }
-        // A cast or construction receiver is already its type.
-        if rref.typed_receiver {
+        // A cast or construction receiver is already its type, and one
+        // `kotlin_types` read is outside the tree.
+        if rref.typed_receiver
+            || rref.kotlin.as_ref().is_some_and(|k| k.outside.is_some())
+        {
             continue;
         }
         // (In QL `self`, `Self` and `cls` are ordinary variables; in Zig
@@ -7199,15 +7202,41 @@ pub fn go_result_functions(all_facts: &[FileFacts]) -> std::collections::HashSet
 /// list, `?` dropped; `None` for its own type parameter or anything but a
 /// plain, possibly dotted, name.
 pub(crate) fn kotlin_written_return(sig: &str) -> Option<&str> {
-    let (_, end) = param_list_span(sig)?;
-    let rest = sig[end + 1..].trim_start().strip_prefix(':')?;
-    let ret = return_type_text(rest).trim().trim_end_matches('?').trim();
+    let ret = kotlin_return_text(sig)?;
     let ret = ret.split('<').next()?.trim();
     let plain = !ret.is_empty()
         && ret
             .split('.')
             .all(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'));
     (plain && !kotlin_type_params(sig).contains(&ret)).then_some(ret)
+}
+
+/// The return type a Kotlin function's signature writes, `?` dropped.
+pub(crate) fn kotlin_return_text(sig: &str) -> Option<&str> {
+    let (_, end) = param_list_span(sig)?;
+    let rest = sig[end + 1..].trim_start().strip_prefix(':')?;
+    Some(return_type_text(rest).trim().trim_end_matches('?').trim())
+}
+
+/// A Kotlin signature's parameters, each its name and its type as written,
+/// a default value dropped.
+pub(crate) fn kotlin_params(sig: &str) -> Option<Vec<(&str, &str)>> {
+    let list = param_list(sig)?;
+    split_top_level(list, |c| c == ',', false)
+        .into_iter()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            // The name is the last word before the first `:` outside an
+            // annotation's arguments.
+            let (head, ty) = p.split_once(':')?;
+            let name = head.split_whitespace().last()?;
+            let ty = split_top_level(ty, |c| c == '=', false)
+                .first()
+                .map_or(ty, |t| *t);
+            Some((name, ty.trim()))
+        })
+        .collect()
 }
 
 /// Kotlin (WS35): for each of `facts.definitions`, whether it is a

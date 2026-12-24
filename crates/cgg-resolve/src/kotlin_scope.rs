@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use cgg_core::graph::{CallableKind, CallableNode, Graph};
 use cgg_core::ids::{CallableId, FileId};
+use cgg_core::kotlin::KtValueKind;
 use cgg_core::{FileFacts, facts::Vis};
 
 /// What the implicit receivers at a call say about a name.
@@ -39,16 +40,19 @@ pub(crate) enum Named {
     Class(String),
     /// A type every Kotlin file sees without an import (`String`).
     Std(String),
+    /// A type another package declares, outside the tree: its path, or
+    /// `package.*` when only that is known.
+    Outside(String),
     Unknown,
 }
 
 #[derive(Debug, Default)]
-struct FileNames {
-    package: String,
+pub(crate) struct FileNames {
+    pub(crate) package: String,
     /// Bound name → path, for imports of one name.
-    singles: HashMap<String, String>,
-    /// Every import path: a star import is recorded as its package.
-    paths: Vec<String>,
+    pub(crate) singles: HashMap<String, String>,
+    /// The packages and classes imported with `*`.
+    pub(crate) paths: Vec<String>,
 }
 
 /// What the files of a tree declare and import, by path: enough to say
@@ -56,18 +60,24 @@ struct FileNames {
 #[derive(Debug, Default)]
 pub(crate) struct KotlinNames {
     /// Class path → (declaring file, bases as written), one per copy.
-    classes: HashMap<String, Vec<(FileId, Vec<String>)>>,
+    pub(crate) classes: HashMap<String, Vec<(FileId, Vec<String>)>>,
     /// Class path → its properties and constructor parameters: a value of
     /// a function type is called like a function.
     values: HashMap<String, HashSet<String>>,
     /// Class path → its type parameters.
-    type_params: HashMap<String, Vec<String>>,
+    pub(crate) type_params: HashMap<String, Vec<String>>,
     /// `typealias` path → (declaring file, the aliased type's name).
-    aliases: HashMap<String, (FileId, String)>,
+    pub(crate) aliases: HashMap<String, (FileId, String)>,
+    /// The paths of named companion objects.
+    pub(crate) companions: HashSet<String>,
     /// The supertypes a definition's own record names when they are not
     /// its class's: a member of an object expression.
-    expression_bases: HashMap<(FileId, u32), Vec<String>>,
-    files: HashMap<FileId, FileNames>,
+    pub(crate) expression_bases: HashMap<(FileId, u32), Vec<String>>,
+    pub(crate) files: HashMap<FileId, FileNames>,
+    /// The functions of companion objects, by where they start.
+    companion_members: HashSet<(FileId, u32)>,
+    /// The packages of the tree, whatever language declares them.
+    packages: HashSet<String>,
 }
 
 /// [`KotlinNames`] with the graph's callables.
@@ -78,6 +88,11 @@ pub(crate) struct KotlinScopes {
     members: HashMap<String, HashMap<String, Vec<CallableId>>>,
     /// Names some class of the tree declares as a member.
     member_names: HashSet<String>,
+    /// Extensions declared in a class body: called on what they extend, not
+    /// on the class.
+    extensions: HashSet<CallableId>,
+    /// The functions of companion objects.
+    companion: HashSet<CallableId>,
     /// The `inner` classes, whose bodies see the outer instance.
     inner: HashSet<String>,
 }
@@ -92,14 +107,24 @@ fn bare(ty: &str) -> &str {
 
 impl KotlinNames {
     /// Empty when the tree holds no Kotlin.
-    fn build(facts: &[FileFacts]) -> Self {
+    pub(crate) fn build(facts: &[FileFacts]) -> Self {
         let mut s = Self::default();
         if !facts.iter().any(|f| f.language == "kotlin") {
             return s;
         }
         for f in facts {
+            s.packages.extend(f.packages.iter().cloned());
             if !matches!(f.language.as_str(), "kotlin" | "java") {
                 continue;
+            }
+            // `Outer.Named` is `Outer`, whose members a companion's are.
+            if let Some(k) = &f.kotlin {
+                s.companion_members
+                    .extend(k.companion_members.iter().map(|&at| (f.file, at)));
+            }
+            for (path, class) in f.kotlin.iter().flat_map(|k| &k.companions) {
+                s.companions.insert(path.clone());
+                s.aliases.insert(path.clone(), (f.file, class.clone()));
             }
             let package = f.packages.first().cloned().unwrap_or_default();
             for c in &f.classes {
@@ -138,15 +163,15 @@ impl KotlinNames {
                         );
                     }
                 }
-                let spans = crate::spans::SpanIndex::build(&f.definitions);
-                for l in &f.locals {
-                    if let Some(d) = spans.enclosing(&f.definitions, l.decl_byte)
-                        && f.definitions[d].variant == cgg_core::DefVariant::Constructor
-                    {
+                // By the class the declaration is written in: what encloses it
+                // may be an `object`'s initializer, or, where the object runs
+                // nothing, the class around the object.
+                for v in f.kotlin.iter().flat_map(|k| &k.values) {
+                    if matches!(v.kind, KtValueKind::Property | KtValueKind::CtorParam) {
                         s.values
-                            .entry(f.definitions[d].qualified_name.clone())
+                            .entry(v.owner.clone())
                             .or_default()
-                            .insert(l.name.clone());
+                            .insert(v.name.clone());
                     }
                 }
             }
@@ -163,7 +188,10 @@ impl KotlinNames {
                     i.alias.trim()
                 };
                 names.singles.insert(bound.to_string(), path.clone());
-                names.paths.push(path);
+                // `import a.Outer` does not open what `Outer` nests.
+                if f.star_imports.contains(&path) {
+                    names.paths.push(path);
+                }
             }
             s.files.insert(f.file, names);
         }
@@ -178,7 +206,7 @@ impl KotlinNames {
 
     /// The type `written` names inside class `around` (its path, or empty)
     /// of `file`, with aliases followed.
-    fn named(&self, file: FileId, around: &str, written: &str) -> Named {
+    pub(crate) fn named(&self, file: FileId, around: &str, written: &str) -> Named {
         let (mut file, mut around, mut ty) =
             (file, around.to_string(), bare(written).to_string());
         for _ in 0..4 {
@@ -193,10 +221,12 @@ impl KotlinNames {
                         .files
                         .get(&file)
                         .is_some_and(|n| n.singles.contains_key(&ty));
-                    return if !shadowed && cgg_core::stdlib::kotlin_default_type(&ty) {
-                        Named::Std(ty)
-                    } else {
-                        Named::Unknown
+                    if !shadowed && cgg_core::stdlib::kotlin_default_type(&ty) {
+                        return Named::Std(ty);
+                    }
+                    return match self.outside_path(file, &ty) {
+                        Some(p) => Named::Outside(p),
+                        None => Named::Unknown,
                     };
                 }
             }
@@ -204,8 +234,31 @@ impl KotlinNames {
         Named::Unknown
     }
 
+    /// The path `name` is imported from or written with, when no package
+    /// of the tree is on it: a name of a package the tree does declare may
+    /// be generated, or in a file that did not parse.
+    pub(crate) fn outside_path(&self, file: FileId, name: &str) -> Option<String> {
+        let (head, rest) = name.split_once('.').map_or((name, ""), |(h, r)| (h, r));
+        let path = match self.files.get(&file)?.singles.get(head) {
+            Some(p) if rest.is_empty() => p.clone(),
+            Some(p) => format!("{p}.{rest}"),
+            None if !rest.is_empty() && head.starts_with(char::is_lowercase) => {
+                name.to_string()
+            }
+            None => return None,
+        };
+        let mut up = path.as_str();
+        while let Some((p, _)) = up.rsplit_once('.') {
+            if self.packages.contains(p) {
+                return None;
+            }
+            up = p;
+        }
+        path.contains('.').then_some(path)
+    }
+
     /// The path of the class or alias `ty` names.
-    fn path_of(&self, file: FileId, around: &str, ty: &str) -> Option<String> {
+    pub(crate) fn path_of(&self, file: FileId, around: &str, ty: &str) -> Option<String> {
         if ty.is_empty() {
             return None;
         }
@@ -248,7 +301,7 @@ impl KotlinNames {
             .find(known)
     }
 
-    fn class_above<'a>(&self, path: &'a str) -> Option<&'a str> {
+    pub(crate) fn class_above<'a>(&self, path: &'a str) -> Option<&'a str> {
         let mut cur = path;
         while let Some((p, _)) = cur.rsplit_once('.') {
             if self.classes.contains_key(p) {
@@ -301,6 +354,17 @@ impl KotlinScopes {
             {
                 continue;
             }
+            if s.names.companion_members.contains(&(c.file, c.start_byte)) {
+                s.companion.insert(c.id);
+            }
+            if c.language == "kotlin"
+                && crate::cross_file::is_kotlin_extension(
+                    &c.signature_hint,
+                    &c.simple_name,
+                )
+            {
+                s.extensions.insert(c.id);
+            }
             if s.names.classes.contains_key(owner) {
                 s.member_names.insert(c.simple_name.clone());
                 s.members
@@ -328,9 +392,124 @@ impl KotlinScopes {
     /// The members of `name` class `class` declares or inherits, nearest
     /// first, passing over a class none of whose overloads `fits` takes.
     pub(crate) fn member(&self, class: &str, name: &str, fits: Fits<'_>) -> Reach {
+        self.member_from(vec![class.to_string()], false, name, fits)
+    }
+
+    /// The members `name` of a written receiver of class `class`, which an
+    /// extension declared in the class's body is not one of.
+    pub(crate) fn member_of(&self, class: &str, name: &str, fits: Fits<'_>) -> Reach {
+        let own = |ids: &[CallableId]| -> Vec<CallableId> {
+            let own = ids.iter().filter(|c| !self.extensions.contains(c));
+            own.copied().collect()
+        };
+        let mut reach = self.member(class, name, &|ids| {
+            let own = own(ids);
+            !own.is_empty() && fits(&own)
+        });
+        if let Reach::Declares { members, .. } = &mut reach {
+            *members = own(members);
+        }
+        reach
+    }
+
+    /// The members of `name` that `super` in `caller` reaches: its class's
+    /// supertypes'.
+    pub(crate) fn super_member(
+        &self,
+        caller: &CallableNode,
+        name: &str,
+        fits: Fits<'_>,
+    ) -> Reach {
+        // An object expression's `super` is its own supertypes.
+        let around = self.class_around(caller).unwrap_or("");
+        let expression = self
+            .names
+            .expression_bases
+            .get(&(caller.file, caller.start_byte));
+        let copies = self.names.classes.get(around);
+        let mut open = expression.is_none() && copies.is_none_or(|c| c.len() != 1);
+        let bases = match expression {
+            Some(bases) => bases,
+            None => {
+                match copies.and_then(|c| c.iter().find(|(f, _)| *f == caller.file)) {
+                    Some((_, bases)) => bases,
+                    None => return Reach::Open,
+                }
+            }
+        };
+        let mut start = Vec::new();
+        for b in bases {
+            match self.names.named(caller.file, around, b) {
+                Named::Class(p) => start.push(p),
+                Named::Std(_) => open |= is_std_name(name),
+                Named::Outside(_) | Named::Unknown => open = true,
+            }
+        }
+        // The nearest declaration is one per base here, not of the class: an
+        // interface's abstract member does not hide the class's inherited
+        // one. Two bases that have it leave which one open.
+        let mut found: Option<Reach> = None;
+        for b in start {
+            let at = self.member_from(vec![b], open, name, fits);
+            found = Some(match (found, at) {
+                (None, at) => at,
+                (
+                    Some(Reach::Declares { class, members, .. }),
+                    Reach::Declares {
+                        class: c2,
+                        members: m2,
+                        certain,
+                    },
+                ) => {
+                    let same = class == c2;
+                    let mut all = members;
+                    all.extend(m2.into_iter().filter(|_| !same));
+                    Reach::Declares {
+                        class,
+                        members: all,
+                        certain: certain && same,
+                    }
+                }
+                (
+                    Some(Reach::Declares {
+                        class,
+                        members,
+                        certain,
+                    }),
+                    other,
+                ) => Reach::Declares {
+                    class,
+                    members,
+                    certain: certain && other == Reach::Closed,
+                },
+                (
+                    Some(before),
+                    Reach::Declares {
+                        class,
+                        members,
+                        certain,
+                    },
+                ) => Reach::Declares {
+                    class,
+                    members,
+                    certain: certain && before == Reach::Closed,
+                },
+                (Some(Reach::Open), _) | (_, Reach::Open) => Reach::Open,
+                (_, Reach::Closed) => Reach::Closed,
+            });
+        }
+        found.unwrap_or(if open { Reach::Open } else { Reach::Closed })
+    }
+
+    fn member_from(
+        &self,
+        start: Vec<String>,
+        mut open: bool,
+        name: &str,
+        fits: Fits<'_>,
+    ) -> Reach {
         let mut seen: HashSet<String> = HashSet::new();
-        let mut frontier = vec![class.to_string()];
-        let mut open = false;
+        let mut frontier = start;
         let mut found: Option<(String, Vec<CallableId>)> = None;
         while !frontier.is_empty() {
             let mut next = Vec::new();
@@ -360,7 +539,7 @@ impl KotlinScopes {
                         match self.names.named(*file, &c, b) {
                             Named::Class(p) => next.push(p),
                             Named::Std(_) => open |= is_std_name(name),
-                            Named::Unknown => open = true,
+                            Named::Outside(_) | Named::Unknown => open = true,
                         }
                     }
                 }
@@ -457,6 +636,10 @@ impl KotlinScopes {
                         members,
                         certain,
                     } => {
+                        // A companion's member needs no instance.
+                        let in_scope = in_scope
+                            || !members.is_empty()
+                                && members.iter().all(|m| self.companion.contains(m));
                         return Reach::Declares {
                             class,
                             members,
@@ -467,7 +650,7 @@ impl KotlinScopes {
                     Reach::Closed => {}
                 },
                 Named::Std(_) => open |= is_std_name(name),
-                Named::Unknown => open = true,
+                Named::Outside(_) | Named::Unknown => open = true,
             }
         }
         if open { Reach::Open } else { Reach::Closed }
@@ -484,15 +667,45 @@ impl KotlinScopes {
         self.implicit(caller).into_iter().map(|(t, _)| t).collect()
     }
 
-    /// How the extension `ext` takes a value of type `ty`.
+    /// See [`KotlinNames::companion_class`].
+    pub(crate) fn companion_class(&self, path: &str) -> Option<&str> {
+        self.names.companion_class(path)
+    }
+
+    /// See [`KotlinNames::takes`].
     pub(crate) fn extension_takes(&self, ext: &CallableNode, ty: &Named) -> Takes {
-        let sig = ext.signature_hint.as_str();
-        let Some(recv) =
-            crate::intra_file::kotlin_extension_receiver_path(sig, &ext.simple_name)
+        self.names.takes(
+            &ext.signature_hint,
+            &ext.simple_name,
+            &ext.qualified_name,
+            ext.file,
+            ty,
+        )
+    }
+}
+
+impl KotlinNames {
+    /// The path of the class whose named companion object `path` is.
+    pub(crate) fn companion_class(&self, path: &str) -> Option<&str> {
+        let (_, class) = self.aliases.get(path)?;
+        self.companions.contains(path).then_some(class.as_str())
+    }
+
+    /// How the extension `name` of signature `sig` takes a value of type
+    /// `ty`.
+    pub(crate) fn takes(
+        &self,
+        sig: &str,
+        name: &str,
+        qualified_name: &str,
+        file: FileId,
+        ty: &Named,
+    ) -> Takes {
+        let Some(recv) = crate::intra_file::kotlin_extension_receiver_path(sig, name)
         else {
             return Takes::Maybe;
         };
-        let around = self.names.class_above(&ext.qualified_name).unwrap_or("");
+        let around = self.class_above(qualified_name).unwrap_or("");
         // `fun <T : Bound> T.f()` takes what is a `Bound`.
         let generic = crate::type_hints::kotlin_type_params(sig).contains(&recv);
         let recv = if generic {
@@ -507,7 +720,7 @@ impl KotlinScopes {
         if recv == "Any" {
             return Takes::Supertype;
         }
-        let want = self.names.named(ext.file, around, recv);
+        let want = self.named(file, around, recv);
         if *ty == Named::Unknown {
             return Takes::Maybe;
         }
@@ -515,32 +728,74 @@ impl KotlinScopes {
             // A type outside the tree, unless it is a type parameter of the
             // class around the extension.
             let param =
-                std::iter::successors(Some(around), |c| self.names.class_above(c)).any(
-                    |c| {
-                        self.names
-                            .type_params
-                            .get(c)
-                            .is_some_and(|p| p.iter().any(|p| p == recv))
-                    },
-                );
-            return if !param && !recv.ends_with("Serializable") && self.all_in_tree(ty) {
+                std::iter::successors(Some(around), |c| self.class_above(c)).any(|c| {
+                    self.type_params
+                        .get(c)
+                        .is_some_and(|p| p.iter().any(|p| p == recv))
+                });
+            return if !param && self.all_in_tree(ty) {
                 Takes::Never
             } else {
                 Takes::Maybe
             };
         }
-        if want == *ty {
-            return if generic {
-                Takes::Supertype
+        match self.takes_type(&want, ty) {
+            Takes::Exactly if generic => Takes::Supertype,
+            t => t,
+        }
+    }
+
+    /// How a parameter of type `want` takes a value of type `ty`, both
+    /// known.
+    pub(crate) fn takes_type(&self, want: &Named, ty: &Named) -> Takes {
+        if want == ty {
+            // Of `a.b.*` only the package is known.
+            return if matches!(ty, Named::Outside(p) if p.ends_with(".*")) {
+                Takes::Maybe
             } else {
                 Takes::Exactly
             };
         }
-        match self.derives(ty, &want) {
+        if let Named::Outside(t) = ty {
+            // Of `a.b.*` only that no class of the tree is meant is known:
+            // it may be a `String`.
+            if t.ends_with(".*") {
+                return match want {
+                    Named::Class(_) => Takes::Never,
+                    _ => Takes::Maybe,
+                };
+            }
+            // What the JDK declares derives from the JDK only.
+            let jdk = |p: &str| p.starts_with("java.") || p.starts_with("javax.");
+            if let Named::Outside(w) = want
+                && jdk(t)
+                && !jdk(w)
+                && !w.starts_with("kotlin.")
+            {
+                return Takes::Never;
+            }
+            // No type outside the tree is one the tree declares.
+            return match want {
+                Named::Class(_) => Takes::Never,
+                Named::Std(t) if cgg_core::stdlib::kotlin_value_type(t) => Takes::Never,
+                _ => Takes::Maybe,
+            };
+        }
+        if let (Named::Std(t), Named::Outside(_)) = (ty, want) {
+            return if cgg_core::stdlib::kotlin_value_type(t) {
+                Takes::Never
+            } else {
+                Takes::Maybe
+            };
+        }
+        if matches!(want, Named::Outside(p) if p.ends_with("Serializable")) {
+            return Takes::Maybe;
+        }
+        match self.derives(ty, want) {
             Some(true) => Takes::Supertype,
             None => Takes::Maybe,
             // `if (x is Sub) x.f()`: a check narrows the declared type.
-            Some(false) => match (self.derives(&want, ty), ty) {
+            Some(false) => match (self.derives(want, ty), ty) {
                 (Some(true), _) => Takes::Maybe,
                 (None, Named::Std(t)) if !cgg_core::stdlib::kotlin_value_type(t) => {
                     Takes::Maybe
@@ -557,7 +812,7 @@ impl KotlinScopes {
         let class = match ty {
             Named::Std(t) => return cgg_core::stdlib::kotlin_value_type(t),
             Named::Class(c) => c,
-            Named::Unknown => return false,
+            Named::Outside(_) | Named::Unknown => return false,
         };
         let mut seen: HashSet<String> = HashSet::new();
         let mut frontier = vec![class.clone()];
@@ -565,12 +820,12 @@ impl KotlinScopes {
             if !seen.insert(c.clone()) {
                 continue;
             }
-            for (file, bases) in self.names.classes.get(&c).into_iter().flatten() {
+            for (file, bases) in self.classes.get(&c).into_iter().flatten() {
                 for b in bases {
-                    match self.names.named(*file, &c, b) {
+                    match self.named(*file, &c, b) {
                         Named::Class(p) => frontier.push(p),
                         Named::Std(_) => {}
-                        Named::Unknown => return false,
+                        Named::Outside(_) | Named::Unknown => return false,
                     }
                 }
             }
@@ -587,7 +842,7 @@ impl KotlinScopes {
             }
             (Named::Class(c), _) => c,
             (Named::Std(_), _) => return Some(false),
-            (Named::Unknown, _) => return None,
+            (Named::Outside(_) | Named::Unknown, _) => return None,
         };
         // An `enum class` or an annotation does not write these bases.
         let mut open = matches!(want, Named::Std(w)
@@ -598,9 +853,9 @@ impl KotlinScopes {
             if !seen.insert(c.clone()) {
                 continue;
             }
-            for (file, bases) in self.names.classes.get(&c).into_iter().flatten() {
+            for (file, bases) in self.classes.get(&c).into_iter().flatten() {
                 for b in bases {
-                    let b = self.names.named(*file, &c, b);
+                    let b = self.named(*file, &c, b);
                     if b == *want {
                         return Some(true);
                     }
@@ -611,7 +866,7 @@ impl KotlinScopes {
                             Some(false) => {}
                             None => open = true,
                         },
-                        Named::Unknown => open = true,
+                        Named::Outside(_) | Named::Unknown => open = true,
                     }
                 }
             }
@@ -703,7 +958,7 @@ impl KotlinNames {
                 Named::Std(t) => {
                     others.insert(name.to_string(), t);
                 }
-                Named::Unknown => {
+                Named::Outside(_) | Named::Unknown => {
                     others.insert(name.to_string(), self.outside(*file, target));
                 }
             }
@@ -799,7 +1054,7 @@ pub fn settle_kotlin_names(
                 }
                 None => match names.named(file, "", &m.type_name) {
                     Named::Class(p) | Named::Std(p) => Some(p),
-                    Named::Unknown => {
+                    Named::Outside(_) | Named::Unknown => {
                         let path = names.outside(file, &m.type_name);
                         m.mutable = !path.contains('.');
                         Some(path)
@@ -863,7 +1118,7 @@ pub fn settle_kotlin_names(
     outside
 }
 
-fn join(package: &str, name: &str) -> String {
+pub(crate) fn join(package: &str, name: &str) -> String {
     if package.is_empty() {
         name.to_string()
     } else {
@@ -889,7 +1144,7 @@ impl KotlinNames {
                     match self.named(*file, &c, b) {
                         Named::Class(p) => todo.push(p),
                         Named::Std(_) => {}
-                        Named::Unknown => return true,
+                        Named::Outside(_) | Named::Unknown => return true,
                     }
                 }
             }

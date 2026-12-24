@@ -115,7 +115,7 @@ fn constructed_class(node: &CallableNode) -> &str {
 
 /// Whether the words before the class's name in a Kotlin class node's
 /// signature hold `word` (`abstract class Base(…)`, `interface Port`).
-fn kotlin_declared(node: &CallableNode, word: &str) -> bool {
+pub(crate) fn kotlin_declared(node: &CallableNode, word: &str) -> bool {
     node.language == "kotlin"
         && node
             .signature_hint

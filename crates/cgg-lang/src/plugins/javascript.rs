@@ -3471,6 +3471,7 @@ impl<'a> JsWalker<'a> {
                 receiver_module: None,
                 name_arg: super::registrar::name_arg_of(node, self.source),
                 slot: super::registrar::handler_slot(closure, node, self.source),
+                kotlin: None,
             });
         }
     }

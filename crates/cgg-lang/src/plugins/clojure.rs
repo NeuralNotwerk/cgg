@@ -990,6 +990,7 @@ impl<'a> ClojureWalker<'a> {
                         receiver_module: None,
                         name_arg: String::new(),
                         slot: String::new(),
+                        kotlin: None,
                     });
                 }
                 "sym_lit" => {
@@ -1034,6 +1035,7 @@ impl<'a> ClojureWalker<'a> {
                         receiver_module: None,
                         name_arg: String::new(),
                         slot: String::new(),
+                        kotlin: None,
                     });
                 }
                 "list_lit" | "anon_fn_lit" if Some(i) != binding_pos => {
@@ -1121,6 +1123,7 @@ impl<'a> ClojureWalker<'a> {
             receiver_module: None,
             name_arg: String::new(),
             slot: String::new(),
+            kotlin: None,
         });
     }
 }

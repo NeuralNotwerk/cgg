@@ -849,6 +849,7 @@ impl<'a> RubyWalker<'a> {
             receiver_module: None,
             name_arg: super::registrar::name_arg_of(node, self.source),
             slot: String::new(),
+            kotlin: None,
         });
     }
 }

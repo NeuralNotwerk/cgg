@@ -115,6 +115,7 @@ pub mod jvm_scopes;
 pub mod kivy;
 pub mod known_names;
 pub mod kotlin_core;
+pub mod kotlin_types;
 pub mod lang_bindings;
 pub mod language_modules;
 pub mod lib_api;

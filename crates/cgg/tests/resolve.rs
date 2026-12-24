@@ -5427,6 +5427,7 @@ fn kotlin_receivers_are_never_read_as_bare_calls() {
             "com.acme.model.Registry.lookup",
             "com.acme.model.Widget",
             "com.acme.model.Widget.paint",
+            "com.acme.model.Widget.paint",
         ],
         "no edge to Screen.paint / Screen.greet / the workspace runBlocking or readText"
     );
@@ -7017,11 +7018,11 @@ fn groovy_error_shapes_keep_their_class() {
 /// WS35: Kotlin declares a return type after the parameter list (`fun
 /// make(): Tool`). A bare call's declared type types the call as a
 /// receiver and a `val` assigned from it; a member of the calling class
-/// is read before a top-level function. Near misses stay untyped: an
-/// expression body with no written type, a container, a type parameter
-/// (the function's or the class's), a name an extension also carries, a
-/// call inside a scope-function lambda, an imported name, and a local
-/// with a written type keeps that type.
+/// is read before a top-level function, an expression body with no written
+/// type is its expression's, and an extension of the name needs a receiver.
+/// A type parameter (the function's or the class's) stays untyped, a
+/// container and a value from outside the tree reach neither class, and a
+/// local with a written type keeps that type.
 #[test]
 fn kotlin_declared_return_types_type_call_results() {
     let tmp = TempDir::new().unwrap();
@@ -7090,24 +7091,20 @@ fn kotlin_declared_return_types_type_call_results() {
         "app.Holder.h2",
         "app.Holder.h3",
         "app.Holder.h4",
+        "app.u4",
         "app.u7",
         "app.u10",
     ] {
         assert_eq!(to(f), other, "{f}");
     }
-    for f in ["app.u1", "app.u2", "app.u3"] {
+    for f in ["app.u1", "app.u2", "app.u3", "app.u8", "app.u9"] {
         assert_eq!(to(f), tool, "{f}");
     }
-    for f in [
-        "app.Box.b1",
-        "app.u4",
-        "app.u5",
-        "app.u6",
-        "app.u8",
-        "app.u9",
-        "other.i1",
-    ] {
+    for f in ["app.Box.b1", "app.u6"] {
         assert_eq!(to(f), both, "{f}");
+    }
+    for f in ["app.u5", "other.i1"] {
+        assert_eq!(to(f), Vec::<String>::new(), "{f}");
     }
 }
 

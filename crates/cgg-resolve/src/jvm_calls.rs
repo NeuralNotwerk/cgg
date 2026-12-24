@@ -457,6 +457,12 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                                 != Some(false)
                         })
                 });
+                // The overloads a Kotlin call's argument types rule out.
+                if let Some(k) = r.kotlin.as_deref()
+                    && hits.iter().any(|m| k.may_call(m.file, m.start_byte))
+                {
+                    hits.retain(|m| k.may_call(m.file, m.start_byte));
+                }
                 hits.sort_by_key(|m| m.id);
                 hits.dedup_by_key(|m| m.id);
                 return (!hits.is_empty()).then_some(Found {

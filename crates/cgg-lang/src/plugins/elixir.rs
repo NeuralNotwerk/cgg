@@ -973,6 +973,7 @@ impl<'a> ElixirWalker<'a> {
             receiver_module: None,
             name_arg: String::new(),
             slot: String::new(),
+            kotlin: None,
         });
     }
 
