@@ -385,6 +385,33 @@ fn add_scala_classes<'a>(
     }
 }
 
+/// The class each Scala callable is written in, by the package-qualified
+/// name the JVM knows it by (`a.b.Outer.Inner`; an object's ends in `$`).
+pub(crate) fn scala_owners(
+    graph: &Graph,
+    facts: &[FileFacts],
+) -> HashMap<CallableId, String> {
+    let mut owners = HashMap::new();
+    if facts.iter().any(|f| f.language == "scala") {
+        let by_span = callables_by_span(graph);
+        let mut classes = HashMap::new();
+        for (idx, f) in facts.iter().enumerate() {
+            add_scala_classes(&mut classes, &mut owners, idx, f, graph, &by_span);
+        }
+    }
+    owners
+}
+
+fn callables_by_span(graph: &Graph) -> HashMap<(FileId, u32, u32), CallableId> {
+    let mut by_span = HashMap::new();
+    for c in graph.callables.values() {
+        by_span
+            .entry((c.file, c.start_byte, c.end_byte))
+            .or_insert(c.id);
+    }
+    by_span
+}
+
 /// Whether a Scala method of signature `sig` takes `n` arguments when Java,
 /// Kotlin or Groovy calls it: the parameters of every list, the implicit
 /// ones and those with a default value included. `None` when that cannot be
@@ -435,12 +462,7 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
         return Vec::new();
     }
 
-    let mut by_span: HashMap<(FileId, u32, u32), CallableId> = HashMap::new();
-    for c in graph.callables.values() {
-        by_span
-            .entry((c.file, c.start_byte, c.end_byte))
-            .or_insert(c.id);
-    }
+    let by_span = callables_by_span(graph);
     let mut classes: HashMap<String, Class> = HashMap::new();
     // The class each Scala callable is written in.
     let mut scala_owners: HashMap<CallableId, String> = HashMap::new();

@@ -2428,10 +2428,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         let templates = deploy_templates(&outcome.candidates);
         let sls_manifests = serverless_plugin_manifests(&outcome.candidates);
         // `META-INF/services` and Ktor's `application.conf`.
-        let jvm_config: Vec<_> = if all_facts
-            .iter()
-            .any(|f| matches!(f.language.as_str(), "java" | "kotlin" | "groovy"))
-        {
+        let jvm_config: Vec<_> = if all_facts.iter().any(|f| {
+            matches!(f.language.as_str(), "java" | "kotlin" | "groovy" | "scala")
+        }) {
             outcome
                 .candidates
                 .par_iter()

@@ -288,13 +288,29 @@ pub(super) fn config_entries(
         .filter(|(_, v)| v.kind == cgg_lang::plugins::KOTLIN_FILE_CLASS_KIND)
         .map(|(file, v)| (file, v.name.as_str()))
         .collect();
+    let scala_owners = crate::jvm_calls::scala_owners(graph, facts);
     // What each callable may be named as.
     let mut providers: BTreeMap<String, Vec<CallableId>> = BTreeMap::new();
     let mut functions: BTreeMap<String, Vec<CallableId>> = BTreeMap::new();
     for (id, node) in &graph.callables {
         if node.synthetic
-            || !matches!(node.language.as_str(), "java" | "kotlin" | "groovy")
+            || !matches!(
+                node.language.as_str(),
+                "java" | "kotlin" | "groovy" | "scala"
+            )
         {
+            continue;
+        }
+        // Scala names carry no package. No key of `CONFIG_ENTRIES` lists a
+        // Scala function.
+        if node.language == "scala" {
+            if node.kind == CallableKind::Constructor
+                && crate::type_hints::param_list(&node.signature_hint)
+                    .is_none_or(|p| p.trim().is_empty())
+                && let Some(class) = scala_owners.get(id)
+            {
+                providers.entry(class.clone()).or_default().push(*id);
+            }
             continue;
         }
         if node.kind == CallableKind::Constructor {

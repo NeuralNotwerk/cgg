@@ -907,7 +907,7 @@ impl<'a> ScalaWalker<'a> {
         let bases = self.bases.last().cloned().unwrap_or_default();
         let mut attributes = super::attrs::collect_with_preceding(class, self.source);
         // The constructor's own, which the parsed copy leaves blank.
-        let written = &self.source[class.start_byte()..params.start_byte()];
+        let written = &self.source[class.start_byte()..=params.start_byte()];
         for (from, to) in constructor_annotations(written) {
             let own = String::from_utf8_lossy(&written[from..to]).into_owned();
             if !attributes.contains(&own) {
