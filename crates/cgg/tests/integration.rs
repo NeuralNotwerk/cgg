@@ -147,6 +147,7 @@ pub mod rust_method_locals;
 pub mod rust_names;
 pub mod rust_receiver_values;
 pub mod rust_roots;
+pub mod scala_jvm;
 pub mod scope_fixes_0192;
 pub mod scoped_imports;
 pub mod shared_state;
