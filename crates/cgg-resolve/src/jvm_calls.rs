@@ -13,20 +13,25 @@
 //! `high`: a declared type, one class of that name, one method that takes
 //! the arguments. `medium`: a guessed type, an overload set, an inherited
 //! method below a supertype the tree does not hold, or a bare name (it may
-//! belong to a closure's delegate). A Scala class is called from and
-//! inherited through, never called into: its methods carry no package in
-//! their names. One declaring the member ends the search there.
+//! belong to a closure's delegate).
+//!
+//! Scala's qualified names carry no package, so its classes are read off
+//! the type spans, which do: a method belongs to the innermost type written
+//! around it. A Scala `object O` is the class `O$`, as the compiler names
+//! it: `O.m()` reaches its members (the static forwarders), an instance of
+//! the companion class does not.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use cgg_core::graph::{CallEdge, CallableNode, Confidence, Graph, Uncertainty, Via};
 use cgg_core::ids::{CallableId, FileId, ResolverId};
-use cgg_core::{FileFacts, RefRecord, TypeSpan, Vis};
+use cgg_core::{DefVariant, FileFacts, RefRecord, TypeSpan, Vis};
 
 use crate::cross_file::enclosing_callable_id;
 
 const CALLERS: &[&str] = &["java", "kotlin", "groovy", "scala"];
+/// The languages whose qualified names carry the package.
 const CALLEES: &[&str] = &["java", "kotlin", "groovy"];
 
 /// A class of the tree, by package-qualified name.
@@ -36,7 +41,8 @@ struct Class<'a> {
     decls: Vec<(usize, Vec<&'a str>)>,
     language: &'a str,
     methods: HashMap<&'a str, Vec<&'a CallableNode>>,
-    /// The members a Scala class declares, by name.
+    /// The names a Scala class or its companion declares, fields included:
+    /// one that is no method of the class ends the search there.
     scala_members: HashSet<&'a str>,
 }
 
@@ -47,6 +53,8 @@ struct Names<'a> {
     wildcards: Vec<&'a str>,
     /// Statically imported member name -> the class it comes from.
     statics: HashMap<&'a str, &'a str>,
+    /// The classes whose every static member is imported (Java).
+    static_wildcards: Vec<&'a str>,
 }
 
 fn owner_of(qn: &str) -> Option<&str> {
@@ -109,13 +117,17 @@ impl<'a> Names<'a> {
             singles: HashMap::new(),
             wildcards: Vec::new(),
             statics: HashMap::new(),
+            static_wildcards: Vec::new(),
         };
         for i in &f.imports {
             let path = i.path.trim();
             let alias = i.alias.trim();
             let local = if alias.is_empty() { last(path) } else { alias };
             match i.kind.as_str() {
-                "from-import" if alias != "*" => {
+                "from-import" if alias == "*" => names
+                    .static_wildcards
+                    .push(path.trim_end_matches(".*")),
+                "from-import" => {
                     if let Some(owner) = owner_of(path) {
                         names.statics.insert(local, owner);
                     }
@@ -263,56 +275,139 @@ impl<'a> JvmScope<'a> {
 
 /// The Scala types a file declares, by package-qualified name.
 fn scala_types(f: &FileFacts) -> impl Iterator<Item = String> {
-    scala_spans(f).map(|(name, _)| name)
-}
-
-fn scala_spans(f: &FileFacts) -> impl Iterator<Item = (String, &TypeSpan)> {
     f.type_spans
         .iter()
-        .filter(|t| f.language == "scala" && !t.name.is_empty() && t.kind != "anon")
-        .map(|t| {
-            let name = t.name.replace("::", ".");
-            let name = if t.package.is_empty() {
-                name
-            } else {
-                format!("{}.{name}", t.package)
-            };
-            (name, t)
-        })
+        .filter(|_| f.language == "scala")
+        .filter_map(scala_name)
 }
 
-/// Adds the Scala classes and traits of `f` with their bases and the names
-/// of the members written in them (a companion object's are its class's
-/// statics). An object is no one's supertype.
+/// The package-qualified name of a Scala type; `None` for an anonymous one.
+fn scala_name(t: &TypeSpan) -> Option<String> {
+    if t.name.is_empty() || t.kind == "anon" {
+        return None;
+    }
+    let name = t.name.replace("::", ".");
+    Some(if t.package.is_empty() {
+        name
+    } else {
+        format!("{}.{name}", t.package)
+    })
+}
+
+/// Adds the Scala classes, traits and objects of `f` with their bases and
+/// methods. An object is the class `<name>$`; its name stays known beside
+/// it, for `O.m()`. `owners` receives the class each callable is written in.
 fn add_scala_classes<'a>(
     classes: &mut HashMap<String, Class<'a>>,
+    owners: &mut HashMap<CallableId, String>,
     idx: usize,
     f: &'a FileFacts,
+    graph: &'a Graph,
+    by_span: &HashMap<(FileId, u32, u32), CallableId>,
 ) {
-    let spans: Vec<(String, &TypeSpan)> = scala_spans(f).collect();
+    if f.language != "scala" {
+        return;
+    }
+    let mut spans: Vec<(&TypeSpan, Option<String>)> =
+        f.type_spans.iter().map(|t| (t, scala_name(t))).collect();
     if spans.is_empty() {
         return;
     }
-    let mut members: Vec<(u32, &str)> = f
-        .definitions
-        .iter()
-        .map(|d| (d.start_byte, d.simple_name.as_str()))
-        .collect();
-    members.sort_unstable();
-    for (name, t) in spans {
-        let c = classes.entry(name).or_default();
-        c.language = "scala";
-        if t.kind != "object" {
-            c.decls
-                .push((idx, t.bases.iter().map(String::as_str).collect()));
-        }
-        let from = members.partition_point(|(at, _)| *at < t.start_byte);
-        let inside = members[from..]
-            .iter()
-            .take_while(|(at, _)| *at < t.end_byte)
-            .map(|(_, n)| *n);
-        c.scala_members.extend(inside);
+    // Outer types first.
+    spans.sort_by_key(|(t, _)| (t.start_byte, std::cmp::Reverse(t.end_byte)));
+    let mut fields: HashMap<&str, Vec<&str>> = HashMap::new();
+    for d in &f.class_fields {
+        let of = fields.entry(d.class_qn.as_str()).or_default();
+        of.push(d.field_name.as_str());
     }
+    for (t, name) in &spans {
+        let Some(name) = name else { continue };
+        let own = fields.get(t.name.replace('.', "::").as_str());
+        let c = classes.entry(name.clone()).or_default();
+        c.language = "scala";
+        c.scala_members.extend(own.into_iter().flatten());
+        let bases = t.bases.iter().map(String::as_str).collect();
+        if t.kind == "object" {
+            let o = classes.entry(format!("{name}$")).or_default();
+            o.language = "scala";
+            o.decls.push((idx, bases));
+        } else {
+            c.decls.push((idx, bases));
+        }
+    }
+    let mut defs: Vec<&cgg_core::DefRecord> = f.definitions.iter().collect();
+    defs.sort_by_key(|d| d.start_byte);
+    let mut next = spans.iter().peekable();
+    let mut open: Vec<&(&TypeSpan, Option<String>)> = Vec::new();
+    for d in defs {
+        while let Some(s) = next.next_if(|(t, _)| t.start_byte <= d.start_byte) {
+            open.retain(|(t, _)| t.end_byte > s.0.start_byte);
+            open.push(s);
+        }
+        open.retain(|(t, _)| t.end_byte > d.start_byte);
+        // An anonymous class's members are its own.
+        let Some((t, Some(name))) = open.last().copied() else {
+            continue;
+        };
+        if d.nested_in.is_some() {
+            continue;
+        }
+        if let Some(c) = classes.get_mut(name) {
+            c.scala_members.insert(d.simple_name.as_str());
+        }
+        let Some(node) = by_span
+            .get(&(f.file, d.start_byte, d.end_byte))
+            .and_then(|id| graph.callables.get(id))
+        else {
+            continue;
+        };
+        // A case class's `apply` and `unapply` are its companion's.
+        let in_object = t.kind == "object" || d.variant == DefVariant::StaticMethod;
+        let key = if in_object {
+            format!("{name}$")
+        } else {
+            name.clone()
+        };
+        owners.insert(node.id, key.clone());
+        let c = classes.entry(key).or_default();
+        c.language = "scala";
+        if c.decls.is_empty() {
+            c.decls.push((idx, Vec::new()));
+        }
+        c.methods
+            .entry(node.simple_name.as_str())
+            .or_default()
+            .push(node);
+    }
+}
+
+/// Whether a Scala method of signature `sig` takes `n` arguments when Java,
+/// Kotlin or Groovy calls it: the parameters of every list, the implicit
+/// ones and those with a default value included. `None` when that cannot be
+/// read (a context bound adds a parameter it does not write).
+fn scala_takes(sig: &str, n: u32) -> Option<bool> {
+    let Some((open, _)) = crate::type_hints::param_list_span(sig) else {
+        // `def name: String`.
+        return (!sig.contains('(')).then_some(n == 0);
+    };
+    if let Some(b) = sig[..open].rfind('[')
+        && sig[b..open].contains(':')
+        && !sig[b..open].contains("<:")
+        && !sig[b..open].contains(">:")
+    {
+        return None;
+    }
+    let (mut count, mut variadic) = (0, false);
+    let mut rest = &sig[open..];
+    while rest.starts_with('(') {
+        let end = crate::type_hints::matching_paren(rest.as_bytes(), 0)?;
+        for p in crate::type_hints::split_params(&rest[1..end]) {
+            count += 1;
+            variadic |= p.trim_end().ends_with('*');
+        }
+        rest = rest[end + 1..].trim_start();
+    }
+    Some(n == count || (variadic && n + 1 >= count))
 }
 
 fn several_jvm_languages(facts: &[FileFacts]) -> bool {
@@ -336,11 +431,17 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
         return Vec::new();
     }
 
+    let mut by_span: HashMap<(FileId, u32, u32), CallableId> = HashMap::new();
+    for c in graph.callables.values() {
+        by_span
+            .entry((c.file, c.start_byte, c.end_byte))
+            .or_insert(c.id);
+    }
     let mut classes: HashMap<String, Class> = HashMap::new();
+    // The class each Scala callable is written in.
+    let mut scala_owners: HashMap<CallableId, String> = HashMap::new();
     for (idx, f) in facts.iter().enumerate() {
-        // Known by name alone, so that no other package's class is taken
-        // for one.
-        add_scala_classes(&mut classes, idx, f);
+        add_scala_classes(&mut classes, &mut scala_owners, idx, f, graph, &by_span);
         if !CALLEES.contains(&f.language.as_str()) {
             continue;
         }
@@ -379,12 +480,6 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
         }
     }
 
-    let mut by_span: HashMap<(FileId, u32, u32), CallableId> = HashMap::new();
-    for c in graph.callables.values() {
-        by_span
-            .entry((c.file, c.start_byte, c.end_byte))
-            .or_insert(c.id);
-    }
     // Sites already bound to a callable of the name, or of the class.
     let mut bound: HashSet<(FileId, u32, &str)> = HashSet::new();
     for e in &graph.edges {
@@ -453,8 +548,12 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                     // Groovy calls a Java private method; the others cannot.
                     (m.vis != Vis::Private || lang == "groovy")
                         && r.arity.is_none_or(|n| {
-                            crate::type_hints::accepts_arity(&m.signature_hint, n)
-                                != Some(false)
+                            let takes = if m.language == "scala" && lang != "scala" {
+                                scala_takes(&m.signature_hint, n)
+                            } else {
+                                crate::type_hints::accepts_arity(&m.signature_hint, n)
+                            };
+                            takes != Some(false)
                         })
                 });
                 // The overloads a Kotlin call's argument types rule out.
@@ -475,6 +574,19 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
         None
     };
 
+    // The method `r` names on `class` itself, not on a value of it: a Scala
+    // object's, unless the class declares the name (it then has no
+    // forwarder), else a static one the class has.
+    let find_static = |class: String, r: &RefRecord, lang: &str| {
+        let own = |c: &Class| c.methods.contains_key(r.name.as_str());
+        let object = format!("{class}$");
+        if classes.contains_key(&object) && !classes.get(&class).is_some_and(own) {
+            find(vec![object], r, lang)
+        } else {
+            find(vec![class], r, lang)
+        }
+    };
+
     let resolver = ResolverId::new("jvm-calls");
     let mut out = Vec::new();
     for (idx, f) in facts.iter().enumerate() {
@@ -486,6 +598,12 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
             .field_types
             .iter()
             .map(|t| ((t.owner.as_str(), t.field.as_str()), t.type_name.as_str()))
+            .collect();
+        // Receivers that are a value, written as its type.
+        let values: HashSet<(u32, &str)> = f
+            .written_receivers
+            .iter()
+            .map(|(at, name, _)| (*at, name.as_str()))
             .collect();
         for r in &f.references {
             let hint = r.receiver_hint.trim();
@@ -503,20 +621,31 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                 .callables
                 .get(&src)
                 .and_then(|c| owner_of(&c.qualified_name));
+            // Scala names carry no package.
+            let class = scala_owners.get(&src).map(String::as_str).or(owner);
+            let within = class.map(|c| c.trim_end_matches('$'));
+            let mut on_class = false;
             let mut call = r.clone();
             let mut sure = !r.weak_receiver_type;
             let start = if hint.is_empty() {
                 if r.dot_call || locals.shadows_bare_call(r) {
                     continue;
                 }
-                if let Some(o) = n.statics.get(r.name.as_str()) {
+                if lang == "java" && r.constructs {
+                    let Some(k) = n.class(&r.name, within, &classes) else {
+                        continue;
+                    };
+                    call.name = last(&k).to_string();
+                    vec![k]
+                } else if let Some(o) = n.statics.get(r.name.as_str()) {
                     // `import static a.B.m`: the class itself.
                     if !classes.contains_key(*o) {
                         continue;
                     }
+                    on_class = true;
                     vec![(*o).to_string()]
                 } else if let Some(k) = (lang != "java")
-                    .then(|| n.class(&r.name, owner, &classes))
+                    .then(|| n.class(&r.name, within, &classes))
                     .flatten()
                 {
                     // Kotlin and Scala construct with a bare `Tool(…)`.
@@ -525,28 +654,29 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                     }
                     call.name = last(&k).to_string();
                     vec![k]
-                } else if let Some(o) = owner {
+                } else if let Some(o) = class {
                     sure &= lang == "java";
                     vec![o.to_string()]
                 } else {
                     continue;
                 }
             } else if matches!(hint, "this" | "super") {
-                let Some(o) = owner else { continue };
+                let Some(o) = class else { continue };
                 vec![o.to_string()]
             } else if locals.shadows_receiver_head(r) && !r.typed_receiver {
                 continue;
-            } else if let Some(k) = n.class(
-                fields
-                    .get(&(
-                        owner.unwrap_or_default(),
-                        hint.strip_prefix("this.").unwrap_or(hint),
-                    ))
-                    .copied()
-                    .unwrap_or(hint),
-                owner,
-                &classes,
-            ) {
+            } else if let Some(k) = {
+                let field = fields.get(&(
+                    owner.unwrap_or_default(),
+                    hint.strip_prefix("this.").unwrap_or(hint),
+                ));
+                on_class = field.is_none()
+                    && !r.typed_receiver
+                    && !values.contains(&(r.site_byte, r.name.as_str()));
+                // `O$.MODULE$.m()`: the object as Java names it.
+                let written = hint.strip_suffix(".MODULE$").unwrap_or(hint);
+                n.class(field.copied().unwrap_or(written), within, &classes)
+            } {
                 // `new T(…)` under `import a.Tool as T`.
                 if r.name == last(type_head(hint).unwrap_or(hint))
                     || n.singles.get(r.name.as_str()) == Some(&k.as_str())
@@ -557,7 +687,25 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
             } else {
                 continue;
             };
-            let Some(found) = find(start, &call, lang) else {
+            let found = if on_class && let [k] = start.as_slice() {
+                find_static(k.clone(), &call, lang)
+            } else {
+                find(start, &call, lang)
+            };
+            // Java: a bare name no enclosing class has is a member of a
+            // class `import static a.B.*` opens.
+            let found = found.or_else(|| {
+                if !hint.is_empty() || r.constructs || lang != "java" {
+                    return None;
+                }
+                let mut of = n
+                    .static_wildcards
+                    .iter()
+                    .filter(|o| classes.contains_key(**o))
+                    .filter_map(|o| find_static((*o).to_string(), &call, lang));
+                of.next().filter(|_| of.next().is_none())
+            });
+            let Some(found) = found else {
                 continue;
             };
             let one = found.methods.len() == 1;
@@ -586,7 +734,11 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                     } else {
                         Confidence::Medium
                     },
-                    via: Via::Direct,
+                    via: if r.value_ref {
+                        Via::Reference
+                    } else {
+                        Via::Direct
+                    },
                     resolver: resolver.clone(),
                     weight: 1,
                     uncertain,
