@@ -5032,6 +5032,7 @@ pub fn resolve(
                                 &r.name,
                                 caller_qn,
                                 &by_owner_method,
+                                facts.file,
                                 cids,
                             )
                         } else {
@@ -9815,6 +9816,7 @@ fn without_own_class(
     method: &str,
     caller_qn: Option<&str>,
     by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    caller_file: FileId,
     cids: Vec<CallableId>,
 ) -> Option<Vec<CallableId>> {
     // Compare the full owner path, not the bare name. QL's explicit
@@ -9829,9 +9831,15 @@ fn without_own_class(
     if lang != "ql" {
         // Released behaviour: a bare owner name. Only QL needs the full
         // path, for `class C extends Impl::C`.
+        // A Scala class is written in one file: a namesake in another is a
+        // base (`class Writer extends streaming.Writer`).
+        let elsewhere = |c: &CallableId| {
+            let file = graph.callables.get(c).map(|n| n.file);
+            lang == "scala" && file != Some(caller_file)
+        };
         let kept: Vec<CallableId> = cids
             .into_iter()
-            .filter(|c| !mine.is_some_and(|m| m.contains(c)))
+            .filter(|c| !mine.is_some_and(|m| m.contains(c)) || elsewhere(c))
             .collect();
         return if kept.is_empty() { None } else { Some(kept) };
     }

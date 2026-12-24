@@ -1915,40 +1915,50 @@ impl<'a> LibIndex<'a> {
         around
     }
 
-    /// The types above `t` declaring `name`, nearest first, and whether
-    /// every base on the way was placed by where it is written.
-    fn scala_declaring_above(&self, t: usize, name: &str) -> (Vec<usize>, bool) {
-        let (mut out, mut sure) = (Vec::new(), true);
-        let mut seen: HashSet<usize> = HashSet::from([t]);
-        let mut todo = std::collections::VecDeque::from([t]);
-        while let Some(u) = todo.pop_front() {
-            // The last trait mixed in is looked in first.
-            for b in self.scala_types[u].bases.iter().rev() {
-                let Some((types, guessed)) = self.scala_base(u, b) else {
-                    continue;
-                };
-                sure &= !guessed && types.len() == 1;
-                for b in types {
-                    if !seen.insert(b) {
-                        continue;
-                    }
-                    if self
-                        .scala_members
-                        .get(&b)
-                        .is_some_and(|m| m.contains_key(name))
-                    {
-                        out.push(b);
-                    }
-                    todo.push_back(b);
-                }
+    /// The types `t` derives from in the order Scala looks a member up in
+    /// (its linearization, `t` first), and whether every base on the way
+    /// was placed by where it is written.
+    fn scala_line(
+        &self,
+        t: usize,
+        seen: &mut HashMap<usize, (Vec<usize>, bool)>,
+    ) -> (Vec<usize>, bool) {
+        if let Some(line) = seen.get(&t) {
+            return line.clone();
+        }
+        // A class among its own bases (a guessed one) ends there.
+        seen.insert(t, (vec![t], true));
+        let (mut line, mut sure): (Vec<usize>, bool) = (Vec::new(), true);
+        for b in self.scala_types[t].bases {
+            let Some((types, guessed)) = self.scala_base(t, b) else {
+                continue;
+            };
+            sure &= !guessed && types.len() == 1;
+            for b in types {
+                let (mut above, s) = self.scala_line(b, seen);
+                sure &= s;
+                above.retain(|x| *x != t && !line.contains(x));
+                above.append(&mut line);
+                line = above;
             }
         }
-        (out, sure)
+        line.insert(0, t);
+        seen.insert(t, (line.clone(), sure));
+        (line, sure)
+    }
+
+    /// The types above `t` declaring `name`, in [`Self::scala_line`]'s order.
+    fn scala_declaring_above(&self, t: usize, name: &str) -> (Vec<usize>, bool) {
+        let (mut line, sure) = self.scala_line(t, &mut HashMap::new());
+        line.retain(|b| {
+            let members = self.scala_members.get(b);
+            *b != t && members.is_some_and(|m| m.contains_key(name))
+        });
+        (line, sure)
     }
 
     /// Whether at most one type above the one around `site` declares
-    /// `name`: which of several an inherited call reaches is read off an
-    /// order of bases that is not followed here. A companion object is no
+    /// `name`: which of several an inherited call reaches is not claimed. A companion object is no
     /// base.
     pub(crate) fn scala_one_inherited(&self, file: FileId, site: u32, name: &str) -> bool {
         self.scala_around(file, site)
