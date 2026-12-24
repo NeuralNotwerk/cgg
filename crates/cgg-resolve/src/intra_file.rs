@@ -943,9 +943,24 @@ pub(crate) fn lexically_scoped(language: &str) -> bool {
             | "nix"
             | "starlark"
             | "r"
+            // A function declared in another is gone when that one returns;
+            // what it calls meanwhile still sees it, so one out of scope is
+            // a guess, not refused.
+            | "powershell"
             // Only its `letfn` local functions nest (WS37).
             | "clojure"
     )
+}
+
+/// Whether the PowerShell member call `r` can be a call of the method
+/// `qualified`, as far as its name goes. Every .NET value has a `ToString`,
+/// so on a receiver of unknown type that name says nothing about a class.
+pub(crate) fn powershell_member_reaches(r: &RefRecord, qualified: &str) -> bool {
+    const ANY_VALUE: &[&str] = &["ToString", "Equals", "GetHashCode", "GetType"];
+    r.typed_receiver
+        || r.receiver_hint.eq_ignore_ascii_case("this")
+        || !ANY_VALUE.iter().any(|m| r.name.eq_ignore_ascii_case(m))
+        || owner_from_qn(qualified) == Some(r.receiver_hint.as_str())
 }
 
 /// Julia: whether code of the function `caller_qn` sees the function
@@ -1767,6 +1782,17 @@ pub fn link_file_in(
             .collect();
         if php_namespaces && !rref.value_ref && !rref.receiver_hint.starts_with('$') {
             candidates.clear();
+        }
+        // PowerShell: `$x.M()` runs a method of a class, never a function,
+        // whatever `$x` is.
+        if facts.language == "powershell"
+            && !rref.value_ref
+            && (rref.dot_call || !rref.receiver_hint.is_empty())
+        {
+            candidates.retain(|(_, d)| {
+                d.variant != DefVariant::FreeFunction
+                    && powershell_member_reaches(rref, &d.qualified_name)
+            });
         }
 
         // C#: a receiver that names a type of this file means it only when

@@ -129,6 +129,7 @@ pub mod native_extraction_rustnix;
 pub mod native_misc;
 pub mod php_dispatch;
 pub mod php_scope;
+pub mod powershell_calls;
 pub mod property_edges;
 pub mod python_agent_frameworks;
 pub mod python_callables;

@@ -5508,6 +5508,28 @@ pub fn resolve(
                 } else {
                     resolved
                 };
+                // PowerShell: `$x.M()` runs a method, never a function.
+                let resolved = if lang == "powershell"
+                    && !r.value_ref
+                    && (r.dot_call || !r.receiver_hint.is_empty())
+                {
+                    resolved
+                        .map(|mut cids| {
+                            cids.retain(|c| {
+                                graph.callables.get(c).is_none_or(|n| {
+                                    n.kind != CallableKind::Function
+                                        && crate::intra_file::powershell_member_reaches(
+                                            r,
+                                            &n.qualified_name,
+                                        )
+                                })
+                            });
+                            cids
+                        })
+                        .filter(|cids| !cids.is_empty())
+                } else {
+                    resolved
+                };
                 let resolved = if r.receiver_hint.is_empty()
                     && matches!(
                         lang.as_str(),
@@ -8209,6 +8231,25 @@ fn collect_own_dir_include(
             .get(full.with_extension("psm1").as_path())
             .or_else(|| include_by_exact.get(full.join(module).as_path()))
             .or(target);
+    }
+    // One whose module file has another name says which it loads.
+    if includer.language == "powershell"
+        && let Some(manifest) = target
+        && manifest.path.extension().is_some_and(|e| e == "psd1")
+        && includer.path.extension().is_none_or(|e| e != "psd1")
+    {
+        for imp in &manifest.imports {
+            if imp.kind == cgg_lang::plugins::include_path::OWN_DIR_KIND {
+                collect_own_dir_include(
+                    &imp.path,
+                    manifest,
+                    include_by_exact,
+                    include_by_last,
+                    direct_imports,
+                    closure,
+                );
+            }
+        }
     }
     if let Some(target) = target {
         expand_include(

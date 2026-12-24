@@ -475,7 +475,7 @@ pub struct Cli {
     /// Bind calls written outside every definition (module top level:
     /// script bodies, `if __name__ == "__main__"` blocks) to a synthetic
     /// per-file `<module>` callable, so they become edges instead of
-    /// unresolved `no-enclosing-callable` sites.
+    /// only a count (`metrics.module_level_calls`).
     ///
     /// Off by default: a run without it is byte-identical to one from
     /// before the flag existed, and the dead-code analyzer's

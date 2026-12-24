@@ -4940,6 +4940,8 @@ pub(crate) const OVERLOAD_ARITY_LANGS: &[&str] = &[
     "kotlin",
     "typescript",
     "ql",
+    // A class's methods and constructors; a command passes no count.
+    "powershell",
 ];
 
 /// Whether a callable declared with signature `sig` can take `arity`
