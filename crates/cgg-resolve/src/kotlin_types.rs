@@ -819,7 +819,15 @@ impl<'a> Types<'a> {
             return Some(v.clone());
         }
         match &v.ty {
-            Named::Outside(_) => (v.plain && !c.open && self.harmless(at, &c.args))
+            Named::Outside(_) if f == "toString" && c.args.is_empty() => {
+                Val::std("String")
+            }
+            // An extension of the tree this file is not seen to import may
+            // be the callee after all.
+            Named::Outside(_) => (v.plain
+                && !c.open
+                && !self.extensions.contains_key(f)
+                && self.harmless(at, &c.args))
                 .then(|| self.part_of(v))
                 .flatten(),
             Named::Std(t) if cgg_core::stdlib::kotlin_value_type(t) => match f {
@@ -996,10 +1004,13 @@ fn dotted(e: &KtExpr) -> Option<String> {
 
 /// What was read for one reference.
 enum Found {
-    /// Its receiver is a value of a class or type visible everywhere.
+    /// Its receiver is a value of a class of the tree.
     Receiver(String),
     /// Its receiver is outside the tree.
     Outside(String),
+    /// It is an extension's bare call, on a lambda's receiver, which is
+    /// outside the tree.
+    OnOutside(String),
     /// It is a bare call no lambda around it can answer.
     Settled,
     /// A check may have narrowed its receiver.
@@ -1032,6 +1043,16 @@ pub fn settle(all_facts: &mut [FileFacts]) {
                         .push((r.site_byte, r.name.clone(), written));
                 }
                 Found::Outside(ty) => {
+                    r.kotlin.get_or_insert_default().outside = Some(ty);
+                }
+                Found::OnOutside(ty) => {
+                    let name = ty.rsplit('.').next().unwrap_or(&ty).to_string();
+                    let written = std::mem::replace(&mut r.receiver_hint, name);
+                    r.typed_receiver = true;
+                    r.implicit_receiver = false;
+                    r.dot_call = false;
+                    f.written_receivers
+                        .push((r.site_byte, r.name.clone(), written));
                     r.kotlin.get_or_insert_default().outside = Some(ty);
                 }
                 Found::Settled => r.loose_self = false,
@@ -1078,7 +1099,9 @@ impl Types<'_> {
             }
             match self.eval(at, &site.receiver).map(|v| v.ty) {
                 Some(Named::Class(c)) => out.push((i, Found::Receiver(c))),
-                Some(Named::Std(t)) => out.push((i, Found::Receiver(t))),
+                Some(Named::Std(t)) => {
+                    out.push((i, Found::Outside(format!("kotlin.{t}"))));
+                }
                 Some(Named::Outside(p)) => out.push((i, Found::Outside(p))),
                 Some(Named::Unknown) | None => {}
             }
@@ -1172,8 +1195,11 @@ impl Types<'_> {
                 LambdaReceiver::Of(v) => {
                     if !self.member_callees(at, &v, &r.name, &call).is_empty() {
                         return match v.ty {
-                            Named::Class(c) | Named::Std(c) => Some(Found::Receiver(c)),
-                            Named::Outside(p) => Some(Found::Outside(p)),
+                            Named::Class(c) => Some(Found::Receiver(c)),
+                            Named::Std(t) => {
+                                Some(Found::OnOutside(format!("kotlin.{t}")))
+                            }
+                            Named::Outside(p) => Some(Found::OnOutside(p)),
                             Named::Unknown => None,
                         };
                     }

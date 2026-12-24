@@ -46,8 +46,8 @@ pub struct KtSite {
     pub receiver: KtExpr,
     pub args: Vec<KtArg>,
     /// Set by `cgg_resolve::kotlin_types`: the receiver is a value of this
-    /// type, which the tree does not declare. `a.b.*` when only the
-    /// package it came from is known.
+    /// type, which the tree does not declare: `kotlin.List` for one every
+    /// file sees, `a.b.*` when only the package it came from is known.
     pub outside: Option<String>,
     /// A check before the call (`x is T`) may have narrowed the receiver.
     pub narrowed: bool,

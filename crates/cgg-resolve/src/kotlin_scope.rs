@@ -659,6 +659,14 @@ impl KotlinNames {
             };
         }
         if let Named::Outside(t) = ty {
+            // Of `a.b.*` only that no class of the tree is meant is known:
+            // it may be a `String`.
+            if t.ends_with(".*") {
+                return match &want {
+                    Named::Class(_) => Takes::Never,
+                    _ => Takes::Maybe,
+                };
+            }
             // What the JDK declares derives from the JDK only.
             let jdk = |p: &str| p.starts_with("java.") || p.starts_with("javax.");
             if let Named::Outside(w) = &want

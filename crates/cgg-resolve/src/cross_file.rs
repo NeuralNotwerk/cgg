@@ -9162,7 +9162,12 @@ impl KotlinExtensions {
         r: &cgg_core::RefRecord,
     ) -> Named {
         if let Some(t) = outside_type(r) {
-            return Named::Outside(t.to_string());
+            return match t.strip_prefix("kotlin.") {
+                Some(t) if cgg_core::stdlib::kotlin_default_type(t) => {
+                    Named::Std(t.to_string())
+                }
+                _ => Named::Outside(t.to_string()),
+            };
         }
         if r.kotlin.as_ref().is_some_and(|k| k.narrowed) {
             return Named::Unknown;
@@ -13686,6 +13691,41 @@ fn try_resolve_ref(
             Some(caller) => kotlin_extensions.receiver_type(caller, r),
             None => Named::Unknown,
         };
+        // One `kotlin_types` read, by its class's path.
+        if r.typed_receiver
+            && r.receiver_hint.contains('.')
+            && let Named::Class(class) = &ty
+        {
+            let fit = OverloadFit::new(lang, r.arity, signatures).labelled(&r.arg_labels);
+            if let Reach::Declares {
+                members, certain, ..
+            } = kotlin_extensions
+                .scopes
+                .member(class, &r.name, &|v| fit.any_fits(graph, v))
+            {
+                let mut set = crate::dispatch::without_kotlin_actuals(graph, members);
+                if set.iter().any(|c| fit.any_fits(graph, &[*c])) {
+                    set.retain(|c| fit.any_fits(graph, &[*c]));
+                }
+                // An override may inherit defaults its list does not show:
+                // one that takes the count as written is nearer.
+                if let Some(n) = r.arity {
+                    let takes = |c: &CallableId| {
+                        graph.callables.get(c).is_some_and(|c| {
+                            !crate::type_hints::rejects_arity(&c.signature_hint, n)
+                        })
+                    };
+                    if set.iter().any(takes) {
+                        set.retain(takes);
+                    }
+                }
+                let one = set.len() == 1 || one_method(graph, &set, fanout_cap);
+                if one || set.len() <= fanout_cap {
+                    *module_certain = certain && one && !r.weak_receiver_type;
+                    return Some(set);
+                }
+            }
+        }
         let mut declares = false;
         if ty != Named::Unknown
             && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
