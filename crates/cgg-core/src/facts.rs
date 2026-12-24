@@ -1742,10 +1742,11 @@ pub struct FileFacts {
     /// of one name. In-memory only.
     #[serde(skip)]
     pub star_imports: Vec<String>,
-    /// Rust: the calls (`site_byte`) through a variable declared with a
-    /// builtin type (`n: i32`), and that type. In-memory only.
+    /// Rust: the calls (`site_byte`, method) through a variable declared
+    /// with a builtin type (`n: i32`) or one with type arguments
+    /// (`v: Vec<u8>`), and that type whole. In-memory only.
     #[serde(skip)]
-    pub rust_builtin_receivers: Vec<(u32, String)>,
+    pub rust_declared_receivers: Vec<(u32, String, String)>,
     /// Rust: the method calls whose receiver is made of types written with
     /// another crate's path. In-memory only.
     #[serde(skip)]
@@ -2969,7 +2970,7 @@ impl FileFacts {
             inline_modules: Vec::new(),
             rust_pattern_locals: Vec::new(),
             star_imports: Vec::new(),
-            rust_builtin_receivers: Vec::new(),
+            rust_declared_receivers: Vec::new(),
             rust_outside_receivers: Vec::new(),
             rust_trait_spans: Vec::new(),
             c_macro_directives: Vec::new(),

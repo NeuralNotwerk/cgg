@@ -3621,7 +3621,7 @@ fn propagate_file_types(
     // receivers above are; a variable none of them types leaves the
     // argument's type unknown.
     let mut arg_rewrites: Vec<(usize, Option<String>)> = Vec::new();
-    let mut builtin_receivers: Vec<(u32, String)> = Vec::new();
+    let mut declared_receivers: Vec<(u32, String, String)> = Vec::new();
     if rust {
         // The type a variable is declared with, as a site sees it.
         let declared = |var: &str, site: u32| -> Option<&str> {
@@ -3679,13 +3679,18 @@ fn propagate_file_types(
                 let ty = ty.trim_start_matches('&');
                 if ty.starts_with(char::is_lowercase) && is_primitive(ty)
                     || matches!(ty, "String" | "i128" | "u128")
+                    || ty.contains(['<', '['])
                 {
-                    builtin_receivers.push((rref.site_byte, ty.to_string()));
+                    declared_receivers.push((
+                        rref.site_byte,
+                        rref.name.clone(),
+                        ty.to_string(),
+                    ));
                 }
             }
         }
     }
-    facts.rust_builtin_receivers.extend(builtin_receivers);
+    facts.rust_declared_receivers.extend(declared_receivers);
     for (i, ty) in arg_rewrites {
         facts.references[i].arg_type = ty;
     }

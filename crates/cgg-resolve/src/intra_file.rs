@@ -1709,6 +1709,7 @@ pub fn link_file_in(
         } else {
             facts.definitions.as_slice()
         };
+        let rust_file = facts.language == "rust";
         let mut candidates: Vec<(u32, &DefRecord)> = by_name
             .iter()
             .enumerate()
@@ -1723,6 +1724,10 @@ pub fn link_file_in(
             // the name it is called through.
             .filter(|(_, d)| !(ns_hidden && facts.ns_members.contains(&d.start_byte)))
             .filter(|(_, d)| !macro_body || !d.attributes.iter().any(|a| a == "macro"))
+            // Rust: `reply!(…)` runs the macro, `reply(…)` the function.
+            .filter(|(_, d)| {
+                !rust_file || d.attributes.iter().any(|a| a == "macro") == rref.macro_call
+            })
             // A Clojure `letfn` function is a candidate only inside its
             // form (WS37).
             .filter(|(_, d)| clojure_letfn_visible(facts, d, rref.site_byte))
