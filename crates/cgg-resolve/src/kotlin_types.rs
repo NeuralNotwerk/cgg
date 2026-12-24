@@ -66,8 +66,9 @@ struct Types<'a> {
     scopes: Vec<OnceLock<FileScopes>>,
     /// Class path → member name → functions, Java's included.
     members: HashMap<&'a str, HashMap<&'a str, Vec<At>>>,
-    /// Class path → property name → value.
-    properties: HashMap<&'a str, HashMap<&'a str, At>>,
+    /// Class path → property name → its declarations, one per copy of the
+    /// class.
+    properties: HashMap<&'a str, HashMap<&'a str, Vec<At>>>,
     /// Path → top-level functions, and properties.
     functions: HashMap<&'a str, Vec<At>>,
     top_values: HashMap<String, Vec<At>>,
@@ -177,7 +178,8 @@ impl<'a> Types<'a> {
                             .entry(v.owner.as_str())
                             .or_default()
                             .entry(v.name.as_str())
-                            .or_insert((fi, i));
+                            .or_default()
+                            .push((fi, i));
                     }
                     KtValueKind::TopLevel => {
                         let path = crate::kotlin_scope::join(package, &v.name);
@@ -336,7 +338,7 @@ impl<'a> Types<'a> {
                     return Some(v);
                 }
                 let v = self.eval(at, base)?;
-                self.property(&v, n, at.depth)
+                self.property(&v, n, at.file, at.depth)
             }
             KtExpr::Call(c) => self.call(at, c),
             KtExpr::OneOf(es) => {
@@ -450,9 +452,9 @@ impl<'a> Types<'a> {
         for r in self.lambda_receivers(at) {
             if let LambdaReceiver::Of(v) = r
                 && let Named::Class(c) = &v.ty
-                && let Some(p) = self.inherited(c, |c| self.properties.get(c)?.get(n))
+                && let Some(ps) = self.inherited(c, |c| self.properties.get(c)?.get(n))
             {
-                return self.value_type(*p, at.depth);
+                return self.copies_type(ps, at.file, at.depth);
             }
         }
         let extended = at.def.and_then(|_| self.this(at));
@@ -461,14 +463,14 @@ impl<'a> Types<'a> {
             ..
         }) = &extended
             && c != at.around
-            && let Some(p) = self.inherited(c, |c| self.properties.get(c)?.get(n))
+            && let Some(ps) = self.inherited(c, |c| self.properties.get(c)?.get(n))
         {
-            return self.value_type(*p, at.depth);
+            return self.copies_type(ps, at.file, at.depth);
         }
         let mut up = Some(at.around).filter(|a| !a.is_empty());
         while let Some(c) = up {
-            if let Some(p) = self.inherited(c, |c| self.properties.get(c)?.get(n)) {
-                return self.value_type(*p, at.depth);
+            if let Some(ps) = self.inherited(c, |c| self.properties.get(c)?.get(n)) {
+                return self.copies_type(ps, at.file, at.depth);
             }
             // A base outside the tree may have the property.
             if self.leaves_tree(c) {
@@ -567,11 +569,20 @@ impl<'a> Types<'a> {
         .is_some()
     }
 
-    fn property(&self, v: &Val, n: &str, depth: u32) -> Option<Val> {
+    /// The type of a property the copies of a class (one per platform)
+    /// declare as `ps`: read in one of those files, that file's.
+    fn copies_type(&self, ps: &[At], file: usize, depth: u32) -> Option<Val> {
+        let here = ps.iter().any(|p| p.0 == file);
+        self.agreed(ps.iter().filter(|p| !here || p.0 == file), |p| {
+            self.value_type(p, depth)
+        })
+    }
+
+    fn property(&self, v: &Val, n: &str, file: usize, depth: u32) -> Option<Val> {
         match &v.ty {
             Named::Class(c) => {
-                if let Some(&p) = self.inherited(c, |c| self.properties.get(c)?.get(n)) {
-                    return self.value_type(p, depth);
+                if let Some(ps) = self.inherited(c, |c| self.properties.get(c)?.get(n)) {
+                    return self.copies_type(ps, file, depth);
                 }
                 // `x.size` on a Java class is `x.getSize()`.
                 let mut cs = n.chars();
@@ -626,7 +637,17 @@ impl<'a> Types<'a> {
         let (_, e) = f.kotlin.as_ref()?.bodies.get(body)?;
         // Past the parameters, which are in scope there.
         let site = d.end_byte.saturating_sub(1);
-        self.eval(self.place(m.0, site, "", depth), e)
+        let at = self.place(m.0, site, "", depth);
+        // `fun port(n: Int) = apply { port = n }` hands back the instance.
+        if let KtExpr::Call(c) = e
+            && let KtExpr::Name(name) = &c.callee
+            && matches!(c.args.as_slice(), [a] if a.value == KtExpr::Lambda)
+            && cgg_core::stdlib::is_receiver_passthrough_method("kotlin", name)
+            && self.bare_callees(at, name, c).is_empty()
+        {
+            return self.this(at);
+        }
+        self.eval(at, e)
     }
 
     /// The functions among `ms` that can take `c`'s arguments.
@@ -1367,6 +1388,7 @@ impl Types<'_> {
                         .find_map(|c| {
                             self.inherited(c, |c| self.properties.get(c)?.get(n.as_str()))
                         })
+                        .and_then(|ps| ps.iter().find(|p| p.0 == fi).or(ps.first()))
                         .copied()
                     }
                 };

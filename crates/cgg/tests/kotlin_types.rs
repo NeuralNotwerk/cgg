@@ -400,6 +400,109 @@ class T { fun a() { val dsl = mk() ; dsl { } } }
     only(&es, "q.T.a", "invoke", &["p.Dsl.invoke high"]);
 }
 
+/// A member that cannot take the call leaves it to an extension, and a
+/// member extension leaves it to the class's own method.
+#[test]
+fn a_member_and_an_extension_of_one_name_are_told_apart() {
+    let doc = graph(
+        &[
+            (
+                "p/Stats.kt",
+                r##"package p
+class Up
+class Stats {
+  val up = Up()
+  fun update(all: String) {}
+  fun line(): String = ""
+  private fun Up.update(id: Long) {}
+}
+class Holder { val stats: Stats = Stats() }
+"##,
+            ),
+            (
+                "q/Use.kt",
+                r##"package q
+import p.Holder
+import p.Stats
+fun Stats.line(n: Long): String = ""
+fun a(s: Stats) { s.update("x") }
+fun b(h: Holder, n: Long) { h.stats.line(n) }
+fun c(h: Holder) { h.stats.line() }
+"##,
+            ),
+        ],
+        &[],
+    );
+    let es: Vec<(String, u64)> = doc["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let of = |k: &str| &doc["callables"][e[k].as_str().unwrap()];
+            (
+                format!("{} {}", of("src")["simple_name"], of("dst")["simple_name"]),
+                of("dst")["start_line"].as_u64().unwrap(),
+            )
+        })
+        .filter(|(n, _)| !n.contains("tats") && !n.contains("Up"))
+        .collect();
+    let to = |n: &str| -> Vec<u64> {
+        es.iter().filter(|(e, _)| e == n).map(|(_, l)| *l).collect()
+    };
+    assert_eq!(to("\"a\" \"update\""), [5]);
+    assert_eq!(to("\"b\" \"line\""), [4]);
+    assert_eq!(to("\"c\" \"line\""), [6]);
+}
+
+/// `= apply { }` hands back the instance, so a builder's chain is typed to
+/// its end; a class with a copy per platform is read by the site's own.
+#[test]
+fn builder_chains_and_platform_copies_are_typed() {
+    let doc = graph(
+        &[
+            (
+                "p/H.kt",
+                r##"package p
+class H internal constructor(b: Builder) {
+  class Builder(internal var client: Boolean) {
+    internal var n = 1
+    fun socket(n: Int) = apply { this.n = n }
+    fun build(): H = H(this)
+  }
+}
+"##,
+            ),
+            (
+                "q/Use.kt",
+                r##"package q
+import p.H
+fun a() { val h = H
+  .Builder(client = true)
+  .socket(1)
+  .build() }
+"##,
+            ),
+            ("c/S.kt", "package s\nexpect class S\n"),
+            (
+                "jvm/S.kt",
+                "package s\nimport java.util.zip.Inflater\n\
+                 actual class S(val z: Inflater) { fun r() { z.end() } }\n",
+            ),
+            (
+                "nat/S.kt",
+                "package s\nactual class S(val z: Z) { fun r2() { z.p.end() } }\n\
+                 class Z { val p: P = P() }\nclass P { fun end() {} }\n",
+            ),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    only(&es, "q.a", "socket", &["p.H.Builder.socket high"]);
+    only(&es, "q.a", "build", &["p.H.Builder.build high"]);
+    only(&es, "s.S.r2", "end", &["s.P.end high"]);
+    only(&es, "s.S.r", "end", &[]);
+}
+
 /// An `object`'s properties are the object's, whether or not it runs code
 /// of its own when first used (`Obj.<clinit>`): a receiver in it and
 /// outside it, and a value of a function type hiding an outer function.

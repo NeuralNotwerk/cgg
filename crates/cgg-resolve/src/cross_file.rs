@@ -5654,6 +5654,10 @@ pub fn resolve(
                             let set = graph.callables.get(c).and_then(|n| {
                                 overloads.get(&(n.file, n.qualified_name.as_str()))
                             });
+                            let c = &set.map_or(*c, |set| {
+                                kotlin_extensions
+                                    .own_overload(graph, enclosing, r, *c, set)
+                            });
                             for x in set
                                 .map(|v| v.as_slice())
                                 .unwrap_or(std::slice::from_ref(c))
@@ -9258,6 +9262,37 @@ impl KotlinExtensions {
             || self.scopes.extension_takes(c, &ty) == self.scopes.extension_takes(x, &ty)
     }
 
+    /// `c`, or a method among its overloads `set` where `c` is an extension
+    /// the receiver of `r` is not of the type of: a lookup by qualified
+    /// name keeps any one of them.
+    fn own_overload(
+        &self,
+        graph: &Graph,
+        caller: Option<CallableId>,
+        r: &cgg_core::RefRecord,
+        c: CallableId,
+        set: &[CallableId],
+    ) -> CallableId {
+        let get = |id: &CallableId| graph.callables.get(id);
+        if set.len() < 2 || r.receiver_hint.is_empty() || !self.ids.contains(&c) {
+            return c;
+        }
+        let (Some(caller), Some(ext)) = (caller.as_ref().and_then(get), get(&c)) else {
+            return c;
+        };
+        let Some(own) = set.iter().find(|x| !self.ids.contains(x)) else {
+            return c;
+        };
+        let ty = self.receiver_type(caller, r);
+        if matches!(ty, Named::Class(_))
+            && self.scopes.extension_takes(ext, &ty) == Takes::Never
+        {
+            *own
+        } else {
+            c
+        }
+    }
+
     /// How near the calling file's scopes put the extension `c`: declared
     /// around the caller or imported by name, of the package, or brought
     /// by a star import.
@@ -10999,14 +11034,39 @@ impl<'a> ClassCall<'a> {
                 .cloned()
                 .unwrap_or_default()
         };
+        // In Kotlin a member that cannot take the call leaves it to an
+        // inherited one or an extension, and an extension declared in the
+        // class's body is no member of its values.
+        let fit = OverloadFit {
+            arity: r.arity,
+            signatures: None,
+            language: lang,
+            trailing_lambda: false,
+            kotlin: None,
+        }
+        .of(r);
+        let method = |owner: &str| -> Vec<CallableId> {
+            let mut ids = of(owner, &r.name);
+            if lang == "kotlin" {
+                ids.retain(|c| {
+                    self.graph.callables.get(c).is_none_or(|n| {
+                        !is_kotlin_extension(&n.signature_hint, &n.simple_name)
+                    })
+                });
+                if !fit.any_fits(self.graph, &ids) {
+                    ids.clear();
+                }
+            }
+            ids
+        };
         let mut settled = keys.len() == 1;
         let mut found: Vec<CallableId> = Vec::new();
         for k in keys {
             if !self.construction {
-                let mut hit = of(k, &r.name);
+                let mut hit = method(k);
                 if hit.is_empty() {
                     self.links.climb(lang, k, |up, sure| {
-                        hit = of(up, &r.name);
+                        hit = method(up);
                         settled &= sure || hit.is_empty();
                         !hit.is_empty()
                     });
