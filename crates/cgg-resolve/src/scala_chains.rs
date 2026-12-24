@@ -10,10 +10,10 @@
 //! [`crate::member_types::settle_type_members`] does for a chain headed by
 //! a type.
 
-use crate::member_types::{Members, Settled};
+use crate::member_types::{Members, Settled, last_segment, owner_of};
 use cgg_core::{FileFacts, Graph, RefRecord};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The name of the calls [`open`] adds: `Members` judges the chain's members.
 pub(crate) const HEAD: &str = "<head>";
@@ -86,7 +86,9 @@ pub fn close(f: &mut FileFacts, chains: Chains) -> Vec<(usize, String)> {
     out
 }
 
-/// Type each chain's receiver by what its last member is declared to be.
+/// Type each chain's receiver by what its last member is declared to be,
+/// where that type is known to have the member called: any other (an alias,
+/// an outside type, a subclass's narrower one) leaves the call as written.
 pub fn settle(graph: &Graph, facts: &mut [FileFacts], chains: Vec<Vec<(usize, String)>>) {
     if chains.iter().all(Vec::is_empty) {
         return;
@@ -95,6 +97,12 @@ pub fn settle(graph: &Graph, facts: &mut [FileFacts], chains: Vec<Vec<(usize, St
     let none = HashMap::new();
     let typed: Vec<Vec<(usize, String)>> = {
         let members = Members::build(graph, facts, &none);
+        let jvm: HashSet<(&str, &str)> = facts
+            .iter()
+            .filter(|f| matches!(f.language.as_str(), "java" | "kotlin"))
+            .flat_map(|f| &f.definitions)
+            .filter_map(|d| Some((owner_of(d)?, d.simple_name.as_str())))
+            .collect();
         facts
             .par_iter()
             .zip(&chains)
@@ -113,10 +121,14 @@ pub fn settle(graph: &Graph, facts: &mut [FileFacts], chains: Vec<Vec<(usize, St
                             }
                             members.lib.scala_without_package(f.file, chain)?
                         };
-                        match members.settled(f, chain) {
-                            Settled::Type(ty) => Some((*i, ty)),
-                            _ => None,
-                        }
+                        let Settled::Type(ty) = members.settled(f, chain) else {
+                            return None;
+                        };
+                        let name = r.name.as_str();
+                        let known = members.member("scala", &ty, name).is_some()
+                            || jvm.contains(&(last_segment(&ty), name))
+                            || members.lib.scala_extends(f.file, &ty, name);
+                        known.then_some((*i, ty))
                     })
                     .collect()
             })

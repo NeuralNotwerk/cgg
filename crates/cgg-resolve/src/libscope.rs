@@ -1386,6 +1386,17 @@ impl<'a> LibIndex<'a> {
         Some(out)
     }
 
+    /// Whether an extension of the tree adds `member` to `ty`.
+    pub(crate) fn scala_extends(&self, file: FileId, ty: &str, member: &str) -> bool {
+        let r = RefRecord {
+            name: member.to_string(),
+            receiver_hint: ty.to_string(),
+            ..Default::default()
+        };
+        self.scala_extensions_for(file, &r)
+            .is_some_and(|on| !on.taken.is_empty())
+    }
+
     /// `chain` from its first type on, where the names before that are the
     /// type's package (`p.Config.db` is `Config.db`).
     pub(crate) fn scala_without_package<'s>(

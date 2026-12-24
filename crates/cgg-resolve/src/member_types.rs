@@ -29,7 +29,7 @@ enum MemberType {
     Unknown,
 }
 
-struct Member {
+pub(crate) struct Member {
     ty: MemberType,
     /// Declared by a function, not a field.
     function: bool,
@@ -47,12 +47,12 @@ pub(crate) struct Members<'a> {
     pub(crate) lib: crate::libscope::LibIndex<'a>,
 }
 
-fn last_segment(path: &str) -> &str {
+pub(crate) fn last_segment(path: &str) -> &str {
     path.rsplit(['.', ':']).next().unwrap_or(path)
 }
 
 /// The type `qualified_name` is a member of, by its last segment.
-fn owner_of(d: &DefRecord) -> Option<&str> {
+pub(crate) fn owner_of(d: &DefRecord) -> Option<&str> {
     let head = d.qualified_name.strip_suffix(d.simple_name.as_str())?;
     let head = head.trim_end_matches(['.', ':']);
     (!head.is_empty()).then(|| last_segment(head))
@@ -173,7 +173,7 @@ impl<'a> Members<'a> {
 
     /// The member `name` of `ty`, its own or the nearest base's. Of several
     /// types of the name, one that has the member is meant.
-    fn member<'s>(
+    pub(crate) fn member<'s>(
         &'s self,
         lang: &'s str,
         ty: &'s str,
