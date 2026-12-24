@@ -119,6 +119,7 @@ impl LanguagePlugin for RustPlugin {
             impl_generics: Vec::new(),
             trait_owners: Vec::new(),
             inline_module: None,
+            ctx: *ctx,
         };
         walker.walk(tree.root_node());
         // Post-pass: emit synthetic LocalTypes of the form
@@ -1218,6 +1219,128 @@ struct Walker<'a> {
     /// The innermost inline module being walked, as an index into
     /// [`FileFacts::inline_modules`]; `None` at the file's own level.
     inline_module: Option<usize>,
+    /// The run's extraction switches: which calls register a handler.
+    ctx: crate::ExtractCtx<'a>,
+}
+
+/// Registrar verbs maps, iterators and clients have too (`v.iter().any(…)`):
+/// through a receiver they register only on a route builder
+/// ([`on_route_builder`]).
+const ROUTER_VERBS: &[&str] = &[
+    "get",
+    "post",
+    "put",
+    "delete",
+    "patch",
+    "head",
+    "options",
+    "any",
+    "all",
+    "route",
+    "nest",
+    "service",
+    "default_service",
+    "to",
+    "goal",
+    "handle",
+];
+
+/// The closure an argument hands over: itself, or the value of a block
+/// written to clone its captures (`post({ let s = s.clone(); move || … })`).
+fn handed_closure<'t>(arg: Node<'t>) -> Option<Node<'t>> {
+    match arg.kind() {
+        "closure_expression" => Some(arg),
+        "block" => arg
+            .named_child(arg.named_child_count().checked_sub(1)? as u32)
+            .filter(|n| n.kind() == "closure_expression"),
+        _ => None,
+    }
+}
+
+/// Whether some rule entering handlers through `verb` has its crate named
+/// in the file (`use axum::…`, `tide::new()`). Closures are minted only
+/// there: elsewhere the verb is another library's. A rule that shows no
+/// entry nodes (Bevy's systems) mints none, because that would only move
+/// the closure's calls off the function that writes it.
+fn registers_in_file(verb: &str, source: &[u8]) -> bool {
+    let text = std::str::from_utf8(source).unwrap_or("");
+    cgg_core::frameworks::rules::SPECS
+        .iter()
+        .filter(|r| r.language == "rust" && r.node && r.registrars.contains(&verb))
+        .flat_map(|r| r.detect)
+        .any(|krate| {
+            text.match_indices(krate).any(|(at, _)| {
+                text[at + krate.len()..].starts_with("::")
+                    && !text[..at]
+                        .ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == ':')
+            })
+        })
+}
+
+/// Whether a method callee (`x.get`) is chained on a call that builds a
+/// route: a path builder (`app.at("/x")`, `web::resource("/x")`) or a
+/// route verb that is itself bare, a path or so chained
+/// (`get(list).post`, `web::get().to`).
+fn on_route_builder(callee: Node, source: &[u8]) -> bool {
+    let mut callee = callee;
+    loop {
+        let Some(call) = callee
+            .child_by_field_name("value")
+            .filter(|v| v.kind() == "call_expression")
+        else {
+            return false;
+        };
+        let Some(inner) = call.child_by_field_name("function") else {
+            return false;
+        };
+        let name = inner
+            .child_by_field_name(if inner.kind() == "field_expression" {
+                "field"
+            } else {
+                "name"
+            })
+            .unwrap_or(inner)
+            .utf8_text(source)
+            .unwrap_or("");
+        if super::registrar::PATH_BUILDER_VERBS.contains(&name) {
+            return true;
+        }
+        if !ROUTER_VERBS.contains(&name) {
+            return false;
+        }
+        if inner.kind() != "field_expression" {
+            return true;
+        }
+        callee = inner;
+    }
+}
+
+/// A callee as written, less the arguments of the calls it is chained on
+/// (`app.at("/x").get(|r| …).put` is `app.at().get().put`): a chain of
+/// closures is no name.
+fn compact_callee(callee: Node, source: &[u8]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    let mut cur = callee;
+    loop {
+        if cur.kind() == "call_expression" {
+            let Some(f) = cur.child_by_field_name("function") else {
+                break;
+            };
+            names.push("()");
+            cur = f;
+        } else if cur.kind() == "field_expression"
+            && let Some(value) = cur.child_by_field_name("value")
+            && let Some(field) = cur.child_by_field_name("field")
+        {
+            names.push(field.utf8_text(source).unwrap_or(""));
+            names.push(".");
+            cur = value;
+        } else {
+            names.push(cur.utf8_text(source).unwrap_or(""));
+            break;
+        }
+    }
+    names.iter().rev().flat_map(|n| n.split_whitespace()).collect()
 }
 
 /// A `use` path written in the inline module `inline` (its path below the
@@ -1660,6 +1783,7 @@ impl<'a> Walker<'a> {
                     self.facts.references.push(r);
                 }
                 self.refs_from_args(node);
+                self.mint_handlers(node);
                 self.walk_children(node);
                 return;
             }
@@ -3069,27 +3193,12 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// Emit (a) a DefRecord for an anonymous closure/async-block so
-    /// calls inside its body attribute to it, and (b) a synthetic
-    /// RefRecord at the spawn call site so the graph carries an
-    /// `enclosing_fn -> closure` edge once intra-file resolution runs.
-    fn emit_spawned_closure(&mut self, node: Node, spawn_call: Node) {
-        let line = (node.start_position().row as u32) + 1;
-        // `closure_at_42` for `|args| body`, `async_at_42` for
-        // `async move { ... }`. The line number makes the simple name
-        // unique within the file, which is what intra-file resolution
-        // matches on.
-        let simple = if node.kind() == "async_block" {
-            format!("async_at_{line}")
-        } else {
-            format!("closure_at_{line}")
-        };
-        // Nest under the enclosing function: the Walker's scope stack
-        // tracks modules/impls/traits but not functions, so we find the
-        // smallest-byte-range function-like definition already recorded
-        // and append the closure's simple name to its qualified name.
-        // Falls back to the module-scope path when no enclosing fn is
-        // present (free-standing closures, etc.).
+    /// The qualified name of a closure minted as `simple`, nested under the
+    /// enclosing function: the Walker's scope stack tracks modules, impls
+    /// and traits but not functions, so this finds the smallest
+    /// function-like definition already recorded around it. Falls back to
+    /// the module-scope path when there is none.
+    fn closure_qualified_name(&self, node: Node, simple: &str) -> String {
         let closure_byte = node.start_byte() as u32;
         let enclosing = self
             .facts
@@ -3110,11 +3219,94 @@ impl<'a> Walker<'a> {
                     )
             })
             .min_by_key(|d| d.end_byte - d.start_byte)
-            .map(|d| d.qualified_name.clone());
-        let qn = match enclosing {
-            Some(parent_qn) => format!("{parent_qn}::{simple}"),
-            None => qualified_name(&self.scope, &simple),
+            .map(|d| d.qualified_name.as_str());
+        match enclosing {
+            Some(parent) => format!("{parent}::{simple}"),
+            None => qualified_name(&self.scope, simple),
+        }
+    }
+
+    /// A route handler written in place (`.route("/x", get(|| async { … }))`,
+    /// `app.at("/x").get(|req| async move { … })`): the framework calls it,
+    /// so it becomes a `handler_at_<line>` callable its rule enters. Every
+    /// other closure's calls stay its enclosing function's.
+    fn mint_handlers(&mut self, call: Node) {
+        if self.expanding {
+            return;
+        }
+        let Some(args) = call.child_by_field_name("arguments") else {
+            return;
         };
+        let mut cursor = args.walk();
+        let closures: Vec<Node> = args
+            .named_children(&mut cursor)
+            .filter_map(handed_closure)
+            .collect();
+        if closures.is_empty() {
+            return;
+        }
+        let Some(callee) = call.child_by_field_name("function") else {
+            return;
+        };
+        let context = compact_callee(callee, self.source);
+        let verb = super::registrar::last_segment(&context);
+        if !self.ctx.is_user_registrar(&context)
+            && !(self.ctx.is_registrar_verb(verb)
+                && registers_in_file(verb, self.source)
+                && (callee.kind() != "field_expression"
+                    || !ROUTER_VERBS.contains(&verb)
+                    || on_route_builder(callee, self.source)))
+        {
+            return;
+        }
+        let route = super::registrar::route_of(call, self.source);
+        for closure in closures {
+            let line = (closure.start_position().row as u32) + 1;
+            let simple = format!("handler_at_{line}");
+            self.facts.definitions.push(DefRecord {
+                simple_name: simple.clone(),
+                qualified_name: self.closure_qualified_name(closure, &simple),
+                variant: DefVariant::NamedClosure,
+                start_line: line,
+                end_line: (closure.end_position().row as u32) + 1,
+                start_byte: closure.start_byte() as u32,
+                end_byte: closure.end_byte() as u32,
+                signature_hint: String::new(),
+                visibility: String::new(),
+                vis: cgg_core::Vis::Private,
+                attributes: vec!["synthetic".into()],
+                test_role: (self.cfg_test > 0).then_some(cgg_core::TestRole::Support),
+                ..Default::default()
+            });
+            self.facts.references.push(RefRecord {
+                name: simple,
+                receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
+                site_line: line,
+                site_byte: closure.start_byte() as u32,
+                context: context.clone(),
+                route: route.clone(),
+                name_arg: super::registrar::name_arg_of(call, self.source),
+                ..Default::default()
+            });
+        }
+    }
+
+    /// Emit (a) a DefRecord for an anonymous closure/async-block so
+    /// calls inside its body attribute to it, and (b) a synthetic
+    /// RefRecord at the spawn call site so the graph carries an
+    /// `enclosing_fn -> closure` edge once intra-file resolution runs.
+    fn emit_spawned_closure(&mut self, node: Node, spawn_call: Node) {
+        let line = (node.start_position().row as u32) + 1;
+        // `closure_at_42` for `|args| body`, `async_at_42` for
+        // `async move { ... }`. The line number makes the simple name
+        // unique within the file, which is what intra-file resolution
+        // matches on.
+        let simple = if node.kind() == "async_block" {
+            format!("async_at_{line}")
+        } else {
+            format!("closure_at_{line}")
+        };
+        let qn = self.closure_qualified_name(node, &simple);
         let end_line = (node.end_position().row as u32) + 1;
         let start_byte = node.start_byte() as u32;
         let end_byte = node.end_byte() as u32;
@@ -3430,6 +3622,7 @@ impl<'a> Walker<'a> {
                 // An index into the file's list, which `sub` does not hold;
                 // the imports it would scope are not kept either.
                 inline_module: None,
+                ctx: self.ctx,
             };
             w.walk(tree.root_node());
             std::mem::swap(&mut sub_fields, &mut w.struct_fields);
