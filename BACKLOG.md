@@ -5,14 +5,14 @@ Each bullet says only what is left; finished items are deleted, and their
 record is `CHANGELOG.md` and the git history. When an item ships, delete
 its bullet here and describe it in `CHANGELOG.md`.
 
-The last round (0.22.1, 2026-12-23, `integrate/0221`) worked through the
-bugs of Python, JavaScript/TypeScript and Java. It closed most, narrowed the
-rest to what is written below, and added the gaps it found on the way. The
-round before it (0.22.0, `integrate/bugstomp`) did the same for every item
-then listed as P0 or P1. Bullets neither round touched rest on the audit of
-2026-12-21 against 0.20.2 (`330d1204`): code at HEAD plus a pinning test or a
-fixture run for each. "The P0 round" in a bullet means the one released in
-0.21.0.
+The last round (0.22.2, 2026-12-24, `integrate/0222`) worked through the
+bugs of C#, Go, C and C++; the one before it (0.22.1, 2026-12-23) through
+those of Python, JavaScript/TypeScript and Java. They closed most, narrowed
+the rest to what is written below, and added the gaps they found on the way.
+0.22.0 did the same for every item then listed as P0 or P1. Bullets none of
+them touched rest on the audit of 2026-12-21 against 0.20.2 (`330d1204`):
+code at HEAD plus a pinning test or a fixture run for each. "The P0 round" in
+a bullet means the one released in 0.21.0.
 Within each section the older bullets come first, most impactful first;
 the additions of the 0.22 rounds follow them.
 
@@ -59,8 +59,8 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 | Release | Languages |
 | --- | --- |
 | 0.22.1 | Python, JavaScript/TypeScript, Java (done) |
-| 0.22.2 | C#, Go, C and C++ |
-| 0.22.3 | Kotlin, Rust, PHP |
+| 0.22.2 | C#, Go, C and C++ (done) |
+| 0.22.3 | Kotlin, Rust, PHP; the nested-type receiver bug in Python and TypeScript |
 | 0.22.4 | Swift, Dart, Scala |
 | 0.22.5 | Ruby, Objective-C, PowerShell |
 | later | the other T3 and T4 languages, two or three at a time |
@@ -77,21 +77,22 @@ found; what is left of the C++ construction item is P1.
 
 #### Core resolution, T1 and T2
 
+- Python, TypeScript, Rust: An enclosing type or module passes for the
+  receiver (a wrong `high`)
 - JS/TS: A JS/TS base written as a mixin call is not read; A bare JavaScript
   call to a name never imported binds at `medium`
 - Java: Untyped Java lambda parameters
-- Go: Go locals holding a method's result are untyped; Go `type A B` over a
-  struct has no fields
-- C#: A namespace or enclosing type passes for the receiver (a wrong `high`);
-  C# accessors of ordinary classes read `medium` dead
-- C++: C++ constructions still without an edge; C++ types named in lower
-  case type nothing; C++ smart pointers from a function result have no
-  pointee
+- Go: Go values of a type parameter are untyped
+- C#: C# element reads have no edge
+- C++: C++ method results have no type; C++ constructions still without an
+  edge
 - Kotlin: A Kotlin interface is reported as a dead constructor; Kotlin
   operator uses on unnamed receivers
 
 #### Core resolution, T3 and T4
 
+- Ruby, Swift, Scala, Apex, Perl: An enclosing type or module passes for the
+  receiver (a wrong `high`)
 - Swift: Swift bare calls to another file's function get no edge; Swift
   module-qualified bases (a wrong `high`)
 - Swift, Dart, Scala: Member chains still untyped
@@ -104,9 +105,9 @@ found; what is left of the C++ construction item is P1.
 
 #### Frameworks and test runners: false dead code and missing entries
 
-- C#: NUnit `[ValueSource("name")]` providers are dead at `high`
 - Rust: Rust route closures mint no handler
-- Go: Go function literals and wrapped functions in struct fields
+- Go: Go methods called through a dependency's interface read dead
+- JS/TS: JS/TS getters read `medium` dead though read
 - PHP: Rule rows (PHP), rest; PHP constructors of classes only a container
   finds
 - Swift: Swift attributes on properties, and raw identifiers
@@ -114,7 +115,7 @@ found; what is left of the C++ construction item is P1.
 #### Wrong facts in the opt-in reports
 
 - `--externals`: Kotlin lowercase top-level imports name their own library
-- cgg-taint-trace: JavaScript flows still missed (`try` and `switch` first)
+- cgg-taint-trace: JavaScript flows still missed (`else if` first)
 - Channels: Mount prefixes not read
 
 ### P2: features, long tail, measurement
@@ -151,15 +152,32 @@ In this order:
 - **Cypress command calls leave no audit bucket entry.** A `cy.x()` the
   `cypress-command` pass links has no unresolved-audit record of the pass
   that bound it.
-- **C#: a namespace or enclosing type passes for the receiver.** In namespace
-  `p.filter`, `filter.Optimize(m)` on a lambda parameter binds the file's own
-  `Lam.Optimize` at `high`; `sel.LookAt(0)` with `Sel sel` binds the nested
-  `Sel.NullSel.LookAt`, not `Look.LookAt`. Java's fix is in `intra_file.rs`,
-  the loose owner match after `strict`. Fixture in
-  `target/scratch/r0221/backlog/java.md`.
-- **C# `this.Repo.Find()` on an inherited field** is placed by the reader's
-  usings, not the usings of the file that wrote the type (read in the code,
-  not reproduced).
+- **An enclosing type or module passes for the receiver (Python, TypeScript,
+  Ruby, Swift, Scala, Apex, Perl, Rust).** A call on a type that does not
+  declare the member binds a member of a type nested in it, at `high`: the
+  loose owner match in `intra_file.rs` (any segment of the candidate's name
+  equals the receiver). Java, Groovy, C# and C++ are fixed there
+  (`owner_only`, `same_type_prefix`); each other language needs its own check
+  of what the match is for. Fixtures, each wanting no `high` edge:
+  - Python: `class Sel:` holding `class Null:` with `def look_at(self)`;
+    `def f(s: Sel): s.look_at()`. Also `Sel.make()` with a `@staticmethod
+    make` in `Null`.
+  - TypeScript: `class Sel { x = class In { look() {} } }` and
+    `function g(s: Sel) { s.look(); }`.
+  - Ruby: `class Sel; class Null; def look; end; def self.make; end; end; end`
+    and `Sel.new.look`, `Sel.make`.
+  - Swift: `class Sel { class Null { func look() {} } }` and
+    `func f(s: Sel) { s.look() }`. Also `Sel.make()` for a static in `Null`.
+  - Scala: the same with `def look(): Unit`, and `Sel.make()` reaching
+    `object Holder { object Sel { object In { def make() } } }`.
+  - Apex: the same with `public class Null`.
+  - Perl: `package Sel::In; sub make { 1 }` and `Sel->make()`.
+  - Rust: `mod sel { impl Null { pub fn make() } }` and `sel::make()`.
+  Checked and clean: PHP, Dart, Crystal, Elixir, F#, Julia, Solidity. Go makes
+  a `medium` guess only.
+- **Scala constructor `val`s of an array type.** `class U(val hs: Array[Hub])
+  { hs.copyTo() }` binds an unrelated `Foo.copyTo` at `medium` by name; the
+  same call on a parameter is `Array.copyTo`, outside the tree.
 - **Per-file gating left (Scala, C, Ruby lib mixins).** Ruby, PHP, Dart,
   Elixir, Perl, Erlang, Haskell and C# are gated. Scala needs in-tree value
   imports (`import profile.api._` of a self-type) and package objects; C
@@ -359,9 +377,6 @@ first touch.
   its target for dead code but gives no edge, so the audit keeps the site
   (seen in Elixir and PowerShell). Elixir `use M` adds about 650 such
   records on app-plausible-phoenix.
-- **Two web frameworks in one Go file label each other's routes** (gin and
-  httprouter): each registration gets one entry per framework. JS/TS decides
-  by the receiver's constructor (`cgg_lang::js_routers`).
 - **Member chains still untyped (Swift, Dart, Scala).** A chain headed by a
   variable or a field (`a.store.log.put()`, `self.store.log.put()`) fans out
   by name: only one that starts at a type or a construction is read
@@ -474,10 +489,6 @@ unchanged.
   values followed at all (a `require` binds no name); C#/Swift/Dart
   operators on platform types (`DateTime + TimeSpan`) need those platform
   types followed first. (2026-12-18)
-- **An array of a library type reads as the type (C#).** `Hub[] hubs;
-  hubs.CopyTo(a, 0)` is `Hub.CopyTo` under `--externals`; the method is
-  `System.Array`'s. Fixed for Java and JS/TS fields and locals in
-  `externals/receivers.rs`. Kotlin, Scala, Swift and Go forms unchecked.
 - **A Python standard class name is given as the library.** With no import
   naming it, `def f(self, log: "Logger"): log.info("a")` gives library
   `Logger`, and `e: Event` gives `Event`: `is_stdlib` lists class names, and
@@ -541,21 +552,32 @@ many known vulnerabilities each one hides from the tracer.
   `DELETE`.
 - **Flask-AppBuilder `route_base` is not read**, so its `@expose` paths match
   clients only by their own segments.
-- **cgg-taint-trace: JavaScript flows still missed.** Code in a `try` block
-  or a `switch` case; an outer variable a function or a callback assigns
-  (`let r; xs.forEach(v => { r = v }); run(r)`); a class field initialiser
-  (`x = src()`); a rejected promise's value in `.catch`; a method of an
-  in-tree class named like a container's (`reg.get("k")`; `fetch` works);
-  a field set by a base class's method, or from a parameter only another
-  caller supplies; a key one function puts in a module's object and another
-  reads. `try` and `switch` come first: they are the commonest, and are
-  disclosed as `unsupported_construct` today.
+- **cgg-taint-trace: JavaScript flows still missed.** `else if` bodies, and a
+  `return`, `throw` or loop in a branch without braces, are not executed
+  (disclosed since 0.22.2); this comes first, being the commonest. The fix is
+  a few lines in `exec_if` and was measured: roughly 100 more findings,
+  but in one repository 54 of its 66 new ones are one false shape (a test that
+  reads no file reported for a file another call on the same object read), so
+  object state across recursive calls needs narrowing first. Then: an outer
+  variable a function or a callback assigns (`let r; xs.forEach(v => { r = v
+  }); run(r)`; prototyped, 94 findings in 3 repositories, 50 of them one false
+  shape: the port of a server opened with a logger); a class field initialiser
+  (`x = src()`); a rejected promise's value in `.catch`; a value a `try` body
+  assigns and then replaces, read in the handler (Python too); a method of an
+  in-tree class named like a container's (`reg.get("k")`; `fetch` works); a
+  field set by a base class's method, or from a parameter only another caller
+  supplies; a key one function puts in a module's object and another reads.
+  Smaller: `do … while` may skip its body, and the initialiser of a `for (;;)`
+  is not evaluated. Patches for the first two and the fixtures are in
+  `target/scratch/r0222/fixtures/taint-try/`.
 - **cgg-taint-trace: flows no run can take, or through opaque objects.**
   Branch conditions are ignored: a helper that adds a certificate only for
   `https` taints the plain-HTTP configuration it also returns (9 of 13 new
   findings in one repository). And an unresolved call's result carries its
   arguments: a container named after an environment variable taints its
-  logs, a query by a request's id taints the rows' count.
+  logs, and a query by a request's id taints the rows' count. Options in an
+  object literal passed to an awaited call no longer do; options passed
+  through a wrapper as a whole (`fetch(input, init)`) still do.
 - **cgg-taint-trace: one origin per source selector and place.** A label
   carries no origin, so where two reads matched by one selector meet at a
   sink only the first the analysis reached is shown (documented in the
@@ -872,6 +894,10 @@ Left for later releases:
 - **A Rust function passed by its path to another crate's caller has
   no edge.** `.for_each(cgg_resolve::js_objects::settle)` in `cgg` leaves
   `settle` an unreferenced `medium` finding (cgg on itself, 2026-12-23).
+- **JS/TS getters read `medium` dead though read.** A class `get size()`
+  whose only use is `box.size` is reported unreferenced; C# withholds the
+  like by property name since 0.22.2 (`deadcode/properties.rs`). Fixture:
+  `class Box { get size() { return 1 } }` and `console.log(new Box().size)`.
 - **A JS/TS base written as a mixin call is not read.**
   `class App extends BootMixin(RestApplication)` has no known base, so
   `app.stop()` has no edge (js-loopback: 3 true `medium` edges, found
@@ -1006,14 +1032,12 @@ Left for later releases:
 - **Serialization and MVVM rows.** Add System.Text.Json/Newtonsoft/XML hooks,
   `IRecipient<T>.Receive`, `ObservableRecipient` `OnActivated`/`OnDeactivated`,
   and `[ObservableProperty]` `On<Name>Changed`/`Changing` partial hooks.
-- **Razor `@code` blocks.** Parse `.razor` `@code` (eShop);
+- **Razor `@code` blocks.** Parse `.razor` `@code` (eShop), and give them the
+  `@using`s of `_Imports.razor`;
   `blazor-lifecycle` states the gap in its coverage text meanwhile.
 - **Serverless and messaging rows (C#).** aws-lambda, azure-functions
   Durable/middleware, masstransit, quartz listeners, hangfire filters, Godot 3
   `godot-rpc`, DNNE `Export`.
-- **`wcf` can enumerate.** Set `attributes = ["OperationContract"]`
-  (implementations reached via `inheritance_fanout` under `--dead-code`; client
-  proxies carry it too); do F# too (orleans-samples `wcf` 0 → 20).
 - **APPS claims (C#).** Real apps for `wcf`, `azure-functions`,
   `blazor-jsinterop`, `dotnet-ffi-export`, `godot-rpc`, `aws-lambda`, UI rules,
   `gcp-functions`; move serialization/benchmark/xunit-data claims to apps.
@@ -1040,40 +1064,28 @@ Left for later releases:
   `[Function]` collides with Azure Functions.
 - **EF fluent chains and untyped lambdas (externals).** Attribute C# EF fluent
   chains and untyped lambda parameters under `--externals`.
-- **C# accessors of ordinary classes read `medium` dead.** Property reads
-  are not recorded in the default graph, so an accessor nobody calls and one
-  read everywhere look alike (about 17,000 findings in one ABP repository).
-- **NUnit `[ValueSource("name")]` providers are dead at `high`.** The
-  attribute sits on a parameter and names the member by string; other
-  sources (`TestCaseSource`, `TestFixtureSource`) are read.
+- **C# property uses in `.razor` and XAML markup are not read.** An accessor
+  used only there (`@Total` in a component, `{Binding Total}`), or only by
+  a tag helper string (`asp-for="Input.Email"`), stays a `medium` dead
+  finding; `deadcode/properties.rs` sees C# files and Razor views only.
 - **C# type arity is ignored.** `T` and `T<U>` of one namespace are one
-  name; a call on either binds both, at `medium`.
-- **C# inherited bare calls ignore a `using` inside a namespace body.**
-  `class_scope.rs` reads the file's `using`s without their scope: the base
-  stays unresolved and the call gets no edge (no wrong edge).
-- **C# `new C(1)` in the caller's own namespace is `medium`** when the
-  caller's namespace declares `C` in another file and a `using` namespace
-  has a `C` too. `cs_types` keeps the other class because it may differ in
-  generic arity.
-- **C# bases of an outside namespace.** A simple base name with only a
-  `using` of an outside namespace is unknown, not outside.
-  `frameworks::outside_overrides` still reads C# bases by bare name.
-- **A C# attribute inside `#if`/`#else` is not recorded.**
-  `[UnmanagedCallersOnly]` under `#if … #else … #endif` neither roots nor
-  caps the method (six in the .NET interop samples).
-- **NuGet-provided usings (C#).** `<Using>` items a package's own props
-  bring are read for Orleans and MAUI only (`PACKAGE_USINGS`); MSTest's,
-  TUnit's and Aspire's AppHost SDK are not, nor are those that arrive
-  through a `ProjectReference`. A `_Imports.razor`/`_ViewImports.cshtml`
-  `@using` does not reach the views below it.
+  name; a call on either binds both, at `medium` (never `high`). Rare: 675
+  of 241,952 call sites with an edge over 18 repositories, 536 of them in
+  one, where `class Part : ContentPart<R>` inherits `Store` and `Retrieve`
+  overloads from both `ContentPart<R>` and `ContentPart`, so arity alone
+  would not pick. A fix needs the arity in the path keys of
+  `cs_types::Type`, in every written type that loses its `<…>` (fields,
+  constructions, `out`/`foreach` types) and in the qualified names.
+  `FileFacts::generic_types` already says which types have parameters.
+- **C# element reads have no edge.** `Foo[] xs; xs[0].Run()` reaches nothing.
+  Not a regression of the array fix.
 
 ### Go
 
-- **Go function literals and wrapped functions in struct fields.**
-  `RunE: func(…) {…}` stays part of the enclosing function and
-  `RunE: wrap(run)` is not entered; most Cobra commands are written the
-  first way. A command's entry could also carry its `Use` string as the
-  route.
+- **Go handlers built by a call in a struct field.** `RunE: newRun(opts)`,
+  where `newRun` returns the handler, enters nothing (`handler_factories`
+  reads such a factory for registrar calls only). A command's entry could
+  also carry its `Use` string as the route.
 - **iris and machinery can enumerate.** iris verbs/`Party`/`Done`/`OnErrorCode`
   (app-kubepi-iris: 199); machinery `RegisterTask`/`RegisterPeriodicTask` with
   `literal_value` descent; Buffalo `Resource` later.
@@ -1097,21 +1109,17 @@ Left for later releases:
   telebot, Dapr, Cadence.
 - **Small Go tool APIs.** Add rows for anthropic-sdk-go toolrunner,
   trpc-agent-go, mcp-golang, go-mcp, openai-agents-go and langgraphgo.
-- **Go locals holding a method's result are untyped.**
-  `x := s.c.Copy(); x.M()` still fans out, as do a chained call's result,
-  elements (`s.items[i].M()`, `range s.items`) and fields of an anonymous
-  struct.
-- **Go `type A B` over a struct has no fields.** Only structs and aliases
-  are indexed, so `a.field.M()` on such an `A` stays by name.
-- **Go inline closures with a leading method string keep the method as their
-  route.** `r.Method("GET", "/x", func…)` is keyed `"GET"`, while the same
-  call with a named handler is keyed `"/x"` (`registrar::route_string_of`
-  against `is_registration_shape`).
-- **Go route groups on one line.** `r.GET("/a", ha); g := r.Group("/v1")`
-  written on one source line gives `/a` the `/v1` prefix: group prefixes are
-  tied to lines, not positions.
-- **robfig/cron: a custom schedule's `Next`.** `c.Schedule(Sch{}, J{})`
-  enters `J.Run`, but `Sch.Next`, which cron calls, reads dead.
+- **Go values of a type parameter are untyped.** With
+  `type cache[T any] struct{ v []T }` and `func (c *cache[T]) get() T`,
+  `func f(c *cache[*Item]) { c.get().Ping() }` still fans out by name:
+  `go_fields` leaves a type parameter unknown and does not substitute the
+  type arguments (`GoType::Inst` drops them).
+- **Go methods called through a dependency's interface read dead.** With
+  `svc.Run(&program{})`, `program.Start` has no caller cgg can see, and
+  what only it reaches is a `medium` dead finding (nsq
+  `apps/nsqlookupd/main.go`; crossplane's kong `Run` methods; `String`,
+  `Write` and `Fd` for the standard library's interfaces). Until 0.22.2 a
+  call of the same name on an untyped receiver often hid this.
 
 ### Rust
 
@@ -1385,28 +1393,19 @@ Left for later releases:
 
 ### C++
 
-- **`internal::` namespace functions** are not checked for visibility.
-- **Macro-made free-function callers** (`TEST_F` bodies) are not judged
-  for member scope.
 - **libcxx → libcxxabi `std::terminate` lost.** Component scoping (0.17.1)
   refuses the by-name binding between the two separately licensed libraries
   (0.17.1 A/B); decide whether to recognise the pair or accept the loss.
-- **`GENERATED_BODY()` recorded as an attribute.** `AMy::Fire` carries
-  `GENERATED_BODY()` as an attribute; only `UFUNCTION`/`UPROPERTY` should.
-- **C++ namespaces a macro opens.** Recognise macros that open or close a
-  namespace (`FMT_BEGIN_NAMESPACE`, libcxx's `_LIBCPP_BEGIN_NAMESPACE_STD`,
-  nlohmann's `*_NAMESPACE_BEGIN/END`). They are missing from the paths, so a
-  call between two such scopes finds its function in no scope around it and
-  is `medium` (75 edges in spdlog), and 337 names of json.hpp carry
-  `(anonymous)::`.
-- **C++ field chains.** Typed field receivers through chains (`a.b.c()`,
-  `p->a.b.c()`) resolve, but no test pins more than one level
-  (`field_receivers.rs`, `type_hints.rs` cover one).
-- **C++ constructions still without an edge.** Arrays, `while (T y{…})`,
-  implicit and inherited constructors, and class members. A copy or move
-  constructor stays among the candidates of a one-argument construction, so
-  those are `medium`.
-- **doctest `TEST_CASE_CLASS`** is not entered.
+- **C++ classes behind contested aliases.** A type alias that two `#if`
+  branches write differently (`memory_buf_t` in spdlog) types nothing.
+- **C++ constructions still without an edge.** Implicit constructors (there
+  is no node to point at), a class's members constructed by its own
+  constructor, `T x = 3;` and `return {5};`. A copy or move constructor
+  stays among the candidates of a one-argument construction, so those are
+  `medium`.
+- **doctest `TEST_CASE_CLASS`** is not entered. It stands in a class body,
+  where the grammar reads `MACRO("name") {…}` as no function, so the body's
+  calls have no caller. No corpus repository uses it.
 - **Unreal Engine.** Lifecycle row for `BeginPlay`, `Tick`, `OnRep_*` and
   `UFUNCTION` members (Bomber).
 - **Class-naming registrars.** New matcher where a macro names a class whose
@@ -1426,64 +1425,58 @@ Left for later releases:
   lambdas.
 - **cpp-mcp and gopher-mcp.** Add one entries-only C++ row covering
   `server->registerTool(t, lambda)` for both (`mcp_server.h`).
-- **C++ types named in lower case type nothing.**
-  `details::backtracer tracer_;` leaves the receiver untyped, so its calls
-  stay by-name guesses (`nominal_type` wants a capital). A declaration
-  misread around `LIB_NAMESPACE_BEGIN namespace n {` gives its fields that
-  macro as type.
-- **C++ bases and members matched by bare name.** A free function's bare
-  call with only one member to choose from still binds it (`out-of-scope`,
-  `medium`), and a base that is a template parameter sharing an in-tree
-  class's name counts as that class. A base named through a namespace alias
-  or a template parameter (`Traits::Base`) is not placed.
-- **C++ smart pointers from a function result have no pointee.** With
-  `SharedPtr<T> made();`, `auto p = made(); p->f()` stays a by-name guess;
-  the declared return type names `T`.
-- **C++ `auto x = this->d` is not read as a copy** of the field, so `x.m()`
-  fans out by name.
-- **A C++ lambda init-capture has no type.** `[n = Name(n)] { n.str(); }`
-  leaves `n` untyped and drops the call.
+- **C++ classes the grammar cannot read.** A class with a parse error in it
+  files its methods as free functions, so a typed receiver does not find them:
+  `connection->setALPNProtos()` in pdns had a `medium` edge by name and now has
+  none (2 calls).
+- **C++ free functions bind the only member of a name.** A free function's
+  bare call with one member to choose from still binds it (`out-of-scope`,
+  `medium`). Refusing it loses true edges: a parse error files methods as
+  free functions. A base named through a class (`Traits::Base`) is not
+  placed.
+- **A C++ template parameter named like a class.** With `struct T` in the
+  tree, `template<class T> void call(T t) { t.run(); }` binds `T::run` at
+  `high` (bases are already exempt).
+- **C++ method results have no type.** `auto p = made(); p->f()` is typed by
+  `made`'s declared return, but `auto p = x.mk(); p->f()` and
+  `x.mk()->f()` are not: the call's receiver has to be typed first. A
+  function template called with two arguments (`cast<A, B>(x)`) is not
+  followed either.
+- **C++ `auto z = &d;`** is not read as a pointer to the field `d`.
 - **C++ alias and class of one name are contested tree-wide.** An alias in a
   header the caller never includes still makes the class's calls `medium`;
   the include closure would settle it.
 - **Two copies of a C++ class in one tree** at equal include depth give
   `medium` constructor edges to both.
-- **doctest.h's `getContextOptions()->…`** (6 sites) lost its edge when the
-  header became C++; not investigated.
-- **Criterion in C++ files.** The `criterion-c` row covers C only.
+- **Criterion in C++ files.** The `criterion-c` row covers C only. In C++
+  `Test(suite, name) {…}` is a function called `Test`, and with options
+  (`.timeout = 1`) it is no function at all. No corpus repository has one.
 
 ### C
 
-- **musl `weak_alias` is not modelled.** `weak_alias(__f, f)` defines `f`;
-  record it as an alias definition so calls to `f` reach `__f` instead of
-  binding nothing (or, before 0.17.1, a sibling libc's copy).
-- **musl header-macro edges.** About 17 musl edges through header macros are
-  still open after 0.17.1 (A/B); find whether each is a missing expansion
-  or a wrong binding.
-- **FFI-to-asm into musl `libc.S`.** The C → asm edges into musl's `libc.S`
-  are open after 0.17.1 (A/B); check the asm pass's symbol naming there.
-- **Include ranking's program-directory rule.** `nearest_include_root`
-  (`cross_file.rs`) treats any directory holding a non-header file that defines
-  `main` as a program, and for an includer in a program directory ranks a
-  header copy in another program directory below every other copy. A library
-  whose sources carry an unguarded `main` (a self-test) counts as a program,
-  so its own copy of a header can lose to one elsewhere. Only at `medium`: the
-  rule only reorders copies below the includer, and such a pick is never
-  `high`. Recognise a guarded or test-only `main` before applying it.
-- **PostgreSQL extensions.** Root C functions taking `PG_FUNCTION_ARGS` (detect
-  `fmgr.h`) and stop `PG_FUNCTION_INFO_V1(f)` parsing as a declaration
-  (pgvector: 99 of 105 SQL functions dead).
+- **An unguarded self-test `main` makes a program directory.** A library
+  file with a plain `main` that is not named as a test still makes its
+  directory a program in `nearest_include_root`, so its own header copy can
+  lose to one elsewhere, at `medium`. The source alone does not tell it
+  from a program; a build file would.
 - **Flipper Zero apps.** Read `application.fam` `entry_point="x"` or add a gated
   row (flipperzero-firmware: 137 of 161 entry points dead).
-- **eBPF and in-tree registration macros.** Record `SEC("…")` before a
-  definition as an attribute (pwru: 67), and read an ALL-CAPS macro's argument
+- **eBPF and in-tree registration macros.** `SEC("…")` is an attribute of
+  a C definition now, but no row reads it: add one (pwru: 15 plain
+  definitions; those written with `BPF_KPROBE` and the like carry their own
+  macro's text). C++ does not record it. Read an ALL-CAPS macro's argument
   as a value when its `#define` puts it in an initializer (zmk).
 - **PHP, Ruby, MicroPython extensions.** ffi rows reading
   `PHP_FE`/`ZEND_FE`/`PHP_ME`, `PHP_MINIT`/`PHP_MINFO` (phpredis),
   `rb_define_method*` (puma) and `MP_DEFINE_CONST_FUN_OBJ_*` arguments.
-- **Clang `__attribute__((overloadable))` C functions.** Bind them as one
-  arity-narrowed overload set, as in C++, instead of `ambiguous-in-file`
-  (bundled SIMD headers of one repo).
+- **Clang overloads that differ by type only.** A C call to an
+  `overloadable` set is narrowed by argument count, not argument type; a
+  set above `--fanout-cap` is unresolved (620 calls into one bundled
+  `altivec.h`). Vector types would need C expression typing.
+- **A C parameter named like a macro binds the macro's target.** With
+  `#define local helper` and `void g(void (*local)(void)) { local(); }`, the
+  call is `high` to the function `helper`; after expansion it calls the
+  parameter.
 - **APPS claims.** Claim `~c-runtime` on c-jq and c-redis; add a real CUDA app
   once `.cu`/`.cuh` are read.
 - **P3 C rows.** `DriverEntry`, SDL3 app callbacks, `GST_PLUGIN_DEFINE`,
@@ -1492,11 +1485,6 @@ Left for later releases:
   macros a build defines, so the edge stays `medium`/`preprocessor`, as does
   one to each `#if` branch's definition of a macro or function. A logging
   macro of five branches makes five edges per call.
-- **A C object-like macro alias is not followed.** With
-  `#define alias helper`, `alias()` resolves to `<external>::alias` and
-  `helper` reads dead.
-- **A macro named in another macro's body has no edge** once cgg sees it is
-  a macro (`#define micros() (GET_TIMESTAMP())`).
 
 ### Elixir
 
@@ -1651,6 +1639,13 @@ Left for later releases:
 
 ### F\#
 
+- **F# `wcf`.** The F# plugin extracts no abstract slots, so an
+  `[<OperationContract>] abstract Add : …` has no node to enter through and
+  a row would see only operations written on a class. Extract abstract
+  members first. No corpus F# file imports `System.ServiceModel`.
+  Fixture: `[<ServiceContract>] type ICalc = [<OperationContract>] abstract
+  Add : int * int -> int` with `type Calc() = interface ICalc with member
+  this.Add(a, b) = a + b`; wanted: an entry on `Calc.Add`.
 - **F# xUnit and FsCheck tests never entered.** Add `fsharp-xunit` (`Fact`,
   `Theory`, `Property`), drop `Fact`/`Theory` from `fsharp-nunit`, add
   `TestCaseSource`/`MemberData`/`ClassData` to `member_sources_for`.

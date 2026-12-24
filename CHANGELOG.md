@@ -8,6 +8,226 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.22.2] - 2026-12-24
+
+Bug fixes for C#, Go, C and C++, the second of the patch releases that take
+one group of languages at a time. Values have the types their declarations
+give them, so a call reaches the one method that runs where it used to fan
+out by name, and C and C++ macros are read for what they stand for.
+**Default graphs change in these languages, most of all in Go and C++**, and
+C++ names change inside namespaces a macro opens (see Compatibility).
+`cgg-taint-trace` follows JavaScript through `try` and `switch`.
+
+### Fixed
+
+- **C#: a namespace or an enclosing type passed for the receiver.** In
+  namespace `p.filter`, `filter.Optimize(m)` on a lambda parameter bound the
+  file's own `Lam.Optimize` at `high`, and `sel.LookAt(0)` on a `Sel` bound
+  `Sel.NullSel.LookAt`, a member of a class nested in `Sel`. The receiver's
+  own type or one it inherits now has to own the member.
+- **C++: the member of a nested class passed for the outer class's.**
+  `s.look()` on a `Sel` bound `Sel::Null::look` at `high`. It is a `medium`
+  guess now when nothing else has the name. A member of an explicit
+  specialization (`formatter<Uuid>`) takes only a receiver written with the
+  same arguments, unless the plain template declares the member too.
+- **C#: an array was read as its element.** `Foo[] xs; xs.CopyTo()` reached
+  `Foo.CopyTo`, and `Hub[] hubs; hubs.CopyTo(a, 0)` was `Hub.CopyTo` under
+  `--externals`. An array now takes the extension methods written for it
+  (`this Foo[] xs`, `this T[] xs`, `this IEnumerable<T> xs`, `this byte[] b`)
+  and no other, so `StringBuilder.Append` is no longer an extension of `T[]`.
+- **C#: an inherited field was typed by the wrong file.** `this.Repo.Find()`
+  read the type `Repo` through the `using`s of the calling file and reached
+  another `Repo` at `high`. The file that declares the field decides now, as
+  it does for an inherited property.
+- **C#: inherited members were looked up by the base's bare name.** With two
+  classes `Base` in the tree, a bare `Go()` or `this.Go()` in
+  `class Kid : Base` had no edge and `base.Go()` was `medium`. The base the
+  class's own scopes name is followed now, a `using` inside the namespace
+  body included, and the edge is `high`.
+- **C#: a base of an outside namespace was taken for the tree's class of its
+  name.** With `using Microsoft.AspNetCore.Mvc;`, `class Kid : Controller` is
+  not a `Controller` of a namespace the file does not open. An `override` of
+  such a base is the framework's hook even when an unrelated class of the
+  tree has the base's name.
+- **C#: `new C(1)` in the caller's own namespace was `medium`** when a `using`
+  namespace has a `C` too. It is `high` when `C` is declared beside the
+  calling file and neither type has type parameters.
+- **C# accessors no longer fill the dead-code report.** The default graph
+  draws no edge for a property read, so every accessor of an ordinary class
+  was a `medium` finding whether the whole tree read it or nothing did
+  (17,178 of 22,917 C# findings in one ABP repository). `--dead-code` now
+  records the property names C# files and Razor views use, by name alone. An
+  accessor one of them may run is withheld, counted in the report as
+  `property-used-by-name`, and keeps what it calls alive; `--why-live`
+  answers `used-by-name`. A `get` or `set` with a body needs a read or an
+  assignment respectively. An accessor whose property nothing names is still
+  a `medium` finding (1,008 in the same repository). The graph gains no edge.
+- **NUnit `[ValueSource("name")]` and `[ValueSource(typeof(T), "name")]`** on
+  a parameter enter the method they name. A private one was dead at `high`.
+- **C# attributes under `#if`/`#elif`/`#else`** are recorded, from every
+  branch: `[Test]`, `[Theory]` or `[UnmanagedCallersOnly]` written there
+  enters its method.
+- **C# namespaces a NuGet package opens** are known for MSTest, TUnit and the
+  Aspire AppHost, by package or project SDK, beside Orleans. MSTest's and
+  TUnit's also reach the projects that get the package through a
+  `<ProjectReference>`, so a test class whose only `using` is the package's
+  is entered. TUnit's and Aspire's change no output yet: no framework rule
+  covers them. The `@using`s of a `_ViewImports.cshtml` reach the
+  views beside and below it, up to its project.
+- **Go values have the type they were declared with.** A local holding a
+  call's result (`x := s.c.Copy(); x.M()`), a chained result, an element
+  (`s.items[i].M()`, `for _, it := range s.items`), a channel's value, a type
+  assertion or type switch case, a function literal's parameter, and a field
+  of an anonymous or function-local struct now bind `x.M()` to the one method
+  Go calls, at `high`. They used to fan out by name at `medium`, or to stay
+  unresolved. A value of a dependency's type no longer reaches an in-tree
+  method of the same name.
+- **Go `type A B` over a struct has B's fields**, and the methods those
+  promote. It still does not have B's own methods, as in Go; over an
+  interface it has them.
+- **Go closures and wrapped functions in handler fields are entered.**
+  `RunE: func(…) {…}` in a `cobra.Command` (and the other listed Cobra and
+  Echo fields, in a literal or by assignment) is an entry point named
+  `handler_at_<line>`, and `RunE: wrap(run)` enters `run`.
+- **A Go inline handler after a method string is keyed by its path.**
+  `r.MethodFunc("GET", "/x", func…)` was keyed `"GET"`.
+- **Go route groups prefix only their own routes.** A route registered
+  through another variable on the group's line, or through a variable of the
+  same name in another function, no longer takes the prefix.
+- **robfig/cron enters a custom schedule's `Next`** when the schedule is
+  handed to `Schedule`.
+- **Two web frameworks in one Go file no longer label each other's routes.**
+  A registration belongs to the framework whose type its receiver has.
+- **C++: a class named in lower case typed nothing.** `details::backtracer
+  tracer_;` left `tracer_.push()` a guess by name. A lower-case name is now
+  looked up in the classes and aliases of the tree, from the scope that wrote
+  it. Typedefs of scalars, types the tree does not declare and template
+  parameters still type nothing.
+- **C++: what a function returns had no type.** After `SharedPtr<T> made();`,
+  `auto p = made(); p->f()`, `made()->f()` and `make<T>()->f()` reach `T::f`
+  at `high`, as `std::make_unique<T>()` and its kin do. The result of a method
+  called on an object (`x.make()`) is still not followed.
+- **C++: `auto x = this->d` and lambda init-captures had no type.** `auto x =
+  this->d;`, `auto& x = d_;`, `[n = Name(n)]` and `[n = std::move(n)]` now
+  give `x` and `n` the type of their value.
+- **C++: a capitalized variable was taken for a class.** The call in
+  `Tok D; D.id()` is typed by the declaration of `D`.
+- **C++: namespaces a macro opens were missing from the names.** With
+  `#define LIB_BEGIN_NAMESPACE namespace lib {` in the tree, what stands
+  between that macro and its closing one is in `lib`. The macros are read from
+  the tree's own `#define`s; one it does not define, or that some `#if` branch
+  leaves empty, changes nothing.
+- **C++: a qualified name was not looked up from the caller's scopes.**
+  `detail::f()` inside `lib::io` is `lib::detail::f` at `high`, not a guess
+  between every `detail::f`. A name `std` has too (`utils::contains`,
+  `details::make_unique`) had no edge at all, and `using namespace a; using
+  namespace b;` did not open `a::b`.
+- **C++: constructions without an edge.** `T x[3];`, `while (T y{1})`,
+  `if (T y{1})`, `T x = {1};` and a constructor inherited with `using
+  Base::Base;` call the constructor.
+- **C++: a test body bound members of unrelated classes at `high`.** A call in
+  `TEST_F(Fixture, Case) {…}` finds the members of `Fixture` (also when that
+  is an alias), then functions; another class's member is `medium`.
+- **C++: bases matched by bare name.** A base written through a namespace
+  alias is the class it names, and one that is a template parameter no longer
+  gives `high` edges to a class that happens to have its name.
+- **C++: members of a variadic template had no class.** `v.set(1)` on a
+  `Tuple<int, long>` finds a `Tuple<Ts...>::set` defined outside the class.
+- **C++: `GENERATED_BODY()` was an attribute of the member after it.**
+- **C and C++: a macro that stands for another name hid the call.** With
+  `#define alias helper`, `alias()` was an external call and `helper` read
+  dead. It is a call of `helper` now, at that call's own confidence when the
+  tree holds one unconditional `#define` of the name, `medium` when there are
+  several or the `#define` is conditional. A function handed over by such a
+  name is followed the same way.
+- **C and C++: a macro used inside another macro had no edge.** For
+  `#define OUTER() INNER()`, the functions `INNER` calls are linked from the
+  caller of `OUTER()` at `medium`, and `INNER` from `OUTER`.
+- **C and C++: a macro of an `#include` that matches several files** was not
+  read. The file under the nearest include root is used when no better match
+  defines the macro, at `medium`.
+- **C: a function declared as an alias had no edge to its body.**
+  `__attribute__((alias("impl")))`, written out or behind a macro such as
+  `weak_alias(impl, name)`, now defines `name` with a call of `impl`. Calls
+  that ended at the header's declaration reach the definition.
+- **C: Clang's `__attribute__((overloadable))` functions** were
+  `ambiguous-in-file`, or bound whichever overload came last at `high` from
+  another file. They are one overload set, narrowed by argument count.
+- **C: PostgreSQL extension functions read dead.**
+  `PG_FUNCTION_INFO_V1(f);` was read as a declaration, and nothing called the
+  functions taking `PG_FUNCTION_ARGS`. They are entry points now
+  (`postgres-ext`), with `_PG_init`, `_PG_fini` and
+  `_PG_output_plugin_init`. In pgvector 99 of them read dead before, none
+  now.
+- **C: `SEC("xdp")` before a definition** is recorded as an attribute of the
+  function.
+- **C: header copies next to a self-test.** A library file named as a test,
+  or with a `main` under `#ifdef SELF_TEST`, no longer makes its directory a
+  program whose own headers lose to a copy elsewhere.
+- **Assembly: a linker stub list is not an implementation.** A `.S` file of
+  labels and symbol directives with no instruction or data defined a
+  function per label, and C calls were linked to it. It defines none now.
+- **cgg-taint-trace: JavaScript and TypeScript `try` and `switch` are
+  executed.** The body of a `try`, its `catch` and `finally`, and the cases of
+  a `switch` were skipped and only disclosed as `unsupported_construct`. They
+  run now: a `catch` receives what the body throws, every exit passes through
+  `finally`, and a case falls through where no `break` stops it. Files whose
+  only unsupported syntax was one of these can now report `complete: true`.
+- **cgg-taint-trace: an awaited answer is not the options it was asked with.**
+  `await api.get({ timeout })`, where `api.get` is outside the tree, no longer
+  carries `timeout` into everything read from the response. Values passed
+  directly, or in an array, still do.
+- **cgg-taint-trace: clean fields no longer taint a large object.** An object
+  with more than 48 fields put the taint of the fields past the limit on the
+  whole object, even when the others were clean.
+- **cgg-taint-trace: a Python `match` with a catch-all case** (`case _:`,
+  `case name:`) has no path past it, so a value every case replaces is clean.
+
+### Changed
+
+- **WCF services are entered** (`wcf`, C#): the methods implementing an
+  `[OperationContract]` member, or carrying the attribute themselves.
+  `ClientBase<T>` and ASMX proxies of the same interface, which send the
+  request, are not.
+- **cgg-taint-trace: a JavaScript branch without braces is disclosed** as
+  `unsupported_construct` (`if (x) return y`, `else if`). Its `return`, and
+  the body of an `else if`, are still not followed.
+
+### Performance
+
+PERFORMANCE_TBD
+
+### Compatibility
+
+- **C++ names, ids and node labels change** for what stands in a namespace a
+  macro opens: `logger::log` in spdlog is now `spdlog::logger::log`. A saved
+  graph or stored id does not match a new run there, and an anchored
+  `--filter` needs the namespace.
+- **Go graphs change.** Over 19 repositories 28,387 edges were added (27,802
+  `high`) and 27,638 dropped (26,689 `medium`), and unresolved call sites fell
+  in each. The calls of a closure in a Cobra or Echo handler field are drawn
+  from its `handler_at_<line>` node, not from the function that builds the
+  command.
+- **C++ graphs change.** Over 17 repositories 11,200 `high` edges are new and
+  18,900 go from `medium` to `high`. Edges that go are nearly all guesses by
+  name on a library's types, or guesses a certain edge replaces.
+- **C graphs change.** A lost `high` edge is replaced at the same call by the
+  name the macro stands for or the definition behind an alias, except that
+  calls of Clang overload sets above `--fanout-cap`, `high` to an arbitrary
+  overload before, are unresolved (620, in one of 22 repositories). A tree
+  with a linker stub list loses the edges into it (9,064 there, all
+  `medium`).
+- **C# graphs change.** Over 18 repositories 322 edges go, 582 come and 711
+  change, 701 of them from `medium` to `high`. WCF contracts and attributes
+  under `#if` add framework-entry nodes.
+- **`--dead-code`**: C# findings on accessors fall sharply, with the new
+  `withheld` reason `property-used-by-name` and the `--why-live` status
+  `used-by-name`. On Go a method no longer counts as used because some call
+  of that name exists, so `medium` findings move both ways. `high` findings
+  did not change on the repositories measured.
+- **`cgg-taint-trace`** reports change on the same graph: over 42
+  repositories 619 findings are new and 42 are gone.
+
 ## [0.22.1] - 2026-12-23
 
 Bug fixes for Python, JavaScript, TypeScript and Java, the first of a series
