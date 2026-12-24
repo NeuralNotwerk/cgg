@@ -593,7 +593,9 @@ fn declares_no_parameters(sig: &str, name: &str) -> bool {
     let Some(at) = sig.find(name) else {
         return false;
     };
-    let mut rest = sig[at + name.len()..].trim_start();
+    // A quoted name (`` def `type`: T ``) is recorded without its quotes.
+    let rest = &sig[at + name.len()..];
+    let mut rest = rest.strip_prefix('`').unwrap_or(rest).trim_start();
     if rest.starts_with('[') {
         let mut depth = 0usize;
         let mut end = rest.len();
