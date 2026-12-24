@@ -34,6 +34,18 @@ pub const PERL_BASE_KEYWORDS: &[&str] = &["extends", "with"];
 /// form, receiver before the dot).
 pub const KOTLIN_RECEIVER_SCOPE_EXTENSIONS: &[&str] = &["run", "apply"];
 
+/// Kotlin standard-library functions called through a receiver whose lambda
+/// has none of its own.
+pub const KOTLIN_PLAIN_LAMBDA_FUNCTIONS: &[&str] = &[
+    "all", "also", "any", "associate", "associateBy", "associateWith", "count",
+    "distinctBy", "filter", "filterNot", "find", "first", "firstOrNull", "flatMap",
+    "fold", "forEach", "forEachIndexed", "getOrElse", "getOrPut", "groupBy",
+    "ifEmpty", "indexOfFirst", "last", "lastOrNull", "let", "map", "mapIndexed",
+    "mapNotNull", "maxByOrNull", "minByOrNull", "none", "onEach", "partition",
+    "removeIf", "sortedBy", "sortedByDescending", "sumOf", "takeIf", "takeUnless",
+    "use",
+];
+
 /// Kotlin scope functions taking the receiver as their first argument:
 /// `with(x) { m() }`.
 pub const KOTLIN_RECEIVER_SCOPE_FUNCTIONS: &[&str] = &["with"];

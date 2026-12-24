@@ -45,6 +45,7 @@ impl LanguagePlugin for KotlinPlugin {
         source: &[u8],
     ) -> FileFacts {
         let mut facts = FileFacts::new(file, path.to_path_buf(), "kotlin");
+        facts.kotlin = Some(Default::default());
         let mut w = KtWalker {
             ctx,
             reference_sites: ctx.reference_sites,
@@ -118,6 +119,7 @@ impl<'a> KtWalker<'a, '_> {
     }
 
     fn walk_node(&mut self, node: Node) {
+        self.record_values(node);
         self.record_operator_use(node);
         if self.reference_sites {
             self.record_callable_reference(node);
@@ -144,6 +146,37 @@ impl<'a> KtWalker<'a, '_> {
             return;
         }
         self.walk_decl(node);
+    }
+
+    /// What `node` declares or passes, for `cgg_resolve::kotlin_types`.
+    fn record_values(&mut self, node: Node) {
+        let Some(k) = self.facts.kotlin.as_deref_mut() else {
+            return;
+        };
+        match node.kind() {
+            "parameter" | "when_subject" | "variable_declaration" | "catch_block"
+            | "class_parameter" | "enum_entry" | "property_declaration" => {
+                let owner = self.scope.join(".");
+                super::kotlin_values::values(node, self.source, &owner, &mut k.values);
+            }
+            "call_expression" => {
+                super::kotlin_values::lambdas(node, self.source, &mut k.lambdas);
+            }
+            "function_declaration" => {
+                let mut c = node.walk();
+                let body = node
+                    .children(&mut c)
+                    .take_while(|c| c.kind() != ":")
+                    .find(|c| c.kind() == "function_body");
+                if let Some(body) = body {
+                    let e = super::kotlin_values::body(body, self.source);
+                    if e != cgg_core::kotlin::KtExpr::Unknown {
+                        k.bodies.push((node.start_byte() as u32, e));
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The implicit receiver a scope-function call gives its trailing
@@ -274,7 +307,21 @@ impl<'a> KtWalker<'a, '_> {
             }
             "companion_object" => {
                 // companion object { ... } — methods are static-like
+                let recorded = self.facts.definitions.len();
                 self.walk_children(node);
+                let class = self.scope.join(".");
+                let name = node
+                    .children(&mut node.walk())
+                    .find(|c| c.kind() == "type_identifier")
+                    .map(|n| self.text(n).to_string());
+                if let Some(k) = self.facts.kotlin.as_deref_mut() {
+                    let members = &self.facts.definitions[recorded..];
+                    k.companion_members
+                        .extend(members.iter().map(|d| d.start_byte));
+                    if let Some(name) = name.filter(|n| n != "Companion") {
+                        k.companions.push((format!("{class}.{name}"), class));
+                    }
+                }
                 return;
             }
             "function_declaration" => {
@@ -728,6 +775,7 @@ impl<'a> KtWalker<'a, '_> {
                 Some(_) => call_labels(node, self.source),
                 None => Vec::new(),
             },
+            kotlin: super::kotlin_values::site(node, self.source),
             ..Default::default()
         });
         // A registration call (Ktor's `get("/x") { … }`, `onCallReceive
@@ -792,6 +840,7 @@ impl<'a> KtWalker<'a, '_> {
             "additive_expression"
                 | "multiplicative_expression"
                 | "comparison_expression"
+                | "equality_expression"
                 | "range_expression"
                 | "check_expression"
                 | "prefix_expression"
@@ -836,6 +885,15 @@ impl<'a> KtWalker<'a, '_> {
                     _ => return,
                 };
                 uses.push((name, first, at, 1));
+            }
+            // `a == b` is `a.equals(b)`; against `null` it calls nothing.
+            "equality_expression" => {
+                let Some((at, op)) = op(self) else { return };
+                let null = |n: Option<Node>| n.is_none_or(|n| n.kind() == "null_literal");
+                if !matches!(op.as_str(), "==" | "!=") || null(first) || null(last) {
+                    return;
+                }
+                uses.push(("equals", first, at, 1));
             }
             "check_expression"
                 if node.children(&mut node.walk()).any(|c| c.kind() == "in") =>
@@ -982,6 +1040,24 @@ impl<'a> KtWalker<'a, '_> {
             {
                 (self.receiver_text(p.node), false)
             }
+            // One with no name is typed by its expression
+            // (`cgg_resolve::kotlin_types`).
+            None if matches!(
+                p.node.kind(),
+                "call_expression"
+                    | "additive_expression"
+                    | "multiplicative_expression"
+                    | "range_expression"
+                    | "infix_expression"
+                    | "indexing_expression"
+                    | "postfix_expression"
+                    | "prefix_expression"
+                    | "elvis_expression"
+                    | "if_expression"
+            ) =>
+            {
+                ("()".to_string(), false)
+            }
             None => return,
         };
         // The argument follows the operator or stands in the brackets.
@@ -996,6 +1072,17 @@ impl<'a> KtWalker<'a, '_> {
             _ => "",
         };
         let context = format!("{}{value}", cgg_core::OPERATOR_USE_CONTEXT);
+        let site = cgg_core::kotlin::KtSite {
+            receiver: super::kotlin_values::expr(recv, self.source),
+            args: arg
+                .iter()
+                .map(|a| cgg_core::kotlin::KtArg {
+                    label: String::new(),
+                    value: super::kotlin_values::expr(*a, self.source),
+                })
+                .collect(),
+            ..Default::default()
+        };
         self.facts.operator_uses.push(RefRecord {
             name: name.to_string(),
             receiver_hint: hint,
@@ -1007,6 +1094,7 @@ impl<'a> KtWalker<'a, '_> {
                 .and_then(|a| literal_type(a, self.source))
                 .map(str::to_string),
             context,
+            kotlin: Some(Box::new(site)),
             ..Default::default()
         });
     }
@@ -1141,7 +1229,7 @@ impl<'a> KtWalker<'a, '_> {
 }
 
 /// The type of a literal.
-fn literal_type(n: Node, source: &[u8]) -> Option<&'static str> {
+pub(super) fn literal_type(n: Node, source: &[u8]) -> Option<&'static str> {
     let int = |radix, prefix| {
         let text = n.utf8_text(source).ok()?.replace('_', "");
         let fits = i32::from_str_radix(text.get(prefix..)?, radix).is_ok();
@@ -1281,7 +1369,7 @@ fn has_modifier_token(node: Node, kinds: &[&str]) -> bool {
 /// Java and C#. It used to be read from the signature text cut at the
 /// first `(`, which an annotation argument ends early: `@Suppress("x")
 /// private fun f()` read as public.
-fn kotlin_vis(node: Node) -> cgg_core::Vis {
+pub(super) fn kotlin_vis(node: Node) -> cgg_core::Vis {
     let mut c = node.walk();
     for m in node.children(&mut c).filter(|c| c.kind() == "modifiers") {
         let mut mc = m.walk();

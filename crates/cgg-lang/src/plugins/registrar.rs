@@ -1823,6 +1823,7 @@ pub(crate) fn capture(
                 receiver_module: None,
                 name_arg: String::new(),
                 slot: String::new(),
+                kotlin: None,
             });
             continue;
         }
@@ -3005,6 +3006,7 @@ fn collect_value_refs(
                 receiver_module: None,
                 name_arg: String::new(),
                 slot: String::new(),
+                kotlin: None,
             });
             return;
         }
@@ -3061,6 +3063,7 @@ fn collect_value_refs(
                     receiver_module: None,
                     name_arg: String::new(),
                     slot: String::new(),
+                    kotlin: None,
                 });
             } else {
                 collect_value_refs(
@@ -3136,6 +3139,7 @@ fn collect_value_refs(
                     receiver_module: None,
                     name_arg: String::new(),
                     slot: String::new(),
+                    kotlin: None,
                 });
             } else {
                 collect_value_refs(
@@ -3321,6 +3325,7 @@ fn collect_value_refs(
                 receiver_module: None,
                 name_arg: String::new(),
                 slot: String::new(),
+                kotlin: None,
             });
             // `SiteView.as_view()` is a class adapter: the callable the
             // framework ends up invoking is a *method of the qualifier*,
@@ -3376,6 +3381,7 @@ fn collect_value_refs(
                     } else {
                         cgg_core::QUALIFIER_SLOT.to_string()
                     },
+                    kotlin: None,
                 });
             }
         }
@@ -3486,6 +3492,7 @@ fn collect_value_refs(
         receiver_module: qualifier,
         name_arg: String::new(),
         slot: String::new(),
+        kotlin: None,
     });
 }
 

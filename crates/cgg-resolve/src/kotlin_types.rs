@@ -1,0 +1,1148 @@
+//! What Kotlin receivers and arguments are.
+//!
+//! The type of a Kotlin value is settled by declarations: a property, local
+//! or parameter by the type it writes or the expression it is given, a call
+//! by the return type of the function it reaches. [`settle`] follows both
+//! across files, for the receivers a file cannot type by itself (`b.g`,
+//! `s.make()`, `val c = connect()`), and records each as a value of its
+//! class, or as one of a type outside the tree
+//! ([`cgg_core::kotlin::KtSite::outside`]), whose calls no function of the
+//! tree answers by name alone. The receiver of a lambda (`T.() -> R`) is
+//! read off the function the lambda is passed to.
+//!
+//! A step that is not certain ends the reading: an outside function given a
+//! value of the tree may hand it back (`requireNotNull(x)`), so its result
+//! is known to be outside only when nothing passed to it could be of the
+//! tree.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
+use cgg_core::kotlin::{KtArg, KtCall, KtExpr, KtLambda, KtValue, KtValueKind};
+use cgg_core::{DefRecord, DefVariant, FileFacts, facts::Vis};
+use rayon::prelude::*;
+
+use crate::kotlin_scope::{KotlinNames, Named};
+use crate::scope::FileLocals;
+use crate::spans::SpanIndex;
+
+/// How many declarations one reading follows.
+const DEPTH: u32 = 12;
+
+/// (file, index into its definitions or values).
+type At = (usize, usize);
+
+/// A value's type.
+#[derive(Clone, Debug, PartialEq)]
+struct Val {
+    ty: Named,
+    /// Its type arguments name nothing of the tree.
+    plain: bool,
+}
+
+impl Val {
+    fn of(ty: Named) -> Option<Val> {
+        (ty != Named::Unknown).then_some(Val { ty, plain: true })
+    }
+
+    fn std(name: &str) -> Option<Val> {
+        Val::of(Named::Std(name.to_string()))
+    }
+}
+
+/// One file's scopes, built when a reading first enters it.
+struct FileScopes {
+    locals: FileLocals,
+    spans: SpanIndex,
+    /// Its values by name, and its lambdas by where they start.
+    values: HashMap<String, Vec<usize>>,
+    lambdas: Vec<usize>,
+    bodies: HashMap<u32, usize>,
+}
+
+struct Types<'a> {
+    facts: &'a [FileFacts],
+    names: &'a KotlinNames,
+    scopes: Vec<OnceLock<FileScopes>>,
+    /// Class path → member name → functions, Java's included.
+    members: HashMap<&'a str, HashMap<&'a str, Vec<At>>>,
+    /// Class path → property name → value.
+    properties: HashMap<&'a str, HashMap<&'a str, At>>,
+    /// Path → top-level functions, and properties.
+    functions: HashMap<&'a str, Vec<At>>,
+    top_values: HashMap<String, Vec<At>>,
+    /// Name → extension functions.
+    extensions: HashMap<&'a str, Vec<At>>,
+    extension_properties: HashSet<&'a str>,
+}
+
+/// Where an expression is written.
+#[derive(Clone, Copy)]
+struct Place<'p> {
+    file: usize,
+    site: u32,
+    /// The path of the class around, or empty.
+    around: &'p str,
+    /// The function around, or the class whose body holds it.
+    def: Option<usize>,
+    depth: u32,
+}
+
+impl Place<'_> {
+    fn deeper(self) -> Option<Self> {
+        Some(Place {
+            depth: self.depth.checked_sub(1)?,
+            ..self
+        })
+    }
+}
+
+/// What a lambda runs against.
+#[derive(Clone, Debug, PartialEq)]
+enum LambdaReceiver {
+    /// Its function type names none.
+    None,
+    Of(Val),
+    Unknown,
+}
+
+fn is_type_name(name: &str) -> bool {
+    name.rsplit('.')
+        .next()
+        .is_some_and(|n| n.starts_with(char::is_uppercase))
+}
+
+impl<'a> Types<'a> {
+    fn build(facts: &'a [FileFacts], names: &'a KotlinNames) -> Self {
+        let mut t = Types {
+            facts,
+            names,
+            scopes: facts.iter().map(|_| OnceLock::new()).collect(),
+            members: HashMap::new(),
+            properties: HashMap::new(),
+            functions: HashMap::new(),
+            top_values: HashMap::new(),
+            extensions: HashMap::new(),
+            extension_properties: HashSet::new(),
+        };
+        for (fi, f) in facts.iter().enumerate() {
+            let kotlin = f.language == "kotlin";
+            if !kotlin && f.language != "java" {
+                continue;
+            }
+            let package = f.packages.first().map_or("", String::as_str);
+            for (i, d) in f.definitions.iter().enumerate() {
+                if d.variant == DefVariant::Constructor
+                    || f.local_functions.contains_key(&d.start_byte)
+                    || names.expression_bases.contains_key(&(f.file, d.start_byte))
+                {
+                    continue;
+                }
+                let name = d.simple_name.as_str();
+                if kotlin
+                    && crate::cross_file::is_kotlin_extension(&d.signature_hint, name)
+                {
+                    t.extensions.entry(name).or_default().push((fi, i));
+                    continue;
+                }
+                let owner = d
+                    .qualified_name
+                    .strip_suffix(name)
+                    .map_or("", |o| o.trim_end_matches('.'));
+                if names.classes.contains_key(owner) {
+                    t.members
+                        .entry(owner)
+                        .or_default()
+                        .entry(name)
+                        .or_default()
+                        .push((fi, i));
+                } else if kotlin && owner == package {
+                    t.functions
+                        .entry(d.qualified_name.as_str())
+                        .or_default()
+                        .push((fi, i));
+                }
+            }
+            for (i, v) in f.kotlin.iter().flat_map(|k| k.values.iter().enumerate()) {
+                match v.kind {
+                    KtValueKind::Property => {
+                        t.properties
+                            .entry(v.owner.as_str())
+                            .or_default()
+                            .entry(v.name.as_str())
+                            .or_insert((fi, i));
+                    }
+                    KtValueKind::TopLevel => {
+                        let path = crate::kotlin_scope::join(package, &v.name);
+                        t.top_values.entry(path).or_default().push((fi, i));
+                    }
+                    KtValueKind::Extension => {
+                        t.extension_properties.insert(v.name.as_str());
+                    }
+                    KtValueKind::Local | KtValueKind::Catch | KtValueKind::CtorParam => {}
+                }
+            }
+        }
+        t
+    }
+
+    fn scopes(&self, file: usize) -> &FileScopes {
+        self.scopes[file].get_or_init(|| {
+            let f = &self.facts[file];
+            let mut s = FileScopes {
+                locals: FileLocals::build(f),
+                spans: SpanIndex::build(&f.definitions),
+                values: HashMap::new(),
+                lambdas: Vec::new(),
+                bodies: HashMap::new(),
+            };
+            if let Some(k) = &f.kotlin {
+                for (i, v) in k.values.iter().enumerate() {
+                    s.values.entry(v.name.clone()).or_default().push(i);
+                }
+                s.lambdas = (0..k.lambdas.len()).collect();
+                s.lambdas.sort_by_key(|&i| k.lambdas[i].start);
+                s.bodies = k
+                    .bodies
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (at, _))| (*at, i))
+                    .collect();
+            }
+            s
+        })
+    }
+
+    /// The scope of `site`, inside class `owner` when no definition says.
+    fn place<'p>(&'p self, file: usize, site: u32, owner: &'p str, depth: u32) -> Place<'p> {
+        let defs = &self.facts[file].definitions;
+        let def = self.scopes(file).spans.enclosing(defs, site);
+        let around = match def.map(|d| &defs[d]) {
+            _ if !owner.is_empty() && self.names.classes.contains_key(owner) => owner,
+            Some(d)
+                if d.variant == DefVariant::Constructor
+                    && self.names.classes.contains_key(&d.qualified_name) =>
+            {
+                d.qualified_name.as_str()
+            }
+            Some(d) => self.names.class_above(&d.qualified_name).unwrap_or(""),
+            None => "",
+        };
+        Place {
+            file,
+            site,
+            around,
+            def,
+            depth,
+        }
+    }
+
+    fn def(&self, at: At) -> &'a DefRecord {
+        &self.facts[at.0].definitions[at.1]
+    }
+
+    fn value(&self, at: At) -> &'a KtValue {
+        let k = self.facts[at.0].kotlin.as_ref();
+        &k.expect("a value's file has Kotlin facts").values[at.1]
+    }
+
+    /// The type `written` names in `file`, inside class `around` and a
+    /// declaration with signature `sig`.
+    fn written(&self, file: usize, around: &str, sig: &str, written: &str) -> Option<Val> {
+        let mut t = written.trim();
+        while let Some(inner) = t
+            .trim_end_matches('?')
+            .strip_prefix('(')
+            .and_then(|t| t.strip_suffix(')'))
+        {
+            t = inner.trim();
+        }
+        if t.contains("->") {
+            return None;
+        }
+        let name = t.split(['<', '?', ' ']).next()?.trim();
+        if name.is_empty()
+            || !is_type_name(name)
+            || crate::type_hints::kotlin_type_params(sig).contains(&name)
+        {
+            return None;
+        }
+        let is_param = |c: &str| {
+            let params = self.names.type_params.get(c);
+            params.is_some_and(|p| p.iter().any(|p| p == name))
+        };
+        let mut up = Some(around).filter(|a| !a.is_empty());
+        while let Some(c) = up {
+            if is_param(c) {
+                return None;
+            }
+            up = self.names.class_above(c);
+        }
+        let id = self.facts[file].file;
+        let aliased = self
+            .names
+            .path_of(id, around, name)
+            .is_some_and(|p| self.names.aliases.contains_key(&p));
+        let mut v = Val::of(self.names.named(id, around, name))?;
+        v.plain = !aliased && !t.contains('<');
+        Some(v)
+    }
+
+    fn eval(&self, at: Place<'_>, e: &KtExpr) -> Option<Val> {
+        let at = at.deeper()?;
+        match e {
+            KtExpr::Unknown | KtExpr::Lambda => None,
+            KtExpr::Typed(t) => self.written(at.file, at.around, self.signature(at), t),
+            KtExpr::This(label) if label.is_empty() => match self.lambda_around(at) {
+                Some(LambdaReceiver::Of(v)) => Some(v),
+                Some(_) => None,
+                None => self.this(at),
+            },
+            KtExpr::This(label) => {
+                let mut up = Some(at.around).filter(|a| !a.is_empty());
+                while let Some(c) = up {
+                    if c.rsplit('.').next() == Some(label) {
+                        return Val::of(Named::Class(c.to_string()));
+                    }
+                    up = self.names.class_above(c);
+                }
+                None
+            }
+            KtExpr::Name(n) => self.name(at, n),
+            KtExpr::Member(base, n) => {
+                if let Some(path) = dotted(e)
+                    && is_type_name(&path)
+                    && let Some(v) = self.type_named(at, &path)
+                {
+                    return Some(v);
+                }
+                let v = self.eval(at, base)?;
+                self.property(&v, n, at.depth)
+            }
+            KtExpr::Call(c) => self.call(at, c),
+            KtExpr::OneOf(es) => {
+                let mut it = es.iter().map(|e| self.eval(at, e));
+                let first = it.next()??;
+                it.all(|v| v.as_ref() == Some(&first)).then_some(first)
+            }
+        }
+    }
+
+    fn signature(&self, at: Place<'_>) -> &'a str {
+        at.def
+            .map_or("", |d| self.def((at.file, d)).signature_hint.as_str())
+    }
+
+    /// `this`, outside every lambda with a receiver.
+    fn this(&self, at: Place<'_>) -> Option<Val> {
+        if let Some(d) = at.def {
+            let d = self.def((at.file, d));
+            let id = self.facts[at.file].file;
+            if self.names.expression_bases.contains_key(&(id, d.start_byte)) {
+                return None;
+            }
+            let sig = d.signature_hint.as_str();
+            if crate::cross_file::is_kotlin_extension(sig, &d.simple_name) {
+                let recv = crate::intra_file::kotlin_extension_receiver_path(
+                    sig,
+                    &d.simple_name,
+                )?;
+                let mut v = self.written(at.file, at.around, sig, recv)?;
+                v.plain = false;
+                return Some(v);
+            }
+        }
+        (!at.around.is_empty())
+            .then(|| Val::of(Named::Class(at.around.to_string())))
+            .flatten()
+    }
+
+    /// A class or object by name: what a call through it is on.
+    fn type_named(&self, at: Place<'_>, name: &str) -> Option<Val> {
+        Val::of(self.names.named(self.facts[at.file].file, at.around, name))
+    }
+
+    /// The value `n` is bound to in `at`'s function, `Some(None)` for one
+    /// whose declaration is not read.
+    fn local(&self, at: Place<'_>, n: &str) -> Option<Option<usize>> {
+        let s = self.scopes(at.file);
+        let values = self.facts[at.file].kotlin.as_ref().map(|k| &k.values);
+        let named = |keep: &dyn Fn(&KtValue) -> bool| {
+            let values = values?;
+            s.values
+                .get(n)?
+                .iter()
+                .copied()
+                .filter(|&i| keep(&values[i]))
+                .min_by_key(|&i| values[i].end - values[i].start)
+        };
+        if let Some(i) = named(&|v| {
+            v.kind == KtValueKind::Catch && v.start <= at.site && at.site < v.end
+        }) {
+            return Some(Some(i));
+        }
+        if let Some(b) = s.locals.binding_decl_at(n, at.site) {
+            if b.param {
+                // Its scope is the function's whole span, where its own
+                // declaration comes first.
+                let first = values.and_then(|values| {
+                    s.values.get(n)?.iter().copied().find(|&i| {
+                        values[i].kind == KtValueKind::Local
+                            && b.start <= values[i].start
+                            && values[i].start < b.end
+                    })
+                });
+                return Some(first);
+            }
+            return Some(named(&|v| {
+                v.kind == KtValueKind::Local && v.start <= b.decl && b.decl < v.end
+            }));
+        }
+        // A constructor's parameter, in the class's own body.
+        let class = at.def.map(|d| self.def((at.file, d)))?;
+        (class.variant == DefVariant::Constructor)
+            .then(|| {
+                named(&|v| {
+                    v.kind == KtValueKind::CtorParam && v.owner == class.qualified_name
+                })
+            })?
+            .map(Some)
+    }
+
+    fn value_type(&self, at: At, depth: u32) -> Option<Val> {
+        let v = self.value(at);
+        let p = self.place(at.0, v.start, &v.owner, depth);
+        if v.ty.is_empty() {
+            return self.eval(p, &v.init);
+        }
+        // A function's parameter may be of its type parameter.
+        let sig = self.signature(p);
+        self.written(at.0, p.around, sig, &v.ty)
+    }
+
+    fn name(&self, at: Place<'_>, n: &str) -> Option<Val> {
+        if let Some(local) = self.local(at, n) {
+            return self.value_type((at.file, local?), at.depth);
+        }
+        for r in self.lambda_receivers(at) {
+            if let LambdaReceiver::Of(v) = r
+                && let Named::Class(c) = &v.ty
+                && let Some(p) = self.inherited(c, |c| self.properties.get(c)?.get(n))
+            {
+                return self.value_type(*p, at.depth);
+            }
+        }
+        let extended = at.def.and_then(|_| self.this(at));
+        if let Some(Val {
+            ty: Named::Class(c),
+            ..
+        }) = &extended
+            && c != at.around
+            && let Some(p) = self.inherited(c, |c| self.properties.get(c)?.get(n))
+        {
+            return self.value_type(*p, at.depth);
+        }
+        let mut up = Some(at.around).filter(|a| !a.is_empty());
+        while let Some(c) = up {
+            if let Some(p) = self.inherited(c, |c| self.properties.get(c)?.get(n)) {
+                return self.value_type(*p, at.depth);
+            }
+            // A base outside the tree may have the property.
+            if self.leaves_tree(c) {
+                return None;
+            }
+            up = self.names.class_above(c);
+        }
+        if let Some(ps) = self.visible(at.file, n, &self.top_values) {
+            return self.agreed(ps.iter().filter(|p| {
+                p.0 == at.file || !self.value(**p).private
+            }), |p| self.value_type(p, at.depth));
+        }
+        if is_type_name(n) {
+            return self.type_named(at, n);
+        }
+        self.imported_from_outside(at.file, n)
+    }
+
+    /// What a name imported from outside the tree is, by its package.
+    fn imported_from_outside(&self, file: usize, n: &str) -> Option<Val> {
+        let path = self.names.outside_path(self.facts[file].file, n)?;
+        let (package, _) = path.rsplit_once('.')?;
+        Val::of(Named::Outside(format!("{package}.*")))
+    }
+
+    /// The one type all of `found` have.
+    fn agreed<'x>(
+        &self,
+        found: impl Iterator<Item = &'x At>,
+        ty: impl Fn(At) -> Option<Val>,
+    ) -> Option<Val> {
+        let mut it = found.map(|&a| ty(a));
+        let first = it.next()??;
+        it.all(|v| v.as_ref() == Some(&first)).then_some(first)
+    }
+
+    /// The top-level declarations `n` names in `file`: an explicit import's,
+    /// else the package's, else a star import's.
+    fn visible<'m, K: std::borrow::Borrow<str> + std::hash::Hash + Eq>(
+        &self,
+        file: usize,
+        n: &str,
+        map: &'m HashMap<K, Vec<At>>,
+    ) -> Option<&'m Vec<At>> {
+        let names = self.names.files.get(&self.facts[file].file)?;
+        if let Some(path) = names.singles.get(n) {
+            return map.get(path.as_str());
+        }
+        std::iter::once(&names.package)
+            .chain(&names.paths)
+            .find_map(|p| map.get(crate::kotlin_scope::join(p, n).as_str()))
+    }
+
+    /// The first of `class` and what it inherits, nearest first, that
+    /// `get` answers for.
+    fn inherited<T>(
+        &self,
+        class: &str,
+        get: impl Fn(&str) -> Option<T>,
+    ) -> Option<T> {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut level = vec![class.to_string()];
+        while !level.is_empty() {
+            let mut next = Vec::new();
+            for c in level {
+                if !seen.insert(c.clone()) {
+                    continue;
+                }
+                if let Some(t) = get(&c) {
+                    return Some(t);
+                }
+                for (file, bases) in self.names.classes.get(&c).into_iter().flatten() {
+                    for b in bases {
+                        if let Named::Class(p) = self.names.named(*file, &c, b) {
+                            next.push(p);
+                        }
+                    }
+                }
+            }
+            level = next;
+        }
+        None
+    }
+
+    /// Whether a base outside the tree may give `class` members.
+    fn leaves_tree(&self, class: &str) -> bool {
+        self.inherited(class, |c| {
+            let left = self.names.classes.get(c)?.iter().any(|(file, bases)| {
+                bases.iter().any(|b| {
+                    matches!(
+                        self.names.named(*file, c, b),
+                        Named::Outside(_) | Named::Unknown
+                    )
+                })
+            });
+            left.then_some(())
+        })
+        .is_some()
+    }
+
+    fn property(&self, v: &Val, n: &str, depth: u32) -> Option<Val> {
+        match &v.ty {
+            Named::Class(c) => {
+                if let Some(&p) = self.inherited(c, |c| self.properties.get(c)?.get(n)) {
+                    return self.value_type(p, depth);
+                }
+                // `x.size` on a Java class is `x.getSize()`.
+                let mut cs = n.chars();
+                let getter = format!(
+                    "get{}{}",
+                    cs.next()?.to_uppercase(),
+                    cs.as_str()
+                );
+                let ms = self.inherited(c, |c| self.members.get(c)?.get(getter.as_str()))?;
+                self.agreed(
+                    ms.iter().filter(|m| self.facts[m.0].language == "java"),
+                    |m| self.returned(m, depth),
+                )
+            }
+            Named::Outside(_) if v.plain && !self.extension_properties.contains(n) => {
+                self.part_of(v)
+            }
+            _ => None,
+        }
+    }
+
+    /// Something of a value of a type outside the tree: a type from the
+    /// same package, as far as is known.
+    fn part_of(&self, v: &Val) -> Option<Val> {
+        let Named::Outside(p) = &v.ty else {
+            return None;
+        };
+        let lower = p
+            .split('.')
+            .take_while(|s| s.starts_with(char::is_lowercase))
+            .collect::<Vec<_>>()
+            .join(".");
+        Val::of(Named::Outside(format!("{lower}.*")))
+    }
+
+    /// What `m` returns: the type it writes, or its body's.
+    fn returned(&self, m: At, depth: u32) -> Option<Val> {
+        let d = self.def(m);
+        let f = &self.facts[m.0];
+        let around = self.names.class_above(&d.qualified_name).unwrap_or("");
+        let sig = d.signature_hint.as_str();
+        if f.language == "java" {
+            let ret = crate::type_hints::declared_return("java", d)?;
+            if ret.len() == 1 {
+                return None;
+            }
+            let mut v = self.written(m.0, around, "", ret)?;
+            v.plain = !sig.contains('<');
+            return Some(v);
+        }
+        if let Some(ret) = crate::type_hints::kotlin_return_text(sig) {
+            return self.written(m.0, around, sig, ret);
+        }
+        let body = *self.scopes(m.0).bodies.get(&d.start_byte)?;
+        let (_, e) = f.kotlin.as_ref()?.bodies.get(body)?;
+        // Past the parameters, which are in scope there.
+        let site = d.end_byte.saturating_sub(1);
+        self.eval(self.place(m.0, site, "", depth), e)
+    }
+
+    /// The functions among `ms` that can take `c`'s arguments.
+    fn fitting(&self, ms: &[At], c: &KtCall) -> Vec<At> {
+        if c.open {
+            return ms.to_vec();
+        }
+        let n = c.args.len() as u32;
+        ms.iter()
+            .copied()
+            .filter(|&m| {
+                let sig = self.def(m).signature_hint.as_str();
+                !crate::type_hints::rejects_arity(sig, n)
+                    || crate::type_hints::override_inherits_defaults("kotlin", sig)
+            })
+            .collect()
+    }
+
+    /// The functions `c` can reach, of the nearest scope that has one.
+    /// `None`: an outside or unread one may be nearer.
+    fn callees(&self, at: Place<'_>, c: &KtCall) -> Vec<At> {
+        match &c.callee {
+            KtExpr::Name(f) => self.bare_callees(at, f, c),
+            KtExpr::Member(base, f) => match self.eval(at, base) {
+                Some(v) => self.member_callees(at, &v, f, c),
+                None => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    fn member_callees(&self, at: Place<'_>, v: &Val, f: &str, c: &KtCall) -> Vec<At> {
+        if let Named::Class(class) = &v.ty
+            && let Some(ms) = self.inherited(class, |k| {
+                let ms = self.fitting(self.members.get(k)?.get(f)?, c);
+                (!ms.is_empty()).then_some(ms)
+            })
+        {
+            return ms;
+        }
+        self.extensions_on(at, v, f, c)
+    }
+
+    /// The extensions `f` in scope that a value of type `v` surely takes;
+    /// none when another might.
+    fn extensions_on(&self, at: Place<'_>, v: &Val, f: &str, c: &KtCall) -> Vec<At> {
+        let Some(all) = self.extensions.get(f) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for m in self.fitting(all, c) {
+            if !self.extension_visible(at.file, m) {
+                continue;
+            }
+            match self.extension_takes(m, &v.ty) {
+                Some(true) => out.push(m),
+                Some(false) => {}
+                None => return Vec::new(),
+            }
+        }
+        out
+    }
+
+    fn extension_visible(&self, file: usize, m: At) -> bool {
+        let d = self.def(m);
+        if m.0 == file {
+            return true;
+        }
+        if d.vis == Vis::Private {
+            return false;
+        }
+        let Some(names) = self.names.files.get(&self.facts[file].file) else {
+            return false;
+        };
+        let package = self.names.files.get(&self.facts[m.0].file);
+        names.singles.get(d.simple_name.as_str()) == Some(&d.qualified_name)
+            || package.is_some_and(|p| {
+                crate::kotlin_scope::join(&p.package, &d.simple_name) == d.qualified_name
+                    && (p.package == names.package || names.paths.contains(&p.package))
+            })
+    }
+
+    /// Whether the extension `m` takes a value of type `ty`.
+    fn extension_takes(&self, m: At, ty: &Named) -> Option<bool> {
+        use crate::kotlin_scope::Takes;
+        let d = self.def(m);
+        match self.names.takes(
+            &d.signature_hint,
+            &d.simple_name,
+            &d.qualified_name,
+            self.facts[m.0].file,
+            ty,
+        ) {
+            Takes::Exactly | Takes::Supertype => Some(true),
+            Takes::Never => Some(false),
+            Takes::Maybe => None,
+        }
+    }
+
+    fn bare_callees(&self, at: Place<'_>, f: &str, c: &KtCall) -> Vec<At> {
+        let facts = &self.facts[at.file];
+        // A function local to the one around.
+        let local: Vec<At> = facts
+            .local_functions
+            .iter()
+            .filter(|(_, (s, e))| *s <= at.site && at.site < *e)
+            .filter_map(|(start, _)| {
+                let i = facts
+                    .definitions
+                    .iter()
+                    .position(|d| d.start_byte == *start && d.simple_name == f)?;
+                Some((at.file, i))
+            })
+            .collect();
+        if !local.is_empty() {
+            return local;
+        }
+        for r in self.lambda_receivers(at) {
+            if let LambdaReceiver::Of(v) = r {
+                let ms = self.member_callees(at, &v, f, c);
+                if !ms.is_empty() {
+                    return ms;
+                }
+            }
+        }
+        if at.def.is_some()
+            && let Some(v) = self.this(at)
+            && v.ty != Named::Class(at.around.to_string())
+        {
+            let ms = self.member_callees(at, &v, f, c);
+            if !ms.is_empty() {
+                return ms;
+            }
+        }
+        let mut up = Some(at.around).filter(|a| !a.is_empty());
+        while let Some(class) = up {
+            let v = Val {
+                ty: Named::Class(class.to_string()),
+                plain: false,
+            };
+            let ms = self.member_callees(at, &v, f, c);
+            if !ms.is_empty() {
+                return ms;
+            }
+            up = self.names.class_above(class);
+        }
+        let Some(tops) = self.visible(at.file, f, &self.functions) else {
+            return Vec::new();
+        };
+        let mut ms = self.fitting(tops, c);
+        ms.retain(|&m| m.0 == at.file || self.def(m).vis != Vis::Private);
+        ms
+    }
+
+    fn call(&self, at: Place<'_>, c: &KtCall) -> Option<Val> {
+        let ms = match &c.callee {
+            KtExpr::Name(f) => {
+                if self.local(at, f).is_some() {
+                    return None;
+                }
+                let ms = self.bare_callees(at, f, c);
+                if ms.is_empty() {
+                    if is_type_name(f) {
+                        let mut v = self.type_named(at, f)?;
+                        v.plain = !c.open && self.harmless(at, &c.args);
+                        return Some(v);
+                    }
+                    // A name the tree declares may be meant after all.
+                    return (!c.open && self.harmless(at, &c.args))
+                        .then(|| self.imported_from_outside(at.file, f))
+                        .flatten();
+                }
+                ms
+            }
+            KtExpr::Member(base, f) => {
+                if let Some(path) = dotted(&c.callee)
+                    && is_type_name(&path)
+                    && let Some(mut v) = self.type_named(at, &path)
+                {
+                    v.plain = !c.open && self.harmless(at, &c.args);
+                    return Some(v);
+                }
+                let v = self.eval(at, base)?;
+                let ms = self.member_callees(at, &v, f, c);
+                if ms.is_empty() {
+                    return self.outside_member(at, &v, f, c);
+                }
+                ms
+            }
+            _ => return None,
+        };
+        self.agreed(ms.iter(), |m| self.returned(m, at.depth))
+    }
+
+    /// What a member of `v` the tree does not declare returns.
+    fn outside_member(&self, at: Place<'_>, v: &Val, f: &str, c: &KtCall) -> Option<Val> {
+        // An extension of the tree that might be meant.
+        let named = self.extensions.get(f).is_some_and(|all| {
+            all.iter().any(|&m| {
+                self.extension_visible(at.file, m)
+                    && self.extension_takes(m, &v.ty) != Some(false)
+            })
+        });
+        if named {
+            return None;
+        }
+        if cgg_core::stdlib::is_receiver_passthrough_method("kotlin", f) {
+            return Some(v.clone());
+        }
+        match &v.ty {
+            Named::Outside(_) => (v.plain && !c.open && self.harmless(at, &c.args))
+                .then(|| self.part_of(v))
+                .flatten(),
+            Named::Std(t) if cgg_core::stdlib::kotlin_value_type(t) => match f {
+                "toString" => Val::std("String"),
+                "unaryMinus" | "unaryPlus" => Some(v.clone()),
+                "plus" if t == "String" => Some(v.clone()),
+                "plus" | "minus" | "times" | "div" | "rem" => {
+                    let [arg] = c.args.as_slice() else {
+                        return None;
+                    };
+                    let other = self.eval(at, &arg.value)?;
+                    (other == *v && matches!(t.as_str(), "Int" | "Long" | "Float" | "Double"))
+                        .then_some(other)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether nothing passed could be a value of the tree, which the
+    /// callee might hand back.
+    fn harmless(&self, at: Place<'_>, args: &[KtArg]) -> bool {
+        args.iter().all(|a| match self.eval(at, &a.value) {
+            Some(v) => match &v.ty {
+                Named::Std(t) => cgg_core::stdlib::kotlin_value_type(t) && v.plain,
+                Named::Outside(_) => v.plain,
+                _ => false,
+            },
+            None => false,
+        })
+    }
+
+    /// The lambdas around `at` within its function, innermost first.
+    fn lambdas_around(&self, at: Place<'_>) -> Vec<&'a KtLambda> {
+        let Some(k) = self.facts[at.file].kotlin.as_ref() else {
+            return Vec::new();
+        };
+        let from = at
+            .def
+            .map_or(0, |d| self.facts[at.file].definitions[d].start_byte);
+        let s = &self.scopes(at.file).lambdas;
+        let end = s.partition_point(|&i| k.lambdas[i].start < at.site);
+        let start = s[..end].partition_point(|&i| k.lambdas[i].start < from);
+        s[start..end]
+            .iter()
+            .rev()
+            .map(|&i| &k.lambdas[i])
+            .filter(|l| at.site < l.end)
+            .collect()
+    }
+
+    fn lambda_receivers(&self, at: Place<'_>) -> Vec<LambdaReceiver> {
+        let Some(at) = at.deeper() else {
+            return Vec::new();
+        };
+        self.lambdas_around(at)
+            .into_iter()
+            .map(|l| self.lambda_receiver(at, l))
+            .collect()
+    }
+
+    /// The nearest lambda's receiver, past those that have none.
+    fn lambda_around(&self, at: Place<'_>) -> Option<LambdaReceiver> {
+        self.lambda_receivers(at)
+            .into_iter()
+            .find(|r| *r != LambdaReceiver::None)
+    }
+
+    /// The receiver `l` runs against: its call's own for `run` and `apply`,
+    /// else what the function it is passed to declares.
+    fn lambda_receiver(&self, at: Place<'_>, l: &KtLambda) -> LambdaReceiver {
+        use LambdaReceiver as R;
+        let known = |v: Option<Val>| v.map_or(R::Unknown, R::Of);
+        let Some(at) = (Place {
+            site: l.start,
+            ..at
+        })
+        .deeper() else {
+            return R::Unknown;
+        };
+        let ms = self.callees(at, &l.call);
+        if ms.is_empty() {
+            return match &l.call.callee {
+                KtExpr::Member(base, f)
+                    if cgg_core::stdlib::KOTLIN_RECEIVER_SCOPE_EXTENSIONS
+                        .contains(&f.as_str()) =>
+                {
+                    known(self.eval(at, base))
+                }
+                KtExpr::Name(f)
+                    if cgg_core::stdlib::KOTLIN_RECEIVER_SCOPE_FUNCTIONS
+                        .contains(&f.as_str()) =>
+                {
+                    known(l.call.args.first().and_then(|a| self.eval(at, &a.value)))
+                }
+                KtExpr::Member(_, f)
+                    if cgg_core::stdlib::KOTLIN_PLAIN_LAMBDA_FUNCTIONS
+                        .contains(&f.as_str()) =>
+                {
+                    R::None
+                }
+                _ => R::Unknown,
+            };
+        }
+        let mut found: Option<R> = None;
+        for m in ms {
+            let r = self.declared_receiver(m, l).unwrap_or(R::Unknown);
+            if found.as_ref().is_some_and(|f| *f != r) {
+                return R::Unknown;
+            }
+            found = Some(r);
+        }
+        found.unwrap_or(R::Unknown)
+    }
+
+    /// The receiver of the function type of `m`'s parameter `l` is passed
+    /// for.
+    fn declared_receiver(&self, m: At, l: &KtLambda) -> Option<LambdaReceiver> {
+        let d = self.def(m);
+        if self.facts[m.0].language != "kotlin" {
+            return None;
+        }
+        let sig = d.signature_hint.as_str();
+        let params = crate::type_hints::kotlin_params(sig)?;
+        let label = l.call.args.get(l.slot as usize).map_or("", |a| &a.label);
+        let (_, ty) = if l.trailing {
+            params.last()?
+        } else if !label.is_empty() {
+            params.iter().find(|(n, _)| *n == label)?
+        } else {
+            params.get(l.slot as usize)?
+        };
+        let mut ty = ty.trim().trim_end_matches('?').trim();
+        // `(T.() -> R)?`
+        while let Some(inner) = ty
+            .strip_prefix('(')
+            .and_then(|t| t.strip_suffix(')'))
+            .filter(|t| t.contains("->"))
+        {
+            ty = inner.trim();
+        }
+        loop {
+            let rest = ty.trim_start();
+            ty = if let Some(r) = rest.strip_prefix("suspend ") {
+                r
+            } else if rest.starts_with('@') {
+                rest.split_once(' ')?.1
+            } else {
+                ty = rest;
+                break;
+            };
+        }
+        // A parameter that is no function type takes what an alias or an
+        // interface says.
+        ty.contains("->").then_some(())?;
+        let head = &ty[..ty.find('(')?];
+        let Some(recv) = head.trim_end().strip_suffix('.') else {
+            return head.trim().is_empty().then_some(LambdaReceiver::None);
+        };
+        let around = self.names.class_above(&d.qualified_name).unwrap_or("");
+        self.written(m.0, around, sig, recv).map(LambdaReceiver::Of)
+    }
+}
+
+/// `a.b.C` as text, when the expression is only names.
+fn dotted(e: &KtExpr) -> Option<String> {
+    match e {
+        KtExpr::Name(n) => Some(n.clone()),
+        KtExpr::Member(b, n) => Some(format!("{}.{n}", dotted(b)?)),
+        _ => None,
+    }
+}
+
+/// What was read for one reference.
+enum Found {
+    /// Its receiver is a value of a class or type visible everywhere.
+    Receiver(String),
+    /// Its receiver is outside the tree.
+    Outside(String),
+    /// It is a bare call no lambda around it can answer.
+    Settled,
+}
+
+/// Type the receivers of `all_facts`' Kotlin calls. Runs before type
+/// propagation, which leaves what is typed here alone.
+pub fn settle(all_facts: &mut [FileFacts]) {
+    if !all_facts.iter().any(|f| f.kotlin.is_some()) {
+        return;
+    }
+    let names = KotlinNames::build(all_facts);
+    let types = Types::build(all_facts, &names);
+    let found: Vec<Vec<(usize, Found)>> = (0..all_facts.len())
+        .into_par_iter()
+        .map(|fi| types.of_file(fi))
+        .collect();
+    drop(types);
+    for (f, found) in all_facts.iter_mut().zip(found) {
+        for (i, what) in found {
+            let r = &mut f.references[i];
+            match what {
+                Found::Receiver(ty) => {
+                    let written = std::mem::replace(&mut r.receiver_hint, ty);
+                    r.typed_receiver = true;
+                    r.implicit_receiver = false;
+                    r.dot_call = false;
+                    f.written_receivers
+                        .push((r.site_byte, r.name.clone(), written));
+                }
+                Found::Outside(ty) => {
+                    r.kotlin.get_or_insert_default().outside = Some(ty);
+                }
+                Found::Settled => r.loose_self = false,
+            }
+        }
+    }
+}
+
+impl Types<'_> {
+    fn of_file(&self, fi: usize) -> Vec<(usize, Found)> {
+        let f = &self.facts[fi];
+        if f.kotlin.is_none() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (i, r) in f.references.iter().enumerate() {
+            if r.typed_receiver || r.receiver_hint == cgg_core::VALUE_REF_HINT {
+                continue;
+            }
+            let bare = r.receiver_hint.is_empty() && !r.dot_call;
+            if bare || r.implicit_receiver {
+                if r.loose_self
+                    && let Some(found) = self.in_lambda(fi, r)
+                {
+                    out.push((i, found));
+                }
+                continue;
+            }
+            let Some(site) = &r.kotlin else { continue };
+            if !self.worth_reading(fi, r, &site.receiver) {
+                continue;
+            }
+            let at = self.place(fi, r.site_byte, "", DEPTH);
+            match self.eval(at, &site.receiver).map(|v| v.ty) {
+                Some(Named::Class(c)) => out.push((i, Found::Receiver(c))),
+                Some(Named::Std(t)) => out.push((i, Found::Receiver(t))),
+                Some(Named::Outside(p)) => out.push((i, Found::Outside(p))),
+                Some(Named::Unknown) | None => {}
+            }
+        }
+        out
+    }
+
+    /// Whether type propagation cannot type the receiver itself: a name
+    /// with a written type is left to it, and one that names a class.
+    fn worth_reading(&self, fi: usize, r: &cgg_core::RefRecord, e: &KtExpr) -> bool {
+        match e {
+            KtExpr::Unknown | KtExpr::Lambda | KtExpr::Typed(_) | KtExpr::This(_) => false,
+            KtExpr::Name(n) => {
+                if is_type_name(n) {
+                    return false;
+                }
+                let at = self.place(fi, r.site_byte, "", 1);
+                let v = match self.local(at, n) {
+                    Some(None) => return false,
+                    Some(Some(i)) => Some((fi, i)),
+                    None => {
+                        let mut up = Some(at.around).filter(|a| !a.is_empty());
+                        std::iter::from_fn(|| {
+                            let c = up?;
+                            up = self.names.class_above(c);
+                            Some(c)
+                        })
+                        .find_map(|c| {
+                            self.inherited(c, |c| self.properties.get(c)?.get(n.as_str()))
+                        })
+                        .copied()
+                    }
+                };
+                v.is_none_or(|v| {
+                    let constructed = matches!(&self.value(v).init,
+                        KtExpr::Call(c) if matches!(&c.callee,
+                            KtExpr::Name(f) if is_type_name(f)));
+                    v.0 != fi || self.value(v).ty.is_empty() && !constructed
+                })
+            }
+            // `a.b.C.f()`, `Foo.f()`: a path.
+            _ => !dotted(e).is_some_and(|p| is_type_name(&p)),
+        }
+    }
+
+    /// A bare call inside lambdas: whose member or extension it is.
+    fn in_lambda(&self, fi: usize, r: &cgg_core::RefRecord) -> Option<Found> {
+        let at = self.place(fi, r.site_byte, "", DEPTH);
+        if self.local(at, &r.name).is_some() {
+            return None;
+        }
+        let args = r.kotlin.as_ref().map_or(&[][..], |k| &k.args);
+        let call = KtCall {
+            callee: KtExpr::Name(r.name.clone()),
+            args: args.to_vec(),
+            open: r.arity.is_none(),
+        };
+        let mut settled = true;
+        for l in self.lambda_receivers(at) {
+            match l {
+                LambdaReceiver::None => {}
+                LambdaReceiver::Unknown => return None,
+                LambdaReceiver::Of(v) => {
+                    if !self.member_callees(at, &v, &r.name, &call).is_empty() {
+                        return match v.ty {
+                            Named::Class(c) | Named::Std(c) => Some(Found::Receiver(c)),
+                            Named::Outside(p) => Some(Found::Outside(p)),
+                            Named::Unknown => None,
+                        };
+                    }
+                    settled &= match &v.ty {
+                        Named::Class(c) => !self.leaves_tree(c),
+                        _ => false,
+                    };
+                }
+            }
+        }
+        settled.then_some(Found::Settled)
+    }
+}

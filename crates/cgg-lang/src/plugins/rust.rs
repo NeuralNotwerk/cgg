@@ -4193,6 +4193,7 @@ impl<'a> Walker<'a> {
                 receiver_module: None,
                 name_arg: super::registrar::name_arg_of(call, self.source),
                 slot: String::new(),
+                kotlin: None,
             });
         }
     }

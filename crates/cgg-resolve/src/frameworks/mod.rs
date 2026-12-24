@@ -10301,6 +10301,7 @@ mod tests {
             receiver_module: None,
             name_arg: String::new(),
             slot: String::new(),
+            kotlin: None,
         });
         let out = detect(&g, &f_vec(f), &[]);
         assert_eq!(out.entries.len(), 1, "{:?}", out.entries);
@@ -10351,6 +10352,7 @@ mod tests {
             receiver_module: None,
             name_arg: String::new(),
             slot: String::new(),
+            kotlin: None,
         });
         assert!(detect(&g, &f_vec(bare), &[]).entries.is_empty());
 
@@ -10387,6 +10389,7 @@ mod tests {
             receiver_module: None,
             name_arg: String::new(),
             slot: String::new(),
+            kotlin: None,
         });
         assert_eq!(detect(&g, &f_vec(free), &[]).entries.len(), 1);
     }
@@ -10430,6 +10433,7 @@ mod tests {
             receiver_module: None,
             name_arg: String::new(),
             slot: String::new(),
+            kotlin: None,
         });
         assert!(detect(&g, &f_vec(f), &[]).entries.is_empty());
         // Rails, which does route by string, keeps the behaviour.
@@ -10498,6 +10502,7 @@ mod tests {
             receiver_module: None,
             name_arg: String::new(),
             slot: String::new(),
+            kotlin: None,
         });
         let out = detect(&g, &f_vec(f), &[]);
         assert!(out.entries.is_empty());
@@ -10550,6 +10555,7 @@ mod tests {
             receiver_module: None,
             name_arg: String::new(),
             slot: String::new(),
+            kotlin: None,
         });
         let out = detect(&g, &f_vec(f), &[]);
         let names: Vec<&str> =

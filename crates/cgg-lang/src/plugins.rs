@@ -44,6 +44,7 @@ mod js_objects;
 pub mod julia;
 pub mod kivy;
 pub mod kotlin;
+mod kotlin_values;
 pub mod lean;
 pub mod lua;
 pub(crate) mod manifest;

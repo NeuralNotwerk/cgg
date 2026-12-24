@@ -808,6 +808,7 @@ impl<'a> PerlWalker<'a> {
                     receiver_module: None,
                     name_arg: String::new(),
                     slot: String::new(),
+                    kotlin: None,
                 });
                 continue;
             }
@@ -864,6 +865,7 @@ impl<'a> PerlWalker<'a> {
                     receiver_module: None,
                     name_arg: String::new(),
                     slot: String::new(),
+                    kotlin: None,
                 });
             }
         }
@@ -1106,6 +1108,7 @@ impl<'a> PerlWalker<'a> {
                 receiver_module: None,
                 name_arg: String::new(),
                 slot: String::new(),
+                kotlin: None,
             });
         }
     }

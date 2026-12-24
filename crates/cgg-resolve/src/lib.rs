@@ -40,6 +40,7 @@ pub mod julia_modules;
 pub mod jvm_calls;
 pub mod kotlin_operators;
 pub mod kotlin_scope;
+pub mod kotlin_types;
 mod libscope;
 pub mod member_types;
 mod modules;

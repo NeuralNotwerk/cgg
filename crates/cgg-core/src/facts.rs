@@ -779,6 +779,11 @@ pub struct RefRecord {
     #[serde(skip)]
     pub retyped_receiver: bool,
 
+    /// Kotlin: the receiver and arguments as expressions, and what
+    /// `cgg_resolve::kotlin_types` read off them. In-memory only.
+    #[serde(skip)]
+    pub kotlin: Option<Box<crate::kotlin::KtSite>>,
+
     /// Set when the site *reads* an attribute off a receiver without
     /// calling it (`voxel.feats`, `pipeline.device`) and the read is
     /// a candidate for a property edge: an edge to the `@property`
@@ -1634,6 +1639,11 @@ pub struct FileFacts {
     /// Most are the language's own; `kotlin_operators` binds the rest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operator_uses: Vec<RefRecord>,
+
+    /// Kotlin: the values the file declares and the lambdas it passes.
+    /// In-memory only.
+    #[serde(skip)]
+    pub kotlin: Option<Box<crate::kotlin::KtFacts>>,
     /// `--module-scope-calls`: the synthetic `<module>` caller of the
     /// file's top-level references. Kept out of
     /// [`FileFacts::definitions`] on purpose: every reader of that list
@@ -2934,6 +2944,7 @@ impl FileFacts {
             go: None,
             renamed_classes: Vec::new(),
             operator_uses: Vec::new(),
+            kotlin: None,
             local_functions: Default::default(),
             module_scope: None,
             attributed_containers: Vec::new(),

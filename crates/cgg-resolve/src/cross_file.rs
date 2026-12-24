@@ -9059,8 +9059,8 @@ impl KotlinExtensions {
     }
 
     /// Whether `cid` is a top-level class or function (not an extension,
-    /// which needs a receiver) of the package `caller_file` declares, in another
-    /// file: what a bare call reaches with no import.
+    /// which needs a receiver) of the package `caller_file` declares, its
+    /// own included: what a bare call reaches with no import.
     fn same_package_top_level(
         &self,
         graph: &Graph,
@@ -9073,8 +9073,10 @@ impl KotlinExtensions {
         let Some(c) = graph.callables.get(&cid) else {
             return false;
         };
-        if c.file == caller_file || !crate::kotlin_scope::seen_from_other_files(graph, c)
-        {
+        if c.file == caller_file {
+            return true;
+        }
+        if !crate::kotlin_scope::seen_from_other_files(graph, c) {
             return false;
         }
         let (Some((own, _)), Some((theirs, _))) = (
@@ -9159,6 +9161,9 @@ impl KotlinExtensions {
         caller: &cgg_core::graph::CallableNode,
         r: &cgg_core::RefRecord,
     ) -> Named {
+        if let Some(t) = outside_type(r) {
+            return Named::Outside(t.to_string());
+        }
         let rh = r.receiver_hint.trim();
         if rh == "\"\"" {
             return Named::Std("String".to_string());
@@ -9185,6 +9190,7 @@ impl KotlinExtensions {
         !r.weak_receiver_type
             && (r.typed_receiver
                 || r.receiver_hint == "\"\""
+                || outside_type(r).is_some()
                 || self.typed_sites.contains(&(caller_file, r.site_byte)))
     }
 
@@ -9291,6 +9297,12 @@ impl KotlinExtensions {
         }
         None
     }
+}
+
+/// The type outside the tree a Kotlin call's receiver is known to have
+/// ([`crate::kotlin_types`]).
+fn outside_type(r: &cgg_core::RefRecord) -> Option<&str> {
+    r.kotlin.as_ref()?.outside.as_deref()
 }
 
 /// Whether a Kotlin declaration's signature declares an extension:
@@ -13731,6 +13743,17 @@ fn try_resolve_ref(
         }
     }
 
+    // A value of a type outside the tree has that type's members only.
+    if let Some(ty) = outside_type(r) {
+        *external_out = Some(
+            ty.split('.')
+                .take_while(|s| s.starts_with(char::is_lowercase))
+                .collect::<Vec<_>>()
+                .join("."),
+        );
+        return None;
+    }
+
     // Step 0: a call written through a dependency — a module, package,
     // namespace or class the file imports from outside the tree, or a
     // bare name imported from one (`external_out` says which). Every step below would match it by
@@ -14806,8 +14829,8 @@ fn try_resolve_ref(
         }
         // Step 1a-kotlin: a bare call to a top-level function of the
         // caller's own package, which Kotlin reaches with no import (the
-        // file may import nothing at all). Same-file definitions were
-        // `intra_file`'s to weigh.
+        // file may import nothing at all). One of the file itself comes
+        // here when `intra_file` left it for a class's member of the name.
         if lang == "kotlin"
             && !r.dot_call
             && !r.paren_less

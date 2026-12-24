@@ -39,6 +39,11 @@ pub(crate) fn is_operator(sig: &str) -> bool {
     has_modifier(sig, &["operator", "infix"])
 }
 
+/// Whether `d` is what `==` calls: an operator by its base's word.
+fn is_equals(d: &cgg_core::DefRecord) -> bool {
+    d.simple_name == "equals" && has_modifier(&d.signature_hint, &["override"])
+}
+
 /// Lend the uses a declared operator or infix function could answer to
 /// their file's references.
 pub fn admit(all_facts: &mut [FileFacts]) {
@@ -47,7 +52,7 @@ pub fn admit(all_facts: &mut [FileFacts]) {
         .filter(|f| f.language == "kotlin")
         .flat_map(|f| &f.definitions)
         .filter(|d| {
-            is_operator(&d.signature_hint)
+            (is_operator(&d.signature_hint) || is_equals(d))
                 && !d.attributes.iter().any(|a| a.starts_with("derive:"))
         })
         .map(|d| d.simple_name.clone())
@@ -207,7 +212,7 @@ fn bind(
         Named::Std(t) if cgg_core::stdlib::kotlin_builtin_operator(t, name) => {
             return None;
         }
-        Named::Std(_) => false,
+        Named::Std(_) | Named::Outside(_) => false,
         Named::Unknown => return None,
     };
     let named = by_simple.get(&("kotlin".to_string(), name.to_string()))?;
