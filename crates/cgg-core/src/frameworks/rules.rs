@@ -21487,6 +21487,24 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    RuleSpec {
+        // Scala: `class C @Inject() (db: Db)`, a constructor Guice calls.
+        id: "jsr330-inject",
+        language: "scala",
+        kind: TrustKind::Lifecycle,
+        detect: &["javax.inject", "jakarta.inject", "com.google.inject"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["Inject"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     // Gradle runs a task's `@TaskAction` method and reads its annotated input
     // and output property getters reflectively.
     RuleSpec {

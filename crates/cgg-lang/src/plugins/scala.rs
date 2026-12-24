@@ -1,5 +1,6 @@
 //! Scala plugin — callable extraction.
 
+use super::scala_types::TypeBody;
 use crate::LanguagePlugin;
 use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
 use std::path::Path;
@@ -25,6 +26,25 @@ impl LanguagePlugin for ScalaPlugin {
     fn ts_language(&self) -> tree_sitter::Language {
         tree_sitter_scala::LANGUAGE.into()
     }
+    /// The annotations of a primary constructor are blanked: the grammar
+    /// reads the parameter list after one as more of its arguments
+    /// (`class C @Inject() (db: Db)`), which loses the parameters, and the
+    /// whole class where a second list follows.
+    fn parse_source(&self, _path: &Path, source: &[u8]) -> Option<Vec<u8>> {
+        let spans = constructor_annotations(source);
+        if spans.is_empty() {
+            return None;
+        }
+        let mut out = source.to_vec();
+        for (from, to) in spans {
+            for b in &mut out[from..to] {
+                if !matches!(b, b'\n' | b'\r') {
+                    *b = b' ';
+                }
+            }
+        }
+        Some(out)
+    }
 
     fn extract(
         &self,
@@ -43,8 +63,15 @@ impl LanguagePlugin for ScalaPlugin {
             scope: Vec::new(),
             package: String::new(),
             value_fields: Vec::new(),
+            bodies: if tree.root_node().has_error() {
+                super::scala_types::type_bodies(source)
+            } else {
+                Vec::new()
+            },
+            recovered: Vec::new(),
         };
         w.walk(tree.root_node());
+        w.record_recovered_fields();
         // A case class's `copy`/`apply`/…: call targets the source never
         // writes.
         super::generated::scala(tree.root_node(), source, &mut facts);
@@ -82,11 +109,23 @@ struct ScalaWalker<'a> {
     /// Members with no written type and what their value makes them: class
     /// path, name, type (`super::field_value_type`).
     value_fields: Vec<(String, String, String)>,
+    /// In a file whose tree has errors, its types as the text delimits
+    /// them ([`super::scala_types`]).
+    bodies: Vec<TypeBody>,
+    /// The types of `bodies` the tree broke apart, by index, with their
+    /// path (`A::B`).
+    recovered: Vec<(usize, String)>,
 }
 
 impl<'a> ScalaWalker<'a> {
+    /// The text of `n`; a name in backquotes it does not need is that name
+    /// (see [`unquoted`]).
     fn text(&self, n: Node) -> &str {
-        n.utf8_text(self.source).unwrap_or("")
+        let t = n.utf8_text(self.source).unwrap_or("");
+        t.strip_prefix('`')
+            .and_then(|q| q.strip_suffix('`'))
+            .filter(|q| is_plain_name(q))
+            .unwrap_or(t)
     }
     /// The typed members (`val realm: Svc`, `class A(realm: Svc)`) of the
     /// class `node` (`ClassFieldDecl`s recorded since `first_field`), as
@@ -95,11 +134,104 @@ impl<'a> ScalaWalker<'a> {
     /// the member where no local or parameter of the name is in scope.
     fn record_member_fields(&mut self, node: Node, first_def: usize, first_field: usize) {
         let owner = self.scope.join("::");
+        // A header the tree cut off from its body: with the recovered type.
+        if self.recovered.iter().any(|(_, path)| *path == owner) {
+            return;
+        }
         let header_end = node
             .child_by_field_name("body")
             .map_or(node.end_byte(), |b| b.start_byte());
-        let header = std::str::from_utf8(&self.source[node.start_byte()..header_end])
-            .unwrap_or("");
+        self.record_fields_of(
+            &owner,
+            node.start_byte(),
+            header_end,
+            first_def,
+            first_field,
+        );
+    }
+
+    fn record_recovered_fields(&mut self) {
+        for (at, owner) in std::mem::take(&mut self.recovered) {
+            let (start, open) = (self.bodies[at].start, self.bodies[at].open);
+            self.record_fields_of(&owner, start, open, 0, 0);
+        }
+    }
+
+    /// The types around `node` its place in the tree does not show, where
+    /// the tree broke them apart: entered as [`Self::walk`] enters a type.
+    /// Returns how many, for the caller to leave.
+    fn enter_recovered(&mut self, node: Node) -> usize {
+        let at = node.start_byte();
+        let around: Vec<usize> = (0..self.bodies.len())
+            .filter(|&i| self.bodies[i].start < at && at < self.bodies[i].end)
+            .collect();
+        let known = self.scope.len();
+        if around.len() <= known
+            || !around
+                .iter()
+                .zip(&self.scope)
+                .all(|(&i, s)| self.bodies[i].name == *s)
+        {
+            return 0;
+        }
+        for &i in &around[known..] {
+            let TypeBody {
+                name,
+                kind,
+                start,
+                open,
+                end,
+            } = &self.bodies[i];
+            let header = String::from_utf8_lossy(&self.source[*start..*open]);
+            let bases = header
+                .split_once(" extends ")
+                .or_else(|| header.split_once("\nextends "))
+                .map(|(_, b)| super::attrs::base_types_in(b))
+                .unwrap_or_default();
+            let (name, kind) = (name.clone(), *kind);
+            let (start, end) = (*start as u32, *end as u32);
+            self.scope.push(name);
+            self.bases.push(bases.clone());
+            let owner = self.scope.join("::");
+            if self.recovered.iter().any(|(r, _)| *r == i) {
+                continue;
+            }
+            self.recovered.push((i, owner));
+            let path = self.scope.join(".");
+            // The header may have been read, without its body.
+            let read = self.facts.type_spans.iter_mut().find(|t| {
+                t.name == path
+                    && t.kind == kind
+                    && t.start_byte <= start
+                    && start < t.end_byte
+            });
+            match read {
+                Some(t) => t.end_byte = t.end_byte.max(end),
+                None => self.facts.type_spans.push(cgg_core::TypeSpan {
+                    name: path,
+                    start_byte: start,
+                    end_byte: end,
+                    kind: kind.to_string(),
+                    bases,
+                    package: self.package.clone(),
+                    ..Default::default()
+                }),
+            }
+        }
+        around.len() - known
+    }
+
+    /// See [`Self::record_member_fields`]; the header is given by its range.
+    fn record_fields_of(
+        &mut self,
+        owner: &str,
+        header_start: usize,
+        header_end: usize,
+        first_def: usize,
+        first_field: usize,
+    ) {
+        let header =
+            std::str::from_utf8(&self.source[header_start..header_end]).unwrap_or("");
         let params = super::header_type_params(header);
         let fields: Vec<(String, String)> = self.facts.class_fields[first_field..]
             .iter()
@@ -111,13 +243,11 @@ impl<'a> ScalaWalker<'a> {
             .chain(
                 self.value_fields
                     .iter()
-                    .filter(|(class, _, _)| *class == owner)
+                    .filter(|(class, _, _)| class == owner)
                     .map(|(_, name, ty)| (name.clone(), ty.clone())),
             )
             .collect();
-        super::record_member_fields(
-            self.facts, first_def, &owner, "::", "this.", &fields,
-        );
+        super::record_member_fields(self.facts, first_def, owner, "::", "this.", &fields);
     }
 
     fn qn(&self, simple: &str) -> String {
@@ -129,12 +259,23 @@ impl<'a> ScalaWalker<'a> {
     }
 
     fn walk(&mut self, node: Node) {
+        let entered = if self.bodies.is_empty() || !declares(node.kind()) {
+            0
+        } else {
+            self.enter_recovered(node)
+        };
+        self.walk_node(node);
+        self.scope.truncate(self.scope.len() - entered);
+        self.bases.truncate(self.bases.len() - entered);
+    }
+
+    fn walk_node(&mut self, node: Node) {
         crate::closure_types::record("scala", node, self.source, self.facts);
         match node.kind() {
             "package_clause" => {
                 let name = node
                     .child_by_field_name("name")
-                    .map(|n| self.text(n).split_whitespace().collect::<String>())
+                    .map(|n| self.joined_text(n))
                     .unwrap_or_default();
                 let joined = if self.package.is_empty() {
                     name
@@ -309,6 +450,7 @@ impl<'a> ScalaWalker<'a> {
                 if !self.scope.is_empty()
                     && node.parent().is_some_and(|p| {
                         matches!(p.kind(), "template_body" | "class_parameters")
+                            || (p.is_error() && !self.bodies.is_empty())
                     }) =>
             {
                 let name = node
@@ -366,6 +508,12 @@ impl<'a> ScalaWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            // `case UserVar(id)`, `case a -> b`, `val Pair(x, y) = p`.
+            "case_class_pattern" | "infix_pattern" => {
+                self.record_extractor(node);
+                self.walk_children(node);
+                return;
+            }
             // `b.size`, a bare `helper`: a member named with no argument
             // list is a value read or a call to a parameterless `def`.
             // Recorded as a paren-less site; the resolver keeps it only
@@ -413,9 +561,15 @@ impl<'a> ScalaWalker<'a> {
             } else {
                 ty
             };
-            return self.text(ty).split_whitespace().collect();
+            return self.joined_text(ty);
         }
-        self.text(v).split_whitespace().collect()
+        self.joined_text(v)
+    }
+
+    /// The text of `n` with no whitespace in it.
+    fn joined_text(&self, n: Node) -> String {
+        let t: String = self.text(n).split_whitespace().collect();
+        unquoted(&t)
     }
 
     /// A receiver read through its shape (`crate::receiver`): `(f)` is
@@ -429,9 +583,45 @@ impl<'a> ScalaWalker<'a> {
                 .named_children(&mut p.node.walk())
                 .any(|c| c.kind() == "template_body");
         match p.ty {
-            Some(t) if !anonymous => (t.split_whitespace().collect(), true),
+            Some(t) if !anonymous => {
+                let t: String = t.split_whitespace().collect();
+                (unquoted(&t), true)
+            }
             _ => (self.receiver_text(p.node), false),
         }
+    }
+
+    /// The `unapply` a pattern runs, through the object it names: a site
+    /// [`is_extractor_site`] tells apart, kept only where the tree writes
+    /// such an extractor (a case class's is the compiler's).
+    fn record_extractor(&mut self, pattern: Node) {
+        let of = match pattern.kind() {
+            "case_class_pattern" => pattern
+                .child_by_field_name("type")
+                .or_else(|| pattern.named_child(0).filter(|n| n.kind() != "arguments")),
+            _ => pattern
+                .child_by_field_name("operator")
+                .or_else(|| pattern.named_child(1)),
+        };
+        let Some(of) = of else { return };
+        let of = if of.kind() == "generic_type" {
+            of.child_by_field_name("type").unwrap_or(of)
+        } else {
+            of
+        };
+        let receiver_hint = self.joined_text(of);
+        if receiver_hint.is_empty() {
+            return;
+        }
+        self.facts.references.push(RefRecord {
+            name: "unapply".into(),
+            receiver_hint,
+            site_line: (of.start_position().row as u32) + 1,
+            site_byte: of.start_byte() as u32,
+            paren_less: true,
+            arity: Some(1),
+            ..Default::default()
+        });
     }
 
     fn record_paren_less(&mut self, node: Node) {
@@ -590,6 +780,11 @@ impl<'a> ScalaWalker<'a> {
                 "with_template_body",
             ],
         );
+        // A body the tree closes early goes on to its brace.
+        let scope = scope.map(|(from, to)| {
+            let body = self.bodies.iter().find(|b| b.open as u32 == from);
+            (from, body.map_or(to, |b| to.max(b.end as u32)))
+        });
         // tree-sitter-scala flattens the import: `import a.b.{X,Y}` =>
         // `import` `a` `.` `b` `.` `namespace_selectors{X,Y}`, so its names
         // are read from its text, one record each.
@@ -602,8 +797,8 @@ impl<'a> ScalaWalker<'a> {
                 ImportRecord {
                     scope,
                     kind: "import".into(),
-                    path,
-                    alias,
+                    path: unquoted(&path),
+                    alias: unquoted(&alias),
                     site_line: (node.start_position().row
                         + raw[..at].matches('\n').count())
                         as u32
@@ -710,6 +905,15 @@ impl<'a> ScalaWalker<'a> {
         let header = &self.source[class.start_byte()..end];
         let header = std::str::from_utf8(header).unwrap_or("");
         let bases = self.bases.last().cloned().unwrap_or_default();
+        let mut attributes = super::attrs::collect_with_preceding(class, self.source);
+        // The constructor's own, which the parsed copy leaves blank.
+        let written = &self.source[class.start_byte()..=params.start_byte()];
+        for (from, to) in constructor_annotations(written) {
+            let own = String::from_utf8_lossy(&written[from..to]).into_owned();
+            if !attributes.contains(&own) {
+                attributes.push(own);
+            }
+        }
         self.facts.definitions.push(DefRecord {
             base_types: bases,
             simple_name: name.clone(),
@@ -721,7 +925,7 @@ impl<'a> ScalaWalker<'a> {
             end_byte: end as u32,
             signature_hint: super::extract_signature(header),
             visibility: String::new(),
-            attributes: super::attrs::collect_with_preceding(class, self.source),
+            attributes,
             ..Default::default()
         });
         // `extends Base(x)`: the base constructor the arguments select.
@@ -773,7 +977,7 @@ impl<'a> ScalaWalker<'a> {
         } else {
             ty
         };
-        let path: String = self.text(ty).split_whitespace().collect();
+        let path = self.joined_text(ty);
         let name = crate::receiver::type_simple_name(&path).to_string();
         if name.is_empty() {
             return;
@@ -801,6 +1005,144 @@ impl<'a> ScalaWalker<'a> {
             .filter(|a| a.kind() == "arguments")
             .map(super::arg_count)
     }
+}
+
+fn is_plain_name(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        && s.chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+}
+
+/// `text` without the backquotes around names that would be names without
+/// them, but for a keyword (`` a.`type`.B `` is `a.type.B`): the quotes are
+/// no part of the name, and Java, Kotlin and Groovy write none. Others
+/// (`` `Content-Type` ``) keep theirs.
+pub(crate) fn unquoted(text: &str) -> String {
+    if !text.contains('`') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut parts = text.split('`');
+    out.push_str(parts.next().unwrap_or(""));
+    // Alternately inside and outside a pair of quotes.
+    while let Some(inside) = parts.next() {
+        let Some(after) = parts.next() else {
+            out.push('`');
+            out.push_str(inside);
+            break;
+        };
+        if is_plain_name(inside) {
+            out.push_str(inside);
+        } else {
+            out.push('`');
+            out.push_str(inside);
+            out.push('`');
+        }
+        out.push_str(after);
+    }
+    out
+}
+
+/// Whether `r` is a pattern's use of an extractor object rather than a call
+/// the source writes: no other paren-less site has an argument count.
+pub fn is_extractor_site(r: &RefRecord) -> bool {
+    r.paren_less && r.arity == Some(1) && r.name == "unapply"
+}
+
+/// Whether a node of this kind declares something its type owns.
+fn declares(kind: &str) -> bool {
+    matches!(
+        kind,
+        "class_definition"
+            | "object_definition"
+            | "trait_definition"
+            | "function_definition"
+            | "function_declaration"
+            | "val_definition"
+            | "var_definition"
+            | "val_declaration"
+            | "var_declaration"
+            | "class_parameter"
+    )
+}
+
+/// The annotations written between a class's name (and type parameters)
+/// and its parameter list, as byte ranges, in source order.
+fn constructor_annotations(src: &[u8]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for at in (0..src.len()).filter(|&i| src[i..].starts_with(b"class ")) {
+        if at > 0 && (src[at - 1].is_ascii_alphanumeric() || src[at - 1] == b'_') {
+            continue;
+        }
+        let mut i = skip_space(src, at + 6);
+        while src.get(i).is_some_and(|b| is_word(*b) || *b == b'`') {
+            i += 1;
+        }
+        i = skip_space(src, i);
+        if src.get(i) == Some(&b'[') {
+            i = skip_space(src, past_group(src, i));
+        }
+        let first = out.len();
+        while src.get(i) == Some(&b'@') {
+            let from = i;
+            i += 1;
+            while src.get(i).is_some_and(|b| is_word(*b) || *b == b'.') {
+                i += 1;
+            }
+            // `@Since("1.0") (…)`: the first list is the annotation's when
+            // it follows at once; one after a space is the parameters.
+            if src.get(i) == Some(&b'(') {
+                i = past_group(src, i);
+            }
+            out.push((from, i));
+            i = skip_space(src, i);
+        }
+        let rest = &src[i.min(src.len())..];
+        if ![&b"("[..], b"private", b"protected"]
+            .iter()
+            .any(|w| rest.starts_with(w))
+        {
+            out.truncate(first);
+        }
+    }
+    out
+}
+
+fn is_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
+}
+
+fn skip_space(src: &[u8], mut i: usize) -> usize {
+    while src.get(i).is_some_and(u8::is_ascii_whitespace) {
+        i += 1;
+    }
+    i
+}
+
+/// The offset after the bracketed group opening at `i`; string literals in
+/// it are passed over. The end of the source where it never closes.
+fn past_group(src: &[u8], mut i: usize) -> usize {
+    let mut depth = 0usize;
+    while let Some(b) = src.get(i) {
+        match b {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            b'"' => {
+                i += 1;
+                while src.get(i).is_some_and(|b| *b != b'"') {
+                    i += if src[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    src.len()
 }
 
 /// Each name an `import` clause list brings in, as `(offset, path, alias)`:
@@ -1290,6 +1632,29 @@ mod tests {
         let plain = extract_with_refs(src, false);
         assert!(value_refs(&plain).is_empty());
         assert!(plain.data_members.is_empty());
+    }
+
+    #[test]
+    fn needless_backquotes_are_no_part_of_a_name() {
+        let f = extract(
+            "package a.`export`\nimport b.`type`.`C`\nimport b.`x-y`\n\
+             object O { def `val`(): Int = 1; def `a b` = O.`val`(); def g = `x-y`.m() }\n",
+        );
+        let imports: Vec<&str> = f.imports.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(imports, ["a.export", "b.type.C", "b.`x-y`"]);
+        let names: Vec<&str> = f
+            .definitions
+            .iter()
+            .map(|d| d.qualified_name.as_str())
+            .collect();
+        assert_eq!(names, ["O::val", "O::`a b`", "O::g"]);
+        assert!(
+            f.references.iter().any(|r| r.name == "val"),
+            "{:?}",
+            f.references
+        );
+        assert!(f.references.iter().any(|r| r.receiver_hint == "`x-y`"));
+        assert_eq!(unquoted("a`b"), "a`b");
     }
 
     #[test]

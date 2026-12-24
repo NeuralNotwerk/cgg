@@ -104,6 +104,28 @@ pub fn entries(
             .or_default()
             .push(*id);
     }
+    // `pkg.Class::method` of a Scala class or object, whose name here
+    // carries no package.
+    let scala: Vec<(String, CallableId)> = if templates.is_empty() {
+        Vec::new()
+    } else {
+        let mut of: Vec<_> = crate::jvm_calls::scala_owners(graph, facts)
+            .into_iter()
+            .filter_map(|(id, class)| {
+                let c = graph.callables.get(&id).filter(|c| !c.synthetic)?;
+                let class = class.trim_end_matches('$');
+                Some((format!("{class}.{}", c.simple_name), id))
+            })
+            .collect();
+        of.sort();
+        of
+    };
+    for (qn, id) in &scala {
+        let ids = by_qn.entry(qn.as_str()).or_default();
+        if !ids.contains(id) {
+            ids.push(*id);
+        }
+    }
     let adapters: BTreeMap<String, String> = facts
         .iter()
         .filter_map(|f| {

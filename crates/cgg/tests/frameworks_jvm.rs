@@ -675,6 +675,15 @@ const CASES: &[Case] = &[
         coverage: "jsr330-inject (lifecycle, 1 entry)",
         node: "",
     },
+    Case {
+        name: "jsr330-inject/scala-constructor",
+        files: &[(
+            "Repository.scala",
+            "package demo\nimport javax.inject.Inject\nclass Repository @Inject() (api: Api) {\n  def load(): Int = api.hashCode()\n}\nclass Api\n",
+        )],
+        coverage: "jsr330-inject (lifecycle, 1 entry)",
+        node: "",
+    },
     // ---- Log4j2 plugins (issue #21): built reflectively, no node ----
     Case {
         name: "log4j-plugins/java",

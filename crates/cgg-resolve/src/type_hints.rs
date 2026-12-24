@@ -4874,7 +4874,7 @@ pub(crate) fn declared_param_count(sig: &str) -> Option<usize> {
 
 /// The byte positions of [`param_list`]'s opening parenthesis and of its
 /// end (the closing parenthesis).
-fn param_list_span(sig: &str) -> Option<(usize, usize)> {
+pub(crate) fn param_list_span(sig: &str) -> Option<(usize, usize)> {
     let bytes = sig.as_bytes();
     let mut depth = 0u32; // `[` / `{` nesting
     let mut i = 0usize;
@@ -5578,6 +5578,14 @@ fn split_top_level(s: &str, is_sep: impl Fn(char) -> bool, rust: bool) -> Vec<&s
     }
     out.push(&s[start..]);
     out
+}
+
+/// The parameters of a list written between parentheses.
+pub(crate) fn split_params(list: &str) -> impl Iterator<Item = &str> {
+    split_top_level(list, |c| c == ',', false)
+        .into_iter()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
 }
 
 /// Advance past a string literal whose opening `quote` was just read,

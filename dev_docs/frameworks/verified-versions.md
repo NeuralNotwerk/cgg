@@ -332,7 +332,7 @@ major versions: [`rules-part-6.md`](rules-part-6.md#version-notes).
 | `js-test-globals` | javascript, typescript | `js-restify` | `b1000e6` | — | — | 27 |
 | `jsf` | java | `~app-dataverse-jsf` | `2d3d3b9164` | — | — | 0 |
 | `jsr250-lifecycle` | java, kotlin | `app-kestra-langchain4j` | `288da03` | `jakarta.annotation:jakarta.annotation-api` 3.0.0 | `platform/build.gradle` | 9 |
-| `jsr330-inject` | java, kotlin | `app-gobblin-temporal` | `4e4ee82` | `javax.inject:javax.inject` 1 | `gradle/scripts/dependencyDefinitions.gradle` | 4 |
+| `jsr330-inject` | java, kotlin, scala | `app-gobblin-temporal` | `4e4ee82` | `javax.inject:javax.inject` 1 | `gradle/scripts/dependencyDefinitions.gradle` | 4 |
 | `juce` | cpp | `app-dexed-juce` | `8854ad2` | — | — | 1 |
 | `juce-plugin` | cpp | `app-dexed-juce` | `8854ad2` | — | — | 1 |
 | `julia-base-dispatch` | julia | `julia-flux` | `57e29ba` | — | — | 6 |
