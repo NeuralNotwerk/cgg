@@ -585,6 +585,98 @@ fn rails_enters_no_private_action() {
     }
 }
 
+const HIDES_EDIT: &str =
+    "  def index; end\n  def show; end\n  private\n  def edit; end\nend\n";
+
+/// `only:` as a symbol or a list, `module:` and a file `draw` loads leave
+/// out what they say, and no route serves a private method.
+#[test]
+fn rails_routes_serve_only_the_public_actions_they_select() {
+    let run_with = |routes: &str, admin: &str| {
+        let posts =
+            format!("class PostsController < ApplicationController\n{HIDES_EDIT}");
+        let users =
+            format!("class Admin::UsersController < ApplicationController\n{HIDES_EDIT}");
+        let routes = format!("Rails.application.routes.draw do\n{routes}\nend\n");
+        let mut files = vec![
+            ("Gemfile", "gem 'rails'\n"),
+            ("config/routes.rb", routes.as_str()),
+            ("app/controllers/application_controller.rb", APP_CONTROLLER),
+            ("app/controllers/posts_controller.rb", posts.as_str()),
+            ("app/controllers/admin/users_controller.rb", users.as_str()),
+        ];
+        if !admin.is_empty() {
+            files.push(("config/routes/admin.rb", admin));
+        }
+        run(&files)
+    };
+    let selected = "resources :posts, only: :index\nresources :users, module: :admin, only: [:index]\n";
+    let gem =
+        format!("devise_for :users, controllers: {{ sessions: 'posts' }}\n{selected}");
+    for s in [run_with(selected, ""), run_with("draw(:admin)", selected)] {
+        assert_eq!(s.entries.len(), 2, "{:#?}", s.entries);
+        assert!(s.enters("get(\"/posts\") -> PostsController::index"));
+        assert!(s.enters("get(\"/users\") -> Admin::UsersController::index"));
+    }
+    let all = "resources :posts\nnamespace(:admin) { resources :users }\n";
+    for (routes, file) in [
+        (gem.as_str(), ""),
+        (all, ""),
+        ("draw(:admin)", all),
+        ("instance_eval(File.read('x.rb'))", all),
+        ("resources :posts\nresources :users, module: name", ""),
+        ("get 'e', to: 'posts#edit'\nresources(*KINDS)", ""),
+    ] {
+        let s = run_with(routes, file);
+        assert!(!s.enters("::edit"), "{routes}: {:#?}", s.entries);
+        assert!(
+            s.enters("PostsController::index"),
+            "{routes}: {:#?}",
+            s.entries
+        );
+    }
+    // A routes file in a form cgg does not read routes no one knows what.
+    let s = run(&[
+        ("Gemfile", "gem 'rails'\n"),
+        ("config/routes.rb", "Shop.boot_routes(self)\n"),
+        ("app/controllers/application_controller.rb", APP_CONTROLLER),
+        (
+            "app/controllers/notes_controller.rb",
+            "class NotesController < ApplicationController\n  def show; end\nend\n",
+        ),
+    ]);
+    assert!(s.enters("NotesController::show"), "{:#?}", s.entries);
+    // The file `draw` names is not in the tree: it may route anything.
+    let s = run_with("resources :posts, only: :index\ndraw(:gone)", "");
+    assert!(s.enters("UsersController::show"), "{:#?}", s.entries);
+}
+
+/// `public :edit` in a subclass makes the inherited method an action, and
+/// `private :index` there leaves it one of the class defining it.
+#[test]
+fn rails_keeps_an_action_a_subclass_makes_public() {
+    let s = rails(
+        "  resources :posts, only: [:edit]\n  resources :notes, only: [:index]\n",
+        &[
+            (
+                "app/controllers/base_controller.rb",
+                "class BaseController < ApplicationController\n  def index; end\n  private\n  def edit; end\nend\n".to_string(),
+            ),
+            (
+                "app/controllers/posts_controller.rb",
+                "class PostsController < BaseController\n  public :edit\n  private :index\nend\n".to_string(),
+            ),
+            (
+                "app/controllers/notes_controller.rb",
+                "class NotesController < BaseController\n  def show; end\nend\n".to_string(),
+            ),
+        ],
+    );
+    for kept in ["BaseController::edit", "BaseController::index"] {
+        assert!(s.enters(kept), "{kept}: {:#?}", s.entries);
+    }
+}
+
 /// Routes written in a module run in the class that mixes it in, and a
 /// subclass's are its base's kind; a client's own `get` is neither.
 #[test]

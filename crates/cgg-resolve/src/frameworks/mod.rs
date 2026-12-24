@@ -5306,6 +5306,29 @@ fn declared_public_instance_member(node: &cgg_core::graph::CallableNode) -> bool
     })
 }
 
+/// The names a Ruby class makes public without defining them there
+/// (`public :edit` in a subclass, a reopened class or a concern).
+fn ruby_published(facts: &[FileFacts]) -> HashSet<&str> {
+    facts
+        .iter()
+        .filter(|f| f.language == "ruby")
+        .flat_map(|f| &f.view_refs)
+        .filter(|v| v.kind == cgg_lang::RUBY_PUBLISHED_KIND)
+        .map(|v| v.name.as_str())
+        .collect()
+}
+
+/// Whether a host calling a Ruby object's public methods calls `node`: an
+/// instance method declared public, or that some class makes public.
+fn sent_publicly(
+    node: &cgg_core::graph::CallableNode,
+    published: &HashSet<&str>,
+) -> bool {
+    declared_public_instance_member(node)
+        || matches!(node.vis, cgg_core::Vis::Private | cgg_core::Vis::Protected)
+            && published.contains(node.simple_name.as_str())
+}
+
 /// Languages whose plugin leaves `vis` unknown for a member written
 /// without a modifier, which there is public: PHP's and Groovy's default,
 /// Ruby's (the plugin records `private`/`protected` only), Scala's and
@@ -5567,6 +5590,12 @@ fn match_base_types(
     let bases = &idx.bases;
     let by_owner = &idx.by_owner;
     let public_members = rules::public_members_are_entries(&rule.id, &rule.language);
+    let sends_publicly = rules::host_sends_publicly(&rule.id, &rule.language);
+    let published = if sends_publicly {
+        ruby_published(facts)
+    } else {
+        HashSet::new()
+    };
     let (skip_attrs, skip_names) =
         rules::public_member_exclusions(&rule.id, &rule.language);
     // Containers whose members such a host skips (Thor's `no_commands do
@@ -5701,8 +5730,7 @@ fn match_base_types(
             && (constructor
                 || rules::private_members_are_host_called(&rule.id, &rule.language)
                 || !declared_private_helper(node))
-            && (!rules::host_sends_publicly(&rule.id, &rule.language)
-                || declared_public_instance_member(node))
+            && (!sends_publicly || sent_publicly(node, &published))
             && !matched_only_with_arguments(rule, node);
         // In the languages of `TEST_CLASS_MEMBERS_ARE_ROOTS`, a test
         // class's other members (helpers, fixtures by another name) are

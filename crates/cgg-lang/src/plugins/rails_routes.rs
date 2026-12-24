@@ -494,6 +494,14 @@ impl<'t> Reader<'_, 't> {
                 self.options(&args, &mut s);
                 self.body(node, &s, depth);
             }
+            // The file loaded is read itself, where the tree has it.
+            "draw" if !args.positional.is_empty() => {
+                match self.literal(args.positional[0]) {
+                    Some(f) => self.unread(node, &format!("draw:{f}"), &[]),
+                    None => self.unread(node, "", &[]),
+                }
+                return false;
+            }
             _ => {
                 if EVALUATORS.contains(&name.as_str()) {
                     self.unread(node, "", &[]);
@@ -1369,7 +1377,7 @@ end
         let unread = |src: &str| records(src, crate::ROUTE_UNREAD_KIND);
         for whole in [
             "resources :a do\n  get :b\nend\nmount X => '/x'\nroot to: redirect('/y')",
-            "constraints(host: 'x') do\n  get '/r', to: redirect('/a')\nend\ndraw :admin",
+            "constraints(host: 'x') do\n  get '/r', to: redirect('/a')\nend",
             "match '/x', to: App, via: :all\nget '/y' => ->(e) { e }",
         ] {
             assert!(unread(whole).is_empty(), "{:?}", unread(whole));
@@ -1396,6 +1404,7 @@ end
             unread("devise_for :users, controllers: { sessions: 'my/sessions' }"),
             ["1 devise_for users,sessions,my/sessions"]
         );
+        assert_eq!(unread("draw :admin"), ["1 draw:admin "]);
         // The target is known where the path alone is computed.
         assert_eq!(
             unread("P.each { |p| get p, to: 'home#index' }"),

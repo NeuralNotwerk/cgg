@@ -294,10 +294,21 @@ impl<'a> RubyWalker<'a> {
 
     fn apply_named_vis(&mut self) {
         for (qn, v) in std::mem::take(&mut self.named_vis) {
+            let mut own = false;
             for d in self.facts.definitions.iter_mut() {
                 if d.qualified_name == qn && d.variant == DefVariant::InherentMethod {
                     d.vis = v;
+                    own = true;
                 }
+            }
+            if !own && v == cgg_core::Vis::Unknown {
+                self.facts.view_refs.push(cgg_core::ViewRef {
+                    kind: crate::RUBY_PUBLISHED_KIND.to_string(),
+                    name: qn.rsplit("::").next().unwrap_or(&qn).to_string(),
+                    site_line: 0,
+                    site_byte: 0,
+                    detail: String::new(),
+                });
             }
         }
     }

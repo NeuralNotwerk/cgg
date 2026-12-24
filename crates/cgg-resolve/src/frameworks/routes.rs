@@ -86,6 +86,20 @@ impl<'g> Owners<'g> {
                         }
                     }
                 }
+                // A class defining no method serves what it inherits. It is
+                // found by its full name only: a shorter one keeps naming
+                // the class that has methods.
+                for c in f.classes.iter().filter(|c| !c.base_types.is_empty()) {
+                    let o = out.by_name.entry(key(&c.class_qn)).or_default();
+                    if o.members.is_empty() {
+                        for b in &c.base_types {
+                            let b = key(b.trim_start_matches("::"));
+                            if !o.bases.contains(&b) {
+                                o.bases.push(b);
+                            }
+                        }
+                    }
+                }
             }
         }
         out
@@ -217,6 +231,13 @@ fn unrouted(
         if v.name.is_empty() {
             return Vec::new();
         }
+        if let Some(file) = v.name.strip_prefix("draw:") {
+            let loaded = format!("config/routes/{file}.rb");
+            if !ruby().any(|f| f.path_in_tree().replace('\\', "/").ends_with(&loaded)) {
+                return Vec::new();
+            }
+            continue;
+        }
         macros.insert(&v.name);
         kept.extend(v.detail.lines().map(controller));
     }
@@ -246,7 +267,11 @@ fn unrouted(
             .get(&f.file)
             .is_some_and(|r| r.test_role.is_some());
         let router = read.contains_key(&f.file);
-        if router
+        // One that only loads others draws no route itself.
+        let loads = f.view_refs.iter().any(|v| {
+            v.kind == cgg_lang::ROUTE_UNREAD_KIND && v.name.starts_with("draw:")
+        });
+        if (router || loads)
             && let Some(app) = f
                 .path_in_tree()
                 .replace('\\', "/")
@@ -354,6 +379,9 @@ pub(super) fn extend(
     let mut left_out: HashSet<CallableId> = HashSet::new();
     // The controllers routes name that the tree has none or several of.
     let mut unfound: HashSet<String> = HashSet::new();
+    // The lines whose routes name no one controller of the tree.
+    let mut unsettled: HashMap<FileId, Vec<(u32, u32)>> = HashMap::new();
+    let published = super::ruby_published(facts);
     for f in facts {
         for v in f
             .view_refs
@@ -365,10 +393,10 @@ pub(super) fn extend(
             if !carries(rule, &f.language, f.file) {
                 continue;
             }
-            read.entry(f.file)
-                .or_default()
-                .push((v.site_line, get("end").parse().unwrap_or(v.site_line)));
+            let span = (v.site_line, get("end").parse().unwrap_or(v.site_line));
+            read.entry(f.file).or_default().push(span);
             if v.name.is_empty() {
+                unsettled.entry(f.file).or_default().push(span);
                 continue;
             }
             if paths.is_empty() {
@@ -393,17 +421,13 @@ pub(super) fn extend(
                 };
                 if owner.is_none() {
                     unfound.insert(controller.clone());
+                    unsettled.entry(f.file).or_default().push(span);
                 }
                 // Rails serves an action by name, and only a public
                 // instance method is one.
                 owner.map_or_else(Vec::new, |o| {
                     owners.serving(o, &|n| {
-                        n.simple_name == action
-                            && !matches!(
-                                n.vis,
-                                cgg_core::Vis::Private | cgg_core::Vis::Protected
-                            )
-                            && !n.signature_hint.starts_with("def self.")
+                        n.simple_name == action && super::sent_publicly(n, &published)
                     })
                 })
             } else {
@@ -488,15 +512,33 @@ pub(super) fn extend(
     for e in &out {
         left_out.remove(&e.target);
     }
+    // `resources :posts` read by name alone enters every REST-named method
+    // of `PostsController`, whatever its `only:` and `module:` say: it
+    // stands only where the route's controller was not settled above, and
+    // then for public methods.
+    let within = |at: &HashMap<FileId, Vec<(u32, u32)>>, e: &FrameworkEntry| {
+        at.get(&e.file).is_some_and(|spans| {
+            spans
+                .iter()
+                .any(|(s, end)| (*s..=*end).contains(&e.site_line))
+        })
+    };
     entries.retain(|e| {
+        if e.framework == "rails"
+            && e.shape == EntryShape::BaseType
+            && within(&read, e)
+            && !(within(&unsettled, e)
+                && graph
+                    .callables
+                    .get(&e.target)
+                    .is_some_and(|n| super::sent_publicly(n, &published)))
+        {
+            return false;
+        }
         !((e.framework == "rails" && left_out.contains(&e.target))
             || (matches!(e.framework.as_str(), "rails" | "phoenix" | "plug-router")
                 && matches!(e.shape, EntryShape::StringTarget | EntryShape::Registrar)
-                && read.get(&e.file).is_some_and(|spans| {
-                    spans
-                        .iter()
-                        .any(|(s, end)| (*s..=*end).contains(&e.site_line))
-                })))
+                && within(&read, e)))
     });
     entries.extend(out);
 }

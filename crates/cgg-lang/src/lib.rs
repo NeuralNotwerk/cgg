@@ -424,8 +424,8 @@ pub const ROUTE_KIND: &str = "router-route";
 
 /// [`cgg_core::ViewRef::kind`] of what keeps a Rails routes file from being
 /// read whole: `name` a macro the DSL does not have (its routes are known
-/// only if no method of the tree has that name), empty where a route is
-/// computed. `detail` lists the names written in it, one per line.
+/// only if no method of the tree has that name), `draw:x` for the file
+/// `config/routes/x.rb` it loads, empty where a route is computed. `detail` lists the names written in it, one per line.
 pub const ROUTE_UNREAD_KIND: &str = "router-unread";
 
 /// [`cgg_core::ViewRef::kind`] of a Ruby `module` by its full name.
@@ -436,6 +436,11 @@ pub const RUBY_MODULE_KIND: &str = "ruby-module";
 /// a class from: `name` as written, `detail` `mixin` or `super`, then the
 /// enclosing modules on the next line.
 pub const RUBY_ANCESTOR_KIND: &str = "ruby-ancestor";
+
+/// [`cgg_core::ViewRef::kind`] of a method a Ruby class or module makes
+/// public (`public :edit`) and the file does not define there: it is
+/// inherited, or defined where the class is opened elsewhere.
+pub const RUBY_PUBLISHED_KIND: &str = "ruby-published";
 
 /// [`cgg_core::ViewRef::kind`] of a gem a `Gemfile` or `.gemspec`
 /// declares: Bundler requires it, so no source file has to.
