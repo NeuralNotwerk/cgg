@@ -15,6 +15,8 @@ pub(crate) struct FileDsl {
     /// The file names Padrino itself: its app class, where routes sit
     /// outside any `controllers` block.
     padrino_app: bool,
+    /// The file names Grape, whose endpoints need no path (`get do`).
+    grape: bool,
 }
 
 impl FileDsl {
@@ -29,8 +31,50 @@ impl FileDsl {
             roda: holds(b"Roda") || holds(b"'roda'") || holds(b"\"roda\""),
             padrino: holds(b"controller"),
             padrino_app: holds(b"Padrino::Application"),
+            grape: names_grape(source) && !super::rails_routes::is_routes_file(path),
         }
     }
+}
+
+/// Whether a file names Grape: its `namespace` blocks are read here, with
+/// `resource`, `group` and the others that nest a path.
+pub(crate) fn names_grape(source: &[u8]) -> bool {
+    source.windows(5).any(|w| w == b"Grape")
+}
+
+/// `UserMailer.with(user: u)` stands for the mailer, whose actions are
+/// called on it: the constant.
+pub(crate) fn mailer_with<'t>(receiver: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
+    if receiver.kind() != "call"
+        || text(receiver.child_by_field_name("method")?, source) != "with"
+    {
+        return None;
+    }
+    receiver.child_by_field_name("receiver").filter(|c| {
+        matches!(c.kind(), "constant" | "scope_resolution")
+            && text(*c, source).ends_with("Mailer")
+    })
+}
+
+/// The symbols a class macro's option names a method with
+/// ([`cgg_core::frameworks::rules::RUBY_METHOD_OPTIONS`]).
+pub(crate) fn condition_symbols<'t>(call: Node<'t>, source: &[u8]) -> Vec<Node<'t>> {
+    let mut out = Vec::new();
+    for key in cgg_core::frameworks::rules::RUBY_METHOD_OPTIONS {
+        let Some(v) = option(call, key, source) else {
+            continue;
+        };
+        if v.kind() == "array" {
+            let mut c = v.walk();
+            out.extend(
+                v.named_children(&mut c)
+                    .filter(|e| e.kind() == "simple_symbol"),
+            );
+        } else if v.kind() == "simple_symbol" {
+            out.push(v);
+        }
+    }
+    out
 }
 
 /// Whether the trailing block of `call` is a handler with a route this
@@ -84,7 +128,52 @@ pub(crate) fn route(
             padrino_path(call, group, &path, symbol, source).unwrap_or_default(),
         );
     }
+    if bare
+        && !ctx.test_file
+        && matches!(
+            verb,
+            "get" | "post" | "put" | "patch" | "delete" | "head" | "options"
+        )
+        && (dsl.grape
+            || ancestors(call, source)
+                .any(|(_, m)| matches!(m, "resource" | "resources" | "route_param")))
+    {
+        return Some(grape_path(call, dsl.grape, source).unwrap_or_default());
+    }
     None
+}
+
+/// The path of a Grape endpoint under the blocks around it: `resource
+/// :users do route_param :id do get do` is `/users/:id`. In a file that
+/// does not name Grape a `namespace` is left to the mount
+/// `cgg_lang::http` records for it.
+fn grape_path(call: Node, whole: bool, source: &[u8]) -> Option<String> {
+    let mut segs = Vec::new();
+    if let Some(a) = positional(call).first() {
+        segs.push(literal(*a, source)?);
+    }
+    for (c, m) in ancestors(call, source) {
+        let param = m == "route_param";
+        if !param
+            && !matches!(m, "resource" | "resources")
+            && !(whole && matches!(m, "namespace" | "group" | "segment"))
+        {
+            continue;
+        }
+        // `group do … end` nests settings alone.
+        let Some(a) = positional(c).first().copied() else {
+            continue;
+        };
+        let name = literal(a, source)?;
+        segs.push(if param { format!(":{name}") } else { name });
+    }
+    segs.reverse();
+    let segs: Vec<&str> = segs
+        .iter()
+        .flat_map(|s| s.split('/'))
+        .filter(|s| !s.is_empty())
+        .collect();
+    Some(format!("/{}", segs.join("/")))
 }
 
 /// The name `let(:user) { … }` gives its block, in a test file.

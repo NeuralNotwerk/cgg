@@ -422,6 +422,21 @@ pub const ROUTE_CONSTANT_KIND: &str = "route-constant";
 /// has an empty `name`.
 pub const ROUTE_KIND: &str = "router-route";
 
+/// [`cgg_core::ViewRef::kind`] of what keeps a Rails routes file from being
+/// read whole: `name` a macro the DSL does not have (its routes are known
+/// only if no method of the tree has that name), empty where a route is
+/// computed. `detail` lists the names written in it, one per line.
+pub const ROUTE_UNREAD_KIND: &str = "router-unread";
+
+/// [`cgg_core::ViewRef::kind`] of a Ruby `module` by its full name.
+pub const RUBY_MODULE_KIND: &str = "ruby-module";
+
+/// [`cgg_core::ViewRef::kind`] of a constant a Ruby file mixes in
+/// (`include`, `extend`, `prepend`, with or without a receiver) or derives
+/// a class from: `name` as written, `detail` `mixin` or `super`, then the
+/// enclosing modules on the next line.
+pub const RUBY_ANCESTOR_KIND: &str = "ruby-ancestor";
+
 /// [`cgg_core::ViewRef::kind`] of a gem a `Gemfile` or `.gemspec`
 /// declares: Bundler requires it, so no source file has to.
 pub const GEM_KIND: &str = "gem-dependency";

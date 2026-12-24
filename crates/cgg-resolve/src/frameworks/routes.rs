@@ -173,6 +173,156 @@ fn takes(n: &CallableNode, name: &str, arity: u32) -> bool {
         && crate::intra_file::arity_admits(&n.signature_hint, name, arity)
 }
 
+/// The REST-named actions a base-typed entry holds that no route reaches,
+/// in the Rails applications whose routes are known in full: nothing in a
+/// routes file of the tree is computed ([`cgg_lang::ROUTE_UNREAD_KIND`]),
+/// no other file draws routes, and the controller is its application's own
+/// (`app/controllers/` beside a `config/routes.rb`) and derives nothing from
+/// outside the tree but Rails' base (Devise and Doorkeeper draw the routes
+/// of the controllers deriving theirs).
+fn unrouted(
+    entries: &[FrameworkEntry],
+    routed: &[FrameworkEntry],
+    graph: &Graph,
+    facts: &[FileFacts],
+    read: &HashMap<FileId, Vec<(u32, u32)>>,
+    unfound: &HashSet<String>,
+) -> Vec<CallableId> {
+    let served: HashSet<CallableId> = routed.iter().map(|e| e.target).collect();
+    let unserved: Vec<&CallableNode> = entries
+        .iter()
+        .filter(|e| {
+            e.framework == "rails"
+                && e.shape == EntryShape::BaseType
+                && !served.contains(&e.target)
+        })
+        .filter_map(|e| graph.callables.get(&e.target))
+        .collect();
+    if unserved.is_empty() {
+        return Vec::new();
+    }
+    let ruby = || facts.iter().filter(|f| f.language == "ruby");
+    // The controllers something else may route to, by last name.
+    let mut kept = unfound.clone();
+    let controller = |s: &str| {
+        let k = ruby_key(s);
+        let k = last(&k);
+        format!("{}controller", k.strip_suffix("controller").unwrap_or(k))
+    };
+    let mut macros: HashSet<&str> = HashSet::new();
+    for v in ruby()
+        .flat_map(|f| &f.view_refs)
+        .filter(|v| v.kind == cgg_lang::ROUTE_UNREAD_KIND)
+    {
+        if v.name.is_empty() {
+            return Vec::new();
+        }
+        macros.insert(&v.name);
+        kept.extend(v.detail.lines().map(controller));
+    }
+    let mut bases: HashMap<String, Vec<String>> = HashMap::new();
+    let mut routers: HashSet<String> = HashSet::new();
+    for f in ruby() {
+        // A macro the tree defines draws what its method does.
+        if f.definitions
+            .iter()
+            .any(|d| macros.contains(d.simple_name.as_str()))
+        {
+            return Vec::new();
+        }
+        let test = graph
+            .files
+            .get(&f.file)
+            .is_some_and(|r| r.test_role.is_some());
+        let router = read.contains_key(&f.file);
+        if router
+            && let Some(app) = f
+                .path_in_tree()
+                .replace('\\', "/")
+                .strip_suffix("config/routes.rb")
+        {
+            routers.insert(app.to_string());
+        }
+        for r in &f.references {
+            match r.name.as_str() {
+                "draw" | "append" | "prepend"
+                    if !test && !router && r.receiver_hint.ends_with("routes") =>
+                {
+                    return Vec::new();
+                }
+                // `ErrorsController.action(:show)` is a Rack application.
+                "action" if r.receiver_hint.ends_with("Controller") => {
+                    kept.insert(controller(&r.receiver_hint));
+                }
+                _ => {}
+            }
+        }
+        for v in &f.view_refs {
+            if v.kind == cgg_lang::RUBY_MODULE_KIND {
+                bases.entry(ruby_key(&v.name)).or_default();
+            }
+        }
+        for c in &f.classes {
+            bases
+                .entry(ruby_key(&c.class_qn))
+                .or_default()
+                .extend(c.base_types.iter().map(|b| ruby_key(b)));
+        }
+    }
+    let of_rails = |b: &str| {
+        matches!(
+            b.trim_start_matches('/'),
+            "applicationcontroller" | "actioncontroller/base" | "actioncontroller/api"
+        )
+    };
+    let in_tree = |owner: &str| {
+        let mut work = vec![owner.to_string()];
+        let mut seen: HashSet<String> = HashSet::new();
+        while let Some(o) = work.pop() {
+            if !seen.insert(o.clone()) {
+                continue;
+            }
+            for b in bases.get(&o).into_iter().flatten() {
+                if of_rails(b) {
+                    continue;
+                }
+                let mut at = o.as_str();
+                let hit = loop {
+                    let Some((outer, _)) = at.rsplit_once('/') else {
+                        break bases.contains_key(b).then(|| b.clone());
+                    };
+                    at = outer;
+                    let full = format!("{outer}/{b}");
+                    if bases.contains_key(&full) {
+                        break Some(full);
+                    }
+                };
+                match hit {
+                    Some(h) => work.push(h),
+                    None => return false,
+                }
+            }
+        }
+        true
+    };
+    unserved
+        .into_iter()
+        .filter(|n| {
+            let Some((owner, _)) = n.qualified_name.rsplit_once("::") else {
+                return false;
+            };
+            let owner = ruby_key(owner);
+            let own_app = graph.files.get(&n.file).is_some_and(|f| {
+                let p = f.path_in_tree().replace('\\', "/");
+                p.split_once("app/controllers/")
+                    .is_some_and(|(app, _)| routers.contains(app))
+            });
+            own_app && !kept.contains(last(&owner)) && in_tree(&owner)
+        })
+        .map(|n| n.id)
+        .collect()
+}
+
 /// The entries the tree's routers draw. `carries` says whether a file
 /// holds a rule's evidence. The entries the general matchers read off the
 /// same calls (`resources("/posts")`, an action bound by its bare name)
@@ -189,6 +339,9 @@ pub(super) fn extend(
     let mut out: Vec<FrameworkEntry> = Vec::new();
     // Actions a `resources` leaves out by `only:` or `except:`.
     let mut left_out: HashSet<CallableId> = HashSet::new();
+    // Last names of the controllers routes name and the tree does not have
+    // under that name, or has several of.
+    let mut unfound: HashSet<String> = HashSet::new();
     for f in facts {
         for v in f
             .view_refs
@@ -226,6 +379,9 @@ pub(super) fn extend(
                 } else {
                     owners.find(&controller, '/')
                 };
+                if owner.is_none() {
+                    unfound.insert(last(&controller).to_string());
+                }
                 // Rails serves an action by name, and only a public
                 // instance method is one.
                 owner.map_or_else(Vec::new, |o| {
@@ -314,7 +470,9 @@ pub(super) fn extend(
     let mut seen: HashSet<(CallableId, String, u32)> = HashSet::new();
     out.retain(|e| seen.insert((e.target, e.route.clone(), e.site_line)));
     // The base-typed row enters every REST-named action; one no route
-    // reaches and a `resources` leaves out is not served.
+    // reaches is not served, where a `resources` leaves it out or the
+    // whole of its application's routes is known.
+    left_out.extend(unrouted(entries, &out, graph, facts, &read, &unfound));
     for e in &out {
         left_out.remove(&e.target);
     }

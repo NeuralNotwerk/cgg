@@ -368,7 +368,18 @@ const HTTP_VERBS: &[&str] = &[
 /// (`validate :check_dates`, ActiveModel). Not registrar verbs: a
 /// registrar captures every call of the verb, and `validate(x, y)` is an
 /// ordinary method call far more often than the DSL.
-pub const RUBY_SYMBOL_CALLBACK_VERBS: &[&str] = &["validate"];
+pub const RUBY_SYMBOL_CALLBACK_VERBS: &[&str] = &["validate", "layout"];
+
+/// Options of a Ruby class macro whose symbol names a method of the object:
+/// `validates :a, if: :b?`, `has_many :xs, after_add: :c`.
+pub const RUBY_METHOD_OPTIONS: &[&str] = &[
+    "if",
+    "unless",
+    "before_add",
+    "after_add",
+    "before_remove",
+    "after_remove",
+];
 
 /// Clojure libraries whose `defn`/`defn-`/`defmethod` macros define a
 /// function under a schema (`(s/defn f :- Int [x :- Int] …)`): a head
@@ -37977,6 +37988,14 @@ pub fn private_members_are_host_called(id: &str, language: &str) -> bool {
         (id, language),
         ("unity" | "unity-editor-callbacks", "csharp")
     )
+}
+
+/// Rules of a language whose hosts may `send` to a private method, whose
+/// own host does not: Rails routes to public instance methods alone, and
+/// Sidekiq calls `job.perform(…)`. (ActiveJob's `perform` is called by the
+/// job itself, so a private one runs.)
+pub fn host_sends_publicly(id: &str, language: &str) -> bool {
+    matches!((id, language), ("rails" | "sidekiq", "ruby"))
 }
 
 /// Method rows whose names are the framework's only in an OTP callback

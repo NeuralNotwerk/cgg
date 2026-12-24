@@ -326,6 +326,12 @@ impl<'a> RubyWalker<'a> {
                         base_types: bases.clone(),
                         line: (node.start_position().row as u32) + 1,
                     });
+                    if let Some(up) = node
+                        .child_by_field_name("superclass")
+                        .and_then(|s| s.named_child(0))
+                    {
+                        self.record_ancestor(up, "super");
+                    }
                 }
                 // `class << self` keeps its class's reading.
                 let outer_loose = self.loose_self;
@@ -353,6 +359,15 @@ impl<'a> RubyWalker<'a> {
                     .child_by_field_name("name")
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
+                if !name.is_empty() {
+                    self.facts.view_refs.push(cgg_core::ViewRef {
+                        kind: crate::RUBY_MODULE_KIND.to_string(),
+                        name: self.qn(&name),
+                        site_line: (node.start_position().row as u32) + 1,
+                        site_byte: node.start_byte() as u32,
+                        detail: String::new(),
+                    });
+                }
                 let outer_loose = self.loose_self;
                 self.loose_self = name.contains("::");
                 self.in_scope(false, None, |w| {
@@ -420,6 +435,14 @@ impl<'a> RubyWalker<'a> {
                 if let Some(m) = node.child_by_field_name("method") {
                     let method = self.text(m).to_string();
                     self.record_vis_call(node, &method);
+                    if matches!(method.as_str(), "include" | "extend" | "prepend")
+                        && let Some(args) = node.child_by_field_name("arguments")
+                    {
+                        let mut c = args.walk();
+                        for a in args.named_children(&mut c) {
+                            self.record_ancestor(a, "mixin");
+                        }
+                    }
                 }
                 self.record_undispatched_block(node);
                 self.walk_children(node);
@@ -439,6 +462,20 @@ impl<'a> RubyWalker<'a> {
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    /// A module mixed in or a superclass, as the constant the source
+    /// writes ([`crate::RUBY_ANCESTOR_KIND`]).
+    fn record_ancestor(&mut self, constant: Node, how: &str) {
+        if matches!(constant.kind(), "constant" | "scope_resolution") {
+            self.facts.view_refs.push(cgg_core::ViewRef {
+                kind: crate::RUBY_ANCESTOR_KIND.to_string(),
+                name: self.text(constant).to_string(),
+                site_line: (constant.start_position().row as u32) + 1,
+                site_byte: constant.start_byte() as u32,
+                detail: format!("{how}\n{}", self.scope.join("::")),
+            });
+        }
     }
 
     fn walk_children(&mut self, node: Node) {
@@ -633,7 +670,10 @@ impl<'a> RubyWalker<'a> {
         };
         // `(x).m`, `Foo.new.m`: the value or the class the receiver's
         // shape stands for (`crate::receiver`).
-        let (recv, typed_receiver) = match node.child_by_field_name("receiver") {
+        let receiver = node
+            .child_by_field_name("receiver")
+            .map(|r| super::ruby_blocks::mailer_with(r, self.source).unwrap_or(r));
+        let (recv, typed_receiver) = match receiver {
             Some(r) => {
                 let p = crate::receiver::peel("ruby", r, self.source);
                 match p.type_name() {
@@ -728,6 +768,13 @@ impl<'a> RubyWalker<'a> {
                 self.push_symbol_ref(sym, String::new(), false);
             }
             return;
+        }
+        // `validates :a, if: :b?`, `has_many :xs, after_add: :c`: the class
+        // macro calls the method of the object.
+        if recv.is_empty() {
+            for sym in super::ruby_blocks::condition_symbols(call, self.source) {
+                self.push_symbol_ref(sym, String::new(), false);
+            }
         }
         let Some(&(_, pos)) = cgg_core::stdlib::RUBY_METHOD_NAMING_CALLS
             .iter()
