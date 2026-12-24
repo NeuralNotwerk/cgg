@@ -6,32 +6,32 @@
 //! takes no type of the tree hands out none either, so every value reached
 //! from `n` is an outside one.
 //!
-//! The pass walks each function with the names in scope and what they are
-//! made of, starting from written types only (parameters, annotated
+//! The pass walks each function once with the names in scope and what they
+//! are made of, starting from written types only (parameters, annotated
 //! `let`s, fields, this file's return types), and records the method calls
 //! whose receiver is such a value ([`cgg_core::OutsideReceiver`]). Any
 //! step it cannot follow makes the value unknown and records nothing. The
 //! resolver decides which crates are outside the tree.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use cgg_core::{FileFacts, OutsideReceiver};
 use tree_sitter::Node;
 
-/// What a value is made of: the paths of the outside types (empty for
-/// builtin and prelude types alone), and the methods it came through.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Origin {
-    types: BTreeSet<String>,
-    via: BTreeSet<String>,
-}
+/// What a value is made of: a node of [`Pass::origins`].
+type Origin = u32;
 
-impl Origin {
-    fn join(mut self, other: Origin) -> Origin {
-        self.types.extend(other.types);
-        self.via.extend(other.via);
-        self
-    }
+/// Made of builtin and prelude types alone.
+const BUILTIN: Origin = 0;
+
+/// Another crate's type, or what a method made of something, or two
+/// origins together.
+enum Made<'t> {
+    Builtin,
+    Type(String),
+    Through(Origin, &'t str),
+    Both(Origin, Origin),
 }
 
 /// Standard types in every file's scope, whose type arguments say what
@@ -88,23 +88,152 @@ const CONVERTING: &[&str] = &[
     "zip",
 ];
 
-/// How much of an expression one question may look at.
-const MAX_STEPS: u32 = 64;
+/// Macros whose value is a builtin's or that never return.
+const PLAIN_MACROS: &[&str] = &[
+    "format",
+    "matches",
+    "panic",
+    "unreachable",
+    "todo",
+    "unimplemented",
+    "bail",
+];
 
-struct Pass<'a, 't> {
+/// The node kinds the pass tells apart.
+#[derive(Clone, Copy, PartialEq)]
+enum K {
+    Other,
+    Skip,
+    Literal,
+    Name,
+    /// The value of its first child, or of its `value`.
+    First,
+    Reference,
+    Unary,
+    Index,
+    Cast,
+    /// Made of all its parts.
+    Parts,
+    Field,
+    Call,
+    Closure,
+    Block,
+    If,
+    Match,
+    /// Yields nothing: `return x`, `a = b`.
+    Unit,
+    While,
+    For,
+    Let,
+    LetCondition,
+    Macro,
+    Impl,
+    Function,
+}
+
+fn kind_of(kind: &str) -> K {
+    match kind {
+        "line_comment"
+        | "block_comment"
+        | "use_declaration"
+        | "attribute_item"
+        | "inner_attribute_item"
+        | "macro_definition"
+        | "struct_item"
+        | "enum_item"
+        | "type_item" => K::Skip,
+        "integer_literal" | "float_literal" | "string_literal" | "raw_string_literal"
+        | "char_literal" | "boolean_literal" | "unit_expression" => K::Literal,
+        "identifier" => K::Name,
+        "parenthesized_expression"
+        | "try_expression"
+        | "await_expression"
+        | "unsafe_block"
+        | "async_block" => K::First,
+        "reference_expression" => K::Reference,
+        "unary_expression" => K::Unary,
+        "index_expression" => K::Index,
+        "type_cast_expression" => K::Cast,
+        "binary_expression" | "range_expression" | "tuple_expression"
+        | "array_expression" => K::Parts,
+        "field_expression" => K::Field,
+        "call_expression" => K::Call,
+        "closure_expression" => K::Closure,
+        "block" => K::Block,
+        "if_expression" => K::If,
+        "match_expression" => K::Match,
+        "return_expression"
+        | "break_expression"
+        | "continue_expression"
+        | "assignment_expression"
+        | "compound_assignment_expr" => K::Unit,
+        "while_expression" => K::While,
+        "for_expression" => K::For,
+        "let_declaration" => K::Let,
+        "let_condition" => K::LetCondition,
+        "macro_invocation" => K::Macro,
+        "impl_item" | "trait_item" => K::Impl,
+        "function_item" => K::Function,
+        _ => K::Other,
+    }
+}
+
+/// [`kind_of`] by kind id, and the ids of the fields read.
+struct Grammar {
+    kinds: Vec<K>,
+    alternative: u16,
+    arguments: u16,
+    body: u16,
+    condition: u16,
+    consequence: u16,
+    field: u16,
+    function: u16,
+    parameters: u16,
+    pattern: u16,
+    ty: u16,
+    value: u16,
+}
+
+fn grammar(root: Node) -> &'static Grammar {
+    static GRAMMAR: OnceLock<Grammar> = OnceLock::new();
+    GRAMMAR.get_or_init(|| {
+        let lang = root.language();
+        let id = |f: &str| lang.field_id_for_name(f).map_or(0, std::num::NonZero::get);
+        Grammar {
+            kinds: (0..lang.node_kind_count() as u16)
+                .map(|k| lang.node_kind_for_id(k).map_or(K::Other, kind_of))
+                .collect(),
+            alternative: id("alternative"),
+            arguments: id("arguments"),
+            body: id("body"),
+            condition: id("condition"),
+            consequence: id("consequence"),
+            field: id("field"),
+            function: id("function"),
+            parameters: id("parameters"),
+            pattern: id("pattern"),
+            ty: id("type"),
+            value: id("value"),
+        }
+    })
+}
+
+struct Pass<'a> {
     source: &'a [u8],
+    g: &'static Grammar,
+    origins: Vec<Made<'a>>,
     /// The names a `use` brings from another crate, with their path.
     imported: HashMap<String, String>,
     /// `(struct, field)` and `(owner or "", function)`: what this file
     /// declares them to be. `None` where two declarations share the key.
-    fields: HashMap<(String, String), Option<Origin>>,
-    returns: HashMap<(String, String), Option<Origin>>,
+    fields: HashMap<(&'a str, &'a str), Option<Origin>>,
+    returns: HashMap<(&'a str, &'a str), Option<Origin>>,
     /// The names in scope, innermost last; `None` for one not known.
-    env: Vec<(&'t str, Option<Origin>)>,
+    env: Vec<(&'a str, Option<Origin>)>,
     /// Where the innermost function's names start in [`Self::env`].
     floor: usize,
-    /// The type whose `impl` is being walked.
-    owner: String,
+    /// The type or trait whose body is being walked.
+    owner: &'a str,
     out: Vec<OutsideReceiver>,
 }
 
@@ -130,14 +259,19 @@ pub(super) fn record(root: Node, source: &[u8], facts: &mut FileFacts) {
         imported.insert(name.to_string(), path.to_string());
     }
     imported.retain(|name, _| !unclear.contains(name));
+    if imported.is_empty() {
+        return;
+    }
     let mut pass = Pass {
         source,
+        g: grammar(root),
+        origins: vec![Made::Builtin],
         imported,
         fields: HashMap::new(),
         returns: HashMap::new(),
         env: Vec::new(),
         floor: 0,
-        owner: String::new(),
+        owner: "",
         out: Vec::new(),
     };
     pass.declarations(root, "");
@@ -151,57 +285,60 @@ fn named<'t>(n: Node<'t>) -> Vec<Node<'t>> {
         .collect()
 }
 
-fn is_function(kind: &str) -> bool {
-    matches!(kind, "function_item" | "function_signature_item")
-}
-
-impl<'a: 't, 't> Pass<'a, 't> {
-    fn text(&self, n: Node) -> &'t str {
-        n.utf8_text(self.source).unwrap_or("")
+impl<'a> Pass<'a> {
+    fn text(&self, n: Node) -> &'a str {
+        std::str::from_utf8(&self.source[n.byte_range()]).unwrap_or("")
     }
 
-    fn field_text(&self, n: Node, field: &str) -> &'t str {
+    fn field_text(&self, n: Node, field: &str) -> &'a str {
         n.child_by_field_name(field).map_or("", |c| self.text(c))
     }
 
-    /// The bare name of an `impl`'s type.
-    fn impl_owner(&self, n: Node) -> String {
-        let ty = self.field_text(n, "type");
+    fn kind(&self, n: Node) -> K {
+        let id = usize::from(n.kind_id());
+        self.g.kinds.get(id).copied().unwrap_or(K::Other)
+    }
+
+    /// The bare name of an `impl`'s type, or of a trait.
+    fn owner_of(&self, n: Node) -> &'a str {
+        let field = if n.kind() == "trait_item" {
+            "name"
+        } else {
+            "type"
+        };
+        let ty = self.field_text(n, field);
         let head = ty.split('<').next().unwrap_or(ty).trim();
-        head.rsplit("::").next().unwrap_or(head).to_string()
+        head.rsplit("::").next().unwrap_or(head)
     }
 
     /// The fields and return types the file writes down.
-    fn declarations(&mut self, n: Node<'t>, owner: &str) {
+    fn declarations(&mut self, n: Node, owner: &'a str) {
         for c in named(n) {
             match c.kind() {
                 "impl_item" | "trait_item" | "mod_item" => {
-                    let owner = match c.kind() {
-                        "impl_item" => self.impl_owner(c),
-                        "trait_item" => self.field_text(c, "name").to_string(),
-                        _ => String::new(),
+                    let owner = if c.kind() == "mod_item" {
+                        ""
+                    } else {
+                        self.owner_of(c)
                     };
                     if let Some(body) = c.child_by_field_name("body") {
-                        self.declarations(body, &owner);
+                        self.declarations(body, owner);
                     }
                 }
-                kind if is_function(kind) => {
-                    let ret = c
-                        .child_by_field_name("return_type")
-                        .and_then(|t| self.of_type(t));
-                    let key = (owner.to_string(), self.field_text(c, "name").to_string());
-                    note(&mut self.returns, key, ret);
+                "function_item" | "function_signature_item" => {
+                    let ret = c.child_by_field_name("return_type");
+                    let ret = ret.and_then(|t| self.of_type(t));
+                    let key = (owner, self.field_text(c, "name"));
+                    declare(&mut self.returns, key, ret);
                 }
                 "struct_item" => {
-                    let name = self.field_text(c, "name").to_string();
+                    let name = self.field_text(c, "name");
                     for f in c.child_by_field_name("body").map_or(vec![], named) {
                         if f.kind() == "field_declaration" {
-                            let ty = f
-                                .child_by_field_name("type")
-                                .and_then(|t| self.of_type(t));
-                            let key =
-                                (name.clone(), self.field_text(f, "name").to_string());
-                            note(&mut self.fields, key, ty);
+                            let ty = f.child_by_field_name("type");
+                            let ty = ty.and_then(|t| self.of_type(t));
+                            let key = (name, self.field_text(f, "name"));
+                            declare(&mut self.fields, key, ty);
                         }
                     }
                 }
@@ -210,30 +347,39 @@ impl<'a: 't, 't> Pass<'a, 't> {
         }
     }
 
+    fn origin(&mut self, made: Made<'a>) -> Origin {
+        self.origins.push(made);
+        (self.origins.len() - 1) as Origin
+    }
+
+    fn both(&mut self, a: Origin, b: Origin) -> Origin {
+        match (a, b) {
+            (a, b) if a == b || b == BUILTIN => a,
+            (BUILTIN, b) => b,
+            _ => self.origin(Made::Both(a, b)),
+        }
+    }
+
     /// What a value of a written type is made of. `None` when any part is
     /// a type of the tree, a type parameter, a trait object or not known.
-    fn of_type(&self, t: Node) -> Option<Origin> {
+    fn of_type(&mut self, t: Node) -> Option<Origin> {
         match t.kind() {
-            "primitive_type" | "unit_type" | "never_type" => Some(Origin::default()),
+            "primitive_type" | "unit_type" | "never_type" => Some(BUILTIN),
             "reference_type" | "pointer_type" => {
                 self.of_type(t.child_by_field_name("type")?)
             }
             "array_type" => self.of_type(t.child_by_field_name("element")?),
-            "tuple_type" => self.join_all(named(t).into_iter().map(|e| self.of_type(e))),
+            "tuple_type" => self.of_types(BUILTIN, t),
             "generic_type" => {
                 let head = self.of_type(t.child_by_field_name("type")?)?;
-                let args = t.child_by_field_name("type_arguments")?;
-                named(args)
-                    .into_iter()
-                    .filter(|a| a.kind() != "lifetime")
-                    .try_fold(head, |o, a| Some(o.join(self.of_type(a)?)))
+                self.of_types(head, t.child_by_field_name("type_arguments")?)
             }
             "type_identifier" => {
                 let name = self.text(t);
-                if PRELUDE_TYPES.contains(&name) && !self.imported.contains_key(name) {
-                    return Some(Origin::default());
+                match self.imported.get(name) {
+                    Some(path) => Some(self.origin(Made::Type(path.clone()))),
+                    None => PRELUDE_TYPES.contains(&name).then_some(BUILTIN),
                 }
-                self.leaf(self.imported.get(name)?.clone())
             }
             "scoped_type_identifier" => {
                 let text = self.text(t);
@@ -245,138 +391,36 @@ impl<'a: 't, 't> Pass<'a, 't> {
                 {
                     return None;
                 }
-                self.leaf(match self.imported.get(head) {
+                let path = match self.imported.get(head) {
                     Some(path) => format!("{path}::{rest}"),
                     None => text.to_string(),
-                })
+                };
+                Some(self.origin(Made::Type(path)))
             }
             _ => None,
         }
     }
 
-    fn leaf(&self, path: String) -> Option<Origin> {
-        Some(Origin {
-            types: BTreeSet::from([path]),
-            via: BTreeSet::new(),
-        })
-    }
-
-    fn join_all(
-        &self,
-        parts: impl IntoIterator<Item = Option<Origin>>,
-    ) -> Option<Origin> {
-        parts
-            .into_iter()
-            .try_fold(Origin::default(), |o, p| Some(o.join(p?)))
-    }
-
-    fn lookup(&self, name: &str) -> Option<&Origin> {
-        self.env[self.floor..]
-            .iter()
-            .rev()
-            .find(|(n, _)| *n == name)?
-            .1
-            .as_ref()
-    }
-
-    /// What the value of an expression is made of.
-    fn of(&mut self, e: Node<'t>, steps: &mut u32) -> Option<Origin> {
-        *steps = steps.checked_sub(1)?;
-        match e.kind() {
-            "integer_literal" | "float_literal" | "string_literal"
-            | "raw_string_literal" | "char_literal" | "boolean_literal"
-            | "unit_expression" => Some(Origin::default()),
-            "identifier" => self.lookup(self.text(e)).cloned(),
-            "parenthesized_expression" | "try_expression" | "await_expression" => {
-                self.of(e.named_child(0)?, steps)
+    fn of_types(&mut self, mut origin: Origin, list: Node) -> Option<Origin> {
+        for t in named(list) {
+            if t.kind() != "lifetime" {
+                let made = self.of_type(t)?;
+                origin = self.both(origin, made);
             }
-            "reference_expression" => self.of(e.child_by_field_name("value")?, steps),
-            "unary_expression" => self.of(*named(e).last()?, steps),
-            "index_expression" => self.of(e.named_child(0)?, steps),
-            "type_cast_expression" => self.of_type(e.child_by_field_name("type")?),
-            "binary_expression" => {
-                let l = self.of(e.child_by_field_name("left")?, steps)?;
-                Some(l.join(self.of(e.child_by_field_name("right")?, steps)?))
-            }
-            "range_expression" | "tuple_expression" | "array_expression" => {
-                let mut out = Origin::default();
-                for c in named(e) {
-                    out = out.join(self.of(c, steps)?);
-                }
-                Some(out)
-            }
-            "field_expression" => {
-                let base = e.child_by_field_name("value")?;
-                let field = self.field_text(e, "field");
-                if base.kind() == "self" {
-                    let key = (self.owner.clone(), field.to_string());
-                    return self.fields.get(&key)?.clone();
-                }
-                self.of(base, steps)
-            }
-            "call_expression" => self.of_call(e, steps),
-            _ => None,
         }
-    }
-
-    fn of_call(&mut self, call: Node<'t>, steps: &mut u32) -> Option<Origin> {
-        let callee = call.child_by_field_name("function")?;
-        let args = call.child_by_field_name("arguments").map_or(vec![], named);
-        match callee.kind() {
-            "identifier" => match self.text(callee) {
-                "Some" | "Ok" => self.of(*args.first()?, steps),
-                name if self.env[self.floor..].iter().any(|(n, _)| *n == name) => None,
-                name => self.returns.get(&(String::new(), name.into()))?.clone(),
-            },
-            "scoped_identifier" => {
-                let (head, name) = self.text(callee).rsplit_once("::")?;
-                (head == "Self")
-                    .then(|| self.returns.get(&(self.owner.clone(), name.into())))??
-                    .clone()
-            }
-            "field_expression" => {
-                let recv = callee.child_by_field_name("value")?;
-                let method = self.field_text(callee, "field");
-                if recv.kind() == "self" {
-                    let key = (self.owner.clone(), method.to_string());
-                    return self.returns.get(&key)?.clone();
-                }
-                let mut from = self.of(recv, steps)?;
-                if CONVERTING.contains(&method) {
-                    return None;
-                }
-                for a in args {
-                    if a.kind() != "closure_expression" {
-                        from = from.join(self.of(a, steps)?);
-                    } else if MAPPING.contains(&method) {
-                        let mark = self.env.len();
-                        self.bind_params(a, Some(&from));
-                        let body = a.child_by_field_name("body");
-                        let made = body.and_then(|b| self.of(b, steps));
-                        self.env.truncate(mark);
-                        from = from.join(made?);
-                    } else if !KEEPING.contains(&method) {
-                        return None;
-                    }
-                }
-                from.via.insert(method.to_string());
-                Some(from)
-            }
-            _ => None,
-        }
+        Some(origin)
     }
 
     /// Put the names a pattern binds in scope, each made of `origin`.
-    fn bind(&mut self, pattern: Node<'t>, origin: Option<&Origin>) {
+    fn bind(&mut self, pattern: Node, origin: Option<Origin>) {
         match pattern.kind() {
             "identifier" | "shorthand_field_identifier" => {
-                let name = self.text(pattern);
-                self.env.push((name, origin.cloned()));
+                self.env.push((self.text(pattern), origin));
             }
             "scoped_identifier" | "type_identifier" | "scoped_type_identifier" => {}
             // `n @ Some(_)`, `Some(x)`, `(a, b)`, `P { x, y: z }`.
             _ => {
-                let ctor = pattern.child_by_field_name("type").map(|t| t.id());
+                let ctor = pattern.child_by_field_id(self.g.ty).map(|t| t.id());
                 for c in named(pattern) {
                     if Some(c.id()) != ctor {
                         self.bind(c, origin);
@@ -386,15 +430,16 @@ impl<'a: 't, 't> Pass<'a, 't> {
         }
     }
 
-    fn bind_params(&mut self, function: Node<'t>, handed: Option<&Origin>) {
-        for p in function
-            .child_by_field_name("parameters")
-            .map_or(vec![], named)
-        {
+    fn bind_params(&mut self, function: Node, handed: Option<Origin>) {
+        let Some(params) = function.child_by_field_id(self.g.parameters) else {
+            return;
+        };
+        for p in named(params) {
             if p.kind() == "parameter" {
-                let ty = p.child_by_field_name("type").and_then(|t| self.of_type(t));
-                if let Some(pat) = p.child_by_field_name("pattern") {
-                    self.bind(pat, ty.as_ref());
+                let ty = p.child_by_field_id(self.g.ty);
+                let ty = ty.and_then(|t| self.of_type(t));
+                if let Some(pat) = p.child_by_field_id(self.g.pattern) {
+                    self.bind(pat, ty);
                 }
             } else if !matches!(p.kind(), "self_parameter" | "attribute_item") {
                 self.bind(p, handed);
@@ -402,171 +447,290 @@ impl<'a: 't, 't> Pass<'a, 't> {
         }
     }
 
-    fn value(&mut self, e: Option<Node<'t>>) -> Option<Origin> {
-        self.of(e?, &mut MAX_STEPS.clone())
+    fn walk_field(&mut self, n: Node, field: u16) -> Option<Origin> {
+        self.walk(n.child_by_field_id(field)?)
     }
 
-    fn walk_all(&mut self, n: Node<'t>) {
+    /// Walk the named children; what the last one yields.
+    fn walk_all(&mut self, n: Node) -> Option<Origin> {
+        let mut last = Some(BUILTIN);
         let mut cursor = n.walk();
         if cursor.goto_first_child() {
             loop {
-                if cursor.node().is_named() {
-                    self.walk(cursor.node());
+                let c = cursor.node();
+                if c.is_named() && self.kind(c) != K::Skip {
+                    last = self.walk(c);
                 }
                 if !cursor.goto_next_sibling() {
                     break;
                 }
             }
         }
+        last
     }
 
-    fn walk_field(&mut self, n: Node<'t>, field: &str) {
-        if let Some(c) = n.child_by_field_name(field) {
-            self.walk(c);
-        }
-    }
-
-    fn walk(&mut self, n: Node<'t>) {
-        match n.kind() {
-            "impl_item" => {
-                let owner = self.impl_owner(n);
-                let outer = std::mem::replace(&mut self.owner, owner);
-                self.walk_field(n, "body");
-                self.owner = outer;
+    /// Walk an expression, statement or item, and say what its value is
+    /// made of.
+    fn walk(&mut self, n: Node) -> Option<Origin> {
+        match self.kind(n) {
+            K::Skip => None,
+            K::Literal => Some(BUILTIN),
+            K::Name => self.lookup(self.text(n)),
+            K::First => self.walk_all(n),
+            K::Reference => self.walk_field(n, self.g.value),
+            K::Unary => self.walk_all(n),
+            K::Index => {
+                let mut parts = named(n).into_iter();
+                let made = self.walk(parts.next()?);
+                for p in parts {
+                    self.walk(p);
+                }
+                made
             }
-            // A function sees none of the names around it.
-            "function_item" => {
-                let (mark, floor) = (self.env.len(), self.floor);
-                self.floor = mark;
-                self.bind_params(n, None);
-                self.walk_field(n, "body");
-                self.env.truncate(mark);
-                self.floor = floor;
+            K::Cast => {
+                self.walk_field(n, self.g.value);
+                self.of_type(n.child_by_field_id(self.g.ty)?)
             }
-            "block" | "match_arm" => {
+            K::Parts => {
+                let mut made = Some(BUILTIN);
+                for p in named(n) {
+                    let part = self.walk(p);
+                    made = made.zip(part).map(|(a, b)| self.both(a, b));
+                }
+                made
+            }
+            K::Field => {
+                let base = n.child_by_field_id(self.g.value)?;
+                if base.kind() == "self" {
+                    let field = self.text(n.child_by_field_id(self.g.field)?);
+                    return *self.fields.get(&(self.owner, field))?;
+                }
+                self.walk(base)
+            }
+            K::Call => self.walk_call(n),
+            K::Closure => {
+                self.walk_closure(n, None);
+                None
+            }
+            K::Block => {
                 let mark = self.env.len();
-                self.walk_all(n);
+                let last = self.walk_all(n);
                 self.env.truncate(mark);
-            }
-            "let_declaration" => {
-                let value = n.child_by_field_name("value");
-                let made = match n.child_by_field_name("type") {
-                    Some(t) => self.of_type(t),
-                    None => self.value(value),
-                };
-                self.walk_field(n, "value");
-                self.walk_field(n, "alternative");
-                if let Some(p) = n.child_by_field_name("pattern") {
-                    self.bind(p, made.as_ref());
-                }
-            }
-            "let_condition" => {
-                let made = self.value(n.child_by_field_name("value"));
-                self.walk_field(n, "value");
-                if let Some(p) = n.child_by_field_name("pattern") {
-                    self.bind(p, made.as_ref());
-                }
+                last
             }
             // The names a condition binds are the body's, not the `else`'s.
-            "if_expression" | "while_expression" => {
+            K::If => {
                 let mark = self.env.len();
-                self.walk_field(n, "condition");
-                self.walk_field(n, "consequence");
-                self.walk_field(n, "body");
+                self.walk_field(n, self.g.condition);
+                let then = self.walk_field(n, self.g.consequence);
                 self.env.truncate(mark);
-                self.walk_field(n, "alternative");
+                let Some(alternative) = n.child_by_field_id(self.g.alternative) else {
+                    return Some(BUILTIN);
+                };
+                let other = self.walk_all(alternative);
+                then.zip(other).map(|(a, b)| self.both(a, b))
             }
-            "for_expression" => {
+            K::While => {
                 let mark = self.env.len();
-                let made = self.value(n.child_by_field_name("value"));
-                self.walk_field(n, "value");
-                if let Some(p) = n.child_by_field_name("pattern") {
-                    self.bind(p, made.as_ref());
+                self.walk_field(n, self.g.condition);
+                self.walk_field(n, self.g.body);
+                self.env.truncate(mark);
+                Some(BUILTIN)
+            }
+            K::For => {
+                let mark = self.env.len();
+                let made = self.walk_field(n, self.g.value);
+                if let Some(p) = n.child_by_field_id(self.g.pattern) {
+                    self.bind(p, made);
                 }
-                self.walk_field(n, "body");
+                self.walk_field(n, self.g.body);
                 self.env.truncate(mark);
+                Some(BUILTIN)
             }
-            "match_pattern" => {
-                let scrutinee = n
-                    .parent()
-                    .and_then(|arm| arm.parent()?.parent())
-                    .and_then(|m| m.child_by_field_name("value"));
-                let made = self.value(scrutinee);
-                let guard = n.child_by_field_name("condition");
-                for c in named(n) {
-                    if guard.is_none_or(|g| g.id() != c.id()) {
-                        self.bind(c, made.as_ref());
+            K::Match => {
+                let held = self.walk_field(n, self.g.value);
+                let mut made = Some(BUILTIN);
+                for arm in n.child_by_field_id(self.g.body).map_or(vec![], named) {
+                    let mark = self.env.len();
+                    if let Some(p) = arm.child_by_field_id(self.g.pattern) {
+                        let guard = p.child_by_field_id(self.g.condition);
+                        for c in named(p) {
+                            if guard.is_none_or(|g| g.id() != c.id()) {
+                                self.bind(c, held);
+                            }
+                        }
+                        if let Some(g) = guard {
+                            self.walk(g);
+                        }
                     }
+                    let value = self.walk_field(arm, self.g.value);
+                    made = made.zip(value).map(|(a, b)| self.both(a, b));
+                    self.env.truncate(mark);
                 }
-                self.walk_field(n, "condition");
+                made
             }
-            "closure_expression" => self.walk_closure(n, None),
-            "call_expression" => self.walk_call(n),
-            "macro_invocation" => {
+            K::Unit => {
+                self.walk_all(n);
+                Some(BUILTIN)
+            }
+            K::Let => {
+                let value = self.walk_field(n, self.g.value);
+                self.walk_field(n, self.g.alternative);
+                let made = match n.child_by_field_id(self.g.ty) {
+                    Some(t) => self.of_type(t),
+                    None => value,
+                };
+                if let Some(p) = n.child_by_field_id(self.g.pattern) {
+                    self.bind(p, made);
+                }
+                Some(BUILTIN)
+            }
+            K::LetCondition => {
+                let made = self.walk_field(n, self.g.value);
+                if let Some(p) = n.child_by_field_id(self.g.pattern) {
+                    self.bind(p, made);
+                }
+                Some(BUILTIN)
+            }
+            K::Macro => {
                 for t in named(n) {
                     if t.kind() == "token_tree" {
                         self.walk_tokens(t);
                     }
                 }
+                PLAIN_MACROS
+                    .contains(&self.field_text(n, "macro"))
+                    .then_some(BUILTIN)
             }
-            "use_declaration" | "attribute_item" | "macro_definition" | "struct_item"
-            | "enum_item" => {}
-            _ => self.walk_all(n),
+            K::Impl => {
+                let owner = self.owner_of(n);
+                let outer = std::mem::replace(&mut self.owner, owner);
+                self.walk_field(n, self.g.body);
+                self.owner = outer;
+                None
+            }
+            // A function sees none of the names around it.
+            K::Function => {
+                let (mark, floor) = (self.env.len(), self.floor);
+                self.floor = mark;
+                self.bind_params(n, None);
+                self.walk_field(n, self.g.body);
+                self.env.truncate(mark);
+                self.floor = floor;
+                Some(BUILTIN)
+            }
+            K::Other => {
+                let last = self.walk_all(n);
+                // `x;` yields nothing, and what is not read is not known.
+                match n.kind() {
+                    "expression_statement" if self.text(n).ends_with(';') => {
+                        Some(BUILTIN)
+                    }
+                    "expression_statement" => last,
+                    _ => None,
+                }
+            }
         }
     }
 
-    fn walk_closure(&mut self, closure: Node<'t>, handed: Option<&Origin>) {
+    fn scope_of(&self, name: &str) -> Option<Option<Origin>> {
+        let names = self.env[self.floor..].iter().rev();
+        names.into_iter().find(|(n, _)| *n == name).map(|(_, o)| *o)
+    }
+
+    fn lookup(&self, name: &str) -> Option<Origin> {
+        self.scope_of(name)?
+    }
+
+    fn walk_closure(&mut self, closure: Node, handed: Option<Origin>) -> Option<Origin> {
         let mark = self.env.len();
         self.bind_params(closure, handed);
-        self.walk_field(closure, "body");
+        let made = self.walk_field(closure, self.g.body);
         self.env.truncate(mark);
+        made
     }
 
-    fn walk_call(&mut self, call: Node<'t>) {
-        let mut callee = call.child_by_field_name("function");
-        if let Some(c) = callee.filter(|c| c.kind() == "generic_function") {
-            callee = c.child_by_field_name("function");
-        }
-        let mut handed = None;
-        if let Some(c) = callee {
-            if c.kind() == "field_expression"
-                && let Some(recv) = c.child_by_field_name("value")
-            {
-                let method = self.field_text(c, "field");
-                handed = self.value(Some(recv));
-                if let Some(o) = &handed {
-                    self.note(method, call.start_byte(), o);
+    fn walk_call(&mut self, call: Node) -> Option<Origin> {
+        let callee = call.child_by_field_id(self.g.function)?;
+        let args = call
+            .child_by_field_id(self.g.arguments)
+            .map_or(vec![], named);
+        // `x.m::<T>()` states what it yields.
+        let (callee, stated) = match callee.child_by_field_id(self.g.function) {
+            Some(c) if callee.kind() == "generic_function" => (c, true),
+            _ => (callee, false),
+        };
+        if self.kind(callee) != K::Field {
+            let made = self.of_function(callee);
+            let first = self.walk_args(&args);
+            return match callee.kind() {
+                "identifier" if matches!(self.text(callee), "Some" | "Ok") => first,
+                "identifier" | "scoped_identifier" => made.filter(|_| !stated),
+                _ => {
+                    self.walk(callee);
+                    None
                 }
-                if !(KEEPING.contains(&method) || MAPPING.contains(&method)) {
-                    handed = None;
-                }
-                self.walk(recv);
-            } else {
-                self.walk(c);
-            }
+            };
         }
-        for a in call.child_by_field_name("arguments").map_or(vec![], named) {
-            if a.kind() == "closure_expression" {
-                self.walk_closure(a, handed.as_ref());
+        let recv = callee.child_by_field_id(self.g.value)?;
+        let method = self.text(callee.child_by_field_id(self.g.field)?);
+        if recv.kind() == "self" {
+            self.walk_args(&args);
+            return *self.returns.get(&(self.owner, method))?;
+        }
+        let held = self.walk(recv);
+        if let Some(o) = held {
+            self.note(method, call.start_byte(), o);
+        }
+        let maps = MAPPING.contains(&method);
+        let keeps = maps || KEEPING.contains(&method);
+        let mut made = held.filter(|_| !stated && !CONVERTING.contains(&method));
+        for a in args {
+            let part = if self.kind(a) != K::Closure {
+                self.walk(a)
             } else {
-                self.walk(a);
-            }
+                let yields = self.walk_closure(a, held.filter(|_| keeps));
+                if maps {
+                    yields
+                } else {
+                    Some(BUILTIN).filter(|_| keeps)
+                }
+            };
+            made = made.zip(part).map(|(a, b)| self.both(a, b));
+        }
+        made.map(|o| self.origin(Made::Through(o, method)))
+    }
+
+    /// Walk a call's arguments; what the first is made of.
+    fn walk_args(&mut self, args: &[Node]) -> Option<Origin> {
+        let mut made = args.iter().map(|a| self.walk(*a)).collect::<Vec<_>>();
+        made.drain(..).next()?
+    }
+
+    /// What a function of this file is declared to return.
+    fn of_function(&self, callee: Node) -> Option<Origin> {
+        let text = self.text(callee);
+        match text.rsplit_once("::") {
+            None if self.scope_of(text).is_some() => None,
+            None => *self.returns.get(&("", text))?,
+            Some(("Self", name)) => *self.returns.get(&(self.owner, name))?,
+            Some(_) => None,
         }
     }
 
     /// `matches!(n.kind(), "a" | "b")`: a macro's arguments are tokens, in
     /// which only a call on a plain name is read.
-    fn walk_tokens(&mut self, tree: Node<'t>) {
-        let kids: Vec<Node<'t>> = tree.children(&mut tree.walk()).collect();
+    fn walk_tokens(&mut self, tree: Node) {
+        let kids: Vec<Node> = tree.children(&mut tree.walk()).collect();
         for (i, k) in kids.iter().enumerate() {
             if k.kind() == "token_tree" {
                 self.walk_tokens(*k);
                 continue;
             }
-            let called = k.kind() == "identifier"
-                && i >= 2
+            let called = i >= 2
+                && self.kind(*k) == K::Name
                 && kids[i - 1].kind() == "."
-                && kids[i - 2].kind() == "identifier"
+                && self.kind(kids[i - 2]) == K::Name
                 && (i < 3 || !matches!(kids[i - 3].kind(), "." | "::"))
                 && kids.get(i + 1).is_some_and(|a| {
                     a.kind() == "token_tree" && self.text(*a).starts_with('(')
@@ -574,48 +738,61 @@ impl<'a: 't, 't> Pass<'a, 't> {
             if !called {
                 continue;
             }
-            // A closure or pattern among the tokens may bind the name anew.
             let recv = self.text(kids[i - 2]);
+            let Some(o) = self.lookup(recv) else { continue };
+            // A closure among the tokens may bind the name anew.
             let rebound = kids.windows(2).any(|w| {
                 w[0].kind() == "|"
                     && w[1].kind() == "identifier"
                     && self.text(w[1]) == recv
             });
-            if rebound {
-                continue;
-            }
-            if let Some(o) = self.lookup(recv).cloned() {
-                self.note(self.text(*k), k.start_byte(), &o);
+            if !rebound {
+                self.note(self.text(*k), k.start_byte(), o);
             }
         }
     }
 
-    fn note(&mut self, method: &str, at: usize, origin: &Origin) {
+    fn note(&mut self, method: &str, at: usize, origin: Origin) {
         // A name the standard library has is never looked up by name alone.
         if cgg_core::stdlib::stdlib_names("rust").is_some_and(|s| s.contains(method)) {
             return;
         }
+        let (mut types, mut via) = (Vec::new(), Vec::new());
+        let mut seen: HashSet<Origin> = HashSet::new();
+        let mut open = vec![origin];
+        while let Some(o) = open.pop() {
+            if !seen.insert(o) {
+                continue;
+            }
+            match &self.origins[o as usize] {
+                Made::Builtin => {}
+                Made::Type(path) => types.push(path.clone()),
+                Made::Through(from, m) => {
+                    via.push((*m).to_string());
+                    open.push(*from);
+                }
+                Made::Both(a, b) => open.extend([*a, *b]),
+            }
+        }
+        for v in [&mut types, &mut via] {
+            v.sort_unstable();
+            v.dedup();
+        }
         self.out.push(OutsideReceiver {
             site_byte: at as u32,
             method: method.to_string(),
-            types: origin.types.iter().cloned().collect(),
-            via: origin.via.iter().cloned().collect(),
+            types,
+            via,
         });
     }
 }
 
-/// Record a declaration; a second one under the same key that says
-/// something else (`#[cfg]` twins, two traits) leaves it unknown.
-fn note(
-    map: &mut HashMap<(String, String), Option<Origin>>,
-    key: (String, String),
+/// Record a declaration; a second one under the same key (`#[cfg]` twins,
+/// two traits, two modules) leaves it unknown.
+fn declare<'a>(
+    map: &mut HashMap<(&'a str, &'a str), Option<Origin>>,
+    key: (&'a str, &'a str),
     origin: Option<Origin>,
 ) {
-    map.entry(key)
-        .and_modify(|o| {
-            if *o != origin {
-                *o = None;
-            }
-        })
-        .or_insert(origin);
+    map.entry(key).and_modify(|o| *o = None).or_insert(origin);
 }
