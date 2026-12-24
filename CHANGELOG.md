@@ -8,6 +8,171 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.22.3] - 2026-12-24
+
+Bug fixes for Kotlin, Rust and PHP, the third of the patch releases that take
+one group of languages at a time, and one wrong kind of `high` edge in seven
+languages. Kotlin values have the types the expressions that made them give,
+Rust route closures are entry points, and a PHP `$this->m()` reaches the
+overrides below it. In all three, a value of a class from outside the tree no
+longer borrows a method of the tree with the same name.
+**Default graphs change in these languages, most of all in Kotlin and PHP**
+(see Compatibility).
+
+### Fixed
+
+- **A member of a nested type no longer passes for the receiver's own
+  (Python, JavaScript, TypeScript, Rust, Swift, Apex, Perl).** A call on a
+  type that does not declare the member bound one of a type or module nested
+  in it, at `high`: `s.look()` on a `Sel` reached `Sel.Null.look`, `sel::make()`
+  reached `sel::Null::make`, and a module's name was enough too, so
+  `json.dumps()` in a file `json.py` reached that file's `Provider.dumps`. Such
+  a call now goes to the cross-file resolver, which finds the inherited member
+  (`Base.look`), the re-export (`a::f` for `a::b::f`) or nothing. Java, Groovy,
+  C# and C++ were fixed in 0.22.1 and 0.22.2.
+- **An untyped Rust value named as its type's module is a guess.**
+  `info.host()` in `info.rs` binds `ConnectionInfo::host` at `medium`; it was
+  `high`.
+- **Kotlin receivers are typed by the expression that made them.**
+  `val c = connect()`, a property set by a call, `by lazy { … }`, an
+  expression body and a chain (`b.gate.open()`) give their value a type
+  across files, and the call reaches that class's method at `high`. A value
+  whose type is outside the tree no longer reaches an in-tree method by name.
+- **An inner class constructed through a value is that value's class.**
+  `val i = cache.Iterator(0); i.next()` reaches `Cache.Iterator`, also when a
+  subclass of `Cache` is the value's type.
+- **Importing a Kotlin class no longer opens the classes it nests.** With
+  `import p.Cache`, `Iterator` is still Kotlin's own.
+- **Kotlin calls in a lambda with a receiver are on that receiver.** In
+  `dependencies { project(":x") }`, `with(v) { … }` or any function taking
+  `T.() -> R`, a bare call is looked up on `T`, then in the class around.
+- **Kotlin overloads are told apart by argument type.** `f(1)` and
+  `f(handler)` reach their own overload; so does a Kotlin call to an
+  overloaded Java method (`component.inject(this)`).
+- **Kotlin operators on an operand with no name draw an edge**
+  (`a.b() + c`), and `==`/`!=` is a call to an `equals` the tree writes.
+- **Kotlin extensions check their receiver.** An extension on an in-tree
+  interface no longer takes a `java.io.File`, and one on an outside type
+  (`fun View.x()`) is found from another file of its package.
+- **Kotlin import precedence follows the language.** An imported function
+  that cannot take the arguments gives way to the package's, and a member of
+  the receiver's type comes before an imported extension.
+- **`super.f()` to a Kotlin method inherited through an import is `high`.**
+- **A member of a Kotlin companion is found by the companion's name**:
+  `Outer.Named.m()`, `import a.Outer.Companion.m`.
+- **A Kotlin interface, enum or annotation class is no longer reported as a
+  dead constructor.**
+- **Kotlin members under a header the grammar misreads have their owner.**
+  `internal abstract class T {`, `private sealed interface T {`,
+  `data object T {`, an annotation above `sealed interface T<A> {`, or
+  `internal actual inline fun f() {` at the start of a line was read as an
+  expression, so the members of `T` belonged to the package (`okio.close` for
+  `okio.Timeout.close`) and a function with such a header was missing. The same
+  goes for a parameter of type `@Composable (() -> Unit)?`.
+- **What a Kotlin `object` runs has a caller.** A call in an object's property
+  or `init` block comes from `Obj.<clinit>`. A Kotest or Spek spec written as
+  an `object` is entered through it, so the calls of its tests are reached.
+- **A Flutter method-channel handler with its Kotlin `when` on one line links
+  each arm** (`when (call.method) { "m" -> … }`).
+- **A Ktor module named by `@file:JvmName` in `application.conf` is entered**,
+  and a function of the file's replaced `FileKt` name no longer is.
+- **`--externals`: a lowercase Kotlin import belongs to its package's
+  library.** `import kotlinx.coroutines.launch` gave the library
+  `kotlinx.coroutines.launch`; it is `kotlinx.coroutines`. A call through
+  `import … as g` is reported under the imported name.
+- **`--externals`: values held by a Kotlin `object` or companion are followed
+  from other files** when imported by name (`import r.Net.client`), read
+  through a nested object or `Companion`, or made in `by lazy { … }`.
+- **A Rust route closure is an entry.** `get(|req| async move { users() })`
+  (axum, tide, actix-web, ntex and the other route builders) is entered as
+  `handler_at_<line>` with its route, and the closure's calls belong to it, as
+  for registered callbacks in other languages. Any other closure's calls stay
+  on the function around it.
+- **A Rust value of another crate's type no longer reaches a method of the
+  tree by name.** `n.parent().unwrap().kind()` on a `tree_sitter::Node` had an
+  edge to the only `kind` in the tree. What such a value returns, and what a
+  loop, pattern or closure takes from it, is followed too.
+- **A method on a Rust generic type reaches the impl for that type.**
+  `v.write_it()` on a `Vec<u8>` is `<Vec<u8> as Writer>::write_it`, not the
+  trait's declaration.
+- **A private `use` of a Rust type settles it for the modules below**
+  (`use self::field::Field;`, then `use super::Field;` in a child), at `high`.
+- **Rust tuple results of functions and unit-struct values are typed**:
+  `let (a, b) = pair();`, `let b = B;`.
+- **A Rust macro and a function of one name are told apart.** `reply!(…)`
+  reaches the macro, `reply(…)` the function. A Rocket `routes![…]` inside
+  `fn routes()` is no longer a call of `routes`.
+- **A Rust function passed by its path is the one the path names**
+  (`for_each(other_crate::objs::settle)`, `Self::settle`), so
+  `--reference-edges` links it, `--dead-code` no longer lists it, and an axum
+  or actix handler registered so is an entry.
+- **`extern crate rocket;` is evidence of the framework**, as a `use` is.
+- **A PHP `$this->m()` reaches the overrides below it**, in any file, as the
+  other languages' do. The edge to the caller's own class is `medium` when a
+  class derived from it replaces `m`, and each override gets a `medium` edge.
+  `private` and `final` methods stay `high`; a trait's own method is replaced
+  by the class that uses the trait; `static::m()` dispatches and `self::m()`
+  does not. A same-named class of another namespace is not a subclass.
+- **An inherited PHP method is `high`** when every base before it is in the
+  tree: `$m = new Mid(); $m->run()` with `run` on `Mid`'s base or trait. It was
+  `medium`.
+- **A PHP base written absolutely (`extends \App\Base`) is read.** The class
+  had no base at all.
+- **A PHP class from outside the tree no longer borrows a namesake.**
+  `use Mockery as m; m::mock()`, `use Exception; new Exception(…)`,
+  `parent::m()` into a library's class, and `$x = $this->client;
+  $x->describe()` with a vendor-typed property matched any method of the name
+  in the tree, `new Exception` at `high`.
+- **`$x()` on a PHP object calls its `__invoke`**, as do `($this->prop)()` and
+  `(new Foo())()`, when the value's class is known and in the tree.
+- **`--dead-code`: the constructor of a PHP class that a library finds is not
+  dead**: one implementing, extending or using a library's type, or carrying a
+  library's attribute on the class or a method, itself or through a class it
+  derives from. Exceptions and PHP's own interfaces do not count.
+- **`--dead-code`: a finding names an unrecognised PHP framework attribute**
+  (`#[Marker]`, `@Marker`), as the JVM languages' and C#'s do.
+- **A PHP class's route prefix is joined to its methods' routes**:
+  `@Route("/blog")` or `#[Route('/blog')]` on the class gives
+  `Route("/blog/new")`, and requests to the whole path reach the method.
+- **`--externals`: PHP function names ignore case**: `STRLEN` is reported as
+  `strlen`.
+
+### Performance
+
+PERFORMANCE_TBD
+
+### Compatibility
+
+- **Kotlin graphs change.** Over 16 repositories with Kotlin about 20,100
+  edges are gone (153 of them `high`), about 12,000 are new (9,961 `high`),
+  and unresolved call sites fall in every one. Most of what is gone is fan-out
+  by name; 5,709 edges are one overloaded `inject(this)`. Members of a class
+  whose header was misread gain its name (`okio.Timeout.close`, was
+  `okio.close`), so their ids change, and new `Obj.<clinit>` nodes appear.
+- **PHP graphs change.** Many `$this->m()` and inherited calls change
+  confidence, both ways; override edges are new (resolver
+  `cross-file:override`); by-name edges from a library's class into unrelated
+  ones are gone. Entry nodes of Symfony controllers with a class prefix are
+  named by the whole path. A static call through a class alias declared only
+  at run time (Laravel's `use Queue; Queue::fake()`) has no edge any more.
+- **Rust graphs change.** New `handler_at_<line>` nodes and entries appear for
+  route closures, and those closures' calls move to them from the registering
+  function. Over 19 repositories the only `high` edges gone without another at
+  the call are 34 `routes![…]`/`catchers![…]` calls that bound the function
+  around them; about 870 guesses (`medium`) to unrelated methods are gone.
+- **Python, JavaScript, TypeScript, Rust, Swift, Apex and Perl**: a few `high`
+  edges are gone, name another callee or are `medium`: 100 calls over 38
+  repositories, 34 of them one bundled library's
+  `isPlainObject.isPlainObject(x)`, a right match by name that now has no
+  edge. What a Rust module of the same file re-exports by glob is reached at
+  `medium`, was `high`.
+- **`--dead-code`** lists fewer Kotlin findings, chiefly interfaces, enums and
+  annotation classes, and fewer PHP constructors. A few functions that only a
+  wrong edge reached are now listed, all at `medium`; PHP overrides of a
+  library's method are the commonest.
+- **`--externals`** lists fewer Kotlin libraries: okio 84 to 39, others by 3 to
+  9.
+
 ## [0.22.2] - 2026-12-24
 
 Bug fixes for C#, Go, C and C++, the second of the patch releases that take

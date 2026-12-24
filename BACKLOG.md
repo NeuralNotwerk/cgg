@@ -5,14 +5,14 @@ Each bullet says only what is left; finished items are deleted, and their
 record is `CHANGELOG.md` and the git history. When an item ships, delete
 its bullet here and describe it in `CHANGELOG.md`.
 
-The last round (0.22.2, 2026-12-24, `integrate/0222`) worked through the
-bugs of C#, Go, C and C++; the one before it (0.22.1, 2026-12-23) through
-those of Python, JavaScript/TypeScript and Java. They closed most, narrowed
-the rest to what is written below, and added the gaps they found on the way.
-0.22.0 did the same for every item then listed as P0 or P1. Bullets none of
-them touched rest on the audit of 2026-12-21 against 0.20.2 (`330d1204`):
-code at HEAD plus a pinning test or a fixture run for each. "The P0 round" in
-a bullet means the one released in 0.21.0.
+The last round (0.22.3, 2026-12-24, `integrate/0223`) worked through the
+bugs of Kotlin, Rust and PHP; the ones before it took C#, Go, C and C++
+(0.22.2) and Python, JavaScript/TypeScript and Java (0.22.1). They closed
+most, narrowed the rest to what is written below, and added the gaps they
+found on the way. 0.22.0 did the same for every item then listed as P0 or
+P1. Bullets none of them touched rest on the audit of 2026-12-21 against
+0.20.2 (`330d1204`): code at HEAD plus a pinning test or a fixture run for
+each. "The P0 round" in a bullet means the one released in 0.21.0.
 Within each section the older bullets come first, most impactful first;
 the additions of the 0.22 rounds follow them.
 
@@ -60,7 +60,7 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 | --- | --- |
 | 0.22.1 | Python, JavaScript/TypeScript, Java (done) |
 | 0.22.2 | C#, Go, C and C++ (done) |
-| 0.22.3 | Kotlin, Rust, PHP; the nested-type receiver bug in Python and TypeScript |
+| 0.22.3 | Kotlin, Rust, PHP; the nested-type receiver bug in Python and TypeScript (done) |
 | 0.22.4 | Swift, Dart, Scala |
 | 0.22.5 | Ruby, Objective-C, PowerShell |
 | later | the other T3 and T4 languages, two or three at a time |
@@ -77,8 +77,6 @@ found; what is left of the C++ construction item is P1.
 
 #### Core resolution, T1 and T2
 
-- Python, TypeScript, Rust: An enclosing type or module passes for the
-  receiver (a wrong `high`)
 - JS/TS: A JS/TS base written as a mixin call is not read; A bare JavaScript
   call to a name never imported binds at `medium`
 - Java: Untyped Java lambda parameters
@@ -86,12 +84,12 @@ found; what is left of the C++ construction item is P1.
 - C#: C# element reads have no edge
 - C++: C++ method results have no type; C++ constructions still without an
   edge
-- Kotlin: A Kotlin interface is reported as a dead constructor; Kotlin
-  operator uses on unnamed receivers
+- Kotlin: A Kotlin property of function type hides nothing; A
+  Kotlin parameter of a built-in type can bind a nested class (wrong `high`s)
 
 #### Core resolution, T3 and T4
 
-- Ruby, Swift, Scala, Apex, Perl: An enclosing type or module passes for the
+- Ruby, Scala: An enclosing type or module passes for the
   receiver (a wrong `high`)
 - Swift: Swift bare calls to another file's function get no edge; Swift
   module-qualified bases (a wrong `high`)
@@ -105,16 +103,13 @@ found; what is left of the C++ construction item is P1.
 
 #### Frameworks and test runners: false dead code and missing entries
 
-- Rust: Rust route closures mint no handler
 - Go: Go methods called through a dependency's interface read dead
 - JS/TS: JS/TS getters read `medium` dead though read
-- PHP: Rule rows (PHP), rest; PHP constructors of classes only a container
-  finds
+- PHP: Rule rows (PHP), rest; PHP overrides of a library's method read dead
 - Swift: Swift attributes on properties, and raw identifiers
 
 #### Wrong facts in the opt-in reports
 
-- `--externals`: Kotlin lowercase top-level imports name their own library
 - cgg-taint-trace: JavaScript flows still missed (`else if` first)
 - Channels: Mount prefixes not read
 
@@ -122,8 +117,8 @@ found; what is left of the C++ construction item is P1.
 
 In this order:
 
-- Core resolution left in T1 and T2, wrong or `high` edges first: PHP
-  `$this->m()` is `high` with a subclass override of `m`
+- Core resolution left in T1 and T2, wrong or `high` edges first: A value of
+  an outside type binds an in-tree method by name in other languages
 - Features over T1 and T2: Table read/write edges and SQL query files; the
   remaining `--externals`, SQL and channel gaps; library-caller requests;
   cgg-taint-trace cross-module calls and library-qualified selectors
@@ -152,27 +147,22 @@ In this order:
 - **Cypress command calls leave no audit bucket entry.** A `cy.x()` the
   `cypress-command` pass links has no unresolved-audit record of the pass
   that bound it.
-- **An enclosing type or module passes for the receiver (Python, TypeScript,
-  Ruby, Swift, Scala, Apex, Perl, Rust).** A call on a type that does not
-  declare the member binds a member of a type nested in it, at `high`: the
-  loose owner match in `intra_file.rs` (any segment of the candidate's name
-  equals the receiver). Java, Groovy, C# and C++ are fixed there
-  (`owner_only`, `same_type_prefix`); each other language needs its own check
-  of what the match is for. Fixtures, each wanting no `high` edge:
-  - Python: `class Sel:` holding `class Null:` with `def look_at(self)`;
-    `def f(s: Sel): s.look_at()`. Also `Sel.make()` with a `@staticmethod
-    make` in `Null`.
-  - TypeScript: `class Sel { x = class In { look() {} } }` and
-    `function g(s: Sel) { s.look(); }`.
+- **An enclosing type or module passes for the receiver (Ruby, Scala).** A
+  call on a type that does not declare the member binds a member of a type
+  nested in it, at `high`: the loose owner match in `intra_file.rs` (any
+  segment of the candidate's name equals the receiver). The other languages
+  are fixed there (`owner_only`, `owner_as_written`, `same_type_prefix`), but
+  in these two the match also makes true edges, which must stay:
   - Ruby: `class Sel; class Null; def look; end; def self.make; end; end; end`
-    and `Sel.new.look`, `Sel.make`.
-  - Swift: `class Sel { class Null { func look() {} } }` and
-    `func f(s: Sel) { s.look() }`. Also `Sel.make()` for a static in `Null`.
+    and `Sel.new.look`, `Sel.make` want no `high` edge. Keep a concern's
+    class methods: `Account.following_map` in `module Account::Mappings` with
+    `class_methods do` (app-rails-mastodon, `account/mappings.rb`).
   - Scala: the same with `def look(): Unit`, and `Sel.make()` reaching
-    `object Holder { object Sel { object In { def make() } } }`.
-  - Apex: the same with `public class Null`.
-  - Perl: `package Sel::In; sub make { 1 }` and `Sel->make()`.
-  - Rust: `mod sel { impl Null { pub fn make() } }` and `sel::make()`.
+    `object Holder { object Sel { object In { def make() } } }`. In
+    `scala-play`, `Execution.trampoline` binds `Execution.Implicits.trampoline`.
+    Keep constructions of a nested case class: `GitLfs.Action(…)` is
+    `GitLfs::Action::Action` (69 of the 70 calls matched by an outer type's
+    name on four repositories).
   Checked and clean: PHP, Dart, Crystal, Elixir, F#, Julia, Solidity. Go makes
   a `medium` guess only.
 - **Scala constructor `val`s of an array type.** `class U(val hs: Array[Hub])
@@ -209,10 +199,9 @@ In this order:
   not cap a dead finding as `implements-external-contract`.
 - **Mojolicious test callbacks.** 0.19.2 lost 3 `high` edges into Mojo
   test callbacks (`$t->get_ok` handlers); check whether they were right.
-- **Empty-subclass lookup in Ruby and PHP.** With
-  `class Mid extends Base {}`, `$m = new Mid(); $m->run()` binds only
-  `Base.run`, the right method, but at `medium` (`name-only`); so does
-  Ruby's `Mid.new.run`. Scala's is `high`.
+- **Empty-subclass lookup in Ruby.** With `class Mid < Base; end`,
+  `Mid.new.run` binds only `Base.run`, the right method, but at `medium`
+  (`name-only`). PHP's fix is in `PhpIndex`, which Ruby does not use.
 
 ### Found in the 0.15.1 matrix re-check (2026-12-04)
 
@@ -518,12 +507,8 @@ unchanged.
 - **Swift and C++ receivers under `--externals`.** A Swift `import` is no
   wildcard, and C++ is not in `BINDING_LANGS`, so calls through a field of a
   library type stay unattributed, with and without `this`/`self`.
-- **Kotlin lowercase top-level imports name their own library.**
-  `import kotlinx.coroutines.launch` gives library
-  `kotlinx.coroutines.launch`, not `kotlinx.coroutines`: no capital marks it
-  as a name.
-- **PHP `STRLEN` is unattributed under `--externals`**, while `strlen` is
-  stdlib: PHP function names ignore case.
+- **`--externals`: a PHP process call in another case.** `Exec('ls')` is not
+  read for its program (`cgg_lang::externals` compares the name as written).
 
 ### Entry rules and taint-trace gaps (2026-12-16, against 0.18.1)
 
@@ -658,9 +643,7 @@ Left for later releases:
 - **Groovy and Scala user registrars.** Neither plugin captures registrar
   arguments, so the `registrars` of a user `[[framework]]` rule match
   nothing there.
-- **`--externals`: imported receivers left after 0.19.4.** Kotlin
-  `object`/companion members (the grammar reads a top-level `object` as an
-  expression, so its `val`s are no bindings, even within one file); C#,
+- **`--externals`: imported receivers left after 0.19.4.** C#,
   Swift and Dart values (wildcard imports: not attributed in their own
   file either); Ruby constants and PHP static properties assigned outside
   the class body (no binding recorded); Rust `lazy_static!` and
@@ -681,29 +664,30 @@ Left for later releases:
   declared returns and impl-level generic bounds (Rust, 0.19.1) have
   analogues in every typed language, and Lua tables need the field-type
   reading the Rust facade exemption uses.
-- **Rust tuple results of free functions are untyped.**
-  `let (a, b) = pair()`; tuple types, tuple expressions and method chains
-  are typed. A unit-struct value (`let b = B;`) is untyped too.
-- **A private `use` of a type does not settle the type for the modules below
-  it.** `use self::field::FieldElement;` in `arithmetic.rs`, then
-  `use super::FieldElement; FieldElement::new()` in `arithmetic/x.rs`,
-  reaches the right type only by name, at `medium`. Private `use`s enter the
-  re-export map for modules only.
-- **A Rust macro and function of one name are not told apart.** With
-  `pub fn reply()` beside `macro_rules! reply`, an imported `reply(…)` and
-  `reply!(…)` each bind both, at `medium`. The call record does not say
-  which form was written.
-- **A Rust `Vec<T>` receiver binds a cross-file trait's declaration**, not
-  the impl for `Vec<T>` (`medium`; app-salvo-examples).
-- **`Node::kind()` binds to an in-tree `kind`.** On cgg itself, `n.kind()`
-  on a tree-sitter `Node` gets a `medium` edge to `cs_project::Using::kind`,
-  the only in-tree `kind`.
+- **A Rust macro called inside another macro's arguments has no edge.**
+  `vec![one!(1)]`, `println!("{}", one!(3))` and `crate::one!(4)` link nothing
+  to `one`.
+- **A Rust trait's declaration reads `medium` dead when every call reaches an
+  impl.** `trait W { fn emit(&self); }` with `f(j: J) { j.emit(); }` reports
+  `W::emit` (0.22.2 too; more generic receivers reach their impl since
+  0.22.3, so `AuditWriter::emit` in cgg is now one).
+- **An untyped Rust value of another crate still binds by name.** A
+  `tree_sitter::Node` returned by a function of another file, or held in a
+  field, still gets a `medium` edge to `cs_project::Using::kind` (439 such
+  edges on cgg itself, 2,491 before 0.22.3). Typed parameters, locals, what
+  their methods return, loops, patterns and closures are followed within a
+  file (`plugins/rust_outside.rs`).
 
 ## Performance
 
 - **0.22.0 takes 12.5% longer than 0.21.0 over the corpus** (median +12.2%;
   repos whose edge count hardly moved, +11.5%). The cost is spread over many
   small additions; no single cause is left.
+- **Kotlin analysis costs about 20% more CPU than in 0.22.2.** At `--jobs 1`,
+  app-trailblaze-koog 22.6 to 27.1 s and app-wordpress-android 17.2 to 20.7 s.
+  About half is extraction (`kotlin_values.rs`: a call's arguments, property
+  initializers) and 1.8 s of the first is `kotlin_types::settle`.
+  `KotlinNames::build` runs three times (about 0.3 s each) and could run once.
 - **`KindTable` in the other walkers.** 0.19.2 tests node kinds by kind
   id in the hot walks (about 13% of instructions on deer-flow went to
   `Node::kind`); the plugin extract walks and locals collectors still
@@ -891,9 +875,16 @@ Left for later releases:
   `medium` fan-out (classes are typed). So does a field built from a class
   whose methods other files write onto its prototype, or from a bundler's
   `x.default`: those keep the by-name reading.
-- **A Rust function passed by its path to another crate's caller has
-  no edge.** `.for_each(cgg_resolve::js_objects::settle)` in `cgg` leaves
-  `settle` an unreferenced `medium` finding (cgg on itself, 2026-12-23).
+- **`self_call_doubts` reads derived classes by bare name** outside PHP, so an
+  override in an unrelated class with a same-named base can lower a `high`
+  edge and add a wrong `medium` one. Not measured.
+- **A value of an outside type binds an in-tree method by name in other
+  languages.** `n.parent().zorp()` with `n` an imported `Node` gets a `medium`
+  edge to the tree's only `zorp`, chained or through a local, in Java,
+  TypeScript, C#, Kotlin, Swift and Python (Go is right). Fixed for Rust in
+  0.22.3. Fixture (Java): `import org.ext.Node; class A { void d(Node n) {
+  n.parent().zorp(); } }` beside `class Using { public int zorp() { return 1;
+  } }`.
 - **JS/TS getters read `medium` dead though read.** A class `get size()`
   whose only use is `box.size` is reported unreferenced; C# withholds the
   like by property name since 0.22.2 (`deadcode/properties.rs`). Fixture:
@@ -970,17 +961,11 @@ Left for later releases:
 
 ### Kotlin
 
-- **Kotlin operator uses on unnamed receivers.** `a.b() + c` draws no edge,
-  and `==` (`equals`) is not recorded. Every `operator` and `infix` function
-  is a dead-code root for that reason.
-- **Kotest and Spek specs written as an `object`.** cgg mints no callable
-  for a Kotlin object, so the calls of such a spec's tests have no caller.
-- **Kotlin positional arguments are not typed for overloads.** `f(1)` and
-  `f { }` are told apart; `f(1)` and `f(handler)` (a named lambda value) are
-  not.
-- **Kotlin `Outer.NamedCompanion.m()` is unresolved.** A companion member
-  used by its bare name from a nested class that is not `inner` stays
-  `medium`.
+- **Kotlin `operator` and `infix` functions are all dead-code roots.**
+  Uses are recorded, `==` included, but 156 of the 394 hand-written ones in
+  16 repositories have no caller and override nothing, and those sampled
+  are mostly used on values cgg cannot type. Dropping the root would report
+  them as dead.
 - **General Kotlin lambdas and coroutine bodies.** Only registrar trailing
   lambdas are minted; other lambdas and coroutine bodies are still not callables
   (disclosed limitation).
@@ -1002,30 +987,34 @@ Left for later releases:
 - **P3 Kotlin rows.** Vert.x CoroutineVerticle, Koin annotations, Kobweb,
   http4k, Javalin Kotlin DSL, Kord; the last three need registrar and lambda
   capture.
-- **A Kotlin interface is reported as a dead constructor.** `interface Port`
-  gets a class node like a class, and `--dead-code` lists it at `medium`.
-- **A Kotlin extension on an in-tree interface takes an outside receiver.**
-  With `fun Tmpl.exists()` in the file, `f.exists()` on a `java.io.File`
-  binds it at `medium`.
-- **Kotlin calls in a lambda with a receiver.** cgg does not know the
-  lambda's receiver type, so `dependencies { project(":x") }` binds the
-  enclosing receiver's member (`Project.project`) at `medium`, not the
-  extension on the lambda's receiver (6 sites in groovy-gradle).
-- **A Kotlin extension on an outside type** (`fun View.x()`, `v: View`) in
-  another file of the package is unresolved unless imported.
-- **Kotlin import precedence.** An explicit import whose function cannot
-  take the arguments is still taken before the package's; an extension
-  imported by name is taken before a Java member of the receiver's type
-  (`p.deps(c)`), though the member should win.
-- **Kotlin values of outside or inferred type.** `val c = connect()` with an
-  outside `connect`, and a class property set from a bare call, stay
-  by-name; a property chain (`b.g.open()`) fans out.
-- **Kotlin class headers the grammar misparses** (okio `Timeout`,
-  `ByteString`) give their members the wrong owner.
-- **Kotlin `super.f()` to an inherited method through an import** is
-  `medium`; the class is settled, so it could be `high`.
-- **`@file:JvmName` is not honoured** when `application.conf` names a Ktor
-  module by it.
+- **A Kotlin property of function type hides nothing.** In
+  `class A(val hook: () -> Unit) { fun run() { hook() } }`, `hook()` binds a
+  top-level `fun hook()` of the file at `high`. A wrong edge, older than
+  0.22.3.
+- **A Kotlin parameter of a built-in type can bind a nested class of that
+  name.** With `class TC { inner class Iterator { fun raw() } }` in the tree,
+  `fun f(x: Iterator<Int>) { x.raw() }` in another package reaches
+  `TC.Iterator.raw` at `high` (type propagation, not `kotlin_types`). Older
+  than 0.22.3.
+- **A Kotlin base class built only by `class Mid : Base()` is reported as
+  dead** at `medium`: the superclass constructor call is not recorded.
+- **Kotlin extension properties do not type a receiver in another file.**
+  With `val Context.graph: Graph` imported from another package,
+  `graph.inject(this)` fans out by name at `medium`.
+- **Kotlin's implicit `it` has no type.** `all.forEach { it.f() }` with
+  `val all: List<T>` binds every in-tree `f` by name at `medium`.
+- **Java calls on what a Kotlin companion returns are unresolved.**
+  `Builder.forSite(1).build()` in Java reaches `forSite`, not `build`.
+- **A Kotlin type body closed on its last member's line**
+  (`class X : A() {` … `val a = B() }`) is still misparsed under some
+  headers, and its members have no owner. A top-level `object` in that form
+  is repaired (`misparsed_object`). Rare: 6 of the corpus's 15,145 `.kt`
+  files outside groovy-gradle and rust-bat still have a top-level error, all
+  in app-utaformatix-kotlinjs.
+- **Kotlin smart casts do not type a receiver.** `when (item) { is
+  Item.ListPreference<*> -> item.internalSet(v) }` binds nothing when two
+  subclasses of the declared type have the member
+  (`candidates-in-other-files`; app-mihon-android, `PreferenceItem.kt`).
 
 ### C\#
 
@@ -1123,8 +1112,6 @@ Left for later releases:
 
 ### Rust
 
-- **`extern crate` as Rust evidence.** `use` and paths count;
-  `extern crate x;` does not.
 - **Rule rows (Rust).** cloudflare-workers Router verbs and `DurableObject`
   hooks, actix-actor hooks, std traits (`IMPLICIT_RUST_TRAITS`), axum
   fallback/middleware registrars, actix-web `configure`/`from_fn`.
@@ -1154,10 +1141,6 @@ Left for later releases:
 - **P3 Rust rows.** relm4, ggez, extism-pdk, googletest, spin, matrix-sdk,
   socketioxide, `proptest!`/`fuzz_target!` bodies.
 - **AutoAgents, langchain-rust, ollama-rs, swarms-rs, turbomcp.** Add rows.
-- **Rust route closures mint no handler.**
-  `get(|req| async move { users() })` (axum, tide) leaves the closure's
-  calls on the registering function, with no entry. app-realworld-tide
-  registers every route so and enumerates nothing.
 
 ### Ruby
 
@@ -1199,15 +1182,6 @@ Left for later releases:
 
 ### PHP
 
-- **PHP constructors of classes only a container finds.** `__construct` of a
-  class discovered through a vendor contract or attribute, with no detected
-  framework entry on any of its members, still reads dead.
-- **A PHP `$this->m()` never reaches an override in another file.** With
-  `Base::m`, `Sub::t` calling `$this->m()` and `Deep::m` each in its own
-  file, only `Base::m` is linked; the other languages give both
-  (`self_receiver_reaches_bases` leaves PHP out; fixture, 2026-12-23).
-- **PHP `$x()` on an object makes no `__invoke` edge**, even when `$x` is
-  typed by `new Foo()`.
 - **PHP/C# tool registrations.** Route a PHP tool by the name set earlier
   in a chain (Prism `Tool::as('w')->…->using(fn)`); enter C#
   `Create(_svc.M)`, `MapGrpcService<T>()`.
@@ -1224,9 +1198,6 @@ Left for later releases:
 - **APPS claims (PHP).** Find real apps for `symfony-messenger`, `codeigniter`,
   `magento`, Bref, Functions Framework; claim `laravel-events` on monica; drop
   the `~wordpress`/`~cakephp`/`~phpunit` false-detection claims.
-- **Class-level docblock annotations.** Only docblocks above methods are
-  read, so a class's `@Route("/prefix")` is not joined to its methods'
-  routes.
 - **Neuron AI.** Add a `NeuronAI` row, and confirm `mcp-php`
   `withTool([C::class, 'm'])` mints an edge, not only a node.
 - **laminas-mvc/mezzio, typo3 extbase, ratchet, drush.** Add the four rows.
@@ -1238,15 +1209,24 @@ Left for later releases:
 - **LLPhant.** Add a matcher for `new FunctionInfo('m', $obj)`.
 - **Trait methods of tool classes.** Root trait methods a tool class uses when
   the using class matches a base-type rule (relaticle).
-- **Unrecognised attributes do not cap dead findings.** 0.19.1 caps Java,
-  Kotlin, Scala, Groovy and C# findings carrying an unrecognised framework
-  annotation at `medium`; PHP attributes are not read for it.
-- **PHP `$this->m()` is `high` with a subclass override of `m`.** The
-  caller's own class is bound alone; Python, Java and Objective-C lower the
-  edge to `medium` in that case.
-- **PHP untyped receivers and vendor classes.** The one in-tree method of a
-  name also catches calls on a vendor object whose class cgg cannot see
-  (`$response->getStatusCode()`); 3 of 48 sampled edges.
+- **PHP values no declaration types.** The one in-tree method of a name also
+  catches calls on what a library call returns
+  (`$response = $this->client->request(…); $response->getStatusCode()`,
+  `$r = Response::create()`, a `foreach` item). A receiver whose class is
+  named and outside the tree is refused. The rest cannot be refused without
+  losing true edges: sampled receivers assigned from calls were mostly
+  in-tree objects (Eloquent models, container lookups).
+- **A PHP trait calling a method it does not declare.** `trait T { function
+  go() { $this->hook(); } }` with `hook` in two classes using `T` stays
+  unresolved; each user's `hook` could get a `medium` edge.
+- **PHP global class aliases.** `use Queue; Queue::fake()` names a Laravel
+  facade alias registered at run time. It is read as a class outside the
+  tree; in `php-laravel` itself the facade is in the tree.
+- **PHP overrides of a library's method read dead.** A method of a class whose
+  base is outside the tree (`UserController::options` over Yii's
+  `Controller`, `FileValidator::validateValue`) is called by the library, and
+  is a `medium` finding with nothing saying so. 0.22.3 shows 18 more of them
+  in app-humhub-yii, which wrong by-name edges had hidden.
 
 ### Scala
 
@@ -1281,6 +1261,10 @@ Left for later releases:
   `AgentTools.derive[T]`.
 - **chimp, llm4s.** Add entry-only rows for `tool[…].handle(i => …)` and
   `ToolBuilder`/`ToolRegistry`; needs Scala registrar capture.
+- **Calls in Scala object and class bodies and in Swift property
+  initializers have no caller.** `object O { val x = make() }` (Scala) and
+  `class S { static let x = make(); let y = make() }` (Swift) record no edge
+  to `make`. Kotlin gives an object's to `O.<clinit>`, as Java and C# do.
 - **Calls into Scala classes from Java, Kotlin and Groovy.** Scala qualified
   names carry no package, so `jvm_calls` only reads Scala as a caller:
   `S s; s.run()` in Java stays unresolved.
@@ -2175,9 +2159,6 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
 
 ## Client ↔ server links
 
-- **Flutter channel handler on one line.** A Kotlin handler written
-  `when (call.method) { "m" -> … }` on one line links nothing; `if
-  (call.method == "m")` and a multi-line `when` both link.
 - **tRPC server-side callers.** `createCaller(…)`/`caller.a.b()` and RSC
   `api.a.b()` with no verb should link to procedures.
 - **GraphQL gaps.** Add Saleor `perform_mutation`, graphql-ruby
