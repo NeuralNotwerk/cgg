@@ -2641,6 +2641,7 @@ pub fn resolve(
             }
         }
     }
+    let dart_extensions = dart_extension_members(graph, facts);
     let mut kotlin_extensions = KotlinExtensions {
         by_file: kotlin_ext_by_file,
         ids: kotlin_ext_ids,
@@ -4958,6 +4959,14 @@ pub fn resolve(
                     .or_else(|| {
                         if settled {
                             return None;
+                        }
+                        if let Some(core) =
+                            r.receiver_hint.strip_prefix(cgg_core::facts::DART_CORE)
+                        {
+                            return dart_extensions
+                                .get(r.name.as_str())
+                                .map(|all| dart_extensions_on(all, core))
+                                .filter(|c| !c.is_empty() && c.len() <= fanout_cap);
                         }
                         try_resolve_ref(
                             graph,
@@ -12947,6 +12956,53 @@ fn zig_file_function(
 fn alias_owns_callee(lang: &str, target: &str, qn: &str) -> bool {
     !matches!(lang, "java" | "kotlin" | "groovy")
         || crate::names::split_last_segment(qn).is_some_and(|(owner, _)| owner == target)
+}
+
+/// Member name → the members Dart `extension`s declare under it, with the
+/// type each is `on` ([`FileFacts::extension_targets`]), in graph order.
+fn dart_extension_members<'a>(
+    graph: &'a Graph,
+    facts: &'a [FileFacts],
+) -> HashMap<&'a str, Vec<(CallableId, &'a str)>> {
+    let on: HashMap<(FileId, u32), &str> = facts
+        .iter()
+        .flat_map(|f| {
+            f.extension_targets
+                .iter()
+                .map(|(start, on)| ((f.file, *start), on.as_str()))
+        })
+        .collect();
+    let mut out: HashMap<&str, Vec<(CallableId, &str)>> = HashMap::new();
+    if on.is_empty() {
+        return out;
+    }
+    for (id, n) in &graph.callables {
+        if let Some(on) = on.get(&(n.file, n.start_byte)) {
+            out.entry(n.simple_name.as_str())
+                .or_default()
+                .push((*id, on));
+        }
+    }
+    out
+}
+
+/// Those of `members` a value of the `dart:core` type `core` has.
+fn dart_extensions_on(members: &[(CallableId, &str)], core: &str) -> Vec<CallableId> {
+    let supers: &[&str] = match core {
+        "String" => &["Comparable", "Pattern"],
+        "int" | "double" => &["num", "Comparable"],
+        "List" | "Set" => &["Iterable"],
+        _ => &[],
+    };
+    members
+        .iter()
+        .filter(|(_, on)| {
+            *on == core
+                || matches!(*on, "*" | "Object" | "dynamic")
+                || supers.contains(on)
+        })
+        .map(|(id, _)| *id)
+        .collect()
 }
 
 /// JVM languages and Ruby: a typed receiver's owner is looked up by its bare name,

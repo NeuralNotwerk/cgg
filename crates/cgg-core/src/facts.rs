@@ -1343,6 +1343,10 @@ pub struct FileFacts {
     /// settles types.
     #[serde(skip)]
     pub receiver_chains: Vec<(u32, u32, String)>,
+    /// Dart: the members of an `extension … on T`, as (start_byte of the
+    /// definition, the name of `T`, `*` for a type parameter).
+    #[serde(skip)]
+    pub extension_targets: Vec<(u32, String)>,
     /// Statements that control flow cannot reach.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unreachable: Vec<UnreachableRegion>,
@@ -2534,6 +2538,11 @@ pub struct LocalType {
     pub type_module: String,
 }
 
+/// What the receiver of a Dart call made on a literal starts with, before the
+/// literal's type: `dart:core.String` for `'key'.t()`. A class of the tree
+/// may have the plain name.
+pub const DART_CORE: &str = "dart:core.";
+
 /// `DefRecord::attributes` entry of a Dart function marked
 /// `@pragma('vm:entry-point')`: the VM or native code calls it by name.
 pub const DART_ENTRY_POINT: &str = "vm:entry-point";
@@ -2956,6 +2965,7 @@ impl FileFacts {
             receiver_bindings: Vec::new(),
             written_receivers: Vec::new(),
             receiver_chains: Vec::new(),
+            extension_targets: Vec::new(),
             unreachable: Vec::new(),
             class_fields: Vec::new(),
             classes: Vec::new(),

@@ -292,6 +292,87 @@ fn dart_chain_into(n: Node<'_>, src: &[u8], out: &mut String, depth: u8) -> Opti
     Some(())
 }
 
+/// What the Dart cascade section around `n`, a part of one, is made on: `a`
+/// of `a..b()..c()`.
+pub(crate) fn dart_cascade_target(n: Node<'_>) -> Option<Node<'_>> {
+    let mut section = n;
+    while section.kind() != "cascade_section" {
+        section = section
+            .parent()
+            .filter(|_| section.kind().starts_with("cascade_"))?;
+    }
+    let mut target = section.prev_sibling()?;
+    while beside_value(target) {
+        target = target.prev_sibling()?;
+    }
+    Some(target)
+}
+
+/// `n`, a part of a Dart cascade section, as a chain read off `target`, its
+/// target's: `a.log` for the `log` of `a..log.w()`.
+pub(crate) fn dart_cascade_chain(
+    n: Node<'_>,
+    target: &str,
+    src: &[u8],
+) -> Option<String> {
+    let text = |n: Node| n.utf8_text(src).ok().map(str::trim);
+    let object = |n: Node| {
+        let object = n.child_by_field_name("object")?;
+        dart_cascade_chain(object, target, src)
+    };
+    Some(match n.kind() {
+        "cascade_selector" => {
+            let name = only_named_child(n).filter(|c| c.kind() == "identifier")?;
+            // `..[i]` holds an index.
+            (name.byte_range() == n.byte_range()).then_some(())?;
+            format!("{target}.{}", text(name)?)
+        }
+        "cascade_call_expression" => match n.child_by_field_name("property") {
+            Some(name) => format!("{target}.{}()", text(name)?),
+            None => {
+                let f = n.child_by_field_name("function")?;
+                format!("{}()", dart_cascade_chain(f, target, src)?)
+            }
+        },
+        "cascade_member_expression" | "cascade_null_aware_member_expression" => {
+            let name = text(n.child_by_field_name("property")?)?;
+            format!("{}.{name}", object(n)?)
+        }
+        "cascade_null_assertion_expression" => {
+            dart_cascade_chain(n.child_by_field_name("value")?, target, src)?
+        }
+        _ => return None,
+    })
+}
+
+/// The `dart:core` type of the literal `n`.
+pub(crate) fn dart_literal_type(n: Node<'_>) -> Option<&'static str> {
+    Some(match n.kind() {
+        "parenthesized_expression" => dart_literal_type(only_named_child(n)?)?,
+        "string_literal" => "String",
+        "decimal_integer_literal" | "hex_integer_literal" => "int",
+        "decimal_floating_point_literal" => "double",
+        "true" | "false" => "bool",
+        "list_literal" => "List",
+        "set_or_map_literal" => {
+            let args = named_children(n).find(|c| c.kind() == "type_arguments");
+            let mut items = named_children(n)
+                .filter(|c| !beside_value(*c) && c.kind() != "type_arguments");
+            match args.map(|a| a.named_child_count()) {
+                Some(1) => "Set",
+                Some(_) => "Map",
+                // `{...x}` may be either.
+                None => match items.next().map(|i| i.kind()) {
+                    None | Some("pair") => "Map",
+                    Some(k) if k.contains("element") => return None,
+                    Some(_) => "Set",
+                },
+            }
+        }
+        _ => return None,
+    })
+}
+
 /// `written`, a chain of names and calls (`Db.shared`, `App.main.store()`),
 /// without its arguments, whitespace and optional marks: `App.shared
 /// .opt?.find(x)!` is `App.shared.opt.find()`. `None` for any other
@@ -628,15 +709,19 @@ fn named_children<'t>(n: Node<'t>) -> impl Iterator<Item = Node<'t>> {
 
 /// The one named child of `n` that is not a comment.
 fn only_named_child(n: Node<'_>) -> Option<Node<'_>> {
-    let mut it = named_children(n).filter(|c| !c.kind().contains("comment"));
+    let mut it = named_children(n).filter(|c| !beside_value(*c));
     let first = it.next()?;
     it.next().is_none().then_some(first)
 }
 
 fn last_named_child(n: Node<'_>) -> Option<Node<'_>> {
-    named_children(n)
-        .filter(|c| !c.kind().contains("comment"))
-        .last()
+    named_children(n).filter(|c| !beside_value(*c)).last()
+}
+
+/// A comment, or a Dart cascade section (`..b()`), whose value is its
+/// target's.
+fn beside_value(n: Node<'_>) -> bool {
+    n.kind() == "cascade_section" || n.kind().contains("comment")
 }
 
 fn last_token_is(n: Node<'_>, tok: &str) -> bool {
