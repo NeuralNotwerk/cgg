@@ -534,16 +534,19 @@ impl<'a> PhpWalker<'a> {
             name.contains('\\')
                 .then(|| (name.to_string(), args.to_string()))
         };
-        let route = marks.iter().filter_map(|m| split(m)).find_map(|(name, args)| {
-            let (library, last) = name.rsplit_once('\\')?;
-            let args = args.strip_prefix('(')?.strip_suffix(')')?;
-            cgg_core::frameworks::rules::HTTP_PREFIX_ANNOTATIONS
-                .contains(&last)
-                .then(|| crate::http::annotation_path_with(args, true))
-                .flatten()
-                .filter(|p| !p.is_empty())
-                .map(|p| (library.to_string(), p))
-        });
+        let route = marks
+            .iter()
+            .filter_map(|m| split(m))
+            .find_map(|(name, args)| {
+                let (library, last) = name.rsplit_once('\\')?;
+                let args = args.strip_prefix('(')?.strip_suffix(')')?;
+                cgg_core::frameworks::rules::HTTP_PREFIX_ANNOTATIONS
+                    .contains(&last)
+                    .then(|| crate::http::annotation_path_with(args, true))
+                    .flatten()
+                    .filter(|p| !p.is_empty())
+                    .map(|p| (library.to_string(), p))
+            });
         if route.is_none() && !self.ctx.deadcode_signals {
             return;
         }
@@ -823,17 +826,16 @@ impl PhpWalker<'_> {
     /// The value a call of a value calls, or the class it constructs
     /// (`true`): a variable, or one of the object's own properties.
     fn called_value(&self, call: Node) -> Option<(String, bool)> {
-        let f = call
-            .child_by_field_name("function")
-            .filter(|f| matches!(f.kind(), "variable_name" | "parenthesized_expression"))?;
+        let f = call.child_by_field_name("function").filter(|f| {
+            matches!(f.kind(), "variable_name" | "parenthesized_expression")
+        })?;
         let p = crate::receiver::peel("php", f, self.source);
         if let Some(class) = p.type_name() {
             return Some((class, true));
         }
         let text = self.text(p.node);
-        let named = |s: &str| {
-            !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_')
-        };
+        let named =
+            |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
         let value = match text.strip_prefix("$this->") {
             Some(property) => named(property),
             None => text != "$this" && text.strip_prefix('$').is_some_and(named),

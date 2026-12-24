@@ -242,7 +242,7 @@ const CASES: &[Case] = &[
         outside: "Ext\\Lib",
         inside: "T",
         reached: 3,
-        high: 1,
+        high: 3,
     },
     Case {
         lang: "ruby",

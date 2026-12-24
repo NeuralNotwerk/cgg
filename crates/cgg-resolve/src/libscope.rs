@@ -2995,9 +2995,15 @@ pub(crate) fn php_class_fqn(f: &FileFacts, line: u32, written: &str) -> String {
     });
     if let Some(i) = used {
         let path = i.path.trim().trim_start_matches('\\');
-        return php_join(path, rest.unwrap_or("")).trim_end_matches('\\').to_string();
+        return php_join(path, rest.unwrap_or(""))
+            .trim_end_matches('\\')
+            .to_string();
     }
-    let ns = f.imports.iter().filter(above).rfind(|i| i.kind == "package");
+    let ns = f
+        .imports
+        .iter()
+        .filter(above)
+        .rfind(|i| i.kind == "package");
     php_join(ns.map_or("", |i| i.path.as_str()), written)
 }
 

@@ -1763,8 +1763,8 @@ fn php_classes_a_library_finds(facts: &[FileFacts]) -> Vec<(&str, String)> {
         .flat_map(|f| f.imports.iter().filter(|i| i.kind == "package"))
         .map(|i| i.path.to_ascii_lowercase())
         .collect();
-    // `App\Dto\X` of a namespace holding no file, below one that holds some
-    // or above it, is the tree's all the same.
+    // A class below a namespace the tree declares is the tree's, whether or
+    // not its own namespace holds a file.
     let of_tree = |name: &str| {
         let name = name.to_ascii_lowercase();
         name.match_indices('\\')
@@ -1778,7 +1778,8 @@ fn php_classes_a_library_finds(facts: &[FileFacts]) -> Vec<(&str, String)> {
         if names.iter().any(|n| exception(n)) || exception(class) {
             continue;
         }
-        if let Some(outside) = names.iter().find(|n| !of_tree(n))
+        // A name without a namespace is PHP's own (`JsonSerializable`).
+        if let Some(outside) = names.iter().find(|n| n.contains('\\') && !of_tree(n))
             && !found.contains_key(&class.to_ascii_lowercase())
         {
             found.insert(class.to_ascii_lowercase(), outside.clone());

@@ -1823,8 +1823,9 @@ fn settle_php_value_calls(facts: &mut FileFacts, return_types: &ReturnTypeIndex<
     if facts.php_value_calls.is_empty() {
         return;
     }
-    let written: HashMap<u32, String> =
-        std::mem::take(&mut facts.php_value_calls).into_iter().collect();
+    let written: HashMap<u32, String> = std::mem::take(&mut facts.php_value_calls)
+        .into_iter()
+        .collect();
     for r in facts.references.iter_mut().filter(|r| r.name == "__invoke") {
         let Some(callee) = written.get(&r.site_byte) else {
             continue;
@@ -1838,7 +1839,8 @@ fn settle_php_value_calls(facts: &mut FileFacts, return_types: &ReturnTypeIndex<
             r.weak_receiver_type = false;
         }
     }
-    let restored = |site: &u32, name: &str| name == "__invoke" && written.contains_key(site);
+    let restored =
+        |site: &u32, name: &str| name == "__invoke" && written.contains_key(site);
     facts.written_receivers.retain(|(s, n, _)| !restored(s, n));
     facts.untyped_receivers.retain(|(s, n, _)| !restored(s, n));
 }
