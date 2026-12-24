@@ -254,7 +254,8 @@ const SCALA_SPEC: Spec = Spec {
         // `for (x <- xs)`, `for { x <- xs; y = x }`.
         b1("enumerator", Scope::Decl),
     ],
-    functions: &["function_definition", "lambda_expression"],
+    // A class body's code is its constructor's; see `scala_member`.
+    functions: &["function_definition", "lambda_expression", "template_body"],
     blocks: &["block", "case_clause", "for_expression"],
     patterns: &[
         "tuple_pattern",
@@ -769,6 +770,7 @@ pub fn collect(lang: &str, tree: &Tree, source: &[u8]) -> Vec<LocalBinding> {
         };
         if is_ident
             && functions > 0
+            && !(lang == "scala" && scala_member(&chain))
             && let Some(b) = binding(spec, node, field, &chain, source, &out)
         {
             out.push(b);
@@ -802,6 +804,20 @@ pub fn collect(lang: &str, tree: &Tree, source: &[u8]) -> Vec<LocalBinding> {
             }
         }
     }
+}
+
+/// Whether a name under `chain` belongs to a type, not to a function: a
+/// `val` written directly in a class body, or a class parameter. A block or
+/// a lambda of the body (`test("x") { val db = … }`) holds locals.
+fn scala_member(chain: &[(Node<'_>, &'static str)]) -> bool {
+    let holder = |kinds: &[&[&str]]| {
+        let at = |(n, _): &&(Node<'_>, _)| kinds.iter().any(|k| k.contains(&n.kind()));
+        chain.iter().rev().find(at).map(|(n, _)| n.kind())
+    };
+    let body = Some("template_body");
+    holder(&[SCALA_SPEC.functions, SCALA_SPEC.blocks]) == body
+        || chain.last().is_some_and(|(n, _)| n.kind() == "class_parameter")
+            && holder(&[SCALA_SPEC.functions]) == body
 }
 
 /// What the C walk does at a node, by kind id.

@@ -288,7 +288,9 @@ impl<'a> ScalaWalker<'a> {
                             node,
                             &["function_definition"],
                             &["template_body"],
-                        ) && let Some(d) = self.facts.definitions.last_mut()
+                        )
+                        .or_else(|| body_block(node))
+                            && let Some(d) = self.facts.definitions.last_mut()
                         {
                             super::mark_nested(d, block);
                         }
@@ -802,7 +804,36 @@ impl<'a> ScalaWalker<'a> {
             (_, Some(class)) => class.clone(),
             _ => return,
         };
-        let header = std::str::from_utf8(&self.source[node.start_byte()..body]);
+        // `class Box @Inject() (x: Int)`: the grammar reads the parameters
+        // as a second argument list of the annotation, which is no part of
+        // the signature.
+        let class_name = node.child_by_field_name("name");
+        let written = class_name.map_or(node.start_byte(), |n| n.end_byte());
+        let mut c = node.walk();
+        let params = node
+            .named_children(&mut c)
+            .filter(|n| n.kind() == "annotation" && n.start_byte() >= written)
+            .map(|n| {
+                let mut c = n.walk();
+                let lists = n
+                    .named_children(&mut c)
+                    .filter(|a| a.kind() == "arguments")
+                    .collect::<Vec<_>>();
+                match lists.as_slice() {
+                    [_, .., last] => last.start_byte(),
+                    _ => n.end_byte(),
+                }
+            })
+            .last()
+            .unwrap_or(written);
+        let part = |from: usize, to: usize| {
+            std::str::from_utf8(&self.source[from..to]).unwrap_or("")
+        };
+        let header = format!(
+            "{} {}",
+            part(node.start_byte(), written),
+            part(params, body.max(params)).trim_start()
+        );
         self.facts.definitions.push(DefRecord {
             base_types: self.bases.last().cloned().unwrap_or_default(),
             qualified_name: self.qn(&name),
@@ -812,7 +843,7 @@ impl<'a> ScalaWalker<'a> {
             end_line: end.1,
             start_byte: node.start_byte() as u32,
             end_byte: end.0,
-            signature_hint: super::extract_signature(header.unwrap_or("")),
+            signature_hint: super::extract_signature(&header),
             attributes: super::attrs::collect_with_preceding(node, self.source),
             ..Default::default()
         });
@@ -866,6 +897,18 @@ impl<'a> ScalaWalker<'a> {
             .filter(|a| a.kind() == "arguments")
             .map(super::arg_count)
     }
+}
+
+/// The block a `def` sits in when that is part of a class body and of no
+/// function (`"spec" in { def go = … }`): in scope there only.
+fn body_block(def: Node) -> Option<(u32, u32)> {
+    let block = def
+        .parent()
+        .filter(|p| matches!(p.kind(), "block" | "indented_block" | "case_clause"))?;
+    let body = std::iter::successors(Some(block), |n| n.parent())
+        .find(|n| n.kind() == "template_body")?;
+    (!super::misread_before(def, body))
+        .then(|| (block.start_byte() as u32, block.end_byte() as u32))
 }
 
 /// Each name an `import` clause list brings in, as `(offset, path, alias)`:
