@@ -1395,7 +1395,10 @@ fn kotlin_vis(node: Node, source: &[u8]) -> cgg_core::Vis {
 /// The name and body of a top-level `object X { … }` the grammar read as
 /// an infix expression: an `object_literal` that is the bare keyword, a
 /// `simple_identifier`, and a `lambda_literal` holding the members.
-fn misparsed_object<'t>(node: Node<'t>, source: &[u8]) -> Option<(String, Node<'t>)> {
+pub(crate) fn misparsed_object<'t>(
+    node: Node<'t>,
+    source: &[u8],
+) -> Option<(String, Node<'t>)> {
     if node.kind() != "infix_expression" || node.parent()?.kind() != "source_file" {
         return None;
     }
