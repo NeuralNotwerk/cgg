@@ -3210,6 +3210,128 @@ fn parse(src: &str) -> HashSet<&str> {
     src.lines().filter(|l| !l.is_empty()).collect()
 }
 
+/// The Swift types [`swift_conformances`] lists.
+pub const SWIFT_STD_TYPES: &[&str] = &[
+    "Array",
+    "ArraySlice",
+    "Bool",
+    "Character",
+    "ContiguousArray",
+    "Data",
+    "Date",
+    "Dictionary",
+    "Double",
+    "Float",
+    "Int",
+    "Int16",
+    "Int32",
+    "Int64",
+    "Int8",
+    "Set",
+    "String",
+    "Substring",
+    "UInt",
+    "UInt16",
+    "UInt32",
+    "UInt64",
+    "UInt8",
+    "URL",
+    "UUID",
+];
+
+/// The protocols of the standard library whose extension methods a value of
+/// the Swift type `ty` takes (`extension Collection { … }`, called on a
+/// `String`); `None` for a type not listed. No type inherits from these.
+pub fn swift_conformances(ty: &str) -> Option<&'static [&'static str]> {
+    Some(match ty {
+        "String" | "Substring" => &[
+            "StringProtocol",
+            "Collection",
+            "Sequence",
+            "BidirectionalCollection",
+            "RangeReplaceableCollection",
+            "Comparable",
+            "Equatable",
+            "Hashable",
+            "Codable",
+            "Encodable",
+            "Decodable",
+            "CustomStringConvertible",
+            "LosslessStringConvertible",
+        ],
+        "Array" | "ArraySlice" | "ContiguousArray" | "Data" => &[
+            "Collection",
+            "Sequence",
+            "BidirectionalCollection",
+            "RandomAccessCollection",
+            "MutableCollection",
+            "RangeReplaceableCollection",
+            "DataProtocol",
+            "Equatable",
+            "Hashable",
+            "Codable",
+            "Encodable",
+            "Decodable",
+        ],
+        "Dictionary" | "Set" => &[
+            "Collection",
+            "Sequence",
+            "SetAlgebra",
+            "Equatable",
+            "Hashable",
+            "Codable",
+            "Encodable",
+            "Decodable",
+        ],
+        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt" | "UInt8" | "UInt16"
+        | "UInt32" | "UInt64" => &[
+            "BinaryInteger",
+            "FixedWidthInteger",
+            "SignedInteger",
+            "UnsignedInteger",
+            "Numeric",
+            "SignedNumeric",
+            "AdditiveArithmetic",
+            "Strideable",
+            "Comparable",
+            "Equatable",
+            "Hashable",
+            "Codable",
+            "Encodable",
+            "Decodable",
+            "CustomStringConvertible",
+            "LosslessStringConvertible",
+        ],
+        "Double" | "Float" => &[
+            "BinaryFloatingPoint",
+            "FloatingPoint",
+            "Numeric",
+            "SignedNumeric",
+            "AdditiveArithmetic",
+            "Strideable",
+            "Comparable",
+            "Equatable",
+            "Hashable",
+            "Codable",
+            "Encodable",
+            "Decodable",
+            "CustomStringConvertible",
+            "LosslessStringConvertible",
+        ],
+        "Bool" | "Character" | "Date" | "UUID" | "URL" => &[
+            "Comparable",
+            "Equatable",
+            "Hashable",
+            "Codable",
+            "Encodable",
+            "Decodable",
+            "CustomStringConvertible",
+            "LosslessStringConvertible",
+        ],
+        _ => return None,
+    })
+}
+
 /// The .NET types an array is or converts to, whose extension methods it
 /// takes (`static void Each<T>(this IEnumerable<T> xs)`).
 pub const ARRAY_CONVERSIONS_CSHARP: &[&str] = &[

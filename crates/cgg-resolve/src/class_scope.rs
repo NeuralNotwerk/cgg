@@ -27,9 +27,10 @@
 //!   `A::B::C` is its lexical path.
 //! * module — TypeScript, JavaScript, Python, Dart, Solidity: a class is
 //!   its file plus its owner path; imports name files.
-//! * bare — Swift: one module per build target, which the tree does not
-//!   record, and no import narrower than a module. Keyed by bare name, as
-//!   before.
+//! * bare — Swift: one module per build target, which only a SwiftPM
+//!   manifest records ([`crate::swift_modules`]), and no import narrower
+//!   than a module. Keyed by bare name, but for a base qualified by a module
+//!   outside the tree.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -1404,6 +1405,23 @@ pub(crate) fn links_bases(language: &str) -> bool {
 /// finds it, and the chain is known to go on.
 pub(crate) const OUTSIDE_BASE: char = '^';
 
+/// The bases Swift files write by a module outside the tree
+/// ([`crate::swift_modules::settle_bases`]).
+fn swift_outside_bases(facts: &[FileFacts]) -> HashMap<FileId, HashSet<String>> {
+    let mut out: HashMap<FileId, HashSet<String>> = HashMap::new();
+    for f in facts.iter().filter(|f| f.language == "swift") {
+        for v in &f.view_refs {
+            if v.kind == cgg_lang::plugins::CLASS_BASES_KIND && v.detail.contains('.') {
+                let bases = v.detail.lines().filter(|b| b.contains('.'));
+                out.entry(f.file)
+                    .or_default()
+                    .extend(bases.map(str::to_string));
+            }
+        }
+    }
+    out
+}
+
 impl BaseLinks {
     /// [`BaseLinks::build`] over each file's own imports.
     pub(crate) fn read(
@@ -1426,10 +1444,12 @@ impl BaseLinks {
         facts: &[FileFacts],
         imported_from_outside: ImportedFromOutside<'_>,
     ) -> Option<Self> {
-        if !facts.iter().any(|f| links_bases(&f.language)) {
+        let swift = swift_outside_bases(facts);
+        if swift.is_empty() && !facts.iter().any(|f| links_bases(&f.language)) {
             return None;
         }
-        let read = Read::of(facts, Some(imported_from_outside));
+        let mut read = Read::of(facts, Some(imported_from_outside));
+        read.outside.extend(swift);
         Some(BaseLinks {
             langs: read.langs,
             def_keys: read.def_keys,

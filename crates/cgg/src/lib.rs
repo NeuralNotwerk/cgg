@@ -1468,6 +1468,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         let _s = cgg_core::profile::span("resolve::kotlin-types");
         cgg_resolve::kotlin_types::settle(&mut all_facts);
     }
+    cgg_resolve::swift_modules::settle_bases(&mut all_facts);
     // Dart, Scala, Swift: `let x = Db.shared()` is what `shared` returns.
     let swift_aliases = cgg_resolve::type_hints::swift_type_alias_index(&all_facts);
     cgg_resolve::member_types::settle_type_members(
@@ -1507,6 +1508,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .with_member_bases(class_bases.clone())
         .with_extension_members(cgg_resolve::member_types::extension_members(&all_facts))
         .with_groovy_scripts(cgg_resolve::type_hints::groovy_script_functions(&all_facts))
+        .with_swift_settled(cgg_resolve::swift_modules::settled_types(&all_facts))
         .with_rust_methods(cgg_resolve::type_hints::rust_method_index(&all_facts))
         .with_outside_types({
             let _s = cgg_core::profile::span("resolve::outside-types");
@@ -1550,6 +1552,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     all_facts
         .par_iter_mut()
         .for_each(cgg_resolve::type_hints::rewrite_member_alias_calls);
+    all_facts
+        .par_iter_mut()
+        .for_each(cgg_resolve::swift_modules::settle_value_calls);
     // Calls through a TypeScript `namespace`, read by scope as written:
     // before propagation rewrites receivers to their types.
     {
@@ -1567,6 +1572,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     cgg_resolve::r_packages::settle(&mut all_facts);
     cgg_resolve::julia_modules::settle(&mut all_facts);
     cgg_resolve::ocaml_modules::settle(&mut all_facts);
+    // Swift `a.store.log.put()`: `a` is typed by the propagation, the
+    // members after it by their declarations.
+    let value_chains = cgg_resolve::member_types::open_value_chains(&mut all_facts);
     {
         // Per-file and independent: each call only mutates its own facts.
         let _s = cgg_core::profile::span("resolve::type-propagate");
@@ -1584,6 +1592,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             );
         });
     }
+    cgg_resolve::member_types::settle_value_chains(
+        &graph,
+        &mut all_facts,
+        &swift_aliases,
+        value_chains,
+    );
     cgg_resolve::type_hints::settle_implicit_receivers(&mut all_facts);
     {
         let _s = cgg_core::profile::span("resolve::ts-namespaces");

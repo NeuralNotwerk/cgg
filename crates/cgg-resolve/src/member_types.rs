@@ -9,7 +9,7 @@
 //! drops it.
 
 use crate::type_hints::ClassBases;
-use cgg_core::{DefRecord, DefVariant, FileFacts, Graph, ids::FileId};
+use cgg_core::{DefRecord, DefVariant, FileFacts, Graph, RefRecord, ids::FileId};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -303,6 +303,23 @@ impl<'a> Members<'a> {
             Settled::Type(ty)
         }
     }
+
+    /// The type of the receiver `chain` of the call `j` of `f`; `None` too
+    /// where an extension of the tree may declare what is called.
+    fn receiver(
+        &self,
+        f: &FileFacts,
+        j: usize,
+        chain: &str,
+        extensions: &HashSet<(String, String)>,
+    ) -> Option<String> {
+        let Settled::Type(ty) = self.settled(f, chain) else {
+            return None;
+        };
+        let name = &f.references[j].name;
+        let known = self.member(&f.language, &ty, name).is_some();
+        (known || !extensions.contains(&(f.language.clone(), name.clone()))).then_some(ty)
+    }
 }
 
 /// What [`Members::settled`] reads a written value as.
@@ -365,14 +382,8 @@ pub fn settle_type_members(
                         if !chain.split('.').any(value) {
                             return None;
                         }
-                        let Settled::Type(ty) = members.settled(f, &chain) else {
-                            return None;
-                        };
-                        // An extension of the tree may declare it.
-                        let known = members.member(&f.language, &ty, &r.name).is_some();
-                        let extended = !known
-                            && extensions.contains(&(f.language.clone(), r.name.clone()));
-                        (!extended).then_some((j, ty))
+                        let ty = members.receiver(f, j, &chain, &extensions)?;
+                        Some((j, ty))
                     })
                     .collect();
                 let types = [
@@ -407,13 +418,166 @@ pub fn settle_type_members(
         apply(&mut f.field_types, fields, |t| &mut t.type_name);
         apply(&mut f.module_types, modules, |t| &mut t.type_name);
         for (j, ty) in receivers {
-            let r = &mut f.references[j];
-            let written = std::mem::replace(&mut r.receiver_hint, ty);
-            r.typed_receiver = true;
-            f.written_receivers
-                .push((r.site_byte, r.name.clone(), written));
+            type_receiver(f, j, ty);
         }
     }
+}
+
+/// The name of a probe reference; no call has it.
+pub(crate) const PROBE: &str = "\u{0}member-chain";
+
+/// The calls of one file whose receiver is a chain starting at a value.
+#[derive(Debug, Default)]
+pub struct ValueChains {
+    /// The reference count before the probes.
+    before: usize,
+    calls: Vec<ValueChain>,
+}
+
+/// `a.store.log` in `a.store.log.put()`.
+#[derive(Debug)]
+struct ValueChain {
+    call: usize,
+    head: ChainHead,
+    /// `store.log`.
+    members: String,
+}
+
+#[derive(Debug)]
+enum ChainHead {
+    /// `self`: the type the call is in.
+    Within(String),
+    /// A variable or a call, typed by the propagation as the receiver of
+    /// this probe.
+    Probe(usize),
+}
+
+/// Finds the Swift calls whose receiver is a chain of members of a value
+/// (`a.store.log.put()`, `self.store.log.put()`), and adds a probe reference
+/// for the value, so that the type propagation reads it as any receiver.
+/// [`settle_value_chains`] follows the members and takes the probes away.
+pub fn open_value_chains(facts: &mut [FileFacts]) -> Vec<ValueChains> {
+    facts.par_iter_mut().map(open_chains).collect()
+}
+
+fn open_chains(f: &mut FileFacts) -> ValueChains {
+    let mut out = ValueChains {
+        before: f.references.len(),
+        calls: Vec::new(),
+    };
+    if f.language != "swift" {
+        return out;
+    }
+    let spans = crate::spans::SpanIndex::build(&f.definitions);
+    let mut probes: Vec<RefRecord> = Vec::new();
+    for (call, r) in f.references.iter().enumerate() {
+        let hint = r.receiver_hint.as_str();
+        if r.typed_receiver
+            || !hint.contains('.')
+            || !hint.starts_with(|c: char| c.is_lowercase() || c == '_')
+        {
+            continue;
+        }
+        let Some(chain) = cgg_lang::receiver::member_chain(hint) else {
+            continue;
+        };
+        let Some((head, members)) = chain.split_once('.') else {
+            continue;
+        };
+        // The propagation reads `self.store` itself.
+        if head == "self" && !members.contains('.') && !members.ends_with(')')
+            || head == "super"
+        {
+            continue;
+        }
+        let head = if head == "self" {
+            let within = crate::type_hints::enclosing_def(f, &spans, r.site_byte)
+                .and_then(owner_of);
+            let Some(ty) = within else { continue };
+            ChainHead::Within(ty.to_string())
+        } else {
+            probes.push(RefRecord {
+                name: PROBE.to_string(),
+                receiver_hint: head.to_string(),
+                site_line: r.site_line,
+                site_byte: r.site_byte,
+                ..RefRecord::default()
+            });
+            ChainHead::Probe(probes.len() - 1)
+        };
+        let members = members.to_string();
+        out.calls.push(ValueChain {
+            call,
+            head,
+            members,
+        });
+    }
+    f.references.extend(probes);
+    out
+}
+
+/// Types the receivers [`open_value_chains`] found whose members can be
+/// followed. The others are left as written.
+pub fn settle_value_chains(
+    graph: &Graph,
+    facts: &mut [FileFacts],
+    aliases: &HashMap<String, String>,
+    chains: Vec<ValueChains>,
+) {
+    let mut typed: Vec<(usize, usize, String)> = Vec::new();
+    for (i, (f, chains)) in facts.iter_mut().zip(chains).enumerate() {
+        if chains.calls.is_empty() {
+            continue;
+        }
+        let probes = f.references.split_off(chains.before);
+        if !probes.is_empty() {
+            f.untyped_receivers.retain(|(_, n, _)| n != PROBE);
+            f.written_receivers.retain(|(_, n, _)| n != PROBE);
+        }
+        for c in chains.calls {
+            let ty = match &c.head {
+                ChainHead::Within(ty) => ty.as_str(),
+                ChainHead::Probe(p) => {
+                    let p = &probes[*p];
+                    if p.weak_receiver_type {
+                        continue;
+                    }
+                    p.receiver_hint.trim_end_matches(['?', '!'])
+                }
+            };
+            let path = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.');
+            if ty.starts_with(char::is_uppercase) && ty.chars().all(path) {
+                typed.push((i, c.call, format!("{ty}().{}", c.members)));
+            }
+        }
+    }
+    if typed.is_empty() {
+        return;
+    }
+    let _s = cgg_core::profile::span("resolve::member-types");
+    let extensions = extension_members(facts);
+    let settled: Vec<(usize, usize, String)> = {
+        let members = Members::build(graph, facts, aliases);
+        typed
+            .into_par_iter()
+            .filter_map(|(i, j, chain)| {
+                let ty = members.receiver(&facts[i], j, &chain, &extensions)?;
+                Some((i, j, ty))
+            })
+            .collect()
+    };
+    for (i, j, ty) in settled {
+        type_receiver(&mut facts[i], j, ty);
+    }
+}
+
+/// Makes `ty` the receiver of the call `j`, keeping what was written.
+fn type_receiver(f: &mut FileFacts, j: usize, ty: String) {
+    let r = &mut f.references[j];
+    let written = std::mem::replace(&mut r.receiver_hint, ty);
+    r.typed_receiver = true;
+    f.written_receivers
+        .push((r.site_byte, r.name.clone(), written));
 }
 
 /// The type names a Dart or Scala file writes: for a variable or a field, in a
