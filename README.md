@@ -1707,7 +1707,8 @@ with in-degree zero is not an incomplete graph but a false claim. See
 - `--module-scope-calls` — calls written outside every definition (script
   bodies, `if __name__ == "__main__":`) get a synthetic per-file
   `<module>` caller. Without it one that binds draws no edge and is counted in
-  `metrics.module_level_calls`, not listed as unresolved. C# top-level statements have one without it, `Program.<Main>`.
+  `metrics.module_level_calls`, not listed as unresolved. C# top-level
+  statements have one without it, `Program.<Main>`.
 
 ## External dependencies (`--externals`)
 
