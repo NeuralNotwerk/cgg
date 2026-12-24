@@ -912,3 +912,75 @@ fn a_lambda_is_no_groovy_closure() {
     only(&es, "u.g", "deps", &["dsl.deps high"]);
     only(&es, "u.h", "run2", &["api.Proj.run2 high"]);
 }
+
+/// A header whose modifiers and annotations the grammar reads as an
+/// expression still opens the type its members belong to.
+#[test]
+fn members_belong_to_the_type_whose_header_misparses() {
+    let head = |h: &str| {
+        let src = format!("package h\n{h} {{\n  fun m() {{ k() }}\n  fun k() {{}}\n}}\n");
+        edges(&graph(&[("h/H.kt", &src)], &[]))
+    };
+    for h in [
+        "class T",
+        "internal abstract class T",
+        "internal sealed class T",
+        "public open class T",
+        "private sealed interface T",
+        "data object T",
+        "@Serializable\nsealed interface T<A>",
+        "public actual open class T",
+        "public expect open class T internal constructor(data: ByteArray) : Comparable<T>",
+    ] {
+        assert!(
+            head(h).contains("h.T.m -> h.T.k high"),
+            "{h}: {:?}",
+            head(h)
+        );
+    }
+    // The words read past keep their meaning.
+    let doc = graph(
+        &[(
+            "h/H.kt",
+            "package h\ninternal abstract class T {\n  fun m() {}\n}\n\
+             private inline fun g() {\n  f()\n}\nfun f() {}\n",
+        )],
+        &[],
+    );
+    let es = edges(&doc);
+    assert!(es.contains("h.g -> h.f high"), "{es:?}");
+    let g = doc["callables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|c| c["qualified_name"] == "h.g")
+        .unwrap()
+        .clone();
+    assert!(
+        g["signature_hint"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("private inline"),
+        "{g:#}"
+    );
+}
+
+/// A property's or `init` block's call belongs to the object; the types
+/// the object's properties have in its functions do not change with it.
+#[test]
+fn an_objects_own_code_calls() {
+    let es = edges(&graph(
+        &[(
+            "o/O.kt",
+            "package o\nobject O {\n  private val h = make()\n  init { setup() }\n\
+             \x20 fun m() { h.go() }\n}\nobject Q {\n  fun n() {}\n}\n\
+             class C {\n  companion object {\n    val x = make()\n  }\n}\n\
+             class Helper { fun go() {} }\nfun make(): Helper = Helper()\nfun setup() {}\n",
+        )],
+        &[],
+    ));
+    only(&es, "o.O.<clinit>", "make", &["o.make high"]);
+    only(&es, "o.O.<clinit>", "setup", &["o.setup high"]);
+    only(&es, "o.O.m", "go", &["o.Helper.go high"]);
+    only(&es, "o.C", "make", &["o.make high"]);
+}

@@ -230,6 +230,34 @@ fn kotest_and_spek_specs_are_entered_through_their_constructors() {
     );
 }
 
+/// What an object runs when it is first used has a caller, the object's
+/// `<clinit>`, and a spec written as an object is entered through it.
+#[test]
+fn an_object_spec_is_entered_through_its_initializer() {
+    let t = tree(&[(
+        "S.kt",
+        "package a\nimport io.kotest.core.spec.style.FunSpec\n\
+         import org.spekframework.spek2.Spek\n\
+         object One : FunSpec({\n  test(\"x\") { h1() }\n})\n\
+         object Two : FunSpec() {\n  init { test(\"y\") { h2() } }\n}\n\
+         object Three : Spek({\n  describe(\"z\") { h3() }\n})\n\
+         object Plain {\n  val v = h4()\n  fun unused() {}\n}\n\
+         object Quiet {\n  fun silent() {}\n}\n\
+         fun h1() { }\nfun h2() { }\nfun h3() { }\nfun h4() = 1\n",
+    )]);
+    let e = |n: &str| format!("<framework-entry>::test::kotest -> a.{n}.<clinit>");
+    assert_eq!(
+        entries(t.path()),
+        [e("One"), e("Two"), e("Three")].into_iter().collect()
+    );
+    let dead = dead(t.path());
+    for live in ["a.h1", "a.h2", "a.h3", "a.h4", "a.Plain.<clinit>"] {
+        assert!(!dead.contains(live), "{live}: {dead:?}");
+    }
+    assert!(!dead.iter().any(|d| d.contains("Quiet.<clinit>")));
+    assert!(dead.contains("a.Plain.unused"), "{dead:?}");
+}
+
 #[test]
 fn a_spock_feature_is_known_by_its_blocks_and_through_an_in_tree_base() {
     let t = tree(&[
