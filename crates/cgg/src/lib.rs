@@ -1568,6 +1568,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     cgg_resolve::r_packages::settle(&mut all_facts);
     cgg_resolve::julia_modules::settle(&mut all_facts);
     cgg_resolve::ocaml_modules::settle(&mut all_facts);
+    // Swift `a.store.log.put()`: `a` is typed by the propagation, the
+    // members after it by their declarations.
+    let value_chains = cgg_resolve::member_types::open_value_chains(&mut all_facts);
     {
         // Per-file and independent: each call only mutates its own facts.
         let _s = cgg_core::profile::span("resolve::type-propagate");
@@ -1585,6 +1588,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             );
         });
     }
+    cgg_resolve::member_types::settle_value_chains(
+        &graph,
+        &mut all_facts,
+        &swift_aliases,
+        value_chains,
+    );
     cgg_resolve::type_hints::settle_implicit_receivers(&mut all_facts);
     {
         let _s = cgg_core::profile::span("resolve::ts-namespaces");
