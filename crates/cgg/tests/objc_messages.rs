@@ -420,6 +420,28 @@ fn an_mm_file_has_its_cpp_members() {
     assert_eq!(from(&es, "main"), ["eng::Engine::run high"]);
 }
 
+/// A fixture's hooks stay entries where their bodies are in an `.mm` file.
+#[test]
+fn a_gtest_fixture_of_an_mm_file_has_its_entries() {
+    let es = edges(&[
+        (
+            "fix.h",
+            "#include <gtest/gtest.h>\nclass Fix : public ::testing::Test {\n\
+             \x20protected:\n  void SetUp() override;\n};\n",
+        ),
+        (
+            "fix.mm",
+            "#import \"fix.h\"\nvoid Fix::SetUp() { prepare(); }\n\
+             static void prepare() {}\n",
+        ),
+    ]);
+    assert_eq!(
+        from(&es, "<framework-entry>::test::gtest-fixture"),
+        ["Fix::SetUp low"]
+    );
+    assert_eq!(from(&es, "Fix::SetUp"), ["prepare high"]);
+}
+
 #[test]
 fn a_selector_value_names_the_method_of_the_whole_selector() {
     let o = run(
