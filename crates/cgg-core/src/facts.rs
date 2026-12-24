@@ -1576,6 +1576,12 @@ pub struct FileFacts {
     /// finds no class of the tree with an `__invoke`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub php_value_calls: Vec<(u32, String)>,
+    /// PHP: each class (fully qualified) with the classes its header and
+    /// its members' attributes name through a `use` or absolutely: bases,
+    /// traits, `#[AsTool]`. Filled only under `--dead-code`, where one a
+    /// library declares means the library may construct the class.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub php_contracts: Vec<(String, Vec<String>)>,
     /// PHP: `$this-><name>` of each property assigned a construction, with
     /// the class as written (`$this->own = new Tmpl()`). Read only to keep
     /// a library's object from being called by name.
@@ -2935,6 +2941,7 @@ impl FileFacts {
             php_traits: Vec::new(),
             php_mixes: Vec::new(),
             php_value_calls: Vec::new(),
+            php_contracts: Vec::new(),
             php_built_fields: Vec::new(),
             zig_type_results: Vec::new(),
             vhdl: None,

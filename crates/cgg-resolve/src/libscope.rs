@@ -2973,6 +2973,34 @@ pub(crate) fn php_namespace_at(f: &FileFacts, byte: u32) -> &str {
         .map_or("", |i| i.path.as_str())
 }
 
+/// The lowercase full name of the class `written` on `line` of `f`, read
+/// through the `use`s in scope there and its namespace.
+pub(crate) fn php_class_fqn(f: &FileFacts, line: u32, written: &str) -> String {
+    if let Some(abs) = written.strip_prefix('\\') {
+        return abs.to_ascii_lowercase();
+    }
+    let (head, rest) = match written.split_once('\\') {
+        Some((h, r)) => (h, Some(r)),
+        None => (written, None),
+    };
+    let above = |i: &&ImportRecord| i.site_line <= line;
+    let used = f.imports.iter().filter(above).rfind(|i| {
+        let path = i.path.trim();
+        i.kind == "use"
+            && match i.alias.trim() {
+                "" => path.rsplit('\\').next().unwrap_or(path),
+                a => a,
+            }
+            .eq_ignore_ascii_case(head)
+    });
+    if let Some(i) = used {
+        let path = i.path.trim().trim_start_matches('\\');
+        return php_join(path, rest.unwrap_or("")).trim_end_matches('\\').to_string();
+    }
+    let ns = f.imports.iter().filter(above).rfind(|i| i.kind == "package");
+    php_join(ns.map_or("", |i| i.path.as_str()), written)
+}
+
 fn php_join(ns: &str, name: &str) -> String {
     let name = name.trim_start_matches('\\');
     if ns.is_empty() {

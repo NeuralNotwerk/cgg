@@ -1627,6 +1627,11 @@ pub(crate) fn discover_with(
 /// * another member of which is a root (a controller action, a command's
 ///   `handle`): whatever calls that built the object first. A magic method
 ///   says nothing here, because every one is a root;
+/// * a library finds: the class, one it extends or a trait it uses names a
+///   class of a namespace the tree does not declare as its base,
+///   interface, trait or attribute, or as an attribute of a member
+///   (`implements ProcessorInterface`, `#[AsLiveComponent]`). Not an
+///   exception, which only `throw new` constructs;
 /// * the constructor or root method of a class already found takes as a
 ///   parameter: a container builds it, or the implementations of an
 ///   interface, to pass it.
@@ -1686,6 +1691,9 @@ fn php_container_constructors(
             }
         }
     }
+    for (class, why) in php_classes_a_library_finds(facts) {
+        queue.push_back((last(class), why));
+    }
     let mut root_members: HashSet<CallableId> = HashSet::new();
     for r in roots.iter().filter(|r| r.rule != "builtin:lifecycle") {
         let Some(n) = graph.callables.get(&r.id).filter(|n| n.language == "php") else {
@@ -1735,6 +1743,77 @@ fn php_container_constructors(
                 queue.push_back((t, why));
             }
         }
+    }
+    out
+}
+
+/// The PHP classes that name a library's class (`FileFacts::php_contracts`),
+/// themselves or through a class of the tree they derive from, each with
+/// why it is constructed.
+fn php_classes_a_library_finds(facts: &[FileFacts]) -> Vec<(&str, String)> {
+    let php = || facts.iter().filter(|f| f.language == "php");
+    let contracts: Vec<(&str, &[String])> = php()
+        .flat_map(|f| &f.php_contracts)
+        .map(|(c, names)| (c.as_str(), names.as_slice()))
+        .collect();
+    if contracts.is_empty() {
+        return Vec::new();
+    }
+    let namespaces: HashSet<String> = php()
+        .flat_map(|f| f.imports.iter().filter(|i| i.kind == "package"))
+        .map(|i| i.path.to_ascii_lowercase())
+        .collect();
+    // `App\Dto\X` of a namespace holding no file, below one that holds some
+    // or above it, is the tree's all the same.
+    let of_tree = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        name.match_indices('\\')
+            .any(|(i, _)| namespaces.contains(&name[..i]))
+    };
+    let exception = |name: &str| name.ends_with("Exception") || name.ends_with("Error");
+    let mut found: HashMap<String, String> = HashMap::new();
+    let mut out: Vec<(&str, String)> = Vec::new();
+    let mut queue: std::collections::VecDeque<&str> = std::collections::VecDeque::new();
+    for (class, names) in &contracts {
+        if names.iter().any(|n| exception(n)) || exception(class) {
+            continue;
+        }
+        if let Some(outside) = names.iter().find(|n| !of_tree(n))
+            && !found.contains_key(&class.to_ascii_lowercase())
+        {
+            found.insert(class.to_ascii_lowercase(), outside.clone());
+            queue.push_back(class);
+        }
+    }
+    let mut derived: HashMap<String, Vec<&str>> = HashMap::new();
+    for f in php() {
+        for c in f.classes.iter().filter(|c| !exception(&c.class_qn)) {
+            for b in &c.base_types {
+                let base = crate::libscope::php_class_fqn(f, c.line, b);
+                derived.entry(base).or_default().push(&c.class_qn);
+            }
+        }
+    }
+    while let Some(class) = queue.pop_front() {
+        let Some(outside) = found.get(&class.to_ascii_lowercase()).cloned() else {
+            continue;
+        };
+        for d in derived
+            .get(&class.to_ascii_lowercase())
+            .into_iter()
+            .flatten()
+        {
+            if found
+                .insert(d.to_ascii_lowercase(), outside.clone())
+                .is_none()
+            {
+                queue.push_back(d);
+            }
+        }
+        out.push((
+            class,
+            format!("`{class}` names `{outside}`, whose library finds and constructs it"),
+        ));
     }
     out
 }
