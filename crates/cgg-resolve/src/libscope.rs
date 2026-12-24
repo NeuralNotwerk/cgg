@@ -3315,7 +3315,12 @@ impl PhpIndex {
                         };
                     }
                     ClassLookup::External => (external, open) = (true, true),
-                    ClassLookup::Unknown => open |= !self.classes.contains_key(&base),
+                    // A global class no file declares (`extends \Exception`)
+                    // is PHP's or a dependency's.
+                    ClassLookup::Unknown if !self.classes.contains_key(&base) => {
+                        (external, open) = (external | !base.contains('\\'), true);
+                    }
+                    ClassLookup::Unknown => {}
                 }
             }
             if let Some((ids, sure)) = found {
@@ -3499,6 +3504,21 @@ impl PhpIndex {
                 other => other,
             }),
             ClassLookup::External => Some(Scoped::External(fqn)),
+            // A class the file names itself (`use Mockery as m;`, `\Foo`)
+            // and no file declares: its method is no other class's.
+            ClassLookup::Unknown
+                if !self.classes.contains_key(&fqn)
+                    && (rh.starts_with('\\')
+                        || self
+                            .use_at(
+                                file,
+                                r.site_byte,
+                                lower.split('\\').next().unwrap_or(&lower),
+                            )
+                            .is_some()) =>
+            {
+                Some(Scoped::External(fqn))
+            }
             ClassLookup::Unknown => None,
         }
     }

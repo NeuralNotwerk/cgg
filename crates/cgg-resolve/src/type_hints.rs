@@ -1973,6 +1973,22 @@ fn settle_copies(
     }
     // Groovy's `def` local may be given a value of another type later.
     let reassignable = facts.language == "groovy";
+    // PHP: a copy of a property whose class is known, and is not the
+    // tree's, is a library's object as the property is: named by the
+    // property, the call is matched by name no more than one on it.
+    let outside: std::collections::HashSet<String> = if facts.language == "php" {
+        copied
+            .iter()
+            .map(|(_, _, src)| src)
+            .filter(|src| {
+                facts.local_types.iter().any(|t| t.var_name == **src)
+                    || facts.php_built_fields.iter().any(|(f, _)| f == *src)
+            })
+            .cloned()
+            .collect()
+    } else {
+        Default::default()
+    };
     let mut written: HashMap<(u32, String), (String, String)> = HashMap::new();
     let guesses: Vec<Option<String>> = if GUESSED_LOCAL_LANGS
         .contains(&facts.language.as_str())
@@ -1999,6 +2015,9 @@ fn settle_copies(
             if let Some(ty) = guess {
                 r.receiver_hint = ty;
                 r.weak_receiver_type = true;
+                let entry = (r.site_byte, r.name.clone(), local);
+                facts.written_receivers.push(entry);
+            } else if outside.contains(&src) {
                 let entry = (r.site_byte, r.name.clone(), local);
                 facts.written_receivers.push(entry);
             } else {
