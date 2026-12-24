@@ -6807,6 +6807,7 @@ pub fn resolve(
             &bases_by_owner,
             &derived_by_any_base,
             &phpix,
+            &libix,
         );
         let mut doubted: std::collections::HashSet<(CallableId, CallableId, u32)> =
             doubts.iter().map(|d| d.key).collect();
@@ -7170,6 +7171,7 @@ fn self_call_doubts<'e>(
     bases_by_owner: &HashMap<(String, String), Vec<String>>,
     derived_by_base: &HashMap<(String, String), Vec<String>>,
     phpix: &crate::libscope::PhpIndex,
+    libix: &crate::libscope::LibIndex<'_>,
 ) -> Vec<SelfCallDoubt> {
     // `true` for a bare site, whose callee must be a member the calling
     // class declares or inherits.
@@ -7302,8 +7304,17 @@ fn self_call_doubts<'e>(
             continue;
         }
         let ambiguous = inherited
-            && lang != "php"
-            && !one_declaring_ancestor(lang, own, name, by_owner_method, bases_by_owner);
+            && match lang {
+                "php" => false,
+                "scala" => !libix.scala_one_inherited(src.file, e.site_byte, name),
+                _ => !one_declaring_ancestor(
+                    lang,
+                    own,
+                    name,
+                    by_owner_method,
+                    bases_by_owner,
+                ),
+            };
         if (!overrides.is_empty() || ambiguous)
             && seen.insert((e.src, e.dst, e.site_byte))
         {
@@ -13916,6 +13927,14 @@ fn try_resolve_ref(
                     certain && (set.len() == 1 || one_method(graph, &set, fanout_cap));
                 return Some(set);
             }
+        }
+        // Scala: likewise; a base's companion object is no base.
+        if lang == "scala"
+            && let Some(crate::modules::Scoped::Bound { cids, certain }) =
+                libix.resolve_scala_super(caller_file, r)
+        {
+            *module_certain = certain && one_method(graph, &cids, fanout_cap.max(1));
+            return Some(cids);
         }
         // C#: the bases by path; one that could not be told leaves the
         // chain by bare name below.

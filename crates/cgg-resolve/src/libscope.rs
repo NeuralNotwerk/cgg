@@ -1837,7 +1837,18 @@ impl<'a> LibIndex<'a> {
         // `a.b.Foo` written in full names its type itself.
         let in_full = name.contains('.');
         if !in_full && !self.scala_written.get(&file)?.contains(name) {
-            return None;
+            // The type of a value another file declares: the one class of
+            // the name, up its own bases.
+            let classes = self.scala_by_name.get(name)?.iter().copied();
+            let mut classes = classes.filter(|&t| self.scala_is_class(t));
+            let (one, None) = (classes.next()?, classes.next()) else {
+                return None;
+            };
+            let (cids, guessed) = self.scala_member(one, &r.name)?;
+            return (!guessed).then_some(Scoped::Bound {
+                cids,
+                certain: true,
+            });
         }
         let here = self.scala_file_types.get(&file)?;
         let package = self.scala_types[*here.first()?].package;
@@ -1848,6 +1859,7 @@ impl<'a> LibIndex<'a> {
             .filter(named)
             .map(|&i| self.scala_types[i].path)
             .collect();
+        let nested = self.scala_nested_at(here, name, r.site_byte);
         let im = self.scala_imports.get(&file)?.at(r.site_byte);
         let typed = |p: &str| self.scala_by_fqn.get(&format!("{p}.{name}"));
         let mut imported: Vec<&str> = im
@@ -1860,6 +1872,7 @@ impl<'a> LibIndex<'a> {
         imported.dedup();
         let types = match imported.as_slice() {
             _ if in_full => self.scala_by_fqn.get(name)?,
+            _ if !nested.is_empty() => &nested,
             // Its own, declared at the top of the file, is meant anywhere.
             _ if own.iter().any(|p| *p != name) => return None,
             [] => typed(package)?,
@@ -1884,6 +1897,118 @@ impl<'a> LibIndex<'a> {
                 _ => None,
             }
         })
+    }
+
+    fn scala_is_class(&self, t: usize) -> bool {
+        !matches!(self.scala_types[t].kind, "object" | "anon")
+    }
+
+    /// The types around `site` in `file`, innermost first.
+    fn scala_around(&self, file: FileId, site: u32) -> Vec<usize> {
+        let here = self.scala_file_types.get(&file).into_iter().flatten();
+        let span = |i: &usize| self.scala_types[*i].span;
+        let mut around: Vec<usize> = here
+            .copied()
+            .filter(|i| span(i).0 <= site && site < span(i).1)
+            .collect();
+        around.sort_by_key(|i| (span(i).1 - span(i).0, span(i).0));
+        around
+    }
+
+    /// The types above `t` declaring `name`, nearest first, and whether
+    /// every base on the way was placed by where it is written.
+    fn scala_declaring_above(&self, t: usize, name: &str) -> (Vec<usize>, bool) {
+        let (mut out, mut sure) = (Vec::new(), true);
+        let mut seen: HashSet<usize> = HashSet::from([t]);
+        let mut todo = std::collections::VecDeque::from([t]);
+        while let Some(u) = todo.pop_front() {
+            // The last trait mixed in is looked in first.
+            for b in self.scala_types[u].bases.iter().rev() {
+                let Some((types, guessed)) = self.scala_base(u, b) else {
+                    continue;
+                };
+                sure &= !guessed && types.len() == 1;
+                for b in types {
+                    if !seen.insert(b) {
+                        continue;
+                    }
+                    if self
+                        .scala_members
+                        .get(&b)
+                        .is_some_and(|m| m.contains_key(name))
+                    {
+                        out.push(b);
+                    }
+                    todo.push_back(b);
+                }
+            }
+        }
+        (out, sure)
+    }
+
+    /// Whether at most one type above the one around `site` declares
+    /// `name`: which of several an inherited call reaches is read off an
+    /// order of bases that is not followed here. A companion object is no
+    /// base.
+    pub(crate) fn scala_one_inherited(&self, file: FileId, site: u32, name: &str) -> bool {
+        self.scala_around(file, site)
+            .into_iter()
+            .map(|t| self.scala_declaring_above(t, name).0.len())
+            .find(|&n| n > 0)
+            .is_none_or(|n| n == 1)
+    }
+
+    /// `super.m()`: the member of the type nearest above the one around the
+    /// call. In a trait, what is above depends on the class it is mixed
+    /// into.
+    pub(crate) fn resolve_scala_super(
+        &self,
+        file: FileId,
+        r: &RefRecord,
+    ) -> Option<Scoped> {
+        let t = *self.scala_around(file, r.site_byte).first()?;
+        let (above, sure) = self.scala_declaring_above(t, &r.name);
+        let cids = self.scala_members.get(above.first()?)?.get(r.name.as_str())?;
+        Some(Scoped::Bound {
+            cids: cids.clone(),
+            certain: sure && above.len() == 1 && self.scala_types[t].kind != "trait",
+        })
+    }
+
+    /// The types of `here`, one file's, that are named `name` and nested in
+    /// a type around `site`: those of the innermost one (`Optimize` of the
+    /// suite the call is in, not of the next suite).
+    fn scala_nested_at(&self, here: &[usize], name: &str, site: u32) -> Vec<usize> {
+        let spans = |i: usize| self.scala_types[i].span;
+        let holds = |(a, b): (u32, u32), at: u32| a <= at && at < b;
+        let mut best: Vec<usize> = Vec::new();
+        let mut inner = u32::MAX;
+        for &i in here {
+            let t = &self.scala_types[i];
+            let Some((_, last)) = t.path.rsplit_once('.') else {
+                continue;
+            };
+            if last != name {
+                continue;
+            }
+            let around = here
+                .iter()
+                .filter(|&&o| o != i && !self.scala_types[o].path.is_empty())
+                .map(|&o| spans(o))
+                .filter(|&s| holds(s, t.span.0) && s.1 >= t.span.1)
+                .min_by_key(|s| s.1 - s.0);
+            let Some(around) = around.filter(|&s| holds(s, site)) else {
+                continue;
+            };
+            let width = around.1 - around.0;
+            if width < inner {
+                (inner, best) = (width, Vec::new());
+            }
+            if width == inner {
+                best.push(i);
+            }
+        }
+        best
     }
 
     /// `name` declared in type `t` or up its bases (breadth-first, depth
