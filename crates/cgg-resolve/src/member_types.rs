@@ -333,7 +333,7 @@ pub fn settle_type_members(
         }
     }
     let _s = cgg_core::profile::span("resolve::member-types");
-    let extensions = extension_members(facts);
+    let extensions = extension_members(facts).members;
     type Edits = ([Vec<Option<String>>; 3], Vec<(usize, String)>);
     let edits: Vec<(usize, Edits)> = {
         let members = Members::build(graph, facts, aliases);
@@ -608,10 +608,20 @@ pub fn settle_scala_applies(facts: &mut [FileFacts]) {
     }
 }
 
-/// `(language, member)` a Dart `extension`, a Scala implicit class or a
-/// Scala `extension` clause declares: callable through a receiver whose own
-/// type declares no such member.
-pub fn extension_members(facts: &[FileFacts]) -> HashSet<(String, String)> {
+/// What the run's extensions declare.
+#[derive(Debug, Default)]
+pub struct Extensions {
+    /// `(language, member)` a Dart `extension`, a Scala implicit class or a
+    /// Scala `extension` clause declares: callable through a receiver whose
+    /// own type declares no such member.
+    pub members: HashSet<(String, String)>,
+    /// The simple names of the tree's Scala classes and traits: which
+    /// extensions one takes is known (`LibIndex::scala_extensions_for`).
+    pub scala_types: HashSet<String>,
+}
+
+/// See [`Extensions`].
+pub fn extension_members(facts: &[FileFacts]) -> Extensions {
     let mut out = HashSet::new();
     let mut add = |f: &FileFacts, name: &str| {
         out.insert((f.language.clone(), name.to_string()));
@@ -646,7 +656,17 @@ pub fn extension_members(facts: &[FileFacts]) -> HashSet<(String, String)> {
             _ => {}
         }
     }
-    out
+    let scala_types = facts
+        .iter()
+        .filter(|f| f.language == "scala")
+        .flat_map(|f| f.type_spans.iter())
+        .filter(|t| t.kind != "object" && !t.name.is_empty())
+        .map(|t| last_segment(&t.name).to_string())
+        .collect();
+    Extensions {
+        members: out,
+        scala_types,
+    }
 }
 
 /// A Swift global is seen by every file of its module: each file calling

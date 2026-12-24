@@ -69,8 +69,8 @@ pub struct ReturnTypeIndex<'a> {
     /// The member names of [`Self::member_owners`], by language, for the
     /// languages [`crate::member_types::typed_by_value`] names.
     member_names: HashMap<String, std::collections::HashSet<String>>,
-    /// See [`crate::member_types::extension_members`].
-    extension_members: std::collections::HashSet<(String, String)>,
+    /// See [`crate::member_types::Extensions`].
+    extensions: crate::member_types::Extensions,
     /// Rust methods by owner and name, with what each returns
     /// ([`rust_method_index`]).
     rust_methods: RustMethodIndex,
@@ -285,19 +285,23 @@ impl<'a> ReturnTypeIndex<'a> {
     /// With the members the run's extensions declare.
     pub fn with_extension_members(
         mut self,
-        idx: std::collections::HashSet<(String, String)>,
+        idx: crate::member_types::Extensions,
     ) -> Self {
-        self.extension_members = idx;
+        self.extensions = idx;
         self
     }
 
     /// Whether `member`, which an extension of the tree declares, is no
-    /// member of `ty`: a lookup by the type would miss the extension's
-    /// (Scala's looks there: `LibIndex::scala_extensions_for`).
+    /// member of `ty`: a lookup by the type would miss the extension's. In
+    /// Scala it would not where `ty` is a type of the tree or a final one of
+    /// the standard library.
     fn only_an_extensions(&self, language: &str, ty: &str, member: &str) -> bool {
-        language != "scala"
-            && self.extension_members
-                .contains(&(language.to_string(), member.to_string()))
+        self.extensions
+            .members
+            .contains(&(language.to_string(), member.to_string()))
+            && !(language == "scala"
+                && (self.extensions.scala_types.contains(ty)
+                    || crate::libscope::scala_final(ty)))
             && !self.field_type_known(language, ty, member)
     }
 
@@ -408,7 +412,7 @@ impl<'a> ReturnTypeIndex<'a> {
             ts_classes: Default::default(),
             member_owners: Default::default(),
             member_names: Default::default(),
-            extension_members: Default::default(),
+            extensions: Default::default(),
             member_bases: Default::default(),
             base_names: Default::default(),
             groovy_scripts: Default::default(),

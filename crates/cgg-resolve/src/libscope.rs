@@ -119,7 +119,7 @@ fn scala_type_name(ty: &str) -> &str {
 }
 
 /// A final type of the standard library: no other type derives from it.
-fn scala_final(ty: &str) -> bool {
+pub(crate) fn scala_final(ty: &str) -> bool {
     scala_number(ty) || matches!(ty, "String" | "Boolean" | "Unit" | "Symbol" | "Array")
 }
 
@@ -412,6 +412,8 @@ pub(crate) struct LibIndex<'a> {
     /// Scala: method name → the extensions declaring it (an implicit
     /// class's member, an `extension` clause's).
     scala_extensions: HashMap<&'a str, Vec<ScalaExtension>>,
+    /// Scala: `(type, field)` of the values its types declare.
+    scala_fields: HashSet<(&'a str, &'a str)>,
     /// Scala: every package the tree declares (JVM packages of its
     /// Java / Kotlin files too), with each of their ancestors.
     scala_packages: HashSet<String>,
@@ -1149,6 +1151,10 @@ impl<'a> LibIndex<'a> {
                     self.scala_by_name.entry(simple).or_default().push(i);
                 }
             }
+            self.scala_fields.extend(f.class_fields.iter().map(|c| {
+                let owner = c.class_qn.rsplit("::").next().unwrap_or(&c.class_qn);
+                (owner, c.field_name.as_str())
+            }));
             self.scala_written
                 .insert(f.file, f.written_types.iter().map(String::as_str).collect());
             let mut im = ScalaImports::default();
@@ -1266,27 +1272,47 @@ impl<'a> LibIndex<'a> {
             return None;
         }
         let of = self.scala_class_seen_from(file, ty);
-        if let Some((types, _)) = &of
-            && types.iter().any(|&t| self.scala_member(t, &r.name).is_some())
+        // An object of the name may be the receiver itself (`Foo.bar()`).
+        let objects = self.scala_by_name.get(ty).into_iter().flatten();
+        let objects = objects.filter(|&&t| self.scala_types[t].kind == "object");
+        let classes = of.iter().flat_map(|(types, _)| types);
+        if classes
+            .chain(objects)
+            .any(|&t| self.scala_member(t, &r.name).is_some())
         {
             return None;
         }
         let closed = of.is_none() && scala_final(ty) && !self.scala_by_name.contains_key(ty);
-        // The receiver's type and every one it derives from: in the tree by
-        // index, and by the names written.
-        let (mut line, mut names) = (HashSet::new(), HashSet::from([ty.to_string()]));
-        let mut todo: Vec<usize> = of.iter().flat_map(|(t, _)| t.clone()).collect();
-        while let Some(t) = todo.pop() {
-            if !line.insert(t) {
+        // The receiver's type and every one it derives from: in the tree
+        // (`true`), and by the names written. A base found by its simple
+        // name alone neither applies an extension nor refuses one.
+        let mut line: HashMap<usize, bool> = HashMap::new();
+        let mut names: HashSet<&str> = HashSet::from([ty]);
+        let mut todo: Vec<(usize, bool)> = Vec::new();
+        for (types, guessed) in &of {
+            todo.extend(types.iter().map(|&t| (t, !guessed)));
+        }
+        while let Some((t, sure)) = todo.pop() {
+            if line.get(&t).is_some_and(|&s| s || !sure) {
                 continue;
             }
+            line.insert(t, sure);
             let bases = self.scala_types[t].bases.iter();
             for b in bases.chain(self.scala_types[t].self_types) {
-                names.insert(scala_type_name(b).to_string());
-                todo.extend(self.scala_base(t, b).into_iter().flat_map(|(ts, _)| ts));
+                names.insert(scala_type_name(b));
+                if let Some((ts, guessed)) = self.scala_base(t, b) {
+                    todo.extend(ts.into_iter().map(|u| (u, sure && !guessed)));
+                }
             }
         }
         let mut out = ScalaReceiver::default();
+        let field = names
+            .iter()
+            .any(|t| self.scala_fields.contains(&(*t, r.name.as_str())));
+        if field {
+            out.refused = exts.iter().map(|e| e.id).collect();
+            return Some(out);
+        }
         for e in exts {
             let takes = match &e.of {
                 ExtensionOf::Unread => continue,
@@ -1303,13 +1329,18 @@ impl<'a> LibIndex<'a> {
             let theirs = self.scala_class_seen_from(e.file, takes);
             let known = theirs.is_some()
                 || scala_final(simple) && !self.scala_by_name.contains_key(simple);
-            let applies = match &theirs {
-                Some((ts, _)) => ts.iter().any(|t| line.contains(t)),
-                None => names.contains(simple),
+            let (applies, may) = match &theirs {
+                Some((ts, _)) => {
+                    let on = |t| line.get(t).copied();
+                    let sure = ts.iter().any(|t| on(t) == Some(true));
+                    (sure, ts.iter().any(|t| on(t).is_some()))
+                }
+                None => (names.contains(simple), false),
             };
             if applies {
                 out.taken.push(e.id);
             } else if known
+                && !may
                 && (closed || of.is_some())
                 && !(scala_number(ty) && scala_number(simple))
             {
@@ -1439,6 +1470,14 @@ impl<'a> LibIndex<'a> {
             .flatten()
             .copied()
             .filter(|&i| self.scala_types[i].kind != "object")
+            // `import q.Foo` names no other package's `Foo`.
+            .filter(|&i| {
+                let t = &self.scala_types[i];
+                im.exact.get(head).is_none_or(|target| {
+                    format!(".{}.{}", t.package, t.path)
+                        .ends_with(&format!(".{}", with_rest(target)))
+                })
+            })
             .collect();
         let mut fqns: Vec<(&str, &str)> = by_name
             .iter()
