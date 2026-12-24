@@ -132,7 +132,10 @@ pub(crate) fn scala_final(ty: &str) -> bool {
 
 /// One of these may be widened to another before an extension applies.
 fn scala_number(ty: &str) -> bool {
-    matches!(ty, "Int" | "Long" | "Double" | "Float" | "Short" | "Byte" | "Char")
+    matches!(
+        ty,
+        "Int" | "Long" | "Double" | "Float" | "Short" | "Byte" | "Char"
+    )
 }
 
 /// The type an extension's header (`[T <: Foo](private val x: T)(…)`, from
@@ -179,7 +182,9 @@ fn extension_of(header: &str) -> ExtensionOf {
         });
         (end == ty.len()
             && !head.is_empty()
-            && head.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.')))
+            && head
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.')))
         .then(|| head.to_string())
     };
     let Some(head) = plain(ty) else {
@@ -197,8 +202,9 @@ fn extension_of(header: &str) -> ExtensionOf {
         })
         .map(|p| p.trim().trim_start_matches(['+', '-']))
         .find(|p| {
-            p.strip_prefix(head.as_str())
-                .is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+            p.strip_prefix(head.as_str()).is_some_and(|r| {
+                !r.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+            })
         });
     match own.map(|p| p[head.len()..].trim()) {
         None => ExtensionOf::Type(head),
@@ -1309,7 +1315,8 @@ impl<'a> LibIndex<'a> {
         {
             return None;
         }
-        let closed = of.is_none() && scala_final(ty) && !self.scala_by_name.contains_key(ty);
+        let closed =
+            of.is_none() && scala_final(ty) && !self.scala_by_name.contains_key(ty);
         // The receiver's type and every one it derives from: in the tree
         // (`true`), and by the names written. A base found by its simple
         // name alone neither applies an extension nor refuses one.

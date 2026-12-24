@@ -816,7 +816,9 @@ fn scala_member(chain: &[(Node<'_>, &'static str)]) -> bool {
     };
     let body = Some("template_body");
     holder(&[SCALA_SPEC.functions, SCALA_SPEC.blocks]) == body
-        || chain.last().is_some_and(|(n, _)| n.kind() == "class_parameter")
+        || chain
+            .last()
+            .is_some_and(|(n, _)| n.kind() == "class_parameter")
             && holder(&[SCALA_SPEC.functions]) == body
 }
 

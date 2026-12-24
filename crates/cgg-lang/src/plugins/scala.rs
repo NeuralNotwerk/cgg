@@ -129,7 +129,9 @@ impl<'a> ScalaWalker<'a> {
     fn enumeration_value(&self, ty: &str) -> bool {
         let bases = self.bases.last().into_iter().flatten();
         ty.split(['.', '(']).next() == Some("Value")
-            && bases.map(String::as_str).any(|b| b.ends_with("Enumeration"))
+            && bases
+                .map(String::as_str)
+                .any(|b| b.ends_with("Enumeration"))
     }
 
     fn qn(&self, simple: &str) -> String {

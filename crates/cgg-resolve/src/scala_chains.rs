@@ -119,14 +119,26 @@ pub fn settle(graph: &Graph, facts: &mut [FileFacts], chains: Vec<Vec<(usize, St
                             if locals.binding_decl_at(package, r.site_byte).is_some() {
                                 return None;
                             }
-                            members.lib.scala_without_package(f.file, chain)?
+                            let rest =
+                                members.lib.scala_without_package(f.file, chain)?;
+                            // `p.Outer.Config.get()`: the object itself.
+                            let value = |s: &str| {
+                                s.ends_with(')') || !s.starts_with(char::is_uppercase)
+                            };
+                            rest.split('.').any(value).then_some(rest)?
                         };
                         let Settled::Type(ty) = members.settled(f, chain) else {
                             return None;
                         };
                         let name = r.name.as_str();
+                        // `jvm_calls` reads a Java type by the file's imports.
+                        let imported = |ty: &str| {
+                            let mut i = f.imports.iter();
+                            i.any(|i| i.alias == ty || last_segment(&i.path) == ty)
+                        };
+                        let last = last_segment(&ty);
                         let known = members.member("scala", &ty, name).is_some()
-                            || jvm.contains(&(last_segment(&ty), name))
+                            || jvm.contains(&(last, name)) && imported(last)
                             || members.lib.scala_extends(f.file, &ty, name);
                         known.then_some((*i, ty))
                     })

@@ -370,8 +370,8 @@ pub fn settle_type_members(
                         };
                         // An extension of the tree may declare it.
                         let known = members.member(&f.language, &ty, &r.name).is_some();
-                        let extended = !known
-                            && extensions.may_declare(&f.language, &ty, &r.name);
+                        let extended =
+                            !known && extensions.may_declare(&f.language, &ty, &r.name);
                         (!extended).then_some((j, ty))
                     })
                     .collect();
@@ -716,8 +716,9 @@ pub fn extension_members(facts: &[FileFacts]) -> Extensions {
                 f.definitions
                     .iter()
                     .filter(|d| {
-                        owner_of(d)
-                            .is_some_and(|o| implicit.contains(o) || converted.contains(o))
+                        owner_of(d).is_some_and(|o| {
+                            implicit.contains(o) || converted.contains(o)
+                        })
                     })
                     .for_each(|d| add(f, &d.simple_name));
                 f.view_refs
