@@ -134,6 +134,23 @@ pub(crate) fn outside_base(language: &str, written: &str) -> bool {
     language == "swift" && written.contains('.')
 }
 
+/// What the innermost type around `caller` declaring a `typealias` of `name`
+/// says it is.
+pub(crate) fn alias_around<'a>(
+    aliases: &'a HashMap<String, String>,
+    name: &str,
+    caller: &str,
+) -> Option<&'a String> {
+    let mut scope = caller;
+    while let Some((outer, _)) = scope.rsplit_once('.') {
+        if let Some(ty) = aliases.get(&format!("{outer}.{name}")) {
+            return Some(ty);
+        }
+        scope = outer;
+    }
+    None
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
     File,
@@ -184,6 +201,8 @@ pub(crate) struct SwiftModules {
     /// Types the tree declares, by last segment (an `extension` declares
     /// none), and whether each declaration is a protocol.
     types: HashMap<String, bool>,
+    /// `typealias G = F`: `G`, by its full path, to what it names.
+    aliases: HashMap<String, String>,
 }
 
 impl SwiftModules {
@@ -193,6 +212,7 @@ impl SwiftModules {
             return out;
         }
         out.place_files(facts);
+        out.aliases = crate::type_hints::swift_type_alias_index(facts);
         let mut by_start: HashMap<(FileId, u32), CallableId> = HashMap::new();
         for n in graph.callables.values() {
             if n.language == "swift" && !n.synthetic && n.kind == CallableKind::Function {
@@ -348,6 +368,18 @@ impl SwiftModules {
             }
             self.module_of.insert(f.file, id);
         }
+    }
+
+    /// The type that `name`, written in `caller`, is a `typealias` of: the
+    /// innermost alias of the name around it.
+    pub(crate) fn aliased(&self, name: &str, caller: Option<&str>) -> Option<&str> {
+        if self.aliases.is_empty() || self.types.contains_key(name) {
+            return None;
+        }
+        caller
+            .and_then(|c| alias_around(&self.aliases, name, c))
+            .or_else(|| self.aliases.get(name))
+            .map(|ty| last(ty))
     }
 
     /// The members among `ids` that a call in `file` can name: not another

@@ -17417,17 +17417,22 @@ fn try_resolve_ref(
     // Last, so a function of the same name always wins. When the
     // class declares no initializer, an inherited one still counts.
     if r.receiver_hint.is_empty() {
+        // Swift `G()` for a `typealias G = F` is `F()`.
+        let class = (lang == "swift")
+            .then(|| swift.aliased(&r.name, caller_qn))
+            .flatten()
+            .unwrap_or(&r.name);
         for ctor in constructor_names(lang) {
             if let Some(cids) = by_owner_method.get(&(
                 lang.to_string(),
-                r.name.clone(),
+                class.to_string(),
                 (*ctor).to_string(),
             )) && !cids.is_empty()
             {
                 return Some(cids.clone());
             }
             if let Some(cids) =
-                resolve_via_bases(lang, &r.name, ctor, by_owner_method, bases_by_owner)
+                resolve_via_bases(lang, class, ctor, by_owner_method, bases_by_owner)
             {
                 return Some(cids);
             }
@@ -17436,7 +17441,7 @@ fn try_resolve_ref(
         // callable to point at, which is a different fact from "cgg
         // has never heard of this name".
         if !constructor_names(lang).is_empty()
-            && known_owners.contains(&(lang.to_string(), r.name.clone()))
+            && known_owners.contains(&(lang.to_string(), class.to_string()))
         {
             *no_ctor = true;
         }

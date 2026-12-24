@@ -2626,11 +2626,20 @@ fn propagate_file_types(
         let table = file_locals.get_or_init(|| crate::scope::FileLocals::build(facts));
         cpp_bound_local(facts, table, local_index_of(), &spans, name, arrow, site)
     };
+    let nested_aliases =
+        facts.language == "swift" && aliases.keys().any(|k| k.contains('.'));
     for (i, rref) in facts.references.iter().enumerate() {
         let rh = rref.receiver_hint.as_str();
         // `typealias G = F`: `G.make()` and `G().run()` are calls on `F`.
         if facts.language == "swift"
-            && let Some(ty) = aliases.get(rh)
+            && let Some(ty) = aliases.get(rh).or_else(|| {
+                // An alias of the calling type, or of one around it.
+                if !nested_aliases || !rh.starts_with(char::is_uppercase) {
+                    return None;
+                }
+                let caller = enclosing_def(facts, &spans, rref.site_byte)?;
+                crate::swift_modules::alias_around(aliases, rh, &caller.qualified_name)
+            })
             && !return_types.alias_declares(rh, ty, &rref.name)
         {
             rewrites.push((i, ty.clone()));
