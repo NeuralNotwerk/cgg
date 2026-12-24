@@ -1,0 +1,486 @@
+//! Kotlin receivers and arguments typed across files
+//! (`cgg_resolve::kotlin_types`): inferred and outside values, lambdas with
+//! a receiver, unnamed operands, overloads, imports, supers and companions.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+use assert_cmd::prelude::*;
+use std::process::Command;
+use tempfile::TempDir;
+
+/// The graph of `files`, with `args` added.
+fn graph(files: &[(&str, &str)], args: &[&str]) -> serde_json::Value {
+    let dir = TempDir::new().unwrap();
+    for (rel, body) in files {
+        let p = dir.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap_or(Path::new("."))).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    let out = Command::cargo_bin("cgg")
+        .expect("cgg binary")
+        .args(["-t", "json", "--jobs", "1", "--no-entry-nodes"])
+        .args(args)
+        .arg(dir.path())
+        .assert()
+        .success();
+    serde_json::from_slice(&out.get_output().stdout).expect("json graph")
+}
+
+/// Every edge as `caller -> callee confidence`, `::` written as `.`.
+fn edges(doc: &serde_json::Value) -> BTreeSet<String> {
+    let name = |id: &serde_json::Value| -> String {
+        doc["callables"][id.as_str().unwrap_or_default()]["qualified_name"]
+            .as_str()
+            .unwrap_or_default()
+            .replace("::", ".")
+    };
+    doc["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            format!(
+                "{} -> {} {}",
+                name(&e["src"]),
+                name(&e["dst"]),
+                e["confidence"].as_str().unwrap_or_default()
+            )
+        })
+        .collect()
+}
+
+/// `caller` has exactly these edges to a callee named `member`.
+#[track_caller]
+fn only(es: &BTreeSet<String>, caller: &str, member: &str, want: &[&str]) {
+    let got: Vec<&str> = es
+        .iter()
+        .filter_map(|e| e.strip_prefix(&format!("{caller} -> ")))
+        .filter(|e| {
+            e.split(' ')
+                .next()
+                .is_some_and(|d| d.rsplit('.').next() == Some(member))
+        })
+        .collect();
+    assert_eq!(got, want, "{caller}.{member}: {es:#?}");
+}
+
+
+const TYPES: (&str, &str) = (
+    "p/Types.kt",
+    r##"package p
+class Door { fun open() {} ; fun shut() {} }
+class Gate { val inner = Door() ; fun open() {} ; fun self() = this }
+class Yard { val gate: Gate = Gate() ; fun make() = Gate() }
+fun mkGate() = Gate()
+"##,
+);
+
+/// A value is what its declaration says, across files and calls; one from
+/// outside the tree reaches no function of the tree by name.
+#[test]
+fn an_inferred_value_reaches_its_own_method_and_an_outside_one_none() {
+    let doc = graph(
+        &[
+            TYPES,
+            (
+                "q/Use.kt",
+                r##"package q
+import ext.lib.connect
+import java.net.URL
+import p.Yard
+import p.mkGate
+class H { val g = mkGate() ; fun prop() { g.open() } }
+fun chain(y: Yard) { y.gate.open() }
+fun call(y: Yard) { y.make().self().open() }
+fun local() { val g = mkGate(); g.open() }
+fun inner() { mkGate().inner.open() }
+fun outside() { val c = connect(); c.open() }
+fun outsideArg(y: Yard) { val c = connect(y); c.open() }
+fun outsidePart(u: URL) { val c = u.openConnection(); c.open() }
+fun narrowed() { val c = connect(); if (c is p.Gate) c.open() }
+"##,
+            ),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    for caller in ["q.H.prop", "q.chain", "q.call", "q.local"] {
+        only(&es, caller, "open", &["p.Gate.open high"]);
+    }
+    only(&es, "q.inner", "open", &["p.Door.open high"]);
+    only(&es, "q.outside", "open", &[]);
+    only(&es, "q.outsidePart", "open", &[]);
+    // It may hand back what it was given, or be checked for a class of the
+    // tree: a guess either way.
+    let guess = ["p.Door.open medium", "p.Gate.open medium"];
+    only(&es, "q.outsideArg", "open", &guess);
+    only(&es, "q.narrowed", "open", &guess);
+}
+
+/// `T.() -> R` gives the lambda's bare calls to `T`: its members, then the
+/// extensions on it, before the enclosing class's.
+#[test]
+fn a_bare_call_in_a_lambda_is_on_the_lambdas_receiver() {
+    let doc = graph(
+        &[
+            (
+                "p/Dsl.kt",
+                r##"package p
+class Deps { fun api(x: Any) {} }
+fun Deps.project(s: String) {}
+class Project {
+  fun project(s: String) {}
+  fun dependencies(block: Deps.() -> Unit) {}
+  fun each(block: (Deps) -> Unit) {}
+}
+class W { fun api(x: Any) {}
+  fun z(p: Project) { p.dependencies { api(project(":x")) } }
+  fun y(p: Project) { p.each { api(1) } }
+  fun w(d: Deps) { d.apply { api(1) } }
+}
+"##,
+            ),
+            (
+                "p/Out.kt",
+                r##"package p
+import android.view.View
+fun View.fade() {}
+class Scr { fun fade() {}
+  fun on(v: View) { with(v) { fade() } }
+}
+"##,
+            ),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    only(&es, "p.W.z", "api", &["p.Deps.api high"]);
+    only(&es, "p.W.z", "project", &["p.project high"]);
+    only(&es, "p.W.y", "api", &["p.W.api high"]);
+    only(&es, "p.W.w", "api", &["p.Deps.api high"]);
+    only(&es, "p.Scr.on", "fade", &["p.fade high"]);
+}
+
+/// An operand with no name is typed by its expression, and `==` is
+/// `equals`.
+#[test]
+fn an_operator_on_an_unnamed_operand_is_bound() {
+    let doc = graph(
+        &[(
+            "p/V.kt",
+            r##"package p
+class V {
+  operator fun plus(o: V) = V()
+  operator fun get(i: Int) = this
+  infix fun dot(o: V) = 1
+  override fun equals(other: Any?) = true
+}
+class D(val a: Int)
+class S { fun mk() = V() }
+fun sum(s: S, c: V) = s.mk() + c
+fun twice(c: V) = (c + c)[0] + c
+fun infixed(s: S, c: V) = s.mk() dot c
+fun same(a: V, s: S) = s.mk() == a
+fun differ(a: V, b: V) = a != b
+fun none(a: V?) = a == null
+fun identical(a: V, b: V) = a === b
+fun data(a: D, b: D) = a == b
+fun numbers(a: Int, b: Int) = (a + b) == 3
+"##,
+        )],
+        &[],
+    );
+    let es = edges(&doc);
+    only(&es, "p.sum", "plus", &["p.V.plus high"]);
+    only(&es, "p.twice", "plus", &["p.V.plus high"]);
+    only(&es, "p.twice", "get", &["p.V.get high"]);
+    only(&es, "p.infixed", "dot", &["p.V.dot high"]);
+    only(&es, "p.same", "equals", &["p.V.equals high"]);
+    only(&es, "p.differ", "equals", &["p.V.equals high"]);
+    for caller in ["p.none", "p.identical", "p.data", "p.numbers"] {
+        only(&es, caller, "equals", &[]);
+        only(&es, caller, "plus", &[]);
+    }
+}
+
+/// An extension takes a value of its own type or a subtype: not one the
+/// JDK declares when it is on a type of the tree, or of another library.
+#[test]
+fn an_extension_takes_only_what_its_receiver_type_can_hold() {
+    let doc = graph(
+        &[
+            (
+                "p/Ext.kt",
+                r##"package p
+import android.view.View
+interface Tmpl
+class T1 : Tmpl
+fun Tmpl.exists() = true
+fun View.hide() {}
+"##,
+            ),
+            (
+                "p/Use.kt",
+                r##"package p
+import android.view.View
+import java.io.File
+fun file(f: File) { f.exists() }
+fun built() { val g = File("x"); g.exists() }
+fun tmpl(t: T1) { t.exists() }
+fun view(v: View) { v.hide() }
+"##,
+            ),
+            (
+                "r/Use.kt",
+                r##"package r
+import java.io.File
+import p.hide
+fun file(f: File) { f.hide() }
+"##,
+            ),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    only(&es, "p.file", "exists", &[]);
+    only(&es, "p.built", "exists", &[]);
+    only(&es, "p.tmpl", "exists", &["p.exists high"]);
+    only(&es, "p.view", "hide", &["p.hide high"]);
+    only(&es, "r.file", "hide", &[]);
+}
+
+/// An import whose function cannot take the arguments gives way to the
+/// package's, and a member wins over an imported extension.
+#[test]
+fn an_import_gives_way_to_a_fitting_function_and_to_a_member() {
+    let doc = graph(
+        &[
+            (
+                "a/A.kt",
+                "package a\nfun deps(x: Int) {}\nfun J.deps(x: Int) {}\n",
+            ),
+            (
+                "a/J.java",
+                "package a;\npublic class J { public void deps(int x) {} }\n",
+            ),
+            ("b/Own.kt", "package b\nfun deps(x: Int, y: Int) {}\n"),
+            (
+                "b/Use.kt",
+                r##"package b
+import a.J
+import a.deps
+fun one() { deps(1) }
+fun two() { deps(1, 2) }
+fun member(j: J) { j.deps(3) }
+"##,
+            ),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    only(&es, "b.one", "deps", &["a.deps high"]);
+    only(&es, "b.two", "deps", &["b.deps high"]);
+    only(&es, "b.member", "deps", &["a.J.deps high"]);
+}
+
+/// A companion's or an object's function imported by name is that one,
+/// whatever else has the name.
+#[test]
+fn an_imported_companion_or_object_member_is_certain() {
+    let doc = graph(
+        &[
+            (
+                "p/Sink.kt",
+                r##"package p
+class Sink(val n: Int) {
+  fun sha() = 1
+  companion object { fun sha(s: String) = Sink(1) ; fun of(vararg b: Int) = Sink(2) }
+}
+class Source { companion object { fun sha(s: String) = Source() } }
+object Obj { fun run2(x: Int) {} }
+class Named { companion object Make { fun it2() {} } }
+fun Int.sha() {}
+"##,
+            ),
+            (
+                "q/Use.kt",
+                r##"package q
+import p.Named.Make.it2
+import p.Obj.run2
+import p.Sink.Companion.of
+import p.Sink.Companion.sha
+class T { fun a() { sha("x") ; of(1, 2, 3) ; run2(1) ; it2() } }
+fun sha() {}
+"##,
+            ),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    only(&es, "q.T.a", "sha", &["p.Sink.sha high"]);
+    only(&es, "q.T.a", "of", &["p.Sink.of high"]);
+    only(&es, "q.T.a", "run2", &["p.Obj.run2 high"]);
+    only(&es, "q.T.a", "it2", &["p.Named.it2 high"]);
+}
+
+/// `super.f()` walks the class's own bases by path.
+#[test]
+fn super_reaches_an_inherited_method_through_an_import() {
+    let doc = graph(
+        &[
+            (
+                "a/Base.kt",
+                r##"package a
+open class Base { open fun start() {} }
+open class Mid : Base()
+interface I { fun start() }
+"##,
+            ),
+            ("c/Base.kt", "package c\nopen class Mid { open fun start() {} }\n"),
+            (
+                "b/Leaf.kt",
+                r##"package b
+import a.I
+import a.Mid
+class Leaf : Mid() { override fun start() { super.start() } }
+class Two : Mid(), I { fun k() { super.start() } }
+"##,
+            ),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    only(&es, "b.Leaf.start", "start", &["a.Base.start high"]);
+    let two: Vec<_> = es.iter().filter(|e| e.starts_with("b.Two.k -> ")).collect();
+    assert!(two.iter().all(|e| !e.ends_with("high")), "{two:?}");
+}
+
+/// A named companion's members are its class's, by any path to it, and a
+/// nested class that is not `inner` sees them.
+#[test]
+fn a_named_companion_is_a_path_to_its_class() {
+    let doc = graph(
+        &[
+            (
+                "p/Outer.kt",
+                r##"package p
+class Outer { companion object Named { fun m() {} } }
+"##,
+            ),
+            (
+                "q/Use.kt",
+                r##"package q
+import p.Outer
+import p.Outer.Named
+fun path() { Outer.Named.m() }
+fun name() { Named.m() }
+fun short() { Outer.m() }
+class Other { fun m() {} }
+"##,
+            ),
+            (
+                "p/Nest.kt",
+                r##"package p
+open class Base { companion object { fun k() {} } ; fun i() {} }
+class Host : Base() {
+  class Nest { fun a() { k() } ; fun b() { i() } }
+}
+"##,
+            ),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    for caller in ["q.path", "q.name", "q.short"] {
+        only(&es, caller, "m", &["p.Outer.m high"]);
+    }
+    only(&es, "p.Host.Nest.a", "k", &["p.Base.k high"]);
+}
+
+/// Positional arguments pick among overloads by their types; one of an
+/// unknown type rules out nothing.
+#[test]
+fn positional_arguments_pick_the_overload() {
+    let doc = graph(
+        &[(
+            "p/Over.kt",
+            r##"package p
+class Handler
+class Sub1
+fun f(x: Int) {}
+fun f(h: () -> Unit) {}
+fun g(x: Long) {}
+fun g(s: String) {}
+fun u(x: Int) {}
+fun u(s: String) {}
+class K { fun on(n: Int) {} ; fun on(h: Handler) {} }
+fun lit() { f(1) }
+fun named() { val handler = { }; f(handler) }
+fun long() { g(1) }
+fun member(k: K, h: Handler) { k.on(h) }
+fun unknown(x: Any) { u(mystery()) }
+"##,
+        )],
+        &[],
+    );
+    // Overloads share a name: tell them by where they are declared.
+    let line = |caller: &str| -> Vec<(u64, String)> {
+        let c = &doc["callables"];
+        let mut out: Vec<(u64, String)> = doc["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| c[e["src"].as_str().unwrap()]["qualified_name"] == caller)
+            .map(|e| {
+                (
+                    c[e["dst"].as_str().unwrap()]["start_line"].as_u64().unwrap(),
+                    e["confidence"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let high = |n: u64| vec![(n, "high".to_string())];
+    assert_eq!(line("p.lit"), high(4));
+    assert_eq!(line("p.named"), high(5));
+    assert_eq!(line("p.long"), high(6));
+    assert_eq!(line("p.member"), high(10));
+    let medium = |n: u64| (n, "medium".to_string());
+    assert_eq!(line("p.unknown"), vec![medium(8), medium(9)]);
+}
+
+/// No code can construct an interface, an annotation or an enum.
+#[test]
+fn a_kotlin_type_without_a_constructor_is_no_dead_constructor() {
+    let doc = graph_dead(&[(
+        "p/M.kt",
+        r##"package p
+interface Port { fun go() }
+annotation class Mark
+enum class Colour { RED }
+class Unused
+fun main() {}
+"##,
+    )]);
+    assert!(doc.contains("p.Unused"), "{doc}");
+    for t in ["p.Port\"", "p.Mark", "p.Colour"] {
+        assert!(!doc.contains(t), "{t}: {doc}");
+    }
+}
+
+/// The names `--dead-code` reports, as JSON strings.
+fn graph_dead(files: &[(&str, &str)]) -> String {
+    let doc = graph(
+        files,
+        &["--dead-code", "--dead-code-format", "json", "--no-graph"],
+    );
+    let mut out = String::new();
+    for f in doc["findings"].as_array().expect("findings") {
+        out.push_str(&f["qualified_name"].to_string());
+        out.push('\n');
+    }
+    out
+}

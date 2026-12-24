@@ -127,7 +127,7 @@ fun parameter(f: () -> Unit) { f() }
 }
 
 /// A lambda's receiver is not shown: a member of the name somewhere in the
-/// tree may be what it supplies.
+/// tree may be what it supplies, unless the function it is passed to says.
 #[test]
 fn a_lambda_leaves_a_member_of_the_name_possible() {
     let doc = graph(
@@ -138,14 +138,16 @@ fn a_lambda_leaves_a_member_of_the_name_possible() {
             ),
             (
                 "p/Use.kt",
-                "package p\nfun a() { item() }\nfun b() { build { item() } }\n",
+                "package p\nfun a() { item() }\nfun b() { build { item() } }\n\
+                 fun c() { outside { item() } }\n",
             ),
         ],
         &[],
     );
     let es = edges(&doc);
     only(&es, "p.a", "item", &["p.item high"]);
-    only(&es, "p.b", "item", &["p.item medium"]);
+    only(&es, "p.b", "item", &["p.Dsl.item high"]);
+    only(&es, "p.c", "item", &["p.item medium"]);
 }
 
 /// An extension of the package is picked by the receiver's type, written,
@@ -437,7 +439,7 @@ fun use() { Outer.Companion.make() }
         ("p.Outer.Mid.a", "help", "p.Outer.help high"),
         ("p.Outer.Mid.Deep.b", "help", "p.Outer.help high"),
         ("p.Outer.run", "help", "p.Outer.help high"),
-        ("p.Outer.Nested.c", "make", "p.Outer.make medium"),
+        ("p.Outer.Nested.c", "make", "p.Outer.make high"),
         ("p.withB", "copy", "p.S.copy high"),
         ("p.use", "make", "p.Outer.make high"),
     ] {
@@ -808,32 +810,32 @@ fn an_extension_takes_only_a_receiver_of_its_type() {
         for (caller, member, band) in [
             ("s1", "onInt", ""),
             ("s1", "onNumber", ""),
-            ("s1", "onChars", "medium"),
+            ("s1", "onChars", "high"),
             ("s1", "onIter", ""),
             ("s1", "onW", ""),
-            ("s2", "onAny", "medium"),
-            ("s2", "onAnyN", "medium"),
-            ("s2", "onT", "medium"),
+            ("s2", "onAny", "high"),
+            ("s2", "onAnyN", "high"),
+            ("s2", "onT", "high"),
             ("s2", "onBound", ""),
             ("s2", "onNull", "high"),
             ("s2", "onOut", ""),
             ("w1", "onOut", ""),
             ("n1", "onInt", "high"),
-            ("n1", "onNumber", "medium"),
+            ("n1", "onNumber", "high"),
             ("n1", "onChars", ""),
-            ("n1", "onAny", "medium"),
-            ("n1", "onBound", "medium"),
+            ("n1", "onAny", "high"),
+            ("n1", "onBound", "high"),
             ("n2", "onInt", "high"),
-            ("l1", "onIter", "medium"),
+            ("l1", "onIter", "high"),
             // A list may be an `Outside` too.
             ("l1", "onInt", "medium"),
             ("l1", "contains", "medium"),
-            ("m1", "onIter", "medium"),
+            ("m1", "onIter", "high"),
             ("w1", "onW", "high"),
-            ("w1", "onBase", "medium"),
+            ("w1", "onBase", "high"),
             ("w1", "onOther", ""),
             ("w1", "onInt", ""),
-            ("w1", "onT", "medium"),
+            ("w1", "onT", "high"),
             // `if (b is W) b.onW()` is legal, and cgg does not read checks.
             ("w2", "onW", "medium"),
             ("w2", "onOther", ""),
@@ -864,7 +866,7 @@ fn the_nearest_scope_with_an_extension_for_the_type_wins() {
              fun g(n: Int) { n.ext(); n.far() }\n",
         ),
     ]);
-    only(&es, "a.f", "ext", &["a.ext medium"]);
+    only(&es, "a.f", "ext", &["a.ext high"]);
     only(&es, "d.f", "ext", &["b.ext high"]);
     only(&es, "d.g", "ext", &[]);
     only(&es, "d.g", "far", &[]);

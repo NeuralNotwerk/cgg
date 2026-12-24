@@ -2121,6 +2121,20 @@ pub fn link_file_in(
                     }
                 }
             }
+            // Kotlin: an imported function of the name is called where none
+            // of the file's can take the arguments.
+            if facts.language == "kotlin"
+                && !candidates.is_empty()
+                && facts.imports.iter().any(|i| i.alias == rref.name)
+                && rref.arity.is_some_and(|n| {
+                    candidates.iter().all(|(_, d)| {
+                        crate::type_hints::rejects_arity(d.arity_signature(), n)
+                    })
+                })
+            {
+                candidates.clear();
+                doubt = false;
+            }
             // Kotlin's classes and their bases are read by path across
             // files (`kotlin_scope`), an enclosing class's members among
             // them: left to cross-file. In a lambda the receiver is not

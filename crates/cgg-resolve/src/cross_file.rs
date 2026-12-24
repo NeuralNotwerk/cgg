@@ -9182,9 +9182,6 @@ impl KotlinExtensions {
                 _ => Named::Outside(t.to_string()),
             };
         }
-        if r.kotlin.as_ref().is_some_and(|k| k.narrowed) {
-            return Named::Unknown;
-        }
         let rh = r.receiver_hint.trim();
         if rh == "\"\"" {
             return Named::Std("String".to_string());
@@ -9195,14 +9192,31 @@ impl KotlinExtensions {
         if !last.starts_with(char::is_uppercase) {
             return Named::Unknown;
         }
-        self.scopes.named(
+        let ty = self.scopes.named(
             caller.file,
             caller
                 .qualified_name
                 .rsplit_once('.')
                 .map_or("", |(p, _)| p),
             rh,
-        )
+        );
+        match ty {
+            // A check may have shown it to be a class of the tree.
+            Named::Outside(_) if r.kotlin.as_ref().is_some_and(|k| k.narrowed) => {
+                Named::Std("Any".to_string())
+            }
+            ty => ty,
+        }
+    }
+
+    /// [`kotlin_import_path`], a named companion object's members being its
+    /// class's too.
+    fn import_path(&self, path: &str) -> String {
+        path.rsplit_once('.')
+            .and_then(|(owner, name)| {
+                Some(format!("{}.{name}", self.scopes.companion_class(owner)?))
+            })
+            .unwrap_or_else(|| kotlin_import_path(path))
     }
 
     /// Whether the receiver of `r` is known to be a value of a type: one
@@ -9308,12 +9322,13 @@ impl KotlinExtensions {
             }
         }
         let mut doubt = false;
-        for (exact, wider, maybe) in found {
+        for (rank, (exact, wider, maybe)) in found.into_iter().enumerate() {
             doubt |= maybe;
             if exact.is_empty() {
                 if !wider.is_empty() {
                     let wider = crate::dispatch::without_kotlin_actuals(graph, wider);
-                    let one = wider.len() == 1 && !doubt;
+                    // Another star import may have one on the type itself.
+                    let one = wider.len() == 1 && !doubt && rank < 2;
                     return Some((wider, one));
                 }
                 continue;
@@ -14528,7 +14543,7 @@ fn try_resolve_ref(
                 graph.callables.get(c).map(|n| n.qualified_name.as_str())
             };
             let paths: Vec<String> =
-                paths.iter().map(|q| kotlin_import_path(q)).collect();
+                paths.iter().map(|q| kotlin_extensions.import_path(q)).collect();
             let imported: Vec<CallableId> = all
                 .iter()
                 .copied()
@@ -14542,7 +14557,7 @@ fn try_resolve_ref(
             let pick = if plain.is_empty() {
                 None
             } else if fit.any_fits(graph, &plain) {
-                (plain.len() < imported.len()).then_some(plain)
+                Some(plain)
             } else {
                 let scoped = |same: bool| -> Vec<CallableId> {
                     all.iter()

@@ -415,7 +415,50 @@ impl KotlinScopes {
                 Named::Outside(_) | Named::Unknown => open = true,
             }
         }
-        self.member_from(start, open, name, fits)
+        // The nearest declaration is one per base here, not of the class: an
+        // interface's abstract member does not hide the class's inherited
+        // one. Two bases that have it leave which one open.
+        let mut found: Option<Reach> = None;
+        for b in start {
+            let at = self.member_from(vec![b], open, name, fits);
+            found = Some(match (found, at) {
+                (None, at) => at,
+                (
+                    Some(Reach::Declares { class, members, .. }),
+                    Reach::Declares {
+                        class: c2,
+                        members: m2,
+                        certain,
+                    },
+                ) => {
+                    let same = class == c2;
+                    let mut all = members;
+                    all.extend(m2.into_iter().filter(|_| !same));
+                    Reach::Declares {
+                        class,
+                        members: all,
+                        certain: certain && same,
+                    }
+                }
+                (Some(Reach::Declares { class, members, certain }), other) => {
+                    Reach::Declares {
+                        class,
+                        members,
+                        certain: certain && other == Reach::Closed,
+                    }
+                }
+                (Some(before), Reach::Declares { class, members, certain }) => {
+                    Reach::Declares {
+                        class,
+                        members,
+                        certain: certain && before == Reach::Closed,
+                    }
+                }
+                (Some(Reach::Open), _) | (_, Reach::Open) => Reach::Open,
+                (_, Reach::Closed) => Reach::Closed,
+            });
+        }
+        found.unwrap_or(if open { Reach::Open } else { Reach::Closed })
     }
 
     fn member_from(
@@ -584,6 +627,11 @@ impl KotlinScopes {
         self.implicit(caller).into_iter().map(|(t, _)| t).collect()
     }
 
+    /// See [`KotlinNames::companion_class`].
+    pub(crate) fn companion_class(&self, path: &str) -> Option<&str> {
+        self.names.companion_class(path)
+    }
+
     /// See [`KotlinNames::takes`].
     pub(crate) fn extension_takes(&self, ext: &CallableNode, ty: &Named) -> Takes {
         self.names.takes(
@@ -597,6 +645,12 @@ impl KotlinScopes {
 }
 
 impl KotlinNames {
+    /// The path of the class whose named companion object `path` is.
+    pub(crate) fn companion_class(&self, path: &str) -> Option<&str> {
+        let (_, class) = self.aliases.get(path)?;
+        self.companions.contains(path).then_some(class.as_str())
+    }
+
     /// How the extension `name` of signature `sig` takes a value of type
     /// `ty`.
     pub(crate) fn takes(

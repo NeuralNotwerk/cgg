@@ -1317,10 +1317,7 @@ impl Types<'_> {
         }
         let id = self.facts[at.file].file;
         let p = self.names.path_of(id, at.around, path)?;
-        self.names
-            .companions
-            .contains(&p)
-            .then(|| self.names.aliases.get(&p).map(|(_, class)| class.clone()))?
+        self.names.companion_class(&p).map(str::to_string)
     }
 
     /// Whether type propagation cannot type the receiver itself: a name

@@ -1050,6 +1050,9 @@ impl<'a> KtWalker<'a, '_> {
             None if matches!(
                 p.node.kind(),
                 "call_expression"
+                    | "parenthesized_expression"
+                    | "as_expression"
+                    | "elvis_expression"
                     | "additive_expression"
                     | "multiplicative_expression"
                     | "range_expression"
@@ -1057,7 +1060,6 @@ impl<'a> KtWalker<'a, '_> {
                     | "indexing_expression"
                     | "postfix_expression"
                     | "prefix_expression"
-                    | "elvis_expression"
                     | "if_expression"
             ) =>
             {
