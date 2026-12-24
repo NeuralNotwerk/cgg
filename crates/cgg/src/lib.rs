@@ -2631,6 +2631,29 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         Vec::new()
     };
 
+    // A module-level call that bound has no caller to draw an edge from, and
+    // is no gap: the run counts it apart (`module_level_calls`). The graph's
+    // own records go once dead code, which roots their targets, has run.
+    let bound_at_module_level = module_level_bindings(&graph, &top_level);
+    for rec in &mut file_records {
+        rec.unresolved_calls
+            .retain(|u| !bound_at_module_level.contains(u));
+    }
+    for u in &graph.unresolved {
+        if !bound_at_module_level.contains(u) {
+            continue;
+        }
+        metrics.module_level_calls += 1;
+        metrics.unresolved_calls -= 1;
+        if let Some(b) = graph
+            .files
+            .get(&u.file)
+            .and_then(|f| metrics.by_language.get_mut(&f.language))
+        {
+            b.unresolved -= 1;
+        }
+    }
+
     // Bucket the unresolved population by the dependency it belongs to,
     // before the records are moved into the event stream.
     let unresolved_modules = group_unresolved_by_module(&file_records, &all_facts);
@@ -2773,6 +2796,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let mut graph = graph;
     graph.settle_synthetic_kinds();
     debug_check_graph(&graph, "after the resolvers");
+    if !dead_mode {
+        graph
+            .unresolved
+            .retain(|u| !bound_at_module_level.contains(u));
+    }
     // `--report-unreferenced` replaces the graph, like `--why-live`.
     // Deliberately *not* part of the dead-code pipeline: it asks a
     // strictly weaker question — "does anything point at this?" — and
@@ -2857,6 +2885,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             // Proof, then audit — the order the pre-split path wrote them.
             transcript.push(Emission::WhyLive(proofs));
             transcript.push(Emission::Audit);
+            graph
+                .unresolved
+                .retain(|u| !bound_at_module_level.contains(u));
             return Ok(RunOutcome {
                 graph,
                 transcript,
@@ -2871,7 +2902,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 jobs,
             });
         }
-        let dc = dead_code_analysis(
+        let mut dc = dead_code_analysis(
             opts,
             &mut graph,
             &dead_file_records,
@@ -2886,6 +2917,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         )
         .context("running dead-code analysis")?;
         dead_code_marked = dc.marked;
+        graph
+            .unresolved
+            .retain(|u| !bound_at_module_level.contains(u));
+        dc.report.summary.unresolved_call_sites = graph.unresolved.len() as u32;
         if let Some(toml) = dc.roots_baseline {
             // Written where `process::exit(0)` used to be: after the
             // `--ignore-attributes` note, before anything else. No
@@ -3630,6 +3665,40 @@ fn add_dispatch_fanout(graph: &mut Graph, all_facts: &[FileFacts], dead_mode: bo
             graph.add_edge(e);
         }
     }
+}
+
+/// The calls outside every callable that a resolver bound, by file, site and
+/// name.
+struct ModuleLevelBindings(HashSet<(FileId, u32, String)>);
+
+impl ModuleLevelBindings {
+    /// Whether `u` records one of them. A value named at module level is no
+    /// call.
+    fn contains(&self, u: &cgg_core::AuditUnresolvedCall) -> bool {
+        u.src.is_none()
+            && !matches!(u.reason, cgg_core::UnresolvedReason::ValueRefNoEnclosing)
+            && !self.0.is_empty()
+            && self
+                .0
+                .contains(&(u.file, u.site_byte, u.name.to_ascii_lowercase()))
+    }
+}
+
+fn module_level_bindings(
+    graph: &Graph,
+    top_level: &[cgg_resolve::factories::TopLevelBinding],
+) -> ModuleLevelBindings {
+    ModuleLevelBindings(
+        top_level
+            .iter()
+            .filter(|b| {
+                b.bound && b.targets.iter().any(|t| graph.callables.contains_key(t))
+            })
+            // One case for all: a language that ignores it links by the
+            // lower-case name and records the written one.
+            .map(|b| (b.file, b.site_byte, b.name.to_ascii_lowercase()))
+            .collect(),
+    )
 }
 
 /// The top-level calls a resolver narrowed to their targets (see

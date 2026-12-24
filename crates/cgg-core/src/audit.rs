@@ -609,6 +609,11 @@ pub struct RunMetrics {
     pub callables: u64,
     pub edges: u64,
     pub unresolved_calls: u64,
+    /// Calls written outside every callable that bound to one of the tree:
+    /// no edge has a caller to start from, and they are not unresolved.
+    /// `--module-scope-calls` turns them into edges.
+    #[serde(default)]
+    pub module_level_calls: u64,
     /// Call sites targeting the language standard library
     /// (`Vec::push`, `clone()`, `format!`, …). Expected; not a gap.
     pub stdlib_calls: u64,
