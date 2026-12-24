@@ -332,6 +332,13 @@ fn an_object_brought_by_a_wildcard_import_is_applied() {
         ],
         &[("C.C", &["Page.apply high"]), ("C.f", &["Page.apply high"])],
     );
+    // An inherited `def` of the name comes first.
+    let base = "package r\ntrait T { def Page(a: Int): Int = a }\n";
+    let kid = "package r\nimport v._\nclass C extends T { def f() = Page(2) }\n";
+    check(
+        &[("v.scala", page), ("t.scala", base), ("r.scala", kid)],
+        &[("C.f", &["T.Page high"])],
+    );
     // A type of the name in the calling package, and two wildcard imports
     // that each bring one, leave the call alone.
     for (extra, imports) in [

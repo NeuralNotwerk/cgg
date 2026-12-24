@@ -575,9 +575,18 @@ pub fn settle_scala_applies(facts: &mut [FileFacts]) {
     if by_name.is_empty() {
         return;
     }
-    // The packages declaring a type of each such name.
+    // The packages declaring a type of each such name, and the names a `def`
+    // has too: inherited, it hides what a wildcard import brings.
     let mut declared: HashSet<(String, String)> = HashSet::new();
+    let mut defs: HashSet<String> = HashSet::new();
     for f in facts.iter().filter(|f| f.language == "scala") {
+        for d in &f.definitions {
+            if d.variant != DefVariant::Constructor
+                && by_name.contains_key(&d.simple_name)
+            {
+                defs.insert(d.simple_name.clone());
+            }
+        }
         for t in f
             .type_spans
             .iter()
@@ -639,9 +648,10 @@ pub fn settle_scala_applies(facts: &mut [FileFacts]) {
                         .iter()
                         .find(|o| here.contains(o.package.as_str()))
                         .or_else(|| {
-                            let own = here.iter().any(|p| {
-                                declared.contains(&(p.to_string(), r.name.clone()))
-                            });
+                            let own = defs.contains(&r.name)
+                                || here.iter().any(|p| {
+                                    declared.contains(&(p.to_string(), r.name.clone()))
+                                });
                             let mut brought = objects.iter().filter(|o| {
                                 !own && wildcards(f, r.site_byte).any(|w| {
                                     o.path
