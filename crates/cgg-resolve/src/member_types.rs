@@ -706,7 +706,9 @@ pub fn extension_members(facts: &[FileFacts]) -> Extensions {
                         .map(|t| last_segment(&t.name).to_string()),
                 ),
                 "java" | "kotlin" => {
-                    scala_types.extend(declared_types(f).map(str::to_string));
+                    let owners = f.definitions.iter().filter_map(owner_of);
+                    let types = declared_types(f).chain(owners);
+                    scala_types.extend(types.map(str::to_string));
                 }
                 _ => {}
             }

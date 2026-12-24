@@ -124,6 +124,14 @@ impl<'a> ScalaWalker<'a> {
         );
     }
 
+    /// `val Red = Value("red")` of an `object … extends Enumeration`: the
+    /// `Value` is that library class's, not one of the tree's.
+    fn enumeration_value(&self, ty: &str) -> bool {
+        let bases = self.bases.last().into_iter().flatten();
+        ty.split(['.', '(']).next() == Some("Value")
+            && bases.map(String::as_str).any(|b| b.ends_with("Enumeration"))
+    }
+
     fn qn(&self, simple: &str) -> String {
         if self.scope.is_empty() {
             simple.to_string()
@@ -351,6 +359,7 @@ impl<'a> ScalaWalker<'a> {
                     if node.child_by_field_name("type").is_none()
                         && let Some(v) = node.child_by_field_name("value")
                         && let Some(ty) = super::field_value_type("scala", v, self.source)
+                        && !self.enumeration_value(&ty)
                     {
                         self.value_fields
                             .push((self.scope.join("::"), name.clone(), ty));

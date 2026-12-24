@@ -94,12 +94,19 @@ struct ScalaExtension {
     id: CallableId,
     file: FileId,
     of: ExtensionOf,
+    /// By an `implicit def`: the class it makes may declare what the
+    /// converted type has itself.
+    converted: bool,
 }
 
 impl ScalaExtension {
     fn new(c: &cgg_core::graph::CallableNode, of: ExtensionOf) -> Self {
-        let (id, file) = (c.id, c.file);
-        Self { id, file, of }
+        Self {
+            id: c.id,
+            file: c.file,
+            of,
+            converted: false,
+        }
     }
 }
 
@@ -1203,7 +1210,7 @@ impl<'a> LibIndex<'a> {
             .map(|(file, v)| ((file, v.site_byte), v.detail.as_str()))
             .collect();
         // Implicit classes, by type, with the type their value has.
-        let mut implicit: Vec<(usize, FileId, ExtensionOf)> = Vec::new();
+        let mut implicit: Vec<(usize, FileId, ExtensionOf, bool)> = Vec::new();
         for c in ids {
             if let Some(header) = clauses.get(&(c.file, c.start_byte)) {
                 let of = extension_of(header);
@@ -1231,7 +1238,7 @@ impl<'a> LibIndex<'a> {
                     && mods.split_whitespace().any(|w| w == "implicit")
                     && let Some(at) = header.find(['[', '('])
                 {
-                    implicit.push((i, c.file, extension_of(&header[at..])));
+                    implicit.push((i, c.file, extension_of(&header[at..]), false));
                 }
                 self.scala_members
                     .entry(i)
@@ -1253,10 +1260,10 @@ impl<'a> LibIndex<'a> {
                 .into_iter()
                 .flat_map(|(types, _)| types)
             {
-                implicit.push((t, f.file, of.clone()));
+                implicit.push((t, f.file, of.clone(), true));
             }
         }
-        for (i, file, of) in implicit {
+        for (i, file, of, converted) in implicit {
             for (name, ids) in self.scala_members.get(&i).into_iter().flatten() {
                 let exts = ids.iter().filter_map(|id| graph.callables.get(id));
                 let exts = exts
@@ -1265,6 +1272,7 @@ impl<'a> LibIndex<'a> {
                         id: c.id,
                         file,
                         of: of.clone(),
+                        converted,
                     });
                 self.scala_extensions.entry(name).or_default().extend(exts);
             }
@@ -1280,6 +1288,10 @@ impl<'a> LibIndex<'a> {
         file: FileId,
         r: &RefRecord,
     ) -> Option<ScalaReceiver> {
+        // What every value has is no extension's.
+        if cgg_core::stdlib::is_receiver_object_method("scala", &r.name) {
+            return None;
+        }
         let exts = self.scala_extensions.get(r.name.as_str())?;
         let rh = r.receiver_hint.trim();
         let ty = scala_type_name(rh);
@@ -1352,6 +1364,15 @@ impl<'a> LibIndex<'a> {
                 }
                 None => (names.contains(simple), false),
             };
+            // `Seq` has a `length` of its own, whatever a class its values
+            // convert to declares.
+            let own = e.converted
+                && theirs.is_none()
+                && cgg_core::stdlib::stdlib_names("scala")
+                    .is_some_and(|n| n.contains(r.name.as_str()));
+            if own {
+                continue;
+            }
             if applies {
                 out.taken.push(e.id);
             } else if known
