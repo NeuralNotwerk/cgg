@@ -309,6 +309,10 @@ pub(crate) fn record_class_annotations(
 /// through a class with no members (`class EmptyBase: XCTestCase {}`).
 pub const CLASS_BASES_KIND: &str = "class-bases";
 
+/// The [`cgg_core::facts::ViewRef`] kind naming the JVM class of a Kotlin
+/// file with `@file:JvmName`.
+pub const KOTLIN_FILE_CLASS_KIND: &str = "kotlin-file-class";
+
 /// Records a [`CLASS_BASES_KIND`] view ref for the class `name` declared
 /// at `node`.
 pub(crate) fn record_class_bases(

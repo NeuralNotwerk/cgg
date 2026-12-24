@@ -57,6 +57,7 @@ impl LanguagePlugin for KotlinPlugin {
             initializer_calls: false,
         };
         w.walk(tree.root_node());
+        w.record_file_class(tree.root_node());
         // A data class's `copy`/`componentN`/… : call targets the source
         // never writes.
         super::generated::kotlin(tree.root_node(), source, &mut facts);
@@ -398,6 +399,40 @@ impl<'a> KtWalker<'a, '_> {
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    /// The class `@file:JvmName("Server")` (alone or in a list,
+    /// `@file:[JvmName("Server") JvmMultifileClass]`) gives the file's
+    /// top-level functions.
+    fn record_file_class(&mut self, root: Node) {
+        let mut c = root.walk();
+        for a in root
+            .children(&mut c)
+            .take_while(|n| !n.kind().ends_with("_declaration"))
+            .filter(|n| n.kind() == "file_annotation")
+        {
+            let name = self.text(a).split_once("JvmName").and_then(|(_, rest)| {
+                let args = rest.trim_start().strip_prefix('(')?;
+                let args = args.trim_start();
+                let value = match args.strip_prefix("name") {
+                    Some(v) => v.trim_start().strip_prefix('=')?.trim_start(),
+                    None => args,
+                };
+                value.strip_prefix('"')?.split_once('"').map(|(n, _)| n)
+            });
+            let Some(name) = name.filter(|n| !n.is_empty() && !n.contains('$')) else {
+                continue;
+            };
+            let name = name.to_string();
+            self.facts.view_refs.push(cgg_core::facts::ViewRef {
+                kind: super::KOTLIN_FILE_CLASS_KIND.into(),
+                name,
+                site_line: a.start_position().row as u32 + 1,
+                site_byte: a.start_byte() as u32,
+                detail: String::new(),
+            });
+            return;
+        }
     }
 
     /// Every class and object with its supertypes, including one with no

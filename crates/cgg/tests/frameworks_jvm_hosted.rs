@@ -345,4 +345,25 @@ fn ktor_calls_the_modules_its_configuration_lists() {
         ("App.kt", app),
     ]);
     assert!(entries(t.path()).is_empty());
+    // `@file:JvmName` replaces the class name the file gives.
+    for (head, named) in [
+        ("@file:JvmName(\"Server\")\n", "a.Server.main"),
+        (
+            "@file:Suppress(\"x\")\n@file:[JvmName(name = \"Server\") JvmMultifileClass]\n",
+            "a.Server.main",
+        ),
+        ("@file:JvmName(\"Server\")\n", "a.AppKt.main"),
+    ] {
+        let conf = format!("ktor.application.modules = [{named}]");
+        let t = tree(&[
+            ("application.conf", conf.as_str()),
+            ("App.kt", &format!("{head}{app}")),
+        ]);
+        let want = if named.contains("Server") {
+            set(&["<framework-entry>::lifecycle::ktor::a.main -> a.main"])
+        } else {
+            set(&[])
+        };
+        assert_eq!(entries(t.path()), want, "{head}{named}");
+    }
 }

@@ -274,11 +274,20 @@ fn kotlin_file_class(path: &Path) -> String {
 /// the file in the tree.
 pub(super) fn config_entries(
     graph: &Graph,
+    facts: &[FileFacts],
     files: &[NamedEntries],
 ) -> Vec<FrameworkEntry> {
     if files.is_empty() {
         return Vec::new();
     }
+    // `@file:JvmName("Server")`: the file's class has that name only.
+    let named_classes: &HashMap<FileId, &str> = &facts
+        .iter()
+        .filter(|f| f.language == "kotlin")
+        .flat_map(|f| f.view_refs.iter().map(move |v| (f.file, v)))
+        .filter(|(_, v)| v.kind == cgg_lang::plugins::KOTLIN_FILE_CLASS_KIND)
+        .map(|(file, v)| (file, v.name.as_str()))
+        .collect();
     // What each callable may be named as.
     let mut providers: BTreeMap<String, Vec<CallableId>> = BTreeMap::new();
     let mut functions: BTreeMap<String, Vec<CallableId>> = BTreeMap::new();
@@ -326,7 +335,10 @@ pub(super) fn config_entries(
                                 .callables
                                 .get(*id)
                                 .and_then(|n| graph.files.get(&n.file))
-                                .is_some_and(|f| kotlin_file_class(&f.path) == class)
+                                .is_some_and(|f| match named_classes.get(&f.id) {
+                                    Some(name) => *name == class,
+                                    None => kotlin_file_class(&f.path) == class,
+                                })
                         })
                     });
                     from_file
