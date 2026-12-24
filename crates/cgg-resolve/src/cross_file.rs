@@ -5038,6 +5038,18 @@ pub fn resolve(
                             Some(cids)
                         }
                     });
+                // Scala: never an extension for a type the receiver's is
+                // no kind of.
+                let resolved = resolved.and_then(|mut cids| {
+                    if lang == "scala"
+                        && !r.weak_receiver_type
+                        && !heads.locals.shadows_receiver_head(r)
+                        && let Some(on) = libix.scala_extensions_for(facts.file, r)
+                    {
+                        cids.retain(|c| !on.refused.contains(c));
+                    }
+                    (!cids.is_empty()).then_some(cids)
+                });
                 // JVM: a member of a class another language declares is no
                 // same-language class's of its name (`jvm_calls` binds it).
                 let resolved = match (&jvm_scope, resolved) {
@@ -14649,6 +14661,17 @@ fn try_resolve_ref(
     // Scala: `Util.f()` through `import p.Util` is `p.Util`'s `f` — Scala
     // qualified names carry no package, so the by-name and owner lookups
     // below cannot tell it from a same-named `q.Util`.
+    if lang == "scala"
+        && !r.receiver_hint.is_empty()
+        && !heads.locals.shadows_receiver_head(r)
+        && let Some(on) = libix.scala_extensions_for(caller_file, r)
+        && !on.taken.is_empty()
+    {
+        // `d.show()` with `d: Db`, by an extension for `Db`: the type
+        // declares no `show` itself. Whether the extension is imported is
+        // not read.
+        return Some(on.taken);
+    }
     if lang == "scala"
         && !r.receiver_hint.is_empty()
         && !heads.locals.shadows_receiver_head(r)

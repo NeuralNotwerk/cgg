@@ -292,10 +292,12 @@ impl<'a> ReturnTypeIndex<'a> {
     }
 
     /// Whether `member`, which an extension of the tree declares, is no
-    /// member of `ty`: a lookup by the type would miss the extension's.
+    /// member of `ty`: a lookup by the type would miss the extension's
+    /// (Scala's looks there: `LibIndex::scala_extensions_for`).
     fn only_an_extensions(&self, language: &str, ty: &str, member: &str) -> bool {
-        self.extension_members
-            .contains(&(language.to_string(), member.to_string()))
+        language != "scala"
+            && self.extension_members
+                .contains(&(language.to_string(), member.to_string()))
             && !self.field_type_known(language, ty, member)
     }
 

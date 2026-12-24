@@ -263,16 +263,23 @@ impl<'a> ScalaWalker<'a> {
                     .child_by_field_name("name")
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
-                if std::iter::successors(node.parent(), |p| p.parent())
+                if let Some(ext) = std::iter::successors(node.parent(), |p| p.parent())
                     .take(2)
-                    .any(|p| p.kind() == "extension_definition")
+                    .find(|p| p.kind() == "extension_definition")
                 {
+                    // `[T](x: T)`: whose member it is, for `LibIndex`.
+                    let mut c = ext.walk();
+                    let header: String = ext
+                        .children(&mut c)
+                        .filter(|n| matches!(n.kind(), "type_parameters" | "parameters"))
+                        .map(|n| self.text(n))
+                        .collect();
                     self.facts.view_refs.push(cgg_core::ViewRef {
                         kind: EXTENSION_METHOD_KIND.into(),
                         name: name.clone(),
                         site_line: node.start_position().row as u32 + 1,
                         site_byte: node.start_byte() as u32,
-                        detail: String::new(),
+                        detail: header,
                     });
                 }
                 // `def this(…) = …`: an auxiliary constructor, named after
