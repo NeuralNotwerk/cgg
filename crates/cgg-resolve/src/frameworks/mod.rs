@@ -1890,8 +1890,8 @@ fn prefix_keys(path: &str) -> impl Iterator<Item = &str> {
     )
 }
 
-/// The paths a Rust file writes in attributes and calls, less those
-/// through a module it declares itself (`mod rocket;`).
+/// The paths a Rust file writes in attributes and calls and the crates it
+/// names with `extern crate`, less those through a module it declares itself (`mod rocket;`).
 fn rust_paths<'a>(
     f: &'a FileFacts,
     attributes: Option<&Vec<&'a str>>,
@@ -1909,6 +1909,7 @@ fn rust_paths<'a>(
             paths.insert(r.name.as_str());
         }
     }
+    paths.extend(f.rust_extern_crates.iter().map(String::as_str));
     let own: HashSet<&str> = f
         .imports
         .iter()

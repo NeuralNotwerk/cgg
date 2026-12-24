@@ -4602,7 +4602,17 @@ pub fn resolve(
                                 .find(|i| i.alias == q && !i.path.is_empty())
                                 .map(|i| seg(i.path.trim_matches('"')))
                                 .unwrap_or_else(|| seg(q));
-                            cands
+                            // Rust: `Self::m`, and a type's name without
+                            // its parameters.
+                            let rust = lang == "rust";
+                            let owner = match graph.callables.get(&src) {
+                                Some(c) if rust && owner == "Self" => {
+                                    owner_from_qn(&c.qualified_name)
+                                        .map_or(owner, str::to_string)
+                                }
+                                _ => owner,
+                            };
+                            let mut of_owner: Vec<CallableId> = cands
                                 .iter()
                                 .copied()
                                 .filter(|id| {
@@ -4615,9 +4625,30 @@ pub fn resolve(
                                             .is_some_and(|h| {
                                                 !h.is_empty() && seg(h) == owner
                                             })
+                                            || rust
+                                                && owner_from_qn(&c.qualified_name)
+                                                    == Some(owner.as_str())
                                     })
                                 })
-                                .collect()
+                                .collect();
+                            // Two crates' `util::settle`: the whole path.
+                            if rust && of_owner.len() > 1 {
+                                let path = q.trim_start_matches("crate::");
+                                let path = format!("{path}::{}", r.name);
+                                let whole = |id: &CallableId| {
+                                    graph.callables.get(id).is_some_and(|c| {
+                                        c.qualified_name
+                                            .strip_suffix(path.as_str())
+                                            .is_some_and(|h| {
+                                                h.is_empty() || h.ends_with("::")
+                                            })
+                                    })
+                                };
+                                if of_owner.iter().any(whole) {
+                                    of_owner.retain(whole);
+                                }
+                            }
+                            of_owner
                         }
                         _ => Vec::new(),
                     };

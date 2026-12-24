@@ -1759,6 +1759,11 @@ pub struct FileFacts {
     /// another crate's path. In-memory only.
     #[serde(skip)]
     pub rust_outside_receivers: Vec<OutsideReceiver>,
+
+    /// The crates a Rust file names with `extern crate x;`: evidence of
+    /// the framework, as a `use` is. No name of the file leads through it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rust_extern_crates: Vec<String>,
     /// Rust: the byte spans of the file's `trait` bodies, so a member is
     /// known to be declared by a trait whatever variant it was recorded
     /// as (an `async fn` default method is `AsyncFunction`).
@@ -2980,6 +2985,7 @@ impl FileFacts {
             star_imports: Vec::new(),
             rust_declared_receivers: Vec::new(),
             rust_outside_receivers: Vec::new(),
+            rust_extern_crates: Vec::new(),
             rust_trait_spans: Vec::new(),
             c_macro_directives: Vec::new(),
             c_macro_body_refs: Vec::new(),

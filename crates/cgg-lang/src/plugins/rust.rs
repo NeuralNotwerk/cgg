@@ -1685,6 +1685,17 @@ impl<'a> Walker<'a> {
                 return;
             }
 
+            // `extern crate rocket;`
+            "extern_crate_declaration" => {
+                if let Some(name) = node.child_by_field_name("name") {
+                    let name = self.text(name).to_string();
+                    if name != "self" {
+                        self.facts.rust_extern_crates.push(name);
+                    }
+                }
+                return;
+            }
+
             // `use a::b::c;`, `use a::b::c as d;`
             "use_declaration" => {
                 self.record_use(node);
@@ -4391,7 +4402,11 @@ impl<'a> Walker<'a> {
             }
             // The simple name is the last path segment; the resolver
             // matches it against callable definitions by name.
-            let simple = ident.rsplit("::").next().unwrap_or(ident).to_string();
+            // The path before it tells apart the ones that share the name.
+            let (module, simple) = match ident.rsplit_once("::") {
+                Some((m, s)) => (Some(m.trim().to_string()), s.trim().to_string()),
+                None => (None, ident.to_string()),
+            };
             // Carry the registration context on the record itself
             // rather than emitting a second, richer copy: the two would
             // share a (name, site_byte) and whichever arrived first
@@ -4424,7 +4439,7 @@ impl<'a> Walker<'a> {
                 route: route.clone(),
                 kwargs: Vec::new(),
                 retyped_receiver: false,
-                receiver_module: None,
+                receiver_module: module,
                 name_arg: super::registrar::name_arg_of(call, self.source),
                 slot: String::new(),
             });
