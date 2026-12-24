@@ -133,7 +133,7 @@ Supported shapes:
 
 Not supported:
 
-- **Cascades** `p..run()..shout()` and `k?..run()` are not recorded at all. `cascade_section` is not a `call_expression`. Fixtures f1 L71 and f5 L13-14: no edge, no audit record.
+- **Cascades** `p..run()..shout()` and `k?..run()` are calls on the cascade's target (`dart.rs::record_cascade_call`).
 - **`new K.make()` / `const K()` as calls**: `new_expression` and `const_object_expression` are not `call_expression`. f5 L10-11: no record. They are read only as a receiver shape.
 - **Call operator** `typed()` where `typed` is an object with `call()`. It is recorded as a bare call `typed`, which goes external (`dart:core`). `call_operator_names` has no Dart entry (cross_file.rs:438). f1 L69 is external; `Square::call` stayed unreferenced.
 - **Operator invocation** `a + b` is not a call site (f1 L70). `Square::operator+` has no inbound edge.
@@ -384,7 +384,7 @@ Mermaid marks a medium edge with a leading `?` (f3: `N13 -->|?2x| N2`, `N13 -->|
 - **`bin/` is skipped by default** (`BUILTIN_DENY_DIRS`, cgg-walk/src/lib.rs:52); every Dart CLI entry point is invisible unless the run passes `--allow-dir bin` (0.13.0; f2).
 - **No constructor callables for bodiless constructors** (f1, f3; re-checked on 0.13.3). A body constructor does bind cross-file now (§03).
 - **A local built by a named constructor that has a body** (`Alp.named()`) and loop variables fan out by name at medium.
-- **Cascades (`..m()`), `new`/`const` constructions, operators, call-operator objects and getters/setters are not call sites** (f1, f5).
+- **`new`/`const` constructions, operators, call-operator objects and getters/setters are not call sites** (f1, f5).
 - **No registrar verbs**: tear-offs are value references since WS26, but test closures and shelf routes are still not enumerated (registrar arguments are a 0.14.0 known gap).
 - **Enum, extension and extension-type members have no owner**; top-level getters/setters and abstract getters are not callables (f1, f3).
 - **No plain Flutter/Flame lifecycle roots** exist (GetX and Riverpod subclasses are rooted by their rules since 0.14.0), and Dart findings are capped at medium (§12). `@override` is recorded since WS20, so overrides of external bases carry `implements-external-contract`.
@@ -397,7 +397,7 @@ Mermaid marks a medium edge with a leading `?` (f3: `N13 -->|?2x| N2`, `N13 -->|
 |---|---|---|
 | 01 Detection & parsing | partial | `.dart` only, Dart 3 syntax parses; `bin/` dir is deny-listed, `.dart_tool/` is not |
 | 02 Callables extracted | partial | methods/getters/operators/body-ctors ok; bodiless ctors, enum/extension owners, top-level accessors, local fns missing |
-| 03 Call-site forms | partial | bare/member/`?.`/`!`/generic/static ok; tear-offs as value refs, member aliases, getters under `--property-edges`; cascades, `new`/`const`, operators, call operator missing |
+| 03 Call-site forms | partial | bare/member/`?.`/`!`/generic/static ok; tear-offs as value refs, member aliases, getters under `--property-edges`; cascades ok; `new`/`const`, operators, call operator missing |
 | 04 Imports & module resolution | full | library scope with parts, exports, show/hide, prefixes, `package:` via pubspec; minor external-label quirk |
 | 05 Type inference & receiver typing | partial | params, casts, constructions, closure params, bare-call result locals, field typing (0.15.1); loop variables and named constructors with a body untyped |
 | 06 Inheritance, dispatch & overloading | partial | bases incl. mixins and `on` clauses, super, inherited bare calls, INHERITANCE_LANGS (file/import-resolved bases since 0.16.1); no extension-method index |
@@ -410,4 +410,4 @@ Mermaid marks a medium edge with a leading `?` (f3: `N13 -->|?2x| N2`, `N13 -->|
 | 13 Builtins & stdlib tables | partial | dart.txt 394 names, Function callback, TOP_TYPES; no wrapper tables |
 | 14 Confidence & certainty | partial | high via libscope/params/casts/typed fields; local receivers stuck at medium |
 | 15 Dynamic use & reflection | none | no dynuse, mirrors or noSuchMethod handling |
-| 16 Known gaps & limitations | n/a | see list: bin/ skip, ctors, cascades |
+| 16 Known gaps & limitations | n/a | see list: bin/ skip, ctors |

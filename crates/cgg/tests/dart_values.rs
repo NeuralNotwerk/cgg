@@ -283,6 +283,105 @@ fn a_call_in_an_arrow_closure_is_made_on_its_last_operand() {
     c.check("assigned", &["Log.save high"]);
 }
 
+const TREE: &str = "class Log { void w() {} void put() {} Log on() => this; }\n\
+    class Acc { final Log log = Log(); int x = 0; void put() {} void close() {}\n\
+      void take(o) {} static Future<Acc> open() async => Acc(); }\n\
+    class Zz { void put() {} void close() {} void w() {} }\n\
+    class Base { void ini() {} }\n\
+    class Foo extends Base { void init() {} Foo.of(int n); }\n\
+    int f() => 1;\n";
+
+#[test]
+fn a_cascade_section_is_called_on_the_target() {
+    let c = Calls::of(&[
+        ("tree.dart", TREE),
+        (
+            "a.dart",
+            "import 'tree.dart';\n\
+             void plain(Acc a) { a..put()..close(); }\n\
+             void nullable(Acc? a) { a?..put(); }\n\
+             void built() { final x = Foo()..init()..ini(); x.init(); }\n\
+             void named() { final x = Foo.of(1)..init(); x.ini(); }\n\
+             void member(Acc a) { a..log.w()..log.on().put(); }\n\
+             void chain(Acc a) { a.log..w()..put(); }\n\
+             void nested(Acc a, Log l) { a..take(l..w()); }\n\
+             void assign(Acc a) { a..x = f()..put(); }\n\
+             void arrow(Acc a) { run(() => a.log..put()); }\n\
+             void own(Acc a) { run((a) => a.log..put()); }\n\
+             void waited() async { final x = await Acc.open()..put(); x.close(); }\n\
+             void paren() { (Foo.of(1)..init()).ini(); }\n\
+             void untyped(a) { a..close(); }\n\
+             void outside(StringBuffer s) { s..put()..close(); }\n\
+             void index(Acc a) { a..[0] = f(); }\n",
+        ),
+    ]);
+    c.check("plain", &["Acc.close high", "Acc.put high"]);
+    c.check("nullable", &["Acc.put high"]);
+    c.check(
+        "built",
+        &["Base.ini high", "Foo.init high", "Foo.init high"],
+    );
+    c.check("named", &["Base.ini high", "Foo.init high", "Foo.of high"]);
+    c.check("member", &["Log.on high", "Log.put high", "Log.w high"]);
+    c.check("chain", &["Log.put high", "Log.w high"]);
+    c.check("nested", &["Acc.take high", "Log.w high"]);
+    c.check("assign", &["Acc.put high", "f high"]);
+    c.check("arrow", &["Log.put high"]);
+    // The closure's own `a`.
+    let any = &["Acc.put medium", "Log.put medium", "Zz.put medium"];
+    c.check("own", any);
+    c.check("waited", &["Acc.close high", "Acc.open high"]);
+    c.check("paren", &["Base.ini high", "Foo.init high", "Foo.of high"]);
+    c.check("untyped", &["Acc.close medium", "Zz.close medium"]);
+    c.check("outside", &[]);
+    c.check("index", &["f high"]);
+}
+
+#[test]
+fn a_literal_reaches_the_extensions_of_its_type() {
+    let c = Calls::of(&[
+        (
+            "ext.dart",
+            "extension on String { void t() {} void s() {} }\n\
+             extension on int { void i() {} }\n\
+             extension on num { void n() {} }\n\
+             extension on List<int> { void l() {} }\n\
+             extension G<T> on Iterable<T> { void it() {} }\n\
+             extension H<T> on T { void any() {} }\n\
+             extension on Object? { void ob() {} }\n\
+             extension on Map<String, int> { void m() {} }\n\
+             extension on Widget { void t() {} void w() {} }\n\
+             enum En { a; void t() {} }\n\
+             class List { void t() {} void own() {} }\n",
+        ),
+        (
+            "a.dart",
+            "import 'ext.dart';\n\
+             void string() { 'a'.t(); ('a' 'b$c').s(); r'x'.any(); \"\".ob(); }\n\
+             void number() { 1.n(); 0xF.i(); 1.5.n(); 1.5.i(); true.any(); }\n\
+             void list() { [1].l(); <int>[].it(); }\n\
+             void braces() { {'a': 2}.m(); {}.m(); {1}.it(); {1}.m(); <int>{}.it(); }\n\
+             void cascade() { 'a'..t()..s(); }\n\
+             void other() { 'a'.w(); 1.t(); const [].own(); [].t(); {...x}.m(); }\n",
+        ),
+    ]);
+    c.check(
+        "string",
+        &["any medium", "ob medium", "s medium", "t medium"],
+    );
+    c.check(
+        "number",
+        &["any medium", "i medium", "n medium", "n medium"],
+    );
+    c.check("list", &["it medium", "l medium"]);
+    c.check(
+        "braces",
+        &["it medium", "it medium", "m medium", "m medium"],
+    );
+    c.check("cascade", &["s medium", "t medium"]);
+    c.check("other", &[]);
+}
+
 #[test]
 fn an_entry_point_pragma_is_a_dead_code_root() {
     let tmp = TempDir::new().unwrap();

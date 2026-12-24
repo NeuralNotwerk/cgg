@@ -43,6 +43,7 @@ impl LanguagePlugin for DartPlugin {
             facts: &mut facts,
             scope: Vec::new(),
             bases: Vec::new(),
+            extension_on: None,
         };
         w.walk(tree.root_node());
         // The package this file belongs to (`pubspec.yaml` `name:`), and
@@ -73,6 +74,8 @@ struct DartWalker<'a> {
     scope: Vec<String>,
     /// Supertypes of the enclosing class, innermost last.
     bases: Vec<Vec<String>>,
+    /// The type the `extension` around the node is on.
+    extension_on: Option<String>,
 }
 
 impl<'a> DartWalker<'a> {
@@ -314,6 +317,11 @@ impl<'a> DartWalker<'a> {
                     .unwrap_or_default();
                 if !name.is_empty() {
                     self.record_def(&name, node, DefVariant::InherentMethod);
+                    if let Some(on) = &self.extension_on {
+                        self.facts
+                            .extension_targets
+                            .push((node.start_byte() as u32, on.clone()));
+                    }
                 }
                 self.walk_children(node);
                 return;
@@ -347,6 +355,18 @@ impl<'a> DartWalker<'a> {
                         self.record_def(&name, node, variant);
                     }
                 }
+                self.walk_children(node);
+                return;
+            }
+            "extension_declaration" => {
+                let around = self.extension_on.take();
+                self.extension_on = self.extension_target(node);
+                self.walk_children(node);
+                self.extension_on = around;
+                return;
+            }
+            "cascade_call_expression" => {
+                self.record_cascade_call(node);
                 self.walk_children(node);
                 return;
             }
@@ -1026,6 +1046,108 @@ impl<'a> DartWalker<'a> {
         });
     }
 
+    /// The name of the type `extension … on T` extends: `*` where `T` is
+    /// one of its own type parameters.
+    fn extension_target(&self, node: Node) -> Option<String> {
+        let mut c = node.walk();
+        let on = node.named_children(&mut c).find(|k| k.kind() == "type")?;
+        let on = self.text(on).split(['<', '?']).next()?.trim();
+        let mut c = node.walk();
+        let own = node
+            .named_children(&mut c)
+            .filter(|k| k.kind() == "type_parameters")
+            .flat_map(|k| {
+                (0..k.named_child_count() as u32).filter_map(move |i| k.named_child(i))
+            })
+            .filter_map(|p| p.named_child(0))
+            .any(|p| self.text(p) == on);
+        let on = on.rsplit('.').next().unwrap_or(on);
+        Some(if own { "*" } else { on }.to_string())
+    }
+
+    /// `..b()` of `a..b()`, `..c.d()`: a call made on the cascade's target,
+    /// or on what the section reads off it.
+    fn record_cascade_call(&mut self, node: Node) {
+        let Some(target) = crate::receiver::dart_cascade_target(node) else {
+            return;
+        };
+        let (name, object) = match node.child_by_field_name("property") {
+            Some(name) => (name, None),
+            None => {
+                let Some(f) = node.child_by_field_name("function").filter(|f| {
+                    matches!(
+                        f.kind(),
+                        "cascade_member_expression"
+                            | "cascade_null_aware_member_expression"
+                    )
+                }) else {
+                    return;
+                };
+                let Some(name) = f.child_by_field_name("property") else {
+                    return;
+                };
+                (name, f.child_by_field_name("object"))
+            }
+        };
+        let name = self.text(name).to_string();
+        let base = crate::receiver::dart_chain(target, self.source);
+        // `(x) => x.a()..b()` is read as `((x) => x).a()..b()`: the call is
+        // made inside the closure.
+        let mut head = target;
+        while head.kind() != "function_expression"
+            && let Some(first) = head.child(0)
+        {
+            head = first;
+        }
+        let in_closure = head.kind() == "function_expression";
+        let mut chain = base.as_deref().and_then(|base| match object {
+            Some(o) => crate::receiver::dart_cascade_chain(o, base, self.source),
+            None => Some(base.to_string()),
+        });
+        let core = crate::receiver::dart_literal_type(target);
+        let built = crate::receiver::peel("dart", target, self.source)
+            .type_name()
+            .or_else(|| {
+                let ty = base.as_deref()?.strip_suffix("()")?;
+                let plain = crate::receiver::dart_type_name(ty) && !ty.contains('.');
+                plain.then(|| ty.to_string())
+            });
+        let mut typed_receiver = false;
+        let receiver = match (object, core, built, &chain) {
+            (None, Some(core), ..) => {
+                typed_receiver = true;
+                format!("{}{core}", cgg_core::facts::DART_CORE)
+            }
+            (None, None, Some(ty), _) => {
+                typed_receiver = true;
+                ty
+            }
+            // `(await p.open())..run()` is made on what `p.open()` gives.
+            (_, _, _, Some(c)) if in_closure || !c.contains('.') => c.clone(),
+            (None, ..) => {
+                let p = crate::receiver::peel("dart", target, self.source);
+                self.text(p.node).to_string()
+            }
+            (Some(o), ..) => format!("{}.{}", self.text(target), self.text(o)),
+        };
+        let site = if in_closure { target } else { node };
+        let site_byte = site.start_byte() as u32;
+        chain = chain.filter(|c| !typed_receiver && c.contains(['.', '(']));
+        if let Some(chain) = chain {
+            self.facts
+                .receiver_chains
+                .push((site_byte, receiver.len() as u32, chain));
+        }
+        self.facts.references.push(RefRecord {
+            name,
+            receiver_hint: receiver,
+            site_line: (node.start_position().row as u32) + 1,
+            site_byte,
+            typed_receiver,
+            ..Default::default()
+        });
+    }
+
     fn record_call(&mut self, node: Node) {
         // call_expression layout:
         //   call_expression -> [identifier | member_expression] arguments
@@ -1087,6 +1209,12 @@ impl<'a> DartWalker<'a> {
                 // (`crate::receiver`).
                 let mut receiver = recv_node
                     .map(|n| {
+                        // `'key'.t()`: a member of the core type, or of an
+                        // extension on it.
+                        if let Some(core) = crate::receiver::dart_literal_type(n) {
+                            typed_receiver = true;
+                            return format!("{}{core}", cgg_core::facts::DART_CORE);
+                        }
                         let p = crate::receiver::peel("dart", n, self.source);
                         match p.type_name() {
                             Some(t) => {
