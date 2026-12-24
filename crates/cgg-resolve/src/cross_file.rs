@@ -16038,9 +16038,12 @@ fn try_resolve_ref(
                 // whole, which the bare `Vec` misses; without it the trait
                 // answers with its own declaration. `Option::from(x)` is
                 // one of the standard library's many before it is the
-                // tree's.
+                // tree's, and a standard type's own method comes first.
                 if lang == "rust"
-                    && !(r.path_receiver && STD_CORE_TYPES.contains(&owner_rh))
+                    && !(STD_CORE_TYPES.contains(&owner_rh)
+                        && (r.path_receiver
+                            || cgg_core::stdlib::stdlib_names(lang)
+                                .is_some_and(|std| std.contains(r.name.as_str()))))
                     && !by_owner_method.contains_key(&(
                         lang.to_string(),
                         owner_rh.to_string(),
@@ -21638,6 +21641,7 @@ mod tests {
                 receiver_hint: "".into(),
                 site_line: 5,
                 site_byte: 60,
+                macro_call: true,
                 ..Default::default()
             }],
             // An unrelated import so step-1d's `has_imports` gate is open.
