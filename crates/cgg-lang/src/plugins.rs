@@ -71,6 +71,7 @@ pub mod rust;
 mod rust_macro;
 mod rust_outside;
 pub mod scala;
+mod scala_types;
 pub mod smithy;
 pub mod solidity;
 pub mod sql;

@@ -1,6 +1,7 @@
 //! Scala plugin — callable extraction.
 
 use crate::LanguagePlugin;
+use super::scala_types::TypeBody;
 use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
 use std::path::Path;
 use tree_sitter::{Node, Tree};
@@ -62,8 +63,15 @@ impl LanguagePlugin for ScalaPlugin {
             scope: Vec::new(),
             package: String::new(),
             value_fields: Vec::new(),
+            bodies: if tree.root_node().has_error() {
+                super::scala_types::type_bodies(source)
+            } else {
+                Vec::new()
+            },
+            recovered: Vec::new(),
         };
         w.walk(tree.root_node());
+        w.record_recovered_fields();
         // A case class's `copy`/`apply`/…: call targets the source never
         // writes.
         super::generated::scala(tree.root_node(), source, &mut facts);
@@ -101,6 +109,12 @@ struct ScalaWalker<'a> {
     /// Members with no written type and what their value makes them: class
     /// path, name, type (`super::field_value_type`).
     value_fields: Vec<(String, String, String)>,
+    /// In a file whose tree has errors, its types as the text delimits
+    /// them ([`super::scala_types`]).
+    bodies: Vec<TypeBody>,
+    /// The types of `bodies` the tree broke apart, by index, with their
+    /// path (`A::B`).
+    recovered: Vec<(usize, String)>,
 }
 
 impl<'a> ScalaWalker<'a> {
@@ -114,11 +128,95 @@ impl<'a> ScalaWalker<'a> {
     /// the member where no local or parameter of the name is in scope.
     fn record_member_fields(&mut self, node: Node, first_def: usize, first_field: usize) {
         let owner = self.scope.join("::");
+        // A header the tree cut off from its body: with the recovered type.
+        if self.recovered.iter().any(|(_, path)| *path == owner) {
+            return;
+        }
         let header_end = node
             .child_by_field_name("body")
             .map_or(node.end_byte(), |b| b.start_byte());
-        let header = std::str::from_utf8(&self.source[node.start_byte()..header_end])
-            .unwrap_or("");
+        self.record_fields_of(&owner, node.start_byte(), header_end, first_def, first_field);
+    }
+
+    fn record_recovered_fields(&mut self) {
+        for (at, owner) in std::mem::take(&mut self.recovered) {
+            let (start, open) = (self.bodies[at].start, self.bodies[at].open);
+            self.record_fields_of(&owner, start, open, 0, 0);
+        }
+    }
+
+    /// The types around `node` its place in the tree does not show, where
+    /// the tree broke them apart: entered as [`Self::walk`] enters a type.
+    /// Returns how many, for the caller to leave.
+    fn enter_recovered(&mut self, node: Node) -> usize {
+        let at = node.start_byte();
+        let around: Vec<usize> = (0..self.bodies.len())
+            .filter(|&i| self.bodies[i].start < at && at < self.bodies[i].end)
+            .collect();
+        let known = self.scope.len();
+        if around.len() <= known
+            || !around
+                .iter()
+                .zip(&self.scope)
+                .all(|(&i, s)| self.bodies[i].name == *s)
+        {
+            return 0;
+        }
+        for &i in &around[known..] {
+            let TypeBody {
+                name,
+                kind,
+                start,
+                open,
+                end,
+            } = &self.bodies[i];
+            let header = String::from_utf8_lossy(&self.source[*start..*open]);
+            let bases = header
+                .split_once(" extends ")
+                .or_else(|| header.split_once("\nextends "))
+                .map(|(_, b)| super::attrs::base_types_in(b))
+                .unwrap_or_default();
+            let (name, kind) = (name.clone(), *kind);
+            let (start, end) = (*start as u32, *end as u32);
+            self.scope.push(name);
+            self.bases.push(bases.clone());
+            let owner = self.scope.join("::");
+            if self.recovered.iter().any(|(r, _)| *r == i) {
+                continue;
+            }
+            self.recovered.push((i, owner));
+            let path = self.scope.join(".");
+            // The header may have been read, without its body.
+            let read = self.facts.type_spans.iter_mut().find(|t| {
+                t.name == path && t.kind == kind && t.start_byte <= start && start < t.end_byte
+            });
+            match read {
+                Some(t) => t.end_byte = t.end_byte.max(end),
+                None => self.facts.type_spans.push(cgg_core::TypeSpan {
+                    name: path,
+                    start_byte: start,
+                    end_byte: end,
+                    kind: kind.to_string(),
+                    bases,
+                    package: self.package.clone(),
+                    ..Default::default()
+                }),
+            }
+        }
+        around.len() - known
+    }
+
+    /// See [`Self::record_member_fields`]; the header is given by its range.
+    fn record_fields_of(
+        &mut self,
+        owner: &str,
+        header_start: usize,
+        header_end: usize,
+        first_def: usize,
+        first_field: usize,
+    ) {
+        let header =
+            std::str::from_utf8(&self.source[header_start..header_end]).unwrap_or("");
         let params = super::header_type_params(header);
         let fields: Vec<(String, String)> = self.facts.class_fields[first_field..]
             .iter()
@@ -130,12 +228,12 @@ impl<'a> ScalaWalker<'a> {
             .chain(
                 self.value_fields
                     .iter()
-                    .filter(|(class, _, _)| *class == owner)
+                    .filter(|(class, _, _)| class == owner)
                     .map(|(_, name, ty)| (name.clone(), ty.clone())),
             )
             .collect();
         super::record_member_fields(
-            self.facts, first_def, &owner, "::", "this.", &fields,
+            self.facts, first_def, owner, "::", "this.", &fields,
         );
     }
 
@@ -148,6 +246,17 @@ impl<'a> ScalaWalker<'a> {
     }
 
     fn walk(&mut self, node: Node) {
+        let entered = if self.bodies.is_empty() || !declares(node.kind()) {
+            0
+        } else {
+            self.enter_recovered(node)
+        };
+        self.walk_node(node);
+        self.scope.truncate(self.scope.len() - entered);
+        self.bases.truncate(self.bases.len() - entered);
+    }
+
+    fn walk_node(&mut self, node: Node) {
         crate::closure_types::record("scala", node, self.source, self.facts);
         match node.kind() {
             "package_clause" => {
@@ -328,6 +437,7 @@ impl<'a> ScalaWalker<'a> {
                 if !self.scope.is_empty()
                     && node.parent().is_some_and(|p| {
                         matches!(p.kind(), "template_body" | "class_parameters")
+                            || (p.is_error() && !self.bodies.is_empty())
                     }) =>
             {
                 let name = node
@@ -829,6 +939,23 @@ impl<'a> ScalaWalker<'a> {
             .filter(|a| a.kind() == "arguments")
             .map(super::arg_count)
     }
+}
+
+/// Whether a node of this kind declares something its type owns.
+fn declares(kind: &str) -> bool {
+    matches!(
+        kind,
+        "class_definition"
+            | "object_definition"
+            | "trait_definition"
+            | "function_definition"
+            | "function_declaration"
+            | "val_definition"
+            | "var_definition"
+            | "val_declaration"
+            | "var_declaration"
+            | "class_parameter"
+    )
 }
 
 /// The annotations written between a class's name (and type parameters)
