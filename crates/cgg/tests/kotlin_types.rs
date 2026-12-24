@@ -162,6 +162,38 @@ class Scr { fun fade() {}
     only(&es, "p.Scr.on", "fade", &["p.fade high"]);
 }
 
+/// A Java member taking a Groovy `Closure` cannot take the lambda, so the
+/// extension's `T.() -> R` gives its receiver.
+#[test]
+fn a_groovy_closure_member_does_not_hide_the_lambdas_receiver() {
+    let doc = graph(
+        &[
+            (
+                "api/Project.java",
+                "package api;\nimport groovy.lang.Closure;\npublic interface Project {\n  \
+                 Project project(String path);\n  void dependencies(Closure c);\n}\n",
+            ),
+            (
+                "api/Handler.java",
+                "package api;\npublic interface Handler { String project(String path); }\n",
+            ),
+            (
+                "dsl/Dsl.kt",
+                "package dsl\nimport api.*\nopen class Scope(val d: Handler) : Handler by d\n\
+                 fun Project.dependencies(c: Scope.() -> Unit) = Scope(TODO()).c()\n",
+            ),
+            (
+                "u/U.kt",
+                "package u\nimport api.Project\nimport dsl.*\nfun Project.go() {\n  \
+                 dependencies { \"a\"(project(\":x\")) }\n}\n",
+            ),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    only(&es, "u.go", "project", &["api.Handler.project high"]);
+}
+
 /// An operand with no name is typed by its expression, and `==` is
 /// `equals`.
 #[test]

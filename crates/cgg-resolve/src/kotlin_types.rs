@@ -724,10 +724,17 @@ impl<'a> Types<'a, '_> {
             return ms.to_vec();
         }
         let n = c.args.len() as u32;
+        let lambda = c.args.last().is_some_and(|a| a.value == KtExpr::Lambda);
         ms.iter()
             .copied()
             .filter(|&m| {
                 let sig = self.def(m).signature_hint.as_str();
+                if lambda
+                    && matches!(self.facts[m.0].language.as_str(), "java" | "groovy")
+                    && crate::cross_file::ends_in_closure(sig)
+                {
+                    return false;
+                }
                 !crate::type_hints::rejects_arity(sig, n)
                     || crate::type_hints::override_inherits_defaults("kotlin", sig)
             })

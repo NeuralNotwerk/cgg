@@ -1205,7 +1205,7 @@ pub(crate) struct OverloadFit<'a> {
 
 /// Whether the last parameter of a Java or Groovy method is a Groovy
 /// `Closure`: a class, to which no Kotlin lambda converts.
-fn ends_in_closure(sig: &str) -> bool {
+pub(crate) fn ends_in_closure(sig: &str) -> bool {
     let list = sig.rsplit_once('(').map_or("", |(_, l)| l);
     let last = list.split(')').next().unwrap_or("");
     let ty = last.rsplit(',').next().unwrap_or("").split_whitespace();
