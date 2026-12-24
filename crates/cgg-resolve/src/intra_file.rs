@@ -3183,7 +3183,7 @@ pub fn link_file_in(
                         "c" => "cpp",
                         l => l,
                     };
-                    let targets = overloads_for_arity(language, &candidates, rref);
+                    let targets = overloads_for_arity(language, facts.file, &candidates, rref);
                     let confidence = if targets.len() == 1 && !member_doubt {
                         Confidence::High
                     } else {
@@ -3580,6 +3580,7 @@ fn clang_overloads(language: &str, candidates: &[(u32, &DefRecord)]) -> bool {
 /// [`crate::cross_file::narrow_by_arity`].
 fn overloads_for_arity(
     language: &str,
+    file: cgg_core::ids::FileId,
     candidates: &[(u32, &DefRecord)],
     rref: &RefRecord,
 ) -> Vec<u32> {
@@ -3601,6 +3602,14 @@ fn overloads_for_arity(
         candidates.to_vec()
     } else {
         fits
+    };
+    // Kotlin: by what the arguments are (`kotlin_types`).
+    let fits = match &rref.kotlin {
+        Some(k) if fits.iter().any(|(_, d)| k.may_call(file, d.start_byte)) => fits
+            .into_iter()
+            .filter(|(_, d)| k.may_call(file, d.start_byte))
+            .collect(),
+        _ => fits,
     };
     // Swift, Kotlin: then by the labels the call writes (WS28).
     let labeled: Vec<u32> = if crate::type_hints::LABEL_LANGS.contains(&language)

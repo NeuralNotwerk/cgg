@@ -192,7 +192,7 @@ fn bind(
     } else {
         ext.receiver_type(caller, r)
     };
-    let fit = OverloadFit::new("kotlin", r.arity, signatures);
+    let fit = OverloadFit::new("kotlin", r.arity, signatures).of(r);
     let open = match &ty {
         Named::Class(c) => {
             match ext.scopes.member(c, name, &|v| fit.any_fits(graph, v)) {
@@ -200,6 +200,7 @@ fn bind(
                     members, certain, ..
                 } => {
                     let set = crate::dispatch::without_kotlin_actuals(graph, members);
+                    let set = crate::cross_file::narrow_by_types(graph, r, set);
                     let set = crate::cross_file::narrow_by_arity(
                         graph, "kotlin", r.arity, set, signatures,
                     );

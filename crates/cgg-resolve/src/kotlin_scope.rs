@@ -648,12 +648,19 @@ impl KotlinNames {
                 Takes::Maybe
             };
         }
-        if want == *ty {
+        match self.takes_type(&want, ty) {
+            Takes::Exactly if generic => Takes::Supertype,
+            t => t,
+        }
+    }
+
+    /// How a parameter of type `want` takes a value of type `ty`, both
+    /// known.
+    pub(crate) fn takes_type(&self, want: &Named, ty: &Named) -> Takes {
+        if want == ty {
             // Of `a.b.*` only the package is known.
             return if matches!(ty, Named::Outside(p) if p.ends_with(".*")) {
                 Takes::Maybe
-            } else if generic {
-                Takes::Supertype
             } else {
                 Takes::Exactly
             };
@@ -662,14 +669,14 @@ impl KotlinNames {
             // Of `a.b.*` only that no class of the tree is meant is known:
             // it may be a `String`.
             if t.ends_with(".*") {
-                return match &want {
+                return match want {
                     Named::Class(_) => Takes::Never,
                     _ => Takes::Maybe,
                 };
             }
             // What the JDK declares derives from the JDK only.
             let jdk = |p: &str| p.starts_with("java.") || p.starts_with("javax.");
-            if let Named::Outside(w) = &want
+            if let Named::Outside(w) = want
                 && jdk(t)
                 && !jdk(w)
                 && !w.starts_with("kotlin.")
@@ -677,27 +684,27 @@ impl KotlinNames {
                 return Takes::Never;
             }
             // No type outside the tree is one the tree declares.
-            return match &want {
+            return match want {
                 Named::Class(_) => Takes::Never,
                 Named::Std(t) if cgg_core::stdlib::kotlin_value_type(t) => Takes::Never,
                 _ => Takes::Maybe,
             };
         }
-        if let (Named::Std(t), Named::Outside(_)) = (ty, &want) {
+        if let (Named::Std(t), Named::Outside(_)) = (ty, want) {
             return if cgg_core::stdlib::kotlin_value_type(t) {
                 Takes::Never
             } else {
                 Takes::Maybe
             };
         }
-        if matches!(&want, Named::Outside(p) if p.ends_with("Serializable")) {
+        if matches!(want, Named::Outside(p) if p.ends_with("Serializable")) {
             return Takes::Maybe;
         }
-        match self.derives(ty, &want) {
+        match self.derives(ty, want) {
             Some(true) => Takes::Supertype,
             None => Takes::Maybe,
             // `if (x is Sub) x.f()`: a check narrows the declared type.
-            Some(false) => match (self.derives(&want, ty), ty) {
+            Some(false) => match (self.derives(want, ty), ty) {
                 (Some(true), _) => Takes::Maybe,
                 (None, Named::Std(t)) if !cgg_core::stdlib::kotlin_value_type(t) => {
                     Takes::Maybe

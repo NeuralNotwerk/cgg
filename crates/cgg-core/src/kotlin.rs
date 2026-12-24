@@ -40,6 +40,13 @@ pub struct KtArg {
     pub value: KtExpr,
 }
 
+impl KtSite {
+    /// Whether the overload starting at `start` of `file` may be called.
+    pub fn may_call(&self, file: crate::ids::FileId, start: u32) -> bool {
+        !self.rejected.contains(&(file, start))
+    }
+}
+
 /// What a Kotlin [`crate::RefRecord`] knows beside its text.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KtSite {
@@ -51,8 +58,9 @@ pub struct KtSite {
     pub outside: Option<String>,
     /// A check before the call (`x is T`) may have narrowed the receiver.
     pub narrowed: bool,
-    /// Set there too: each argument's type where it is known, else empty.
-    pub arg_types: Vec<String>,
+    /// Set there too: the overloads, by file and start byte, no argument
+    /// list of these types calls.
+    pub rejected: Vec<(crate::ids::FileId, u32)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

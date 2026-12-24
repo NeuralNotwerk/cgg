@@ -74,6 +74,8 @@ struct Types<'a> {
     /// Name → extension functions.
     extensions: HashMap<&'a str, Vec<At>>,
     extension_properties: HashSet<&'a str>,
+    /// Names a scope declares more than one function of.
+    overloaded: HashSet<&'a str>,
 }
 
 /// Where an expression is written.
@@ -124,7 +126,9 @@ impl<'a> Types<'a> {
             top_values: HashMap::new(),
             extensions: HashMap::new(),
             extension_properties: HashSet::new(),
+            overloaded: HashSet::new(),
         };
+        let mut paths: HashSet<&str> = HashSet::new();
         for (fi, f) in facts.iter().enumerate() {
             let kotlin = f.language == "kotlin";
             if !kotlin && f.language != "java" {
@@ -139,6 +143,9 @@ impl<'a> Types<'a> {
                     continue;
                 }
                 let name = d.simple_name.as_str();
+                if kotlin && !paths.insert(d.qualified_name.as_str()) {
+                    t.overloaded.insert(name);
+                }
                 if kotlin
                     && crate::cross_file::is_kotlin_extension(&d.signature_hint, name)
                 {
@@ -1002,6 +1009,28 @@ fn dotted(e: &KtExpr) -> Option<String> {
     }
 }
 
+/// An argument, as the overloads are weighed by it.
+struct Arg<'x> {
+    label: &'x str,
+    ty: ArgType,
+}
+
+#[derive(Debug, PartialEq)]
+enum ArgType {
+    Of(Named),
+    Function,
+    Unknown,
+}
+
+/// How an overload takes a call's arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Fits {
+    Never,
+    Maybe,
+    /// Each is of the parameter's own type.
+    Exactly,
+}
+
 /// What was read for one reference.
 enum Found {
     /// Its receiver is a value of a class of the tree.
@@ -1015,6 +1044,8 @@ enum Found {
     Settled,
     /// A check may have narrowed its receiver.
     Narrowed,
+    /// Its arguments rule out these overloads.
+    Rejected(Vec<(cgg_core::ids::FileId, u32)>),
 }
 
 /// Type the receivers of `all_facts`' Kotlin calls. Runs before type
@@ -1056,6 +1087,7 @@ pub fn settle(all_facts: &mut [FileFacts]) {
                     r.kotlin.get_or_insert_default().outside = Some(ty);
                 }
                 Found::Settled => r.loose_self = false,
+                Found::Rejected(of) => r.kotlin.get_or_insert_default().rejected = of,
                 Found::Narrowed => r.kotlin.get_or_insert_default().narrowed = true,
             }
         }
@@ -1070,6 +1102,15 @@ impl Types<'_> {
         }
         let mut out = Vec::new();
         for (i, r) in f.references.iter().enumerate() {
+            if let Some(site) = &r.kotlin
+                && !site.args.is_empty()
+                && self.overloaded.contains(r.name.as_str())
+            {
+                let rejected = self.rejected(fi, r, site);
+                if !rejected.is_empty() {
+                    out.push((i, Found::Rejected(rejected)));
+                }
+            }
             if r.typed_receiver || r.receiver_hint == cgg_core::VALUE_REF_HINT {
                 continue;
             }
@@ -1107,6 +1148,151 @@ impl Types<'_> {
             }
         }
         out
+    }
+
+    /// The overloads of the function `r` calls that its arguments rule out.
+    fn rejected(
+        &self,
+        fi: usize,
+        r: &cgg_core::RefRecord,
+        site: &cgg_core::kotlin::KtSite,
+    ) -> Vec<(cgg_core::ids::FileId, u32)> {
+        let at = self.place(fi, r.site_byte, "", DEPTH);
+        let bare = r.receiver_hint.is_empty() && !r.dot_call || r.implicit_receiver;
+        if bare && self.local(at, &r.name).is_some()
+            || !bare && self.narrowed(at, &site.receiver)
+        {
+            return Vec::new();
+        }
+        let name = r.name.clone();
+        let call = KtCall {
+            callee: if bare {
+                KtExpr::Name(name)
+            } else {
+                KtExpr::Member(Box::new(site.receiver.clone()), name)
+            },
+            args: site.args.clone(),
+            open: r.arity.is_none(),
+        };
+        let ms = self.callees(at, &call);
+        if ms.len() < 2 {
+            return Vec::new();
+        }
+        let args: Vec<Arg> = site.args.iter().map(|a| self.argument(at, a)).collect();
+        let fits: Vec<Fits> = ms.iter().map(|&m| self.overload_fits(m, &args)).collect();
+        // The one declared for these very types is the most specific.
+        let best = if fits.contains(&Fits::Exactly) {
+            Fits::Exactly
+        } else {
+            Fits::Maybe
+        };
+        if !fits.contains(&best) {
+            return Vec::new();
+        }
+        ms.iter()
+            .zip(&fits)
+            .filter(|(_, f)| **f < best)
+            .map(|(&m, _)| (self.facts[m.0].file, self.def(m).start_byte))
+            .collect()
+    }
+
+    fn argument<'x>(&self, at: Place<'_>, a: &'x KtArg) -> Arg<'x> {
+        let ty = match &a.value {
+            KtExpr::Lambda => ArgType::Function,
+            e if self.narrowed(at, e) => ArgType::Unknown,
+            e => match self.eval(at, e) {
+                Some(v) => ArgType::Of(v.ty),
+                None if self.is_function(at, e) => ArgType::Function,
+                None => ArgType::Unknown,
+            },
+        };
+        Arg {
+            label: &a.label,
+            ty,
+        }
+    }
+
+    /// Whether `e` names a value given a lambda, or of a function type.
+    fn is_function(&self, at: Place<'_>, e: &KtExpr) -> bool {
+        let KtExpr::Name(n) = e else {
+            return false;
+        };
+        let Some(Some(i)) = self.local(at, n) else {
+            return false;
+        };
+        let v = self.value((at.file, i));
+        v.ty.contains("->") || v.init == KtExpr::Lambda
+    }
+
+    /// How the overload `m` takes `args`.
+    fn overload_fits(&self, m: At, args: &[Arg<'_>]) -> Fits {
+        use crate::kotlin_scope::Takes;
+        let d = self.def(m);
+        let sig = d.signature_hint.as_str();
+        let params = match self.facts[m.0].language.as_str() {
+            "kotlin" => crate::type_hints::kotlin_params(sig),
+            _ => None,
+        };
+        let Some(params) = params.filter(|_| !sig.contains("vararg ")) else {
+            return Fits::Maybe;
+        };
+        let around = self.names.class_above(&d.qualified_name).unwrap_or("");
+        let mut fits = if params.len() == args.len() {
+            Fits::Exactly
+        } else {
+            Fits::Maybe
+        };
+        for (i, a) in args.iter().enumerate() {
+            let param = if a.label.is_empty() {
+                // A lambda after the parentheses is the last parameter's.
+                if i + 1 == args.len() && a.ty == ArgType::Function {
+                    params.get(i).filter(|p| p.1.contains("->")).or(params.last())
+                } else {
+                    params.get(i)
+                }
+            } else {
+                params.iter().find(|(n, _)| *n == a.label)
+            };
+            let Some((_, want)) = param else {
+                return Fits::Maybe;
+            };
+            let takes = if want.contains("->") {
+                match &a.ty {
+                    ArgType::Function => Takes::Exactly,
+                    ArgType::Of(Named::Std(t))
+                        if cgg_core::stdlib::kotlin_value_type(t) =>
+                    {
+                        Takes::Never
+                    }
+                    _ => Takes::Maybe,
+                }
+            } else {
+                let want = self.written(m.0, around, sig, want).map(|v| v.ty);
+                match (&want, &a.ty) {
+                    (None, _) | (_, ArgType::Unknown) => Takes::Maybe,
+                    (Some(Named::Std(w)), ArgType::Function)
+                        if cgg_core::stdlib::kotlin_value_type(w) =>
+                    {
+                        Takes::Never
+                    }
+                    (_, ArgType::Function) => Takes::Maybe,
+                    // `f(1)` takes a `Long` too.
+                    (Some(Named::Std(w)), ArgType::Of(Named::Std(t)))
+                        if t == "Int"
+                            && matches!(w.as_str(), "Long" | "Short" | "Byte") =>
+                    {
+                        Takes::Maybe
+                    }
+                    (Some(want), ArgType::Of(t)) => self.names.takes_type(want, t),
+                }
+            };
+            match takes {
+                Takes::Never => return Fits::Never,
+                Takes::Exactly => {}
+                Takes::Supertype | Takes::Maybe => fits = Fits::Maybe,
+            }
+        }
+        fits
     }
 
     /// Whether a check written before `at` in its function is of `e`.
