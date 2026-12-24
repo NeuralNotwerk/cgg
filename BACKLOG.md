@@ -5,14 +5,15 @@ Each bullet says only what is left; finished items are deleted, and their
 record is `CHANGELOG.md` and the git history. When an item ships, delete
 its bullet here and describe it in `CHANGELOG.md`.
 
-The last round (0.22.3, 2026-12-24, `integrate/0223`) worked through the
-bugs of Kotlin, Rust and PHP; the ones before it took C#, Go, C and C++
-(0.22.2) and Python, JavaScript/TypeScript and Java (0.22.1). They closed
-most, narrowed the rest to what is written below, and added the gaps they
-found on the way. 0.22.0 did the same for every item then listed as P0 or
-P1. Bullets none of them touched rest on the audit of 2026-12-21 against
-0.20.2 (`330d1204`): code at HEAD plus a pinning test or a fixture run for
-each. "The P0 round" in a bullet means the one released in 0.21.0.
+The last round (0.22.4, 2026-12-24, `integrate/0224`) worked through the
+bugs of Swift, Dart and Scala; the ones before it took Kotlin, Rust and PHP
+(0.22.3), C#, Go, C and C++ (0.22.2) and Python, JavaScript/TypeScript and
+Java (0.22.1). They closed most, narrowed the rest to what is written below,
+and added the gaps they found on the way. 0.22.0 did the same for every item
+then listed as P0 or P1. Bullets none of them touched rest on the audit of
+2026-12-21 against 0.20.2 (`330d1204`): code at HEAD plus a pinning test or
+a fixture run for each. "The P0 round" in a bullet means the one released in
+0.21.0.
 Within each section the older bullets come first, most impactful first;
 the additions of the 0.22 rounds follow them.
 
@@ -61,7 +62,7 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 | 0.22.1 | Python, JavaScript/TypeScript, Java (done) |
 | 0.22.2 | C#, Go, C and C++ (done) |
 | 0.22.3 | Kotlin, Rust, PHP; the nested-type receiver bug in Python and TypeScript (done) |
-| 0.22.4 | Swift, Dart, Scala |
+| 0.22.4 | Swift, Dart, Scala (done) |
 | 0.22.5 | Ruby, Objective-C, PowerShell |
 | later | the other T3 and T4 languages, two or three at a time |
 
@@ -85,19 +86,14 @@ found; what is left of the C++ construction item is P1.
 - C++: C++ method results have no type; C++ constructions still without an
   edge
 - Kotlin: A Kotlin property of function type hides nothing; A
-  Kotlin parameter of a built-in type can bind a nested class (wrong `high`s)
+  Kotlin parameter of a built-in type can bind a nested class; Kotlin: a
+  bare call binds a member of a nested class (wrong `high`s)
 
 #### Core resolution, T3 and T4
 
-- Ruby, Scala: An enclosing type or module passes for the
-  receiver (a wrong `high`)
-- Swift: Swift bare calls to another file's function get no edge; Swift
-  module-qualified bases (a wrong `high`)
-- Swift, Dart, Scala: Member chains still untyped
-- Dart: Dart top-level variables read from another file are untyped; Dart:
-  a named constructor without a body is not extracted (a wrong `high`)
+- Ruby: An enclosing type or module passes for the receiver (a wrong `high`)
+- Dart: Dart unnamed constructors without a body are not callables
 - Objective-C: Inherited Objective-C `[self m]` in another file
-- Scala: Calls into Scala classes from Java, Kotlin and Groovy
 - PowerShell: A PowerShell call on the same line after `param(...)` is lost
 - Ruby: Ruby `include` inside a `module` records no bases
 
@@ -106,7 +102,7 @@ found; what is left of the C++ construction item is P1.
 - Go: Go methods called through a dependency's interface read dead
 - JS/TS: JS/TS getters read `medium` dead though read
 - PHP: Rule rows (PHP), rest; PHP overrides of a library's method read dead
-- Swift: Swift attributes on properties, and raw identifiers
+- Swift: Swift raw identifiers
 
 #### Wrong facts in the opt-in reports
 
@@ -147,27 +143,18 @@ In this order:
 - **Cypress command calls leave no audit bucket entry.** A `cy.x()` the
   `cypress-command` pass links has no unresolved-audit record of the pass
   that bound it.
-- **An enclosing type or module passes for the receiver (Ruby, Scala).** A
-  call on a type that does not declare the member binds a member of a type
-  nested in it, at `high`: the loose owner match in `intra_file.rs` (any
-  segment of the candidate's name equals the receiver). The other languages
-  are fixed there (`owner_only`, `owner_as_written`, `same_type_prefix`), but
-  in these two the match also makes true edges, which must stay:
-  - Ruby: `class Sel; class Null; def look; end; def self.make; end; end; end`
-    and `Sel.new.look`, `Sel.make` want no `high` edge. Keep a concern's
-    class methods: `Account.following_map` in `module Account::Mappings` with
-    `class_methods do` (app-rails-mastodon, `account/mappings.rb`).
-  - Scala: the same with `def look(): Unit`, and `Sel.make()` reaching
-    `object Holder { object Sel { object In { def make() } } }`. In
-    `scala-play`, `Execution.trampoline` binds `Execution.Implicits.trampoline`.
-    Keep constructions of a nested case class: `GitLfs.Action(…)` is
-    `GitLfs::Action::Action` (69 of the 70 calls matched by an outer type's
-    name on four repositories).
-  Checked and clean: PHP, Dart, Crystal, Elixir, F#, Julia, Solidity. Go makes
-  a `medium` guess only.
-- **Scala constructor `val`s of an array type.** `class U(val hs: Array[Hub])
-  { hs.copyTo() }` binds an unrelated `Foo.copyTo` at `medium` by name; the
-  same call on a parameter is `Array.copyTo`, outside the tree.
+- **An enclosing type or module passes for the receiver (Ruby).** With
+  `class Sel; class Null; def look; end; def self.make; end; end; end`,
+  `Sel.new.look` and `Sel.make` bind `Sel::Null`'s members at `high`: the
+  loose owner match in `intra_file.rs`. Adding `ruby` to `owner_as_written`
+  was measured on five Ruby repositories: it removes the wrong edges and
+  turns the six `Account.*_map` calls of app-rails-mastodon's
+  `account/mappings.rb` from `high` to `medium`, but it loses true edges
+  where a class adds methods to its owner (`extension do … end` of
+  app-rubyevents-rubyllm: `user.reversed_name_duplicates`,
+  `user.same_name_duplicates`), and a small fixture calling
+  `Account.following_map` from another class loses its edge. Read such
+  blocks as the owner's first.
 - **Per-file gating left (Scala, C, Ruby lib mixins).** Ruby, PHP, Dart,
   Elixir, Perl, Erlang, Haskell and C# are gated. Scala needs in-tree value
   imports (`import profile.api._` of a self-type) and package objects; C
@@ -304,8 +291,9 @@ first touch.
   `NewTool[In,Out]`), one that takes the router as a parameter
   (`function add(app, p, h)`), a method called through a Go struct field
   (`s.tools.register`), and languages other than Python, JS/TS and Go.
-- **Typed fields: Scala owner-less methods.** Give Scala methods whose class
-  header failed to parse an owner, so field-typed calls bind.
+- **Scala owner-less methods left.** Methods of a file whose braces do not
+  balance, and Scala 3 `extension`/`given` bodies and package-object members,
+  still have no owner (spark 160, play 60, scastie 48, riffraff 22).
 - **Duplicate external bucket records for alias calls.** Under
   `--include-external` a call through an alias in Clojure lands twice in the
   external/stdlib buckets; record it once.
@@ -366,16 +354,13 @@ first touch.
   its target for dead code but gives no edge, so the audit keeps the site
   (seen in Elixir and PowerShell). Elixir `use M` adds about 650 such
   records on app-plausible-phoenix.
-- **Member chains still untyped (Swift, Dart, Scala).** A chain headed by a
-  variable or a field (`a.store.log.put()`, `self.store.log.put()`) fans out
-  by name: only one that starts at a type or a construction is read
-  (`member_types::Members::settled`). A trailing closure or type arguments
-  in the middle stop the reading, and members of all in-tree types of one
-  name are pooled, so where they disagree the chain is untyped (`LibIndex`
-  could narrow them by the file's imports).
-- **Extension methods bind whatever the receiver's type is (Swift, Scala).**
-  `s.e1()` on a `String` reaches `Int.e1`, and a Scala implicit class or
-  `extension` method likewise, at `medium`.
+- **Swift and Scala member chains: what stops the reading.** A trailing closure
+  or type arguments in the middle of a chain, and members of several in-tree
+  types of one name that disagree, leave the chain untyped (`LibIndex` could
+  narrow them by the file's imports).
+- **Swift extension calls on a literal (`"x".e1()`), or on an outside type
+  `stdlib::swift_conformances` does not list, get no edge.** Whether a Scala
+  extension is imported is not read, so its edge stays `medium`.
 
 ### `cgg::analyze` as a library: externals gaps (2026-12-14, against `f884076b`)
 
@@ -927,8 +912,6 @@ Left for later releases:
 - **`guice`, `dagger`, `jackson`, Gradle rows.** Guice
   `configure`/`configureServlets`, dagger `AssistedInject`, jackson `JsonKey`
   and serializers, Gradle `@Option`/`@OptionValues`, `WorkAction`/`ValueSource`.
-- **Scala service providers.** Scala providers named in `META-INF/services`
-  are not looked up.
 - **Untyped Java lambda parameters.** `values.stream().filter(f -> f.name())`
   types no `f`, so its calls are unresolved (jabref `AMSField.getName`,
   spring-batch `Foo.getFirst`). Needs the stream element's type.
@@ -1012,6 +995,11 @@ Left for later releases:
 - **Kotlin extension properties do not type a receiver in another file.**
   With `val Context.graph: Graph` imported from another package,
   `graph.inject(this)` fans out by name at `medium`.
+- **Kotlin: a bare call binds a member of a nested class, at `high`.**
+  `class Join(val a: Int) : Plan() { fun doExecute() = metrics(); class Manager
+  { fun metrics() = 2 } }` with `metrics` declared by `Plan` in another file
+  binds `Join.Manager.metrics`. The Scala fix is in `intra_file::MemberReach`
+  (a constructor's span lends no scope to a nested type's members).
 - **Kotlin's implicit `it` has no type.** `all.forEach { it.f() }` with
   `val all: List<T>` binds every in-tree `f` by name at `medium`.
 - **Kotlin smart casts do not type a receiver.** Inside
@@ -1246,19 +1234,14 @@ Left for later releases:
 
 ### Scala
 
-- **`heads::scala_import_binding` drops backquoted paths.** An import from
-  outside the tree with a backquoted segment binds no external head.
-  Dropping the quotes in the plugin is not enough: definitions keep theirs,
-  so both must change together.
 - **Effect-app `run` is unrooted.** Add cli rows for cats-effect
   `IOApp`/`IOApp.Simple`/`ResourceApp` and ZIO `ZIOAppDefault`/`ZIOApp` (`run`),
   and feral `IOLambda` in `aws-lambda` (watchlistarr: 98 to 43 candidates).
 - **Detect-only Scala rules a row can enumerate.** akka classic actor bases and
   hooks, play-mvc controllers/filters/modules (record Scala visibility), specs2
   `def is`, ScalaTest fixtures, Spark listeners `on*`.
-- **Extractor `unapply` is dead.** Root user-written extractor-object
-  `unapply`/`unapplySeq` (http4s `object UserVar`), or record a pattern-site
-  reference from `case … / UserVar(id)`.
+- **Scala extractors held in a value.** `val P = new Gen(…)` then
+  `case P(x)` does not reach `Gen.unapply`, which is still reported dead.
 - **APPS claims.** Claim akka/play-mvc/scalatest on app-riffraff-play,
   app-jobserver-spark, app-watchlistarr-http4s and app-facto-specs2 where they
   fire; add an app for the Scala serverless rows.
@@ -1277,44 +1260,38 @@ Left for later releases:
   `AgentTools.derive[T]`.
 - **chimp, llm4s.** Add entry-only rows for `tool[…].handle(i => …)` and
   `ToolBuilder`/`ToolRegistry`; needs Scala registrar capture.
-- **Calls in Scala object and class bodies and in Swift property
-  initializers have no caller.** `object O { val x = make() }` (Scala) and
-  `class S { static let x = make(); let y = make() }` (Swift) record no edge
-  to `make`. Kotlin gives an object's to `O.<clinit>`, as Java and C# do.
-- **Calls into Scala classes from Java, Kotlin and Groovy.** Scala qualified
-  names carry no package, so `jvm_calls` only reads Scala as a caller:
-  `S s; s.run()` in Java stays unresolved.
-- **Two Scala classes on one line lose the second.**
-  `class A { def go() = 1 } class B { … }` gives `B`'s members to `A`.
-- **Scala pattern variables with a constructor pattern are untyped.**
-  `case u @ UpCast(…) => u.dataType` and `case (a, b) =>` give no type (a
-  bare `case p =>` has the type of the value matched). An extractor object
-  of the name must not be taken for the class.
-- **Scala nested `object`s of one name** (test suites'
-  `object Optimize extends RuleExecutor`): `Optimize.execute` is `medium`,
-  since a type nested in the file is not looked up by where it is nested
-  (`LibIndex::scala_package_member` returns none).
-- **Scala bases are chained by bare name**, an `object`'s members included,
-  so a member another ancestor's companion also declares makes an inherited
-  call `medium`.
-- **Scala package-qualified chains** (`p.Config.db.get()`) are untyped and
-  fan out by name.
+- **A Scala anonymous class is no dispatch target.**
+  `val t = new T { override def go() = … }`: `T.go` gets no edge to that `go`,
+  even with `--dynamic-dispatch`, so `--dead-code` reports it. Same on 0.22.3;
+  typed fields expose more of them (play `EvolutionsConfig.forDatasource`).
+- **Scala patterns that take a value apart.** The parts have no type:
+  `case UpCast(c)` could read `c` from the case class's parameter, and
+  `case (a, b)` from the tuple's.
+- **Scala type aliases are not followed** (`type DataFrame = Dataset[Row]`), so
+  a chain or an extension on an alias is matched by name.
+- **A Scala local copied from a chain is untyped** (`val x = a.store.log`).
+- **`--dead-code`: Scala overrides a framework calls are reported at `medium`**
+  (`Filter.apply`, `SparkJob.runJob`), and what they call with them. They were
+  kept alive by accident, by a call of that name with no caller.
+- **Scala bases are chained by bare name** for a value typed by another
+  file's declaration when several classes of the tree have the type's name:
+  the call reaches each one's member at `medium`.
 - **tree-sitter-scala misreads `$"col"` interpolators** followed by a
   chained call (Spark column syntax) and can swallow the rest of the class
   into the method. Report it upstream with the fixture in `value_types.rs`
   (`misread`).
-- **SAM template: a Scala Lambda handler (`p.A::go`) is not bound.**
+- **tree-sitter-scala misreads `${$(x)}` in an interpolated string**, and what
+  follows on the line is lost (`FMClassificationModel.toString` in spark: three
+  calls). Same family as the `$"col"` bullet.
 
 ### Swift
 
 - **UIKit, AppKit and WatchKit hooks.** Scene/view-controller hooks
   (`scene(_:willConnectTo:)`, `viewIsAppearing`, `prepare(for:sender:)`),
   WatchKit `awake`, delegate names (`windowWillClose`) in base-typed rows.
-- **Swift attributes on properties, and raw identifiers.** Attributes on
-  functions, initializers and types are recorded; those on properties are
-  not. A test named by a raw identifier with spaces (``@Test func `a b`()``)
-  is not parsed by the grammar, so about 1,280 of vernissage's tests get no
-  entry.
+- **Swift raw identifiers.** A test named by a raw identifier with spaces
+  (``@Test func `a b`()``) is not parsed by the grammar, so about 1,280 of
+  vernissage's tests get no entry.
 - **`vapor` route verbs.** `use:` handlers enter since 0.19.2; accept a
   trailing-closure route too (it is minted but not entered), and never a
   capitalised receiver (`Cache.get("k", use: f)` enters `f`; cache
@@ -1344,14 +1321,12 @@ Left for later releases:
   the `@Reducer` macro conformance and `var body` need more.
 - **P3 Swift rows.** GRDB record hooks, SwiftPM plugins and macro plugins.
 - **MCP Swift SDK.** Add an entries-only row (iMCP).
-- **Swift bare calls to another file's function get no edge** without
-  `--guess-unique-names` (`candidates-in-other-files`), though a module's
-  internal functions are all in scope in it.
-- **Swift module-qualified bases.** `swift_bases` drops the qualifier of
-  `class Base: Ext.Widget`, so an in-tree `Widget` is bound at `high`. Keep
-  the qualifier in extraction; the resolver then treats it as the other
-  languages.
-- **Swift `G()` on a `typealias G = F` makes no edge to `F.init`.**
+- **A Swift function outside every type binds a member of its file.** In
+  `func useAll() { dup() }` beside `class K { func dup() {} }`, the call is
+  bound to `K.dup` at `medium` by the one-file linker, though a global `dup`
+  of another file of the module is meant (a caller with no owner keeps every
+  member of the file, `intra_file::MemberReach`). Pre-existing; no such site
+  was seen in the six Swift repositories read in 0.22.4.
 
 ### Objective-C
 
@@ -1604,11 +1579,10 @@ Left for later releases:
   dart-flutter edges, mostly wrong (`pointer.move()` →
   `ContainerRenderObjectMixin.move`). It needs typed receivers rather
   than a wider exemption.
-- **Dart bases declaring no methods.** 393 `medium` findings are capped because
-  the class has a base with no methods; walk the base chain so the cap applies
-  only when an outside contract could call the member.
-- **`@pragma('vm:entry-point')` roots.** After Dart annotation capture, root
-  functions whose only use is that pragma (`overlayMain`, background handlers).
+- **Dart bases declaring no methods.** Lifting the cap changes no finding's
+  band: every Dart finding also carries `language-lacks-visibility` and
+  `language-lacks-dispatch-model`, so none can reach `high`. Not worth doing
+  before Dart has those two signals.
 - **shelf and flutter-test tables.** Drop `package:shelf_io`; once Dart
   registrar capture lands, add shelf `get`…`mount`, `add`, `addHandler`, `serve`
   and flutter-test `test`, `testWidgets`, `group`, `setUp*`, `tearDown*`.
@@ -1624,18 +1598,33 @@ Left for later releases:
 - **Niche Dart rows.** Hive `TypeAdapter`, auto_route guards, flutter_modular,
   stacked, benchmark_harness, mason hooks, relic/alfred routers.
 - **langchain_dart.** Add a `package:langchain` `invokeInternal` base row.
-- **Dart top-level variables read from another file are untyped**, so calls
-  through them fan out by name (Swift's and Kotlin's are typed).
-- **Dart: a named constructor without a body is not extracted**
-  (`Sub.named();`), so `Sub.named()` binds a base's method `named` at `high`
-  when there is one.
-- **Dart: a call through an import prefix (`bb.mk()`) and an awaited
-  `Future<T>`** do not type what they are assigned to.
 - **`flutter_hooks` and Jaspr rows.** `HookWidget`/`HookState` and Jaspr's
   `StatelessComponent`/`State` (site-www) have no row, so their callbacks
   read as dead.
-- **Dart primary constructors.** `class const X(…)` is misparsed (the owner
-  reads as `const`), so lichess's widgets written that way are not entered.
+- **Dart unnamed constructors without a body are not callables**, so
+  `Foo(1)` of a class with only `Foo(this.a);` or an unnamed primary
+  constructor has no edge.
+- **A Dart bare call to a mixin's method is a guess.** `class R extends N with
+  SM { a() { req(); } }` reaches every `req` at `medium`, `SM.req` among them,
+  and nothing above the fan-out cap.
+- **Dart type promotion is not read.** `if (tab is! Foo) return; tab.go()`
+  keeps `tab`'s declared type, and loses the edge when that type has no `go`.
+- **An awaited Dart parameter or field declared `Future<T>`, and
+  `super.x.y()`, stay unknown.**
+- **Dart dot shorthand (`.named(1)`) is not recorded.**
+- **Dart enum members have no owner**, so they are matched like extension
+  members.
+- **Dart top-level getters and setters are not callables**; only their type is
+  read.
+- **A Dart call on an outside type reaches any ownerless member of the name.**
+  `Stopwatch()..start()` binds a getter `start` in an unrelated type of
+  dart-flutter's `dom.dart` at `medium` (60 cascades; typed receivers such as
+  `sw.start()` did so before). The step in `try_resolve_ref` for `extension`
+  and enum members should ask what the extension is on
+  (`FileFacts::extension_targets` now says it).
+- **`(await Store.open()).put()` is unresolved** where the awaited chain starts
+  at a type; `final x = await Store.open(); x.put()` is typed. The cascade
+  `(await Store.open())..put()` is the same.
 
 ### F\#
 

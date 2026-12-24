@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(14046 callables, 46334 edges, 11962 cross-file, 2480ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(14046 callables, 46334 edges, 11962 cross-file, 2382ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -2425,7 +2425,7 @@ therefore exercise nothing:
 | [crates.io](https://github.com/rust-lang/crates.io) | Axum | 70 `network` |
 | [Ultralytics](https://github.com/ultralytics/ultralytics) | PyTorch | 159 `lifecycle` (root-marked, no nodes) |
 
-Measured before 0.19.0; these are not 0.22.3 figures. 0.19.0 changed
+Measured before 0.19.0; these are not 0.22.4 figures. 0.19.0 changed
 entry matching for several rules: Django's `register` verb takes only DRF
 `router.register`, and a registered call is entered as a factory only
 when it returns a function (NetBox's `get_model_urls` is no longer an
@@ -2688,8 +2688,9 @@ kept; the paired release comparison puts 0.17.1 at +2.0% over 0.17.0).
 **The table has not been regenerated for 0.22.0, which changes default
 graphs in most languages, for 0.22.1, which changes them mainly in Python,
 JavaScript, TypeScript and Java, for 0.22.2, which changes them in C#, Go, C
-and C++, or for 0.22.3, which changes them mainly in Kotlin, Rust and
-PHP**: with 0.22.0, edges on the whole
+and C++, for 0.22.3, which changes them mainly in Kotlin, Rust and PHP,
+or for 0.22.4, which changes them in Swift, Dart and Scala**:
+with 0.22.0, edges on the whole
 UVVM repository (VHDL) go from 896 to 41,138, and on Alamofire from 9,700
 to 7,517.
 

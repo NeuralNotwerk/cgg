@@ -8,6 +8,167 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.22.4] - 2026-12-24
+
+Bug fixes for Swift, Dart and Scala, the fourth of the patch releases that
+take one group of languages at a time. Swift calls reach the functions of
+their module's other files, Dart and Scala receivers have the types the names
+in scope give them, and Java, Kotlin and Groovy code reaches the Scala classes
+it calls. **Default graphs change in these languages** (see Compatibility).
+
+### Fixed
+
+- **Swift bare calls reach functions of other files.** A call of a function
+  declared in another file of the module had no edge without
+  `--guess-unique-names`. Modules are read from `Package.swift` (or
+  SwiftPM's directories): the module's own functions bind at `high`, those of
+  an imported module only when `public`, `open` or `package` (internal ones
+  through `@testable import`), and never another file's `private` or
+  `fileprivate` function. A file no manifest claims, such as an Xcode
+  project's, gets `medium`. Members in another file's extension of the
+  calling type rise to `high` when the tree declares the type.
+- **Swift bases qualified by a module outside the tree** (`class Base:
+  Ext.Widget`) no longer bind an in-tree `Widget` at `high`.
+- **Swift member chains are typed from a variable, a field or a call**:
+  `a.store.log.put()`, `self.store.log.put()` and `store.mk().put()` reach
+  the declared type's method, not every `put` of the tree.
+- **Swift extension methods follow the receiver's type.** `s.e1()` on a
+  `String` no longer reaches `Int.e1`; a method of `extension Collection`
+  (or another protocol of a standard type) and of `extension [Item]` is kept
+  at `medium`.
+- **Calls in Swift property values have a caller.** `static let x = make()`
+  belongs to `T.<clinit>`, `let y = make()` to `T.<instance-init>`, as in Java
+  and C#.
+- **Swift `G()` for a `typealias G = F`** enters `F.init`.
+- **Swift optional calls reach no declared function.** `done?(x)` and
+  `self.done?(x)` run the closure an optional holds, but bound a method of the
+  same name at `high`, often as a false self-recursion. `o.done?(x)` on
+  another receiver, which may call an `@objc optional` requirement, is read
+  as before.
+- **Attributes of Swift computed properties** are recorded on the getters
+  `--property-edges` extracts.
+- A member written between two initialized fields is no longer taken for a
+  function local to the merged initializer (Java, C#, Swift).
+- **Dart named constructors without a body are callables.** `Sub.named();`,
+  `Sub.named() : a = 1;`, redirecting and `factory` forms are extracted, so
+  `Sub.named()` binds `Sub`'s constructor; before, it bound a base's method of
+  the same name at `high`. A call through a receiver of unknown type no longer
+  reaches a named constructor.
+- **Dart primary constructors.** `class const X(final Db db) extends Y` was
+  misread, and its members were given the owner `const`. The class keeps its
+  name and bases, its `final` and `var` parameters are fields, and widgets and
+  Riverpod notifiers written this way are framework entries.
+- **Dart receivers are typed through the names in scope.** `a.store.log.put()`,
+  a top-level variable or getter of another file (by its imports, `show`,
+  `hide` and exports), a call through an import prefix (`p.make()`,
+  `p.Foo.named()`) and an awaited `Future<T>` now give the value they are
+  assigned to, or the call made on them, its declared type. Classes named with
+  a leading underscore are typed too. Many guesses by name become one certain
+  edge, and a call on a type from outside the tree no longer reaches a class
+  that only shares the method's name.
+- **Dart `@pragma('vm:entry-point')` functions are dead-code roots**, and so is
+  what they call.
+- **Dart cascades are calls.** `a..put()..close()`, `Foo()..init()`,
+  `a?..put()` and `a..log.w()` had no edge and no audit record. Each section's
+  call is now made on the cascade's target and takes its type, and
+  `final x = Foo()..init()` leaves `x` a `Foo`. A cascaded assignment
+  (`a..x = f()`) is no call of `x`.
+- **A call on a Dart literal reaches the extensions of its type.** `'key'.t()`
+  binds the `t` of an `extension on String` in the tree, at `medium`; so do
+  `int`, `double`, `bool`, list, map and set literals. No other type's member
+  is reached.
+- **A call in a Scala class or object body has a caller.**
+  `object O { val x = make() }` calls `make` from `O.<clinit>`, and a class or
+  trait body calls from its constructor, so tests written in the body of a
+  suite (`test("…") { … }`) now have edges.
+- **A Scala type no longer passes for the types nested in it.** `s.look()` on
+  a `Sel` bound `Sel.Null.look` at `high`. A bare call in a class no longer
+  binds a member of a class nested in it.
+- **Scala member chains are typed.** `a.store.log.put()`, `this.s.store.put()`
+  and `p.Config.db.get()` read each member's declared type instead of matching
+  `put` by name.
+- **A Scala value is its class, never the companion object.** `m.run()` with
+  `m: Kid` bound the base of `object Kid` at `high`.
+- **A Scala extension takes only receivers of its type.** An implicit class,
+  `implicit def` conversion or `extension` clause for `Int` is no longer
+  reached from a `String`, and one for a base type or a wider number type is.
+  A receiver of unknown type still matches by name.
+- **Scala nested objects are looked up where they are nested.** In suites that
+  each declare `object Optimize extends RuleExecutor`, `Optimize.execute` binds
+  that suite's object, at `high`.
+- **Scala `super` follows the order of the mixed-in traits**, and reaches a
+  base that has the calling class's own name. It is `high` in a class whose
+  bases are all in the tree, as is a base's constructor.
+- **Scala patterns type their variables.** `case u @ UpCast(_)` and a typed
+  pattern inside a tuple or another pattern give the variable its class,
+  unless an extractor object has the name.
+- **`Foo(…)` reaches the `apply` of an `object Foo` brought in by a wildcard
+  import** (`import p._`, `import p.*`).
+- **A Scala `Array` or `String` field is no in-tree type's.** `hs.copyTo()` on
+  a constructor `val hs: Array[Hub]` bound an unrelated `Foo.copyTo`.
+- **Java, Kotlin and Groovy calls reach Scala classes.** `S s; s.run()`,
+  `new S(1)`, a companion's `S.make()`, an object's `O.go()` and
+  `O$.MODULE$.go()` bind the Scala definition, chosen by package and import,
+  inherited members included; before, such calls had no edge. A Java
+  `import static p.O.*` brings in the members of a Java or a Scala class, and
+  Java's `new C(…)` of a Kotlin or Groovy class reaches its constructor. In
+  Scala, a field or base class of a Java type reaches that type's methods.
+- **A Scala constructor annotation no longer hides the parameters.** The
+  grammar read `class C @Inject() (db: Db)` as an annotation taking `db`, so
+  the class had no constructor and no typed fields. Calls through its fields
+  now bind, and a constructor annotated `@Inject` is an entry point
+  (`jsr330-inject` has a Scala row).
+- **Scala members keep their class where the grammar loses it.** An XML
+  literal, a `←` or a `$"col"` could break a class apart and leave its methods
+  without an owner. The class is now read from the braces of the text, unless
+  they do not balance.
+- **A Scala pattern calls the extractor it names.** `case UserVar(id)` and
+  `val Num(n) = s` reach the `unapply` or `unapplySeq` the tree writes, so
+  those are no longer reported dead.
+- **Scala backquoted names match unquoted ones.** `` `type` `` in an import, a
+  package, a definition or a call is the name `type`. An import from outside
+  the tree with a backquoted segment no longer lets its calls fall back to
+  definitions of the tree with the same name.
+- **Scala service providers and Lambda handlers are entry points.** A Scala
+  class named in `META-INF/services` has its no-argument constructor rooted,
+  and a SAM template's `p.A::go` or `p.B` finds a Scala class.
+
+### Performance
+
+PERFORMANCE_TBD
+
+### Compatibility
+
+- The default Swift graph changes: new `<clinit>` and `<instance-init>`
+  nodes, more edges between files, about 1,600 edges raised from `medium` to
+  `high` over six Swift applications, and by-name edges dropped where the
+  receiver is typed. A call through a protocol-typed chain now names the
+  protocol's method; `--dynamic-dispatch` carries it on to implementations.
+- Dart graphs change. Members of a class with a primary constructor move from
+  `const::m` (or a bare `m`) to `X::m`, and named constructors appear as new
+  callables, so ids and `--filter` patterns for them change. Some `medium`
+  guesses are gone without a replacement, where the receiver is from outside
+  the tree. Other languages' graphs do not change.
+- Dart graphs gain edges, and unresolved cascade calls now appear in the audit.
+  No existing edge changes in the four repositories compared.
+- Scala trees gain many edges, most in tests: over nine repositories the edge
+  count grows by 8% to 105%. Object initializers (`O::<clinit>`) and
+  constructors of classes whose body makes calls are new nodes.
+- `--dead-code` reports more Scala callables at `medium` (scala-spark 13,867 to
+  15,603). A call without a caller used to keep every callable of its name
+  alive; now only the one called is. Methods a framework calls through an
+  override are among them. The `high` band does not grow.
+- Trees that mix Scala with Java, Kotlin or Groovy gain edges, most of them in
+  Java tests and examples that call Scala.
+- Scala methods that had no owner get one, so their qualified names change
+  (`run` becomes `Page::run`), and names lose needless backquotes
+  (``Param::`type` `` becomes `Param::type`). `--filter` patterns that spelled
+  the old names need the new ones.
+- Scala classes with an annotated constructor gain a constructor node.
+- A Groovy or Java `new C(…)` where the tree declares `C` in several JVM
+  languages now means the class of the caller's own language. Guessed
+  (`medium`) edges to the other languages' constructors are gone.
+
 ## [0.22.3] - 2026-12-24
 
 Bug fixes for Kotlin, Rust and PHP, the third of the patch releases that take
