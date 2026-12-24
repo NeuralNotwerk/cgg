@@ -833,3 +833,38 @@ fn an_owners_own_member_is_kept_beside_a_nested_types() {
         }
     }
 }
+
+/// An untyped Rust value named as the module of the type (`info` in
+/// `info.rs`) is probably of that type, never certainly.
+#[test]
+fn a_rust_value_named_as_its_types_module_is_a_guess() {
+    let es = edges(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.rs", "mod info;\nmod url;\n"),
+        (
+            "src/url.rs",
+            "pub struct U;\nimpl U { pub fn host(&self) {} }\n",
+        ),
+        (
+            "src/info.rs",
+            "pub struct Conn;\nimpl Conn { pub fn host(&self) {} pub fn port() {} }\n\
+             fn f(r: ext::R) { let info = r.info(); info.host(); }\n\
+             fn g() { crate::info::port(); }\n",
+        ),
+    ]);
+    let c = |s, d| conf(&es, s, d);
+    assert_eq!(
+        c("app::info::f", "app::info::Conn::host").as_deref(),
+        Some("medium"),
+        "{es:?}"
+    );
+    assert!(!has(&es, "app::info::f", "app::url::U::host"), "{es:?}");
+    assert_ne!(
+        c("app::info::g", "app::info::Conn::port").as_deref(),
+        Some("high"),
+        "{es:?}"
+    );
+}
