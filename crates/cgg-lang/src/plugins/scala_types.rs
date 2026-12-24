@@ -305,7 +305,9 @@ mod tests {
         assert!(names("class A { def f = (1 }").is_empty());
         assert!(names("class A { ").is_empty());
         assert!(names("class A { } }").is_empty());
-        for s in ["'", "'\\", "\"\\", "s\"${", "`", "/*", "class", "class A(", "'é"] {
+        for s in [
+            "'", "'\\", "\"\\", "s\"${", "`", "/*", "class", "class A(", "'é",
+        ] {
             assert!(names(s).is_empty());
         }
         assert!(names(&"s\"${".repeat(200_000)).is_empty());

@@ -135,9 +135,9 @@ impl<'a> Names<'a> {
             let alias = i.alias.trim();
             let local = if alias.is_empty() { last(path) } else { alias };
             match i.kind.as_str() {
-                "from-import" if alias == "*" => names
-                    .static_wildcards
-                    .push(path.trim_end_matches(".*")),
+                "from-import" if alias == "*" => {
+                    names.static_wildcards.push(path.trim_end_matches(".*"))
+                }
                 "from-import" => {
                     if let Some(owner) = owner_of(path) {
                         names.statics.insert(local, owner);

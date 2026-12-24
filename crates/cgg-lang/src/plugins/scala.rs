@@ -1,7 +1,7 @@
 //! Scala plugin — callable extraction.
 
-use crate::LanguagePlugin;
 use super::scala_types::TypeBody;
+use crate::LanguagePlugin;
 use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
 use std::path::Path;
 use tree_sitter::{Node, Tree};
@@ -118,8 +118,14 @@ struct ScalaWalker<'a> {
 }
 
 impl<'a> ScalaWalker<'a> {
+    /// The text of `n`; a name in backquotes it does not need is that name
+    /// (see [`unquoted`]).
     fn text(&self, n: Node) -> &str {
-        n.utf8_text(self.source).unwrap_or("")
+        let t = n.utf8_text(self.source).unwrap_or("");
+        t.strip_prefix('`')
+            .and_then(|q| q.strip_suffix('`'))
+            .filter(|q| is_plain_name(q))
+            .unwrap_or(t)
     }
     /// The typed members (`val realm: Svc`, `class A(realm: Svc)`) of the
     /// class `node` (`ClassFieldDecl`s recorded since `first_field`), as
@@ -135,7 +141,13 @@ impl<'a> ScalaWalker<'a> {
         let header_end = node
             .child_by_field_name("body")
             .map_or(node.end_byte(), |b| b.start_byte());
-        self.record_fields_of(&owner, node.start_byte(), header_end, first_def, first_field);
+        self.record_fields_of(
+            &owner,
+            node.start_byte(),
+            header_end,
+            first_def,
+            first_field,
+        );
     }
 
     fn record_recovered_fields(&mut self) {
@@ -188,7 +200,10 @@ impl<'a> ScalaWalker<'a> {
             let path = self.scope.join(".");
             // The header may have been read, without its body.
             let read = self.facts.type_spans.iter_mut().find(|t| {
-                t.name == path && t.kind == kind && t.start_byte <= start && start < t.end_byte
+                t.name == path
+                    && t.kind == kind
+                    && t.start_byte <= start
+                    && start < t.end_byte
             });
             match read {
                 Some(t) => t.end_byte = t.end_byte.max(end),
@@ -232,9 +247,7 @@ impl<'a> ScalaWalker<'a> {
                     .map(|(_, name, ty)| (name.clone(), ty.clone())),
             )
             .collect();
-        super::record_member_fields(
-            self.facts, first_def, owner, "::", "this.", &fields,
-        );
+        super::record_member_fields(self.facts, first_def, owner, "::", "this.", &fields);
     }
 
     fn qn(&self, simple: &str) -> String {
@@ -262,7 +275,7 @@ impl<'a> ScalaWalker<'a> {
             "package_clause" => {
                 let name = node
                     .child_by_field_name("name")
-                    .map(|n| self.text(n).split_whitespace().collect::<String>())
+                    .map(|n| self.joined_text(n))
                     .unwrap_or_default();
                 let joined = if self.package.is_empty() {
                     name
@@ -495,6 +508,12 @@ impl<'a> ScalaWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            // `case UserVar(id)`, `case a -> b`, `val Pair(x, y) = p`.
+            "case_class_pattern" | "infix_pattern" => {
+                self.record_extractor(node);
+                self.walk_children(node);
+                return;
+            }
             // `b.size`, a bare `helper`: a member named with no argument
             // list is a value read or a call to a parameterless `def`.
             // Recorded as a paren-less site; the resolver keeps it only
@@ -542,9 +561,15 @@ impl<'a> ScalaWalker<'a> {
             } else {
                 ty
             };
-            return self.text(ty).split_whitespace().collect();
+            return self.joined_text(ty);
         }
-        self.text(v).split_whitespace().collect()
+        self.joined_text(v)
+    }
+
+    /// The text of `n` with no whitespace in it.
+    fn joined_text(&self, n: Node) -> String {
+        let t: String = self.text(n).split_whitespace().collect();
+        unquoted(&t)
     }
 
     /// A receiver read through its shape (`crate::receiver`): `(f)` is
@@ -558,9 +583,45 @@ impl<'a> ScalaWalker<'a> {
                 .named_children(&mut p.node.walk())
                 .any(|c| c.kind() == "template_body");
         match p.ty {
-            Some(t) if !anonymous => (t.split_whitespace().collect(), true),
+            Some(t) if !anonymous => {
+                let t: String = t.split_whitespace().collect();
+                (unquoted(&t), true)
+            }
             _ => (self.receiver_text(p.node), false),
         }
+    }
+
+    /// The `unapply` a pattern runs, through the object it names: a site
+    /// [`is_extractor_site`] tells apart, kept only where the tree writes
+    /// such an extractor (a case class's is the compiler's).
+    fn record_extractor(&mut self, pattern: Node) {
+        let of = match pattern.kind() {
+            "case_class_pattern" => pattern
+                .child_by_field_name("type")
+                .or_else(|| pattern.named_child(0).filter(|n| n.kind() != "arguments")),
+            _ => pattern
+                .child_by_field_name("operator")
+                .or_else(|| pattern.named_child(1)),
+        };
+        let Some(of) = of else { return };
+        let of = if of.kind() == "generic_type" {
+            of.child_by_field_name("type").unwrap_or(of)
+        } else {
+            of
+        };
+        let receiver_hint = self.joined_text(of);
+        if receiver_hint.is_empty() {
+            return;
+        }
+        self.facts.references.push(RefRecord {
+            name: "unapply".into(),
+            receiver_hint,
+            site_line: (of.start_position().row as u32) + 1,
+            site_byte: of.start_byte() as u32,
+            paren_less: true,
+            arity: Some(1),
+            ..Default::default()
+        });
     }
 
     fn record_paren_less(&mut self, node: Node) {
@@ -736,8 +797,8 @@ impl<'a> ScalaWalker<'a> {
                 ImportRecord {
                     scope,
                     kind: "import".into(),
-                    path,
-                    alias,
+                    path: unquoted(&path),
+                    alias: unquoted(&alias),
                     site_line: (node.start_position().row
                         + raw[..at].matches('\n').count())
                         as u32
@@ -916,7 +977,7 @@ impl<'a> ScalaWalker<'a> {
         } else {
             ty
         };
-        let path: String = self.text(ty).split_whitespace().collect();
+        let path = self.joined_text(ty);
         let name = crate::receiver::type_simple_name(&path).to_string();
         if name.is_empty() {
             return;
@@ -944,6 +1005,48 @@ impl<'a> ScalaWalker<'a> {
             .filter(|a| a.kind() == "arguments")
             .map(super::arg_count)
     }
+}
+
+fn is_plain_name(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        && s.chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+}
+
+/// `text` without the backquotes around names that would be names without
+/// them, but for a keyword (`` a.`type`.B `` is `a.type.B`): the quotes are
+/// no part of the name, and Java, Kotlin and Groovy write none. Others
+/// (`` `Content-Type` ``) keep theirs.
+pub(crate) fn unquoted(text: &str) -> String {
+    if !text.contains('`') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut parts = text.split('`');
+    out.push_str(parts.next().unwrap_or(""));
+    // Alternately inside and outside a pair of quotes.
+    while let Some(inside) = parts.next() {
+        let Some(after) = parts.next() else {
+            out.push('`');
+            out.push_str(inside);
+            break;
+        };
+        if is_plain_name(inside) {
+            out.push_str(inside);
+        } else {
+            out.push('`');
+            out.push_str(inside);
+            out.push('`');
+        }
+        out.push_str(after);
+    }
+    out
+}
+
+/// Whether `r` is a pattern's use of an extractor object rather than a call
+/// the source writes: no other paren-less site has an argument count.
+pub fn is_extractor_site(r: &RefRecord) -> bool {
+    r.paren_less && r.arity == Some(1) && r.name == "unapply"
 }
 
 /// Whether a node of this kind declares something its type owns.
@@ -1529,6 +1632,29 @@ mod tests {
         let plain = extract_with_refs(src, false);
         assert!(value_refs(&plain).is_empty());
         assert!(plain.data_members.is_empty());
+    }
+
+    #[test]
+    fn needless_backquotes_are_no_part_of_a_name() {
+        let f = extract(
+            "package a.`export`\nimport b.`type`.`C`\nimport b.`x-y`\n\
+             object O { def `val`(): Int = 1; def `a b` = O.`val`(); def g = `x-y`.m() }\n",
+        );
+        let imports: Vec<&str> = f.imports.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(imports, ["a.export", "b.type.C", "b.`x-y`"]);
+        let names: Vec<&str> = f
+            .definitions
+            .iter()
+            .map(|d| d.qualified_name.as_str())
+            .collect();
+        assert_eq!(names, ["O::val", "O::`a b`", "O::g"]);
+        assert!(
+            f.references.iter().any(|r| r.name == "val"),
+            "{:?}",
+            f.references
+        );
+        assert!(f.references.iter().any(|r| r.receiver_hint == "`x-y`"));
+        assert_eq!(unquoted("a`b"), "a`b");
     }
 
     #[test]

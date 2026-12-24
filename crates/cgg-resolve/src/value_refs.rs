@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 use cgg_core::graph::{Graph, Via};
 use cgg_core::ids::FileId;
 use cgg_core::{FileFacts, RefRecord};
+use cgg_lang::plugins::scala::is_extractor_site;
 
 /// The callable name a value-ref record must match: its last path
 /// segment (`a.b.Foo` for a constructor reference is `Foo`, Erlang
@@ -639,6 +640,7 @@ pub fn prune_paren_less(all_facts: &mut [FileFacts]) {
             }
         }
     }
+    let extractors = scala_extractors(all_facts);
     let empty = HashSet::new();
     for f in all_facts.iter_mut() {
         // A VHDL `f(x)` that may index an array is the VHDL linker's.
@@ -648,7 +650,15 @@ pub fn prune_paren_less(all_facts: &mut [FileFacts]) {
         let known = names.get(&f.language).unwrap_or(&empty);
         let locals = crate::scope::FileLocals::build(f);
         let defs = std::mem::take(&mut f.definitions);
-        f.references.retain(|r| {
+        f.references.retain_mut(|r| {
+            if f.language == "scala" && is_extractor_site(r) {
+                let object = r.receiver_hint.rsplit('.').next().unwrap_or("");
+                let Some(method) = extractors.get(object) else {
+                    return false;
+                };
+                r.name = (*method).to_string();
+                return true;
+            }
             !r.paren_less
                 || (known.contains(&r.name) && !shadowed(&locals, &defs, r, false))
         });
@@ -670,6 +680,33 @@ pub fn prune_paren_less(all_facts: &mut [FileFacts]) {
         }
         f.definitions = defs;
     }
+}
+
+/// The extractor objects the tree writes, by name, with the method a
+/// pattern runs. One the compiler derives for a case class is none.
+fn scala_extractors(all_facts: &[FileFacts]) -> HashMap<String, &'static str> {
+    let mut out = HashMap::new();
+    for d in all_facts
+        .iter()
+        .filter(|f| f.language == "scala")
+        .flat_map(|f| &f.definitions)
+    {
+        let method = match d.simple_name.as_str() {
+            "unapply" => "unapply",
+            "unapplySeq" => "unapplySeq",
+            _ => continue,
+        };
+        if d.attributes.iter().any(|a| a.starts_with("derive:")) {
+            continue;
+        }
+        if let Some(object) = d.qualified_name.rsplit("::").nth(1) {
+            let of = out.entry(object.to_string()).or_insert(method);
+            if method == "unapply" {
+                *of = method;
+            }
+        }
+    }
+    out
 }
 
 /// Re-tag every direct edge drawn from a value-ref site as a reference

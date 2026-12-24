@@ -1577,8 +1577,14 @@ fn scala_import_binding(imp: &cgg_core::ImportRecord) -> Option<(&str, &str)> {
     } else {
         imp.alias.as_str()
     };
-    (last != "_" && is_ident(local) && path.split('.').all(is_ident))
-        .then_some((local, path))
+    // `` b.`x-y` `` keeps the quotes it is written with everywhere.
+    let name = |s: &str| {
+        is_ident(s)
+            || s.strip_prefix('`')
+                .and_then(|q| q.strip_suffix('`'))
+                .is_some_and(|q| !q.is_empty())
+    };
+    (last != "_" && name(local) && path.split('.').all(name)).then_some((local, path))
 }
 
 /// The name a Go import binds when it has no alias: the package name,
@@ -1928,6 +1934,7 @@ mod tests {
         assert_eq!(b("a.b.D", "E"), pair("E", "a.b.D"));
         assert_eq!(b("a.b._", ""), None);
         assert_eq!(b("a.b.*", ""), None);
+        assert_eq!(b("a.`b-c`", ""), pair("`b-c`", "a.`b-c`"));
     }
 
     #[test]
