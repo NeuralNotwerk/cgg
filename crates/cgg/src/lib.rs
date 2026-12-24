@@ -1552,6 +1552,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     all_facts
         .par_iter_mut()
         .for_each(cgg_resolve::type_hints::rewrite_member_alias_calls);
+    all_facts
+        .par_iter_mut()
+        .for_each(cgg_resolve::swift_modules::settle_value_calls);
     // Calls through a TypeScript `namespace`, read by scope as written:
     // before propagation rewrites receivers to their types.
     {

@@ -16,6 +16,11 @@ pub const TYPE_KIND: &str = "swift-type";
 /// attribute's name.
 pub const IMPORT_ATTR_KIND: &str = "swift-import";
 
+/// A call written so that only a value can be called
+/// ([`cgg_core::ViewRef`]): `done?(x)` and `self.done?(x)` run the closure an
+/// optional holds, never a function of the name.
+pub const VALUE_CALL_KIND: &str = "swift-value-call";
+
 #[derive(Debug)]
 pub struct SwiftPlugin;
 
@@ -789,6 +794,28 @@ impl<'a> SwiftWalker<'a> {
         } else {
             format!("{recv}.{name}")
         };
+        // `done?(x)`. On another receiver `o.done?(x)` may call an optional
+        // requirement of an `@objc` protocol. (`done!(x)` is not recorded.)
+        let calls_value = matches!(recv.as_str(), "" | "self")
+            && node.child(1).is_some_and(|next| {
+                let end = if next.kind() == "call_suffix" {
+                    next.start_byte()
+                } else {
+                    next.end_byte()
+                };
+                self.source[callee.start_byte()..end]
+                    .trim_ascii_end()
+                    .ends_with(b"?")
+            });
+        if calls_value {
+            self.facts.view_refs.push(cgg_core::ViewRef {
+                kind: VALUE_CALL_KIND.into(),
+                name: name.clone(),
+                site_line: (node.start_position().row as u32) + 1,
+                site_byte: node.start_byte() as u32,
+                detail: String::new(),
+            });
+        }
         self.facts.references.push(RefRecord {
             name,
             receiver_hint: recv,

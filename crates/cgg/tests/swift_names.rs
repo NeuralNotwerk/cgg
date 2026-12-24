@@ -317,3 +317,37 @@ fn property_attributes_are_recorded() {
         .expect("the getter");
     assert!(foo["attributes"].to_string().contains("objc"), "{foo}");
 }
+
+/// `done?(x)` runs the closure an optional holds; no function can be called
+/// so, but an optional requirement of another object can.
+#[test]
+fn a_call_through_an_optional_reaches_no_function() {
+    let types = "class M {\n var done: ((Int) -> Void)?\n func done(_ x: Int) {}\n\
+                 }\nclass Opt { func hit() {} }\n\
+                 @objc protocol Del { @objc optional func moved(_ x: Int) }\n\
+                 func done(_ x: Int) {}\n";
+    let users = "extension M {\n func bare() { done?(1) }\n\
+                 func own() { self.done?(1) }\n func weak() { self?.done?(1) }\n\
+                 func forced() {\n  done!(1)\n  self.done!(1)\n }\n\
+                 func trailing() { done? { 1 } }\n\
+                 func spaced() { self\n   .done?(\n   1) }\n\
+                 func plain() { done(1) }\n func chain() { self?.done(1) }\n}\n\
+                 class K {\n var opt: Opt?\n func hits() { opt?.hit() }\n\
+                 func held() {\n  let go = opt?.hit\n  go?()\n }\n}\n\
+                 func told(d: Del) { d.moved?(1) }\n";
+    let one = format!("{types}{users}");
+    for files in [
+        &[("a.swift", one.as_str())][..],
+        &[("a.swift", types), ("b.swift", users)][..],
+    ] {
+        let es = edges(files);
+        for f in ["bare", "own", "weak", "forced", "trailing", "spaced"] {
+            only(&es, &format!("M.{f}"), &[]);
+        }
+        only(&es, "M.plain", &["M.done high"]);
+        only(&es, "M.chain", &["M.done high"]);
+        only(&es, "K.hits", &["Opt.hit high"]);
+        only(&es, "K.held", &["Opt.hit high"]);
+        only(&es, "told", &["Del.moved high"]);
+    }
+}

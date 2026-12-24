@@ -11,7 +11,9 @@
 use cgg_core::graph::CallableKind;
 use cgg_core::ids::{CallableId, FileId};
 use cgg_core::{FileFacts, Graph};
-use cgg_lang::plugins::swift::{IMPORT_ATTR_KIND, TARGET_KIND, TYPE_KIND};
+use cgg_lang::plugins::swift::{
+    IMPORT_ATTR_KIND, TARGET_KIND, TYPE_KIND, VALUE_CALL_KIND,
+};
 use std::collections::{HashMap, HashSet};
 
 /// Where SwiftPM looks for a target of no `path:`, in order.
@@ -126,6 +128,31 @@ pub fn settle_bases(facts: &mut [FileFacts]) {
             }
         }
     }
+}
+
+/// Settles each `done?(x)` as a call of no function of the tree
+/// ([`FileFacts::ns_calls`]). One of a local holding a method (`let done =
+/// o?.run`) was rewritten to that method's call before, and stays it.
+pub fn settle_value_calls(f: &mut FileFacts) {
+    if f.language != "swift" {
+        return;
+    }
+    let values: HashSet<(u32, &str)> = view_refs(f, VALUE_CALL_KIND)
+        .map(|v| (v.site_byte, v.name.as_str()))
+        .collect();
+    if values.is_empty() {
+        return;
+    }
+    let mut settled = Vec::new();
+    for (i, r) in f.references.iter().enumerate() {
+        if !r.dot_call
+            && matches!(r.receiver_hint.as_str(), "" | "self")
+            && values.contains(&(r.site_byte, r.name.as_str()))
+        {
+            settled.push((i, cgg_core::NsCall::new(r.name.clone(), Vec::new())));
+        }
+    }
+    f.ns_calls.extend(settled);
 }
 
 /// Whether the base `written`, read by [`settle_bases`], is a type outside
