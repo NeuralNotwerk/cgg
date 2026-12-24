@@ -447,6 +447,39 @@ fn written_types(f: &FileFacts) -> Vec<String> {
     out
 }
 
+/// Scala `case x @ Foo(…)`: `x` is a `Foo` where `Foo` names a case class.
+/// Where an object of the name declares an `unapply`, or no case class of
+/// the tree has it, `x` has the type of the value matched, not known here.
+pub fn settle_scala_patterns(facts: &mut [FileFacts]) {
+    use cgg_lang::closure_types::CONSTRUCTOR_PATTERN;
+    let (mut classes, mut extractors) = (HashSet::new(), HashSet::new());
+    for f in facts.iter().filter(|f| f.language == "scala") {
+        for d in f.definitions.iter() {
+            if !matches!(d.simple_name.as_str(), "unapply" | "unapplySeq") {
+                continue;
+            }
+            let generated = d.attributes.iter().any(|a| a.starts_with("derive:"));
+            let into = if generated {
+                &mut classes
+            } else {
+                &mut extractors
+            };
+            into.extend(owner_of(d).map(str::to_string));
+        }
+    }
+    for f in facts.iter_mut().filter(|f| f.language == "scala") {
+        f.scoped_types.retain_mut(|t| {
+            let Some(ty) = t.type_name.strip_suffix(CONSTRUCTOR_PATTERN) else {
+                return true;
+            };
+            let name = last_segment(ty);
+            let class = classes.contains(name) && !extractors.contains(name);
+            t.type_name = ty.to_string();
+            class
+        });
+    }
+}
+
 /// One Scala `object` declaring its own `apply`.
 struct ScalaApplies {
     file: FileId,

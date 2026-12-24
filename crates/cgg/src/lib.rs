@@ -1476,6 +1476,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         &swift_aliases,
     );
     cgg_resolve::member_types::settle_scala_applies(&mut all_facts);
+    cgg_resolve::member_types::settle_scala_patterns(&mut all_facts);
     cgg_resolve::member_types::share_swift_globals(&mut all_facts);
     let return_types_owned: HashMap<(String, String), String> = {
         let _s = cgg_core::profile::span("resolve::type-hints");

@@ -12,7 +12,7 @@
 //! * Dart `function_expression` — `(Foo x) => …`, `(Foo x) { … }`
 //! * C# `lambda_expression` — `(Foo x) => …`, `(Foo? x) => { … }`
 //! * Scala `lambda_expression` — `(x: Foo) => …`; `case_clause` —
-//!   `case x: Foo => …`
+//!   `case x: Foo => …`, `case x @ Foo(…) => …`
 
 use cgg_core::{FileFacts, ScopedType};
 use tree_sitter::Node;
@@ -65,16 +65,13 @@ pub fn record(lang: &str, node: Node, src: &[u8], facts: &mut FileFacts) {
                     .collect()
             })
             .unwrap_or_default(),
-        ("scala", "case_clause") => node
-            .child_by_field_name("pattern")
-            .filter(|p| p.kind() == "typed_pattern")
-            .and_then(|p| {
-                let name = p.child_by_field_name("pattern")?;
-                (name.kind() == "identifier")
-                    .then_some((name, p.child_by_field_name("type")?))
-            })
-            .into_iter()
-            .collect(),
+        ("scala", "case_clause") => {
+            let mut typed = Vec::new();
+            if let Some(p) = node.child_by_field_name("pattern") {
+                scala_pattern(p, node, src, &mut typed, facts);
+            }
+            typed
+        }
         _ => return,
     };
     if params.is_empty() {
@@ -99,6 +96,59 @@ pub fn record(lang: &str, node: Node, src: &[u8], facts: &mut FileFacts) {
         });
     }
 }
+
+/// The variables a Scala `pattern` of `clause` gives a type: `x: Foo`, on
+/// its own or inside another (`Some(x: Foo)`, `(a: Foo, b)`), into `typed`;
+/// and `x @ Foo(…)`, whose `Foo` is a class or an extractor object. That
+/// one is recorded as [`CONSTRUCTOR_PATTERN`] until every file is read.
+fn scala_pattern<'t>(
+    pattern: Node<'t>,
+    clause: Node,
+    src: &[u8],
+    typed: &mut Vec<(Node<'t>, Node<'t>)>,
+    facts: &mut FileFacts,
+) {
+    let inner = pattern.child_by_field_name("pattern");
+    match pattern.kind() {
+        "typed_pattern" => {
+            typed.extend(
+                inner
+                    .filter(|n| n.kind() == "identifier")
+                    .zip(pattern.child_by_field_name("type")),
+            );
+        }
+        "capture_pattern" => {
+            let built = inner.filter(|p| p.kind() == "case_class_pattern");
+            if let Some(name) = pattern.child_by_field_name("name")
+                && let Some(ty) = built.and_then(|p| p.child_by_field_name("type"))
+                && let (Ok(name), Ok(ty)) = (name.utf8_text(src), ty.utf8_text(src))
+                && let Some(ty) = nominal("scala", ty)
+            {
+                facts.scoped_types.push(ScopedType {
+                    name: name.to_string(),
+                    type_name: format!("{ty}{CONSTRUCTOR_PATTERN}"),
+                    start_byte: clause.start_byte() as u32,
+                    end_byte: clause.end_byte() as u32,
+                });
+            }
+            if let Some(p) = inner {
+                scala_pattern(p, clause, src, typed, facts);
+            }
+        }
+        "case_class_pattern" | "tuple_pattern" | "infix_pattern" => {
+            let mut c = pattern.walk();
+            for p in pattern.named_children(&mut c) {
+                scala_pattern(p, clause, src, typed, facts);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Written after the type of a Scala `x @ Foo(…)` pattern's variable;
+/// `cgg_resolve::member_types::settle_scala_patterns` removes it, or the
+/// entry where `Foo` is an extractor.
+pub const CONSTRUCTOR_PATTERN: &str = "(…)";
 
 /// The parameter names of a closure none of whose parameters has a written
 /// type; `None` for any other node, or a closure with a typed parameter.
