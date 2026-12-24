@@ -268,6 +268,26 @@ fn labelled<'t>(arg: Node<'t>, src: &[u8]) -> (String, Option<Node<'t>>) {
     }
 }
 
+/// The value the check or cast `node` narrows.
+pub(super) fn narrowed(node: Node, src: &[u8]) -> Option<KtExpr> {
+    let on = match node.kind() {
+        "check_expression" | "as_expression" => node.named_child(0)?,
+        "type_test" => {
+            let when = std::iter::successors(node.parent(), |n| n.parent())
+                .take(4)
+                .find(|n| n.kind() == "when_expression")?;
+            let subject = child_of_kind(when, "when_subject")?;
+            match child_of_kind(subject, "variable_declaration") {
+                Some(v) => child_of_kind(v, "simple_identifier")?,
+                None => subject.named_child(0)?,
+            }
+        }
+        _ => return None,
+    };
+    let e = expr(on, src);
+    matches!(e, KtExpr::Name(_) | KtExpr::Member(..) | KtExpr::This(_)).then_some(e)
+}
+
 /// The site data of a call: its receiver and arguments.
 pub(super) fn site(call: Node, src: &[u8]) -> Option<Box<cgg_core::kotlin::KtSite>> {
     let callee = call.child(0)?;

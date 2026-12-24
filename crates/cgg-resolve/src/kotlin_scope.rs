@@ -67,6 +67,8 @@ pub(crate) struct KotlinNames {
     pub(crate) type_params: HashMap<String, Vec<String>>,
     /// `typealias` path → (declaring file, the aliased type's name).
     pub(crate) aliases: HashMap<String, (FileId, String)>,
+    /// The paths of named companion objects.
+    pub(crate) companions: HashSet<String>,
     /// The supertypes a definition's own record names when they are not
     /// its class's: a member of an object expression.
     pub(crate) expression_bases: HashMap<(FileId, u32), Vec<String>>,
@@ -85,6 +87,8 @@ pub(crate) struct KotlinScopes {
     members: HashMap<String, HashMap<String, Vec<CallableId>>>,
     /// Names some class of the tree declares as a member.
     member_names: HashSet<String>,
+    /// The functions of companion objects.
+    companion: HashSet<CallableId>,
     /// The `inner` classes, whose bodies see the outer instance.
     inner: HashSet<String>,
 }
@@ -115,6 +119,7 @@ impl KotlinNames {
                     .extend(k.companion_members.iter().map(|&at| (f.file, at)));
             }
             for (path, class) in f.kotlin.iter().flat_map(|k| &k.companions) {
+                s.companions.insert(path.clone());
                 s.aliases
                     .insert(path.clone(), (f.file, class.clone()));
             }
@@ -343,6 +348,12 @@ impl KotlinScopes {
             {
                 continue;
             }
+            if s.names
+                .companion_members
+                .contains(&(c.file, c.start_byte))
+            {
+                s.companion.insert(c.id);
+            }
             if s.names.classes.contains_key(owner) {
                 s.member_names.insert(c.simple_name.clone());
                 s.members
@@ -370,9 +381,52 @@ impl KotlinScopes {
     /// The members of `name` class `class` declares or inherits, nearest
     /// first, passing over a class none of whose overloads `fits` takes.
     pub(crate) fn member(&self, class: &str, name: &str, fits: Fits<'_>) -> Reach {
+        self.member_from(vec![class.to_string()], false, name, fits)
+    }
+
+    /// The members of `name` that `super` in `caller` reaches: its class's
+    /// supertypes'.
+    pub(crate) fn super_member(
+        &self,
+        caller: &CallableNode,
+        name: &str,
+        fits: Fits<'_>,
+    ) -> Reach {
+        // An object expression's `super` is its own supertypes.
+        let around = self.class_around(caller).unwrap_or("");
+        let expression = self
+            .names
+            .expression_bases
+            .get(&(caller.file, caller.start_byte));
+        let copies = self.names.classes.get(around);
+        let mut open = expression.is_none() && copies.is_none_or(|c| c.len() != 1);
+        let bases = match expression {
+            Some(bases) => bases,
+            None => match copies.and_then(|c| c.iter().find(|(f, _)| *f == caller.file)) {
+                Some((_, bases)) => bases,
+                None => return Reach::Open,
+            },
+        };
+        let mut start = Vec::new();
+        for b in bases {
+            match self.names.named(caller.file, around, b) {
+                Named::Class(p) => start.push(p),
+                Named::Std(_) => open |= is_std_name(name),
+                Named::Outside(_) | Named::Unknown => open = true,
+            }
+        }
+        self.member_from(start, open, name, fits)
+    }
+
+    fn member_from(
+        &self,
+        start: Vec<String>,
+        mut open: bool,
+        name: &str,
+        fits: Fits<'_>,
+    ) -> Reach {
         let mut seen: HashSet<String> = HashSet::new();
-        let mut frontier = vec![class.to_string()];
-        let mut open = false;
+        let mut frontier = start;
         let mut found: Option<(String, Vec<CallableId>)> = None;
         while !frontier.is_empty() {
             let mut next = Vec::new();
@@ -499,6 +553,10 @@ impl KotlinScopes {
                         members,
                         certain,
                     } => {
+                        // A companion's member needs no instance.
+                        let in_scope = in_scope
+                            || !members.is_empty()
+                                && members.iter().all(|m| self.companion.contains(m));
                         return Reach::Declares {
                             class,
                             members,
@@ -600,7 +658,16 @@ impl KotlinNames {
                 Takes::Exactly
             };
         }
-        if let Named::Outside(_) = ty {
+        if let Named::Outside(t) = ty {
+            // What the JDK declares derives from the JDK only.
+            let jdk = |p: &str| p.starts_with("java.") || p.starts_with("javax.");
+            if let Named::Outside(w) = &want
+                && jdk(t)
+                && !jdk(w)
+                && !w.starts_with("kotlin.")
+            {
+                return Takes::Never;
+            }
             // No type outside the tree is one the tree declares.
             return match &want {
                 Named::Class(_) => Takes::Never,

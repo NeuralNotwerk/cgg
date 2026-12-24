@@ -9164,6 +9164,9 @@ impl KotlinExtensions {
         if let Some(t) = outside_type(r) {
             return Named::Outside(t.to_string());
         }
+        if r.kotlin.as_ref().is_some_and(|k| k.narrowed) {
+            return Named::Unknown;
+        }
         let rh = r.receiver_hint.trim();
         if rh == "\"\"" {
             return Named::Std("String".to_string());
@@ -9204,8 +9207,12 @@ impl KotlinExtensions {
         c: CallableId,
         x: CallableId,
     ) -> bool {
-        if r.receiver_hint.is_empty() || !self.ids.contains(&c) || !self.ids.contains(&x)
-        {
+        // Only an extension needs a receiver, and only it takes one.
+        let is_extension = |id: &CallableId| self.ids.contains(id);
+        if is_extension(&c) != is_extension(&x) {
+            return false;
+        }
+        if r.receiver_hint.is_empty() || !is_extension(&c) {
             return true;
         }
         let get = |id: &CallableId| graph.callables.get(id);
@@ -9250,8 +9257,8 @@ impl KotlinExtensions {
 
     /// The extensions among `cids` a value of type `ty` takes from
     /// `caller_file`, of the nearest scope that has one: those on `ty`
-    /// itself, else those on a supertype. The flag says one callable, on
-    /// `ty` itself, and no other that near might take the value.
+    /// itself, else those on a supertype. The flag says one callable, and
+    /// no other that near might take the value.
     pub(crate) fn on_type(
         &self,
         graph: &Graph,
@@ -9287,7 +9294,9 @@ impl KotlinExtensions {
             doubt |= maybe;
             if exact.is_empty() {
                 if !wider.is_empty() {
-                    return Some((wider, false));
+                    let wider = crate::dispatch::without_kotlin_actuals(graph, wider);
+                    let one = wider.len() == 1 && !doubt;
+                    return Some((wider, one));
                 }
                 continue;
             }
@@ -13482,6 +13491,24 @@ fn try_resolve_ref(
             }
             return None;
         }
+        // Kotlin: likewise, by path. One the reading cannot settle is
+        // looked up by bare name below.
+        if lang == "kotlin"
+            && let Some(caller) = caller_id.and_then(|c| graph.callables.get(&c))
+        {
+            let fit = OverloadFit::new(lang, r.arity, signatures).labelled(&r.arg_labels);
+            if let Reach::Declares {
+                members, certain, ..
+            } = kotlin_extensions
+                .scopes
+                .super_member(caller, &r.name, &|v| fit.any_fits(graph, v))
+            {
+                let set = crate::dispatch::without_kotlin_actuals(graph, members);
+                *module_certain = certain
+                    && (set.len() == 1 || one_method(graph, &set, fanout_cap));
+                return Some(set);
+            }
+        }
         // C#: the bases by path; one that could not be told leaves the
         // chain by bare name below.
         if lang == "csharp"
@@ -13659,6 +13686,7 @@ fn try_resolve_ref(
             Some(caller) => kotlin_extensions.receiver_type(caller, r),
             None => Named::Unknown,
         };
+        let mut declares = false;
         if ty != Named::Unknown
             && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
             && cids.iter().any(|c| kotlin_extensions.ids.contains(c))
@@ -13673,6 +13701,8 @@ fn try_resolve_ref(
                 }
                 _ => Reach::Closed,
             };
+            declares =
+                matches!(member, Reach::Declares { .. }) && !r.weak_receiver_type;
             if !matches!(member, Reach::Declares { .. })
                 && let Some((found, exact)) = kotlin_extensions.on_type(
                     graph,
@@ -13720,8 +13750,10 @@ fn try_resolve_ref(
         // brought in by `import pkg.ext`, whatever the receiver expression
         // is: its type, where cgg does not know it, only decides between
         // the extension and a member of the same name. One that cannot take
-        // a value of the known type is not the callee.
-        if let Some(mut cids) = kotlin_extension_in_scope(
+        // a value of the known type is not the callee, nor is any where the
+        // type has a member that can take the call.
+        if !declares
+            && let Some(mut cids) = kotlin_extension_in_scope(
             r,
             caller_file,
             kotlin_extensions,
@@ -14410,6 +14442,73 @@ fn try_resolve_ref(
         {
             *external_out = Some(module.to_string());
             return None;
+        }
+        // Kotlin: an import brings every function of its path. An extension
+        // among them is not called bare, and one that cannot take the
+        // arguments leaves the call to the package's, then a star import's.
+        if lang == "kotlin"
+            && !r.dot_call
+            && !r.paren_less
+            && let Some(paths) = direct_imports.get(&r.name)
+            && let Some(all) = by_simple.get(&(lang.to_string(), r.name.clone()))
+        {
+            let path_of = |c: &CallableId| {
+                graph.callables.get(c).map(|n| n.qualified_name.as_str())
+            };
+            let paths: Vec<String> =
+                paths.iter().map(|q| kotlin_import_path(q)).collect();
+            let imported: Vec<CallableId> = all
+                .iter()
+                .copied()
+                .filter(|c| path_of(c).is_some_and(|q| paths.iter().any(|p| p == q)))
+                .collect();
+            let plain: Vec<CallableId> = imported
+                .iter()
+                .copied()
+                .filter(|c| !kotlin_extensions.ids.contains(c))
+                .collect();
+            let pick = if plain.is_empty() {
+                None
+            } else if fit.any_fits(graph, &plain) {
+                (plain.len() < imported.len()).then_some(plain)
+            } else {
+                let scoped = |same: bool| -> Vec<CallableId> {
+                    all.iter()
+                        .copied()
+                        .filter(|c| {
+                            !kotlin_extensions.ids.contains(c)
+                                && fit.any_fits(graph, &[*c])
+                                && if same {
+                                    kotlin_extensions.same_package_top_level(
+                                        graph,
+                                        *c,
+                                        caller_file,
+                                    )
+                                } else {
+                                    kotlin_extensions.star_imported_top_level(
+                                        graph,
+                                        *c,
+                                        caller_file,
+                                    )
+                                }
+                        })
+                        .collect()
+                };
+                Some(scoped(true))
+                    .filter(|v| !v.is_empty())
+                    .or_else(|| Some(scoped(false)).filter(|v| !v.is_empty()))
+            };
+            if let Some(set) = pick {
+                let set = crate::dispatch::without_kotlin_actuals(graph, set);
+                if set.len() <= fanout_cap.max(1) || one_method(graph, &set, fanout_cap) {
+                    *module_certain = implicit == Reach::Closed
+                        && (set.len() == 1 || one_method(graph, &set, fanout_cap))
+                        && !(r.loose_self
+                            && kotlin_extensions.scopes.some_member(&r.name))
+                        && cert.path(&set);
+                    return Some(set);
+                }
+            }
         }
         if lang == "apex"
             && let Some(ctors) = apex_constructors(graph, &r.name, caller_qn, by_simple)

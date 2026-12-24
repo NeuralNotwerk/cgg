@@ -40,7 +40,7 @@ pub mod http;
 pub mod inversify;
 pub mod jinja;
 pub mod jsp_tags;
-mod jvm;
+pub(crate) mod jvm;
 pub mod lombok;
 mod routes;
 pub mod salesforce;

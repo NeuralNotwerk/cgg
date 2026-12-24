@@ -159,6 +159,11 @@ impl<'a> KtWalker<'a, '_> {
                 let owner = self.scope.join(".");
                 super::kotlin_values::values(node, self.source, &owner, &mut k.values);
             }
+            "check_expression" | "as_expression" | "type_test" => {
+                if let Some(e) = super::kotlin_values::narrowed(node, self.source) {
+                    k.narrowed.push((node.start_byte() as u32, e));
+                }
+            }
             "call_expression" => {
                 super::kotlin_values::lambdas(node, self.source, &mut k.lambdas);
             }

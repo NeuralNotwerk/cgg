@@ -1002,6 +1002,8 @@ enum Found {
     Outside(String),
     /// It is a bare call no lambda around it can answer.
     Settled,
+    /// A check may have narrowed its receiver.
+    Narrowed,
 }
 
 /// Type the receivers of `all_facts`' Kotlin calls. Runs before type
@@ -1033,6 +1035,7 @@ pub fn settle(all_facts: &mut [FileFacts]) {
                     r.kotlin.get_or_insert_default().outside = Some(ty);
                 }
                 Found::Settled => r.loose_self = false,
+                Found::Narrowed => r.kotlin.get_or_insert_default().narrowed = true,
             }
         }
     }
@@ -1059,10 +1062,20 @@ impl Types<'_> {
                 continue;
             }
             let Some(site) = &r.kotlin else { continue };
+            let at = self.place(fi, r.site_byte, "", DEPTH);
+            if self.narrowed(at, &site.receiver) {
+                out.push((i, Found::Narrowed));
+                continue;
+            }
+            if let Some(path) = dotted(&site.receiver)
+                && let Some(class) = self.companion_class(at, &path)
+            {
+                out.push((i, Found::Receiver(class)));
+                continue;
+            }
             if !self.worth_reading(fi, r, &site.receiver) {
                 continue;
             }
-            let at = self.place(fi, r.site_byte, "", DEPTH);
             match self.eval(at, &site.receiver).map(|v| v.ty) {
                 Some(Named::Class(c)) => out.push((i, Found::Receiver(c))),
                 Some(Named::Std(t)) => out.push((i, Found::Receiver(t))),
@@ -1071,6 +1084,34 @@ impl Types<'_> {
             }
         }
         out
+    }
+
+    /// Whether a check written before `at` in its function is of `e`.
+    fn narrowed(&self, at: Place<'_>, e: &KtExpr) -> bool {
+        let Some(k) = self.facts[at.file].kotlin.as_ref() else {
+            return false;
+        };
+        let from = at
+            .def
+            .map_or(0, |d| self.facts[at.file].definitions[d].start_byte);
+        let start = k.narrowed.partition_point(|(b, _)| *b < from);
+        k.narrowed[start..]
+            .iter()
+            .take_while(|(b, _)| *b < at.site + 1)
+            .any(|(_, n)| n == e)
+    }
+
+    /// The class whose named companion `path` is.
+    fn companion_class(&self, at: Place<'_>, path: &str) -> Option<String> {
+        if !is_type_name(path) {
+            return None;
+        }
+        let id = self.facts[at.file].file;
+        let p = self.names.path_of(id, at.around, path)?;
+        self.names
+            .companions
+            .contains(&p)
+            .then(|| self.names.aliases.get(&p).map(|(_, class)| class.clone()))?
     }
 
     /// Whether type propagation cannot type the receiver itself: a name

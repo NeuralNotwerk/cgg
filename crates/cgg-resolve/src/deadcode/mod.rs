@@ -792,7 +792,13 @@ fn is_candidate(node: &cgg_core::graph::CallableNode) -> bool {
     // Synthesized exit nodes are not source. Destructors are invoked by
     // scope exit in every language that has them, so "nothing calls it"
     // is never evidence of anything.
-    !node.synthetic && node.kind != CallableKind::Destructor
+    // A Kotlin interface, annotation class or enum has a node, as every
+    // class does, but no constructor code could call.
+    let no_constructor = node.kind == CallableKind::Constructor
+        && ["interface", "annotation", "enum"]
+            .iter()
+            .any(|w| crate::frameworks::jvm::kotlin_declared(node, w));
+    !node.synthetic && node.kind != CallableKind::Destructor && !no_constructor
 }
 
 /// Whether `node` declares code implemented outside the tree rather than

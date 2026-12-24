@@ -49,6 +49,8 @@ pub struct KtSite {
     /// type, which the tree does not declare. `a.b.*` when only the
     /// package it came from is known.
     pub outside: Option<String>,
+    /// A check before the call (`x is T`) may have narrowed the receiver.
+    pub narrowed: bool,
     /// Set there too: each argument's type where it is known, else empty.
     pub arg_types: Vec<String>,
 }
@@ -108,6 +110,9 @@ pub struct KtFacts {
     /// type is (`fun f() = g()`).
     pub bodies: Vec<(u32, KtExpr)>,
     pub lambdas: Vec<KtLambda>,
+    /// The values a check or cast narrows (`x is T`, `x as T`), by where
+    /// it is written, in order.
+    pub narrowed: Vec<(u32, KtExpr)>,
     /// `(path, class path)` of each named companion object.
     pub companions: Vec<(String, String)>,
     /// The functions of companion objects, by start byte.
