@@ -187,6 +187,70 @@ fn takes(n: &CallableNode, name: &str, arity: u32) -> bool {
         && crate::intra_file::arity_admits(&n.signature_hint, name, arity)
 }
 
+/// Every Ruby class and module of the tree, with what it derives.
+struct Ancestry(HashMap<String, Vec<String>>);
+
+impl Ancestry {
+    fn build(facts: &[FileFacts]) -> Self {
+        let mut bases: HashMap<String, Vec<String>> = HashMap::new();
+        for f in facts.iter().filter(|f| f.language == "ruby") {
+            for v in &f.view_refs {
+                if v.kind == cgg_lang::RUBY_MODULE_KIND {
+                    bases.entry(ruby_key(&v.name)).or_default();
+                }
+            }
+            for c in &f.classes {
+                bases
+                    .entry(ruby_key(&c.class_qn))
+                    .or_default()
+                    .extend(c.base_types.iter().map(|b| ruby_key(b)));
+            }
+        }
+        Self(bases)
+    }
+
+    /// Whether all `owner` derives is in the tree or Rails' own. A class
+    /// of a gem (`Devise::SessionsController`) may be routed by the gem.
+    fn in_tree(&self, owner: &str) -> bool {
+        let of_rails = |b: &str| {
+            matches!(
+                b.trim_start_matches('/'),
+                "applicationcontroller"
+                    | "actioncontroller/base"
+                    | "actioncontroller/api"
+            )
+        };
+        let mut work = vec![owner.to_string()];
+        let mut seen: HashSet<String> = HashSet::new();
+        while let Some(o) = work.pop() {
+            if !seen.insert(o.clone()) {
+                continue;
+            }
+            for b in self.0.get(&o).into_iter().flatten() {
+                if of_rails(b) {
+                    continue;
+                }
+                let mut at = o.as_str();
+                let hit = loop {
+                    let Some((outer, _)) = at.rsplit_once('/') else {
+                        break self.0.contains_key(b).then(|| b.clone());
+                    };
+                    at = outer;
+                    let full = format!("{outer}/{b}");
+                    if self.0.contains_key(&full) {
+                        break Some(full);
+                    }
+                };
+                match hit {
+                    Some(h) => work.push(h),
+                    None => return false,
+                }
+            }
+        }
+        true
+    }
+}
+
 /// The REST-named actions a base-typed entry holds that no route reaches,
 /// in the Rails applications whose routes are known in full: nothing in a
 /// routes file of the tree is computed ([`cgg_lang::ROUTE_UNREAD_KIND`]),
@@ -201,6 +265,7 @@ fn unrouted(
     facts: &[FileFacts],
     read: &HashMap<FileId, Vec<(u32, u32)>>,
     unfound: &HashSet<String>,
+    ancestry: &Ancestry,
 ) -> Vec<CallableId> {
     let served: HashSet<CallableId> = routed.iter().map(|e| e.target).collect();
     let unserved: Vec<&CallableNode> = entries
@@ -241,15 +306,11 @@ fn unrouted(
         macros.insert(&v.name);
         kept.extend(v.detail.lines().map(controller));
     }
-    // Every class and module of the tree, with what it derives.
-    let mut bases: HashMap<String, Vec<String>> = HashMap::new();
-    let mut modules: HashSet<&str> = HashSet::new();
-    for v in ruby().flat_map(|f| &f.view_refs) {
-        if v.kind == cgg_lang::RUBY_MODULE_KIND {
-            modules.insert(&v.name);
-            bases.entry(ruby_key(&v.name)).or_default();
-        }
-    }
+    let modules: HashSet<&str> = ruby()
+        .flat_map(|f| &f.view_refs)
+        .filter(|v| v.kind == cgg_lang::RUBY_MODULE_KIND)
+        .map(|v| v.name.as_str())
+        .collect();
     let mut routers: HashSet<String> = HashSet::new();
     for f in ruby() {
         // A macro the tree defines, in a module the mapper is extended
@@ -293,49 +354,7 @@ fn unrouted(
                 _ => {}
             }
         }
-        for c in &f.classes {
-            bases
-                .entry(ruby_key(&c.class_qn))
-                .or_default()
-                .extend(c.base_types.iter().map(|b| ruby_key(b)));
-        }
     }
-    let of_rails = |b: &str| {
-        matches!(
-            b.trim_start_matches('/'),
-            "applicationcontroller" | "actioncontroller/base" | "actioncontroller/api"
-        )
-    };
-    let in_tree = |owner: &str| {
-        let mut work = vec![owner.to_string()];
-        let mut seen: HashSet<String> = HashSet::new();
-        while let Some(o) = work.pop() {
-            if !seen.insert(o.clone()) {
-                continue;
-            }
-            for b in bases.get(&o).into_iter().flatten() {
-                if of_rails(b) {
-                    continue;
-                }
-                let mut at = o.as_str();
-                let hit = loop {
-                    let Some((outer, _)) = at.rsplit_once('/') else {
-                        break bases.contains_key(b).then(|| b.clone());
-                    };
-                    at = outer;
-                    let full = format!("{outer}/{b}");
-                    if bases.contains_key(&full) {
-                        break Some(full);
-                    }
-                };
-                match hit {
-                    Some(h) => work.push(h),
-                    None => return false,
-                }
-            }
-        }
-        true
-    };
     unserved
         .into_iter()
         .filter(|n| {
@@ -355,7 +374,7 @@ fn unrouted(
                         .strip_suffix(k.as_str())
                         .is_some_and(|p| p.is_empty() || p.ends_with('/'))
                 })
-                && in_tree(&owner)
+                && ancestry.in_tree(&owner)
         })
         .map(|n| n.id)
         .collect()
@@ -413,8 +432,12 @@ pub(super) fn extend(
                 let controller = format!("{}controller", ruby_key(&v.name));
                 let engine = ruby_key(get("engine"));
                 let within = format!("{engine}/{controller}");
-                let owner = if !engine.is_empty() && owners.by_name.contains_key(&within)
-                {
+                let in_engine = !engine.is_empty()
+                    && owners
+                        .by_name
+                        .get(&within)
+                        .is_some_and(|o| !o.members.is_empty());
+                let owner = if in_engine {
                     Some(within.as_str())
                 } else {
                     owners.find(&controller, '/')
@@ -508,14 +531,17 @@ pub(super) fn extend(
     // The base-typed row enters every REST-named action; one no route
     // reaches is not served, where a `resources` leaves it out or the
     // whole of its application's routes is known.
-    left_out.extend(unrouted(entries, &out, graph, facts, &read, &unfound));
+    let ancestry = Ancestry::build(facts);
+    left_out.extend(unrouted(
+        entries, &out, graph, facts, &read, &unfound, &ancestry,
+    ));
     for e in &out {
         left_out.remove(&e.target);
     }
     // `resources :posts` read by name alone enters every REST-named method
     // of `PostsController`, whatever its `only:` and `module:` say: it
-    // stands only where the route's controller was not settled above, and
-    // then for public methods.
+    // stands for public methods only, where the route's controller was not
+    // settled above or the one entered derives a gem's, which may route it.
     let within = |at: &HashMap<FileId, Vec<(u32, u32)>>, e: &FrameworkEntry| {
         at.get(&e.file).is_some_and(|spans| {
             spans
@@ -527,11 +553,13 @@ pub(super) fn extend(
         if e.framework == "rails"
             && e.shape == EntryShape::BaseType
             && within(&read, e)
-            && !(within(&unsettled, e)
-                && graph
-                    .callables
-                    .get(&e.target)
-                    .is_some_and(|n| super::sent_publicly(n, &published)))
+            && !graph.callables.get(&e.target).is_some_and(|n| {
+                super::sent_publicly(n, &published)
+                    && (within(&unsettled, e)
+                        || n.qualified_name
+                            .rsplit_once("::")
+                            .is_some_and(|(o, _)| !ancestry.in_tree(&ruby_key(o))))
+            })
         {
             return false;
         }

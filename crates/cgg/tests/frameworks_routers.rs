@@ -651,6 +651,58 @@ fn rails_routes_serve_only_the_public_actions_they_select() {
     assert!(s.enters("UsersController::show"), "{:#?}", s.entries);
 }
 
+/// A controller deriving a gem's keeps the actions the gem may route, and
+/// a class of an engine that defines nothing does not stand for the
+/// application's.
+#[test]
+fn rails_keeps_the_actions_of_gem_controllers_and_namesakes() {
+    let c = |class: &str, base: &str, body: &str| {
+        format!("class {class} < {base}\n{body}end\n")
+    };
+    let s = rails(
+        "  devise_for :users, module: :auth\n  namespace(:admin) { resource :registrations, only: [:show] }\n  \
+         Avo::Engine.routes.draw do\n    get 'd', to: 'tools#d'\n  end\n  resources :notes, only: [:index]\n",
+        &[
+            (
+                "app/controllers/auth/registrations_controller.rb",
+                c(
+                    "Auth::RegistrationsController",
+                    "Devise::RegistrationsController",
+                    "  def update; end\n  protected\n  def edit; end\n",
+                ),
+            ),
+            (
+                "app/controllers/admin/registrations_controller.rb",
+                c(
+                    "Admin::RegistrationsController",
+                    "ApplicationController",
+                    "  def show; end\n",
+                ),
+            ),
+            (
+                "app/controllers/notes_controller.rb",
+                c(
+                    "NotesController",
+                    "ApplicationController",
+                    "  def index; end\n",
+                ),
+            ),
+            (
+                "app/controllers/avo/notes_controller.rb",
+                c("Avo::NotesController", "Avo::ResourcesController", ""),
+            ),
+        ],
+    );
+    for kept in [
+        "Auth::RegistrationsController::update",
+        "get(\"/admin/registrations\") -> Admin::RegistrationsController::show",
+        "get(\"/notes\") -> NotesController::index",
+    ] {
+        assert!(s.enters(kept), "{kept}: {:#?}", s.entries);
+    }
+    assert!(!s.enters("::edit"), "{:#?}", s.entries);
+}
+
 /// `public :edit` in a subclass makes the inherited method an action, and
 /// `private :index` there leaves it one of the class defining it.
 #[test]
