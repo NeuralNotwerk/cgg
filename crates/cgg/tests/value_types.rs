@@ -211,9 +211,9 @@ fn swift_locals_and_globals_have_the_type_of_their_value() {
              class K { let store = Zz(); func f() { store.save() } }\n",
         ),
     ]);
-    // The bare calls themselves stay unresolved: only the name matches.
-    c.check("made", &["Db.save high"]);
-    c.check("awaited", &["Db.save high"]);
+    // Neither file is of a known module, so the functions are guesses.
+    c.check("made", &["Db.save high", "mk medium"]);
+    c.check("awaited", &["Db.save high", "amk medium"]);
     c.check("shared", &["Db.save high", "Db.shared high"]);
     c.check("inst", &["Db.save high"]);
     let guess = &["Db.save medium", "Zz.save medium"];

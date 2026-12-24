@@ -27,9 +27,10 @@
 //!   `A::B::C` is its lexical path.
 //! * module — TypeScript, JavaScript, Python, Dart, Solidity: a class is
 //!   its file plus its owner path; imports name files.
-//! * bare — Swift: one module per build target, which the tree does not
-//!   record, and no import narrower than a module. Keyed by bare name, as
-//!   before.
+//! * bare — Swift: one module per build target, which only a SwiftPM
+//!   manifest records ([`crate::swift_modules`]), and no import narrower
+//!   than a module. Keyed by bare name, but for a base qualified by a module
+//!   outside the tree.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
