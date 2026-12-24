@@ -35655,6 +35655,8 @@ pub const IMPORT_SCOPED_ATTRIBUTES: &[&str] =
 ///   Base`, `include Sidekiq::Job`, `< ActiveRecord::Migration[8.0]`),
 ///   the rule's convention directory (`app/controllers/`, `app/models/`)
 ///   or its registration files (`config/routes/`).
+///   A module's file carries what the files mixing it in do, a subclass's
+///   what its base's does (registrar rules only).
 ///   A class deriving an in-tree base is judged where that base is
 ///   declared, so `UsersController < ApplicationController` is Rails'.
 /// - Elixir: a module the file `use`s, whose `__using__` writes the
