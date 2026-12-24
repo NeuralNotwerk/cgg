@@ -16,9 +16,11 @@ impl LanguagePlugin for ObjcPlugin {
         &[".m", ".mm"]
     }
     /// Blanks the export and calling-convention macros the grammar cannot
-    /// read (see [`super::c_family::parse_rewrite`]).
+    /// read (see [`super::c_family::parse_rewrite`]) and writes the methods
+    /// macros define as methods ([`rewrite_item_macros`]).
     fn parse_source(&self, _path: &Path, source: &[u8]) -> Option<Vec<u8>> {
-        super::c_family::parse_rewrite(source, false)
+        let blanked = super::c_family::parse_rewrite(source, false);
+        rewrite_item_macros(blanked.as_deref().unwrap_or(source)).or(blanked)
     }
 
     fn ts_language(&self) -> tree_sitter::Language {
@@ -44,10 +46,25 @@ impl LanguagePlugin for ObjcPlugin {
             source,
             facts: &mut facts,
             scope: Vec::new(),
+            ctx: *ctx,
             reference_sites: ctx.reference_sites,
             macro_spans,
         };
         w.walk(tree.root_node());
+        let mut objc = super::objc_types::collect(tree, source);
+        for m in &mut objc.methods {
+            // A method a macro defines starts at the macro.
+            if let Some((start, _)) = w
+                .macro_spans
+                .iter()
+                .find(|(s, e)| *s <= m.start_byte && m.start_byte < *e)
+            {
+                m.start_byte = *start;
+            }
+        }
+        facts.objc = Some(Box::new(objc));
+        facts.macro_invocations =
+            super::c_macro::scan_invocations(tree.root_node(), source, false);
         // Superclasses, adopted protocols and protocol inheritance, for the
         // dispatch fan-out (`cgg_resolve::dispatch`).
         facts.view_refs.extend(interface_decls(source));
@@ -69,6 +86,7 @@ struct ObjcWalker<'a> {
     source: &'a [u8],
     facts: &'a mut FileFacts,
     scope: Vec<String>,
+    ctx: crate::ExtractCtx<'a>,
     /// Record selector values (WS26); see `crate::ExtractCtx`.
     reference_sites: bool,
     /// Byte spans of the methods [`macro_methods`] read. The grammar's
@@ -167,6 +185,35 @@ impl<'a> ObjcWalker<'a> {
                     });
                 }
                 self.walk_children(node);
+                return;
+            }
+            // What C shares: function-like macros, the other directives and
+            // prototypes.
+            "preproc_function_def" | "preproc_def" | "preproc_call" => {
+                super::c::record_item(&self.ctx, node, self.source, self.facts);
+                return;
+            }
+            "declaration" if at_file_scope(node) => {
+                super::c::record_item(&self.ctx, node, self.source, self.facts);
+            }
+            // `@import UIKit;`, `@import Foundation.NSString;`.
+            "module_import" => {
+                let path = self
+                    .text(node)
+                    .trim_start_matches("@import")
+                    .trim_end_matches(';')
+                    .split_whitespace()
+                    .collect::<String>();
+                if !path.is_empty() {
+                    self.facts.imports.push(ImportRecord {
+                        scope: None,
+                        kind: "import".into(),
+                        path,
+                        alias: String::new(),
+                        site_line: (node.start_position().row as u32) + 1,
+                        site_byte: node.start_byte() as u32,
+                    });
+                }
                 return;
             }
             // A plain C call (`helper(x)`, `NSLog(@"…")`), read as the C
@@ -337,9 +384,8 @@ impl<'a> ObjcWalker<'a> {
         } else {
             DefVariant::InherentMethod
         };
-        let qn = self.qn(&name);
-        // A protocol requirement's qualified name carries no owner; record
-        // which protocol declares it.
+        let mut qn = self.qn(&name);
+        // A protocol requirement is the protocol's.
         let mut up = node.parent();
         while let Some(p) = up {
             if p.kind() == "protocol_declaration" {
@@ -349,6 +395,7 @@ impl<'a> ObjcWalker<'a> {
                     .map(|c| self.text(c).to_string())
                     .unwrap_or_default();
                 if !proto.is_empty() {
+                    qn = format!("{proto}::{name}");
                     self.facts.view_refs.push(cgg_core::ViewRef {
                         kind: OBJC_PROTOCOL_MEMBER_KIND.to_string(),
                         name: proto,
@@ -394,6 +441,115 @@ impl<'a> ObjcWalker<'a> {
             ..Default::default()
         });
     }
+}
+
+/// Whether no function, method or block holds `node`.
+fn at_file_scope(node: Node) -> bool {
+    let mut up = node.parent();
+    while let Some(p) = up {
+        if p.kind() == "compound_statement" {
+            return false;
+        }
+        up = p.parent();
+    }
+    true
+}
+
+/// `source` with the item macros the grammar cannot read rewritten in
+/// place, for the parser only: `RCT_EXPORT_METHOD(sel:(T)a) {` becomes the
+/// method `- (void)sel:(T)a  {` it defines, and an invocation that declares
+/// nothing with a body ([`cgg_core::stdlib::OBJC_ITEM_MACROS`]) is blanked.
+fn rewrite_item_macros(source: &[u8]) -> Option<Vec<u8>> {
+    use cgg_core::stdlib::{OBJC_ITEM_MACROS, OBJC_METHOD_DEFINING_MACROS};
+    const HEAD: &[u8] = b"- (void)";
+    find(source, b"@implementation", 0)?;
+    let named = |m: &str| find(source, m.as_bytes(), 0).is_some();
+    if !OBJC_METHOD_DEFINING_MACROS.iter().any(|(m, _)| named(m))
+        && !OBJC_ITEM_MACROS.iter().any(|m| named(m))
+    {
+        return None;
+    }
+    let text = blank_comments_and_strings(source);
+    let mut out = source.to_vec();
+    let mut changed = false;
+    let mut line = 0usize;
+    while line < text.len() {
+        let next = text[line..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(text.len(), |p| line + p + 1);
+        let k = line
+            + text[line..next]
+                .iter()
+                .take_while(|b| matches!(b, b' ' | b'\t'))
+                .count();
+        let word = text[k..]
+            .iter()
+            .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+            .count();
+        line = next;
+        let Ok(name) = std::str::from_utf8(&text[k..k + word]) else {
+            continue;
+        };
+        let method = OBJC_METHOD_DEFINING_MACROS.iter().find(|(m, _)| *m == name);
+        if method.is_none() && !OBJC_ITEM_MACROS.contains(&name) {
+            continue;
+        }
+        let mut open = k + word;
+        while text.get(open).is_some_and(u8::is_ascii_whitespace) {
+            open += 1;
+        }
+        let Some(close) = (text.get(open) == Some(&b'('))
+            .then(|| matching(&text, open))
+            .flatten()
+        else {
+            continue;
+        };
+        let mut blank = |from: usize, to: usize| {
+            for b in &mut out[from..to] {
+                if *b != b'\n' {
+                    *b = b' ';
+                }
+            }
+        };
+        let after = text[close + 1..]
+            .iter()
+            .position(|b| !b.is_ascii_whitespace())
+            .map(|p| close + 1 + p);
+        match method {
+            Some(&(_, arg)) if after.is_some_and(|b| text[b] == b'{') => {
+                // The selector is the macro's `arg`th argument.
+                let (mut depth, mut commas, mut start) = (0i32, 0usize, open + 1);
+                for (i, b) in text.iter().enumerate().take(close).skip(open + 1) {
+                    if commas == arg {
+                        break;
+                    }
+                    match b {
+                        b'(' | b'[' | b'{' | b'<' => depth += 1,
+                        b')' | b']' | b'}' | b'>' => depth -= 1,
+                        b',' if depth == 0 => {
+                            commas += 1;
+                            start = i + 1;
+                        }
+                        _ => {}
+                    }
+                }
+                if commas != arg {
+                    continue;
+                }
+                blank(k, start);
+                blank(close, close + 1);
+                out[k..k + HEAD.len()].copy_from_slice(HEAD);
+            }
+            Some(_) => continue,
+            None => {
+                let end = after.filter(|&b| text[b] == b';').unwrap_or(close);
+                blank(k, end + 1);
+            }
+        }
+        changed = true;
+    }
+    changed.then_some(out)
 }
 
 /// The methods [`cgg_core::stdlib::OBJC_METHOD_DEFINING_MACROS`] define:
@@ -520,14 +676,22 @@ pub const OBJC_CLASS_KIND: &str = "objc-class";
 /// it extends (`adopts Q` lines).
 pub const OBJC_PROTOCOL_KIND: &str = "objc-protocol";
 /// View ref kind: a method requirement of the protocol `name`, at the
-/// requirement's own start byte (the callable the plugin records for it,
-/// whose qualified name carries no owner).
+/// requirement's own start byte (the callable the plugin records for it).
 pub const OBJC_PROTOCOL_MEMBER_KIND: &str = "objc-protocol-member";
 
+/// Whether a header is Objective-C: it declares an `@interface` or a
+/// `@protocol`, and does not guard it for a C or C++ reader
+/// (`#ifdef __OBJC__`).
+pub(crate) fn is_objc_header(source: &[u8]) -> bool {
+    (find(source, b"@interface", 0).is_some() || find(source, b"@protocol", 0).is_some())
+        && find(source, b"__OBJC__", 0).is_none()
+        && !interface_decls(source).is_empty()
+}
+
 /// Records the `@interface`/`@protocol` relations of an Objective-C
-/// header the C or C++ plugin extracts (`.h`, which the detector never
-/// gives the Objective-C plugin). Nothing else of the header is read as
-/// Objective-C.
+/// header the C or C++ plugin extracts (one that C or C++ reads too, see
+/// [`is_objc_header`]), with the members and methods it declares. Nothing
+/// else of the header is read as Objective-C.
 pub(crate) fn record_header_decls(facts: &mut FileFacts, path: &Path, source: &[u8]) {
     if !path
         .extension()
@@ -539,7 +703,11 @@ pub(crate) fn record_header_decls(facts: &mut FileFacts, path: &Path, source: &[
     {
         return;
     }
-    facts.view_refs.extend(interface_decls(source));
+    let decls = interface_decls(source);
+    if !decls.is_empty() {
+        facts.objc = Some(Box::new(super::objc_types::collect_header(source)));
+        facts.view_refs.extend(decls);
+    }
 }
 
 /// The [`OBJC_CLASS_KIND`] and [`OBJC_PROTOCOL_KIND`] view refs of every
@@ -1017,7 +1185,7 @@ mod tests {
         let f = extract(
             "@protocol P\n- (int)area;\n@end\n@interface K : NSObject\n- (int)size;\n@end\n",
         );
-        assert_eq!(abstract_tags(&f, "area"), vec![true]);
+        assert_eq!(abstract_tags(&f, "P::area"), vec![true]);
         assert_eq!(abstract_tags(&f, "K::size"), vec![false]);
     }
 

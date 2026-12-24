@@ -28,6 +28,7 @@ pub mod graph;
 pub mod ids;
 pub mod kotlin;
 pub mod lang_family;
+pub mod objc;
 pub mod profile;
 pub mod rust_types;
 pub mod stdlib;

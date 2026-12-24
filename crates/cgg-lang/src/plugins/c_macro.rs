@@ -609,6 +609,15 @@ fn extract_fragment(
             &inv.scope,
             inv.classes as usize,
         )
+    } else if lang == "objc" {
+        use crate::LanguagePlugin;
+        super::objc::ObjcPlugin.extract(
+            ctx,
+            facts_like.file,
+            &facts_like.path,
+            tree,
+            text.as_bytes(),
+        )
     } else {
         super::c::extract_fragment(
             ctx,
@@ -689,7 +698,7 @@ impl<'a> Includes<'a> {
 }
 
 /// Expand every item-position invocation of a function-defining macro in
-/// the C and C++ files of a run, and clear the candidates. See the module
+/// the C, C++ and Objective-C files of a run, and clear the candidates. See the module
 /// documentation.
 pub fn expand(files: &mut [&mut FileFacts], ctx: &crate::ExtractCtx<'_>) {
     let macros: Vec<Vec<FnMacro>> = files
@@ -755,10 +764,10 @@ fn expand_items(
         if !wanted[fi] {
             continue;
         }
-        let lang: &'static str = if files[fi].language == "cpp" {
-            "cpp"
-        } else {
-            "c"
+        let lang: &'static str = match files[fi].language.as_str() {
+            "cpp" => "cpp",
+            "objc" => "objc",
+            _ => "c",
         };
         let mut closure: Option<Vec<usize>> = None;
         for inv in invs {
@@ -780,10 +789,10 @@ fn expand_items(
             };
             let parser = parsers.entry(lang).or_insert_with(|| {
                 let mut p = tree_sitter::Parser::new();
-                let l: tree_sitter::Language = if lang == "cpp" {
-                    tree_sitter_cpp::LANGUAGE.into()
-                } else {
-                    tree_sitter_c::LANGUAGE.into()
+                let l: tree_sitter::Language = match lang {
+                    "cpp" => tree_sitter_cpp::LANGUAGE.into(),
+                    "objc" => tree_sitter_objc::LANGUAGE.into(),
+                    _ => tree_sitter_c::LANGUAGE.into(),
                 };
                 let _ = p.set_language(&l);
                 p

@@ -1096,7 +1096,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         {
             let mut c_and_cpp: Vec<&mut FileFacts> = c_family_facts
                 .iter_mut()
-                .filter(|f| matches!(f.language.as_str(), "c" | "cpp"))
+                .filter(|f| matches!(f.language.as_str(), "c" | "cpp" | "objc"))
                 .map(|f| &mut **f)
                 .collect();
             cgg_lang::plugins::c_macro::expand(&mut c_and_cpp, &extract_ctx);
@@ -1828,6 +1828,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             }
         }
     }
+
+    // Objective-C messages, by the receiver's class and the whole selector.
+    cf_out.unresolved.extend({
+        let _s = cgg_core::profile::span("resolve::objc-calls");
+        cgg_resolve::objc_calls::settle(&mut graph, &all_facts, opts.fanout_cap as usize)
+    });
 
     cgg_resolve::js_objects::demote_rewritten(
         &mut graph,

@@ -1707,6 +1707,10 @@ pub struct FileFacts {
     /// In-memory only.
     #[serde(skip)]
     pub kotlin: Option<Box<crate::kotlin::KtFacts>>,
+    /// Objective-C: members, methods and messages, from an `.m`/`.mm` file
+    /// or a header. In-memory only.
+    #[serde(skip)]
+    pub objc: Option<Box<crate::objc::ObjcFacts>>,
     /// `--module-scope-calls`: the synthetic `<module>` caller of the
     /// file's top-level references. Kept out of
     /// [`FileFacts::definitions`] on purpose: every reader of that list
@@ -3031,6 +3035,7 @@ impl FileFacts {
             renamed_classes: Vec::new(),
             operator_uses: Vec::new(),
             kotlin: None,
+            objc: None,
             local_functions: Default::default(),
             module_scope: None,
             attributed_containers: Vec::new(),

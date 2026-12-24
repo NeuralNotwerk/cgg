@@ -119,6 +119,29 @@ pub(super) fn extract_fragment(
     facts
 }
 
+/// Records a prototype, a macro definition or another directive of an
+/// Objective-C file, which are C's.
+pub(super) fn record_item(
+    ctx: &crate::ExtractCtx<'_>,
+    node: Node,
+    source: &[u8],
+    facts: &mut FileFacts,
+) {
+    let mut w = CWalker {
+        source,
+        facts,
+        ctx: *ctx,
+        skip_call: None,
+        call_frames: Vec::new(),
+        overloads: None,
+    };
+    if node.kind() == "declaration" {
+        w.try_record_prototype(node);
+    } else {
+        w.walk(node);
+    }
+}
+
 struct CWalker<'a> {
     source: &'a [u8],
     facts: &'a mut FileFacts,

@@ -45,6 +45,7 @@ mod libscope;
 pub mod member_types;
 mod modules;
 pub mod names;
+pub mod objc_calls;
 pub mod ocaml_modules;
 pub mod property_edges;
 pub mod py_objects;

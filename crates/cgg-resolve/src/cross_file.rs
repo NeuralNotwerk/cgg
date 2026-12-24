@@ -7305,7 +7305,7 @@ fn self_call_doubts<'e>(
         .filter(|c| {
             lang != "objc"
                 || graph.callables.get(c).is_none_or(|n| {
-                    crate::dispatch::same_objc_selector(
+                    cgg_core::objc::same_selector(
                         &n.signature_hint,
                         &dst.signature_hint,
                     )
