@@ -187,7 +187,7 @@ fn a_ruby_constructed_local_reaches_what_its_class_inherits() {
     assert_eq!(
         edges(tmp.path()),
         [
-            "c -> Base::run@a.rb:2 medium",
+            "c -> Base::run@a.rb:2 high",
             "d -> Zz::poke@a.rb:9 high",
             "f -> Zz::turn@a.rb:11 medium",
         ]

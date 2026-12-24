@@ -2525,6 +2525,48 @@ pub const RUBY_METHOD_NAMING_CALLS: &[(&str, usize)] = &[
     ("alias_method", 1),
 ];
 
+/// Ruby blocks in a class or module body whose `def`s belong to a type the
+/// block's call decides: the including class (ActiveSupport's `included do`,
+/// `class_methods do`), the type itself (`class_eval do`), or the one around
+/// it (ActiveRecord::AssociatedObject's `extension do`). A `def` in any
+/// other block of a body has no owner to tell.
+pub const RUBY_OWNER_BLOCKS: &[(&str, crate::RubyLevel)] = &[
+    ("included", crate::RubyLevel::Instance),
+    ("prepended", crate::RubyLevel::Instance),
+    ("concerning", crate::RubyLevel::Instance),
+    ("class_eval", crate::RubyLevel::Instance),
+    ("class_exec", crate::RubyLevel::Instance),
+    ("module_eval", crate::RubyLevel::Instance),
+    ("class_methods", crate::RubyLevel::IncluderSingleton),
+    ("extension", crate::RubyLevel::Outer),
+];
+
+/// Ruby methods every object has that return the object itself or a copy.
+pub const RUBY_SAME_OBJECT: &[&str] = &["tap", "itself", "dup", "clone", "freeze"];
+
+/// Ruby modules a class mixes in without gaining a method an in-tree name
+/// is likely to mean: they answer the names listed only.
+pub const RUBY_PLAIN_MIXINS: &[(&str, &[&str])] = &[
+    (
+        "ActiveSupport::Concern",
+        &["included", "prepended", "class_methods", "append_features"],
+    ),
+    (
+        "Forwardable",
+        &[
+            "def_delegator",
+            "def_delegators",
+            "instance_delegate",
+            "delegate",
+        ],
+    ),
+    ("Singleton", &["instance"]),
+    (
+        "Comparable",
+        &["<", "<=", "==", ">", ">=", "between?", "clamp"],
+    ),
+];
+
 /// JavaScript/TypeScript `Function.prototype` methods that return the
 /// function they are called on, bound: `this.m.bind(this)` passed or
 /// stored as a value is a reference to `m`.

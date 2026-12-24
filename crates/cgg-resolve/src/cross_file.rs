@@ -6394,7 +6394,9 @@ pub fn resolve(
                             })
                         })
                     });
+                // One settled by place (`ruby_types`) is no guess.
                 let ruby_guess = lang == "ruby"
+                    && !facts.ns_calls.contains_key(&ri)
                     && (foreign_path
                         || matches!(confidence, Confidence::Medium)
                             && (super_recv || ruby_ctor));

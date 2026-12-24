@@ -49,6 +49,7 @@ pub mod ocaml_modules;
 pub mod property_edges;
 pub mod py_objects;
 pub mod r_packages;
+pub mod ruby_types;
 pub mod rust_modules;
 mod scope;
 pub use scope::local_receiver_heads;

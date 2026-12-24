@@ -6,6 +6,8 @@ use std::collections::HashSet;
 use std::path::Path;
 use tree_sitter::{Node, Tree};
 
+pub(crate) mod facts;
+
 #[derive(Debug)]
 pub struct RubyPlugin;
 
@@ -58,11 +60,22 @@ impl LanguagePlugin for RubyPlugin {
             vis: Vec::new(),
             named_vis: Vec::new(),
             memoized: HashSet::new(),
+            ruby: facts::Collector::default(),
         };
         w.walk(tree.root_node());
         w.drop_memoized_calls();
         w.apply_named_vis();
-        crate::constructed_locals::record("ruby", tree.root_node(), source, &mut facts);
+        let (ruby, reads_locals) = std::mem::take(&mut w.ruby).finish();
+        facts.ruby = ruby;
+        // No receiver is a local: what one holds says nothing of a call.
+        if reads_locals {
+            crate::constructed_locals::record(
+                "ruby",
+                tree.root_node(),
+                source,
+                &mut facts,
+            );
+        }
         if super::rails_routes::is_routes_file(path) {
             facts
                 .view_refs
@@ -108,6 +121,7 @@ struct RubyWalker<'a> {
     vis: Vec<cgg_core::Vis>,
     /// `private :a, :b` after the fact: (qualified name, visibility).
     named_vis: Vec<(String, cgg_core::Vis)>,
+    ruby: facts::Collector,
 }
 
 impl<'a> RubyWalker<'a> {
@@ -332,6 +346,18 @@ impl<'a> RubyWalker<'a> {
                 if node.kind() == "class" {
                     self.loose_self = name.contains("::") && bases.is_empty();
                 }
+                let outer = if node.kind() == "class" {
+                    let superclass = node
+                        .child_by_field_name("superclass")
+                        .and_then(|s| s.named_child(0))
+                        .map(|s| match s.kind() {
+                            "constant" | "scope_resolution" => self.text(s).to_string(),
+                            _ => "?".to_string(),
+                        });
+                    self.enter_type(node, &name, false, superclass)
+                } else {
+                    self.enter_singleton(node)
+                };
                 self.bases.push(bases);
                 self.in_scope(false, None, |w| {
                     w.in_body(|w| {
@@ -345,6 +371,7 @@ impl<'a> RubyWalker<'a> {
                     })
                 });
                 self.bases.pop();
+                self.leave(outer);
                 self.loose_self = outer_loose;
                 return;
             }
@@ -355,6 +382,7 @@ impl<'a> RubyWalker<'a> {
                     .unwrap_or_default();
                 let outer_loose = self.loose_self;
                 self.loose_self = name.contains("::");
+                let outer = self.enter_type(node, &name, true, None);
                 self.in_scope(false, None, |w| {
                     w.in_body(|w| {
                         if !name.is_empty() {
@@ -366,6 +394,7 @@ impl<'a> RubyWalker<'a> {
                         }
                     })
                 });
+                self.leave(outer);
                 self.loose_self = outer_loose;
                 return;
             }
@@ -377,14 +406,24 @@ impl<'a> RubyWalker<'a> {
                 };
                 self.record_method(node, variant);
                 let params = node.child_by_field_name("parameters");
-                self.in_scope(false, params, |w| w.walk_children(node));
+                let name = node
+                    .child_by_field_name("name")
+                    .map(|n| self.text(n).to_string())
+                    .unwrap_or_default();
+                let outer = self.enter_method(node, &name);
+                self.in_scope(false, params, |w| {
+                    w.walk_children(node);
+                    w.leave_method(node, outer);
+                });
                 return;
             }
             "block" | "do_block" | "lambda" => {
                 let params = node.child_by_field_name("parameters");
                 let outer_loose = self.loose_self;
                 self.loose_self = true;
+                let outer = self.enter_block(node);
                 self.in_scope(true, params, |w| w.walk_children(node));
+                self.leave(outer);
                 self.loose_self = outer_loose;
                 return;
             }
@@ -392,6 +431,16 @@ impl<'a> RubyWalker<'a> {
                 if let Some(left) = node.child_by_field_name("left") {
                     self.bind_target(left);
                 }
+                if let Some((name, base, module, call)) = self.built_type(node) {
+                    self.walk_built_type(node, call, name, base, module);
+                    return;
+                }
+                self.record_value(node);
+                self.walk_children(node);
+                return;
+            }
+            "return" => {
+                self.record_return(node);
                 self.walk_children(node);
                 return;
             }
@@ -412,6 +461,9 @@ impl<'a> RubyWalker<'a> {
             }
             "identifier" if bare_call_position(node) => {
                 self.record_vis_line(node);
+                if self.text(node) == "module_function" {
+                    self.record_module_function();
+                }
                 self.record_bare_identifier(node);
                 return;
             }
@@ -420,13 +472,17 @@ impl<'a> RubyWalker<'a> {
                 if let Some(m) = node.child_by_field_name("method") {
                     let method = self.text(m).to_string();
                     self.record_vis_call(node, &method);
+                    self.record_type_call(node, &method);
                 }
                 self.record_undispatched_block(node);
                 self.walk_children(node);
                 return;
             }
-            "alias" if self.ctx.reference_sites => {
-                self.record_alias(node);
+            "alias" => {
+                self.record_alias_names(node);
+                if self.ctx.reference_sites {
+                    self.record_alias(node);
+                }
                 self.walk_children(node);
                 return;
             }
@@ -439,6 +495,66 @@ impl<'a> RubyWalker<'a> {
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    /// `Point = Struct.new(:x) do … end`, `Err = Class.new(Base)`: a class
+    /// like one written with `class`, its body the block.
+    fn walk_built_type(
+        &mut self,
+        node: Node,
+        call: Node,
+        name: String,
+        base: Option<String>,
+        module: bool,
+    ) {
+        let mut bases: Vec<String> = base
+            .iter()
+            .filter(|b| !matches!(b.as_str(), "?" | "::Struct" | "::Data"))
+            .cloned()
+            .collect();
+        bases.extend(self.included_modules(call));
+        if !module {
+            self.facts.classes.push(cgg_core::ClassDecl {
+                class_qn: self.qn(&name),
+                base_types: bases.clone(),
+                line: (node.start_position().row as u32) + 1,
+            });
+        }
+        let outer = self.enter_type(node, &name, module, base);
+        let mut c = call.walk();
+        let body = call
+            .children(&mut c)
+            .find(|k| matches!(k.kind(), "do_block" | "block"));
+        let Some(body) = body else {
+            self.leave(outer);
+            self.walk_children(node);
+            return;
+        };
+        self.leave(outer);
+        self.record_call(call);
+        let mut c = call.walk();
+        let args: Vec<Node> = call
+            .named_children(&mut c)
+            .filter(|k| *k != body && k.kind() == "argument_list")
+            .collect();
+        for a in args {
+            self.walk(a);
+        }
+        // The type entered above, whose block is walked now.
+        let ty = self.ruby_type_at(node);
+        let outer = self.reenter_type(ty);
+        let outer_loose = std::mem::replace(&mut self.loose_self, false);
+        self.bases.push(bases);
+        self.in_scope(true, body.child_by_field_name("parameters"), |w| {
+            w.in_body(|w| {
+                w.scope.push(name);
+                w.walk_children(body);
+                w.scope.pop();
+            })
+        });
+        self.bases.pop();
+        self.loose_self = outer_loose;
+        self.leave(outer);
     }
 
     fn walk_children(&mut self, node: Node) {
@@ -533,7 +649,12 @@ impl<'a> RubyWalker<'a> {
     /// method is not mistaken for a declaration.
     fn included_modules(&self, class_node: Node) -> Vec<String> {
         let mut out = Vec::new();
-        let Some(body) = class_node.child_by_field_name("body") else {
+        let body = class_node.child_by_field_name("body").or_else(|| {
+            // `X = Class.new do … end`.
+            let block = class_node.child_by_field_name("block")?;
+            block.child_by_field_name("body")
+        });
+        let Some(body) = body else {
             return out;
         };
         let mut cursor = body.walk();
@@ -657,6 +778,18 @@ impl<'a> RubyWalker<'a> {
                 typed_receiver: true,
                 ..Default::default()
             });
+        }
+        if let Some(r) = node.child_by_field_name("receiver")
+            && !typed_receiver
+        {
+            self.record_receiver(node, r, &recv);
+        }
+        if method == "new"
+            && node
+                .child_by_field_name("receiver")
+                .is_none_or(|r| !matches!(r.kind(), "constant" | "scope_resolution"))
+        {
+            self.record_built(node);
         }
         if self.ctx.reference_sites {
             self.record_method_naming(node, &method, &recv, typed_receiver);
