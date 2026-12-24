@@ -4404,7 +4404,13 @@ impl<'a> Walker<'a> {
             // matches it against callable definitions by name.
             // The path before it tells apart the ones that share the name.
             let (module, simple) = match ident.rsplit_once("::") {
-                Some((m, s)) => (Some(m.trim().to_string()), s.trim().to_string()),
+                // `<T as Trait>::m` names no module, `Frame::<u8>::m` the type.
+                Some((m, s)) => (
+                    Some(m.split("::<").next().unwrap_or(m).trim())
+                        .filter(|m| !m.starts_with('<'))
+                        .map(str::to_string),
+                    s.trim().to_string(),
+                ),
                 None => (None, ident.to_string()),
             };
             // Carry the registration context on the record itself

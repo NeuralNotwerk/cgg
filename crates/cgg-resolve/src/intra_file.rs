@@ -1612,11 +1612,22 @@ pub fn link_file_in(
             let Some(src_id) = src.or(module_src) else {
                 continue;
             };
+            // Rust: a function handed over by its path (`crate::a::settle`)
+            // is that module's or type's, whatever this file has.
+            let of = rref
+                .receiver_module
+                .as_deref()
+                .filter(|_| facts.language == "rust")
+                .map(|q| q.rsplit("::").next().unwrap_or(q))
+                .filter(|o| !matches!(*o, "self" | "Self" | "super" | "crate"));
             let matches: Vec<Candidate> = facts
                 .definitions
                 .iter()
                 .enumerate()
                 .filter(|(_, d)| d.simple_name == rref.name)
+                .filter(|(_, d)| {
+                    of.is_none_or(|o| owner_from_qn(&d.qualified_name) == Some(o))
+                })
                 .map(|(i, d)| (i as u32, d))
                 .collect();
             let matches: Vec<u32> = by_block_scope(facts, matches, rref, true)
@@ -1727,18 +1738,6 @@ pub fn link_file_in(
             // Rust: `reply!(…)` runs the macro, `reply(…)` the function.
             .filter(|(_, d)| {
                 !rust_file || d.attributes.iter().any(|a| a == "macro") == rref.macro_call
-            })
-            // A function handed over by its path (`map(crate::a::settle)`)
-            // is that module's or type's.
-            .filter(|(_, d)| {
-                let owner = rref.receiver_module.as_deref().filter(|_| {
-                    rust_file && rref.receiver_hint == cgg_core::VALUE_REF_HINT
-                });
-                let owner = owner.map(|q| q.rsplit("::").next().unwrap_or(q));
-                owner.is_none_or(|o| {
-                    matches!(o, "self" | "Self" | "super" | "crate")
-                        || owner_from_qn(&d.qualified_name) == Some(o)
-                })
             })
             // A Clojure `letfn` function is a candidate only inside its
             // form (WS37).

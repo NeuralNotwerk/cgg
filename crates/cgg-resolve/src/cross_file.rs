@@ -16036,8 +16036,11 @@ fn try_resolve_ref(
                 };
                 // Rust: `impl Writer for Vec<u8>` is keyed by the type
                 // whole, which the bare `Vec` misses; without it the trait
-                // answers with its own declaration.
+                // answers with its own declaration. `Option::from(x)` is
+                // one of the standard library's many before it is the
+                // tree's.
                 if lang == "rust"
+                    && !(r.path_receiver && STD_CORE_TYPES.contains(&owner_rh))
                     && !by_owner_method.contains_key(&(
                         lang.to_string(),
                         owner_rh.to_string(),
@@ -16051,13 +16054,6 @@ fn try_resolve_ref(
                 {
                     let fit = |c: &CallableId| {
                         let n = graph.callables.get(c)?;
-                        // `Option::from(x)` is one of the standard
-                        // library's many before it is the tree's.
-                        if r.path_receiver
-                            && is_std_type_local_trait_impl(lang, &n.qualified_name)
-                        {
-                            return None;
-                        }
                         let target = crate::names::full_owner_from_qn(&n.qualified_name)?;
                         let fit = declared_as
                             .filter(|ty| ty.contains('<'))
