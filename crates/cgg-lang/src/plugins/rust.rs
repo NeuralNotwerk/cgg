@@ -129,6 +129,7 @@ impl LanguagePlugin for RustPlugin {
         let struct_fields = std::mem::take(&mut walker.struct_fields);
         emit_self_field_local_types(&mut facts, &struct_fields);
         anchor_inline_child_paths(&mut facts);
+        super::rust_outside::record(tree.root_node(), source, &mut facts);
         facts
             .classes
             .extend(rust_type_links(tree.root_node(), source));
@@ -1340,7 +1341,11 @@ fn compact_callee(callee: Node, source: &[u8]) -> String {
             break;
         }
     }
-    names.iter().rev().flat_map(|n| n.split_whitespace()).collect()
+    names
+        .iter()
+        .rev()
+        .flat_map(|n| n.split_whitespace())
+        .collect()
 }
 
 /// A `use` path written in the inline module `inline` (its path below the

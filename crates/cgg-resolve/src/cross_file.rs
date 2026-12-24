@@ -2290,6 +2290,26 @@ pub fn resolve(
                 .builtin_receivers
                 .insert((f.file, *at), ty.clone());
         }
+        for o in &f.rust_outside_receivers {
+            rust_path_heads
+                .outside_receivers
+                .insert((f.file, o.site_byte, o.method.clone()), o.clone());
+        }
+    }
+    if !rust_path_heads.outside_receivers.is_empty() {
+        rust_path_heads.trait_methods = facts
+            .iter()
+            .filter(|f| f.language == "rust")
+            .flat_map(|f| {
+                f.definitions.iter().filter(|d| {
+                    d.variant == cgg_core::DefVariant::TraitDefaultMethod
+                        || f.rust_trait_spans
+                            .iter()
+                            .any(|(s, e)| *s <= d.start_byte && d.end_byte <= *e)
+                })
+            })
+            .map(|d| d.simple_name.clone())
+            .collect();
     }
     for (lang_key, qn) in by_qn.keys() {
         if lang_key != "rust" {
@@ -16334,6 +16354,38 @@ fn try_resolve_ref(
             return None;
         }
 
+        // A value made of other crates' types (`n.parent().unwrap()`, `n:
+        // tree_sitter::Node`) has no inherent method of the tree's, nor an
+        // outside trait's implementation in it (that is one for a type of
+        // the tree). A trait of the tree may be implemented for it.
+        let outside_value = (lang == "rust")
+            .then(|| {
+                let key = (caller_file, r.site_byte, r.name.clone());
+                rust_path_heads.outside_receivers.get(&key)
+            })
+            .flatten()
+            .filter(|o| {
+                !o.via
+                    .iter()
+                    .any(|m| rust_path_heads.trait_methods.contains(m))
+                    && o.types.iter().all(|t| {
+                        is_external_rust_head(
+                            t.split("::").next().unwrap_or(t),
+                            rust_path_heads,
+                            workspace_owner_names,
+                            direct_imports,
+                            module_aliases,
+                            caller_qn,
+                        )
+                    })
+            });
+        if let Some(o) = outside_value
+            && !rust_path_heads.trait_methods.contains(&r.name)
+        {
+            *external_out = o.types.first().cloned();
+            return None;
+        }
+
         // Step 5: Trait/interface method dispatch.
         // When receiver_hint is a variable name (lowercase) and the method
         // name exists on definitions in other files, find all callables
@@ -16516,6 +16568,13 @@ fn try_resolve_ref(
                                     .get(c)
                                     .is_none_or(|n| rust_builtin_has(n, ty))
                             })
+                        })
+                        .filter(|c| {
+                            outside_value.is_none()
+                                || graph.callables.get(c).is_none_or(|n| {
+                                    n.visibility.is_empty()
+                                        || n.kind != CallableKind::Method
+                                })
                         })
                         .filter(|c| {
                             rust_candidate_reachable(
@@ -16825,6 +16884,12 @@ struct RustPathVocab {
     module_names: std::collections::HashSet<String>,
     /// [`FileFacts::rust_builtin_receivers`] of every file.
     builtin_receivers: HashMap<(FileId, u32), String>,
+    /// [`FileFacts::rust_outside_receivers`] of every file, by the call's
+    /// file, first byte and method.
+    outside_receivers: HashMap<(FileId, u32, String), cgg_core::OutsideReceiver>,
+    /// The names of the methods the workspace's traits declare. Empty when
+    /// there is no outside receiver.
+    trait_methods: std::collections::HashSet<String>,
 }
 
 /// The `::`-segments of a Rust qualified name up to (not including) the
