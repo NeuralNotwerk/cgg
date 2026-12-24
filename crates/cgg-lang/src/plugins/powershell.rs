@@ -85,11 +85,21 @@ struct PowerShellWalker<'a> {
     variables: HashMap<(u32, String), Option<String>>,
     /// The type of each class property, by `class.property` in lower case.
     properties: HashMap<String, String>,
-    /// Member calls on a variable: the call's index in the references, the
-    /// function around it, and the class around it for `$this.Field`.
-    receivers: Vec<(usize, u32, String)>,
+    /// Member calls whose receiver may have a written type.
+    receivers: Vec<MemberCall>,
     /// `Set-Alias` names written at script level, in lower case.
     aliases: HashMap<String, Option<String>>,
+}
+
+struct MemberCall {
+    /// The call's index in the references.
+    index: usize,
+    /// The function around it.
+    scope: u32,
+    /// The class around it, for `$this.Field`.
+    class: String,
+    /// The type written at the call itself (`[Foo]::M()`, `([Foo]$x).M()`).
+    ty: Option<String>,
 }
 
 /// The scope of a variable assigned outside every function.
@@ -346,9 +356,12 @@ impl<'a> PowerShellWalker<'a> {
     /// [`settle`] to keep where a class of the tree has it: a `LocalType` of
     /// the call's own site.
     fn type_receivers(&mut self) {
-        for (index, scope, class) in std::mem::take(&mut self.receivers) {
-            let r = &self.facts.references[index];
-            let (ty, weak) = if let Some(field) = r.receiver_hint.strip_prefix("this.") {
+        for call in std::mem::take(&mut self.receivers) {
+            let (scope, class) = (call.scope, call.class);
+            let r = &self.facts.references[call.index];
+            let (ty, weak) = if call.ty.is_some() {
+                (call.ty, false)
+            } else if let Some(field) = r.receiver_hint.strip_prefix("this.") {
                 let key = format!("{class}.{field}").to_ascii_lowercase();
                 (self.properties.get(&key).cloned(), false)
             } else {
@@ -367,7 +380,7 @@ impl<'a> PowerShellWalker<'a> {
             };
             if let Some(ty) = ty {
                 self.facts.local_types.push(cgg_core::LocalType {
-                    var_name: r.receiver_hint.clone(),
+                    var_name: format!("{}.{}", r.receiver_hint, r.name),
                     type_name: ty.trim_start_matches('[').to_string(),
                     scope_byte: r.site_byte,
                     type_module: if weak { "script".into() } else { String::new() },
@@ -897,8 +910,7 @@ impl<'a> PowerShellWalker<'a> {
 
         let mut receiver = String::new();
         let mut type_receiver = false;
-        // The receiver is an instance of the type written.
-        let mut instance = false;
+        let mut ty = None;
         let value = node.named_child(0).map(value_node);
         match value.map(|v| (v.kind(), v)) {
             Some(("variable", v)) => {
@@ -908,14 +920,10 @@ impl<'a> PowerShellWalker<'a> {
                 type_receiver = true;
                 // e.g. [Service] — capture the inner type name
                 receiver = self.type_text(v);
+                ty = Some(receiver.clone());
             }
             Some(("cast_expression" | "invokation_expression", v)) => {
-                if let Some(t) = self.value_type(v)
-                    && is_command_word(&t)
-                {
-                    receiver = t;
-                    instance = true;
-                }
+                ty = self.value_type(v);
             }
             // `$this.Field.M()`.
             Some(("member_access", v)) => {
@@ -933,13 +941,6 @@ impl<'a> PowerShellWalker<'a> {
         // A method is never a command: with a receiver that cannot be read
         // the call is still no call of a function.
         let dot_call = receiver.is_empty() || receiver.starts_with("this.");
-        if matches!(value.map(|v| v.kind()), Some("variable" | "member_access")) {
-            let scope = self.functions.last().copied().unwrap_or(SCRIPT);
-            let class = self.scope.last().cloned().unwrap_or_default();
-            self.receivers
-                .push((self.facts.references.len(), scope, class));
-        }
-
         // `[Box]::new(…)` constructs a `Box`: its constructor is named
         // after the class, and looked up on it. A PowerShell class has no
         // namespace, so a dotted type (`[System.Text.StringBuilder]`) is
@@ -954,19 +955,25 @@ impl<'a> PowerShellWalker<'a> {
                     site_line: (node.start_position().row as u32) + 1,
                     site_byte: node.start_byte() as u32,
                     typed_receiver: true,
-                    path_receiver: true,
                     arity,
                     ..Default::default()
                 });
                 return;
             }
         }
+        if ty.is_some() || !receiver.is_empty() {
+            self.receivers.push(MemberCall {
+                index: self.facts.references.len(),
+                scope: self.functions.last().copied().unwrap_or(SCRIPT),
+                class: self.scope.last().cloned().unwrap_or_default(),
+                ty,
+            });
+        }
         self.facts.references.push(RefRecord {
             name: member,
             receiver_hint: receiver,
             site_line: (node.start_position().row as u32) + 1,
             site_byte: node.start_byte() as u32,
-            typed_receiver: instance,
             dot_call,
             arity,
             ..Default::default()
@@ -1223,7 +1230,7 @@ fn module_name(w: &str) -> Option<String> {
         return module_name(rest[..end].trim());
     }
     let n = unquoted(w);
-    (!n.is_empty() && !n.contains(['$', '(', '{', '"', '\''])).then(|| n.to_string())
+    (!n.is_empty() && !n.contains(['$', '@', '(', '{', '"', '\''])).then(|| n.to_string())
 }
 
 /// A function name (or wildcard pattern) `Export-ModuleMember` exports;
@@ -1553,6 +1560,7 @@ class Service {
             ("Import-Module L # and, M", vec!["L"]),
             // Named by a variable, or by nothing the source spells.
             ("Import-Module $x -Prefix P", vec![]),
+            ("Import-Module @splat", vec![]),
             ("Import-Module \"$dir/M.psm1\"", vec![]),
         ] {
             assert_eq!(modules(src), want, "{src}");

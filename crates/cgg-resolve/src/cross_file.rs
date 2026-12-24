@@ -8230,6 +8230,25 @@ fn collect_own_dir_include(
             .or_else(|| include_by_exact.get(full.join(module).as_path()))
             .or(target);
     }
+    // One whose module file has another name says which it loads.
+    if includer.language == "powershell"
+        && let Some(manifest) = target
+        && manifest.path.extension().is_some_and(|e| e == "psd1")
+        && includer.path.extension().is_none_or(|e| e != "psd1")
+    {
+        for imp in &manifest.imports {
+            if imp.kind == cgg_lang::plugins::include_path::OWN_DIR_KIND {
+                collect_own_dir_include(
+                    &imp.path,
+                    manifest,
+                    include_by_exact,
+                    include_by_last,
+                    direct_imports,
+                    closure,
+                );
+            }
+        }
+    }
     if let Some(target) = target {
         expand_include(
             target,

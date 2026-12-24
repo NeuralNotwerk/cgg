@@ -144,7 +144,18 @@ pub fn settle(facts: &mut [&mut FileFacts]) {
                 }
                 continue;
             }
-            if let Some((t, weak)) = held.get(&(r.site_byte, r.receiver_hint.clone()))
+            // `[T]::new()`, recorded as a call of the constructor.
+            if r.typed_receiver {
+                if let Some(t) = declared(&r.name, &own.types, &tree.types)
+                    && t != r.name
+                {
+                    r.receiver_hint = t.to_string();
+                    r.name = t.to_string();
+                }
+                continue;
+            }
+            let call = (r.site_byte, format!("{}.{}", r.receiver_hint, r.name));
+            if let Some((t, weak)) = held.get(&call)
                 && let Some(t) = declared(t, &own.types, &tree.types)
             {
                 r.receiver_hint = t.to_string();
@@ -155,19 +166,8 @@ pub fn settle(facts: &mut [&mut FileFacts]) {
                 // `$this.Field`, of a type the tree does not declare.
                 r.receiver_hint.clear();
                 r.weak_receiver_type = true;
-            } else if let Some(t) = declared(&r.receiver_hint, &own.types, &tree.types)
-                && t != r.receiver_hint
-                && r.path_receiver
-            {
-                r.receiver_hint = t.to_string();
             }
-            let names =
-                if r.typed_receiver && r.name.eq_ignore_ascii_case(&r.receiver_hint) {
-                    (&own.types, &tree.types)
-                } else {
-                    (&own.methods, &tree.methods)
-                };
-            if let Some(n) = declared(&r.name, names.0, names.1)
+            if let Some(n) = declared(&r.name, &own.methods, &tree.methods)
                 && n != r.name
             {
                 r.name = n.to_string();

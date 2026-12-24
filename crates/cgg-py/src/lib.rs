@@ -466,6 +466,10 @@ pub struct Metrics {
     /// Call sites no resolver bound.
     #[pyo3(get)]
     unresolved_calls: u64,
+    /// Calls written outside every callable that bound to one of the tree:
+    /// no edge (`module_scope_calls` gives them one), and not unresolved.
+    #[pyo3(get)]
+    module_level_calls: u64,
     /// Call sites into the language's standard library.
     #[pyo3(get)]
     stdlib_calls: u64,
@@ -543,6 +547,7 @@ impl Graph {
             edges: m.edges,
             cross_file_edges: o.cross_file_edges,
             unresolved_calls: m.unresolved_calls,
+            module_level_calls: m.module_level_calls,
             stdlib_calls: m.stdlib_calls,
             external_calls: m.external_calls,
             bytes_processed: m.bytes_processed,

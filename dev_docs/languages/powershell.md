@@ -8,6 +8,9 @@
 >
 > Changed after 0.21.0, against the notes below: a function's `script:`/`global:`/`local:`/`private:` scope is dropped from its name; dot-sources and `Import-Module` paths through `$PSScriptRoot`, `Split-Path`, `Join-Path` or another variable are resolved (`plugins/include_path.rs`); `.psd1` `FunctionsToExport` and `Export-ModuleMember` root functions; classes record their bases.
 
+>
+> Changed after 0.22.4, against the notes below: names ignore case; a statement on the line of a `param(…)` block, an unquoted list (`-Function A, B`, grammar 0.26.6), a backtick before `)` and a generic method call are read; `Import-Module` records every module of a list, quoted or not, and `#Requires -Modules` the ones it names; `& 'Get-X'`, `Mod\Get-X` of an in-tree module, and script-level `Set-Alias` names are calls of their function; receivers are typed by what the script writes (`[Foo]$x`, `[Foo]::new()`, `New-Object`, properties, casts), overloads narrow by argument count, and a member call never reaches a function; nested functions are lexically scoped; a manifest's `RootModule` is followed. See `plugins/powershell/` and the PowerShell bullet in `architecture.md`. This closes gaps 3, 4, the first half of 11, and most of 10.
+
 The PowerShell plugin is `PowerShellPlugin` in `crates/cgg-lang/src/plugins/powershell.rs`. The file is 592 lines at 0.17.0, including inline tests.
 
 - **Grammar**: the crates.io crate `tree-sitter-powershell`, workspace pin `"0.26"` (Cargo.toml:114, crates/cgg-lang/Cargo.toml:53), loaded as `tree_sitter_powershell::LANGUAGE` (powershell.rs:21-23). Nothing is vendored.

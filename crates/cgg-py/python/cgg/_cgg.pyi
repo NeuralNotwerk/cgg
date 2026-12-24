@@ -266,6 +266,10 @@ class Metrics:
     def unresolved_calls(self) -> int:
         """Call sites no resolver bound."""
     @property
+    def module_level_calls(self) -> int:
+        """Calls written outside every callable that bound to one of the tree:
+        no edge (`module_scope_calls` gives them one), and not unresolved."""
+    @property
     def stdlib_calls(self) -> int:
         """Call sites into the language's standard library."""
     @property

@@ -160,6 +160,60 @@ fn a_top_level_call_binds_from_the_module_scope_in_every_language() {
     }
 }
 
+/// A top-level call that binds has no caller to draw an edge from, and is no
+/// unresolved call: it is counted apart. One that binds nothing of the tree
+/// it could name stays in the list.
+#[test]
+fn a_bound_top_level_call_is_not_unresolved_in_every_language() {
+    let run = |files: &[(&str, &str)], args: &[&str]| -> serde_json::Value {
+        let tmp = TempDir::new().unwrap();
+        for (name, body) in files {
+            fs::write(tmp.path().join(name), body).unwrap();
+        }
+        let out = Command::cargo_bin("cgg")
+            .unwrap()
+            .arg(tmp.path())
+            .args(["-t", "json", "-q"])
+            .args(args)
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let listed = |g: &serde_json::Value, name: &str| {
+        g["unresolved"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|u| u["name"].as_str().is_some_and(|n| n.ends_with(name)))
+            .count()
+    };
+    for (lang, files) in ROWS {
+        for args in [&[][..], &["--dead-code"][..]] {
+            let g = run(files, args);
+            assert_eq!(listed(&g, "f"), 0, "{lang} {args:?}: {}", g["unresolved"]);
+            assert_ne!(g["metrics"]["module_level_calls"], 0, "{lang} {args:?}");
+            assert_eq!(
+                g["metrics"]["unresolved_calls"].as_u64(),
+                Some(g["unresolved"].as_array().map_or(0, Vec::len) as u64),
+                "{lang} {args:?}"
+            );
+        }
+        let g = run(files, &["--module-scope-calls"]);
+        assert_eq!(g["metrics"]["module_level_calls"], 0, "{lang}");
+    }
+    // Two files declare it and nothing says which is meant.
+    let g = run(
+        &[
+            ("a.ps1", "function Get-Z { }\n"),
+            ("b.ps1", "function Get-Z { }\n"),
+            ("c.ps1", "Get-Z\n"),
+        ],
+        &[],
+    );
+    assert_eq!(listed(&g, "Get-Z"), 1);
+    assert_eq!(g["metrics"]["module_level_calls"], 0);
+}
+
 #[test]
 fn an_import_still_names_the_top_level_function_of_a_module_scope_file() {
     // `b` has top-level code, so the flag gives it a `<module>` scope

@@ -191,7 +191,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | `--dynamic-dispatch` | off | Emit interface/trait declaration → implementation fan-out edges, and base-member → override edges for class inheritance (tagged `dyn`, low confidence). `--dead-code` turns it on |
 | `--reference-edges` | off | Emit reference edges for functions passed by name as values (tagged `ref`) |
 | `--guess-unique-names` | off | Rust: bind a call nothing else placed when exactly one callable carries its name — `low` confidence, resolver `cross-file:name-unique`. Never for std names, typed or `self` receivers, external paths, or test helpers from production code |
-| `--module-scope-calls` | off | Bind calls written outside every definition (script bodies, `if __name__ == "__main__"` blocks) to a synthetic per-file `<module>` callable, so they become edges instead of `no-enclosing-callable` sites. Every language (C# top-level statements have a caller without it, `Program.<Main>`); the synthetic caller is never a dead-code candidate or framework target |
+| `--module-scope-calls` | off | Bind calls written outside every definition (script bodies, `if __name__ == "__main__"` blocks) to a synthetic per-file `<module>` callable, so they become edges instead of only a count (`metrics.module_level_calls`). Every language (C# top-level statements have a caller without it, `Program.<Main>`); the synthetic caller is never a dead-code candidate or framework target |
 | `--property-edges` | off | An edge for a member read that runs a getter, when the receiver's type comes from a declaration: Python `@property` / `@cached_property`, JS/TS `get`, C# property getters, Kotlin `get()`, Swift computed properties, Dart `get`, Groovy `getX()`/`isX()` and Objective-C dot syntax. `high` only when the receiver's class and the getter's owner are each one class in the tree, else `medium`. Tagged `prop` |
 | `--shared-state-edges` | off | Writer → reader edges through a store, where no call exists (JavaScript/TypeScript): react-query `setQueryData`/`invalidateQueries` to the `useQuery` of that key, Redux `dispatch({type})` and action creators to the reducer `case` or `createSlice` reducer, redux-saga `takeEvery(type, saga)`. `ref`, `low`, resolver `shared-state`; keys compared as written |
 | `--no-entry-nodes` | off | Suppress synthesized `<framework-entry>` nodes. **Entry nodes are ON by default** |
@@ -574,7 +574,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Clojure | (ns :require ...) | — | defn/defmacro/deftype/defprotocol | `.clj` `.cljs` `.cljc` `.edn` |
 | Haskell | import | — | Top-level bindings | `.hs` `.lhs` |
 | OCaml | open, include, `Mod.f` paths, `module X = M` aliases, `dune` libraries | — | let/let rec, modules | `.ml` `.mli` |
-| PowerShell | Import-Module, dot-source (`$PSScriptRoot\x.ps1` too), using | — | Cmdlets, classes, filters; `.psd1` `FunctionsToExport` | `.ps1` `.psm1` `.psd1` |
+| PowerShell | Import-Module (lists too), `#Requires -Modules`, dot-source (`$PSScriptRoot\x.ps1` too), using | — | Cmdlets, classes, filters; `.psd1` `FunctionsToExport` | `.ps1` `.psm1` `.psd1` |
 | Solidity | import "./X.sol" | `T x` locals and state variables | Contracts, libraries, modifiers; overloads narrowed by argument count | `.sol` |
 | F# | open | — | let bindings, members, type defs | `.fs` `.fsi` `.fsx` |
 | Starlark | load("//path:f.bzl", …) | — | def/call/attribute; Bazel/Buck/Pants | `.bzl` `.star` `.bazel`, `BUILD`, `BUILD.bazel`, `WORKSPACE`, `BUCK` |
@@ -1706,8 +1706,8 @@ with in-degree zero is not an incomplete graph but a false claim. See
   `--reference-edges`.
 - `--module-scope-calls` — calls written outside every definition (script
   bodies, `if __name__ == "__main__":`) get a synthetic per-file
-  `<module>` caller instead of staying unresolved `no-enclosing-callable`
-  sites. C# top-level statements have one without it, `Program.<Main>`.
+  `<module>` caller. Without it one that binds draws no edge and is counted in
+  `metrics.module_level_calls`, not listed as unresolved. C# top-level statements have one without it, `Program.<Main>`.
 
 ## External dependencies (`--externals`)
 

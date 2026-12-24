@@ -477,6 +477,11 @@ export interface Metrics {
   edges: number
   /** Call sites no resolver bound. */
   unresolvedCalls: number
+  /**
+   * Calls written outside every callable that bound to one of the tree:
+   * no edge (`moduleScopeCalls` gives them one), and not unresolved.
+   */
+  moduleLevelCalls: number
   /** Call sites into the language's standard library. */
   stdlibCalls: number
   /**

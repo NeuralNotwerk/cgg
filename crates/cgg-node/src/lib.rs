@@ -296,6 +296,9 @@ pub struct Metrics {
     pub edges: u32,
     /// Call sites no resolver bound.
     pub unresolved_calls: u32,
+    /// Calls written outside every callable that bound to one of the tree:
+    /// no edge (`moduleScopeCalls` gives them one), and not unresolved.
+    pub module_level_calls: u32,
     /// Call sites into the language's standard library.
     pub stdlib_calls: u32,
     /// Call sites into code outside the tree and outside the standard
@@ -642,6 +645,7 @@ impl Graph {
             callables: m.callables as u32,
             edges: m.edges as u32,
             unresolved_calls: m.unresolved_calls as u32,
+            module_level_calls: m.module_level_calls as u32,
             stdlib_calls: m.stdlib_calls as u32,
             external_calls: m.external_calls as u32,
             wall_ms: m.wall_ms,
