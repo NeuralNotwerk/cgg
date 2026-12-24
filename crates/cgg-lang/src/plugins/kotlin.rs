@@ -289,7 +289,11 @@ impl<'a> KtWalker<'a, '_> {
                         && !node
                             .children(&mut node.walk())
                             .any(|c| c.kind() == "function_body")
-                        && !has_modifier_token(node, &["external", "expect"]);
+                        && !has_modifier_token(
+                            node,
+                            self.source,
+                            &["external", "expect"],
+                        );
                     super::attrs::mark_abstract_from(
                         &mut self.facts.definitions,
                         recorded,
@@ -450,7 +454,7 @@ impl<'a> KtWalker<'a, '_> {
             end_byte: node.end_byte() as u32,
             signature_hint: self.function_signature(node),
             visibility: String::new(),
-            vis: kotlin_vis(node),
+            vis: kotlin_vis(node, self.source),
             attributes: super::attrs::with_override_marker(
                 node,
                 super::attrs::collect(node, self.source),
@@ -539,7 +543,7 @@ impl<'a> KtWalker<'a, '_> {
             .any(|c| c.kind() == ".");
         if node.parent().is_none_or(|p| p.kind() != "source_file")
             || extension
-            || kotlin_vis(node) == cgg_core::Vis::Private
+            || kotlin_vis(node, self.source) == cgg_core::Vis::Private
         {
             return;
         }
@@ -1258,7 +1262,7 @@ fn collapse_ws(s: &str) -> String {
 }
 
 /// Whether one of `node`'s `modifiers` is a token of one of `kinds`.
-fn has_modifier_token(node: Node, kinds: &[&str]) -> bool {
+fn has_modifier_token(node: Node, source: &[u8], kinds: &[&str]) -> bool {
     fn any_token(n: Node, kinds: &[&str]) -> bool {
         if kinds.contains(&n.kind()) {
             return true;
@@ -1270,6 +1274,9 @@ fn has_modifier_token(node: Node, kinds: &[&str]) -> bool {
     node.children(&mut c)
         .filter(|c| c.kind() == "modifiers")
         .any(|m| any_token(m, kinds))
+        || super::kotlin_headers::left_out(node, source)
+            .iter()
+            .any(|w| kinds.contains(w))
 }
 
 /// Project the declaration's visibility modifier onto the shared
@@ -1281,7 +1288,7 @@ fn has_modifier_token(node: Node, kinds: &[&str]) -> bool {
 /// Java and C#. It used to be read from the signature text cut at the
 /// first `(`, which an annotation argument ends early: `@Suppress("x")
 /// private fun f()` read as public.
-fn kotlin_vis(node: Node) -> cgg_core::Vis {
+fn kotlin_vis(node: Node, source: &[u8]) -> cgg_core::Vis {
     let mut c = node.walk();
     for m in node.children(&mut c).filter(|c| c.kind() == "modifiers") {
         let mut mc = m.walk();
@@ -1299,7 +1306,14 @@ fn kotlin_vis(node: Node) -> cgg_core::Vis {
             }
         }
     }
-    cgg_core::Vis::Public
+    super::kotlin_headers::left_out(node, source)
+        .iter()
+        .find_map(|w| match *w {
+            "private" => Some(cgg_core::Vis::Private),
+            "internal" => Some(cgg_core::Vis::Internal),
+            _ => None,
+        })
+        .unwrap_or(cgg_core::Vis::Public)
 }
 
 /// The name and body of a top-level `object X { … }` the grammar read as
@@ -1386,7 +1400,7 @@ fn call_labels(call: Node, source: &[u8]) -> Vec<String> {
 }
 
 /// The modifiers a member declaration may open with.
-const DECLARATION_MODIFIERS: &[&[u8]] = &[
+pub(super) const DECLARATION_MODIFIERS: &[&[u8]] = &[
     b"public",
     b"private",
     b"protected",
@@ -1433,7 +1447,10 @@ const DECLARATION_KEYWORDS: &[&[u8]] = &[
 /// every offset holds. A `}` in a string or comment only changes text the
 /// grammar reads as a string or comment; `} else`, `} catch` and an
 /// accessor's `} private set` name no declaration and are left alone.
-/// [`one_line_separators`] adds the places no `}` shows.
+/// [`one_line_separators`] adds the places no `}` shows, and
+/// [`super::kotlin_headers::blanks`] the parts of a top-level declaration's
+/// header (and [`type_annotations`](super::kotlin_headers::type_annotations))
+/// the grammar must not see, written blank.
 fn separate_same_line_declarations(source: &[u8]) -> Option<Vec<u8>> {
     let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     let mut out: Option<Vec<u8>> = None;
@@ -1475,6 +1492,15 @@ fn separate_same_line_declarations(source: &[u8]) -> Option<Vec<u8>> {
     }
     for at in one_line_separators(source) {
         out.get_or_insert_with(|| source.to_vec())[at] = b';';
+    }
+    let mut gaps = super::kotlin_headers::blanks(source);
+    gaps.extend(super::kotlin_headers::type_annotations(source));
+    for gap in gaps {
+        for b in &mut out.get_or_insert_with(|| source.to_vec())[gap] {
+            if !matches!(b, b'\n' | b'\r') {
+                *b = b' ';
+            }
+        }
     }
     out
 }
