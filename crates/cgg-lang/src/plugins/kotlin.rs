@@ -154,8 +154,13 @@ impl<'a> KtWalker<'a, '_> {
             return;
         };
         match node.kind() {
-            "parameter" | "when_subject" | "variable_declaration" | "catch_block"
-            | "class_parameter" | "enum_entry" | "property_declaration" => {
+            "parameter"
+            | "when_subject"
+            | "variable_declaration"
+            | "catch_block"
+            | "class_parameter"
+            | "enum_entry"
+            | "property_declaration" => {
                 let owner = self.scope.join(".");
                 super::kotlin_values::values(node, self.source, &owner, &mut k.values);
             }

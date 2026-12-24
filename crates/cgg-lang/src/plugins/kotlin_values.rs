@@ -51,9 +51,7 @@ fn read(n: Node, src: &[u8], depth: u32) -> KtExpr {
         | "conjunction_expression"
         | "disjunction_expression"
         | "check_expression" => KtExpr::Typed("Boolean".into()),
-        "lambda_literal"
-        | "annotated_lambda"
-        | "anonymous_function" => KtExpr::Lambda,
+        "lambda_literal" | "annotated_lambda" | "anonymous_function" => KtExpr::Lambda,
         // `Foo::class` is no function.
         "callable_reference" => match child_of_kind(n, "class") {
             Some(_) => KtExpr::Unknown,
@@ -115,7 +113,13 @@ fn read(n: Node, src: &[u8], depth: u32) -> KtExpr {
                 "..<" => "rangeUntil",
                 _ => return KtExpr::Unknown,
             };
-            operator(name, first(), &op.next_named_sibling().into_iter().collect::<Vec<_>>(), src, depth)
+            operator(
+                name,
+                first(),
+                &op.next_named_sibling().into_iter().collect::<Vec<_>>(),
+                src,
+                depth,
+            )
         }
         "infix_expression" => {
             let (Some(f), Some(rhs)) = (n.named_child(1), n.named_child(2)) else {

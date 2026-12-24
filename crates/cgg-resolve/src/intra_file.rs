@@ -3197,7 +3197,8 @@ pub fn link_file_in(
                         "c" => "cpp",
                         l => l,
                     };
-                    let targets = overloads_for_arity(language, facts.file, &candidates, rref);
+                    let targets =
+                        overloads_for_arity(language, facts.file, &candidates, rref);
                     let confidence = if targets.len() == 1 && !member_doubt {
                         Confidence::High
                     } else {

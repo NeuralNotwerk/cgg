@@ -221,7 +221,13 @@ impl<'a> Types<'a> {
     }
 
     /// The scope of `site`, inside class `owner` when no definition says.
-    fn place<'p>(&'p self, file: usize, site: u32, owner: &'p str, depth: u32) -> Place<'p> {
+    fn place<'p>(
+        &'p self,
+        file: usize,
+        site: u32,
+        owner: &'p str,
+        depth: u32,
+    ) -> Place<'p> {
         let defs = &self.facts[file].definitions;
         let def = self.scopes(file).spans.enclosing(defs, site);
         let around = match def.map(|d| &defs[d]) {
@@ -255,7 +261,13 @@ impl<'a> Types<'a> {
 
     /// The type `written` names in `file`, inside class `around` and a
     /// declaration with signature `sig`.
-    fn written(&self, file: usize, around: &str, sig: &str, written: &str) -> Option<Val> {
+    fn written(
+        &self,
+        file: usize,
+        around: &str,
+        sig: &str,
+        written: &str,
+    ) -> Option<Val> {
         let mut t = written.trim();
         while let Some(inner) = t
             .trim_end_matches('?')
@@ -345,7 +357,11 @@ impl<'a> Types<'a> {
         if let Some(d) = at.def {
             let d = self.def((at.file, d));
             let id = self.facts[at.file].file;
-            if self.names.expression_bases.contains_key(&(id, d.start_byte)) {
+            if self
+                .names
+                .expression_bases
+                .contains_key(&(id, d.start_byte))
+            {
                 return None;
             }
             let sig = d.signature_hint.as_str();
@@ -461,9 +477,11 @@ impl<'a> Types<'a> {
             up = self.names.class_above(c);
         }
         if let Some(ps) = self.visible(at.file, n, &self.top_values) {
-            return self.agreed(ps.iter().filter(|p| {
-                p.0 == at.file || !self.value(**p).private
-            }), |p| self.value_type(p, at.depth));
+            return self.agreed(
+                ps.iter()
+                    .filter(|p| p.0 == at.file || !self.value(**p).private),
+                |p| self.value_type(p, at.depth),
+            );
         }
         if is_type_name(n) {
             return self.type_named(at, n);
@@ -508,11 +526,7 @@ impl<'a> Types<'a> {
 
     /// The first of `class` and what it inherits, nearest first, that
     /// `get` answers for.
-    fn inherited<T>(
-        &self,
-        class: &str,
-        get: impl Fn(&str) -> Option<T>,
-    ) -> Option<T> {
+    fn inherited<T>(&self, class: &str, get: impl Fn(&str) -> Option<T>) -> Option<T> {
         let mut seen: HashSet<String> = HashSet::new();
         let mut level = vec![class.to_string()];
         while !level.is_empty() {
@@ -561,12 +575,9 @@ impl<'a> Types<'a> {
                 }
                 // `x.size` on a Java class is `x.getSize()`.
                 let mut cs = n.chars();
-                let getter = format!(
-                    "get{}{}",
-                    cs.next()?.to_uppercase(),
-                    cs.as_str()
-                );
-                let ms = self.inherited(c, |c| self.members.get(c)?.get(getter.as_str()))?;
+                let getter = format!("get{}{}", cs.next()?.to_uppercase(), cs.as_str());
+                let ms =
+                    self.inherited(c, |c| self.members.get(c)?.get(getter.as_str()))?;
                 self.agreed(
                     ms.iter().filter(|m| self.facts[m.0].language == "java"),
                     |m| self.returned(m, depth),
@@ -835,8 +846,8 @@ impl<'a> Types<'a> {
                 && !c.open
                 && !self.extensions.contains_key(f)
                 && self.harmless(at, &c.args))
-                .then(|| self.part_of(v))
-                .flatten(),
+            .then(|| self.part_of(v))
+            .flatten(),
             Named::Std(t) if cgg_core::stdlib::kotlin_value_type(t) => match f {
                 "toString" => Val::std("String"),
                 "unaryMinus" | "unaryPlus" => Some(v.clone()),
@@ -846,8 +857,9 @@ impl<'a> Types<'a> {
                         return None;
                     };
                     let other = self.eval(at, &arg.value)?;
-                    (other == *v && matches!(t.as_str(), "Int" | "Long" | "Float" | "Double"))
-                        .then_some(other)
+                    (other == *v
+                        && matches!(t.as_str(), "Int" | "Long" | "Float" | "Double"))
+                    .then_some(other)
                 }
                 _ => None,
             },
@@ -1229,11 +1241,18 @@ impl Types<'_> {
         use crate::kotlin_scope::Takes;
         let d = self.def(m);
         let sig = d.signature_hint.as_str();
+        let types;
         let params = match self.facts[m.0].language.as_str() {
             "kotlin" => crate::type_hints::kotlin_params(sig),
-            _ => None,
+            _ => {
+                types = crate::type_hints::declared_param_types(sig);
+                types
+                    .as_ref()
+                    .map(|types| types.iter().map(|t| ("", t.as_str())).collect())
+            }
         };
-        let Some(params) = params.filter(|_| !sig.contains("vararg ")) else {
+        let open = sig.contains("vararg ") || sig.contains("...");
+        let Some(params) = params.filter(|_| !open) else {
             return Fits::Maybe;
         };
         let around = self.names.class_above(&d.qualified_name).unwrap_or("");
@@ -1246,7 +1265,10 @@ impl Types<'_> {
             let param = if a.label.is_empty() {
                 // A lambda after the parentheses is the last parameter's.
                 if i + 1 == args.len() && a.ty == ArgType::Function {
-                    params.get(i).filter(|p| p.1.contains("->")).or(params.last())
+                    params
+                        .get(i)
+                        .filter(|p| p.1.contains("->"))
+                        .or(params.last())
                 } else {
                     params.get(i)
                 }
@@ -1324,7 +1346,9 @@ impl Types<'_> {
     /// with a written type is left to it, and one that names a class.
     fn worth_reading(&self, fi: usize, r: &cgg_core::RefRecord, e: &KtExpr) -> bool {
         match e {
-            KtExpr::Unknown | KtExpr::Lambda | KtExpr::Typed(_) | KtExpr::This(_) => false,
+            KtExpr::Unknown | KtExpr::Lambda | KtExpr::Typed(_) | KtExpr::This(_) => {
+                false
+            }
             KtExpr::Name(n) => {
                 if is_type_name(n) {
                     return false;

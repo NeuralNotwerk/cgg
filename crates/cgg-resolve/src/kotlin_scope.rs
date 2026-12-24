@@ -120,8 +120,7 @@ impl KotlinNames {
             }
             for (path, class) in f.kotlin.iter().flat_map(|k| &k.companions) {
                 s.companions.insert(path.clone());
-                s.aliases
-                    .insert(path.clone(), (f.file, class.clone()));
+                s.aliases.insert(path.clone(), (f.file, class.clone()));
             }
             let package = f.packages.first().cloned().unwrap_or_default();
             for c in &f.classes {
@@ -348,10 +347,7 @@ impl KotlinScopes {
             {
                 continue;
             }
-            if s.names
-                .companion_members
-                .contains(&(c.file, c.start_byte))
-            {
+            if s.names.companion_members.contains(&(c.file, c.start_byte)) {
                 s.companion.insert(c.id);
             }
             if s.names.classes.contains_key(owner) {
@@ -402,10 +398,12 @@ impl KotlinScopes {
         let mut open = expression.is_none() && copies.is_none_or(|c| c.len() != 1);
         let bases = match expression {
             Some(bases) => bases,
-            None => match copies.and_then(|c| c.iter().find(|(f, _)| *f == caller.file)) {
-                Some((_, bases)) => bases,
-                None => return Reach::Open,
-            },
+            None => {
+                match copies.and_then(|c| c.iter().find(|(f, _)| *f == caller.file)) {
+                    Some((_, bases)) => bases,
+                    None => return Reach::Open,
+                }
+            }
         };
         let mut start = Vec::new();
         for b in bases {
@@ -440,20 +438,30 @@ impl KotlinScopes {
                         certain: certain && same,
                     }
                 }
-                (Some(Reach::Declares { class, members, certain }), other) => {
+                (
+                    Some(Reach::Declares {
+                        class,
+                        members,
+                        certain,
+                    }),
+                    other,
+                ) => Reach::Declares {
+                    class,
+                    members,
+                    certain: certain && other == Reach::Closed,
+                },
+                (
+                    Some(before),
                     Reach::Declares {
                         class,
                         members,
-                        certain: certain && other == Reach::Closed,
-                    }
-                }
-                (Some(before), Reach::Declares { class, members, certain }) => {
-                    Reach::Declares {
-                        class,
-                        members,
-                        certain: certain && before == Reach::Closed,
-                    }
-                }
+                        certain,
+                    },
+                ) => Reach::Declares {
+                    class,
+                    members,
+                    certain: certain && before == Reach::Closed,
+                },
                 (Some(Reach::Open), _) | (_, Reach::Open) => Reach::Open,
                 (_, Reach::Closed) => Reach::Closed,
             });
@@ -688,14 +696,11 @@ impl KotlinNames {
             // A type outside the tree, unless it is a type parameter of the
             // class around the extension.
             let param =
-                std::iter::successors(Some(around), |c| self.class_above(c)).any(
-                    |c| {
-                        self
-                            .type_params
-                            .get(c)
-                            .is_some_and(|p| p.iter().any(|p| p == recv))
-                    },
-                );
+                std::iter::successors(Some(around), |c| self.class_above(c)).any(|c| {
+                    self.type_params
+                        .get(c)
+                        .is_some_and(|p| p.iter().any(|p| p == recv))
+                });
             return if !param && self.all_in_tree(ty) {
                 Takes::Never
             } else {

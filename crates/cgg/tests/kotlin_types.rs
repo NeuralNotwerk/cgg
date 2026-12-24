@@ -66,7 +66,6 @@ fn only(es: &BTreeSet<String>, caller: &str, member: &str, want: &[&str]) {
     assert_eq!(got, want, "{caller}.{member}: {es:#?}");
 }
 
-
 const TYPES: (&str, &str) = (
     "p/Types.kt",
     r##"package p
@@ -338,7 +337,10 @@ open class Mid : Base()
 interface I { fun start() }
 "##,
             ),
-            ("c/Base.kt", "package c\nopen class Mid { open fun start() {} }\n"),
+            (
+                "c/Base.kt",
+                "package c\nopen class Mid { open fun start() {} }\n",
+            ),
             (
                 "b/Leaf.kt",
                 r##"package b
@@ -435,7 +437,9 @@ fun unknown(x: Any) { u(mystery()) }
             .filter(|e| c[e["src"].as_str().unwrap()]["qualified_name"] == caller)
             .map(|e| {
                 (
-                    c[e["dst"].as_str().unwrap()]["start_line"].as_u64().unwrap(),
+                    c[e["dst"].as_str().unwrap()]["start_line"]
+                        .as_u64()
+                        .unwrap(),
                     e["confidence"].as_str().unwrap().to_string(),
                 )
             })

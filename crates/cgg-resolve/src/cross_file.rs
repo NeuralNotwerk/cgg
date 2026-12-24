@@ -13556,8 +13556,8 @@ fn try_resolve_ref(
                 .super_member(caller, &r.name, &|v| fit.any_fits(graph, v))
             {
                 let set = crate::dispatch::without_kotlin_actuals(graph, members);
-                *module_certain = certain
-                    && (set.len() == 1 || one_method(graph, &set, fanout_cap));
+                *module_certain =
+                    certain && (set.len() == 1 || one_method(graph, &set, fanout_cap));
                 return Some(set);
             }
         }
@@ -13788,8 +13788,7 @@ fn try_resolve_ref(
                 }
                 _ => Reach::Closed,
             };
-            declares =
-                matches!(member, Reach::Declares { .. }) && !r.weak_receiver_type;
+            declares = matches!(member, Reach::Declares { .. }) && !r.weak_receiver_type;
             if !matches!(member, Reach::Declares { .. })
                 && let Some((found, exact)) = kotlin_extensions.on_type(
                     graph,
@@ -13841,13 +13840,14 @@ fn try_resolve_ref(
         // type has a member that can take the call.
         if !declares
             && let Some(mut cids) = kotlin_extension_in_scope(
-            r,
-            caller_file,
-            kotlin_extensions,
-            direct_imports,
-            by_qn,
-            by_owner_method,
-        ) {
+                r,
+                caller_file,
+                kotlin_extensions,
+                direct_imports,
+                by_qn,
+                by_owner_method,
+            )
+        {
             if ty != Named::Unknown && kotlin_extensions.receiver_is_typed(caller_file, r)
             {
                 cids.retain(|c| {
@@ -14542,8 +14542,10 @@ fn try_resolve_ref(
             let path_of = |c: &CallableId| {
                 graph.callables.get(c).map(|n| n.qualified_name.as_str())
             };
-            let paths: Vec<String> =
-                paths.iter().map(|q| kotlin_extensions.import_path(q)).collect();
+            let paths: Vec<String> = paths
+                .iter()
+                .map(|q| kotlin_extensions.import_path(q))
+                .collect();
             let imported: Vec<CallableId> = all
                 .iter()
                 .copied()
