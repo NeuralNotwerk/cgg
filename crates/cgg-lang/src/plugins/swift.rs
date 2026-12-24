@@ -714,7 +714,10 @@ impl<'a> SwiftWalker<'a> {
         if let Some(m) = node.child_by_kind("modifiers") {
             let attrs = self.text(m).to_string();
             for attr in ["testable", "_exported"] {
-                if attrs.split_whitespace().any(|a| a.strip_prefix('@') == Some(attr)) {
+                if attrs
+                    .split_whitespace()
+                    .any(|a| a.strip_prefix('@') == Some(attr))
+                {
                     self.facts.view_refs.push(cgg_core::ViewRef {
                         kind: IMPORT_ATTR_KIND.into(),
                         name: path.clone(),

@@ -136,7 +136,8 @@ pub(crate) fn outside_base(language: &str, written: &str) -> bool {
 
 /// The Swift types all of whose members the tree shows, by last segment: a
 /// call through a value of one reaches its own members and no other type's.
-/// The bases of each are such types or [`INERT_BASES`].
+/// The bases of each are such types or [`INERT_BASES`]. With the standard
+/// types the tree declares none of the name of.
 pub fn settled_types(facts: &[FileFacts]) -> HashSet<String> {
     let mut bases: HashMap<&str, Vec<&str>> = HashMap::new();
     for f in facts.iter().filter(is_swift) {
@@ -154,6 +155,11 @@ pub fn settled_types(facts: &[FileFacts]) -> HashSet<String> {
             }
         }
     }
+    let std = cgg_core::stdlib::SWIFT_STD_TYPES
+        .iter()
+        .filter(|ty| !bases.contains_key(*ty))
+        .map(|ty| ty.to_string())
+        .collect::<Vec<_>>();
     // What each open type opens, from the bases the tree does not show.
     let mut derived: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut open: Vec<&str> = Vec::new();
@@ -171,7 +177,7 @@ pub fn settled_types(facts: &[FileFacts]) -> HashSet<String> {
             open.extend(derived.get(ty).into_iter().flatten());
         }
     }
-    bases.into_keys().map(str::to_string).collect()
+    bases.into_keys().map(str::to_string).chain(std).collect()
 }
 
 /// What the innermost type around `caller` declaring a `typealias` of `name`
@@ -375,7 +381,8 @@ impl SwiftModules {
                 .then_with(|| a.root.cmp(&b.root))
         });
         for p in &mut packages {
-            p.pathed.sort_by_key(|(_, dir)| std::cmp::Reverse(dir.len()));
+            p.pathed
+                .sort_by_key(|(_, dir)| std::cmp::Reverse(dir.len()));
         }
         let mut index: HashMap<(usize, String), usize> = HashMap::new();
         for f in facts.iter().filter(is_swift) {
@@ -451,10 +458,7 @@ impl SwiftModules {
 
     /// The standard protocols of the standard type `ty`, unless the tree
     /// declares a type of the name.
-    pub(crate) fn std_conformances(
-        &self,
-        ty: &str,
-    ) -> Option<&'static [&'static str]> {
+    pub(crate) fn std_conformances(&self, ty: &str) -> Option<&'static [&'static str]> {
         if self.types.contains_key(ty) {
             return None;
         }
@@ -474,9 +478,7 @@ impl SwiftModules {
         let nodes: Vec<_> = ids
             .iter()
             .filter_map(|c| graph.callables.get(c))
-            .filter(|n| {
-                n.file == file || access(&n.signature_hint) != Access::File
-            })
+            .filter(|n| n.file == file || access(&n.signature_hint) != Access::File)
             .collect();
         // An extension of an imported type: its members are in both.
         let near: Vec<CallableId> = nodes

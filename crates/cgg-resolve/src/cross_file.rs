@@ -14225,16 +14225,16 @@ fn try_resolve_ref(
     // Swift `s.words()` on a `String`, which an `extension Collection` or
     // another of the type's protocols declares: the type being outside the
     // tree does not make the method so.
+    // One the standard library has a method of the name of is as likely that.
     if lang == "swift"
         && !r.value_ref
+        && r.name != "init"
+        && !cgg_core::stdlib::stdlib_names(lang)
+            .is_some_and(|std| std.contains(r.name.as_str()))
         && let Some(protocols) = swift.std_conformances(&r.receiver_hint)
     {
         let declared = |owner: &str| {
-            by_owner_method.get(&(
-                lang.to_string(),
-                owner.to_string(),
-                r.name.clone(),
-            ))
+            by_owner_method.get(&(lang.to_string(), owner.to_string(), r.name.clone()))
         };
         let own = declared(&r.receiver_hint);
         // `extension [Item]`: of some arrays only, and which this one is of

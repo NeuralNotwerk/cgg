@@ -311,10 +311,9 @@ impl<'a> ReturnTypeIndex<'a> {
     /// shows and no other: a call through it reaches no other type's.
     fn swift_settled(&self, language: &str, ty: &str) -> bool {
         language == "swift"
-            && (self
+            && self
                 .swift_settled
                 .contains(ty.rsplit('.').next().unwrap_or(ty))
-                || cgg_core::stdlib::swift_conformances(ty).is_some())
     }
 
     /// With the run's Groovy script functions ([`groovy_script_functions`]).

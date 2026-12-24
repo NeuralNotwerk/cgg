@@ -3210,6 +3210,35 @@ fn parse(src: &str) -> HashSet<&str> {
     src.lines().filter(|l| !l.is_empty()).collect()
 }
 
+/// The Swift types [`swift_conformances`] lists.
+pub const SWIFT_STD_TYPES: &[&str] = &[
+    "Array",
+    "ArraySlice",
+    "Bool",
+    "Character",
+    "ContiguousArray",
+    "Data",
+    "Date",
+    "Dictionary",
+    "Double",
+    "Float",
+    "Int",
+    "Int16",
+    "Int32",
+    "Int64",
+    "Int8",
+    "Set",
+    "String",
+    "Substring",
+    "UInt",
+    "UInt16",
+    "UInt32",
+    "UInt64",
+    "UInt8",
+    "URL",
+    "UUID",
+];
+
 /// The protocols of the standard library whose extension methods a value of
 /// the Swift type `ty` takes (`extension Collection { … }`, called on a
 /// `String`); `None` for a type not listed. No type inherits from these.
