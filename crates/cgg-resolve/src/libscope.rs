@@ -835,6 +835,106 @@ impl<'a> LibIndex<'a> {
         Some(external.unwrap_or_else(|| "dart:core".to_string()))
     }
 
+    /// The imports `file` is under, and the file they are written in.
+    fn dart_imports(&self, file: FileId) -> Option<(FileId, &[Directive])> {
+        // A part's imports are its library's.
+        let lib = self.dart_library_of(file);
+        [lib, file]
+            .into_iter()
+            .filter_map(|f| Some((f, self.dart_files.get(&f)?.imports.as_slice())))
+            .find(|(_, imports)| !imports.is_empty())
+    }
+
+    /// Whether `file` imports a library under `prefix`.
+    pub(crate) fn dart_prefix(&self, file: FileId, prefix: &str) -> bool {
+        self.dart_imports(file)
+            .is_some_and(|(_, imports)| imports.iter().any(|d| d.prefix == prefix))
+    }
+
+    /// Whether a library `file` imports under `prefix` provides the type
+    /// `name`.
+    pub(crate) fn dart_prefix_provides(
+        &self,
+        file: FileId,
+        prefix: &str,
+        name: &str,
+    ) -> bool {
+        self.dart_imports(file).is_some_and(|(from, imports)| {
+            imports
+                .iter()
+                .filter(|d| d.prefix == prefix && d.allows(name))
+                .any(|d| match *self.target_of(from, d) {
+                    Target::File(t) => {
+                        self.dart_provides_type(t, name, &mut HashSet::new())
+                            == Some(true)
+                    }
+                    _ => false,
+                })
+        })
+    }
+
+    /// Which of the files `declaring` the top-level `name` declare the one
+    /// `file` sees: its own library's, else its imports' (those under
+    /// `prefix`). `None` when none is seen.
+    pub(crate) fn dart_declaring(
+        &self,
+        file: FileId,
+        prefix: Option<&str>,
+        name: &str,
+        declaring: &[FileId],
+    ) -> Option<Vec<FileId>> {
+        let lib = self.dart_library_of(file);
+        if prefix.is_none() {
+            let own = self.dart_library_files(lib);
+            let own: Vec<FileId> =
+                declaring.iter().copied().filter(|f| own.contains(f)).collect();
+            if !own.is_empty() {
+                return Some(own);
+            }
+        }
+        if name.starts_with('_') {
+            return None;
+        }
+        let (from, imports) = self.dart_imports(file)?;
+        let mut found = Vec::new();
+        let mut seen = HashSet::new();
+        for d in imports {
+            if d.prefix == prefix.unwrap_or_default()
+                && d.allows(name)
+                && let Target::File(t) = *self.target_of(from, d)
+            {
+                self.dart_exporting(t, name, declaring, &mut seen, &mut found);
+            }
+        }
+        (!found.is_empty()).then_some(found)
+    }
+
+    /// Adds to `found` the files `declaring` `name` that library `lib` has or
+    /// re-exports it from.
+    fn dart_exporting(
+        &self,
+        lib: FileId,
+        name: &str,
+        declaring: &[FileId],
+        seen: &mut HashSet<FileId>,
+        found: &mut Vec<FileId>,
+    ) {
+        if !seen.insert(lib) {
+            return;
+        }
+        let own = self.dart_library_files(lib);
+        let before = found.len();
+        found.extend(declaring.iter().copied().filter(|f| own.contains(f)));
+        let Some(df) = self.dart_files.get(&lib).filter(|_| found.len() == before) else {
+            return;
+        };
+        for e in df.exports.iter().filter(|e| e.allows(name)) {
+            if let Target::File(t) = *self.target_of(lib, e) {
+                self.dart_exporting(t, name, declaring, seen, found);
+            }
+        }
+    }
+
     /// Library-scope resolution of one Dart call. `None`: not a call this
     /// scope can judge; the resolver's other steps apply.
     pub(crate) fn resolve_dart(

@@ -224,6 +224,12 @@ pub(crate) fn field_value_type(
         .filter(|t| t.starts_with(char::is_uppercase))
 }
 
+/// The type parameter `ft` records for its owner, a generic Dart class: the
+/// field is written `<T>`, and has no type.
+pub fn dart_type_parameter(ft: &cgg_core::FieldType) -> Option<&str> {
+    ft.field.strip_prefix('<')?.strip_suffix('>')
+}
+
 /// The type parameters a class header declares (`class Box<T, U extends
 /// X>`, `class Box[T]`): the first word of each top-level piece of the
 /// first `<…>` or `[…]` group before the body starts. Over-approximate —

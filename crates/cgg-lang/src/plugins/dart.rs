@@ -244,6 +244,15 @@ impl<'a> DartWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            // `Db get store => …` at the top of the file is read like one.
+            "getter_declaration" => {
+                if let Some(sig) = node.child_by_field_name("signature") {
+                    let ty = sig.child_by_field_name("return_type");
+                    self.record_top_level_type(sig, ty);
+                }
+                self.walk_children(node);
+                return;
+            }
             // `for (final Db d in dbs)`.
             "for_statement" if node.child_by_field_name("name").is_some() => {
                 let mut c = node.walk();
@@ -397,17 +406,22 @@ impl<'a> DartWalker<'a> {
         Some((self.text(name).to_string(), type_name))
     }
 
+    /// The type is empty where nothing says it.
     fn record_top_level_type(&mut self, item: Node, ty: Option<Node>) {
-        if let Some((var_name, type_name)) = self.typed_variable(item, ty) {
-            self.facts.module_types.push(cgg_core::ModuleType {
-                var_name,
-                type_name,
-                decl_byte: item.start_byte() as u32,
-                start_byte: 0,
-                end_byte: self.source.len() as u32,
-                mutable: false,
-            });
-        }
+        let Some(name) = item.child_by_field_name("name") else {
+            return;
+        };
+        let (var_name, type_name) = self
+            .typed_variable(item, ty)
+            .unwrap_or_else(|| (self.text(name).to_string(), String::new()));
+        self.facts.module_types.push(cgg_core::ModuleType {
+            var_name,
+            type_name,
+            decl_byte: item.start_byte() as u32,
+            start_byte: 0,
+            end_byte: self.source.len() as u32,
+            mutable: false,
+        });
     }
 
     fn record_local_type(&mut self, item: Node, ty: Option<Node>, statement: Node) {
@@ -686,9 +700,12 @@ impl<'a> DartWalker<'a> {
                 .unwrap_or("");
         let params = super::header_type_params(header);
         let mut fields: Vec<(String, String)> = Vec::new();
+        // Those of no type a class has, which hide a name outside the class.
+        let mut untyped: Vec<String> = Vec::new();
         for (name, ty) in primary.map_or_else(Vec::new, |p| p.fields(self.source)) {
-            if let Some(ty) = super::field_type("dart", &ty, &params) {
-                fields.push((name.clone(), ty));
+            match super::field_type("dart", &ty, &params) {
+                Some(ty) => fields.push((name.clone(), ty)),
+                None => untyped.push(name.clone()),
             }
             if self.reference_sites && !self.facts.data_members.contains(&name) {
                 self.facts.data_members.push(name);
@@ -706,9 +723,7 @@ impl<'a> DartWalker<'a> {
                 let written = children.iter().find(|n| n.kind() == "type");
                 let ty = written
                     .and_then(|t| super::field_type("dart", self.text(*t), &params));
-                if written.is_some() && ty.is_none() {
-                    continue;
-                }
+                let outside_types = written.is_some() && ty.is_none();
                 for list in &children {
                     if !matches!(
                         list.kind(),
@@ -724,17 +739,32 @@ impl<'a> DartWalker<'a> {
                         });
                         // `final z = Zz();` names its type by its value.
                         let ty = ty.clone().or_else(|| {
-                            let v = item.child_by_field_name("value")?;
-                            super::field_value_type("dart", v, self.source)
+                            let v = item
+                                .child_by_field_name("value")
+                                .filter(|_| !outside_types)?;
+                            crate::receiver::value_type("dart", v, self.source)
                         });
-                        if let (Some(n), Some(ty)) = (name, ty) {
-                            fields.push((self.text(n).to_string(), ty));
+                        match (name, ty) {
+                            (Some(n), Some(ty)) => {
+                                fields.push((self.text(n).to_string(), ty));
+                            }
+                            (Some(n), None) => untyped.push(self.text(n).to_string()),
+                            _ => {}
                         }
                     }
                 }
             }
         }
         let owner = self.scope.join("::");
+        // Read back by `super::dart_type_parameter`.
+        untyped.extend(params.iter().map(|p| format!("<{p}>")));
+        for field in untyped {
+            self.facts.field_types.push(cgg_core::FieldType {
+                owner: owner.clone(),
+                field,
+                type_name: String::new(),
+            });
+        }
         super::record_member_fields(
             self.facts, first_def, &owner, "::", "this.", &fields,
         );
@@ -1001,6 +1031,7 @@ impl<'a> DartWalker<'a> {
             callee = inner;
         }
         let mut typed_receiver = false;
+        let mut chain = None;
         let (name, receiver) = match callee.kind() {
             "identifier" => (self.text(callee).to_string(), String::new()),
             // `x?.m()` is `x.m()` when `x` is not null.
@@ -1034,6 +1065,9 @@ impl<'a> DartWalker<'a> {
                 let name = name_node
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
+                chain = recv_node
+                    .and_then(|n| crate::receiver::dart_chain(n, self.source))
+                    .filter(|c| c.contains(['.', '(']));
                 // `(f).m()`, `(o as Foo).m()`, `Foo().m()`, `(await f).m()`:
                 // the value or the type the receiver's shape stands for
                 // (`crate::receiver`).
@@ -1061,6 +1095,10 @@ impl<'a> DartWalker<'a> {
             return;
         }
 
+        if let Some(chain) = chain.filter(|_| !typed_receiver) {
+            let site = node.start_byte() as u32;
+            self.facts.receiver_chains.push((site, name.clone(), chain));
+        }
         self.facts.references.push(RefRecord {
             name,
             receiver_hint: receiver,
@@ -1083,7 +1121,11 @@ fn closure_body_receiver(recv: Node) -> Node {
         && let Some(expr) = body.named_child(0)
         && expr.kind() != "block"
     {
-        return expr;
+        // `() => a = b.c()`: made on what is assigned.
+        return expr
+            .child_by_field_name("right")
+            .filter(|_| expr.kind() == "assignment_expression")
+            .unwrap_or(expr);
     }
     recv
 }

@@ -1331,6 +1331,17 @@ impl ClassBases {
             .map(String::as_str)
     }
 
+    /// Every type some class of `language` names as a base.
+    pub(crate) fn all_of<'s>(
+        &'s self,
+        language: &'s str,
+    ) -> impl Iterator<Item = &'s str> {
+        self.0
+            .iter()
+            .filter(move |((l, _), _)| l == language)
+            .flat_map(|(_, bases)| bases.iter().map(String::as_str))
+    }
+
     fn add(&mut self, language: &str, class: &str, base: &str) {
         let base = base.trim();
         if base.is_empty() || base.contains('(') {
@@ -4436,7 +4447,7 @@ fn find_word(s: &str, word: &str) -> Option<usize> {
 
 /// The declared type parameters of a definition (`def f[T, U](…)`,
 /// `void F<T>(…)`, `R f<R>(…)`): names that are never a concrete class.
-fn def_type_params(sig: &str) -> Vec<&str> {
+pub(crate) fn def_type_params(sig: &str) -> Vec<&str> {
     let Some(params) = param_list(sig) else {
         return Vec::new();
     };
@@ -7681,13 +7692,13 @@ impl<'a> RustBindings<'a> {
 
 /// A file's local declarations and scope-spanned bindings by name, for
 /// the WS23 scoped lookups (built once per file, on first use).
-struct LocalIndex<'a> {
+pub(crate) struct LocalIndex<'a> {
     types: HashMap<&'a str, Vec<&'a cgg_core::LocalType>>,
     binds: HashMap<&'a str, Vec<&'a cgg_core::LocalBinding>>,
 }
 
 impl<'a> LocalIndex<'a> {
-    fn build(facts: &'a FileFacts) -> Self {
+    pub(crate) fn build(facts: &'a FileFacts) -> Self {
         let mut types: HashMap<&'a str, Vec<&'a cgg_core::LocalType>> = HashMap::new();
         for lt in &facts.local_types {
             types.entry(lt.var_name.as_str()).or_default().push(lt);
@@ -7742,7 +7753,7 @@ fn bound_local<'a>(
 /// The type record of the declaration that makes the binding `b` of `name`:
 /// it starts where the binding's does, or inside it (`if (o instanceof T
 /// x)`), and before its scope.
-fn declared_as<'a>(
+pub(crate) fn declared_as<'a>(
     ix: &LocalIndex<'a>,
     name: &str,
     b: &crate::scope::Binding,

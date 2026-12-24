@@ -1336,6 +1336,11 @@ pub struct FileFacts {
     /// by Kotlin's extension lookup for the latter.
     #[serde(skip)]
     pub written_receivers: Vec<(u32, String, String)>,
+    /// Dart: the receiver of a call as a chain of names, as (site_byte,
+    /// call name, `cgg_lang::receiver::dart_chain`), where it is more than
+    /// one name. Read, and emptied, where the resolver settles types.
+    #[serde(skip)]
+    pub receiver_chains: Vec<(u32, String, String)>,
     /// Statements that control flow cannot reach.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unreachable: Vec<UnreachableRegion>,
@@ -2945,6 +2950,7 @@ impl FileFacts {
             external_uses: Vec::new(),
             receiver_bindings: Vec::new(),
             written_receivers: Vec::new(),
+            receiver_chains: Vec::new(),
             unreachable: Vec::new(),
             class_fields: Vec::new(),
             classes: Vec::new(),
