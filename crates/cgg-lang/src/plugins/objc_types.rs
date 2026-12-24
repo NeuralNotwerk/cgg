@@ -46,7 +46,8 @@ pub(super) fn collect_header(source: &[u8]) -> ObjcFacts {
     {
         return ObjcFacts::default();
     }
-    let Some(tree) = parser.parse(source, None) else {
+    let blanked = super::objc::blank_macros_before_items(source);
+    let Some(tree) = parser.parse(blanked.as_deref().unwrap_or(source), None) else {
         return ObjcFacts::default();
     };
     let mut facts = collect(&tree, source, &Regions::read(source));

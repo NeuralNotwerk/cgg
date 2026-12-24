@@ -20,6 +20,8 @@ impl LanguagePlugin for ObjcPlugin {
     /// macros define as methods ([`rewrite_item_macros`]).
     fn parse_source(&self, _path: &Path, source: &[u8]) -> Option<Vec<u8>> {
         let blanked = super::c_family::parse_rewrite(source, false);
+        let blanked =
+            blank_macros_before_items(blanked.as_deref().unwrap_or(source)).or(blanked);
         rewrite_item_macros(blanked.as_deref().unwrap_or(source)).or(blanked)
     }
 
@@ -858,6 +860,82 @@ pub fn interface_decls(source: &[u8]) -> Vec<cgg_core::ViewRef> {
         }
     }
     out.sort_by_key(|v| v.site_byte);
+    out
+}
+
+/// `source` with every macro that stands right before `@interface`,
+/// `@implementation`, `@protocol`, `@class` or `@end` blanked, on its own
+/// line or with arguments (`NS_ASSUME_NONNULL_BEGIN`,
+/// `API_AVAILABLE(ios(13.0))`): the grammar reads it as the type of a
+/// declaration and loses the class after it.
+pub(super) fn blank_macros_before_items(source: &[u8]) -> Option<Vec<u8>> {
+    const ITEMS: [&[u8]; 5] = [
+        b"interface",
+        b"implementation",
+        b"protocol",
+        b"class",
+        b"end",
+    ];
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let text = blank_comments_and_strings(source);
+    let before = |mut at: usize| {
+        while at > 0 && text[at - 1].is_ascii_whitespace() {
+            at -= 1;
+        }
+        at
+    };
+    let mut out: Option<Vec<u8>> = None;
+    for (at, _) in text.iter().enumerate().filter(|(_, b)| **b == b'@') {
+        let after = &text[at + 1..];
+        // `@protocol(P)` is an expression.
+        if !ITEMS.iter().any(|k| {
+            after.starts_with(k)
+                && !after.get(k.len()).is_some_and(|&b| word(b) || b == b'(')
+        }) {
+            continue;
+        }
+        let mut end = before(at);
+        while end > 0 {
+            let mut name_end = end;
+            if text[end - 1] == b')' {
+                let mut depth = 0usize;
+                let Some(open) = (0..end).rev().find(|&i| {
+                    match text[i] {
+                        b')' => depth += 1,
+                        b'(' => depth -= 1,
+                        _ => {}
+                    }
+                    depth == 0
+                }) else {
+                    break;
+                };
+                name_end = before(open);
+            }
+            let start = (0..name_end)
+                .rev()
+                .find(|&i| !word(text[i]))
+                .map_or(0, |i| i + 1);
+            let name = &text[start..name_end];
+            let macro_like = name.len() > 1
+                && name[0].is_ascii_uppercase()
+                && !name.iter().any(u8::is_ascii_lowercase);
+            // The first word of its line: `#define X` and `#if X` are not.
+            let first = text[..start]
+                .iter()
+                .rev()
+                .find(|b| !matches!(b, b' ' | b'\t'))
+                .is_none_or(|b| *b == b'\n');
+            if !macro_like || !first {
+                break;
+            }
+            for b in &mut out.get_or_insert_with(|| source.to_vec())[start..end] {
+                if *b != b'\n' && *b != b'\r' {
+                    *b = b' ';
+                }
+            }
+            end = before(start);
+        }
+    }
     out
 }
 

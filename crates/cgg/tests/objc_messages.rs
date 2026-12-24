@@ -420,6 +420,41 @@ fn an_mm_file_has_its_cpp_members() {
     assert_eq!(from(&es, "main"), ["eng::Engine::run high"]);
 }
 
+/// `NS_ASSUME_NONNULL_BEGIN` above an `@interface` does not lose the types
+/// the interface declares, in a header C reads too as well.
+#[test]
+fn a_macro_line_above_an_interface_keeps_its_types() {
+    let interface = "@class L;\nNS_ASSUME_NONNULL_BEGIN\n\
+                     API_AVAILABLE(ios(13.0))\n@interface D : NSObject\n\
+                     @property (strong) L *list;\n+ (D *)shared;\n@end\n\
+                     NS_ASSUME_NONNULL_END\n";
+    let guarded = format!("#ifdef __OBJC__\n{interface}#endif\n");
+    for header in [interface, &guarded] {
+        let es = edges(&[
+            ("D.h", header),
+            (
+                "D.m",
+                "#import \"D.h\"\n@implementation D\n+ (D *)shared { return 0; }\n@end\n",
+            ),
+            ("L.h", "@interface L : NSObject\n- (void)stop;\n@end\n"),
+            (
+                "L.m",
+                "#import \"L.h\"\n@implementation L\n- (void)stop { }\n@end\n",
+            ),
+            (
+                "E.m",
+                "#import \"D.h\"\n#import \"L.h\"\n@implementation E\n\
+                 - (void)stop:(id)x { [[D shared].list stop]; }\n@end\n",
+            ),
+        ]);
+        assert_eq!(
+            from(&es, "E::stop"),
+            ["D::shared high", "L::stop high"],
+            "{header}"
+        );
+    }
+}
+
 /// A fixture's hooks stay entries where their bodies are in an `.mm` file.
 #[test]
 fn a_gtest_fixture_of_an_mm_file_has_its_entries() {
