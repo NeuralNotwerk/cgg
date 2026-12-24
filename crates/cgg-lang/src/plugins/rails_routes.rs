@@ -832,8 +832,8 @@ impl<'t> Reader<'_, 't> {
         {
             self.unread(node, "", &[]);
         }
-        let paths_read = !(args.positional.is_empty()
-            && !args.options.iter().any(|o| o.2))
+        let paths_read = (!args.positional.is_empty()
+            || args.options.iter().any(|o| o.2))
             && args.positional.iter().all(|a| self.literal(*a).is_some());
         if served && !paths_read {
             // `get path, to: "home#index"`: the path alone is computed.

@@ -154,10 +154,12 @@ fn grape_path(call: Node, whole: bool, source: &[u8]) -> Option<String> {
     }
     for (c, m) in ancestors(call, source) {
         let param = m == "route_param";
-        if !param
-            && !matches!(m, "resource" | "resources")
-            && !(whole && matches!(m, "namespace" | "group" | "segment"))
-        {
+        let nests = match m {
+            "resource" | "resources" | "route_param" => true,
+            "namespace" | "group" | "segment" => whole,
+            _ => false,
+        };
+        if !nests {
             continue;
         }
         // `group do … end` nests settings alone.
