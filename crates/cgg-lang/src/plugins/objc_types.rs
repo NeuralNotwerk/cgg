@@ -431,9 +431,20 @@ impl Walker<'_> {
                 "id" | "Class" | "__auto_type" => ObjcType::Unknown,
                 n => ObjcType::Named(n.to_string()),
             },
-            "generic_specifier" => node
-                .named_child(0)
-                .map_or(ObjcType::Unknown, |n| self.type_of(n)),
+            "generic_specifier" => {
+                let mut c = node.walk();
+                let mut kids = node.named_children(&mut c);
+                let head = kids.next().map_or(ObjcType::Unknown, |n| self.type_of(n));
+                // `NSObject<P> *` adopts `P`; `NSArray<Store *> *` holds.
+                let args: Vec<String> = kids
+                    .map(|k| self.text(k).trim().to_string())
+                    .filter(|a| a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+                    .collect();
+                match head {
+                    ObjcType::Named(n) if !args.is_empty() => ObjcType::Adopts(n, args),
+                    t => t,
+                }
+            }
             "typeof_specifier" => {
                 let t = self.text(node);
                 let of = t
@@ -530,7 +541,7 @@ impl Walker<'_> {
             }
             // `[Box<Store *> new]`.
             "generic_specifier" => match self.type_of(node) {
-                ObjcType::Named(n) => ObjcExpr::Name(n),
+                ObjcType::Named(n) | ObjcType::Adopts(n, _) => ObjcExpr::Name(n),
                 _ => ObjcExpr::Unknown,
             },
             "parenthesized_expression" => node

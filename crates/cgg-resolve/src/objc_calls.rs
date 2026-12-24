@@ -606,8 +606,8 @@ impl<'a> Program<'a> {
 enum Verdict {
     /// These, in place of what was bound by name.
     Edges(Vec<(CallableId, bool)>),
-    /// The by-name candidates of this selector.
-    Filter,
+    /// These, and the by-name candidates of this selector.
+    Filter(Vec<(CallableId, bool)>),
 }
 
 /// Rebinds the Objective-C messages of the run (see the module
@@ -734,9 +734,12 @@ pub fn settle(
         };
         let keep = match &sites[i].verdict {
             Verdict::Edges(_) => false,
-            Verdict::Filter => selector_of.get(&dst).is_none_or(|(side, s)| {
-                *s == sites[i].send.selector && !(*side && instance.contains(&i))
-            }),
+            Verdict::Filter(more) => {
+                !more.iter().any(|m| m.0 == dst)
+                    && selector_of.get(&dst).is_none_or(|(side, s)| {
+                        *s == sites[i].send.selector && !(*side && instance.contains(&i))
+                    })
+            }
         };
         if keep {
             kept.insert(i);
@@ -754,8 +757,7 @@ pub fn settle(
     for (i, site) in sites.iter().enumerate() {
         let f = &facts[site.file];
         let targets: &[(CallableId, bool)] = match &site.verdict {
-            Verdict::Edges(v) => v,
-            Verdict::Filter => &[],
+            Verdict::Edges(v) | Verdict::Filter(v) => v,
         };
         let bound = kept.contains(&i) || !targets.is_empty();
         if targets.is_empty() && (bound || !site.in_file) {
@@ -833,7 +835,7 @@ fn verdict<'a>(
         ObjcExpr::SelfObject | ObjcExpr::Typed(ObjcType::SelfType)
     );
     let (class, slot) = match value {
-        Value::Unknown => return Verdict::Filter,
+        Value::Unknown => return Verdict::Filter(Vec::new()),
         Value::Instance(c) => (c, (false, selector)),
         Value::ClassObject(c) => (c, (true, selector)),
         Value::Adopts(c, protocols) => {
@@ -855,16 +857,19 @@ fn verdict<'a>(
             if ids.len() > fanout_cap && fanout_cap > 0 {
                 ids.clear();
             }
-            if required.is_none() && ids.is_empty() {
-                return Verdict::Filter;
+            let required = required.into_iter().map(|r| (r, true));
+            if ids.is_empty() {
+                // No class says it adopts them: one may all the same.
+                let known = required.len() > 0;
+                if known || c.is_empty() {
+                    return Verdict::Filter(required.collect());
+                }
+                (c, (false, selector))
+            } else {
+                return Verdict::Edges(
+                    required.chain(ids.into_iter().map(|i| (i, false))).collect(),
+                );
             }
-            return Verdict::Edges(
-                required
-                    .into_iter()
-                    .map(|r| (r, true))
-                    .chain(ids.into_iter().map(|i| (i, false)))
-                    .collect(),
-            );
         }
     };
     let mut overriding: Vec<CallableId> = Vec::new();
@@ -885,11 +890,11 @@ fn verdict<'a>(
             ids.sort_unstable();
             ids.dedup();
             if ids.len() > fanout_cap.max(1) {
-                return Verdict::Filter;
+                return Verdict::Filter(Vec::new());
             }
             found(ids, sure)
         }
-        Found::Unknown => Verdict::Filter,
+        Found::Unknown => Verdict::Filter(Vec::new()),
         Found::NoBody | Found::Outside => found(overriding, false),
     }
 }
