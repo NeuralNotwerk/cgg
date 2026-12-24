@@ -194,6 +194,87 @@ fn a_groovy_closure_member_does_not_hide_the_lambdas_receiver() {
     only(&es, "u.go", "project", &["api.Handler.project high"]);
 }
 
+const NESTED: &str = r##"package p
+abstract class TC {
+  open inner class Iterator(val i: Int) {
+    fun adv(): Iterator = Iterator(i + 1)
+    fun raw(x: Int) = 1
+  }
+  class Entry { fun raw(x: Int) = 2 }
+}
+class LT : TC() { fun ret(): Iterator = Iterator(2) }
+"##;
+
+/// `x.Name(…)` constructs an inner class of `x`'s type or of its bases,
+/// also when Kotlin has a `Name` of its own.
+#[test]
+fn an_inner_class_constructed_through_a_value_is_the_values() {
+    let doc = graph(
+        &[
+            ("p/A.kt", NESTED),
+            (
+                "q/B.kt",
+                r##"package q
+import p.TC
+import p.LT
+fun a(t: TC) { val i = t.Iterator(0); i.raw(1) }
+fun b(t: TC) { var i = t.Iterator(0); i = i.adv() }
+fun c(l: LT) { val z = l.Iterator(1); z.raw(3) }
+class H(val tc: LT) {
+  fun d() { val z = tc.Iterator(0); z.raw(1) }
+  fun e() { val z = this.tc.Iterator(0); z.raw(1) }
+}
+fun f(l: LT) { l.ret().raw(1) }
+fun h(t: TC) { t.Iterator(0).raw(1) }
+fun TC.g() { val z = Iterator(1); z.raw(1) }
+"##,
+            ),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    for f in ["q.a", "q.c", "q.H.d", "q.H.e", "q.f", "q.g", "q.h"] {
+        only(&es, f, "raw", &["p.TC.Iterator.raw high"]);
+    }
+    only(&es, "q.b", "adv", &["p.TC.Iterator.adv high"]);
+    only(&es, "q.c", "Iterator", &["p.TC.Iterator high"]);
+}
+
+/// Importing a class does not bring in what it nests: `Iterator` is still
+/// Kotlin's own, and `java.io.File` a path.
+#[test]
+fn an_imported_class_does_not_open_its_nested_ones() {
+    let doc = graph(
+        &[
+            ("p/A.kt", NESTED),
+            (
+                "q/B.kt",
+                r##"package q
+import p.TC
+class P { fun ints(): Iterator<Int> = TODO() }
+fun a(x: P) { x.ints().raw(1) }
+fun b(x: P) { val z = x.ints(); z.raw(1) }
+fun c() { val z = java.io.File("x"); z.raw(1) }
+"##,
+            ),
+            (
+                "q/C.kt",
+                r##"package q
+import p.TC.*
+class S { fun its(): Iterator = TODO() }
+fun d(x: S) { x.its().raw(1) }
+"##,
+            ),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    for f in ["q.a", "q.b", "q.c"] {
+        only(&es, f, "raw", &[]);
+    }
+    only(&es, "q.d", "raw", &["p.TC.Iterator.raw high"]);
+}
+
 /// An operand with no name is typed by its expression, and `==` is
 /// `equals`.
 #[test]

@@ -82,6 +82,10 @@ struct Declared<'a> {
     extension_properties: HashSet<&'a str>,
     /// Names a scope declares more than one function of.
     overloaded: HashSet<&'a str>,
+    /// The simple names of the classes declared inside another.
+    nested: HashSet<&'a str>,
+    /// The paths of Kotlin's `class`es, interfaces left out.
+    classes: HashSet<&'a str>,
 }
 
 /// What a reading was of: a call written in the source, by address, or the
@@ -158,7 +162,16 @@ impl<'a> Declared<'a> {
             extensions: HashMap::new(),
             extension_properties: HashSet::new(),
             overloaded: HashSet::new(),
+            nested: HashSet::new(),
+            classes: HashSet::new(),
         };
+        for path in names.classes.keys() {
+            if let Some((owner, name)) = path.rsplit_once('.')
+                && names.classes.contains_key(owner)
+            {
+                t.nested.insert(name);
+            }
+        }
         let mut paths: HashSet<&str> = HashSet::new();
         for (fi, f) in facts.iter().enumerate() {
             let kotlin = f.language == "kotlin";
@@ -167,6 +180,15 @@ impl<'a> Declared<'a> {
             }
             let package = f.packages.first().map_or("", String::as_str);
             for (i, d) in f.definitions.iter().enumerate() {
+                if kotlin
+                    && d.variant == DefVariant::Constructor
+                    && !d
+                        .signature_hint
+                        .split_whitespace()
+                        .any(|w| w == "interface")
+                {
+                    t.classes.insert(d.qualified_name.as_str());
+                }
                 if d.variant == DefVariant::Constructor
                     || f.local_functions.contains_key(&d.start_byte)
                     || names.expression_bases.contains_key(&(f.file, d.start_byte))
@@ -363,7 +385,7 @@ impl<'a> Types<'a, '_> {
             .names
             .path_of(id, around, name)
             .is_some_and(|p| self.names.aliases.contains_key(&p));
-        let mut v = Val::of(self.names.named(id, around, name))?;
+        let mut v = Val::of(self.named(file, around, name))?;
         v.plain = !aliased && !t.contains('<');
         Some(v)
     }
@@ -392,7 +414,7 @@ impl<'a> Types<'a, '_> {
             KtExpr::Member(base, n) => {
                 if let Some(path) = dotted(e)
                     && is_type_name(&path)
-                    && let Some(v) = self.type_named(at, &path)
+                    && let Some(v) = self.path_named(at, &path)
                 {
                     return Some(v);
                 }
@@ -446,7 +468,128 @@ impl<'a> Types<'a, '_> {
 
     /// A class or object by name: what a call through it is on.
     fn type_named(&self, at: Place<'_>, name: &str) -> Option<Val> {
-        Val::of(self.names.named(self.facts[at.file].file, at.around, name))
+        Val::of(self.named(at.file, at.around, name))
+    }
+
+    /// [`KotlinNames::named`], and the classes nested in what the classes
+    /// around inherit: `Iterator` in a subclass of the class that declares
+    /// its own is not Kotlin's. An interface's are not inherited, and which
+    /// is meant is not always known.
+    fn named(&self, file: usize, around: &str, name: &str) -> Named {
+        let found = self.names.named(self.facts[file].file, around, name);
+        if !self.nested.contains(name) {
+            return found;
+        }
+        let mut up = Some(around).filter(|a| !a.is_empty());
+        while let Some(c) = up {
+            if let Some(p) = self.nested_in(c, name) {
+                let sure = p
+                    .rsplit_once('.')
+                    .is_some_and(|(owner, _)| self.classes.contains(owner));
+                return match found {
+                    Named::Class(f) if f == p => Named::Class(f),
+                    Named::Std(_) | Named::Unknown if sure => Named::Class(p),
+                    _ => Named::Unknown,
+                };
+            }
+            up = self.names.class_above(c);
+        }
+        found
+    }
+
+    /// The path of the class `name` nested in `class` or what it inherits.
+    fn nested_in(&self, class: &str, name: &str) -> Option<String> {
+        if !self.nested.contains(name) {
+            return None;
+        }
+        self.inherited(class, |c| {
+            let p = format!("{c}.{name}");
+            self.names.classes.contains_key(&p).then_some(p)
+        })
+    }
+
+    /// The type the path `a.b.C` names, unless `a` is a value: `x.Name(…)`
+    /// constructs an inner class of `x`'s type.
+    fn path_named(&self, at: Place<'_>, path: &str) -> Option<Val> {
+        let (head, rest) = path.split_once('.').unwrap_or((path, ""));
+        if head.starts_with(char::is_uppercase) || rest.is_empty() {
+            return self.type_named(at, path);
+        }
+        let mut open = false;
+        for r in self.lambda_receivers(at) {
+            match r {
+                LambdaReceiver::Of(Val {
+                    ty: Named::Class(c),
+                    ..
+                }) if self.has_property(&c, head) => return None,
+                LambdaReceiver::None => {}
+                _ => open = true,
+            }
+        }
+        if self.local(at, head).is_some()
+            || self.visible(at.file, head, &self.top_values).is_some()
+        {
+            return None;
+        }
+        if let Some(Val {
+            ty: Named::Class(c),
+            ..
+        }) = at.def.and_then(|_| self.this(at))
+            && self.has_property(&c, head)
+        {
+            return None;
+        }
+        let mut up = Some(at.around).filter(|a| !a.is_empty());
+        while let Some(c) = up {
+            if self.has_property(c, head) {
+                return None;
+            }
+            open |= self.leaves_tree(c);
+            up = self.names.class_above(c);
+        }
+        let v = self.type_named(at, path)?;
+        // `okio.Buffer()`, or an inherited `okio` with an inner `Buffer`.
+        let unsettled = open
+            && rest.starts_with(char::is_uppercase)
+            && matches!(v.ty, Named::Outside(_))
+            && self
+                .names
+                .files
+                .get(&self.facts[at.file].file)
+                .is_none_or(|n| !n.singles.contains_key(head));
+        (!unsettled).then_some(v)
+    }
+
+    fn has_property(&self, class: &str, name: &str) -> bool {
+        self.inherited(class, |c| self.properties.get(c)?.get(name).map(|_| ()))
+            .is_some()
+    }
+
+    /// The inner class a bare `name(…)` constructs on the receiver of a
+    /// lambda or an extension around it; `Some(None)` when one of unknown
+    /// type may have it.
+    fn inner_of_receiver(&self, at: Place<'_>, name: &str) -> Option<Option<String>> {
+        if !self.nested.contains(name) {
+            return None;
+        }
+        for r in self.lambda_receivers(at) {
+            match r {
+                LambdaReceiver::Of(Val {
+                    ty: Named::Class(c),
+                    ..
+                }) => {
+                    if let Some(p) = self.nested_in(&c, name) {
+                        return Some(Some(p));
+                    }
+                }
+                LambdaReceiver::Unknown => return Some(None),
+                _ => {}
+            }
+        }
+        match at.def.and_then(|_| self.this(at))?.ty {
+            Named::Class(c) if c != at.around => self.nested_in(&c, name).map(Some),
+            _ => None,
+        }
     }
 
     /// The value `n` is bound to in `at`'s function, `Some(None)` for one
@@ -882,7 +1025,10 @@ impl<'a> Types<'a, '_> {
                 let ms = self.bare_callees(at, f, c);
                 if ms.is_empty() {
                     if is_type_name(f) {
-                        let mut v = self.type_named(at, f)?;
+                        let mut v = match self.inner_of_receiver(at, f) {
+                            Some(p) => Val::of(Named::Class(p?))?,
+                            None => self.type_named(at, f)?,
+                        };
                         v.plain = !c.open && self.harmless(at, &c.args);
                         return Some(v);
                     }
@@ -896,13 +1042,23 @@ impl<'a> Types<'a, '_> {
             KtExpr::Member(base, f) => {
                 if let Some(path) = dotted(&c.callee)
                     && is_type_name(&path)
-                    && let Some(mut v) = self.type_named(at, &path)
+                    && let Some(mut v) = self.path_named(at, &path)
                 {
                     v.plain = !c.open && self.harmless(at, &c.args);
                     return Some(v);
                 }
                 let v = self.eval(at, base)?;
                 let ms = self.member_callees(at, &v, f, c);
+                if is_type_name(f)
+                    && let Named::Class(class) = &v.ty
+                    && let Some(p) = self.nested_in(class, f)
+                {
+                    // A function of the name may be meant.
+                    return ms.is_empty().then_some(Val {
+                        ty: Named::Class(p),
+                        plain: !c.open && self.harmless(at, &c.args),
+                    });
+                }
                 if ms.is_empty() {
                     return self.outside_member(at, &v, f, c);
                 }
@@ -1221,6 +1377,20 @@ impl Types<'_, '_> {
                     out.push((i, Found::Rejected(rejected)));
                 }
             }
+            // `x.Inner(…).f()`: the plugin read `x.Inner` as a path.
+            if r.typed_receiver
+                && let Some((x, inner)) = r.receiver_hint.rsplit_once('.')
+                && x.starts_with(char::is_lowercase)
+                && self.nested.contains(inner)
+                && let Some(site) = &r.kotlin
+                && matches!(site.receiver, KtExpr::Call(_))
+                && let Some(Named::Class(c)) = self
+                    .eval(self.place(fi, r.site_byte, "", DEPTH), &site.receiver)
+                    .map(|v| v.ty)
+            {
+                out.push((i, Found::Receiver(c)));
+                continue;
+            }
             if r.typed_receiver || r.receiver_hint == cgg_core::VALUE_REF_HINT {
                 continue;
             }
@@ -1243,6 +1413,21 @@ impl Types<'_, '_> {
                 && let Some(class) = self.companion_class(at, &path)
             {
                 out.push((i, Found::Receiver(class)));
+                continue;
+            }
+            // `x.Inner(…)`, where a base of `x`'s class declares `Inner`.
+            if self.nested.contains(r.name.as_str())
+                && let Some(Named::Class(c)) = self.eval(at, &site.receiver).map(|v| v.ty)
+                && let Some(p) = self.nested_in(&c, &r.name)
+                && let Some((owner, _)) = p.rsplit_once('.')
+                && owner != c
+                && self
+                    .inherited(&c, |k| {
+                        self.members.get(k)?.get(r.name.as_str()).map(|_| ())
+                    })
+                    .is_none()
+            {
+                out.push((i, Found::Receiver(owner.to_string())));
                 continue;
             }
             if !self.worth_reading(fi, r, &site.receiver) {

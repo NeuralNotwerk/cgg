@@ -51,7 +51,7 @@ pub(crate) struct FileNames {
     pub(crate) package: String,
     /// Bound name → path, for imports of one name.
     pub(crate) singles: HashMap<String, String>,
-    /// Every import path: a star import is recorded as its package.
+    /// The packages and classes imported with `*`.
     pub(crate) paths: Vec<String>,
 }
 
@@ -188,7 +188,10 @@ impl KotlinNames {
                     i.alias.trim()
                 };
                 names.singles.insert(bound.to_string(), path.clone());
-                names.paths.push(path);
+                // `import a.Outer` does not open what `Outer` nests.
+                if f.star_imports.contains(&path) {
+                    names.paths.push(path);
+                }
             }
             s.files.insert(f.file, names);
         }
