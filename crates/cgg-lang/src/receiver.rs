@@ -264,10 +264,17 @@ fn dart_chain_into(n: Node<'_>, src: &[u8], out: &mut String, depth: u8) -> Opti
         }
         "parenthesized_expression" => inner(only_named_child(n)?, out)?,
         "null_assertion_expression" => {
-            inner(n.child_by_field_name("value").or_else(|| n.named_child(0))?, out)?;
+            inner(
+                n.child_by_field_name("value")
+                    .or_else(|| n.named_child(0))?,
+                out,
+            )?;
         }
         "unary_expression" => {
-            inner(only_named_child(n).filter(|c| c.kind() == "await_expression")?, out)?;
+            inner(
+                only_named_child(n).filter(|c| c.kind() == "await_expression")?,
+                out,
+            )?;
         }
         "await_expression" => {
             inner(last_named_child(n)?, out)?;

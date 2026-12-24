@@ -230,7 +230,9 @@ fn pieces(text: &str, clauses: bool) -> Vec<String> {
             while end < src.len() && (is_word(src[end]) || src[end] == b'.') {
                 end += 1;
             }
-            i = skip_group(src, end).filter(|_| src[end] == b'(').unwrap_or(end);
+            i = skip_group(src, end)
+                .filter(|_| src[end] == b'(')
+                .unwrap_or(end);
             continue;
         }
         let word = word_end(src, i);
@@ -243,7 +245,7 @@ fn pieces(text: &str, clauses: bool) -> Vec<String> {
             continue;
         }
         match b {
-            b'{' | b'}' | b'[' | b']' | b',' if depth == 0 && !value || b == b',' && depth == 0 => {
+            b'{' | b'}' | b'[' | b']' | b',' if depth == 0 && (!value || b == b',') => {
                 flush(&mut piece);
                 value = false;
             }
@@ -335,10 +337,7 @@ pub(super) fn rewrite(src: &[u8]) -> Option<Vec<u8>> {
             word = &src[from..end];
         }
         let next = skip_space(src, end);
-        if word == b"this"
-            && !konst
-            && matches!(src.get(next), Some(b'{' | b':'))
-        {
+        if word == b"this" && !konst && matches!(src.get(next), Some(b'{' | b':')) {
             let out = out.get_or_insert_with(|| src.to_vec());
             out[from..end].copy_from_slice(b"x() ");
         } else if word == b"new" {
@@ -386,16 +385,24 @@ mod tests {
             rewritten("class M() extends N implements O<P>;\n"),
             "class M{}                           \n"
         );
-        assert_eq!(rewritten("enum const E(int a) { b(1) }"), "enum       E        { b(1) }");
+        assert_eq!(
+            rewritten("enum const E(int a) { b(1) }"),
+            "enum       E        { b(1) }"
+        );
     }
 
     #[test]
     fn member_shorthands_take_the_older_form() {
         assert_eq!(
-            rewritten("class X {\n  this : super(1);\n  const new(int a);\n  new of(int a);\n}\n"),
+            rewritten(
+                "class X {\n  this : super(1);\n  const new(int a);\n  new of(int a);\n}\n"
+            ),
             "class X {\n  x()  : super(1);\n  const xxx(int a);\n  xxx.of(int a);\n}\n"
         );
-        assert_eq!(rewritten("  int a;\n  this {\n  }\n"), "  int a;\n  x()  {\n  }\n");
+        assert_eq!(
+            rewritten("  int a;\n  this {\n  }\n"),
+            "  int a;\n  x()  {\n  }\n"
+        );
     }
 
     #[test]
@@ -416,8 +423,10 @@ mod tests {
                    extends Y<A, B> with M implements I, J;";
         let p = primary(src.as_bytes(), 5).unwrap();
         let fields = p.fields(src.as_bytes());
-        let fields: Vec<(&str, &str)> =
-            fields.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+        let fields: Vec<(&str, &str)> = fields
+            .iter()
+            .map(|(n, t)| (n.as_str(), t.as_str()))
+            .collect();
         assert_eq!(
             fields,
             [("db", "Db"), ("m", "Map<A, B>"), ("log", "Log?"), ("k", "")]

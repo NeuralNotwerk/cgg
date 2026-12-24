@@ -46,6 +46,7 @@ pub mod cs_accessors;
 pub mod cs_project_usings;
 pub mod cs_scopes;
 pub mod csharp_di;
+pub mod dart_values;
 pub mod deep_nesting;
 pub mod deploy_templates;
 pub mod detect;

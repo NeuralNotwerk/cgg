@@ -1337,10 +1337,12 @@ pub struct FileFacts {
     #[serde(skip)]
     pub written_receivers: Vec<(u32, String, String)>,
     /// Dart: the receiver of a call as a chain of names, as (site_byte,
-    /// call name, `cgg_lang::receiver::dart_chain`), where it is more than
-    /// one name. Read, and emptied, where the resolver settles types.
+    /// length of the receiver hint, `cgg_lang::receiver::dart_chain`), where
+    /// it is more than one name. The length tells the calls of `a.b().b()`
+    /// apart, which start at one byte. Read, and emptied, where the resolver
+    /// settles types.
     #[serde(skip)]
-    pub receiver_chains: Vec<(u32, String, String)>,
+    pub receiver_chains: Vec<(u32, u32, String)>,
     /// Statements that control flow cannot reach.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unreachable: Vec<UnreachableRegion>,
@@ -2532,6 +2534,9 @@ pub struct LocalType {
     pub type_module: String,
 }
 
+/// `DefRecord::attributes` entry of a Dart function marked
+/// `@pragma('vm:entry-point')`: the VM or native code calls it by name.
+pub const DART_ENTRY_POINT: &str = "vm:entry-point";
 /// `DefRecord::attributes` entry of a VHDL process: the simulator runs it,
 /// and no call can name it.
 pub const VHDL_PROCESS_ATTR: &str = "process";

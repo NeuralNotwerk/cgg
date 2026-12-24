@@ -42,13 +42,14 @@ const DESCRIPTOR: &[&str] = &["smithy", "proto", "graphql", "openapi", "asyncapi
 
 /// The markers plugins record from a keyword or the shape of a
 /// declaration rather than from attribute capture: `override` (Swift,
-/// Scala, Dart), `abstract` (a bodiless interface or abstract member,
+/// Scala, Dart), Dart's `@pragma('vm:entry-point')`, `abstract` (a bodiless interface or abstract member,
 /// tagged in plugins that capture no attributes at all, such as Go's) and
 /// TypeScript's `declare` context ([`cgg_core::AMBIENT_DECLARATION`]).
 const KEYWORD_MARKERS: &[&str] = &[
     "override",
     "@override",
     "abstract",
+    cgg_core::facts::DART_ENTRY_POINT,
     cgg_core::AMBIENT_DECLARATION,
 ];
 

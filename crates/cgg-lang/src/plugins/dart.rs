@@ -660,24 +660,39 @@ impl<'a> DartWalker<'a> {
             .filter(|p| !p.params.is_empty())
     }
 
-    /// `["@override"]` when a member carries Dart's `@override`
-    /// annotation: a child of the `method_declaration`, or of the
-    /// `class_member` holding a bodiless `declaration`. Only that marker
-    /// is recorded; Dart does not declare attribute capture.
-    fn override_marker(&self, node: Node) -> Vec<String> {
+    /// `@override` and `@pragma('vm:entry-point')`, where the member or
+    /// function carries them: a child of the declaration, or of the
+    /// `class_member` holding a bodiless `declaration`. Only those markers
+    /// are recorded; Dart does not declare attribute capture.
+    fn markers(&self, node: Node) -> Vec<String> {
         let holders = [
             Some(node),
             node.parent().filter(|p| p.kind() == "class_member"),
         ];
-        let marked = holders.into_iter().flatten().any(|h| {
-            h.children(&mut h.walk())
-                .any(|c| c.kind() == "annotation" && self.text(c).trim() == "@override")
-        });
-        if marked {
-            vec!["@override".to_string()]
-        } else {
-            Vec::new()
+        let written: Vec<&str> = holders
+            .into_iter()
+            .flatten()
+            .flat_map(|h| {
+                let mut c = h.walk();
+                h.children(&mut c)
+                    .filter(|n| n.kind() == "annotation")
+                    .map(|n| self.text(n).trim())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let mut out = Vec::new();
+        if written.contains(&"@override") {
+            out.push("@override".to_string());
         }
+        let entry_point = |a: &&str| {
+            a.strip_prefix("@pragma(")
+                .map(|args| args.trim_start().trim_start_matches(['\'', '"']))
+                .is_some_and(|name| name.starts_with(cgg_core::facts::DART_ENTRY_POINT))
+        };
+        if written.iter().any(entry_point) {
+            out.push(cgg_core::facts::DART_ENTRY_POINT.to_string());
+        }
+        out
     }
 
     /// `final Svc realm;`, `late Svc? realm;`, `static Svc realm = …;` in
@@ -797,7 +812,7 @@ impl<'a> DartWalker<'a> {
             end_byte: node.end_byte() as u32,
             signature_hint: super::extract_signature(self.declaration_text(node)),
             visibility: String::new(),
-            attributes: self.override_marker(node),
+            attributes: self.markers(node),
             base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
         });
@@ -986,8 +1001,7 @@ impl<'a> DartWalker<'a> {
             }
             "redirecting_factory_constructor_signature" => {
                 let target = node.child_by_field_name("target");
-                let Some((ty, name)) =
-                    target.and_then(|t| self.text(t).rsplit_once('.'))
+                let Some((ty, name)) = target.and_then(|t| self.text(t).rsplit_once('.'))
                 else {
                     return;
                 };
@@ -1097,7 +1111,9 @@ impl<'a> DartWalker<'a> {
 
         if let Some(chain) = chain.filter(|_| !typed_receiver) {
             let site = node.start_byte() as u32;
-            self.facts.receiver_chains.push((site, name.clone(), chain));
+            self.facts
+                .receiver_chains
+                .push((site, receiver.len() as u32, chain));
         }
         self.facts.references.push(RefRecord {
             name,

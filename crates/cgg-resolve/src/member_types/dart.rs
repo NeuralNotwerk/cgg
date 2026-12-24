@@ -160,7 +160,8 @@ impl<'a> Members<'a> {
 
     /// Whether `ty` is a type parameter of the class or function at `at`.
     fn dart_type_parameter(&self, f: &FileFacts, at: Place, ty: &str) -> bool {
-        at.owner.is_some_and(|o| self.type_params.contains(&(o, ty)))
+        at.owner
+            .is_some_and(|o| self.type_params.contains(&(o, ty)))
             || at.site.is_some_and(|(site, scopes)| {
                 scopes
                     .spans
@@ -346,9 +347,7 @@ impl<'a> Members<'a> {
             .0
             .get(name)
             .is_some_and(|all| all.iter().all(|g| g.file().file != f.file))
-            && !at
-                .site
-                .is_some_and(|(site, s)| s.locals.binds(name, site))
+            && !at.site.is_some_and(|(site, s)| s.locals.binds(name, site))
     }
 
     /// The class around `site`.

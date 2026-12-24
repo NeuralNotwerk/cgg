@@ -886,8 +886,11 @@ impl<'a> LibIndex<'a> {
         let lib = self.dart_library_of(file);
         if prefix.is_none() {
             let own = self.dart_library_files(lib);
-            let own: Vec<FileId> =
-                declaring.iter().copied().filter(|f| own.contains(f)).collect();
+            let own: Vec<FileId> = declaring
+                .iter()
+                .copied()
+                .filter(|f| own.contains(f))
+                .collect();
             if !own.is_empty() {
                 return Some(own);
             }

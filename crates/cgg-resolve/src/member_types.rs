@@ -510,7 +510,10 @@ pub fn settle_type_members(
                     if !t.var_name.starts_with("this.") {
                         return typed(members.dart_value(f, place, &t.type_name));
                     }
-                    let place = dart::Place { site: None, ..place };
+                    let place = dart::Place {
+                        site: None,
+                        ..place
+                    };
                     fields
                         .entry((place.owner, t.type_name.clone()))
                         .or_insert_with(|| {
@@ -530,9 +533,8 @@ pub fn settle_type_members(
                     .filter_map(|(j, r)| {
                         let chain = cgg_lang::receiver::member_chain(&r.receiver_hint)?;
                         // `NS.Db.make()`: the receiver is a type itself.
-                        let value = |s: &str| {
-                            s.ends_with(')') || !names_type(&f.language, s)
-                        };
+                        let value =
+                            |s: &str| s.ends_with(')') || !names_type(&f.language, s);
                         if !chain.split('.').any(value) {
                             return None;
                         }
@@ -549,10 +551,10 @@ pub fn settle_type_members(
                 if dart {
                     let done: HashSet<usize> =
                         receivers.iter().map(|(j, _)| *j).collect();
-                    let chains: HashMap<(u32, &str), &str> = f
+                    let chains: HashMap<(u32, u32), &str> = f
                         .receiver_chains
                         .iter()
-                        .map(|(site, name, c)| ((*site, name.as_str()), c.as_str()))
+                        .map(|(site, len, c)| ((*site, *len), c.as_str()))
                         .collect();
                     receivers.extend(f.references.iter().enumerate().filter_map(
                         |(j, r)| {
@@ -561,18 +563,20 @@ pub fn settle_type_members(
                                 return None;
                             }
                             let place = || at(r.site_byte);
-                            let chain = match chains
-                                .get(&(r.site_byte, r.name.as_str()))
-                            {
-                                Some(c) if dart_chained(c) => c,
-                                Some(_) => return None,
-                                None if members
-                                    .dart_from_elsewhere(f, place(), plain) =>
-                                {
-                                    plain
-                                }
-                                None => return None,
-                            };
+                            let chain =
+                                match chains.get(&(r.site_byte, plain.len() as u32)) {
+                                    Some(c) if dart_chained(c) => c,
+                                    Some(_) => return None,
+                                    None if members.dart_from_elsewhere(
+                                        f,
+                                        place(),
+                                        plain,
+                                    ) =>
+                                    {
+                                        plain
+                                    }
+                                    None => return None,
+                                };
                             let extended = extensions
                                 .contains(&(f.language.clone(), r.name.clone()));
                             members

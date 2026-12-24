@@ -16961,7 +16961,8 @@ fn try_resolve_ref(
                 .copied()
                 .filter(|c| {
                     graph.callables.get(c).is_some_and(|n| {
-                        n.kind == CallableKind::Method && n.qualified_name == n.simple_name
+                        n.kind == CallableKind::Method
+                            && n.qualified_name == n.simple_name
                     })
                 })
                 .collect();
