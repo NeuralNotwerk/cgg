@@ -143,7 +143,7 @@ impl<'a> Types<'a> {
                     continue;
                 }
                 let name = d.simple_name.as_str();
-                if kotlin && !paths.insert(d.qualified_name.as_str()) {
+                if !paths.insert(d.qualified_name.as_str()) {
                     t.overloaded.insert(name);
                 }
                 if kotlin

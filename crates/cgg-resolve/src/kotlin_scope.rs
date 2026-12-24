@@ -88,6 +88,9 @@ pub(crate) struct KotlinScopes {
     members: HashMap<String, HashMap<String, Vec<CallableId>>>,
     /// Names some class of the tree declares as a member.
     member_names: HashSet<String>,
+    /// Extensions declared in a class body: called on what they extend, not
+    /// on the class.
+    extensions: HashSet<CallableId>,
     /// The functions of companion objects.
     companion: HashSet<CallableId>,
     /// The `inner` classes, whose bodies see the outer instance.
@@ -351,6 +354,14 @@ impl KotlinScopes {
             if s.names.companion_members.contains(&(c.file, c.start_byte)) {
                 s.companion.insert(c.id);
             }
+            if c.language == "kotlin"
+                && crate::cross_file::is_kotlin_extension(
+                    &c.signature_hint,
+                    &c.simple_name,
+                )
+            {
+                s.extensions.insert(c.id);
+            }
             if s.names.classes.contains_key(owner) {
                 s.member_names.insert(c.simple_name.clone());
                 s.members
@@ -379,6 +390,23 @@ impl KotlinScopes {
     /// first, passing over a class none of whose overloads `fits` takes.
     pub(crate) fn member(&self, class: &str, name: &str, fits: Fits<'_>) -> Reach {
         self.member_from(vec![class.to_string()], false, name, fits)
+    }
+
+    /// The members `name` of a written receiver of class `class`, which an
+    /// extension declared in the class's body is not one of.
+    pub(crate) fn member_of(&self, class: &str, name: &str, fits: Fits<'_>) -> Reach {
+        let own = |ids: &[CallableId]| -> Vec<CallableId> {
+            let own = ids.iter().filter(|c| !self.extensions.contains(c));
+            own.copied().collect()
+        };
+        let mut reach = self.member(class, name, &|ids| {
+            let own = own(ids);
+            !own.is_empty() && fits(&own)
+        });
+        if let Reach::Declares { members, .. } = &mut reach {
+            *members = own(members);
+        }
+        reach
     }
 
     /// The members of `name` that `super` in `caller` reaches: its class's

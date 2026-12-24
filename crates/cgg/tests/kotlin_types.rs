@@ -324,6 +324,82 @@ fun sha() {}
     only(&es, "q.T.a", "it2", &["p.Named.it2 high"]);
 }
 
+/// A Java method's overloads are told apart as a Kotlin one's are.
+#[test]
+fn a_java_overload_is_picked_by_argument_type() {
+    let doc = graph(
+        &[
+            (
+                "p/Component.java",
+                "package p;\nimport q.One;\nimport q.Two;\npublic interface Component {\n  \
+                 void inject(One o);\n  void inject(Two o);\n  \
+                 void inject(q.Three o);\n}\n",
+            ),
+            (
+                "q/Use.kt",
+                r##"package q
+import p.Component
+class App { fun component(): Component = make() }
+class One { fun a(c: Any) { (c as App).component().inject(this) } }
+class Two { fun a(c: Component) { c.inject(this) } }
+class Three { fun a(app: App, x: Any) { app.component().inject(x) } }
+"##,
+            ),
+        ],
+        &[],
+    );
+    let into = |caller: &str| -> Vec<String> {
+        let of = |id: &serde_json::Value| &doc["callables"][id.as_str().unwrap()];
+        doc["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| of(&e["src"])["qualified_name"] == caller)
+            .filter(|e| of(&e["dst"])["simple_name"] == "inject")
+            .map(|e| {
+                format!(
+                    "{} {}",
+                    of(&e["dst"])["start_line"],
+                    e["confidence"].as_str().unwrap()
+                )
+            })
+            .collect()
+    };
+    assert_eq!(into("q.One.a"), ["5 high"]);
+    assert_eq!(into("q.Two.a"), ["6 high"]);
+    assert_eq!(into("q.Three.a").len(), 3);
+}
+
+/// An extension declared in a class's body is called on what it extends:
+/// `dsl { }` is the class's own `invoke`.
+#[test]
+fn a_member_extension_is_no_member_of_its_class() {
+    let doc = graph(
+        &[
+            (
+                "p/Dsl.kt",
+                r##"package p
+class Dsl {
+  operator fun String.invoke(o: Any) {}
+  operator fun invoke(f: Dsl.() -> Unit) {}
+}
+fun mk() = Dsl()
+"##,
+            ),
+            (
+                "q/Use.kt",
+                r##"package q
+import p.mk
+class T { fun a() { val dsl = mk() ; dsl { } } }
+"##,
+            ),
+        ],
+        &[],
+    );
+    let es = edges(&doc);
+    only(&es, "q.T.a", "invoke", &["p.Dsl.invoke high"]);
+}
+
 /// An `object`'s properties are the object's, whether or not it runs code
 /// of its own when first used (`Obj.<clinit>`): a receiver in it and
 /// outside it, and a value of a function type hiding an outer function.

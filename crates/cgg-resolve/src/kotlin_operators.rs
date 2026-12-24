@@ -195,7 +195,7 @@ fn bind(
     let fit = OverloadFit::new("kotlin", r.arity, signatures).of(r);
     let open = match &ty {
         Named::Class(c) => {
-            match ext.scopes.member(c, name, &|v| fit.any_fits(graph, v)) {
+            match ext.scopes.member_of(c, name, &|v| fit.any_fits(graph, v)) {
                 Reach::Declares {
                     members, certain, ..
                 } => {

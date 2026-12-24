@@ -13748,7 +13748,7 @@ fn try_resolve_ref(
                 members, certain, ..
             } = kotlin_extensions
                 .scopes
-                .member(class, &r.name, &|v| fit.any_fits(graph, v))
+                .member_of(class, &r.name, &|v| fit.any_fits(graph, v))
             {
                 let mut set = crate::dispatch::without_kotlin_actuals(graph, members);
                 if set.iter().any(|c| fit.any_fits(graph, &[*c])) {
@@ -13782,7 +13782,7 @@ fn try_resolve_ref(
             let member = match &ty {
                 Named::Class(c) => kotlin_extensions
                     .scopes
-                    .member(c, &r.name, &|v| fit.any_fits(graph, v)),
+                    .member_of(c, &r.name, &|v| fit.any_fits(graph, v)),
                 Named::Std(t) if cgg_core::stdlib::kotlin_builtin_member(t, &r.name) => {
                     Reach::Open
                 }
