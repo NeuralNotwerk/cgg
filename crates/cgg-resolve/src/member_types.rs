@@ -493,13 +493,25 @@ struct ScalaApplies {
     generated: Vec<String>,
 }
 
+/// What the wildcard imports of `f` in scope at `site` import from.
+fn wildcards(f: &FileFacts, site: u32) -> impl Iterator<Item = &str> {
+    let imports = f
+        .imports
+        .iter()
+        .filter(move |i| i.kind == "import" && i.alias.is_empty() && i.visible_at(site));
+    imports.filter_map(|i| {
+        let path = i.path.trim();
+        path.strip_suffix("._").or_else(|| path.strip_suffix(".*"))
+    })
+}
+
 /// Scala `Foo(…)` where an `object Foo` in scope declares an `apply` taking
 /// that many arguments is a call of it, not of the class's constructor,
 /// which only `new Foo(…)` names: read as the `Foo.apply(…)` it is. Where
 /// a case class's generated `apply` takes that many too, the argument types
 /// decide, which cgg does not read: the call keeps naming the class. The
 /// object is the calling file's, else one an import names, else one of the
-/// calling file's package.
+/// calling file's package, else the one a wildcard import brings.
 pub fn settle_scala_applies(facts: &mut [FileFacts]) {
     let mut by_name: HashMap<String, Vec<ScalaApplies>> = HashMap::new();
     for f in facts.iter().filter(|f| f.language == "scala") {
@@ -563,6 +575,17 @@ pub fn settle_scala_applies(facts: &mut [FileFacts]) {
     if by_name.is_empty() {
         return;
     }
+    // The packages declaring a type of each such name.
+    let mut declared: HashSet<(String, String)> = HashSet::new();
+    for f in facts.iter().filter(|f| f.language == "scala") {
+        for t in f
+            .type_spans
+            .iter()
+            .filter(|t| by_name.contains_key(&t.name))
+        {
+            declared.insert((t.package.clone(), t.name.clone()));
+        }
+    }
     for f in facts.iter_mut().filter(|f| f.language == "scala") {
         let here: HashSet<&str> = f
             .type_spans
@@ -612,7 +635,24 @@ pub fn settle_scala_applies(facts: &mut [FileFacts]) {
                 .collect();
             let object = objects.iter().find(|o| o.file == f.file).or_else(|| {
                 if imported.is_empty() {
-                    objects.iter().find(|o| here.contains(o.package.as_str()))
+                    objects
+                        .iter()
+                        .find(|o| here.contains(o.package.as_str()))
+                        .or_else(|| {
+                            let own = here.iter().any(|p| {
+                                declared.contains(&(p.to_string(), r.name.clone()))
+                            });
+                            let mut brought = objects.iter().filter(|o| {
+                                !own && wildcards(f, r.site_byte).any(|w| {
+                                    o.path
+                                        .strip_suffix(r.name.as_str())
+                                        .and_then(|h| h.strip_suffix('.'))
+                                        == Some(w)
+                                })
+                            });
+                            let one = brought.next();
+                            one.filter(|_| brought.next().is_none())
+                        })
                 } else {
                     objects.iter().find(|o| {
                         imported.iter().any(|p| {

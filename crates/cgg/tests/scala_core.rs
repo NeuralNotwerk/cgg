@@ -318,3 +318,34 @@ fn an_in_tree_type_named_like_a_built_in_is_the_trees() {
         ],
     );
 }
+
+#[test]
+fn an_object_brought_by_a_wildcard_import_is_applied() {
+    let page = "package v\nobject Page { def apply(a: Int): Int = a }\n";
+    check(
+        &[
+            ("v.scala", page),
+            (
+                "r.scala",
+                "package r\nimport v._\nclass C { val x = Page(1); def f() = Page(2) }\n",
+            ),
+        ],
+        &[("C.C", &["Page.apply high"]), ("C.f", &["Page.apply high"])],
+    );
+    // A type of the name in the calling package, and two wildcard imports
+    // that each bring one, leave the call alone.
+    for (extra, imports) in [
+        ("package r\ncase class Page(a: Int)\n", "import v._"),
+        (
+            "package w\nobject Page { def apply(a: Int): Int = a }\n",
+            "import v._, w._",
+        ),
+    ] {
+        let use_it = format!("package r\n{imports}\nclass C {{ def f() = Page(2) }}\n");
+        let g = edges(&[("v.scala", page), ("x.scala", extra), ("r.scala", &use_it)]);
+        assert!(
+            from(&g, "C.f").iter().all(|e| *e != "Page.apply high"),
+            "{g:#?}"
+        );
+    }
+}
