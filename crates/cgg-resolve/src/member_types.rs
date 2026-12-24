@@ -60,9 +60,19 @@ fn owner_of(d: &DefRecord) -> Option<&str> {
 
 /// Whether `d` is the Dart constructor `Db.named(…)` of `owner`.
 fn names_constructor(lang: &str, owner: &str, d: &DefRecord) -> bool {
-    let head = d.signature_hint.split('(').next().unwrap_or_default();
-    let written = head.split_whitespace().next_back().unwrap_or_default();
-    lang == "dart" && written.split_once('.') == Some((owner, d.simple_name.as_str()))
+    lang == "dart"
+        && dart_named_constructor(&d.signature_hint)
+        && owner_of(d) == Some(owner)
+}
+
+/// Whether the Dart signature `sig` is a named constructor's: `const
+/// Db.named(…)`, `factory Db.of(…)`, or without the class `const new
+/// named(…)`, `factory of(…)`.
+pub(crate) fn dart_named_constructor(sig: &str) -> bool {
+    let head = sig.split('(').next().unwrap_or_default();
+    let mut words = head.split_whitespace().rev();
+    words.next().is_some_and(|name| name.contains('.'))
+        || words.next().is_some_and(|w| matches!(w, "new" | "factory"))
 }
 
 /// The simple names of the types `f` declares.

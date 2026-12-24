@@ -314,6 +314,9 @@ fn shape_type<'t>(lang: &str, n: Node<'t>, src: &'t [u8]) -> Option<String> {
         "object_creation_expression" => n.child_by_field_name("type").or_else(|| {
             named_children(n).find(|c| matches!(c.kind(), "name" | "qualified_name"))
         })?,
+        "const_object_expression" | "new_expression" if lang == "dart" => {
+            return dart_construction(n, src).map(|(ty, _)| ty);
+        }
         // JS/TS `new Foo(…)`; C++ `new Foo(…)`.
         "new_expression" => n
             .child_by_field_name("constructor")
@@ -358,6 +361,31 @@ fn shape_type<'t>(lang: &str, n: Node<'t>, src: &'t [u8]) -> Option<String> {
         _ => return None,
     };
     clean_type(lang, ty.utf8_text(src).ok()?)
+}
+
+/// The class a Dart `const p.Foo<T>.named(…)` or `new Foo(…)` builds, with
+/// its prefix, and the constructor it names. The grammar reads the
+/// constructor's name as part of the type where it can.
+pub(crate) fn dart_construction(
+    n: Node<'_>,
+    src: &[u8],
+) -> Option<(String, Option<String>)> {
+    let written = n.child_by_field_name("type")?.utf8_text(src).ok()?;
+    let path = clean_type("dart", written)?;
+    if let Some(c) = n.child_by_field_name("constructor") {
+        return Some((path, Some(c.utf8_text(src).ok()?.to_string())));
+    }
+    Some(match path.rsplit_once('.') {
+        Some((ty, name)) if !dart_type_name(name) => {
+            (ty.to_string(), Some(name.to_string()))
+        }
+        _ => (path, None),
+    })
+}
+
+/// Whether `name` is written as Dart types are: `Foo`, or `_Foo`.
+pub(crate) fn dart_type_name(name: &str) -> bool {
+    name.trim_start_matches('_').starts_with(char::is_uppercase)
 }
 
 /// A call that is a cast (`static_cast<Foo*>(o)`) or, in a language that

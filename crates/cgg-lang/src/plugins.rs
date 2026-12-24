@@ -16,6 +16,7 @@ pub mod cpp_ns_macros;
 pub mod csharp;
 pub(crate) mod csharp_properties;
 pub mod dart;
+mod dart_headers;
 pub mod dynuse;
 pub mod elixir;
 pub mod erlang;
