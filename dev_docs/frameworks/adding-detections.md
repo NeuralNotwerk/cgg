@@ -332,7 +332,8 @@ and to plain collections.
 - **File evidence.** In `rules::FILE_SCOPED_EVIDENCE` languages a bare
   registrar or base type counts only in a file carrying the rule's own
   evidence; `rules::registrars_need_file_evidence` extends that to a
-  rule's receiver-qualified registrars.
+  rule's receiver-qualified registrars. In Ruby a module's file carries
+  the evidence of the files mixing it in, and a subclass's its base's.
 - **Receiver shape.** Outside its evidence an Express-style verb counts
   only through a router-like receiver name
   (`rules::router_receiver_tokens`), never under an option key

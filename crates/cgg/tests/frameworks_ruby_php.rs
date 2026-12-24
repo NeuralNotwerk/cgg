@@ -654,3 +654,23 @@ fn webrick_servlets_and_mount_proc_blocks_are_entries() {
     );
     assert!(!names.iter().any(|n| n.contains("Plain")), "{names:?}");
 }
+
+/// `after_commit :ping, on: :create`: `create` is an event, not a callback.
+#[test]
+fn a_rails_callback_s_event_is_no_callback() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "Gemfile", "gem 'rails'\n");
+    write(
+        dir.path(),
+        "app/models/post.rb",
+        "class Post < ApplicationRecord\n  after_commit :ping, on: :create\n  def ping; end\n  def create; end\nend\n",
+    );
+    let (_, roots, _) = dead_code(dir.path());
+    let by_rule = |name: &str| {
+        roots
+            .iter()
+            .any(|(q, label)| q == name && label.contains("rails-callbacks"))
+    };
+    assert!(by_rule("Post::ping"), "{roots:#?}");
+    assert!(!by_rule("Post::create"), "{roots:#?}");
+}

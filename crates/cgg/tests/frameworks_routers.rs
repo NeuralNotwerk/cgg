@@ -515,6 +515,299 @@ fn rails_enters_no_action_a_resources_leaves_out() {
     assert!(s.enters("ThingsController::destroy"), "{:#?}", s.entries);
 }
 
+/// Where nothing in the routes files is computed, a REST-named action no
+/// route reaches is not served; a controller deriving a gem's keeps its
+/// actions, as that gem draws their routes.
+#[test]
+fn rails_enters_no_unrouted_action_once_every_route_is_read() {
+    let controllers = [
+        (
+            "app/controllers/posts_controller.rb",
+            controller("PostsController", &["index", "show"]),
+        ),
+        (
+            "app/controllers/news_controller.rb",
+            controller("NewsController", &["index"]),
+        ),
+        (
+            "app/controllers/errors_controller.rb",
+            controller("ErrorsController", &["show"]),
+        ),
+        (
+            "app/controllers/sessions_controller.rb",
+            "class SessionsController < Devise::SessionsController\n  def create\n  end\nend\nclass MineController < SessionsController\n  def new\n  end\nend\n".to_string(),
+        ),
+        (
+            "config/environments/production.rb",
+            "Rails.application.configure do\n  config.exceptions_app = ->(e) { ErrorsController.action(:show).call(e) }\nend\n".to_string(),
+        ),
+        (
+            "gems/x/app/controllers/other_controller.rb",
+            controller("OtherController", &["index"]),
+        ),
+    ];
+    let whole = "  devise_for :users\n  resources :posts, only: [:index]\n  resources :articles, controller: 'news'\n";
+    let s = rails(whole, &controllers);
+    assert!(!s.enters("PostsController::show"), "{:#?}", s.entries);
+    assert!(s.dead.contains("PostsController::show"), "{:#?}", s.dead);
+    for kept in [
+        "NewsController::index",
+        "ErrorsController::show",
+        "OtherController::index",
+    ] {
+        assert!(s.enters(kept), "{kept}: {:#?}", s.entries);
+    }
+    // One computed route may reach anything.
+    let part =
+        "  resources :articles, only: [:index]\n  KINDS.each { |k| resources k }\n";
+    let s = rails(part, &controllers);
+    assert!(s.enters("NewsController::index"), "{:#?}", s.entries);
+    let part = "  resources :articles, only: [:index]\n";
+    let s = rails(part, &controllers);
+    assert!(!s.enters("NewsController::index"), "{:#?}", s.entries);
+}
+
+/// Rails routes to public instance methods, whatever makes them private.
+#[test]
+fn rails_enters_no_private_action() {
+    let s = rails(
+        "  KINDS.each { |k| resources k }\n",
+        &[(
+            "app/controllers/posts_controller.rb",
+            "class PostsController < ApplicationController\n  def index; end\n  def show; end\n  private :show\n  private def update; end\n  protected\n  def create; end\n  def self.new; end\nend\n"
+                .to_string(),
+        )],
+    );
+    assert!(s.enters("PostsController::index"), "{:#?}", s.entries);
+    for hidden in ["show", "update", "create", "new"] {
+        let name = format!("PostsController::{hidden}");
+        assert!(!s.enters(&name), "{name}: {:#?}", s.entries);
+    }
+}
+
+const HIDES_EDIT: &str =
+    "  def index; end\n  def show; end\n  private\n  def edit; end\nend\n";
+
+/// `only:` as a symbol or a list, `module:` and a file `draw` loads leave
+/// out what they say, and no route serves a private method.
+#[test]
+fn rails_routes_serve_only_the_public_actions_they_select() {
+    let run_with = |routes: &str, admin: &str| {
+        let posts =
+            format!("class PostsController < ApplicationController\n{HIDES_EDIT}");
+        let users =
+            format!("class Admin::UsersController < ApplicationController\n{HIDES_EDIT}");
+        let routes = format!("Rails.application.routes.draw do\n{routes}\nend\n");
+        let mut files = vec![
+            ("Gemfile", "gem 'rails'\n"),
+            ("config/routes.rb", routes.as_str()),
+            ("app/controllers/application_controller.rb", APP_CONTROLLER),
+            ("app/controllers/posts_controller.rb", posts.as_str()),
+            ("app/controllers/admin/users_controller.rb", users.as_str()),
+        ];
+        if !admin.is_empty() {
+            files.push(("config/routes/admin.rb", admin));
+        }
+        run(&files)
+    };
+    let selected = "resources :posts, only: :index\nresources :users, module: :admin, only: [:index]\n";
+    let gem =
+        format!("devise_for :users, controllers: {{ sessions: 'posts' }}\n{selected}");
+    for s in [run_with(selected, ""), run_with("draw(:admin)", selected)] {
+        assert_eq!(s.entries.len(), 2, "{:#?}", s.entries);
+        assert!(s.enters("get(\"/posts\") -> PostsController::index"));
+        assert!(s.enters("get(\"/users\") -> Admin::UsersController::index"));
+    }
+    let all = "resources :posts\nnamespace(:admin) { resources :users }\n";
+    for (routes, file) in [
+        (gem.as_str(), ""),
+        (all, ""),
+        ("draw(:admin)", all),
+        ("instance_eval(File.read('x.rb'))", all),
+        ("resources :posts\nresources :users, module: name", ""),
+        ("get 'e', to: 'posts#edit'\nresources(*KINDS)", ""),
+    ] {
+        let s = run_with(routes, file);
+        assert!(!s.enters("::edit"), "{routes}: {:#?}", s.entries);
+        assert!(
+            s.enters("PostsController::index"),
+            "{routes}: {:#?}",
+            s.entries
+        );
+    }
+    // A routes file in a form cgg does not read routes no one knows what.
+    let s = run(&[
+        ("Gemfile", "gem 'rails'\n"),
+        ("config/routes.rb", "Shop.boot_routes(self)\n"),
+        ("app/controllers/application_controller.rb", APP_CONTROLLER),
+        (
+            "app/controllers/notes_controller.rb",
+            "class NotesController < ApplicationController\n  def show; end\nend\n",
+        ),
+    ]);
+    assert!(s.enters("NotesController::show"), "{:#?}", s.entries);
+    // The file `draw` names is not in the tree: it may route anything.
+    let s = run_with("resources :posts, only: :index\ndraw(:gone)", "");
+    assert!(s.enters("UsersController::show"), "{:#?}", s.entries);
+}
+
+/// A controller deriving a gem's keeps the actions the gem may route, and
+/// a class of an engine that defines nothing does not stand for the
+/// application's.
+#[test]
+fn rails_keeps_the_actions_of_gem_controllers_and_namesakes() {
+    let c = |class: &str, base: &str, body: &str| {
+        format!("class {class} < {base}\n{body}end\n")
+    };
+    let s = rails(
+        "  devise_for :users, module: :auth\n  namespace(:admin) { resource :registrations, only: [:show] }\n  \
+         Avo::Engine.routes.draw do\n    get 'd', to: 'tools#d'\n  end\n  resources :notes, only: [:index]\n",
+        &[
+            (
+                "app/controllers/auth/registrations_controller.rb",
+                c(
+                    "Auth::RegistrationsController",
+                    "Devise::RegistrationsController",
+                    "  def update; end\n  protected\n  def edit; end\n",
+                ),
+            ),
+            (
+                "app/controllers/admin/registrations_controller.rb",
+                c(
+                    "Admin::RegistrationsController",
+                    "ApplicationController",
+                    "  def show; end\n",
+                ),
+            ),
+            (
+                "app/controllers/notes_controller.rb",
+                c(
+                    "NotesController",
+                    "ApplicationController",
+                    "  def index; end\n",
+                ),
+            ),
+            (
+                "app/controllers/avo/notes_controller.rb",
+                c("Avo::NotesController", "Avo::ResourcesController", ""),
+            ),
+        ],
+    );
+    for kept in [
+        "Auth::RegistrationsController::update",
+        "get(\"/admin/registrations\") -> Admin::RegistrationsController::show",
+        "get(\"/notes\") -> NotesController::index",
+    ] {
+        assert!(s.enters(kept), "{kept}: {:#?}", s.entries);
+    }
+    assert!(!s.enters("::edit"), "{:#?}", s.entries);
+}
+
+/// `public :edit` in a subclass makes the inherited method an action, and
+/// `private :index` there leaves it one of the class defining it.
+#[test]
+fn rails_keeps_an_action_a_subclass_makes_public() {
+    let s = rails(
+        "  resources :posts, only: [:edit]\n  resources :notes, only: [:index]\n",
+        &[
+            (
+                "app/controllers/base_controller.rb",
+                "class BaseController < ApplicationController\n  def index; end\n  private\n  def edit; end\nend\n".to_string(),
+            ),
+            (
+                "app/controllers/posts_controller.rb",
+                "class PostsController < BaseController\n  public :edit\n  private :index\nend\n".to_string(),
+            ),
+            (
+                "app/controllers/notes_controller.rb",
+                "class NotesController < BaseController\n  def show; end\nend\n".to_string(),
+            ),
+        ],
+    );
+    for kept in ["BaseController::edit", "BaseController::index"] {
+        assert!(s.enters(kept), "{kept}: {:#?}", s.entries);
+    }
+}
+
+/// Routes written in a module run in the class that mixes it in, and a
+/// subclass's are its base's kind; a client's own `get` is neither.
+#[test]
+fn ruby_mixins_and_subclasses_carry_the_routers_evidence() {
+    let s = run(&[
+        ("Gemfile", "gem 'sinatra'\ngem 'grape'\n"),
+        (
+            "lib/app.rb",
+            "require 'sinatra/base'\nclass App < Sinatra::Base\nend\n",
+        ),
+        (
+            "lib/admin.rb",
+            "class Admin < App\n  include Pages\n  get '/admin' do\n    1\n  end\nend\n",
+        ),
+        (
+            "lib/pages.rb",
+            "module Pages\n  def self.included(base)\n    base.class_eval do\n      get '/page' do\n        2\n      end\n    end\n  end\nend\n",
+        ),
+        (
+            "lib/api.rb",
+            "class Api < Grape::API\n  extend Docs\n  resource :users do\n    get do\n      3\n    end\n  end\nend\n",
+        ),
+        (
+            "lib/docs.rb",
+            "module Docs\n  def setup(path)\n    get '/doc' do\n      4\n    end\n  end\nend\n",
+        ),
+        (
+            "lib/client.rb",
+            "class Client\n  def fetch\n    get '/remote' do |r|\n      r\n    end\n  end\nend\n",
+        ),
+    ]);
+    for e in [
+        "sinatra::get(\"/admin\") -> Admin::handler_at_3",
+        "sinatra::get(\"/page\") -> Pages::handler_at_4",
+        "grape::get(\"/users\") -> Api::handler_at_4",
+        "grape::get(\"/doc\") -> Docs::handler_at_3",
+    ] {
+        assert!(s.enters(e), "{e}: {:#?}", s.entries);
+    }
+    assert!(!s.enters("Client::handler_at_3"), "{:#?}", s.entries);
+}
+
+/// `UserMailer.with(…).welcome` calls the mailer's action, and a class
+/// macro's `if:` or `layout` names a method.
+#[test]
+fn rails_mailers_and_macro_options_name_methods() {
+    let s = rails(
+        "  resources :posts, only: [:index]\n",
+        &[
+            (
+                "app/controllers/posts_controller.rb",
+                "class PostsController < ApplicationController\n  layout :pick\n  def index\n    UserMailer.with(a: 1).welcome.deliver_later\n  end\n  private\n  def pick; end\nend\n"
+                    .to_string(),
+            ),
+            (
+                "app/mailers/user_mailer.rb",
+                "class UserMailer < ActionMailer::Base\n  def welcome; end\n  def unsent; end\nend\n"
+                    .to_string(),
+            ),
+            (
+                "app/models/post.rb",
+                "class Post < ApplicationRecord\n  validates :a, presence: true, if: :b?\n  after_commit :ping, on: :create\n  def b?; end\n  def ping; end\n  def unused; end\nend\n"
+                    .to_string(),
+            ),
+        ],
+    );
+    for live in [
+        "UserMailer::welcome",
+        "PostsController::pick",
+        "Post::b?",
+        "Post::ping",
+    ] {
+        assert!(!s.dead.contains(live), "{live}: {:#?}", s.dead);
+    }
+    for dead in ["UserMailer::unsent", "Post::unused"] {
+        assert!(s.dead.contains(dead), "{dead}: {:#?}", s.dead);
+    }
+}
+
 #[test]
 fn a_phoenix_forward_carries_its_scope() {
     let s = run(&[

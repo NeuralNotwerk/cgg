@@ -1119,6 +1119,8 @@ impl Detection {
             }
         }
 
+        // A Ruby module runs in what mixes it in.
+        ruby_mixin_evidence(facts, all, graph, &mut file_hits);
         // An Elixir module that `use`s one of the tree's own modules runs
         // that module's `__using__` macro, which is where a Phoenix app
         // writes `use Phoenix.Router` (`use MyAppWeb, :router`): the used
@@ -1527,6 +1529,109 @@ fn elixir_use_evidence(
         }
     }
     derived
+}
+
+/// Hands a Ruby file's evidence to the files of the modules it mixes in
+/// (`include Hooks` in a model: the `included do before_save :x end` of
+/// `Hooks` runs in it; `extend DocMethods` in a Grape API), and a class's
+/// to the files of the classes deriving it (`class Admin < App`, `App` a
+/// `Sinatra::Base`). Only for the rules whose registrar verbs a file must
+/// carry evidence for, and never from or into a test file: a spec's
+/// `include Rack::Test` helpers request routes.
+fn ruby_mixin_evidence(
+    facts: &[FileFacts],
+    all: &[FrameworkRule],
+    graph: &Graph,
+    file_hits: &mut HashSet<(String, String, FileId)>,
+) {
+    let mut by_file: HashMap<FileId, BTreeSet<&str>> = HashMap::new();
+    for r in all.iter().filter(|r| {
+        r.language == "ruby"
+            && r.kind != TrustKind::Test
+            && !r.registrars.is_empty()
+            && rules::registrar_paths_for(&r.id, &r.language).is_empty()
+    }) {
+        for f in facts.iter().filter(|f| f.language == "ruby") {
+            if file_hits.contains(&(r.id.clone(), r.language.clone(), f.file)) {
+                by_file.entry(f.file).or_default().insert(&r.id);
+            }
+        }
+    }
+    if by_file.is_empty() {
+        return;
+    }
+    let files: Vec<&FileFacts> = facts
+        .iter()
+        .filter(|f| {
+            f.language == "ruby"
+                && graph
+                    .files
+                    .get(&f.file)
+                    .is_some_and(|r| r.test_role.is_none())
+        })
+        .collect();
+    let refs = |f: &'_ FileFacts, kind: &'static str| {
+        f.view_refs
+            .iter()
+            .filter(move |v| v.kind == kind)
+            .map(|v| (v.name.clone(), v.detail.clone()))
+            .collect::<Vec<_>>()
+    };
+    let mut declared: HashMap<String, Vec<FileId>> = HashMap::new();
+    for f in &files {
+        for (name, _) in refs(f, cgg_lang::RUBY_MODULE_KIND) {
+            declared.entry(name).or_default().push(f.file);
+        }
+        for c in &f.classes {
+            declared.entry(c.class_qn.clone()).or_default().push(f.file);
+        }
+    }
+    // (evidence of, evidence for), each pair once.
+    let mut links: BTreeSet<(FileId, FileId)> = BTreeSet::new();
+    for f in &files {
+        for (name, detail) in refs(f, cgg_lang::RUBY_ANCESTOR_KIND) {
+            let (how, scope) = detail.split_once('\n').unwrap_or((&detail, ""));
+            // A constant is looked up from the enclosing modules out.
+            let mut at = scope;
+            let found = loop {
+                let full = match (name.strip_prefix("::"), at) {
+                    (Some(top), _) => top.to_string(),
+                    (None, "") => name.clone(),
+                    _ => format!("{at}::{name}"),
+                };
+                if let Some(g) = declared.get(&full) {
+                    break Some(g);
+                }
+                if at.is_empty() || name.starts_with("::") {
+                    break None;
+                }
+                at = at.rsplit_once("::").map_or("", |(outer, _)| outer);
+            };
+            for g in found.into_iter().flatten().filter(|g| **g != f.file) {
+                links.insert(if how == "super" {
+                    (*g, f.file)
+                } else {
+                    (f.file, *g)
+                });
+            }
+        }
+    }
+    let mut next: HashMap<FileId, Vec<FileId>> = HashMap::new();
+    for (from, to) in links {
+        next.entry(from).or_default().push(to);
+    }
+    let mut work: Vec<(FileId, &str)> = by_file
+        .iter()
+        .flat_map(|(f, ids)| ids.iter().map(|id| (*f, *id)))
+        .collect();
+    while let Some((from, id)) = work.pop() {
+        for to in next.get(&from).into_iter().flatten() {
+            if by_file.entry(*to).or_default().insert(id) {
+                file_hits.insert((id.to_string(), "ruby".to_string(), *to));
+                work.push((*to, id));
+            }
+        }
+    }
 }
 
 /// The names a Python tree defines under each module name, for telling a
@@ -5201,6 +5306,29 @@ fn declared_public_instance_member(node: &cgg_core::graph::CallableNode) -> bool
     })
 }
 
+/// The names a Ruby class makes public without defining them there
+/// (`public :edit` in a subclass, a reopened class or a concern).
+fn ruby_published(facts: &[FileFacts]) -> HashSet<&str> {
+    facts
+        .iter()
+        .filter(|f| f.language == "ruby")
+        .flat_map(|f| &f.view_refs)
+        .filter(|v| v.kind == cgg_lang::RUBY_PUBLISHED_KIND)
+        .map(|v| v.name.as_str())
+        .collect()
+}
+
+/// Whether a host calling a Ruby object's public methods calls `node`: an
+/// instance method declared public, or that some class makes public.
+fn sent_publicly(
+    node: &cgg_core::graph::CallableNode,
+    published: &HashSet<&str>,
+) -> bool {
+    declared_public_instance_member(node)
+        || matches!(node.vis, cgg_core::Vis::Private | cgg_core::Vis::Protected)
+            && published.contains(node.simple_name.as_str())
+}
+
 /// Languages whose plugin leaves `vis` unknown for a member written
 /// without a modifier, which there is public: PHP's and Groovy's default,
 /// Ruby's (the plugin records `private`/`protected` only), Scala's and
@@ -5462,6 +5590,12 @@ fn match_base_types(
     let bases = &idx.bases;
     let by_owner = &idx.by_owner;
     let public_members = rules::public_members_are_entries(&rule.id, &rule.language);
+    let sends_publicly = rules::host_sends_publicly(&rule.id, &rule.language);
+    let published = if sends_publicly {
+        ruby_published(facts)
+    } else {
+        HashSet::new()
+    };
     let (skip_attrs, skip_names) =
         rules::public_member_exclusions(&rule.id, &rule.language);
     // Containers whose members such a host skips (Thor's `no_commands do
@@ -5596,6 +5730,7 @@ fn match_base_types(
             && (constructor
                 || rules::private_members_are_host_called(&rule.id, &rule.language)
                 || !declared_private_helper(node))
+            && (!sends_publicly || sent_publicly(node, &published))
             && !matched_only_with_arguments(rule, node);
         // In the languages of `TEST_CLASS_MEMBERS_ARE_ROOTS`, a test
         // class's other members (helpers, fixtures by another name) are

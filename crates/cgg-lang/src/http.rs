@@ -2133,8 +2133,21 @@ pub fn collect_mounts(language: &str, src: &[u8], facts: &mut FileFacts) {
     let constants = Constants::new(language, whole, &facts.locals);
     // Block scopes and includes, whose paths need not start with `/`.
     match language {
+        // The Ruby plugin reads a Grape file's blocks itself.
+        "ruby"
+            if crate::plugins::ruby_blocks::names_grape(src)
+                && !crate::plugins::rails_routes::is_routes_file(&facts.path) => {}
         "ruby" | "elixir" if whole.contains("scope") || whole.contains("namespace") => {
             block_scopes(language, whole, &constants, &mut out);
+            // A Rails routes file's scopes are recorded where it is read,
+            // but for the ones whose path is computed.
+            let read: std::collections::HashSet<u32> = facts
+                .view_refs
+                .iter()
+                .filter(|v| v.kind == MOUNT_KIND)
+                .map(|v| v.site_line)
+                .collect();
+            out.retain(|v| !read.contains(&v.site_line));
         }
         "python" if whole.contains("include") => {
             django_includes(whole, &constants, &mut out);
@@ -2405,6 +2418,27 @@ static PATH_OPTION: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
+/// The path a scope written out adds, Rails' optional segment (`scope
+/// "(:locale)"`) included: its routes are served with and without it.
+/// `None` where only a part of it is optional.
+pub(crate) fn scope_path(path: &str) -> Option<MountPath> {
+    let optional = path
+        .trim_matches('/')
+        .strip_prefix('(')
+        .and_then(|p| p.strip_suffix(')'))
+        .map(|p| p.trim_matches('/').to_string())
+        .filter(|p| !p.is_empty());
+    let text = optional.as_deref().unwrap_or(path);
+    if text.contains(['(', ')', ' ']) {
+        return None;
+    }
+    Some(MountPath {
+        text: format!("/{}", text.trim_matches('/')),
+        optional: optional.is_some(),
+        ..MountPath::default()
+    })
+}
+
 /// Ruby and Elixir route scopes written as `do … end` blocks
 /// ([`BLOCK_SCOPE`]): a mount over the block's lines, whose end is the
 /// first `end` at the opening line's indentation. The path is the
@@ -2453,24 +2487,10 @@ fn block_scopes(
                 ..p
             },
             None => {
-                let Some(path) = path else { continue };
-                // Rails' optional segment (`scope "(:locale)"`): the routes
-                // are served with and without it.
-                let optional = path
-                    .trim_matches('/')
-                    .strip_prefix('(')
-                    .and_then(|p| p.strip_suffix(')'))
-                    .map(|p| p.trim_matches('/').to_string())
-                    .filter(|p| !p.is_empty());
-                let text = optional.as_deref().unwrap_or(&path);
-                if text.contains(['(', ')', ' ']) {
+                let Some(path) = path.as_deref().and_then(scope_path) else {
                     continue;
-                }
-                MountPath {
-                    text: format!("/{}", text.trim_matches('/')),
-                    optional: optional.is_some(),
-                    ..MountPath::default()
-                }
+                };
+                path
             }
         };
         if path.text == "/" {

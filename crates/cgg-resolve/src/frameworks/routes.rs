@@ -86,6 +86,20 @@ impl<'g> Owners<'g> {
                         }
                     }
                 }
+                // A class defining no method serves what it inherits. It is
+                // found by its full name only: a shorter one keeps naming
+                // the class that has methods.
+                for c in f.classes.iter().filter(|c| !c.base_types.is_empty()) {
+                    let o = out.by_name.entry(key(&c.class_qn)).or_default();
+                    if o.members.is_empty() {
+                        for b in &c.base_types {
+                            let b = key(b.trim_start_matches("::"));
+                            if !o.bases.contains(&b) {
+                                o.bases.push(b);
+                            }
+                        }
+                    }
+                }
             }
         }
         out
@@ -173,6 +187,199 @@ fn takes(n: &CallableNode, name: &str, arity: u32) -> bool {
         && crate::intra_file::arity_admits(&n.signature_hint, name, arity)
 }
 
+/// Every Ruby class and module of the tree, with what it derives.
+struct Ancestry(HashMap<String, Vec<String>>);
+
+impl Ancestry {
+    fn build(facts: &[FileFacts]) -> Self {
+        let mut bases: HashMap<String, Vec<String>> = HashMap::new();
+        for f in facts.iter().filter(|f| f.language == "ruby") {
+            for v in &f.view_refs {
+                if v.kind == cgg_lang::RUBY_MODULE_KIND {
+                    bases.entry(ruby_key(&v.name)).or_default();
+                }
+            }
+            for c in &f.classes {
+                bases
+                    .entry(ruby_key(&c.class_qn))
+                    .or_default()
+                    .extend(c.base_types.iter().map(|b| ruby_key(b)));
+            }
+        }
+        Self(bases)
+    }
+
+    /// Whether all `owner` derives is in the tree or Rails' own. A class
+    /// of a gem (`Devise::SessionsController`) may be routed by the gem.
+    fn in_tree(&self, owner: &str) -> bool {
+        let of_rails = |b: &str| {
+            matches!(
+                b.trim_start_matches('/'),
+                "applicationcontroller"
+                    | "actioncontroller/base"
+                    | "actioncontroller/api"
+            )
+        };
+        let mut work = vec![owner.to_string()];
+        let mut seen: HashSet<String> = HashSet::new();
+        while let Some(o) = work.pop() {
+            if !seen.insert(o.clone()) {
+                continue;
+            }
+            for b in self.0.get(&o).into_iter().flatten() {
+                if of_rails(b) {
+                    continue;
+                }
+                let mut at = o.as_str();
+                let hit = loop {
+                    let Some((outer, _)) = at.rsplit_once('/') else {
+                        break self.0.contains_key(b).then(|| b.clone());
+                    };
+                    at = outer;
+                    let full = format!("{outer}/{b}");
+                    if self.0.contains_key(&full) {
+                        break Some(full);
+                    }
+                };
+                match hit {
+                    Some(h) => work.push(h),
+                    None => return false,
+                }
+            }
+        }
+        true
+    }
+}
+
+/// The REST-named actions a base-typed entry holds that no route reaches,
+/// in the Rails applications whose routes are known in full: nothing in a
+/// routes file of the tree is computed ([`cgg_lang::ROUTE_UNREAD_KIND`]),
+/// no other file draws routes, and the controller is its application's own
+/// (`app/controllers/` beside a `config/routes.rb`) and derives nothing from
+/// outside the tree but Rails' base (Devise and Doorkeeper draw the routes
+/// of the controllers deriving theirs).
+fn unrouted(
+    entries: &[FrameworkEntry],
+    routed: &[FrameworkEntry],
+    graph: &Graph,
+    facts: &[FileFacts],
+    read: &HashMap<FileId, Vec<(u32, u32)>>,
+    unfound: &HashSet<String>,
+    ancestry: &Ancestry,
+) -> Vec<CallableId> {
+    let served: HashSet<CallableId> = routed.iter().map(|e| e.target).collect();
+    let unserved: Vec<&CallableNode> = entries
+        .iter()
+        .filter(|e| {
+            e.framework == "rails"
+                && e.shape == EntryShape::BaseType
+                && !served.contains(&e.target)
+        })
+        .filter_map(|e| graph.callables.get(&e.target))
+        .collect();
+    if unserved.is_empty() {
+        return Vec::new();
+    }
+    let ruby = || facts.iter().filter(|f| f.language == "ruby");
+    // The controllers something else may route to, by last name.
+    let mut kept: HashSet<String> = HashSet::new();
+    let controller = |s: &str| {
+        let k = ruby_key(s);
+        let k = last(&k);
+        format!("{}controller", k.strip_suffix("controller").unwrap_or(k))
+    };
+    let mut macros: HashSet<&str> = HashSet::new();
+    for v in ruby()
+        .flat_map(|f| &f.view_refs)
+        .filter(|v| v.kind == cgg_lang::ROUTE_UNREAD_KIND)
+    {
+        if v.name.is_empty() {
+            return Vec::new();
+        }
+        if let Some(file) = v.name.strip_prefix("draw:") {
+            let loaded = format!("config/routes/{file}.rb");
+            if !ruby().any(|f| f.path_in_tree().replace('\\', "/").ends_with(&loaded)) {
+                return Vec::new();
+            }
+            continue;
+        }
+        macros.insert(&v.name);
+        kept.extend(v.detail.lines().map(controller));
+    }
+    let modules: HashSet<&str> = ruby()
+        .flat_map(|f| &f.view_refs)
+        .filter(|v| v.kind == cgg_lang::RUBY_MODULE_KIND)
+        .map(|v| v.name.as_str())
+        .collect();
+    let mut routers: HashSet<String> = HashSet::new();
+    for f in ruby() {
+        // A macro the tree defines, in a module the mapper is extended
+        // with or in the mapper itself, draws what its method does.
+        if f.definitions.iter().any(|d| {
+            macros.contains(d.simple_name.as_str())
+                && d.qualified_name
+                    .rsplit_once("::")
+                    .is_none_or(|(o, _)| modules.contains(o) || o.ends_with("Mapper"))
+        }) {
+            return Vec::new();
+        }
+        let test = graph
+            .files
+            .get(&f.file)
+            .is_some_and(|r| r.test_role.is_some());
+        let router = read.contains_key(&f.file);
+        // One that only loads others draws no route itself.
+        let loads = f.view_refs.iter().any(|v| {
+            v.kind == cgg_lang::ROUTE_UNREAD_KIND && v.name.starts_with("draw:")
+        });
+        if (router || loads)
+            && let Some(app) = f
+                .path_in_tree()
+                .replace('\\', "/")
+                .strip_suffix("config/routes.rb")
+        {
+            routers.insert(app.to_string());
+        }
+        for r in &f.references {
+            match r.name.as_str() {
+                "draw" | "append" | "prepend"
+                    if !test && !router && r.receiver_hint.ends_with("routes") =>
+                {
+                    return Vec::new();
+                }
+                // `ErrorsController.action(:show)` is a Rack application.
+                "action" if r.receiver_hint.ends_with("Controller") => {
+                    kept.insert(controller(&r.receiver_hint));
+                }
+                _ => {}
+            }
+        }
+    }
+    unserved
+        .into_iter()
+        .filter(|n| {
+            let Some((owner, _)) = n.qualified_name.rsplit_once("::") else {
+                return false;
+            };
+            let owner = ruby_key(owner);
+            let own_app = graph.files.get(&n.file).is_some_and(|f| {
+                let p = f.path_in_tree().replace('\\', "/");
+                p.split_once("app/controllers/")
+                    .is_some_and(|(app, _)| routers.contains(app))
+            });
+            own_app
+                && !kept.contains(last(&owner))
+                && !unfound.iter().any(|k| {
+                    owner
+                        .strip_suffix(k.as_str())
+                        .is_some_and(|p| p.is_empty() || p.ends_with('/'))
+                })
+                && ancestry.in_tree(&owner)
+        })
+        .map(|n| n.id)
+        .collect()
+}
+
 /// The entries the tree's routers draw. `carries` says whether a file
 /// holds a rule's evidence. The entries the general matchers read off the
 /// same calls (`resources("/posts")`, an action bound by its bare name)
@@ -189,6 +396,11 @@ pub(super) fn extend(
     let mut out: Vec<FrameworkEntry> = Vec::new();
     // Actions a `resources` leaves out by `only:` or `except:`.
     let mut left_out: HashSet<CallableId> = HashSet::new();
+    // The controllers routes name that the tree has none or several of.
+    let mut unfound: HashSet<String> = HashSet::new();
+    // The lines whose routes name no one controller of the tree.
+    let mut unsettled: HashMap<FileId, Vec<(u32, u32)>> = HashMap::new();
+    let published = super::ruby_published(facts);
     for f in facts {
         for v in f
             .view_refs
@@ -200,10 +412,10 @@ pub(super) fn extend(
             if !carries(rule, &f.language, f.file) {
                 continue;
             }
-            read.entry(f.file)
-                .or_default()
-                .push((v.site_line, get("end").parse().unwrap_or(v.site_line)));
+            let span = (v.site_line, get("end").parse().unwrap_or(v.site_line));
+            read.entry(f.file).or_default().push(span);
             if v.name.is_empty() {
+                unsettled.entry(f.file).or_default().push(span);
                 continue;
             }
             if paths.is_empty() {
@@ -220,22 +432,25 @@ pub(super) fn extend(
                 let controller = format!("{}controller", ruby_key(&v.name));
                 let engine = ruby_key(get("engine"));
                 let within = format!("{engine}/{controller}");
-                let owner = if !engine.is_empty() && owners.by_name.contains_key(&within)
-                {
+                let in_engine = !engine.is_empty()
+                    && owners
+                        .by_name
+                        .get(&within)
+                        .is_some_and(|o| !o.members.is_empty());
+                let owner = if in_engine {
                     Some(within.as_str())
                 } else {
                     owners.find(&controller, '/')
                 };
+                if owner.is_none() {
+                    unfound.insert(controller.clone());
+                    unsettled.entry(f.file).or_default().push(span);
+                }
                 // Rails serves an action by name, and only a public
                 // instance method is one.
                 owner.map_or_else(Vec::new, |o| {
                     owners.serving(o, &|n| {
-                        n.simple_name == action
-                            && !matches!(
-                                n.vis,
-                                cgg_core::Vis::Private | cgg_core::Vis::Protected
-                            )
-                            && !n.signature_hint.starts_with("def self.")
+                        n.simple_name == action && super::sent_publicly(n, &published)
                     })
                 })
             } else {
@@ -314,19 +529,44 @@ pub(super) fn extend(
     let mut seen: HashSet<(CallableId, String, u32)> = HashSet::new();
     out.retain(|e| seen.insert((e.target, e.route.clone(), e.site_line)));
     // The base-typed row enters every REST-named action; one no route
-    // reaches and a `resources` leaves out is not served.
+    // reaches is not served, where a `resources` leaves it out or the
+    // whole of its application's routes is known.
+    let ancestry = Ancestry::build(facts);
+    left_out.extend(unrouted(
+        entries, &out, graph, facts, &read, &unfound, &ancestry,
+    ));
     for e in &out {
         left_out.remove(&e.target);
     }
+    // `resources :posts` read by name alone enters every REST-named method
+    // of `PostsController`, whatever its `only:` and `module:` say: it
+    // stands for public methods only, where the route's controller was not
+    // settled above or the one entered derives a gem's, which may route it.
+    let within = |at: &HashMap<FileId, Vec<(u32, u32)>>, e: &FrameworkEntry| {
+        at.get(&e.file).is_some_and(|spans| {
+            spans
+                .iter()
+                .any(|(s, end)| (*s..=*end).contains(&e.site_line))
+        })
+    };
     entries.retain(|e| {
+        if e.framework == "rails"
+            && e.shape == EntryShape::BaseType
+            && within(&read, e)
+            && !graph.callables.get(&e.target).is_some_and(|n| {
+                super::sent_publicly(n, &published)
+                    && (within(&unsettled, e)
+                        || n.qualified_name
+                            .rsplit_once("::")
+                            .is_some_and(|(o, _)| !ancestry.in_tree(&ruby_key(o))))
+            })
+        {
+            return false;
+        }
         !((e.framework == "rails" && left_out.contains(&e.target))
             || (matches!(e.framework.as_str(), "rails" | "phoenix" | "plug-router")
                 && matches!(e.shape, EntryShape::StringTarget | EntryShape::Registrar)
-                && read.get(&e.file).is_some_and(|spans| {
-                    spans
-                        .iter()
-                        .any(|(s, end)| (*s..=*end).contains(&e.site_line))
-                })))
+                && within(&read, e)))
     });
     entries.extend(out);
 }

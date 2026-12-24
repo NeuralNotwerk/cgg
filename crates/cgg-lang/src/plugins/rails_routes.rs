@@ -11,8 +11,13 @@
 //!
 //! A path holds what the resources around the call add
 //! (`/photos/:photo_id/comments`), not the prefix of a `namespace` or
-//! `scope` block: `cgg_lang::http` records those as mounts, which
-//! `cgg_resolve::frameworks::http` joins in front.
+//! `scope` block: those are recorded as mounts ([`crate::http::MOUNT_KIND`]),
+//! which `cgg_resolve::frameworks::http` joins in front. The mount of a
+//! `namespace` inside a resource holds the resource's path too.
+//!
+//! What keeps the file from being read whole is recorded as
+//! [`crate::ROUTE_UNREAD_KIND`], so that an action no route reaches can be
+//! told from one a computed route may reach.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -28,6 +33,34 @@ const MAX_ROUTES: usize = 20_000;
 const MAX_CONCERN_DEPTH: usize = 4;
 
 const HTTP_VERBS: &[&str] = &["get", "post", "put", "patch", "delete", "options"];
+/// Calls of the DSL that draw no route to a controller of their own.
+const ROUTELESS: &[&str] = &[
+    "mount",
+    "draw",
+    "constraints",
+    "defaults",
+    "direct",
+    "resolve",
+    "redirect",
+    "lambda",
+    "proc",
+    "require",
+    "extend",
+    "include",
+    "raise",
+    "puts",
+];
+/// Calls that may draw anything.
+const EVALUATORS: &[&str] = &[
+    "send",
+    "public_send",
+    "__send__",
+    "instance_eval",
+    "instance_exec",
+    "class_eval",
+    "eval",
+    "load",
+];
 const PLURAL_ACTIONS: &[&str] = &[
     "index", "create", "new", "edit", "show", "update", "destroy",
 ];
@@ -63,6 +96,10 @@ struct Scope {
     module: Vec<String>,
     controller: Option<String>,
     action: Option<String>,
+    /// `scope to: "c#a" do` / `with_options to: "c#a" do`.
+    to: Option<String>,
+    /// Its `to:` is a redirect or a Rack application.
+    outside: bool,
     only: Option<Vec<String>>,
     except: Option<Vec<String>>,
     path: String,
@@ -75,6 +112,23 @@ struct Scope {
     receiver: Option<String>,
     /// The line of the `concerns` use a concern's body is read for.
     at: Option<(u32, u32)>,
+}
+
+/// The path a block adds in front of its routes.
+enum BlockPath {
+    None,
+    Written(String),
+    Computed,
+}
+
+impl BlockPath {
+    fn of(path: String) -> Self {
+        if path.trim_matches('/').is_empty() {
+            Self::None
+        } else {
+            Self::Written(path)
+        }
+    }
 }
 
 struct Reader<'s, 't> {
@@ -90,6 +144,8 @@ struct Args<'t> {
     positional: Vec<Node<'t>>,
     /// `"/x" => "c#a"`: string or symbol keys written as such.
     options: Vec<(String, Node<'t>, bool)>,
+    /// `*names`, `**options`, `&block`: more than is written.
+    spread: bool,
 }
 
 impl<'t> Args<'t> {
@@ -113,6 +169,8 @@ pub(crate) fn read(root: Node, source: &[u8]) -> Vec<ViewRef> {
         module: Vec::new(),
         controller: None,
         action: None,
+        to: None,
+        outside: false,
         only: None,
         except: None,
         path: String::new(),
@@ -124,6 +182,9 @@ pub(crate) fn read(root: Node, source: &[u8]) -> Vec<ViewRef> {
         at: None,
     };
     r.walk(root, &scope, 0);
+    if root.has_error() || r.out.len() >= MAX_ROUTES {
+        r.unread(root, "", &[]);
+    }
     r.out
 }
 
@@ -198,7 +259,10 @@ impl<'t> Reader<'_, 't> {
                         self.option(p, &mut out);
                     }
                 }
-                "comment" | "block_argument" | "hash_splat_argument" => {}
+                "comment" => {}
+                "block_argument" | "hash_splat_argument" | "splat_argument" => {
+                    out.spread = true
+                }
                 _ => out.positional.push(a),
             }
         }
@@ -268,14 +332,25 @@ impl<'t> Reader<'_, 't> {
                 return false;
             }
             if scope.receiver.as_deref() != Some(recv.as_str()) {
+                // `Extra.routes(self)` is handed the mapper.
+                let args = self.args(node);
+                if EVALUATORS.contains(&name.as_str())
+                    || args.positional.iter().any(|a| a.kind() == "self")
+                {
+                    self.unread(node, "", &[]);
+                }
                 return false;
             }
         }
         let args = self.args(node);
+        if args.spread {
+            self.unread(node, "", &[]);
+        }
         match name.as_str() {
             "namespace" => {
                 let mut s = scope.clone();
-                self.leave_resource(&mut s);
+                let path = self.block_path(&args);
+                self.under(node, &mut s, path, true);
                 match args.positional.first().and_then(|a| self.literal(*a)) {
                     Some(n) => match args.get("module") {
                         None => s.module.push(n),
@@ -290,6 +365,10 @@ impl<'t> Reader<'_, 't> {
             }
             "scope" | "with_options" => {
                 let mut s = scope.clone();
+                if name == "scope" {
+                    let path = self.block_path(&args);
+                    self.under(node, &mut s, path, false);
+                }
                 self.options(&args, &mut s);
                 if name == "with_options" {
                     s.receiver = node
@@ -315,8 +394,11 @@ impl<'t> Reader<'_, 't> {
             }
             "resources" | "resource" => {
                 for r in &args.positional {
-                    if let Some(res) = self.literal(*r) {
-                        self.resource(node, &name, &res, &args, scope, depth);
+                    match self.literal(*r) {
+                        Some(res) => {
+                            self.resource(node, &name, &res, &args, scope, depth)
+                        }
+                        None => self.unread(node, "", &[]),
                     }
                 }
             }
@@ -340,9 +422,14 @@ impl<'t> Reader<'_, 't> {
                     node.child_by_field_name("block"),
                 ) {
                     self.concerns.insert(n, b);
+                } else {
+                    self.unread(node, "", &[]);
                 }
             }
             "concerns" => {
+                if args.positional.iter().any(|a| self.literals(*a).is_none()) {
+                    self.unread(node, "", &[]);
+                }
                 let names: Vec<String> = args
                     .positional
                     .iter()
@@ -353,10 +440,18 @@ impl<'t> Reader<'_, 't> {
             }
             "root" => {
                 // `root "home#index"`, `root to: "home#index"`.
-                let to = args
-                    .get("to")
-                    .or_else(|| args.positional.first().copied())
-                    .and_then(|t| self.endpoint(t));
+                let to = args.get("to").or_else(|| args.positional.first().copied());
+                if let Some(t) = to
+                    && self.endpoint(t).is_none()
+                {
+                    // `root to: redirect("/x")`
+                    if self.computes(t) {
+                        self.unread(node, "", &[]);
+                    }
+                    self.push(node, "get", "", "", "", scope);
+                    return true;
+                }
+                let to = to.and_then(|t| self.endpoint(t));
                 let mut s = scope.clone();
                 if let Some(res) = &scope.resource {
                     s.path = res.collection.clone();
@@ -373,18 +468,155 @@ impl<'t> Reader<'_, 't> {
             v if HTTP_VERBS.contains(&v) => {
                 self.map(node, std::slice::from_ref(&name), &args, scope);
             }
-            // A gem's grouping macro (`api_version module: "Api::V1" do`)
-            // hands its `module:` to `scope`.
+            // A gem's grouping macro (`api_version module: "Api::V1",
+            // path: { value: "v1" } do`) hands its `module:` and `path:` to
+            // `scope`.
             _ if args.get("module").is_some()
                 && node.child_by_field_name("block").is_some() =>
             {
                 let mut s = scope.clone();
+                let path = match args.get("path") {
+                    Some(p) if p.kind() == "hash" => {
+                        let mut o = Args::default();
+                        let mut c = p.walk();
+                        for p in p.named_children(&mut c).filter(|p| p.kind() == "pair") {
+                            self.option(p, &mut o);
+                        }
+                        match o.get("value") {
+                            Some(v) => self.path_text(v),
+                            None => BlockPath::Computed,
+                        }
+                    }
+                    Some(p) => self.path_text(p),
+                    None => BlockPath::None,
+                };
+                self.under(node, &mut s, path, false);
                 self.options(&args, &mut s);
                 self.body(node, &s, depth);
             }
-            _ => return false,
+            // The file loaded is read itself, where the tree has it.
+            "draw" if !args.positional.is_empty() => {
+                match self.literal(args.positional[0]) {
+                    Some(f) => self.unread(node, &format!("draw:{f}"), &[]),
+                    None => self.unread(node, "", &[]),
+                }
+                return false;
+            }
+            _ => {
+                if EVALUATORS.contains(&name.as_str()) {
+                    self.unread(node, "", &[]);
+                } else if !ROUTELESS.contains(&name.as_str()) {
+                    let named: Vec<String> = args
+                        .positional
+                        .iter()
+                        .copied()
+                        .chain(args.options.iter().map(|(_, v, _)| *v))
+                        .flat_map(|n| self.names_in(n))
+                        .collect();
+                    self.unread(node, &name, &named);
+                }
+                return false;
+            }
         }
         true
+    }
+
+    /// Every string and symbol written in `n`.
+    fn names_in(&self, n: Node) -> Vec<String> {
+        if let Some(l) = self.literal(n) {
+            return vec![l];
+        }
+        let mut c = n.walk();
+        n.named_children(&mut c)
+            .flat_map(|k| self.names_in(k))
+            .collect()
+    }
+
+    /// Record what may draw routes this reading does not have.
+    fn unread(&mut self, node: Node, name: &str, named: &[String]) {
+        self.out.push(ViewRef {
+            kind: crate::ROUTE_UNREAD_KIND.to_string(),
+            name: name.to_string(),
+            site_line: node.start_position().row as u32 + 1,
+            site_byte: node.start_byte() as u32,
+            detail: named.join("\n"),
+        });
+    }
+
+    /// The path a `namespace` or `scope` adds: its `path:`, else its names.
+    fn block_path(&self, args: &Args<'t>) -> BlockPath {
+        if let Some(p) = args.get("path") {
+            return self.path_text(p);
+        }
+        let mut path = String::new();
+        for a in &args.positional {
+            match self.literal(*a) {
+                Some(p) => path = join(&path, &p),
+                None => return BlockPath::Computed,
+            }
+        }
+        BlockPath::of(path)
+    }
+
+    fn path_text(&self, n: Node) -> BlockPath {
+        match self.literal(n) {
+            Some(p) => BlockPath::of(p),
+            None if matches!(n.kind(), "nil" | "false") => BlockPath::None,
+            None => BlockPath::Computed,
+        }
+    }
+
+    /// Enter a block that adds `path`: a mount over its lines. `nested` is
+    /// a `namespace`, which inside a resource follows the resource's own
+    /// path; a `scope` there goes in front of it.
+    fn under(&mut self, node: Node<'t>, s: &mut Scope, path: BlockPath, nested: bool) {
+        let in_resource = matches!(s.level, Level::Resources | Level::Resource);
+        if nested {
+            self.leave_resource(s);
+        }
+        let BlockPath::Written(path) = path else {
+            return;
+        };
+        let front = if in_resource && !nested {
+            ""
+        } else {
+            s.path.as_str()
+        };
+        // A concern's body is served where the concern is used.
+        if s.at.is_some() {
+            if !in_resource || nested {
+                s.path = join(front, &path);
+            }
+            return;
+        }
+        let Some(mut mount) = crate::http::scope_path(&path) else {
+            return;
+        };
+        if !front.is_empty() {
+            if mount.optional || front.contains('(') {
+                return;
+            }
+            mount.text = join(front, &mount.text);
+        }
+        if !in_resource || nested {
+            s.path = String::new();
+        }
+        self.out.push(mount.mark(ViewRef {
+            kind: crate::http::MOUNT_KIND.to_string(),
+            name: String::new(),
+            site_line: node.start_position().row as u32 + 1,
+            site_byte: node.start_byte() as u32,
+            detail: format!("closure_end={}", node.end_position().row + 1),
+        }));
+    }
+
+    /// Whether a target is worked out when the file runs: not a call
+    /// (`redirect(…)`), a Rack application or a lambda.
+    fn computes(&self, n: Node) -> bool {
+        !matches!(
+            n.kind(),
+            "call" | "constant" | "scope_resolution" | "lambda" | "nil"
+        )
     }
 
     /// A `namespace` or resource written inside a resource nests in it.
@@ -416,6 +648,13 @@ impl<'t> Reader<'_, 't> {
         if let Some(a) = args.get("action") {
             s.action = self.literal(a);
         }
+        if let Some(t) = args.get("to") {
+            s.to = self.endpoint(t);
+            s.outside = s.to.is_none();
+            if s.to.is_none() && self.computes(t) {
+                s.unknown = true;
+            }
+        }
         if let Some(o) = args.get("only") {
             s.only = self.literals(o);
             s.except = None;
@@ -441,6 +680,7 @@ impl<'t> Reader<'_, 't> {
         }
         for n in names {
             let Some(block) = self.concerns.get(n).copied() else {
+                self.unread(site, "", &[]);
                 continue;
             };
             let mut s = scope.clone();
@@ -587,9 +827,29 @@ impl<'t> Reader<'_, 't> {
             _ => {}
         }
         let to = args.get("to");
-        let to_text = to.and_then(|t| self.endpoint(t));
+        let to_text = match to {
+            Some(t) => self.endpoint(t),
+            None => s.to.clone(),
+        };
         // `to: redirect("/y")`, `to: RackApp`: the tree serves nothing by name.
-        let served = to.is_none() || to_text.is_some();
+        let served = to_text.is_some() || to.is_none() && !s.outside;
+        if to
+            .into_iter()
+            .chain(args.options.iter().filter(|o| o.2).map(|(_, v, _)| *v))
+            .any(|t| self.endpoint(t).is_none() && self.computes(t))
+        {
+            self.unread(node, "", &[]);
+        }
+        let paths_read = (!args.positional.is_empty()
+            || args.options.iter().any(|o| o.2))
+            && args.positional.iter().all(|a| self.literal(*a).is_some());
+        if served && !paths_read {
+            // `get path, to: "home#index"`: the path alone is computed.
+            match to_text.as_deref().and_then(|t| t.split_once('#')) {
+                Some((c, _)) => self.unread(node, "#", &[c.to_string()]),
+                None => self.unread(node, "", &[]),
+            }
+        }
         let paths: Vec<(String, bool, Option<Node<'t>>)> = args
             .positional
             .iter()
@@ -662,6 +922,7 @@ impl<'t> Reader<'_, 't> {
             None => (controller, action),
         };
         let (Some(controller), Some(action)) = (controller, action) else {
+            self.unread(node, "", &[]);
             self.push(node, verb, "", "", "", scope);
             return;
         };
@@ -678,6 +939,10 @@ impl<'t> Reader<'_, 't> {
             }
         };
         let path = join(&scope.path, path);
+        // `match ":controller(/:action)"` names them in the request.
+        if unknown || path.contains(":controller") || path.contains(":action") {
+            self.unread(node, "", &[]);
+        }
         if unknown {
             self.push(node, verb, &path, "", "", scope);
         } else {
@@ -912,6 +1177,7 @@ mod tests {
         let tree = p.parse(src, None).unwrap();
         read(tree.root_node(), src.as_bytes())
             .iter()
+            .filter(|v| v.kind == crate::ROUTE_KIND)
             .filter(|v| {
                 v.name.is_empty()
                     || crate::angularjs::field(&v.detail, "verb") != Some("")
@@ -1030,6 +1296,119 @@ end
                 "match /*x Auth::Gate#check",
                 "get /g Api::V1/p#g",
             ]
+        );
+    }
+
+    /// `kind|name|detail` of the records of `kind`.
+    fn records(src: &str, kind: &str) -> Vec<String> {
+        let mut p = tree_sitter::Parser::new();
+        p.set_language(&tree_sitter_ruby::LANGUAGE.into()).unwrap();
+        let tree = p.parse(src, None).unwrap();
+        read(tree.root_node(), src.as_bytes())
+            .iter()
+            .filter(|v| v.kind == kind)
+            .map(|v| {
+                format!("{} {} {}", v.site_line, v.name, v.detail.replace('\n', ","))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_namespace_in_a_resource_follows_its_path() {
+        let src = "resources :posts do
+  namespace :inner do
+    resources :notes, only: :index
+  end
+  collection do
+    namespace(:move) { get 'users', to: '/m#u' }
+  end
+  scope 'front' do
+    get :raw
+  end
+end
+api_version(module: 'V1', path: {value: 'v1'}) do
+  get 'x', to: 'p#x'
+end
+scope '(:locale)' do
+end
+scope name do
+end
+";
+        assert_eq!(
+            records(src, crate::http::MOUNT_KIND),
+            [
+                "2 /posts/:post_id/inner closure_end=4",
+                "6 /posts/move closure_end=6",
+                "8 /front closure_end=10",
+                "12 /v1 closure_end=14",
+                "15 /:locale closure_end=16,optional=1",
+            ]
+        );
+        assert_eq!(
+            routes(src)[8..],
+            [
+                "get /notes inner/notes#index",
+                "get /users m#u",
+                "get /posts/:post_id/raw posts#raw",
+                "get /x V1/p#x",
+            ]
+        );
+        // A concern's scopes are its user's.
+        assert_eq!(
+            routes(
+                "concern :c do\n  namespace :n do\n    get 'x', to: 'p#x'\n  end\nend\nresources :a, only: [], concerns: :c"
+            ),
+            ["get /a/:a_id/n/x n/p#x"]
+        );
+    }
+
+    #[test]
+    fn a_target_given_to_a_scope_serves_the_routes_in_it() {
+        assert_eq!(
+            routes(
+                "with_options to: 'live#index' do\n  get '/a'\n  get '/b', to: 'c#d'\nend\nwith_options to: redirect('/z') do\n  get '/r'\nend"
+            ),
+            ["get /a live#index", "get /b c#d", "get  #"]
+        );
+    }
+
+    #[test]
+    fn what_a_routes_file_computes_is_recorded() {
+        let unread = |src: &str| records(src, crate::ROUTE_UNREAD_KIND);
+        for whole in [
+            "resources :a do\n  get :b\nend\nmount X => '/x'\nroot to: redirect('/y')",
+            "constraints(host: 'x') do\n  get '/r', to: redirect('/a')\nend",
+            "match '/x', to: App, via: :all\nget '/y' => ->(e) { e }",
+        ] {
+            assert!(unread(whole).is_empty(), "{:?}", unread(whole));
+        }
+        for part in [
+            "KINDS.each { |k| resources k }",
+            "resources(*KINDS)",
+            "get '/x', to: target",
+            "get ':controller/:action', to: 'a#b'",
+            "send(:get, '/x')",
+            "Extra.routes(self)",
+            "scope module: mod do\n  get '/x', to: 'a#b'\nend",
+            "resources :a, concerns: :missing",
+        ] {
+            assert!(
+                unread(part)
+                    .iter()
+                    .any(|u| u.starts_with("1  ") || u.starts_with("2  ")),
+                "{part}: {:?}",
+                unread(part)
+            );
+        }
+        assert_eq!(
+            unread("devise_for :users, controllers: { sessions: 'my/sessions' }"),
+            ["1 devise_for users,sessions,my/sessions"]
+        );
+        assert_eq!(unread("draw :admin"), ["1 draw:admin "]);
+        // The target is known where the path alone is computed.
+        assert_eq!(
+            unread("P.each { |p| get p, to: 'home#index' }"),
+            ["1 # home"]
         );
     }
 
