@@ -255,6 +255,8 @@ class P { fun ints(): Iterator<Int> = TODO() }
 fun a(x: P) { x.ints().raw(1) }
 fun b(x: P) { val z = x.ints(); z.raw(1) }
 fun c() { val z = java.io.File("x"); z.raw(1) }
+fun e() = runTest { Entry().apply { own(1) } }
+class Entry { fun own(x: Int) {} }
 "##,
             ),
             (
@@ -273,6 +275,7 @@ fun d(x: S) { x.its().raw(1) }
         only(&es, f, "raw", &[]);
     }
     only(&es, "q.d", "raw", &["p.TC.Iterator.raw high"]);
+    only(&es, "q.e", "own", &["q.Entry.own high"]);
 }
 
 /// An operand with no name is typed by its expression, and `==` is

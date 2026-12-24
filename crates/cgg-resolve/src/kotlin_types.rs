@@ -1026,7 +1026,11 @@ impl<'a> Types<'a, '_> {
                 if ms.is_empty() {
                     if is_type_name(f) {
                         let mut v = match self.inner_of_receiver(at, f) {
-                            Some(p) => Val::of(Named::Class(p?))?,
+                            Some(Some(p)) => Val::of(Named::Class(p))?,
+                            // One that is imported or of the package is.
+                            Some(None) => self
+                                .type_named(at, f)
+                                .filter(|v| !matches!(v.ty, Named::Std(_)))?,
                             None => self.type_named(at, f)?,
                         };
                         v.plain = !c.open && self.harmless(at, &c.args);
