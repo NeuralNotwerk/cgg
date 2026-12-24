@@ -1337,7 +1337,7 @@ fn is_handler_adapter(ctx: &crate::ExtractCtx<'_>, callee: &str) -> bool {
 /// actix-web's `web::resource("/x").route(…)`/`.to(h)`, tide's
 /// `app.at("/x").get(h)`. Their string is the route of a registration
 /// whose receiver they are, though no rule registers through them.
-const PATH_BUILDER_VERBS: &[&str] = &["resource", "at"];
+pub(crate) const PATH_BUILDER_VERBS: &[&str] = &["resource", "at"];
 
 /// The route of a registration nested in another's arguments whose
 /// receiver names the path: actix-web's `web::resource("/x")

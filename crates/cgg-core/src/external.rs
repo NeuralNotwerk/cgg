@@ -225,8 +225,25 @@ pub fn classify_external_with_locals(
                     file,
                     site: call.site_byte,
                 });
-        match classify_one_with(&call, known_names, stdlib, modules, file_aliases, local)
+        let mut verdict =
+            classify_one_with(&call, known_names, stdlib, modules, file_aliases, local);
+        // PHP function names ignore case: `STRLEN($s)` is `strlen`.
+        if verdict == Verdict::External
+            && language == "php"
+            && call.receiver_hint.is_empty()
+            && call.name.contains(|c: char| c.is_ascii_uppercase())
         {
+            let lower = AuditUnresolvedCall {
+                name: call.name.to_ascii_lowercase(),
+                ..call.clone()
+            };
+            if classify_one_with(&lower, known_names, stdlib, modules, None, local)
+                == Verdict::Stdlib
+            {
+                verdict = Verdict::Stdlib;
+            }
+        }
+        match verdict {
             Verdict::Unresolved => result.unresolved.push(call),
             Verdict::Stdlib => {
                 // Record which name-screen fired (Issue 9 evidence).

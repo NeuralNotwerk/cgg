@@ -13,6 +13,8 @@
 //! (`@Override`, `[Obsolete]`), an inert library annotation
 //! (`cgg_core::stdlib::INERT_ANNOTATIONS`: nullness, thread safety, API
 //! status) and an annotation of a package the tree declares never count.
+//! PHP's attributes and docblock annotations are read alike: `#[Hook]`
+//! through the file's `use`, `@Hook` already written in full.
 //! A wildcard import (`import a.b.*`) names no annotation. A bare C#
 //! attribute is never resolved by its file: it counts when any `using` it
 //! could come from is a detected framework's.
@@ -24,8 +26,9 @@ use cgg_core::graph::CallableNode;
 use cgg_core::{FileFacts, FileId};
 
 /// Languages whose annotations are imported by name (JVM) or whose
-/// attributes come from `using`'d namespaces (C#).
-const LANGS: &[&str] = &["java", "kotlin", "scala", "groovy", "csharp"];
+/// attributes come from `using`'d namespaces (C#) or are read through
+/// `use` (PHP).
+const LANGS: &[&str] = &["java", "kotlin", "scala", "groovy", "csharp", "php"];
 
 pub(crate) struct FrameworkAnnotations<'a> {
     /// `(language, prefix, framework)`, longest prefix first.
@@ -65,6 +68,14 @@ impl<'a> FrameworkAnnotations<'a> {
             {
                 by_file.insert(f.file, f);
                 tree_packages.extend(f.packages.iter().map(String::as_str));
+                if f.language == "php" {
+                    tree_packages.extend(
+                        f.imports
+                            .iter()
+                            .filter(|i| i.kind == "package" && !i.path.is_empty())
+                            .map(|i| i.path.as_str()),
+                    );
+                }
                 for c in &f.classes {
                     let simple = c
                         .class_qn
@@ -95,7 +106,7 @@ impl<'a> FrameworkAnnotations<'a> {
                 continue;
             }
             for name in annotation_names(&nd.language, attr) {
-                let simple = name.rsplit('.').next().unwrap_or(name);
+                let simple = name.rsplit(['.', '\\', '@']).next().unwrap_or(name);
                 if simple.is_empty()
                     || !simple.starts_with(|c: char| c.is_ascii_uppercase())
                     || cgg_core::stdlib::INERT_ANNOTATIONS.contains(&simple)
@@ -112,7 +123,11 @@ impl<'a> FrameworkAnnotations<'a> {
                     return Some(Evidence::UnrecognisedFrameworkAnnotation {
                         annotation: format!(
                             "{}{simple}",
-                            if nd.language == "csharp" { "" } else { "@" }
+                            match nd.language.as_str() {
+                                "csharp" => "",
+                                "php" if attr.starts_with('#') => "#",
+                                _ => "@",
+                            }
                         ),
                         framework,
                     });
@@ -133,6 +148,9 @@ impl<'a> FrameworkAnnotations<'a> {
     ) -> Option<String> {
         if lang == "csharp" {
             return self.csharp_owner(facts, name, at);
+        }
+        if lang == "php" {
+            return self.php_owner(facts, name, at);
         }
         let qualified: String = if name.contains('.') {
             name.to_string()
@@ -158,6 +176,45 @@ impl<'a> FrameworkAnnotations<'a> {
             return None;
         }
         self.framework_of(lang, &qualified).map(str::to_string)
+    }
+
+    /// PHP: an attribute named absolutely or through a `use` in scope. One
+    /// no `use` names is a class of the file's own namespace.
+    fn php_owner(&self, facts: &FileFacts, name: &str, at: u32) -> Option<String> {
+        // `@Full\Name`: a docblock annotation, already read through its `use`.
+        let full = match name.strip_prefix(['\\', '@']) {
+            Some(abs) => abs.to_string(),
+            None => {
+                let (head, rest) = match name.split_once('\\') {
+                    Some((h, r)) => (h, Some(r)),
+                    None => (name, None),
+                };
+                let path = facts
+                    .imports
+                    .iter()
+                    .filter(|i| i.kind == "use" && i.visible_at(at))
+                    .find(|i| {
+                        let path = i.path.trim();
+                        match i.alias.trim() {
+                            "" => path.rsplit('\\').next().unwrap_or(path),
+                            a => a,
+                        }
+                        .eq_ignore_ascii_case(head)
+                    })?
+                    .path
+                    .trim()
+                    .trim_start_matches('\\');
+                match rest {
+                    Some(rest) => format!("{path}\\{rest}"),
+                    None => path.to_string(),
+                }
+            }
+        };
+        let (package, _) = full.rsplit_once('\\')?;
+        if self.in_tree(package) {
+            return None;
+        }
+        self.framework_of("php", &full).map(str::to_string)
     }
 
     /// C#: an attribute named bare comes from one of the file's `using`
@@ -214,17 +271,23 @@ impl<'a> FrameworkAnnotations<'a> {
 
     fn in_tree(&self, package: &str) -> bool {
         self.tree_packages.iter().any(|p| {
-            package == *p || package.starts_with(p) && package[p.len()..].starts_with('.')
+            package == *p
+                || package.starts_with(p) && package[p.len()..].starts_with(['.', '\\'])
         })
     }
 
     fn framework_of(&self, lang: &str, qualified: &str) -> Option<&'a str> {
         self.markers.iter().find_map(|(l, p, f)| {
-            let p = p.trim_end_matches('.');
+            let p = p.trim_end_matches(['.', '\\']);
             (*l == lang
-                && qualified.len() > p.len()
                 && qualified.starts_with(p)
-                && qualified[p.len()..].starts_with('.'))
+                && qualified[p.len()..].starts_with(['.', '\\'])
+                // A PHP rule may name one class (`…\Attribute\Route`):
+                // its namespace is the library's.
+                || *l == lang
+                    && lang == "php"
+                    && p.rsplit_once('\\').map(|(ns, _)| ns)
+                        == qualified.rsplit_once('\\').map(|(ns, _)| ns))
             .then_some(*f)
         })
     }
@@ -240,7 +303,7 @@ fn is_platform_namespace(lang: &str, ns: &str) -> bool {
 
 /// The annotation names an attribute as stored holds: `@Tool("x")` is
 /// `Tool`, `@a.b.Tool` is `a.b.Tool`; a C# list `[A, B("x")]` or a single
-/// `McpServerTool` gives each entry's name.
+/// `McpServerTool`, and a PHP group `#[A, B("x")]`, gives each entry's name.
 fn annotation_names<'s>(lang: &str, attr: &'s str) -> Vec<&'s str> {
     let a = attr.trim();
     if lang == "csharp" {
@@ -262,10 +325,24 @@ fn annotation_names<'s>(lang: &str, attr: &'s str) -> Vec<&'s str> {
             .filter(|e| !e.is_empty())
             .collect();
     }
+    if lang == "php"
+        && let Some(group) = a.strip_prefix("#[").and_then(|g| g.strip_suffix(']'))
+    {
+        return cgg_core::stdlib::split_top_level_commas(group)
+            .into_iter()
+            .map(|e| e.split('(').next().unwrap_or("").trim())
+            .filter(|e| !e.is_empty())
+            .collect();
+    }
     let Some(rest) = a.strip_prefix('@') else {
         return Vec::new();
     };
     let name = rest.split('(').next().unwrap_or("").trim();
+    // A PHP docblock annotation is stored under its full name: the `@` says so.
+    let name = match lang {
+        "php" => attr.trim().split('(').next().unwrap_or("").trim(),
+        _ => name,
+    };
     if name.is_empty() {
         Vec::new()
     } else {

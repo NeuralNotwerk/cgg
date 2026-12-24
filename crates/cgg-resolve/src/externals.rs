@@ -1855,6 +1855,11 @@ impl Pass {
             let (q, n, _) = split_qualified_name(&c.name);
             (q.trim_end_matches(':').to_string(), n.to_string())
         };
+        // PHP function names ignore case: `STRLEN` and `strlen` are one.
+        let name = match lang == "php" && qual.is_empty() && bucket_stdlib {
+            true => name.to_ascii_lowercase(),
+            false => name,
+        };
         let sep = separator(lang);
         let mk = |kind,
                   library: String,

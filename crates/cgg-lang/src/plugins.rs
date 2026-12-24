@@ -69,6 +69,7 @@ pub mod ruby;
 mod ruby_blocks;
 pub mod rust;
 mod rust_macro;
+mod rust_outside;
 pub mod scala;
 pub mod smithy;
 pub mod solidity;
