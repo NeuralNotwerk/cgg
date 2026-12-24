@@ -4208,6 +4208,36 @@ fn zig_return_type(sig: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_scala_extension_says_the_type_it_takes() {
+        let of = |h: &str| match extension_of(h) {
+            ExtensionOf::Any => "any".to_string(),
+            ExtensionOf::Type(t) => t,
+            ExtensionOf::Unread => "unread".to_string(),
+        };
+        for (header, takes) in [
+            ("(i: Int)", "Int"),
+            ("[T <: Shape](private val s: T) extends AnyVal", "Shape"),
+            ("[A](a: A)", "any"),
+            ("[K, V](r: a.Rdd[(K, V)])(implicit o: Ordering[K])", "a.Rdd"),
+            ("(using c: Ctx)(q: Q)", "Q"),
+            ("(x: => Db)", "Db"),
+            ("[T: Numeric](x: T)", "unread"),
+            ("(x: A with B)", "unread"),
+            ("(f: Int => Int)", "unread"),
+            ("()", "unread"),
+        ] {
+            assert_eq!(of(header), takes, "{header}");
+        }
+    }
+
+    #[test]
+    fn scala_numbers_widen_one_way() {
+        assert!(scala_widens("Int", "Long") && scala_widens("Char", "Int"));
+        assert!(!scala_widens("Long", "Int") && !scala_widens("Int", "Int"));
+        assert!(!scala_widens("Byte", "Char") && !scala_widens("String", "Int"));
+    }
+
     /// WS14b: a Zig function's declared return type, peeled to the type a
     /// receiver it initializes has; anything else is no type.
     #[test]
