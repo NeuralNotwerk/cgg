@@ -43,6 +43,7 @@ pub mod kotlin_scope;
 pub mod kotlin_types;
 mod libscope;
 pub mod member_types;
+pub mod lua_tables;
 mod modules;
 pub mod names;
 pub mod objc_calls;

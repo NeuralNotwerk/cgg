@@ -28,6 +28,7 @@ pub mod graph;
 pub mod ids;
 pub mod kotlin;
 pub mod lang_family;
+pub mod lua;
 pub mod objc;
 pub mod profile;
 pub mod rust_types;
@@ -94,6 +95,7 @@ pub use graph::{
 };
 pub use ids::{CallableId, FileId, ResolverId};
 pub use lang_family::{language_family, same_family};
+pub use lua::{LuaCall, LuaExpr, LuaFacts, LuaField};
 pub use testfile::{TestFileReason, classify_test_file};
 pub use version::CGG_VERSION;
 

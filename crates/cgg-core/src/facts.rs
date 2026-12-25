@@ -1640,7 +1640,8 @@ pub struct FileFacts {
     /// R: the package function a call names (`r_packages`). Julia: the
     /// function `M.f()` names (`julia_modules`). OCaml: what a bare or
     /// qualified name leads to (`ocaml_modules`). Ruby: the method of the
-    /// class a receiver is built with (`ruby_types`).
+    /// class a receiver is built with (`ruby_types`). Lua: the function a
+    /// local, a field or a method name holds (`lua_tables`).
     /// In-memory only.
     #[serde(skip)]
     pub ns_calls: HashMap<usize, NsCall>,
@@ -1667,6 +1668,10 @@ pub struct FileFacts {
     /// values its names hold (`cgg_resolve::ruby_types`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ruby: Option<Box<RubyFacts>>,
+    /// Lua: what the file's names and tables hold
+    /// (`cgg_resolve::lua_tables`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lua: Option<Box<crate::LuaFacts>>,
     /// R: the package the file belongs to, read by the driver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r_package: Option<RPackage>,
@@ -3134,6 +3139,7 @@ impl FileFacts {
             ocaml_interface: None,
             ocaml_unit: None,
             ruby: None,
+            lua: None,
             r_package: None,
             dep_receivers: HashMap::new(),
             field_values: Vec::new(),
