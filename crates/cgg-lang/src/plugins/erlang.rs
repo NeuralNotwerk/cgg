@@ -2,6 +2,7 @@
 
 use crate::LanguagePlugin;
 use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
+use std::collections::HashMap;
 use std::path::Path;
 use tree_sitter::{Node, Tree};
 
@@ -36,7 +37,11 @@ impl LanguagePlugin for ErlangPlugin {
             source,
             facts: &mut facts,
             module: String::new(),
+            last_function: None,
+            module_macros: HashMap::new(),
+            call_macros: HashMap::new(),
         };
+        w.collect_macros(tree.root_node());
         w.walk(tree.root_node());
         facts
     }
@@ -48,11 +53,35 @@ struct ErlangWalker<'a> {
     source: &'a [u8],
     facts: &'a mut FileFacts,
     module: String,
+    /// The function (name, arity) the last recorded definition is: a
+    /// further clause of it extends that definition.
+    last_function: Option<(String, usize)>,
+    /// The module a parameterless `-define` of this file names
+    /// (`-define(SRV, ?MODULE)`); `None` when its definitions disagree.
+    module_macros: HashMap<String, Option<String>>,
+    /// The calls a `-define` of this file stands for, by macro name and
+    /// parameter count.
+    call_macros: HashMap<(String, Option<usize>), Vec<MacroCall>>,
+}
+
+#[derive(Clone, PartialEq)]
+struct MacroCall {
+    name: String,
+    receiver: String,
+    arity: Option<u32>,
 }
 
 impl<'a> ErlangWalker<'a> {
     fn text(&self, n: Node) -> &str {
         n.utf8_text(self.source).unwrap_or("")
+    }
+    /// An atom's name: `'f'` is `f`; one that needs its quotes keeps them.
+    fn atom(&self, n: Node) -> &str {
+        let t = self.text(n);
+        match t.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')) {
+            Some(bare) if is_plain_atom(bare) => bare,
+            _ => t,
+        }
     }
     fn qn(&self, simple: &str) -> String {
         if self.module.is_empty() {
@@ -113,6 +142,10 @@ impl<'a> ErlangWalker<'a> {
                 self.record_call(node);
                 self.walk_children(node);
             }
+            "macro_call_expr" => {
+                self.record_macro_calls(node);
+                self.walk_children(node);
+            }
             // `fun f/1`: a local function value, of that arity.
             "internal_fun" if self.reference_sites => {
                 if let (Some(f), Some(a)) = (
@@ -120,7 +153,7 @@ impl<'a> ErlangWalker<'a> {
                         .filter(|f| f.kind() == "atom"),
                     self.arity_of(node),
                 ) {
-                    let name = self.text(f).to_string();
+                    let name = self.atom(f).to_string();
                     self.push_value_ref(f, name, String::new(), Some(a));
                 }
                 self.walk_children(node);
@@ -137,7 +170,7 @@ impl<'a> ErlangWalker<'a> {
                         .filter(|f| f.kind() == "atom"),
                     self.arity_of(node),
                 ) {
-                    let name = format!("{m}:{}", self.text(f));
+                    let name = format!("{m}:{}", self.atom(f));
                     self.push_value_ref(f, name, m, Some(a));
                 }
                 self.walk_children(node);
@@ -172,7 +205,7 @@ impl<'a> ErlangWalker<'a> {
             if let Some(child) = node.child(i as u32)
                 && child.kind() == "atom"
             {
-                self.module = self.text(child).to_string();
+                self.module = self.atom(child).to_string();
                 break;
             }
         }
@@ -186,7 +219,7 @@ impl<'a> ErlangWalker<'a> {
                 && child.kind() == "atom"
                 && module_name.is_empty()
             {
-                module_name = self.text(child).to_string();
+                module_name = self.atom(child).to_string();
                 break;
             }
         }
@@ -200,7 +233,7 @@ impl<'a> ErlangWalker<'a> {
                     if let Some(a) =
                         n.child_by_field_name("fun").filter(|a| a.kind() == "atom")
                     {
-                        names.push(self.text(a).to_string());
+                        names.push(self.atom(a).to_string());
                     }
                     continue;
                 }
@@ -239,7 +272,7 @@ impl<'a> ErlangWalker<'a> {
             if let Some(child) = node.child(i as u32)
                 && child.kind() == "atom"
             {
-                let name = self.text(child).to_string();
+                let name = self.atom(child).to_string();
                 if name.is_empty() || name.starts_with("behavi") {
                     continue;
                 }
@@ -256,90 +289,225 @@ impl<'a> ErlangWalker<'a> {
         }
     }
 
+    /// One clause of a function. A function is one callable: the clauses
+    /// after its first extend it (those of a `-ifdef` branch beside it
+    /// too), so what any clause calls, the function calls.
     fn record_function(&mut self, node: Node) {
-        // function_clause: atom ( ... ) -> ... ;
-        // Extract the atom (function name)
-        if let Some(name_node) = node.child(0)
-            && name_node.kind() == "atom"
+        let Some(name_node) = node.child(0).filter(|n| n.kind() == "atom") else {
+            return;
+        };
+        let name = self.atom(name_node).to_string();
+        let arity = node
+            .child_by_field_name("args")
+            .map_or(0, |a| named_items(a).len());
+        let end_line = (node.end_position().row as u32) + 1;
+        let end_byte = node.end_byte() as u32;
+        let function = (name.clone(), arity);
+        if self.last_function.as_ref() == Some(&function)
+            && let Some(d) = self.facts.definitions.last_mut()
         {
-            let name = self.text(name_node).to_string();
-            let qn = self.qn(&name);
-            let (sl, el) = (
-                (node.start_position().row as u32) + 1,
-                (node.end_position().row as u32) + 1,
-            );
-            self.facts.definitions.push(DefRecord {
-                simple_name: name,
-                qualified_name: qn,
-                variant: DefVariant::FreeFunction,
-                start_line: sl,
-                end_line: el,
-                start_byte: node.start_byte() as u32,
-                end_byte: node.end_byte() as u32,
-                signature_hint: super::extract_signature(self.text(node)),
-                visibility: String::new(),
-                attributes: Vec::new(),
-                ..Default::default()
-            });
+            d.end_line = end_line;
+            d.end_byte = end_byte;
+            return;
         }
+        self.last_function = Some(function);
+        self.facts.definitions.push(DefRecord {
+            qualified_name: self.qn(&name),
+            signature_hint: self.signature(node, &name),
+            simple_name: name,
+            variant: DefVariant::FreeFunction,
+            start_line: (node.start_position().row as u32) + 1,
+            end_line,
+            start_byte: node.start_byte() as u32,
+            end_byte,
+            ..Default::default()
+        });
+    }
+
+    /// A clause's head (`f(X, {ok, Y}) when X > 1`), comments left out.
+    fn signature(&self, clause: Node, name: &str) -> String {
+        let Some(args) = clause.child_by_field_name("args") else {
+            return name.to_string();
+        };
+        let end = clause
+            .child_by_field_name("body")
+            .map_or(clause.end_byte(), |b| b.start_byte());
+        let mut comments = Vec::new();
+        let mut stack = vec![clause];
+        while let Some(n) = stack.pop() {
+            if n.kind() == "comment" {
+                comments.push((n.start_byte(), n.end_byte()));
+            } else if n.start_byte() < end {
+                let mut c = n.walk();
+                stack.extend(n.named_children(&mut c));
+            }
+        }
+        comments.retain(|(from, _)| *from < end);
+        comments.sort_unstable();
+        comments.push((end, end));
+        let mut out = name.as_bytes().to_vec();
+        let mut at = args.start_byte();
+        for (from, to) in comments {
+            if from > at {
+                out.extend_from_slice(&self.source[at..from]);
+            }
+            at = at.max(to);
+        }
+        String::from_utf8_lossy(&out)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     fn record_call(&mut self, node: Node) {
-        // call: atom ( ... ) or module:function ( ... )
-        // First child is the function/module reference
-        if let Some(func_node) = node.child(0) {
-            let mut name = self.text(func_node).to_string();
-            if name.is_empty() {
-                return;
+        let Some((name, receiver_hint)) = self.callee(node) else {
+            return;
+        };
+        self.record_mfa_call(node, &name);
+        // `f(A, B)` is `f/2`; the arity is part of the callee's name.
+        let arity = node
+            .child_by_field_name("args")
+            .map(|a| named_items(a).len() as u32);
+        self.push_call(node, name, receiver_hint, arity);
+    }
+
+    fn push_call(&mut self, site: Node, name: String, recv: String, arity: Option<u32>) {
+        self.facts.references.push(RefRecord {
+            name,
+            receiver_hint: recv,
+            site_line: (site.start_position().row as u32) + 1,
+            site_byte: site.start_byte() as u32,
+            arity,
+            ..Default::default()
+        });
+    }
+
+    /// The callee of a `call` node as `(name, module)`: `("m:f", "m")`
+    /// for `m:f(…)`, `("f", "")` for a local one.
+    fn callee(&self, node: Node) -> Option<(String, String)> {
+        let func = node.child(0)?;
+        let name = if func.kind() == "atom" {
+            self.atom(func)
+        } else {
+            self.text(func)
+        };
+        if name.is_empty() {
+            return None;
+        }
+        // `m:f(…)` parses as `remote(module: m, fun: call(f, …))`: the
+        // module is the parent's, and names the callee (`m:f`).
+        let module = node
+            .parent()
+            .filter(|p| {
+                p.kind() == "remote"
+                    && p.child_by_field_name("fun")
+                        .is_some_and(|f| f.id() == node.id())
+            })
+            .and_then(|p| p.child_by_field_name("module"))
+            .and_then(|m| m.child_by_field_name("module").or(Some(m)));
+        let Some(module) = module else {
+            return Some((name.to_string(), String::new()));
+        };
+        // `Mod:f()` through a variable (or any other expression) names a
+        // module chosen at run time: recorded with it as written, it binds
+        // no module of the tree and never the caller's own `f`.
+        // `?MODULE:f()` is the module itself.
+        let written = self.text(module).trim();
+        let known = self.module_name(module);
+        if written.is_empty()
+            || written == "?MODULE"
+            || (module.kind() != "atom" && known.as_ref() == Some(&self.module))
+        {
+            return Some((name.to_string(), String::new()));
+        }
+        let m = known.unwrap_or_else(|| written.to_string());
+        Some((format!("{m}:{name}"), m))
+    }
+
+    /// Read what the file's `-define`s stand for: a module (`-define(SRV,
+    /// ?MODULE)`) or calls (`-define(CALL(X), f(X))`).
+    fn collect_macros(&mut self, root: Node) {
+        let mut defines = Vec::new();
+        let mut c = root.walk();
+        for n in root.named_children(&mut c) {
+            match n.kind() {
+                "module_attribute" => self.extract_module(n),
+                "pp_define" => {
+                    if let (Some(lhs), Some(body)) = (
+                        n.child_by_field_name("lhs"),
+                        n.child_by_field_name("replacement"),
+                    ) && let Some(name) = lhs.child_by_field_name("name")
+                    {
+                        let params = lhs
+                            .child_by_field_name("args")
+                            .map(|a| named_items(a).len());
+                        defines.push((self.text(name).to_string(), params, body));
+                    }
+                }
+                _ => {}
             }
-            // `m:f(…)` parses as `remote(module: m, fun: call(f, …))`: the
-            // module is the parent's, and names the callee (`m:f`).
-            if let Some(parent) = node.parent()
-                && parent.kind() == "remote"
-                && parent
-                    .child_by_field_name("fun")
-                    .is_some_and(|f| f.id() == node.id())
-                && let Some(module) = parent
-                    .child_by_field_name("module")
-                    .and_then(|m| m.child_by_field_name("module").or(Some(m)))
-                && !name.contains(':')
+        }
+        // Modules first: a call in a replacement may go through one.
+        for (name, _, body) in defines.iter().filter(|(_, p, _)| p.is_none()) {
+            let module = self.module_name(*body);
+            self.module_macros
+                .entry(name.clone())
+                .and_modify(|m| {
+                    if *m != module {
+                        *m = None;
+                    }
+                })
+                .or_insert(module);
+        }
+        for (name, params, body) in defines {
+            let calls = self.calls_in(body);
+            let known = self.call_macros.entry((name, params)).or_default();
+            for call in calls {
+                if !known.contains(&call) {
+                    known.push(call);
+                }
+            }
+        }
+    }
+
+    /// The calls written in a macro's replacement.
+    fn calls_in(&self, body: Node) -> Vec<MacroCall> {
+        let mut out = Vec::new();
+        let mut stack = vec![body];
+        while let Some(n) = stack.pop() {
+            if n.kind() == "call"
+                && let Some((name, receiver)) = self.callee(n)
             {
-                let m = self.text(module).trim();
-                // `Mod:f()` through a variable (or any other expression)
-                // names a module chosen at run time: recorded with it as
-                // written, it binds no module of the tree and never the
-                // caller's own `f`. `?MODULE:f()` is the module itself.
-                if module.kind() == "atom" || (m != "?MODULE" && !m.is_empty()) {
-                    name = format!("{m}:{name}");
-                }
+                out.push(MacroCall {
+                    name,
+                    receiver,
+                    arity: n
+                        .child_by_field_name("args")
+                        .map(|a| named_items(a).len() as u32),
+                });
             }
+            let mut c = n.walk();
+            stack.extend(n.named_children(&mut c));
+        }
+        out.reverse();
+        out
+    }
 
-            let receiver_hint = if name.contains(':') {
-                let parts: Vec<&str> = name.split(':').collect();
-                if parts.len() == 2 {
-                    parts[0].to_string()
-                } else {
-                    String::new()
-                }
-            } else {
-                String::new()
-            };
-
-            if self.reference_sites {
-                self.record_mfa_call(node, &name);
-            }
-            // `f(A, B)` is `f/2`; the arity is part of the callee's name.
-            let arity = node
-                .child_by_field_name("args")
-                .map(|a| a.named_child_count() as u32);
-            self.facts.references.push(RefRecord {
-                name,
-                receiver_hint,
-                site_line: (node.start_position().row as u32) + 1,
-                site_byte: node.start_byte() as u32,
-                arity,
-                ..Default::default()
-            });
+    /// `?CALL(X)` runs the calls its `-define` in this file writes. One
+    /// from an included header is not read, nor a macro another uses.
+    fn record_macro_calls(&mut self, node: Node) {
+        let Some(name) = node.child_by_field_name("name") else {
+            return;
+        };
+        let params = node
+            .child_by_field_name("args")
+            .map(|a| named_items(a).len());
+        let key = (self.text(name).to_string(), params);
+        let Some(calls) = self.call_macros.get(&key).cloned() else {
+            return;
+        };
+        for c in calls {
+            self.push_call(node, c.name, c.receiver, c.arity);
         }
     }
 }
@@ -377,11 +545,15 @@ impl ErlangWalker<'_> {
     /// the file's own `-module` (the macro cannot be redefined).
     fn module_name(&self, m: Node) -> Option<String> {
         match m.kind() {
-            "atom" => Some(self.text(m).to_string()),
+            "atom" => Some(self.atom(m).to_string()),
             "macro_call_expr"
                 if !self.module.is_empty() && self.text(m).trim() == "?MODULE" =>
             {
                 Some(self.module.clone())
+            }
+            "macro_call_expr" if m.child_by_field_name("args").is_none() => {
+                let name = self.text(m.child_by_field_name("name")?);
+                self.module_macros.get(name)?.clone()
             }
             _ => None,
         }
@@ -396,7 +568,7 @@ impl ErlangWalker<'_> {
         let Some(module) = self.module_name(m) else {
             return;
         };
-        let name = format!("{module}:{}", self.text(f));
+        let name = format!("{module}:{}", self.atom(f));
         self.push_value_ref(f, name, module, arity);
     }
 
@@ -414,8 +586,10 @@ impl ErlangWalker<'_> {
     /// The arity an `A` argument states: a literal list's length, else
     /// unknown.
     fn args_arity(a: Option<Node>) -> Option<u32> {
-        a.filter(|a| a.kind() == "list")
-            .map(|a| a.named_child_count() as u32)
+        let items = named_items(a.filter(|a| a.kind() == "list")?);
+        // `[X | Rest]`: at least one.
+        let open = items.iter().any(|i| i.kind() == "pipe");
+        (!open).then_some(items.len() as u32)
     }
 
     /// `{M, F, [A…]}` (a callback with its arguments), `{M, F, N}` (a
@@ -432,8 +606,7 @@ impl ErlangWalker<'_> {
         if in_pattern(tuple) {
             return;
         }
-        let mut c = tuple.walk();
-        let items: Vec<Node> = tuple.named_children(&mut c).collect();
+        let items = named_items(tuple);
         match items.as_slice() {
             [m, f, a] if a.kind() == "list" => self.push_mfa_weak(*m, *f, None),
             [m, f] if bare_value_position(tuple) => self.push_mfa_weak(*m, *f, None),
@@ -457,8 +630,7 @@ impl ErlangWalker<'_> {
         let Some(args) = call.child_by_field_name("args") else {
             return;
         };
-        let mut c = args.walk();
-        let items: Vec<Node> = args.named_children(&mut c).collect();
+        let items = named_items(args);
         let Some(&(_, _, pos)) = cgg_core::stdlib::ERLANG_MFA_CALLS
             .iter()
             .find(|(f, n, _)| *f == callee && *n == items.len())
@@ -466,9 +638,45 @@ impl ErlangWalker<'_> {
             return;
         };
         if let (Some(m), Some(f)) = (items.get(pos), items.get(pos + 1)) {
-            self.push_mfa(*m, *f, Self::args_arity(items.get(pos + 2).copied()));
+            // The function runs: a call of `M:F`, as `m:f(…)` is.
+            if f.kind() != "atom" {
+                return;
+            }
+            let Some(module) = self.module_name(*m) else {
+                return;
+            };
+            let arity = Self::args_arity(items.get(pos + 2).copied());
+            let name = self.atom(*f).to_string();
+            if module == self.module {
+                self.push_call(*f, name, String::new(), arity);
+            } else {
+                self.push_call(*f, format!("{module}:{name}"), module, arity);
+            }
         }
     }
+}
+
+/// A node's named children, comments left out: a comment between two
+/// arguments is no argument.
+fn named_items(node: Node<'_>) -> Vec<Node<'_>> {
+    let mut c = node.walk();
+    node.named_children(&mut c)
+        .filter(|n| !n.is_extra())
+        .collect()
+}
+
+/// Whether an atom reads the same without its quotes.
+fn is_plain_atom(name: &str) -> bool {
+    const RESERVED: &[&str] = &[
+        "after", "and", "andalso", "band", "begin", "bnot", "bor", "bsl", "bsr", "bxor",
+        "case", "catch", "cond", "div", "else", "end", "fun", "if", "let", "maybe",
+        "not", "of", "or", "orelse", "receive", "rem", "try", "when", "xor",
+    ];
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '@')
+        && !RESERVED.contains(&name)
 }
 
 /// Whether a tuple stands as a call argument, the right of `=`, a
