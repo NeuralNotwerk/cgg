@@ -15043,8 +15043,14 @@ fn try_resolve_ref(
         && let Some(scoped) = libix.resolve_perl(r, caller_qn)
     {
         match scoped {
-            crate::modules::Scoped::Bound { mut cids, certain }
-            | crate::modules::Scoped::Instance { mut cids, certain } => {
+            crate::modules::Scoped::Bound {
+                mut cids,
+                mut certain,
+            }
+            | crate::modules::Scoped::Instance {
+                mut cids,
+                mut certain,
+            } => {
                 // Every script is a `main` of its own: the file's sub, not
                 // another script's.
                 let own = |c: &CallableId| {
@@ -15055,6 +15061,7 @@ fn try_resolve_ref(
                 };
                 if cids.len() > 1 && cids.iter().any(own) {
                     cids.retain(own);
+                    certain = !r.weak_receiver_type;
                 }
                 *module_certain = certain && cids.len() == 1;
                 return Some(cids);

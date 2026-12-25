@@ -2312,6 +2312,14 @@ pub fn link_file_in(
             let own = package(&facts.definitions[caller].qualified_name);
             let before = candidates.len();
             candidates.retain(|(_, d)| package(&d.qualified_name) == own);
+            // `open(…)` is the built-in, whatever sub of the package has the
+            // name (`&open(…)` is recorded with its package).
+            if !candidates.is_empty()
+                && cgg_core::stdlib::PERL_CORE_FUNCTIONS.contains(&rref.name.as_str())
+                && !crate::heads::imports_name(facts, &rref.name)
+            {
+                candidates.clear();
+            }
             methods_out_of_scope += (before - candidates.len()) as u32;
         }
 

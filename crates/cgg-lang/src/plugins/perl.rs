@@ -55,12 +55,10 @@ impl LanguagePlugin for PerlPlugin {
             frame: 0,
             fields: HashMap::new(),
             receivers: Vec::new(),
-            core_calls: Vec::new(),
             foreign_calls: Vec::new(),
         };
         w.walk(tree.root_node());
         w.settle_receivers();
-        w.settle_core_calls();
         w.settle_foreign_calls();
         stamp_bases(&mut facts);
         facts
@@ -110,8 +108,6 @@ struct PerlWalker<'a> {
     /// Method calls on a variable or a field: the reference, the frame and
     /// the package it is in.
     receivers: Vec<(usize, usize, String)>,
-    /// Bare calls of a name Perl itself defines.
-    core_calls: Vec<usize>,
     /// Bare calls in a `sub Pkg::name`, with the package they are written
     /// in.
     foreign_calls: Vec<(usize, String)>,
@@ -995,27 +991,6 @@ impl<'a> PerlWalker<'a> {
         }
     }
 
-    /// `open(…)`, `print …`: the built-in, whatever sub of the package has
-    /// the name, unless the file imports one.
-    fn settle_core_calls(&mut self) {
-        let calls = std::mem::take(&mut self.core_calls);
-        if calls.is_empty() {
-            return;
-        }
-        let imported: std::collections::HashSet<&str> = self
-            .facts
-            .import_lists
-            .iter()
-            .flat_map(|l| l.names.iter().map(String::as_str))
-            .collect();
-        for at in calls {
-            let r = &mut self.facts.references[at];
-            if !imported.contains(r.name.as_str()) {
-                r.receiver_hint = "CORE".to_string();
-            }
-        }
-    }
-
     fn record_def(&mut self, node: Node, written: &str, variant: DefVariant) {
         // `sub Pkg::name` is that package's, wherever it is written.
         let (qn, simple) = match written.rsplit_once("::") {
@@ -1273,9 +1248,7 @@ impl<'a> PerlWalker<'a> {
         } else {
             name
         };
-        if core && !amp {
-            self.core_calls.push(self.facts.references.len());
-        } else if !name.contains("::") && self.in_foreign_sub() {
+        if !core && !name.contains("::") && self.in_foreign_sub() {
             self.foreign_calls
                 .push((self.facts.references.len(), self.package()));
         }
