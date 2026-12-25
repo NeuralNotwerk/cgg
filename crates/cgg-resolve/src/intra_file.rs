@@ -1032,6 +1032,16 @@ pub(crate) fn fsharp_let(signature: &str) -> bool {
     matches!(s.split_whitespace().next(), Some("let" | "and"))
 }
 
+/// Whether an F# `let` is in scope in its own body: `let rec`, or an `and`
+/// after one.
+fn fsharp_let_rec(signature: &str) -> bool {
+    signature
+        .split_whitespace()
+        .find(|w| matches!(*w, "let" | "and"))
+        .is_some_and(|w| w == "and")
+        || signature.split_whitespace().any(|w| w == "rec")
+}
+
 /// Whether the F# call `recv.f` can reach `callee_qn`, a `let` of module
 /// (or type) `M` named `M.f`: when `M` is what `recv` ends in.
 pub(crate) fn fsharp_let_through(receiver: &str, callee_qn: &str) -> bool {
@@ -1633,6 +1643,12 @@ pub fn link_file_in(
             }
         })
     };
+    let fsharp_rec = facts.language == "fsharp"
+        && facts
+            .attributed_containers
+            .iter()
+            .any(|c| c.attributes.iter().any(|a| a == cgg_core::FSHARP_REC_ATTR));
+    let fsharp_extensions = crate::libscope::fs_extension_spans(facts);
     for (ri, rref, macro_body) in facts
         .references
         .iter()
@@ -2439,7 +2455,30 @@ pub fn link_file_in(
             });
         }
 
+        // F#: only `let rec` puts a function in its own body (or `module
+        // rec` around it); `let f x = f x` calls the `f` before it.
+        if facts.language == "fsharp" && !fsharp_rec && rref.receiver_hint.is_empty() {
+            let site = rref.site_byte;
+            candidates.retain(|(_, d)| {
+                !(d.start_byte <= site && site < d.end_byte)
+                    || !fsharp_let(&d.signature_hint)
+                    || fsharp_let_rec(&d.signature_hint)
+            });
+        }
         if facts.language == "fsharp" && !rref.receiver_hint.is_empty() {
+            // `T.M` with `M` added to a type of another file: the type's
+            // own `M` may be meant (`LibIndex::resolve_fsharp`).
+            if !fsharp_extensions.is_empty()
+                && rref.receiver_hint.starts_with(|c: char| c.is_uppercase())
+            {
+                candidates.retain(|(_, d)| {
+                    !crate::libscope::fs_within(
+                        &fsharp_extensions,
+                        d.start_byte,
+                        d.end_byte,
+                    )
+                });
+            }
             candidates.retain(|(_, d)| {
                 !fsharp_let(&d.signature_hint)
                     || fsharp_let_through(&rref.receiver_hint, &d.qualified_name)

@@ -49,6 +49,7 @@ impl LanguagePlugin for FsharpPlugin {
             reference_sites: ctx.reference_sites,
             modules: Vec::new(),
             type_indents: Vec::new(),
+            types: Vec::new(),
             signature_file: path.extension().is_some_and(|e| e == "fsi"),
             layout: tree
                 .root_node()
@@ -57,8 +58,10 @@ impl LanguagePlugin for FsharpPlugin {
         };
         w.walk(tree.root_node());
         let layout = w.layout.take().unwrap_or_default();
+        let (mut seen, mut row) = (0, 0);
         for (at, path) in layout.opens {
-            let row = source[..at].iter().filter(|b| **b == b'\n').count();
+            row += source[seen..at].iter().filter(|b| **b == b'\n').count();
+            seen = at;
             w.facts.imports.push(ImportRecord {
                 scope: layout_open_scope(&layout.modules, at),
                 kind: "open".into(),
@@ -76,9 +79,33 @@ impl LanguagePlugin for FsharpPlugin {
                 w.facts.packages.push(m.path);
             }
         }
+        if declares_rec(source) {
+            facts
+                .attributed_containers
+                .push(cgg_core::AttributedContainer {
+                    start_byte: 0,
+                    end_byte: source.len() as u32,
+                    attributes: vec![cgg_core::FSHARP_REC_ATTR.to_string()],
+                    owner: String::new(),
+                });
+        }
         drop_implemented_slots(&mut facts.definitions);
         facts
     }
+}
+
+/// Whether a file declares a `module rec` or a `namespace rec`.
+fn declares_rec(source: &[u8]) -> bool {
+    source.split(|b| *b == b'\n').any(|line| {
+        let line = line.trim_ascii_start();
+        (line.starts_with(b"module ") || line.starts_with(b"namespace "))
+            && std::str::from_utf8(line).is_ok_and(|l| {
+                l.split_whitespace()
+                    .skip(1)
+                    .find(|w| !matches!(*w, "private" | "internal" | "public"))
+                    == Some("rec")
+            })
+    })
 }
 
 struct FsharpWalker<'a> {
@@ -103,6 +130,8 @@ struct FsharpWalker<'a> {
     /// The indentation of the line each type of `scope` starts on: what is
     /// written no deeper is not the type's.
     type_indents: Vec<usize>,
+    /// The types declared so far, which a `type T with` extends in place.
+    types: Vec<String>,
 }
 
 /// What [`layout_modules`] reads.
@@ -480,8 +509,13 @@ impl<'a> FsharpWalker<'a> {
                     .map(|t| t.rsplit('.').next().unwrap_or(t).trim().to_string())
                     .unwrap_or_default();
                 if !name.is_empty() {
-                    let attributes =
+                    let mut attributes =
                         super::attrs::collect_with_preceding(node, self.source);
+                    if node.kind() != "type_extension" {
+                        self.types.push(name.clone());
+                    } else if !self.types.contains(&name) {
+                        attributes.push(cgg_core::FSHARP_EXTENSION_ATTR.to_string());
+                    }
                     if !attributes.is_empty() {
                         self.facts.attributed_containers.push(
                             cgg_core::AttributedContainer {

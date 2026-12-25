@@ -5587,22 +5587,24 @@ pub fn resolve(
                 // F#: a member of a value is never a `let` function, and a
                 // module's is reached through the path of a module in scope
                 // (`LibIndex::resolve_fsharp`).
-                let resolved =
-                    if lang == "fsharp" && !r.receiver_hint.is_empty() && !module_certain
-                    {
-                        resolved
-                            .map(|mut cids| {
-                                cids.retain(|c| {
-                                    graph.callables.get(c).is_none_or(|n| {
-                                        !crate::intra_file::fsharp_let(&n.signature_hint)
-                                    })
-                                });
-                                cids
-                            })
-                            .filter(|cids| !cids.is_empty())
-                    } else {
-                        resolved
-                    };
+                let resolved = if lang == "fsharp"
+                    && !r.receiver_hint.is_empty()
+                    && !module_certain
+                    && libix.resolve_fsharp(facts.file, r).is_none()
+                {
+                    resolved
+                        .map(|mut cids| {
+                            cids.retain(|c| {
+                                graph.callables.get(c).is_none_or(|n| {
+                                    !crate::intra_file::fsharp_let(&n.signature_hint)
+                                })
+                            });
+                            cids
+                        })
+                        .filter(|cids| !cids.is_empty())
+                } else {
+                    resolved
+                };
                 // PowerShell: `$x.M()` runs a method, never a function.
                 let resolved = if lang == "powershell"
                     && !r.value_ref
@@ -15221,14 +15223,14 @@ fn try_resolve_ref(
     }
     // WS34: F# `Mod.f` through the module path the file can see.
     if lang == "fsharp"
-        && let Some(cids) = libix.resolve_fsharp(caller_file, r)
+        && let Some((cids, certain)) = libix.resolve_fsharp(caller_file, r)
     {
-        *module_certain = cids.len() == 1;
+        *module_certain = certain;
         return Some(cids);
     }
     // A bare F# name reaches the modules opened before it.
     if lang == "fsharp"
-        && let Some(scoped) = libix.resolve_fsharp_bare(caller_file, r)
+        && let Some(scoped) = libix.resolve_fsharp_bare(graph, caller_file, r)
     {
         let crate::modules::Scoped::Bound { cids, certain } = scoped else {
             return None;

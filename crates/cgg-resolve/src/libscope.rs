@@ -293,6 +293,9 @@ struct FsNamed {
     ids: Vec<CallableId>,
     /// Module functions, not members of a type.
     function: bool,
+    /// Members an extension adds to a type of another file, whose own
+    /// members of the name win.
+    extension: bool,
 }
 
 /// An F# namespace or module whose names a file sees.
@@ -320,6 +323,33 @@ impl FsScope {
         self.opened.is_none_or(|at| at <= site)
             && self.scope.is_none_or(|(s, e)| s <= site && site < e)
     }
+}
+
+/// The spans in `f` of the F# `type T with …` whose type another file or a
+/// library declares, in order.
+pub(crate) fn fs_extension_spans(f: &FileFacts) -> Vec<(u32, u32)> {
+    if f.language != "fsharp" {
+        return Vec::new();
+    }
+    let mut spans: Vec<(u32, u32)> = f
+        .attributed_containers
+        .iter()
+        .filter(|c| {
+            c.attributes
+                .iter()
+                .any(|a| a == cgg_core::FSHARP_EXTENSION_ATTR)
+        })
+        .map(|c| (c.start_byte, c.end_byte))
+        .collect();
+    spans.sort_unstable();
+    spans
+}
+
+/// Whether one of `spans`, sorted and apart from each other, holds
+/// `start..end`.
+pub(crate) fn fs_within(spans: &[(u32, u32)], start: u32, end: u32) -> bool {
+    let after = spans.partition_point(|s| s.0 <= start);
+    after > 0 && end <= spans[after - 1].1
 }
 
 /// The F# modules `f` records with their spans.
@@ -2584,6 +2614,11 @@ impl<'a> LibIndex<'a> {
         if !facts.iter().any(|f| f.language == "fsharp") {
             return;
         }
+        let extensions: HashMap<FileId, Vec<(u32, u32)>> = facts
+            .iter()
+            .map(|f| (f.file, fs_extension_spans(f)))
+            .filter(|(_, spans)| !spans.is_empty())
+            .collect();
         // A function in another function's body is no module's.
         let nested = crate::cross_file::nested_function_ids(graph);
         for c in graph.callables.values() {
@@ -2598,6 +2633,9 @@ impl<'a> LibIndex<'a> {
             let at = named.entry(path.to_string()).or_default();
             at.ids.push(c.id);
             at.function = c.kind == cgg_core::graph::CallableKind::Function;
+            at.extension |= extensions
+                .get(&c.file)
+                .is_some_and(|spans| fs_within(spans, c.start_byte, c.end_byte));
             if at.function {
                 add_module_path(&mut self.fs_modules, path);
             }
@@ -2751,12 +2789,13 @@ impl<'a> LibIndex<'a> {
     /// and modules or its `open`s — and, for a type's static member,
     /// `T.M`. `None` when no in-tree module of that path declares `f`,
     /// which leaves the call to the ordinary steps (a library module such
-    /// as `List` or `Seq` stays external).
+    /// as `List` or `Seq` stays external). The flag says the answer is
+    /// certain.
     pub(crate) fn resolve_fsharp(
         &self,
         caller_file: FileId,
         r: &RefRecord,
-    ) -> Option<Vec<CallableId>> {
+    ) -> Option<(Vec<CallableId>, bool)> {
         let rh = r.receiver_hint.trim();
         if rh.is_empty()
             || r.typed_receiver
@@ -2769,7 +2808,7 @@ impl<'a> LibIndex<'a> {
         }
         let named = self.fs_names.get(&r.name)?;
         self.fs_through(caller_file, rh, r.site_byte, named)
-            .map(|at| at.ids.clone())
+            .map(|at| (at.ids.clone(), at.ids.len() == 1 && !at.extension))
     }
 
     /// Of the callables of one name, `named`, those the module path `path`
@@ -2795,9 +2834,11 @@ impl<'a> LibIndex<'a> {
     /// what holds them. [`Scoped::Ambiguous`] when the tree's functions of
     /// the name are all in modules not opened there. `None` when nothing
     /// here decides: a name that is also a member, a type or a function of
-    /// a file declaring no module.
+    /// a file declaring no module. The function the call is written in, not
+    /// `rec` or the file would have answered, is no candidate.
     pub(crate) fn resolve_fsharp_bare(
         &self,
+        graph: &Graph,
         caller_file: FileId,
         r: &RefRecord,
     ) -> Option<Scoped> {
@@ -2824,8 +2865,18 @@ impl<'a> LibIndex<'a> {
                 break;
             }
             if let Some(at) = named.get(&c.path).filter(|at| at.function) {
+                let around = |id: &CallableId| {
+                    graph.callables.get(id).is_some_and(|n| {
+                        n.file == caller_file
+                            && n.start_byte <= r.site_byte
+                            && r.site_byte < n.end_byte
+                    })
+                };
+                if at.ids.iter().all(around) {
+                    continue;
+                }
                 from = Some(c.opened);
-                for id in &at.ids {
+                for id in at.ids.iter().filter(|id| !around(id)) {
                     if !cids.contains(id) {
                         cids.push(*id);
                     }
