@@ -60,6 +60,10 @@ pub struct KtSite {
     pub outside: Option<String>,
     /// A check before the call (`x is T`) may have narrowed the receiver.
     pub narrowed: bool,
+    /// Set there too: a bare call of a property or constructor parameter
+    /// of a function type, which hides the functions of its name declared
+    /// further out.
+    pub calls_value: bool,
     /// Set there too: the overloads, by file and start byte, no argument
     /// list of these types calls.
     pub rejected: Vec<(crate::ids::FileId, u32)>,

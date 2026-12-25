@@ -159,6 +159,12 @@ fn callable_param(facts: &FileFacts, name: &str, decl: u32) -> bool {
     })
 }
 
+/// Whether `r` calls a Kotlin property of a function type
+/// ([`cgg_core::kotlin::KtSite::calls_value`]).
+pub(crate) fn calls_kotlin_value(r: &RefRecord) -> bool {
+    r.kotlin.as_ref().is_some_and(|k| k.calls_value)
+}
+
 impl FileLocals {
     pub(crate) fn build(facts: &FileFacts) -> Self {
         // An import the declaration itself makes (`const m =
@@ -305,6 +311,9 @@ impl FileLocals {
     /// (`const m = require('./m')`) is not a binding here (see
     /// [`Self::build`]).
     pub(crate) fn shadows_bare_call(&self, r: &RefRecord) -> bool {
+        if calls_kotlin_value(r) {
+            return true;
+        }
         !self.calls_never_values
             && r.receiver_hint.is_empty()
             && !r.dot_call
