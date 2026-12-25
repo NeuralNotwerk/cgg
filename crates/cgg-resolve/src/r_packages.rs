@@ -430,6 +430,9 @@ impl<'a> Methods<'a> {
     }
 }
 
+/// A file's index, what its references name, and the calls it gains.
+type FileAnswers = (usize, Vec<(usize, Answer)>, Vec<(RefRecord, NsCall)>);
+
 /// Where a name stands: the file's place in its package's load order, and
 /// the byte.
 type At = (u32, u32);
@@ -476,8 +479,7 @@ pub fn settle(facts: &mut [FileFacts], fanout_cap: usize) {
     if !facts.iter().any(|f| f.language == "r") {
         return;
     }
-    let mut answers: Vec<(usize, Vec<(usize, Answer)>, Vec<(RefRecord, NsCall)>)> =
-        Vec::new();
+    let mut answers: Vec<FileAnswers> = Vec::new();
     {
         let facts = &*facts;
         // By package root, and by the directory of a helper file.
