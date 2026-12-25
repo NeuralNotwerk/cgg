@@ -131,7 +131,9 @@ impl<'a> JuliaWalker<'a> {
     }
 
     fn walk(&mut self, node: Node) {
-        if self.ctx.reference_sites && !self.in_signature {
+        if self.ctx.reference_sites
+            && (!self.in_signature || node.kind() == "named_argument")
+        {
             self.capture_value_positions(node);
         }
         match node.kind() {
@@ -334,10 +336,30 @@ impl<'a> JuliaWalker<'a> {
                 }
                 return;
             }
+            "catch_clause" => {
+                self.walk_children(node);
+                if let Some(e) = node.named_child(0) {
+                    self.forget(e);
+                }
+                return;
+            }
             "arrow_function_expression" | "do_clause" => {
                 self.enter(node);
                 self.walk_children(node);
                 self.leave();
+                return;
+            }
+            // `path"a/b"` runs the macro `@path_str`.
+            "prefixed_string_literal" => {
+                if let Some(prefix) = node.named_child(0) {
+                    self.scopes.deferred.push(RefRecord {
+                        name: format!("@{}_str", self.text(prefix)),
+                        site_line: (node.start_position().row as u32) + 1,
+                        site_byte: node.start_byte() as u32,
+                        ..Default::default()
+                    });
+                }
+                self.walk_children(node);
                 return;
             }
             "broadcast_call_expression" => {
@@ -436,6 +458,10 @@ impl<'a> JuliaWalker<'a> {
                         values.push(ch);
                     }
                 }
+            }
+            // A parameter's default (`hook = move_vars`).
+            "named_argument" if self.in_signature => {
+                values.extend(node.named_child(node.named_child_count() as u32 - 1));
             }
             "assignment" => {
                 // `f(x) = …` defines; only a plain binding's value counts.

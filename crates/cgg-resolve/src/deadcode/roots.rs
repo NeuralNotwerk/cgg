@@ -2435,7 +2435,10 @@ fn julia_external_generics(
     for (id, n) in &graph.callables {
         if n.language == "julia"
             && !n.synthetic
-            && n.simple_name.chars().all(|c| c.is_ascii_punctuation())
+            && n.simple_name.chars().all(|c| {
+                c.is_ascii_punctuation()
+                    || matches!(c, '÷' | '×' | '√' | '\u{2190}'..='\u{22ff}')
+            })
         {
             set.push(
                 graph,

@@ -57,6 +57,8 @@ struct Module<'a> {
     functions: HashMap<&'a str, Vec<Def>>,
     /// Methods other modules add to its functions.
     added: HashMap<&'a str, Vec<Def>>,
+    /// The types it declares.
+    types: HashMap<&'a str, &'a JuliaType>,
     imports: Vec<&'a ImportRecord>,
     exports: HashSet<&'a str>,
     /// The imports it exports as well (`@reexport using M`).
@@ -225,6 +227,11 @@ impl<'a> Tree<'a> {
                 .filter(|(_, at)| module_at(f, *at) == within)
                 .map(|(n, _)| n.as_str()),
         );
+        for t in &s.types {
+            if module_at(f, t.start_byte) == within {
+                m.types.entry(&t.name).or_insert(t);
+            }
+        }
         // The definitions come in source order, an outer one first.
         let mut outer_end = 0;
         for (di, d) in f.definitions.iter().enumerate() {
@@ -522,6 +529,43 @@ impl<'a> Tree<'a> {
             .find_map(|u| self.owner_of(u, name, depth + 1))
     }
 
+    /// The module that declares the type `name` means inside module `at`,
+    /// and its name there.
+    fn owner_of_type(
+        &self,
+        at: usize,
+        name: &str,
+        depth: u8,
+    ) -> Option<(usize, &'a str)> {
+        if depth > MAX_DEPTH || name.is_empty() {
+            return None;
+        }
+        let m = &self.modules[at];
+        if let Some((&name, _)) = m.types.get_key_value(name) {
+            return Some((at, name));
+        }
+        for i in m.imports.iter().filter(|i| i.alias == name) {
+            if matches!(i.kind.as_str(), "import-name" | "import")
+                && let Some((path, last)) = i.path.rsplit_once('.')
+            {
+                let from = self.imported_from(at, path, depth).filter(|f| *f != at)?;
+                return self.owner_of_type(from, last, depth + 1);
+            }
+        }
+        self.used(at, name, depth)
+            .find_map(|u| self.owner_of_type(u, name, depth + 1))
+    }
+
+    /// The one module of the tree that declares a type `name`.
+    fn only_owner_of_type(&self, name: &str) -> Option<(usize, &'a str)> {
+        let mut found = self
+            .modules
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| Some((i, *m.types.get_key_value(name)?.0)));
+        found.next().filter(|_| found.next().is_none())
+    }
+
     /// The module before the last name of an import path: `..` of `..f`
     /// keeps its dots.
     fn imported_from(&self, at: usize, path: &str, depth: u8) -> Option<usize> {
@@ -717,12 +761,14 @@ struct Shapes<'a> {
     methods: HashMap<(usize, u32), &'a JuliaMethod>,
     starts: Vec<&'a FileFacts>,
     types: HashMap<&'a str, Vec<&'a JuliaType>>,
-    /// The methods `(m::T)(x) = …`, by `T`.
-    callable: HashMap<&'a str, Vec<Def>>,
+    /// The methods `(m::T)(x) = …`, by the module that declares `T` and
+    /// its name there.
+    callable: HashMap<(usize, &'a str), Vec<Def>>,
 }
 
 impl<'a> Shapes<'a> {
-    fn build(facts: &[&'a FileFacts]) -> Self {
+    fn build(tree: &Tree<'a>) -> Self {
+        let facts = &tree.facts;
         let mut s = Shapes {
             methods: HashMap::new(),
             starts: facts.to_vec(),
@@ -737,12 +783,27 @@ impl<'a> Shapes<'a> {
             for m in &scopes.methods {
                 s.methods.insert((fi, m.start_byte), m);
             }
-            if scopes.methods.iter().any(|m| !m.called_type.is_empty()) {
-                for (di, d) in f.definitions.iter().enumerate() {
-                    if let Some(m) = s.methods.get(&(fi, d.start_byte))
-                        && !m.called_type.is_empty()
+            if scopes.methods.iter().all(|m| m.called_type.is_empty()) {
+                continue;
+            }
+            for (di, d) in f.definitions.iter().enumerate() {
+                let Some(m) = s
+                    .methods
+                    .get(&(fi, d.start_byte))
+                    .filter(|m| !m.called_type.is_empty())
+                else {
+                    continue;
+                };
+                let places = tree.of_region.get(&(fi, module_at(f, d.start_byte)));
+                for &at in places.into_iter().flatten() {
+                    if let Some(of) = tree
+                        .owner_of_type(at, &m.called_type, 0)
+                        .or_else(|| tree.only_owner_of_type(&m.called_type))
                     {
-                        s.callable.entry(&m.called_type).or_default().push((fi, di));
+                        let defs = s.callable.entry(of).or_default();
+                        if !defs.contains(&(fi, di)) {
+                            defs.push((fi, di));
+                        }
                     }
                 }
             }
@@ -850,27 +911,68 @@ impl<'a> Shapes<'a> {
             || t.keywords && c.args == 0
     }
 
+    /// The call the keyword constructor of a `@kwdef` type makes when
+    /// `call` is of that one.
+    fn fields_of(&self, name: &str, call: &JuliaCall) -> Option<JuliaCall> {
+        let t = self.only(name)?;
+        (t.keywords && call.args == 0 && !call.open).then_some(())?;
+        Some(JuliaCall {
+            args: t.fields?,
+            types: Vec::new(),
+            ..call.clone()
+        })
+    }
+
     /// The methods a call of a value of a type of the tree reaches, and
     /// whether that is in doubt: a value declared by an abstract type may
     /// have more of them.
-    fn called(&self, call: &JuliaCall) -> (Vec<Def>, bool) {
+    fn called(&self, tree: &Tree<'a>, at: usize, call: &JuliaCall) -> Bare {
+        let (path, name) = match call.callee_type.split_once('{') {
+            Some((t, _)) => t,
+            None => &call.callee_type,
+        }
+        .trim()
+        .rsplit_once('.')
+        .map_or((None, call.callee_type.as_str()), |(p, n)| (Some(p), n));
+        let name = base(name);
+        if self.callable.is_empty() || !self.types.contains_key(name) {
+            return Bare::Unknown;
+        }
+        let home = match path {
+            Some(p) => tree.written(at, p),
+            None => Some(at),
+        };
+        let mut owner = home.and_then(|m| tree.owner_of_type(m, name, 0));
+        let mut doubt = false;
+        if owner.is_none() && path.is_none() && !tree.whole(at) {
+            // Something the tree does not show may bring the type in.
+            owner = tree.only_owner_of_type(name);
+            doubt = true;
+        }
         let mut out = Vec::new();
-        let first = self.only(base(&call.callee_type));
-        let mut t = first;
-        for _ in 0..MAX_DEPTH {
-            let Some(of) = t else { break };
+        let mut first = true;
+        let mut left = MAX_DEPTH;
+        while let Some((m, name)) = owner.filter(|_| left > 0) {
+            left -= 1;
+            let of = tree.modules[m].types[name];
+            doubt |= first && of.is_abstract;
+            first = false;
             out.extend(
                 self.callable
-                    .get(of.name.as_str())
+                    .get(&(m, name))
                     .into_iter()
                     .flatten()
                     .filter(|d| self.takes(**d, call)),
             );
-            t = self.only(&of.parent);
+            owner = tree.owner_of_type(m, &of.parent, 0);
         }
         out.sort_unstable();
         out.dedup();
-        (out, first.is_some_and(|t| t.is_abstract))
+        if out.is_empty() {
+            Bare::Unknown
+        } else {
+            Bare::Found(out, doubt)
+        }
     }
 }
 
@@ -979,7 +1081,7 @@ pub fn settle(facts: &mut [FileFacts]) {
             .collect();
         let builtin = cgg_core::stdlib::stdlib_names("julia");
         let tree = Tree::build(facts.iter().collect());
-        let shapes = Shapes::build(&tree.facts);
+        let shapes = Shapes::build(&tree);
         let mut known: HashMap<(usize, &str), Bare> = HashMap::new();
         for (fi, f) in julia() {
             let locals = crate::scope::FileLocals::build(f);
@@ -1006,8 +1108,13 @@ pub fn settle(facts: &mut [FileFacts]) {
                     .copied()
                     .filter(|_| !r.value_ref);
                 if let Some(c) = call.filter(|c| !c.callee_type.is_empty()) {
-                    let (defs, doubtful) = shapes.called(c);
-                    if !defs.is_empty() {
+                    let places = tree
+                        .of_region
+                        .get(&(fi, module_at(f, r.site_byte)))
+                        .into_iter()
+                        .flatten();
+                    let found = places.map(|&m| shapes.called(&tree, m, c)).collect();
+                    if let Some(Bare::Found(defs, doubtful)) = agreed(found) {
                         let defs = defs.iter().map(start).collect();
                         let qn = c.callee_type.clone();
                         answers.push((fi, ri, NsCall { qn, defs, doubtful }));
@@ -1115,11 +1222,20 @@ pub fn settle(facts: &mut [FileFacts]) {
                 if others.is_empty() && !defs.is_empty() {
                     continue;
                 }
-                let mut taken: Vec<Def> = others
-                    .iter()
-                    .filter(|d| call.is_none_or(|c| shapes.takes(**d, c)))
-                    .copied()
-                    .collect();
+                let taking = |call: Option<&JuliaCall>| -> Vec<Def> {
+                    let takes = |d: &&Def| call.is_none_or(|c| shapes.takes(**d, c));
+                    others.iter().filter(takes).copied().collect()
+                };
+                let mut taken = taking(call);
+                // The keyword constructor of a `@kwdef` type passes every
+                // field to the type's own.
+                if taken.is_empty()
+                    && let Some(all) = call
+                        .filter(|_| of_type)
+                        .and_then(|c| shapes.fields_of(name, c))
+                {
+                    taken = taking(Some(&all));
+                }
                 // No method shown takes the call: one the tree does not show
                 // does, or the reading of a signature is wrong.
                 if taken.is_empty() && !others.is_empty() && !doubtful {
