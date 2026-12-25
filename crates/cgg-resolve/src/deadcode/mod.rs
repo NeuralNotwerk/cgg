@@ -133,11 +133,21 @@ fn liveness_adjacency(graph: &Graph, facts: &[FileFacts]) -> Adj {
     })
 }
 
+/// Whether what has the object or table holding the function may call it by
+/// key, with no call that names it: a JS/TS object literal used as a value, a
+/// Lua table's function under a string key, or of a nested or returned table.
+fn held_by_table(c: &CallableNode) -> bool {
+    c.attributes
+        .iter()
+        .any(|a| a == cgg_core::HELD_OBJECT_ATTR || a == cgg_core::LUA_KEYED_ATTR)
+}
+
 /// The functions of JS/TS module-level object literals (`js_objects`) that
 /// keep what they call alive though nothing is seen to call them: those of an
 /// object the file uses as a value, which whatever holds it calls by key, and
 /// those written as a property's value (`{ render: () => draw() }`). They
 /// stay findings of their own; that `draw` runs is not theirs to take away.
+/// Lua's keyed functions ([`held_by_table`]) are the same.
 fn table_functions(graph: &Graph, facts: &[FileFacts]) -> Vec<u32> {
     let by_path: std::collections::HashSet<(cgg_core::FileId, u32)> = facts
         .iter()
@@ -151,10 +161,7 @@ fn table_functions(graph: &Graph, facts: &[FileFacts]) -> Vec<u32> {
         .callables
         .values()
         .enumerate()
-        .filter(|(_, c)| {
-            c.attributes.iter().any(|a| a == cgg_core::HELD_OBJECT_ATTR)
-                || by_path.contains(&(c.file, c.start_byte))
-        })
+        .filter(|(_, c)| held_by_table(c) || by_path.contains(&(c.file, c.start_byte)))
         .map(|(i, _)| i as u32)
         .collect()
 }
@@ -1203,11 +1210,7 @@ pub fn analyze(
         if let Some(e) = framework_annotations.evidence_for(nd) {
             ev.push(e);
         }
-        if nd
-            .attributes
-            .iter()
-            .any(|a| a == cgg_core::HELD_OBJECT_ATTR)
-        {
+        if held_by_table(nd) {
             ev.push(Evidence::HeldByPassedObject {
                 object: nd
                     .qualified_name

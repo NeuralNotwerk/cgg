@@ -38,6 +38,9 @@ type Func = (usize, u32);
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Value {
     Unknown,
+    /// Itself: `T.f = old` where `old` is `T.f`. Adds nothing to what else it
+    /// is given.
+    Itself,
     Nil,
     Table(TableId),
     /// One of these functions.
@@ -253,7 +256,7 @@ impl<'a> Tree<'a> {
         self.steps += 1;
         if depth > MAX_DEPTH || self.steps > MAX_STEPS {
             self.round = 0;
-            return cut;
+            return cut.map(|_| Value::Unknown);
         }
         if let Some(&at) = self.busy.get(&ask) {
             self.round = self.round.min(at);
@@ -370,15 +373,29 @@ impl<'a> Tree<'a> {
         given: &[(usize, &'a LuaExpr)],
         depth: usize,
     ) -> Option<Value> {
-        let values = given
+        let mut values: Vec<_> = given
             .iter()
-            .map(|(f, e)| self.eval(*f, e, depth + 1))
+            .map(|(f, e)| (*f, self.eval(*f, e, depth + 1)))
             .collect();
-        Some(Self::agree(values))
+        // What a file puts back was there before: known when a file that
+        // puts nothing back gives it.
+        let back: HashSet<usize> = values
+            .iter()
+            .filter(|(_, v)| *v == Value::Itself)
+            .map(|(f, _)| *f)
+            .collect();
+        if !back.is_empty() {
+            if values.iter().all(|(f, _)| back.contains(f)) {
+                return Some(Value::Unknown);
+            }
+            values.retain(|(_, v)| *v != Value::Itself);
+        }
+        Some(Self::agree(values.into_iter().map(|(_, v)| v).collect()))
     }
 
     fn eval(&mut self, fi: usize, e: &'a LuaExpr, depth: usize) -> Value {
         let facts = self.facts;
+        let itself = Some(Value::Itself);
         match e {
             LuaExpr::Unknown => Value::Unknown,
             LuaExpr::Nil => Value::Nil,
@@ -387,11 +404,13 @@ impl<'a> Tree<'a> {
             LuaExpr::Var(v) => {
                 let values = &lua(&facts[fi]).expect("a Lua file's local").vars;
                 let given: Vec<_> = values[*v as usize].iter().map(|e| (fi, e)).collect();
-                self.ask(Ask::Var(fi, *v), depth, None, |t| t.eval_all(&given, depth))
-                    .unwrap_or(Value::Unknown)
+                self.ask(Ask::Var(fi, *v), depth, itself, |t| {
+                    t.eval_all(&given, depth)
+                })
+                .unwrap_or(Value::Unknown)
             }
             LuaExpr::Global(name) => self
-                .ask(Ask::Global(fi, name), depth, None, |t| {
+                .ask(Ask::Global(fi, name), depth, itself, |t| {
                     t.global(fi, name, depth)
                 })
                 .unwrap_or(Value::Unknown),
@@ -562,7 +581,8 @@ impl<'a> Tree<'a> {
     }
 
     /// The members `key` written into table `id` itself: in its own file,
-    /// else in the caller's, else in any other.
+    /// where another file replaces it, and in the caller's. What a test puts
+    /// in place is the test's.
     fn own(
         &mut self,
         from: usize,
@@ -575,33 +595,21 @@ impl<'a> Tree<'a> {
         };
         let facts = self.facts;
         let few = all.len() <= MAX_MEMBERS;
-        let place = |f: usize| match f {
-            f if f == id.0 => 0,
-            f if f == from => 1,
-            _ => 2,
-        };
-        for near in 0..3 {
-            if near == 1 && from == id.0 || near == 2 && !few {
+        let mut out: Vec<(usize, &LuaExpr)> = Vec::new();
+        for (f, i) in all {
+            let near = f == id.0 || f == from;
+            if !near && (!few || self.test[f]) {
                 continue;
             }
-            let mut out = Vec::new();
-            for &(f, i) in all.iter().filter(|(f, _)| place(*f) == near) {
-                if near == 2 && self.test[f] && !self.test[from] {
-                    continue;
-                }
-                let field = &lua(&facts[f]).expect("a Lua member").fields[i];
-                let on = self.ask(Ask::Holder(f, i), depth, None, |t| {
-                    Some(t.eval(f, &field.on, depth + 1))
-                });
-                if on == Some(Value::Table(id)) {
-                    out.push((f, &field.value));
-                }
-            }
-            if !out.is_empty() {
-                return out;
+            let field = &lua(&facts[f]).expect("a Lua member").fields[i];
+            let on = self.ask(Ask::Holder(f, i), depth, None, |t| {
+                Some(t.eval(f, &field.on, depth + 1))
+            });
+            if on == Some(Value::Table(id)) {
+                out.push((f, &field.value));
             }
         }
-        Vec::new()
+        out
     }
 
     /// What table `id` holds under `key`: a member of its own, one its
@@ -614,8 +622,8 @@ impl<'a> Tree<'a> {
         key: &'a str,
         depth: usize,
     ) -> Option<Value> {
-        let unknown = Some(Value::Unknown);
-        self.ask(Ask::Member(from, id, key), depth, unknown, |t| {
+        let itself = Some(Value::Itself);
+        self.ask(Ask::Member(from, id, key), depth, itself, |t| {
             let mut given = t.own(from, id, key, depth);
             if given.is_empty() {
                 given = t.of_objects(id, key, depth);
@@ -730,7 +738,15 @@ impl<'a> Tree<'a> {
                     on => format!("{on}.{}", r.name),
                 };
                 match found {
-                    Some(Value::Funcs(funcs)) => {
+                    Some(Value::Funcs(mut funcs)) => {
+                        // `local old = T.f; T.f = function() old() end`.
+                        if funcs.len() > 1
+                            && let LuaExpr::Var(v) = callee
+                            && let Some(at) = enclosing_function(f, r.site_byte)
+                            && !l.vars[*v as usize].contains(&LuaExpr::Func(at))
+                        {
+                            funcs.retain(|g| *g != (fi, at));
+                        }
                         // One of them is no callable of the graph.
                         if !funcs.iter().all(|f| self.defs.contains(f)) {
                             continue;
@@ -774,6 +790,15 @@ impl<'a> Tree<'a> {
         }
         (calls, outside)
     }
+}
+
+/// The start of the innermost function around `site`.
+fn enclosing_function(f: &FileFacts, site: u32) -> Option<u32> {
+    f.definitions
+        .iter()
+        .filter(|d| d.start_byte <= site && site < d.end_byte)
+        .map(|d| d.start_byte)
+        .max()
 }
 
 /// Whether the file's functions called `name` are all locals.
