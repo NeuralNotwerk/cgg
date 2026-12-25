@@ -1307,7 +1307,7 @@ impl<'a> ElixirWalker<'a> {
             if let Some(m) = self.modules.last_mut() {
                 m.defs.push(self.facts.definitions.len());
                 m.open_clauses =
-                    (!literal).then(|| (self.facts.definitions.len(), shape));
+                    (!literal).then_some((self.facts.definitions.len(), shape));
             }
             let signature_hint = self.signature(node, head);
             self.facts.definitions.push(DefRecord {
