@@ -395,13 +395,35 @@ fn the_last_of_many_migrations_binds() {
     let last = pairs(&[("m_f", "medium")]);
     assert_eq!(callees(&g, "m_g"), last);
     assert_eq!(callees(&g, "app.run"), last);
-    let dst = g["edges"]
+    let dst: Vec<_> = g["edges"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|e| g["callables"][e["dst"].as_str().unwrap()]["signature_hint"].to_string())
-        .collect::<Vec<_>>();
-    assert_eq!(dst.len(), 2, "{dst:?}");
+        .map(|e| {
+            let file = g["callables"][e["dst"].as_str().unwrap()]["file"].as_str();
+            g["files"][file.unwrap()]["path"].to_string()
+        })
+        .collect();
+    assert!(dst.iter().all(|p| p.contains("2020-07-01_x")), "{dst:?}");
+    // A statement of the third migration runs before the later ones.
+    write(tmp.path(), "m/2020-03-01_x/use.sql", "SELECT m_f(1);\n");
+    let scoped = graph(tmp.path(), &["--module-scope-calls"]);
+    let c = &scoped["callables"];
+    let bound: Vec<_> = scoped["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| c[e["src"].as_str().unwrap()]["simple_name"] == "<module>")
+        .map(|e| {
+            let file = c[e["dst"].as_str().unwrap()]["file"].as_str().unwrap();
+            let path = scoped["files"][file]["path"].as_str().unwrap();
+            path.replace('\\', "/")
+        })
+        .collect();
+    assert!(
+        matches!(&bound[..], [p] if p.ends_with("m/2020-03-01_x/up.sql")),
+        "{bound:?}"
+    );
     // Names that give no order bind nothing.
     assert_eq!(callees(&g, "n_g"), pairs(&[]));
 }

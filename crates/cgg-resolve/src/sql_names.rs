@@ -367,6 +367,12 @@ pub(crate) fn resolve_file(
             continue;
         }
         let src = enclosing_callable_id(by_span, facts, r.site_byte);
+        // Run where it stands, not when something calls it.
+        let script = src.and_then(|s| graph.callables.get(&s)).is_none_or(|c| {
+            c.attributes
+                .iter()
+                .any(|a| a == cgg_core::facts::MODULE_SCOPE_ATTR)
+        });
         let caller_schema = src
             .and_then(|s| graph.callables.get(&s))
             .map_or("", |c| schema_of(&c.qualified_name));
@@ -388,7 +394,7 @@ pub(crate) fn resolve_file(
             r.arity,
             facts.file,
             &here_path,
-            src.is_none(),
+            script,
             fanout_cap,
         ) {
             // Every routine of the name is in another schema.
