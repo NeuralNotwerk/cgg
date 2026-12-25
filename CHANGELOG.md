@@ -141,7 +141,33 @@ apart (see Compatibility).
 
 ### Performance
 
-PERFORMANCE_TBD
+Release comparison against v0.22.4 (`scripts/compare-release.py`, all 500
+corpus repos, one at a time, cgg on its default threads; 0.22.4's timings
+read from the cache, only 0.22.5 timed): **729.2 s → 818.0 s (+12.2%), median
+per-repo delta +2.8%**. That is the machine, not cgg: other builds started on
+it during the run. The first 300 repos read 2.2% slower and the last 200
+23.7%, and the slow ones are mostly in languages this release does not touch.
+
+Instructions executed do not depend on the load, so both builds were counted
+with `valgrind --tool=cachegrind` at `--jobs 1`:
+
+| Repositories | 0.22.4 | 0.22.5 | Change |
+| --- | ---: | ---: | ---: |
+| 7 Ruby projects | 125.4 G | 129.7 G | +3.4% |
+| 3 Objective-C projects | 39.4 G | 41.9 G | +6.4% |
+| 2 PowerShell projects | 4.5 G | 4.8 G | +6.2% |
+| 14 in languages this release does not target | 1184.6 G | 1182.1 G | −0.2% |
+
+The 14 include seven of the repos that read slowest, among them
+app-trailblaze-koog, cmake-kitware and app-storm-starter (−0.3% to +0.0%). The
+most any repo pays is 8.2% (objc-afnetworking). dart-flutter, the other large
+repo with Objective-C, was not counted; it took 25.3 → 25.4 s side by side
+before the merge.
+
+Edges go from 14,779,916 to 14,783,012 and unresolved calls from 7,475,836 to
+6,710,712, nearly all of them top-level calls now counted apart. Five repos end
+with fewer edges; the only large loss is app-sequelace-appkit's 1,424, guesses
+by selector on AppKit objects.
 
 ### Compatibility
 
