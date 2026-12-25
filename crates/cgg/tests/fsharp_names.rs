@@ -211,12 +211,47 @@ fn a_file_that_does_not_parse_keeps_its_modules() {
     assert_eq!(end("B.span"), Some(8), "{d:?}");
 }
 
+/// The paths of the files `caller`'s calls lead to, with the confidence.
+fn targets(files: &[(&str, &str)], caller: &str) -> Vec<String> {
+    let doc = run(files, &["-t", "json", "--no-entry-nodes"]);
+    let node = |id: &serde_json::Value| &doc["callables"][id.as_str().unwrap()];
+    let mut out: Vec<String> = doc["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| node(&e["src"])["qualified_name"] == caller)
+        .map(|e| {
+            let file = node(&e["dst"])["file"].as_str().unwrap();
+            let path = doc["files"][file]["path"].as_str().unwrap();
+            let project = path.rsplit('/').nth(1).unwrap();
+            format!("{project} {}", e["confidence"].as_str().unwrap())
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
 #[test]
-fn modules_of_one_name_in_two_projects_are_both_candidates() {
-    let lib = "namespace N\nmodule M =\n    let f x = x\n";
-    let user = "module T\nopen N\nlet a x = M.f x\n";
-    let files = [("a/L.fs", lib), ("b/L.fs", lib), ("c/U.fs", user)];
-    assert_eq!(from(&files, "T.a"), set(&["N.M.f medium"]));
+fn a_module_two_projects_declare_is_the_callers_own_copy() {
+    let lib = "module Common\nlet go x = x\n";
+    let files = [
+        ("src/A/Common.fs", lib),
+        (
+            "src/A/sub/M.fs",
+            "module MA\nopen Common\nlet r () = go 1\n",
+        ),
+        ("src/B/Common.fs", lib),
+        ("src/B/sub/M.fs", "module MB\nlet r () = Common.go 1\n"),
+        (
+            "test/T.fs",
+            "module T\nopen Common\nlet r () = go 1\nlet q () = Common.go 1\n",
+        ),
+    ];
+    assert_eq!(targets(&files, "MA.r"), ["A medium"]);
+    assert_eq!(targets(&files, "MB.r"), ["B medium"]);
+    // No copy is nearer: both stay candidates.
+    assert_eq!(targets(&files, "T.r"), ["A medium", "B medium"]);
+    assert_eq!(targets(&files, "T.q"), ["A medium", "B medium"]);
 }
 
 /// The callables a rule enters.

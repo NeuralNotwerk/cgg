@@ -688,6 +688,25 @@ fn overrides_seen_from(
         .collect()
 }
 
+/// Of the functions of one name in modules of one path that several
+/// projects each declare, those of the copy nearest the caller; all of
+/// them when no copy is nearer, or when the modules differ.
+fn nearest_module_copy(
+    graph: &Graph,
+    cids: Vec<CallableId>,
+    caller_file: FileId,
+) -> Vec<CallableId> {
+    let mut names = cids
+        .iter()
+        .filter_map(|c| graph.callables.get(c))
+        .map(|n| n.qualified_name.as_str());
+    let first = names.next();
+    if cids.len() < 2 || names.any(|n| Some(n) != first) {
+        return cids;
+    }
+    nearest_class_copies(graph, &cids, caller_file).unwrap_or(cids)
+}
+
 /// Copies of one class (the same qualified owner vendored into several
 /// samples or modules), or same-named classes reached through a base
 /// recorded by its bare name: the group the caller can see. A group is
@@ -15226,7 +15245,7 @@ fn try_resolve_ref(
         && let Some((cids, certain)) = libix.resolve_fsharp(caller_file, r)
     {
         *module_certain = certain;
-        return Some(cids);
+        return Some(nearest_module_copy(graph, cids, caller_file));
     }
     // A bare F# name reaches the modules opened before it.
     if lang == "fsharp"
@@ -15236,7 +15255,7 @@ fn try_resolve_ref(
             return None;
         };
         *module_certain = certain;
-        return Some(cids);
+        return Some(nearest_module_copy(graph, cids, caller_file));
     }
     // WS12b: Elixir `Mod.f()` / `&Mod.f/1` / `__MODULE__.f()` / `:m.f()`
     // name module `Mod` through the file's aliases: its `f` of the call's
