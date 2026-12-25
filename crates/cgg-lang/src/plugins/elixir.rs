@@ -288,6 +288,18 @@ pub fn expand_uses(facts: &mut [&mut FileFacts]) {
     }
 }
 
+/// Whether [`expand_uses`] put this import there: it stands where a `use`
+/// does.
+pub fn from_expansion(f: &FileFacts, imp: &ImportRecord) -> bool {
+    f.language == "elixir"
+        && f.imports
+            .iter()
+            .find(|i| i.site_byte == imp.site_byte)
+            .is_some_and(|u| {
+                u.kind == "use" && (u.kind != imp.kind || u.path != imp.path)
+            })
+}
+
 /// The functions of the used module a `use` runs: `__using__`, and the one
 /// its option names.
 fn used_names(f: &FileFacts, u: &ImportRecord) -> Vec<String> {
