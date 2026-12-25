@@ -3453,6 +3453,8 @@ pub fn link_file_in(
                         Some(Uncertainty::Preprocessor)
                     } else if rref.weak_receiver_type || dispatch_guess {
                         Some(Uncertainty::GuessedType)
+                    } else if member_doubt && facts.language == "r" {
+                        Some(Uncertainty::Candidates)
                     } else if lexically_hidden || member_doubt {
                         Some(Uncertainty::OutOfScope)
                     } else {
@@ -3471,8 +3473,10 @@ pub fn link_file_in(
             [(_, first), rest @ ..]
                 if (src.is_some() || module_src.is_some())
                     && (binds_same_name_set(&facts.language)
-                        // The modules handed to one functor.
-                        || facts.language == "ocaml" && facts.ns_calls.contains_key(&ri)
+                        // The modules handed to one functor; the methods of
+                        // one R generic.
+                        || matches!(facts.language.as_str(), "ocaml" | "r")
+                            && facts.ns_calls.contains_key(&ri)
                         || clang_overloads(&facts.language, &candidates))
                     && (looked_up
                         || by_place && facts.ns_calls.contains_key(&ri)
@@ -3510,7 +3514,7 @@ pub fn link_file_in(
                     && targets.len() > fanout_cap
                     && (fanout_cap == 0
                         || is_clause_language(&facts.language)
-                        || facts.language == "ocaml"
+                        || matches!(facts.language.as_str(), "ocaml" | "r")
                         // A Clang intrinsics header declares one name for
                         // dozens of vector types: a set that says nothing.
                         || facts.language == "c")

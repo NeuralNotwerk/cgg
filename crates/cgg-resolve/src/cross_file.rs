@@ -5272,8 +5272,8 @@ pub fn resolve(
                         module_certain = cids.len() == 1;
                         if cids.is_empty() {
                             let path = ns.qn.rsplit_once('.').map_or("", |(p, _)| p);
-                            // A bare Lua name is no module's.
-                            refused_module = (lang != "lua" || !path.is_empty())
+                            // A bare Lua or R name is no module's.
+                            refused_module = (!matches!(lang.as_str(), "lua" | "r") || !path.is_empty())
                                 .then(|| path.to_string());
                             None
                         } else if cids.len() > 1
