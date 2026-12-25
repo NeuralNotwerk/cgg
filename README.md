@@ -573,7 +573,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Fortran | use module | — | Subroutines and functions | `.f90` `.f95` `.f03` `.f08` `.f` `.for` `.f77` `.ftn` `.fpp` |
 | Clojure | (ns :require ...) | — | defn/defmacro/deftype/defprotocol | `.clj` `.cljs` `.cljc` `.edn` |
 | Haskell | import | — | Top-level bindings | `.hs` `.lhs` |
-| OCaml | open, include, `Mod.f` paths, `module X = M` aliases, `dune` libraries | — | let/let rec, modules | `.ml` `.mli` |
+| OCaml | open, include, `Mod.f` paths, `module X = M` aliases, functor arguments, `dune` libraries | — | let/let rec, modules | `.ml` `.mli` |
 | PowerShell | Import-Module (lists too), `#Requires -Modules`, dot-source (`$PSScriptRoot\x.ps1` too), using, a manifest's `RootModule`/`NestedModules` | `[Foo]$x`, `[Foo]::new()`, `New-Object Foo`, class properties, casts | Cmdlets, classes, filters; names ignore case; `Set-Alias`/`New-Alias` at script level; `Export-ModuleMember`, `.psd1` `FunctionsToExport` | `.ps1` `.psm1` `.psd1` |
 | Solidity | import "./X.sol" | `T x` locals and state variables | Contracts, libraries, modifiers; overloads narrowed by argument count | `.sol` |
 | F# | open | — | let bindings, members, type defs | `.fs` `.fsi` `.fsx` |

@@ -1190,6 +1190,9 @@ impl Tree<'_> {
     }
 }
 
+/// The definitions a read names, and whether each is a guess.
+type Named = Vec<(FileId, u32, bool)>;
+
 /// The modules of `A.B`.
 fn segments(path: &str) -> Vec<&str> {
     path.split('.').filter(|s| !s.is_empty()).collect()
@@ -1202,7 +1205,7 @@ pub fn settle(facts: &mut [FileFacts]) {
         return;
     }
     let mut answers: Vec<(usize, usize, NsCall)> = Vec::new();
-    let mut reads: Vec<(usize, usize, Vec<(FileId, u32, bool)>)> = Vec::new();
+    let mut reads: Vec<(usize, usize, Named)> = Vec::new();
     let mut handed_out: Vec<(usize, OcamlRead)> = Vec::new();
     {
         let facts = &*facts;

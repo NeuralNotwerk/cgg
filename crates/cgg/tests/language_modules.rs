@@ -462,7 +462,8 @@ let destructured x = f x
     )]);
     expect(&g, "Inner::g", &["a.ml:3 Inner::f high"]);
     expect(&g, "Inner::Deep::h", &["a.ml:4 Inner::g high"]);
-    expect(&g, "F::k", &[]);
+    // `F` is applied to `Inner`, here at least.
+    expect(&g, "F::k", &["a.ml:3 Inner::f medium"]);
     expect(&g, "bare", &["a.ml:1 f high"]);
     expect(&g, "qualified", &["a.ml:3 Inner::f high"]);
     expect(&g, "alias", &["a.ml:4 Inner::g high"]);

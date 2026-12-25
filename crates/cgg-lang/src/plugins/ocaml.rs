@@ -1607,8 +1607,6 @@ mod tests {
         for (recv, name) in [
             ("", "g1"),
             ("", "g2"),
-            ("", "g3"),
-            ("", "g4"),
             ("", "g5"),
             ("", "M.g6"),
             ("", "g7"),
@@ -1627,8 +1625,13 @@ mod tests {
             );
         }
         let names: Vec<&str> = got.iter().map(|(_, n)| n.as_str()).collect();
-        for n in ["head", "run", "List.map", "Some"] {
+        // `x |> g3` and `g4 @@ x` are calls.
+        for n in ["head", "run", "List.map", "Some", "g3", "g4"] {
             assert!(!names.contains(&n), "{n} recorded: {got:?}");
+        }
+        for n in ["g3", "g4"] {
+            let calls = |r: &&RefRecord| r.name == n && !r.value_ref;
+            assert_eq!(f.references.iter().filter(calls).count(), 1, "{n}");
         }
         assert!(
             !extract_with_refs(src, false)
