@@ -74,7 +74,7 @@ struct Tree<'a> {
     /// Module name's last segment → each file's path as a module path.
     modules: HashMap<String, Vec<(Vec<String>, usize)>>,
     dirs: HashMap<usize, Vec<String>>,
-    /// The directories a `require("a.b")` of the tree is read from.
+    /// The directories modules are read from ([`Self::search_roots`]).
     roots: HashSet<Vec<String>>,
     /// The calls that may make a table, by identity.
     calls: HashMap<TableId, &'a LuaExpr>,
@@ -293,18 +293,22 @@ impl<'a> Tree<'a> {
             .collect()
     }
 
+    /// The directories modules are read from: those of the `require("a.b")`s
+    /// of the tree, and those whose files `require` one another by bare name.
     fn search_roots(&self) -> HashSet<Vec<String>> {
-        let mut names: Vec<&str> = self
-            .dirs
-            .keys()
-            .flat_map(|f| &self.facts[*f].imports)
-            .map(|i| i.path.trim())
-            .filter(|p| segments(p).len() > 1)
-            .collect();
-        names.sort_unstable();
-        names.dedup();
-        let roots = names.into_iter().flat_map(|n| self.copies(n));
-        roots.map(|(root, _)| root.to_vec()).collect()
+        let mut roots = HashSet::new();
+        for (fi, dir) in &self.dirs {
+            for import in &self.facts[*fi].imports {
+                let name = import.path.trim();
+                let path = segments(name).len() > 1;
+                for (root, f) in self.copies(name) {
+                    if (path || root == dir && f != *fi) && !roots.contains(root) {
+                        roots.insert(root.to_vec());
+                    }
+                }
+            }
+        }
+        roots
     }
 
     /// The file a `require` in file `from` loads: of several copies the one
@@ -771,10 +775,11 @@ impl<'a> Tree<'a> {
                             },
                         ));
                     }
-                    // No name in scope is a function of the file: those of
-                    // the name are local to other blocks.
-                    _ if matches!(callee, LuaExpr::Global(g)
-                        if local_only(f, l, g)) =>
+                    // No name in scope: a module's member or another
+                    // block's local of the name is not what is called.
+                    _ if r.receiver_hint.is_empty()
+                        && matches!(callee, LuaExpr::Global(g)
+                            if !self.globals.contains_key(g.as_str())) =>
                     {
                         calls.push((fi, ri, NsCall::new(name(), Vec::new())));
                     }
@@ -799,14 +804,6 @@ fn enclosing_function(f: &FileFacts, site: u32) -> Option<u32> {
         .filter(|d| d.start_byte <= site && site < d.end_byte)
         .map(|d| d.start_byte)
         .max()
-}
-
-/// Whether the file's functions called `name` are all locals.
-fn local_only(f: &FileFacts, l: &LuaFacts, name: &str) -> bool {
-    let mut functions = f.definitions.iter().filter(|d| {
-        d.simple_name == name && d.variant == cgg_core::DefVariant::FreeFunction
-    });
-    functions.next().is_some() && !l.globals.iter().any(|(g, _)| g == name)
 }
 
 fn root(e: &LuaExpr) -> &LuaExpr {

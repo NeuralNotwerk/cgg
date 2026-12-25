@@ -8,6 +8,7 @@
 //! scope.
 
 use cgg_core::{LuaCall, LuaExpr, LuaFacts, LuaField};
+use std::collections::HashMap;
 use std::path::Path;
 use tree_sitter::Node;
 
@@ -20,6 +21,7 @@ pub(super) fn collect(root: Node, source: &[u8]) -> LuaFacts {
         out: LuaFacts::default(),
         scope: Vec::new(),
         functions: Vec::new(),
+        holders: HashMap::new(),
     };
     w.block(root);
     w.out
@@ -76,6 +78,9 @@ struct Walk<'s> {
     scope: Vec<(&'s str, u32)>,
     /// The functions around the code being read, by start byte.
     functions: Vec<u32>,
+    /// The table an anonymous function is written into, by its start byte:
+    /// `{ k = function … }`, `T.k = function …`.
+    holders: HashMap<u32, LuaExpr>,
 }
 
 fn named<'t>(node: Node<'t>) -> Vec<Node<'t>> {
@@ -83,6 +88,13 @@ fn named<'t>(node: Node<'t>) -> Vec<Node<'t>> {
     node.named_children(&mut c)
         .filter(|n| n.kind() != "comment")
         .collect()
+}
+
+/// `f` and `(…)` of a call: its first and last child, which is cheaper to
+/// ask for than the fields of those names.
+fn call_parts<'t>(call: Node<'t>) -> Option<(Node<'t>, Node<'t>)> {
+    let args = call.child(call.child_count().checked_sub(1)? as u32)?;
+    (args.kind() == "arguments").then_some((call.child(0)?, args))
 }
 
 fn child_of_kind<'t>(node: Node<'t>, kind: &str) -> Option<Node<'t>> {
@@ -113,15 +125,7 @@ impl<'s> Walk<'s> {
     /// The statements of a block, then its locals go out of scope.
     fn block(&mut self, node: Node<'_>) {
         let outer = self.scope.len();
-        let mut c = node.walk();
-        if c.goto_first_child() {
-            loop {
-                self.visit(c.node());
-                if !c.goto_next_sibling() {
-                    break;
-                }
-            }
-        }
+        self.children(node);
         self.scope.truncate(outer);
     }
 
@@ -129,7 +133,11 @@ impl<'s> Walk<'s> {
         let mut c = node.walk();
         if c.goto_first_child() {
             loop {
-                self.visit(c.node());
+                let child = c.node();
+                // A token holds nothing; a string's parts are text.
+                if child.child_count() > 0 && child.kind() != "string" {
+                    self.visit(child);
+                }
                 if !c.goto_next_sibling() {
                     break;
                 }
@@ -144,7 +152,8 @@ impl<'s> Walk<'s> {
             "assignment_statement" => self.assignment(node),
             "function_declaration" => self.function_declaration(node),
             "function_definition" => {
-                let owner = self.holder(node).map(|on| (on, false));
+                let owner = self.holders.remove(&(node.start_byte() as u32));
+                let owner = owner.map(|on| (on, false));
                 self.function(node, owner);
             }
             "for_statement" => {
@@ -222,9 +231,7 @@ impl<'s> Walk<'s> {
         if let Some(last) = nodes.last()
             && matches!(last.kind(), "function_call" | "vararg_expression")
         {
-            let module = last
-                .child_by_field_name("name")
-                .zip(last.child_by_field_name("arguments"))
+            let module = call_parts(*last)
                 .and_then(|(f, a)| protected_require(self.text(f), a, self.source))
                 .and_then(|m| string_content(m, self.source));
             for i in out.len()..want {
@@ -249,6 +256,11 @@ impl<'s> Walk<'s> {
             let value = values.get(i).cloned().unwrap_or(LuaExpr::Nil);
             // `x = x or { … }`: the same table, made on first use.
             let default = nodes.get(i).and_then(|v| self.default_table(*t, *v));
+            if let Some(v) = nodes.get(i).filter(|v| v.kind() == "function_definition")
+                && let Some((on, _)) = self.member_parts(*t, 0)
+            {
+                self.holders.insert(v.start_byte() as u32, on);
+            }
             self.assign(*t, value, default);
         }
         self.children(node);
@@ -318,34 +330,13 @@ impl<'s> Walk<'s> {
             .is_some_and(|t| self.text(t) == cgg_core::stdlib::LUA_GLOBAL_TABLE)
     }
 
-    /// The table an anonymous function is written into: `{ k = function … }`,
-    /// `T.k = function …`.
-    fn holder(&self, function: Node<'_>) -> Option<LuaExpr> {
-        let parent = function.parent()?;
-        if parent.kind() == "field" {
-            let table = parent.parent()?;
-            parent.child_by_field_name("name")?;
-            return Some(LuaExpr::Table(table.start_byte() as u32));
-        }
-        let assignment = parent
-            .parent()
-            .filter(|a| a.kind() == "assignment_statement")?;
-        let i = named(parent).into_iter().position(|v| v == function)?;
-        let target = named(child_of_kind(assignment, "variable_list")?)
-            .into_iter()
-            .nth(i)?;
-        self.member_parts(target, 0).map(|(on, _)| on)
-    }
-
     /// The table and the key of `t.k`, `t["k"]` or `t:k`.
     fn member_parts(&self, node: Node<'_>, depth: usize) -> Option<(LuaExpr, String)> {
-        let on = node.child_by_field_name("table")?;
+        let on = node.child(0)?;
         let key = match node.kind() {
-            "method_index_expression" => {
-                self.text(node.child_by_field_name("method")?).to_string()
-            }
-            "dot_index_expression" => {
-                self.text(node.child_by_field_name("field")?).to_string()
+            "method_index_expression" | "dot_index_expression" => {
+                let last = node.child_count().checked_sub(1)?;
+                self.text(node.child(last as u32)?).to_string()
             }
             "bracket_index_expression" => {
                 string_content(node.child_by_field_name("field")?, self.source)?
@@ -438,6 +429,9 @@ impl<'s> Walk<'s> {
             ) else {
                 continue;
             };
+            if v.kind() == "function_definition" {
+                self.holders.insert(v.start_byte() as u32, on.clone());
+            }
             let key = match k.kind() {
                 "identifier" if !computed_key(f) => self.text(k),
                 "string" => match string_content(k, self.source) {
@@ -466,19 +460,18 @@ impl<'s> Walk<'s> {
     }
 
     fn call(&mut self, node: Node<'_>) {
-        let Some(name) = node.child_by_field_name("name") else {
+        let Some((name, args)) = call_parts(node) else {
             return;
         };
-        let args = node.child_by_field_name("arguments");
         let callee = self.expr(name, 0);
         let text = self.text(name);
         if callee == LuaExpr::Global("setmetatable".into()) {
-            if let Some((target, index)) = args.and_then(|a| self.meta_parts(a, 0))
+            if let Some((target, index)) = self.meta_parts(args, 0)
                 && target.known()
             {
                 self.out.metas.push((target, index));
             }
-        } else if let Some(args) = args {
+        } else {
             let before = self.out.open.len();
             for a in named(args) {
                 let a = self.expr(a, 0);
@@ -499,15 +492,13 @@ impl<'s> Walk<'s> {
         let receiver_len = match name.kind() {
             "dot_index_expression"
             | "method_index_expression"
-            | "bracket_index_expression" => {
-                name.child_by_field_name("table").map_or(0, |t| {
-                    self.text(t)
-                        .chars()
-                        .filter(|c| !c.is_whitespace())
-                        .map(char::len_utf8)
-                        .sum::<usize>()
-                })
-            }
+            | "bracket_index_expression" => name.child(0).map_or(0, |t| {
+                self.text(t)
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .map(char::len_utf8)
+                    .sum::<usize>()
+            }),
             _ => 0,
         };
         self.out.calls.push(LuaCall {
@@ -548,10 +539,7 @@ impl<'s> Walk<'s> {
                 _ => LuaExpr::Unknown,
             },
             "function_call" => {
-                let (Some(name), Some(args)) = (
-                    node.child_by_field_name("name"),
-                    node.child_by_field_name("arguments"),
-                ) else {
+                let Some((name, args)) = call_parts(node) else {
                     return LuaExpr::Unknown;
                 };
                 let at = node.end_byte() as u32 - 1;
@@ -601,5 +589,63 @@ impl<'s> Walk<'s> {
             }
             _ => LuaExpr::Unknown,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(src: &str) -> LuaFacts {
+        let mut p = tree_sitter::Parser::new();
+        p.set_language(&tree_sitter_lua::LANGUAGE.into()).unwrap();
+        let tree = p.parse(src, None).unwrap();
+        collect(tree.root_node(), src.as_bytes())
+    }
+
+    #[test]
+    fn a_name_is_looked_up_where_it_is_written() {
+        let f =
+            read("f()\nlocal function f() end\nf()\ndo local f = nil; f() end\nf()\n");
+        let callees: Vec<_> = f.calls.iter().map(|c| c.callee.clone()).collect();
+        assert_eq!(
+            callees,
+            [
+                LuaExpr::Global("f".into()),
+                LuaExpr::Var(0),
+                LuaExpr::Var(1),
+                LuaExpr::Var(0),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_protected_require_gives_its_second_name_the_module() {
+        let f = read(
+            "local ok, m = pcall(require, 'a.b')\nlocal yes, n = xpcall(require, h, 'c')\nlocal no, k = pcall(load, 'd')\n",
+        );
+        assert_eq!(f.vars[1], [LuaExpr::Require("a.b".into())]);
+        assert_eq!(f.vars[3], [LuaExpr::Require("c".into())]);
+        assert!(!f.vars[5].iter().any(LuaExpr::known), "{:?}", f.vars[5]);
+    }
+
+    #[test]
+    fn a_computed_key_leaves_its_table_open() {
+        let f =
+            read("local a = { [k] = f }\nlocal b = {}\nb[k] = f\nlocal c = { x = f }\n");
+        assert_eq!(f.open, [LuaExpr::Table(10), LuaExpr::Var(1)]);
+        assert_eq!(f.fields.len(), 1);
+        assert_eq!(f.fields[0].key, "x");
+    }
+
+    #[test]
+    fn self_is_the_table_the_method_is_written_in() {
+        let f = read(
+            "local T = {}\nfunction T:a() end\nT.b = function(self) end\nfunction T.c(o) end\n",
+        );
+        assert_eq!(f.selves, [1, 2]);
+        assert_eq!(f.vars[1], [LuaExpr::Var(0)]);
+        assert_eq!(f.vars[2], [LuaExpr::Var(0)]);
+        assert_eq!(f.vars[3], [LuaExpr::Unknown]);
     }
 }

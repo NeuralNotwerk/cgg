@@ -921,6 +921,19 @@ mod tests {
     }
 
     #[test]
+    fn functions_under_string_keys_and_in_returned_tables_are_callables() {
+        let src = "M[\"a/b\"] = function() end\nM[k] = function() end\nreturn { [\"GET\"] = function() end, on = { hit = function() end }, [k] = function() end }\n";
+        let f = extract_spec(src);
+        let named: Vec<&str> = f
+            .definitions
+            .iter()
+            .filter(|d| d.attributes.iter().any(|a| a == cgg_core::LUA_KEYED_ATTR))
+            .map(|d| d.qualified_name.as_str())
+            .collect();
+        assert_eq!(named, ["M[\"a/b\"]", "x_spec.GET", "x_spec.on.hit"]);
+    }
+
+    #[test]
     fn plugin_loads() {
         let plugin = LuaPlugin;
         assert_eq!(plugin.id(), "lua");
