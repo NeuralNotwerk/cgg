@@ -25,7 +25,7 @@ const LANG_ENTRY: &[(&str, &[&str])] = &[
     // `child_spec/1`: a supervisor calls it on every module its
     // children list names (`{Mod, opts}`), `use GenServer` or not.
     ("elixir", &["start", "start_link", "init", "child_spec"]),
-    ("erlang", &["start", "start_link", "init"]),
+    ("erlang", &["start", "start_link", "init", "behaviour_info"]),
     // `Reset_Handler` is the CMSIS linker-script entry (`ENTRY(Reset_Handler)`)
     // of every Cortex-M startup file, written in C or assembly. `wmain` and
     // `wWinMain` are the wide-character forms of `main` and `WinMain` the
@@ -1156,6 +1156,9 @@ pub(crate) fn discover_with(
     // declaration's dispatch instead.
     outside_contract_members(graph, facts, &mut set, &mut seen);
 
+    // The functions a behaviour asks of an Erlang module declaring it.
+    behaviour_callbacks(graph, facts, &mut set, &mut seen);
+
     // --- Remaining per-node rules ---------------------------------------
     for (id, node) in &graph.callables {
         if node.synthetic {
@@ -1922,6 +1925,63 @@ fn outside_contract_members(
             format!("`{name}` fulfils `{base}`, which its library calls"),
             seen,
         );
+    }
+}
+
+/// Erlang: the functions of a module declaring `-behaviour(B)` that `B`
+/// calls, by name and arity: the `-callback`s of a `B` in the tree, or
+/// those of an OTP behaviour (`stdlib::ERLANG_OTP_CALLBACKS`).
+fn behaviour_callbacks(
+    graph: &Graph,
+    facts: &[FileFacts],
+    set: &mut RootSet,
+    seen: &mut HashSet<CallableId>,
+) {
+    let mut declared: HashMap<&str, HashSet<(&str, u32)>> = HashMap::new();
+    for e in facts.iter().filter_map(|f| f.erlang.as_deref()) {
+        declared
+            .entry(e.module.as_str())
+            .or_default()
+            .extend(e.callbacks.iter().map(|(n, a)| (n.as_str(), *a)));
+    }
+    // Per file, the callbacks its behaviours ask for and which asks.
+    let mut asked: HashMap<FileId, HashMap<(&str, u32), &str>> = HashMap::new();
+    for f in facts.iter().filter(|f| f.language == "erlang") {
+        for b in f.imports.iter().filter(|i| i.kind == "behaviour") {
+            let b = b.path.as_str();
+            let of = asked.entry(f.file).or_default();
+            if let Some(callbacks) = declared.get(b) {
+                of.extend(callbacks.iter().map(|c| (*c, b)));
+            } else if let Some((_, callbacks)) = cgg_core::stdlib::ERLANG_OTP_CALLBACKS
+                .iter()
+                .find(|(m, _)| *m == b)
+            {
+                of.extend(callbacks.iter().map(|c| (*c, b)));
+            }
+        }
+    }
+    if asked.is_empty() {
+        return;
+    }
+    for (id, node) in &graph.callables {
+        let Some(of) = asked.get(&node.file) else {
+            continue;
+        };
+        let name = node.simple_name.as_str();
+        let Some(arity) = crate::intra_file::clause_arity(&node.signature_hint, name)
+        else {
+            continue;
+        };
+        if let Some(b) = of.get(&(name, arity)) {
+            set.push(
+                graph,
+                *id,
+                RootKind::LifecycleCallback,
+                "builtin:behaviour-callback",
+                format!("`{name}/{arity}` is a callback of the behaviour `{b}`"),
+                seen,
+            );
+        }
     }
 }
 

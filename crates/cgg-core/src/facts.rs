@@ -1775,6 +1775,9 @@ pub struct FileFacts {
     /// several.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zig_type_results: Vec<(u32, String)>,
+    /// The behaviour an Erlang module declares (see [`ErlangFacts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub erlang: Option<Box<ErlangFacts>>,
     /// What only the VHDL linker reads (see [`VhdlFacts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vhdl: Option<Box<VhdlFacts>>,
@@ -2695,6 +2698,15 @@ pub const FORTRAN_PROGRAM_ATTR: &str = "program";
 /// can connect to it, so it is what a simulation starts from.
 pub const HDL_TESTBENCH_ATTR: &str = "testbench";
 
+/// An Erlang module others implement: its name and the functions they
+/// must have (`-callback handle(term()) -> ok.`, or the list an older
+/// module's `behaviour_info(callbacks)` returns), as name and arity.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErlangFacts {
+    pub module: String,
+    pub callbacks: Vec<(String, u32)>,
+}
+
 /// The declarations of one VHDL file, for `cgg_resolve::vhdl`. Names are in
 /// lower case, as VHDL compares them. A *region* is the path of the entity
 /// (`top`), architecture (`top.rtl`), package, subprogram, process or
@@ -3155,6 +3167,7 @@ impl FileFacts {
             php_contracts: Vec::new(),
             php_built_fields: Vec::new(),
             zig_type_results: Vec::new(),
+            erlang: None,
             vhdl: None,
             keyed_objects: Vec::new(),
             py: None,

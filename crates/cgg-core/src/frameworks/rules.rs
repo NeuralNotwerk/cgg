@@ -17425,6 +17425,7 @@ pub const SPECS: &[RuleSpec] = &[
             "all",
             "suite",
             "groups",
+            "group",
             "init_per_suite",
             "end_per_suite",
             "init_per_group",

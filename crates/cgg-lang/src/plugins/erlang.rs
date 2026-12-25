@@ -2,7 +2,7 @@
 
 use crate::LanguagePlugin;
 use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use tree_sitter::{Node, Tree};
 
@@ -40,8 +40,14 @@ impl LanguagePlugin for ErlangPlugin {
             last_function: None,
             module_macros: HashMap::new(),
             call_macros: HashMap::new(),
+            exports: HashSet::new(),
+            export_all: false,
+            suite: path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().ends_with("_SUITE.erl")),
+            state_functions: None,
         };
-        w.collect_macros(tree.root_node());
+        w.collect_header(tree.root_node());
         w.walk(tree.root_node());
         facts
     }
@@ -62,6 +68,14 @@ struct ErlangWalker<'a> {
     /// The calls a `-define` of this file stands for, by macro name and
     /// parameter count.
     call_macros: HashMap<(String, Option<usize>), Vec<MacroCall>>,
+    /// The functions `-export` lists name, at any arity.
+    exports: HashSet<String>,
+    export_all: bool,
+    /// The file is a Common Test suite.
+    suite: bool,
+    /// Whether the module's states may be functions of it, and their arity
+    /// when known (`state_functions` of a `gen_statem`: 3).
+    state_functions: Option<Option<u32>>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -136,6 +150,14 @@ impl<'a> ErlangWalker<'a> {
             }
             "function_clause" | "function" => {
                 self.record_function(node);
+                if self.reference_sites
+                    && self.suite
+                    && let Some((name, 0)) = &self.last_function
+                    && matches!(name.as_str(), "all" | "groups")
+                    && let Some(body) = node.child_by_field_name("body")
+                {
+                    self.record_listed_tests(body);
+                }
                 self.walk_children(node);
             }
             "call" => {
@@ -180,6 +202,7 @@ impl<'a> ErlangWalker<'a> {
             // declares `F`, `value_refs::prune`).
             "tuple" if self.reference_sites => {
                 self.record_mfa_tuple(node);
+                self.record_next_state(node);
                 self.walk_children(node);
             }
             _ => self.walk_children(node),
@@ -363,7 +386,10 @@ impl<'a> ErlangWalker<'a> {
         let Some((name, receiver_hint)) = self.callee(node) else {
             return;
         };
-        self.record_mfa_call(node, &name);
+        let runs = self.record_mfa_call(node, &name);
+        if self.reference_sites && !runs {
+            self.record_own_pair(node, &name);
+        }
         // `f(A, B)` is `f/2`; the arity is part of the callee's name.
         let arity = node
             .child_by_field_name("args")
@@ -424,14 +450,60 @@ impl<'a> ErlangWalker<'a> {
         Some((format!("{m}:{name}"), m))
     }
 
-    /// Read what the file's `-define`s stand for: a module (`-define(SRV,
-    /// ?MODULE)`) or calls (`-define(CALL(X), f(X))`).
-    fn collect_macros(&mut self, root: Node) {
+    /// Read what the module's attributes say before its functions are:
+    /// what it exports, the callbacks it asks of others, and what each
+    /// `-define` stands for: a module (`-define(SRV, ?MODULE)`) or calls
+    /// (`-define(CALL(X), f(X))`).
+    fn collect_header(&mut self, root: Node) {
         let mut defines = Vec::new();
+        let mut callbacks: Vec<(String, u32)> = Vec::new();
+        let (mut statem, mut by_event, mut by_function) = (false, false, false);
         let mut c = root.walk();
         for n in root.named_children(&mut c) {
             match n.kind() {
                 "module_attribute" => self.extract_module(n),
+                "export_attribute" => {
+                    let mut c = n.walk();
+                    for f in n.named_children(&mut c) {
+                        if let Some(f) = f.child_by_field_name("fun") {
+                            self.exports.insert(self.atom(f).to_string());
+                        }
+                    }
+                }
+                "compile_options_attribute" => {
+                    self.export_all |= self.text(n).contains("export_all");
+                }
+                "behaviour_attribute" => {
+                    statem |= n
+                        .child_by_field_name("name")
+                        .is_some_and(|b| self.atom(b) == "gen_statem");
+                }
+                "callback" => {
+                    if let (Some(f), Some(args)) = (
+                        n.child_by_field_name("fun"),
+                        n.child_by_field_name("sigs")
+                            .and_then(|s| s.child_by_field_name("args")),
+                    ) {
+                        let arity = named_items(args).len() as u32;
+                        callbacks.push((self.atom(f).to_string(), arity));
+                    }
+                }
+                "fun_decl" => {
+                    let Some(clause) = n.child_by_field_name("clause") else {
+                        continue;
+                    };
+                    match clause.child_by_field_name("name").map(|f| self.atom(f)) {
+                        Some("callback_mode") => {
+                            let text = self.text(clause);
+                            by_event |= text.contains("handle_event_function");
+                            by_function |= text.contains("state_functions");
+                        }
+                        Some("behaviour_info") => {
+                            self.listed_callbacks(clause, &mut callbacks)
+                        }
+                        _ => {}
+                    }
+                }
                 "pp_define" => {
                     if let (Some(lhs), Some(body)) = (
                         n.child_by_field_name("lhs"),
@@ -446,6 +518,19 @@ impl<'a> ErlangWalker<'a> {
                 }
                 _ => {}
             }
+        }
+        self.state_functions = if by_function {
+            Some(Some(3))
+        } else if statem || by_event {
+            None
+        } else {
+            Some(None)
+        };
+        if !callbacks.is_empty() {
+            self.facts.erlang = Some(Box::new(cgg_core::ErlangFacts {
+                module: self.module.clone(),
+                callbacks,
+            }));
         }
         // Modules first: a call in a replacement may go through one.
         for (name, _, body) in defines.iter().filter(|(_, p, _)| p.is_none()) {
@@ -467,6 +552,22 @@ impl<'a> ErlangWalker<'a> {
                     known.push(call);
                 }
             }
+        }
+    }
+
+    /// The `{name, arity}` pairs `behaviour_info(callbacks)` returns.
+    fn listed_callbacks(&self, clause: Node, out: &mut Vec<(String, u32)>) {
+        let mut stack = vec![clause];
+        while let Some(n) = stack.pop() {
+            if n.kind() == "tuple"
+                && let [f, a] = named_items(n).as_slice()
+                && f.kind() == "atom"
+                && let Ok(arity) = self.text(*a).parse()
+            {
+                out.push((self.atom(*f).to_string(), arity));
+            }
+            let mut c = n.walk();
+            stack.extend(n.named_children(&mut c));
         }
     }
 
@@ -583,6 +684,112 @@ impl ErlangWalker<'_> {
         }
     }
 
+    /// `?MODULE, f` (or the module's own name) among a call's arguments,
+    /// `f` a function the module exports: a callback the callee keeps
+    /// (`hooks:add(user_send, Host, ?MODULE, on_send, 50)`). As a call's
+    /// first arguments the pair is a process and a message, or a table and
+    /// a key (`gen_server:call(?MODULE, stop)`), unless an argument list
+    /// follows it (`run(?MODULE, f, [X])`). What number of arguments the
+    /// callee passes is not known.
+    fn record_own_pair(&mut self, call: Node, callee: &str) {
+        if self.module.is_empty()
+            || cgg_core::stdlib::ERLANG_DATA_PAIR_CALLS.contains(&callee)
+        {
+            return;
+        }
+        let Some(args) = call.child_by_field_name("args") else {
+            return;
+        };
+        let items = named_items(args);
+        for (i, pair) in items.windows(2).enumerate() {
+            let &[m, f] = pair else { continue };
+            if f.kind() == "atom"
+                && (i > 0 || items.get(2).is_some_and(|a| a.kind() == "list"))
+                && self.module_name(m).as_ref() == Some(&self.module)
+                && (self.export_all || self.exports.contains(self.atom(f)))
+            {
+                self.push_mfa_weak(m, f, None);
+            }
+        }
+    }
+
+    /// `{next_state, S, …}`, and the `{ok, S, …}` of `init/1`: the state
+    /// function `S` of a module whose states are functions (a `gen_fsm`,
+    /// or a `gen_statem` in `state_functions` mode).
+    fn record_next_state(&mut self, tuple: Node) {
+        let Some(arity) = self.state_functions else {
+            return;
+        };
+        let items = named_items(tuple);
+        let [tag, state, _, ..] = items.as_slice() else {
+            return;
+        };
+        if tag.kind() != "atom" || state.kind() != "atom" || in_pattern(tuple) {
+            return;
+        }
+        let names_state = match self.atom(*tag) {
+            "next_state" => true,
+            "ok" => self
+                .last_function
+                .as_ref()
+                .is_some_and(|(f, n)| f == "init" && *n == 1),
+            _ => false,
+        };
+        if names_state {
+            let name = self.atom(*state).to_string();
+            self.push_value_ref(*state, name, String::new(), arity);
+        }
+    }
+
+    /// The test cases the literal lists of a suite's `all/0` and
+    /// `groups/0` name, each a `Name/1` of the suite.
+    fn record_listed_tests(&mut self, node: Node) {
+        for item in named_items(node) {
+            if node.kind() == "list" && item.kind() == "atom" {
+                let name = self.atom(item).to_string();
+                self.push_value_ref(item, name, String::new(), Some(1));
+            } else if node.kind() == "list" && item.kind() == "tuple" {
+                match named_items(item).as_slice() {
+                    // `{group, G}`, `{group, G, Props}`.
+                    [tag, ..] if self.text(*tag) == "group" => {}
+                    // `{testcase, T, Props}`.
+                    [tag, t, _] if self.text(*tag) == "testcase" => {
+                        if t.kind() == "atom" {
+                            let name = self.atom(*t).to_string();
+                            self.push_value_ref(*t, name, String::new(), Some(1));
+                        }
+                    }
+                    // `{Name, Props, Tests}`.
+                    [_, _, tests] => {
+                        if tests.kind() == "list" {
+                            self.record_listed_tests(*tests);
+                        } else {
+                            self.record_nested_lists(*tests);
+                        }
+                    }
+                    _ => {}
+                }
+            } else {
+                self.record_nested_lists(item);
+            }
+        }
+    }
+
+    /// The lists of tests inside another expression (`[a, b] ++ more()`,
+    /// a `case`); a call's arguments are not read.
+    fn record_nested_lists(&mut self, node: Node) {
+        match node.kind() {
+            "list" => self.record_listed_tests(node),
+            "binary_op_expr" | "paren_expr" | "case_expr" | "cr_clause"
+            | "clause_body" | "if_expr" | "if_clause" | "block_expr" => {
+                for item in named_items(node) {
+                    self.record_nested_lists(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The arity an `A` argument states: a literal list's length, else
     /// unknown.
     fn args_arity(a: Option<Node>) -> Option<u32> {
@@ -622,28 +829,28 @@ impl ErlangWalker<'_> {
 
     /// `spawn(M, F, A)`, `timer:apply_after(T, M, F, A)`, …
     /// (`cgg_core::stdlib::ERLANG_MFA_CALLS`).
-    fn record_mfa_call(&mut self, call: Node, callee: &str) {
+    fn record_mfa_call(&mut self, call: Node, callee: &str) -> bool {
         let callee = callee
             .strip_prefix(cgg_core::stdlib::ERLANG_BIF_MODULE)
             .and_then(|c| c.strip_prefix(':'))
             .unwrap_or(callee);
         let Some(args) = call.child_by_field_name("args") else {
-            return;
+            return false;
         };
         let items = named_items(args);
         let Some(&(_, _, pos)) = cgg_core::stdlib::ERLANG_MFA_CALLS
             .iter()
             .find(|(f, n, _)| *f == callee && *n == items.len())
         else {
-            return;
+            return false;
         };
         if let (Some(m), Some(f)) = (items.get(pos), items.get(pos + 1)) {
             // The function runs: a call of `M:F`, as `m:f(…)` is.
             if f.kind() != "atom" {
-                return;
+                return false;
             }
             let Some(module) = self.module_name(*m) else {
-                return;
+                return false;
             };
             let arity = Self::args_arity(items.get(pos + 2).copied());
             let name = self.atom(*f).to_string();
@@ -653,6 +860,7 @@ impl ErlangWalker<'_> {
                 self.push_call(*f, format!("{module}:{name}"), module, arity);
             }
         }
+        true
     }
 }
 
