@@ -1120,7 +1120,8 @@ pub(super) fn in_error(n: Node) -> bool {
 }
 
 /// A cram test transcript (`  $ dune build` command lines between prose)
-/// rather than Perl: it has prompt lines and no `use`/`sub` line.
+/// rather than Perl: it has prompt lines and no `use`/`sub` statement (prose
+/// may have a line starting with `use`).
 pub(crate) fn is_cram(src: &[u8]) -> bool {
     if !super::memmem(src, b"\n  $ ") && !src.starts_with(b"  $ ") {
         return false;
@@ -1130,6 +1131,8 @@ pub(crate) fn is_cram(src: &[u8]) -> bool {
     };
     !text.lines().any(|l| {
         let l = l.trim_start();
-        l.starts_with("use ") || l.starts_with("sub ") || l.starts_with("package ")
+        l.starts_with("sub ") && l.contains('{')
+            || (l.starts_with("use ") || l.starts_with("package "))
+                && l.contains([';', '{'])
     })
 }

@@ -3112,9 +3112,14 @@ impl<'a> LibIndex<'a> {
             // package's sub). A package the tree does not declare is left
             // to the other readings.
             let Some((pkg, sub)) = r.name.rsplit_once("::") else {
-                // `Mojo::File->new`: a class no file of the tree declares.
+                // `Mojo::File->new`: a class no file of the tree declares
+                // (`Pkg::user->id` is a call on what a sub returns).
                 let h = r.receiver_hint.as_str();
-                return (h.contains("::")
+                let sub = h.rsplit_once("::").is_some_and(|(p, s)| {
+                    self.perl_subs.contains_key(&(p.to_string(), s.to_string()))
+                });
+                return (!sub
+                    && h.contains("::")
                     && h.chars()
                         .all(|c| c.is_alphanumeric() || c == '_' || c == ':'))
                 .then(|| Scoped::External(h.to_string()));
