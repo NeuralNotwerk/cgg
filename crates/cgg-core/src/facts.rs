@@ -952,8 +952,8 @@ pub enum OcamlModuleExpr {
     /// `A.B`.
     Path(String),
     /// `A.B`, for the result of applying it: `A.B (C)`, or a functor whose
-    /// body is not written out.
-    Applied(String),
+    /// body is not written out; and where that starts.
+    Applied(String, u32),
     /// The `struct … end` that starts there.
     Structure(u32),
     /// A functor's parameter or a first-class module, by where it is
@@ -966,7 +966,8 @@ pub enum OcamlModuleExpr {
 /// ([`FileFacts::ocaml_slots`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OcamlSlot {
-    /// Where the functor's `struct … end`, or the function's `let`, starts.
+    /// Where the functor's `struct … end` (or the application its body is),
+    /// or the function's `let`, starts.
     pub owner: u32,
     pub arg: OcamlArg,
     pub hole: u32,

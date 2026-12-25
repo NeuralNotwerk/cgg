@@ -442,7 +442,7 @@ impl<'a> OcamlWalker<'a> {
             around = p;
         }
         let owner = match self.module_expr(functor.child_by_field_name("body")) {
-            OcamlModuleExpr::Structure(at) => Some(at),
+            OcamlModuleExpr::Structure(at) | OcamlModuleExpr::Applied(_, at) => Some(at),
             _ => None,
         };
         for (i, p) in params.into_iter().enumerate() {
@@ -469,18 +469,24 @@ impl<'a> OcamlWalker<'a> {
     fn module_expr(&self, node: Option<Node>) -> OcamlModuleExpr {
         let mut at = node;
         // A functor's parameters are those of the body written out only.
+        let mut application = None;
         let mut applied = node.and_then(|n| n.parent()).is_some_and(|p| {
             p.kind() == "module_binding"
                 && named_child_of(p, "module_parameter").is_some()
         });
         while let Some(n) = at {
-            applied |= matches!(n.kind(), "functor" | "module_application");
+            if application.is_none() && n.kind() == "module_application" {
+                application = Some(n.start_byte() as u32);
+            }
+            applied |= n.kind() == "functor";
             at = match n.kind() {
                 "module_path" | "module_name" => {
                     let text: String = self.text(n).split_whitespace().collect();
+                    let applied =
+                        application.or(applied.then_some(n.start_byte() as u32));
                     return match applied {
-                        true => OcamlModuleExpr::Applied(text),
-                        false => OcamlModuleExpr::Path(text),
+                        Some(at) => OcamlModuleExpr::Applied(text, at),
+                        None => OcamlModuleExpr::Path(text),
                     };
                 }
                 "packed_module" => {
