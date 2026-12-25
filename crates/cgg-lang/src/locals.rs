@@ -2062,6 +2062,17 @@ fn collect_julia(tree: &Tree, src: &[u8]) -> Vec<LocalBinding> {
                         push(&mut out, n, from, node.end_byte(), node.start_byte(), true);
                     }
                 }
+                // `(m::Model)(x) = …` binds `m`.
+                if let Some(m) = julia_called_value(node) {
+                    push(
+                        &mut out,
+                        m,
+                        node.start_byte(),
+                        node.end_byte(),
+                        node.start_byte(),
+                        true,
+                    );
+                }
                 // A local function names a local of the enclosing scope.
                 if in_function && let Some(name) = julia_function_name(node) {
                     let end = scope_end(&chain);
@@ -2258,7 +2269,7 @@ fn julia_function(n: Node<'_>) -> bool {
 }
 
 /// The node holding a Julia callable's parameters.
-fn julia_params(n: Node<'_>) -> Option<Node<'_>> {
+pub(crate) fn julia_params(n: Node<'_>) -> Option<Node<'_>> {
     match n.kind() {
         "function_definition" | "macro_definition" => {
             let sig = n.child_by_field_name("signature").or_else(|| {
@@ -2297,6 +2308,28 @@ fn julia_params(n: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
+/// `m` of `(m::Model)(x) = …`, a method that runs when `m` is called.
+pub(crate) fn julia_called_value(n: Node<'_>) -> Option<Node<'_>> {
+    let sig = match n.kind() {
+        "function_definition" => {
+            let mut c = n.walk();
+            n.named_children(&mut c)
+                .find(|k| k.kind() == "signature")?
+                .named_child(0)?
+        }
+        "assignment" => n.named_child(0)?,
+        _ => return None,
+    };
+    let head = crate::plugins::julia::short_form_head(sig);
+    let called = head.named_child(0).filter(|c| {
+        head.kind() == "call_expression" && c.kind() == "parenthesized_expression"
+    })?;
+    let typed = called
+        .named_child(0)
+        .filter(|t| t.kind() == "typed_expression")?;
+    typed.named_child(0).filter(|m| m.kind() == "identifier")
+}
+
 /// The name a local function declares (`f(x) = …`, `function f … end`).
 fn julia_function_name(n: Node<'_>) -> Option<Node<'_>> {
     let head = match n.kind() {
@@ -2318,7 +2351,7 @@ fn julia_function_name(n: Node<'_>) -> Option<Node<'_>> {
 
 /// The names a parameter list binds, each with the end of its own
 /// declaration.
-fn julia_param_names(list: Node<'_>) -> Vec<(Node<'_>, usize)> {
+pub(crate) fn julia_param_names(list: Node<'_>) -> Vec<(Node<'_>, usize)> {
     let mut out = Vec::new();
     let items: Vec<Node<'_>> = if matches!(
         list.kind(),
@@ -2346,7 +2379,7 @@ fn julia_param_names(list: Node<'_>) -> Vec<(Node<'_>, usize)> {
 
 /// The names an assignment target or a parameter binds: `x`, `x::T`,
 /// `(a, b)`, `a, b`; nothing for an index, a field or a call.
-fn julia_targets(t: Node<'_>) -> Vec<Node<'_>> {
+pub(crate) fn julia_targets(t: Node<'_>) -> Vec<Node<'_>> {
     match t.kind() {
         "identifier" => vec![t],
         // `x::T`; an anonymous `::T` names nothing.

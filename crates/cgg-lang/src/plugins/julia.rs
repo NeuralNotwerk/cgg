@@ -2,6 +2,7 @@
 
 use crate::LanguagePlugin;
 use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
+use std::collections::HashMap;
 use std::path::Path;
 use tree_sitter::{Node, Tree};
 
@@ -45,6 +46,10 @@ impl LanguagePlugin for JuliaPlugin {
             in_signature: false,
             modules: Vec::new(),
             scopes: cgg_core::JuliaScopes::default(),
+            frames: Vec::new(),
+            guesses: Vec::new(),
+            in_struct: false,
+            struct_macro: None,
         };
         w.walk(tree.root_node());
         let scopes = std::mem::take(&mut w.scopes);
@@ -77,6 +82,39 @@ struct JuliaWalker<'a> {
     /// The span of every module declared in the file.
     modules: Vec<(u32, u32)>,
     scopes: cgg_core::JuliaScopes,
+    /// The functions around the node walked, the innermost last.
+    frames: Vec<Frame>,
+    /// Types taken from a variable, until its function is read whole.
+    guesses: Vec<Guess>,
+    /// Inside a `struct`, where `new` is no function.
+    in_struct: bool,
+    /// The macro the next `struct` is written under: whether it is `@kwdef`.
+    struct_macro: Option<bool>,
+}
+
+/// A function being read: the type of each variable it binds, empty for one
+/// that is not known.
+#[derive(Default)]
+struct Frame {
+    types: HashMap<String, String>,
+    /// How many guesses were open where it begins.
+    first_guess: usize,
+}
+
+/// A call whose callee (`arg` is `None`) or argument got its type from the
+/// variable `name` of the frame at `depth`.
+struct Guess {
+    call: usize,
+    arg: Option<usize>,
+    name: String,
+    depth: usize,
+}
+
+/// What the head of a definition says.
+struct Head {
+    name: String,
+    braces: bool,
+    called_type: String,
 }
 
 impl<'a> JuliaWalker<'a> {
@@ -131,31 +169,56 @@ impl<'a> JuliaWalker<'a> {
                         .chars()
                         .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '!')
                         .collect();
-                    if !name.is_empty() && !self.facts.type_names.contains(&name) {
-                        self.facts.type_names.push(name);
+                    if !name.is_empty() {
+                        self.record_type(node, head, &name);
+                        if !self.facts.type_names.contains(&name) {
+                            self.facts.type_names.push(name);
+                        }
                     }
                 }
+                let outer = std::mem::replace(&mut self.in_struct, true);
                 self.walk_children(node);
+                self.in_struct = outer;
+                return;
+            }
+            "abstract_definition" => {
+                if let Some(head) = node
+                    .children(&mut node.walk())
+                    .find(|c| c.kind() == "type_head")
+                {
+                    let name = base_name(self.text(head)).to_string();
+                    if !name.is_empty() {
+                        self.record_type(node, head, &name);
+                    }
+                }
                 return;
             }
             "function_definition" => {
-                // In tree-sitter-julia, function_definition has a "signature" child
-                // The signature text is like "greet(name)" - extract the name before the paren
-                if let Some(sig_node) = node
+                let sig = node
                     .children(&mut node.walk())
-                    .find(|c| c.kind() == "signature")
-                {
-                    let sig_text = self.text(sig_node);
-                    if let Some(paren_pos) = sig_text.find('(') {
-                        let name = sig_text[..paren_pos].trim().to_string();
-                        if !name.is_empty() {
-                            self.record_def(node, &name, DefVariant::FreeFunction);
+                    .find(|c| c.kind() == "signature");
+                if let Some(sig) = sig {
+                    let head = sig
+                        .named_child(0)
+                        .map(short_form_head)
+                        .filter(|h| h.kind() == "call_expression");
+                    match head.and_then(|h| self.head(h)) {
+                        Some(h) => self.record_method(node, sig, h),
+                        // A name computed by a macro (`function $f(x)`).
+                        None => {
+                            let text = self.text(sig);
+                            let name = text.split_once('(').map_or("", |(n, _)| n);
+                            let name = name.trim().to_string();
+                            if !name.is_empty() {
+                                self.record_def(node, &name, DefVariant::FreeFunction);
+                            }
                         }
                     }
                 }
                 // The signature `foo(x)` parses as a call to `foo`: walking
                 // it as one recorded every function as calling itself.
                 // Only its arguments (default values) are walked.
+                self.enter(node);
                 let mut c = node.walk();
                 for child in node.children(&mut c) {
                     if child.kind() == "signature" {
@@ -164,6 +227,7 @@ impl<'a> JuliaWalker<'a> {
                         self.walk(child);
                     }
                 }
+                self.leave();
                 return;
             }
             "short_function_definition" => {
@@ -176,20 +240,37 @@ impl<'a> JuliaWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            // `macro m(ex) … end` defines `@m`.
             "macro_definition" => {
-                if let Some(name_node) = node.child_by_field_name("name") {
-                    let name = self.text(name_node).to_string();
-                    if !name.is_empty() {
-                        self.record_def(node, &name, DefVariant::FreeFunction);
+                let sig = node
+                    .children(&mut node.walk())
+                    .find(|c| c.kind() == "signature");
+                if let Some(head) = sig
+                    .and_then(|s| s.named_child(0))
+                    .filter(|h| h.kind() == "call_expression")
+                    && let Some(name) =
+                        head.named_child(0).filter(|n| n.kind() == "identifier")
+                {
+                    let name = format!("@{}", self.text(name));
+                    self.record_def(node, &name, DefVariant::FreeFunction);
+                }
+                self.enter(node);
+                let mut c = node.walk();
+                for child in node.children(&mut c) {
+                    if child.kind() == "signature" {
+                        self.walk_signature(child);
+                    } else {
+                        self.walk(child);
                     }
                 }
-                self.walk_children(node);
+                self.leave();
                 return;
             }
             "export_statement" => {
                 let mut c = node.walk();
                 for n in node.named_children(&mut c) {
-                    if n.kind() == "identifier" {
+                    if matches!(n.kind(), "identifier" | "macro_identifier" | "operator")
+                    {
                         let name = self.text(n).to_string();
                         self.scopes.exports.push((name, n.start_byte() as u32));
                     } else if n.kind() == "interpolation_expression" {
@@ -211,34 +292,56 @@ impl<'a> JuliaWalker<'a> {
             // so every one-line method was invisible: absent as a
             // definition, and its head counted as a call to itself.
             "assignment" => {
-                if let Some(lhs) = node.named_child(0).map(short_form_head)
-                    && lhs.kind() == "call_expression"
-                    && let Some(name_node) = lhs.named_child(0)
-                    && (name_node.kind() == "identifier"
-                        || (name_node.kind() == "field_expression"
-                            && is_dotted_name(name_node)))
+                if let Some(lhs) = node.named_child(0)
+                    && let call = short_form_head(lhs)
+                    && call.kind() == "call_expression"
+                    && let Some(head) = self.head(call)
                 {
-                    let name = self.text(name_node).to_string();
-                    if !name.is_empty() {
-                        self.record_def(node, &name, DefVariant::FreeFunction);
-                        // Walk only the right-hand side: the
-                        // left is the signature, and calls
-                        // recorded from it would be phantom
-                        // references to the function itself.
-                        for i in 1..node.named_child_count() {
-                            if let Some(rhs) = node.named_child(i as u32) {
-                                self.walk(rhs);
-                            }
+                    self.record_method(node, lhs, head);
+                    self.enter(node);
+                    // The left is the signature: only the default values in
+                    // it are walked, never the head.
+                    self.walk_signature(lhs);
+                    for i in 1..node.named_child_count() {
+                        if let Some(rhs) = node.named_child(i as u32) {
+                            self.walk(rhs);
                         }
-                        return;
                     }
+                    self.leave();
+                    return;
                 }
+                self.record_named_closure(node);
+                self.walk_children(node);
+                self.assigned(node);
+                return;
+            }
+            "compound_assignment_expression" | "for_binding" | "let_binding" => {
+                self.walk_children(node);
+                if let Some(t) = node.named_child(0) {
+                    self.forget(t);
+                }
+                return;
+            }
+            "arrow_function_expression" | "do_clause" => {
+                self.enter(node);
+                self.walk_children(node);
+                self.leave();
+                return;
+            }
+            "broadcast_call_expression" => {
+                self.record_call(node);
+                self.walk_children(node);
+                return;
+            }
+            "binary_expression" => {
+                self.record_applied(node);
                 self.walk_children(node);
                 return;
             }
             "call_expression" => {
                 self.record_include(node);
                 self.record_call(node);
+                self.record_invoke(node);
                 if let Some(callee) = node.named_child(0) {
                     let context = self.text(callee).to_string();
                     self.capture_registrar(node, &context);
@@ -249,6 +352,21 @@ impl<'a> JuliaWalker<'a> {
             // `@get "/x" function(req) … end`, `@get("/y", handler)`: a
             // macro registering a handler (Oxygen's routes, `@cron`).
             "macrocall_expression" => {
+                let written = node
+                    .named_children(&mut node.walk())
+                    .take(2)
+                    .find(|m| m.kind() == "macro_identifier");
+                if let Some(m) = written {
+                    let name = self.source[node.start_byte()..m.end_byte()].to_vec();
+                    let name = String::from_utf8(name).unwrap_or_default();
+                    self.scopes.deferred.push(RefRecord {
+                        name,
+                        site_line: (node.start_position().row as u32) + 1,
+                        site_byte: node.start_byte() as u32,
+                        ..Default::default()
+                    });
+                    self.struct_macro = Some(self.text(m) == "@kwdef");
+                }
                 if let Some(m) = node
                     .named_child(0)
                     .filter(|m| m.kind() == "macro_identifier")
@@ -264,6 +382,7 @@ impl<'a> JuliaWalker<'a> {
                         .push((node.start_byte() as u32, node.end_byte() as u32));
                 }
                 self.walk_children(node);
+                self.struct_macro = None;
                 return;
             }
             _ => {}
@@ -604,7 +723,7 @@ impl<'a> JuliaWalker<'a> {
                     }
                     for name in parts {
                         let (orig, local) = match name.kind() {
-                            "identifier" => {
+                            "identifier" | "macro_identifier" | "operator" => {
                                 let t = self.text(name).trim().to_string();
                                 (t.clone(), t)
                             }
@@ -714,25 +833,641 @@ impl<'a> JuliaWalker<'a> {
     }
 
     fn record_call(&mut self, node: Node) {
-        if let Some(mut func_node) = node.child(0) {
-            // `Foo{Int}(x)`: the callee without its type parameters.
-            if func_node.kind() == "parametrized_type_expression"
-                && let Some(head) = func_node.named_child(0)
-            {
-                func_node = head;
+        let Some(mut func_node) = node.child(0) else {
+            return;
+        };
+        // `Foo{Int}(x)`: the callee without its type parameters.
+        let braces = func_node.kind() == "parametrized_type_expression";
+        if braces && let Some(head) = func_node.named_child(0) {
+            func_node = head;
+        }
+        // `(f ∘ g)(x)`: the composition's own operands are what runs.
+        if func_node.kind() == "parenthesized_expression"
+            && func_node
+                .named_child(0)
+                .is_some_and(|b| self.operator(b) == Some("∘"))
+        {
+            return;
+        }
+        // `+(a, b)`: one of Base's functions, whatever methods the tree adds.
+        if func_node.kind() == "operator"
+            && (self.text(func_node).is_ascii()
+                || BASE_OPERATORS.contains(self.text(func_node)))
+        {
+            return;
+        }
+        let name = self.text(func_node).to_string();
+        if name.is_empty() || self.in_struct && name == "new" {
+            return;
+        }
+        let site_byte = node.start_byte() as u32;
+        self.facts.references.push(RefRecord {
+            name,
+            receiver_hint: String::new(),
+            site_line: (node.start_position().row as u32) + 1,
+            site_byte,
+            ..Default::default()
+        });
+        let computed = func_node.kind() == "call_expression";
+        if !computed && !matches!(func_node.kind(), "identifier" | "field_expression") {
+            return;
+        }
+        let mut call = cgg_core::JuliaCall {
+            site_byte,
+            computed,
+            args: 0,
+            open: false,
+            braces,
+            types: Vec::new(),
+            callee_type: String::new(),
+        };
+        let index = self.scopes.calls.len();
+        if computed {
+            // `Model(1)(x)` calls the value `Model(1)` is.
+            call.callee_type = self.built_type(func_node);
+            if call.callee_type.is_empty() {
+                return;
             }
-            let name = self.text(func_node).to_string();
-            if !name.is_empty() {
-                self.facts.references.push(RefRecord {
-                    name,
-                    receiver_hint: String::new(),
-                    site_line: (node.start_position().row as u32) + 1,
-                    site_byte: node.start_byte() as u32,
-                    ..Default::default()
-                });
+        } else if func_node.kind() == "identifier"
+            && let Some((t, depth)) = self.variable(self.text(func_node))
+        {
+            call.callee_type = t;
+            self.guesses.push(Guess {
+                call: index,
+                arg: None,
+                name: self.text(func_node).to_string(),
+                depth,
+            });
+        }
+        self.read_arguments(node, &mut call, index);
+        self.scopes.calls.push(call);
+    }
+
+    /// Counts the positional arguments of a call and reads the types that
+    /// are certain. A broadcast (`f.(xs)`) hands over elements.
+    fn read_arguments(
+        &mut self,
+        node: Node,
+        call: &mut cgg_core::JuliaCall,
+        index: usize,
+    ) {
+        let mut c = node.walk();
+        let children: Vec<Node> = node.named_children(&mut c).skip(1).collect();
+        let Some(list) = children
+            .iter()
+            .find(|n| n.kind() == "argument_list")
+            .copied()
+        else {
+            // `sum(f(x) for x in xs)` and forms not read.
+            call.open = true;
+            return;
+        };
+        if children.iter().any(|n| n.kind() == "do_clause") {
+            call.args += 1;
+            call.types.push(String::new());
+        }
+        let broadcast = node.kind() == "broadcast_call_expression";
+        let mut c = list.walk();
+        for a in list.children(&mut c) {
+            match a.kind() {
+                // Keyword arguments follow.
+                ";" => break,
+                "named_argument" | "line_comment" | "block_comment" => continue,
+                "splat_expression" | "ERROR" => {
+                    call.open = true;
+                    // What follows is at no known position.
+                    break;
+                }
+                _ if !a.is_named() => continue,
+                _ => {}
+            }
+            let mut t = String::new();
+            if !broadcast {
+                if a.kind() == "identifier"
+                    && let Some((of, depth)) = self.variable(self.text(a))
+                {
+                    t = of;
+                    self.guesses.push(Guess {
+                        call: index,
+                        arg: Some(call.args as usize),
+                        name: self.text(a).to_string(),
+                        depth,
+                    });
+                } else {
+                    t = self.literal_type(a);
+                }
+            }
+            call.args += 1;
+            call.types.push(t);
+        }
+        if call.types.iter().all(String::is_empty) {
+            call.types = Vec::new();
+        }
+    }
+
+    /// The type of a value written out: a literal, `Val(401)`, `T(…)`.
+    fn literal_type(&self, n: Node) -> String {
+        let t = match n.kind() {
+            "string_literal" => "String",
+            "boolean_literal" => "Bool",
+            "character_literal" => "Char",
+            "identifier" if self.text(n) == "nothing" => "Nothing",
+            // A hexadecimal literal is unsigned, a long one wider.
+            "integer_literal"
+                if self.text(n).len() < 19
+                    && self.text(n).chars().all(|c| c.is_ascii_digit() || c == '_') =>
+            {
+                "Int"
+            }
+            "float_literal" if !self.text(n).contains(['f', 'p', 'x']) => "Float64",
+            "quote_expression"
+                if n.named_child(0).is_some_and(|q| q.kind() == "identifier") =>
+            {
+                "Symbol"
+            }
+            "call_expression" => {
+                let built = self.built_type(n);
+                if built != "Val" {
+                    return built;
+                }
+                let args = n.named_child(1).filter(|a| a.named_child_count() == 1);
+                return match args.and_then(|a| a.named_child(0)) {
+                    Some(v) if !self.literal_type(v).is_empty() => {
+                        format!("Val{{{}}}", self.text(v))
+                    }
+                    _ => built,
+                };
+            }
+            _ => "",
+        };
+        t.to_string()
+    }
+
+    /// `T` of `T(…)` and `T{X}(…)`. Whether it is a type at all is for
+    /// the resolver, which sees every file, to say.
+    fn built_type(&self, call: Node) -> String {
+        let Some(mut f) = call.named_child(0) else {
+            return String::new();
+        };
+        if f.kind() == "parametrized_type_expression"
+            && let Some(head) = f.named_child(0)
+        {
+            f = head;
+        }
+        if call.kind() == "call_expression" && is_dotted_name(f) {
+            self.text(f).to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    /// The type of the variable `name` where the walk is, when known, and
+    /// the function that binds it.
+    fn variable(&self, name: &str) -> Option<(String, usize)> {
+        let (depth, t) = self
+            .frames
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, f)| Some((i, f.types.get(name)?)))?;
+        (!t.is_empty()).then(|| (t.clone(), depth))
+    }
+
+    /// Enters a function: its parameters, with the types they declare.
+    fn enter(&mut self, node: Node) {
+        let mut frame = Frame {
+            types: HashMap::new(),
+            first_guess: self.guesses.len(),
+        };
+        if let Some(params) = crate::locals::julia_params(node) {
+            let bound: Vec<String> = where_names(node)
+                .iter()
+                .map(|n| self.text(*n).to_string())
+                .collect();
+            for (n, _) in crate::locals::julia_param_names(params) {
+                let t = n
+                    .parent()
+                    .filter(|p| p.kind() == "typed_expression")
+                    // `xs::T...` holds a tuple of them.
+                    .filter(|p| p.parent().is_none_or(|g| g.kind() != "splat_expression"))
+                    .and_then(|p| p.named_child(1))
+                    .map(|t| self.text(t).to_string())
+                    .filter(|t| !bound.iter().any(|b| b == base_name(t)))
+                    .unwrap_or_default();
+                frame.types.insert(self.text(n).to_string(), t);
+            }
+        }
+        if let Some(m) = crate::locals::julia_called_value(node)
+            && let Some(t) = m.parent().and_then(|p| p.named_child(1))
+        {
+            frame
+                .types
+                .insert(self.text(m).to_string(), self.text(t).to_string());
+        }
+        self.frames.push(frame);
+    }
+
+    /// Leaves a function: a type read from a variable that was assigned
+    /// again is not known.
+    fn leave(&mut self) {
+        let Some(frame) = self.frames.pop() else {
+            return;
+        };
+        let depth = self.frames.len();
+        for g in self.guesses.split_off(frame.first_guess) {
+            if g.depth < depth {
+                self.guesses.push(g);
+                continue;
+            }
+            if frame.types.get(&g.name).is_some_and(|t| !t.is_empty()) {
+                continue;
+            }
+            let call = &mut self.scopes.calls[g.call];
+            match g.arg {
+                None => call.callee_type.clear(),
+                Some(i) => {
+                    if let Some(t) = call.types.get_mut(i) {
+                        t.clear();
+                    }
+                }
             }
         }
     }
+
+    /// `m = T(…)` types a variable its function binds nowhere else; any
+    /// other assignment to a variable makes its type unknown.
+    fn assigned(&mut self, node: Node) {
+        let (Some(lhs), Some(rhs)) = (
+            node.named_child(0),
+            node.named_child(node.named_child_count().saturating_sub(1) as u32),
+        ) else {
+            return;
+        };
+        if lhs.kind() == "identifier"
+            && !self.frames.is_empty()
+            && node
+                .parent()
+                .is_none_or(|p| !matches!(p.kind(), "global_statement"))
+        {
+            let name = self.text(lhs);
+            if !self.frames.iter().any(|f| f.types.contains_key(name)) {
+                let (name, t) = (name.to_string(), self.built_type(rhs));
+                if let Some(f) = self.frames.last_mut() {
+                    f.types.insert(name, t);
+                }
+                return;
+            }
+        }
+        self.forget(lhs);
+    }
+
+    fn forget(&mut self, target: Node) {
+        for n in crate::locals::julia_targets(target) {
+            let name = self.text(n).to_string();
+            let at = self
+                .frames
+                .iter()
+                .rposition(|f| f.types.contains_key(&name))
+                .or(self.frames.len().checked_sub(1));
+            if let Some(i) = at {
+                self.frames[i].types.insert(name, String::new());
+            }
+        }
+    }
+
+    fn operator<'n>(&'n self, n: Node<'n>) -> Option<&'n str> {
+        let mut c = n.walk();
+        let op = (n.kind() == "binary_expression")
+            .then(|| n.named_children(&mut c).find(|k| k.kind() == "operator"))
+            .flatten()?;
+        Some(op.utf8_text(self.source).unwrap_or(""))
+    }
+
+    /// `x |> f`, `xs .|> f` and `f ∘ g` call the functions they name, as
+    /// does `a ⊕ b` the tree's `⊕`.
+    fn record_applied(&mut self, node: Node) {
+        let Some(op) = self.operator(node).map(str::to_string) else {
+            return;
+        };
+        let operands: Vec<Node> = match op.as_str() {
+            "|>" | ".|>" => node.named_child(2).into_iter().collect(),
+            "∘" => node
+                .named_child(0)
+                .into_iter()
+                .chain(node.named_child(2))
+                .collect(),
+            _ => {
+                if !op.is_ascii()
+                    && op.chars().count() == 1
+                    && !BASE_OPERATORS.contains(&op)
+                {
+                    self.scopes.deferred.push(RefRecord {
+                        name: op,
+                        site_line: (node.start_position().row as u32) + 1,
+                        site_byte: node.start_byte() as u32,
+                        ..Default::default()
+                    });
+                }
+                return;
+            }
+        };
+        // What is composed takes what the caller passes: any number.
+        let args = if op == "∘" { None } else { Some(1) };
+        for f in operands {
+            self.record_named_call(f, args);
+        }
+    }
+
+    /// `invoke(f, Tuple{T}, x)` and `Base.invokelatest(f, x)` call `f`.
+    fn record_invoke(&mut self, node: Node) {
+        let callee = node.named_child(0).map_or("", |f| self.text(f));
+        if !matches!(
+            callee,
+            "invoke" | "Core.invoke" | "invokelatest" | "Base.invokelatest"
+        ) {
+            return;
+        }
+        if let Some(f) = node
+            .named_child(1)
+            .filter(|a| a.kind() == "argument_list")
+            .and_then(|a| a.named_child(0))
+        {
+            self.record_named_call(f, None);
+        }
+    }
+
+    /// A call of the function the node `f` names, with `args` arguments.
+    fn record_named_call(&mut self, f: Node, args: Option<u32>) {
+        let Some(name) = self.value_name(f) else {
+            return;
+        };
+        let site_byte = f.start_byte() as u32;
+        let (callee_type, depth) = match self.variable(&name) {
+            Some((t, depth)) => (t, Some(depth)),
+            None => (String::new(), None),
+        };
+        if let Some(depth) = depth {
+            self.guesses.push(Guess {
+                call: self.scopes.calls.len(),
+                arg: None,
+                name: name.clone(),
+                depth,
+            });
+        }
+        self.scopes.calls.push(cgg_core::JuliaCall {
+            site_byte,
+            computed: false,
+            args: args.unwrap_or(0),
+            open: args.is_none(),
+            braces: false,
+            types: Vec::new(),
+            callee_type,
+        });
+        self.facts.references.push(RefRecord {
+            name,
+            site_line: (f.start_position().row as u32) + 1,
+            site_byte,
+            ..Default::default()
+        });
+    }
+
+    /// What a definition's head (the callee of its signature) names: `f`,
+    /// `M.f`, `Base.:(==)`, `+`, `T{X}`, `(m::T)`, `(f)`.
+    fn head(&self, call: Node) -> Option<Head> {
+        let n = call.named_child(0)?;
+        let named = |name: &str| {
+            (!name.is_empty()).then(|| Head {
+                name: name.to_string(),
+                braces: false,
+                called_type: String::new(),
+            })
+        };
+        match n.kind() {
+            "identifier" | "operator" => named(self.text(n)),
+            "field_expression" if is_dotted_name(n) => named(self.text(n)),
+            "field_expression" => {
+                let of = n.named_child(0).filter(|v| is_dotted_name(*v))?;
+                let mut q = n.named_child(1)?;
+                if q.kind() != "quote_expression" {
+                    return None;
+                }
+                while matches!(q.kind(), "quote_expression" | "parenthesized_expression")
+                {
+                    q = q.named_child(0)?;
+                }
+                matches!(q.kind(), "operator" | "identifier")
+                    .then(|| named(&format!("{}.{}", self.text(of), self.text(q))))
+                    .flatten()
+            }
+            "parametrized_type_expression" => {
+                let of = n.named_child(0).filter(|v| is_dotted_name(*v))?;
+                let mut head = named(self.text(of))?;
+                head.braces = true;
+                Some(head)
+            }
+            "parenthesized_expression" => {
+                let inner = n.named_child(0)?;
+                let written = match inner.kind() {
+                    "identifier" | "operator" => return named(self.text(inner)),
+                    // `function (@main)(args)`.
+                    "macrocall_expression" if self.text(inner) == "@main" => {
+                        return named("main");
+                    }
+                    "typed_expression" => inner.named_child(1)?,
+                    "unary_typed_expression" => inner.named_child(0)?,
+                    _ => return None,
+                };
+                // `(::typeof(f))(x)` is a method of `f`.
+                if let Some(f) = self
+                    .text(written)
+                    .strip_prefix("typeof(")
+                    .and_then(|t| t.strip_suffix(')'))
+                {
+                    return named(f);
+                }
+                let t = base_name(self.text(written));
+                let mut head = named(&format!("(::{t})")).filter(|_| !t.is_empty())?;
+                head.called_type = t.to_string();
+                Some(head)
+            }
+            _ => None,
+        }
+    }
+
+    /// Records a method and what it takes. `sig` is its signature, down to
+    /// the call `f(x::T)` in it.
+    fn record_method(&mut self, node: Node, sig: Node, head: Head) {
+        self.record_def(node, &head.name, DefVariant::FreeFunction);
+        let mut method = cgg_core::JuliaMethod {
+            start_byte: node.start_byte() as u32,
+            required: 0,
+            max: Some(0),
+            types: Vec::new(),
+            braces: head.braces,
+            called_type: head.called_type,
+        };
+        let call = if sig.kind() == "signature" {
+            sig.named_child(0)
+        } else {
+            Some(sig)
+        };
+        let list = call.map(short_form_head).and_then(|call| {
+            let mut c = call.walk();
+            call.named_children(&mut c)
+                .find(|a| a.kind() == "argument_list")
+        });
+        let bound: Vec<&str> = where_names(node).iter().map(|n| self.text(*n)).collect();
+        let mut c = node.walk();
+        let params = list.map(|l| l.children(&mut c).collect::<Vec<_>>());
+        for p in params.into_iter().flatten() {
+            let (declared, default) = match p.kind() {
+                ";" => break,
+                "line_comment" | "block_comment" => continue,
+                _ if !p.is_named() => continue,
+                "splat_expression" | "ERROR" => {
+                    method.max = None;
+                    break;
+                }
+                "named_argument" => (p.named_child(0), true),
+                _ => (Some(p), false),
+            };
+            let t = match declared.map(|d| (d, d.kind())) {
+                Some((d, "typed_expression")) => d.named_child(1),
+                Some((d, "unary_typed_expression")) => d.named_child(0),
+                _ => None,
+            }
+            .map_or("", |t| self.text(t));
+            if base_name(t) == "Vararg" {
+                method.max = None;
+                break;
+            }
+            method.required += u32::from(!default);
+            method.max = method.max.map(|m| m + 1);
+            let known = !bound.contains(&base_name(t));
+            method
+                .types
+                .push(if known { t.to_string() } else { String::new() });
+        }
+        if method.types.iter().all(String::is_empty) {
+            method.types = Vec::new();
+        }
+        self.scopes.methods.push(method);
+    }
+
+    /// `h = x -> …` and `const h = function (x) … end` outside every
+    /// function name a function.
+    fn record_named_closure(&mut self, node: Node) {
+        let global = node.parent().is_some_and(|p| {
+            let p = match p.kind() {
+                "const_statement" => p.parent(),
+                _ => Some(p),
+            };
+            p.is_some_and(|p| matches!(p.kind(), "source_file" | "module_definition"))
+        });
+        if !global || node.named_child_count() != 3 {
+            return;
+        }
+        if let (Some(lhs), Some(op), Some(rhs)) = (
+            node.named_child(0),
+            node.named_child(1),
+            node.named_child(2),
+        ) && lhs.kind() == "identifier"
+            && self.text(op) == "="
+            && is_anonymous_function(rhs)
+        {
+            let name = self.text(lhs).to_string();
+            self.record_def(node, &name, DefVariant::NamedClosure);
+        }
+    }
+
+    fn record_type(&mut self, node: Node, head: Node, name: &str) {
+        let under = self.struct_macro.take();
+        let is_abstract = node.kind() == "abstract_definition";
+        let mut fields = Some(0u32);
+        let mut inner_constructor = false;
+        let mut c = node.walk();
+        for ch in node.named_children(&mut c) {
+            let signature = match ch.kind() {
+                "type_head" | "line_comment" | "block_comment" | "string_literal" => {
+                    continue;
+                }
+                "function_definition" => ch
+                    .named_children(&mut ch.walk())
+                    .find(|s| s.kind() == "signature")
+                    .and_then(|s| s.named_child(0)),
+                "assignment" => ch.named_child(0),
+                "identifier" | "typed_expression" => {
+                    fields = fields.map(|n| n + 1);
+                    continue;
+                }
+                _ => {
+                    fields = None;
+                    continue;
+                }
+            };
+            match signature
+                .map(short_form_head)
+                .filter(|s| s.kind() == "call_expression")
+            {
+                Some(call) => {
+                    inner_constructor |= self.head(call).is_some_and(|h| h.name == name);
+                }
+                // `a::Int = 1` under `@kwdef`.
+                None => fields = fields.map(|n| n + 1),
+            }
+        }
+        if under == Some(false) {
+            // Another macro may add fields and constructors.
+            fields = None;
+        }
+        let parent = self
+            .text(head)
+            .split_once("<:")
+            .map_or("", |(_, p)| base_name(p))
+            .to_string();
+        self.scopes.types.push(cgg_core::JuliaType {
+            name: name.to_string(),
+            start_byte: node.start_byte() as u32,
+            is_abstract,
+            parent,
+            fields,
+            inner_constructor: inner_constructor && under != Some(false),
+            keywords: under == Some(true),
+        });
+    }
+}
+
+/// The type variables a definition's `where` clauses bind.
+fn where_names(node: Node) -> Vec<Node> {
+    let mut at = match node.kind() {
+        "function_definition" => node
+            .named_children(&mut node.walk())
+            .find(|c| c.kind() == "signature")
+            .and_then(|s| s.named_child(0)),
+        "assignment" => node.named_child(0),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    while let Some(n) =
+        at.filter(|n| matches!(n.kind(), "where_expression" | "typed_expression"))
+    {
+        if n.kind() == "where_expression" {
+            let mut open: Vec<Node> = n.named_children(&mut n.walk()).skip(1).collect();
+            while let Some(v) = open.pop() {
+                match v.kind() {
+                    "identifier" => out.push(v),
+                    // `{T, S}`.
+                    "curly_expression" => {
+                        open.extend(v.named_children(&mut v.walk()));
+                    }
+                    // `T <: Real`.
+                    _ => open.extend(v.named_child(0)),
+                }
+            }
+        }
+        at = n.named_child(0);
+    }
+    out
 }
 
 /// Whether a `field_expression` is a plain dotted name (`M.f`, `A.B.f`),
@@ -778,6 +1513,18 @@ pub(crate) fn short_form_head(lhs: Node) -> Node {
     }
     n
 }
+
+/// The last name of a type as written: `Dense` of `Flux.Dense{T} <: Layer`.
+pub(crate) fn base_name(written: &str) -> &str {
+    let t = written.trim();
+    let end = t
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '!' || c == '.'))
+        .unwrap_or(t.len());
+    t[..end].rsplit('.').next().unwrap_or("")
+}
+
+/// The unicode operators Base defines: a use of one is no call of the tree's.
+const BASE_OPERATORS: &str = "÷⊻⊼⊽∈∉∋∌⊆⊇⊈⊉⊊⊋∩∪≤≥≠≡≢≈≉∘√∛∜";
 
 #[cfg(test)]
 mod tests {

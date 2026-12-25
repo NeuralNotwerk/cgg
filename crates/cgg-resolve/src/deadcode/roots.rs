@@ -2431,6 +2431,53 @@ fn julia_external_generics(
             hits.push((*id, head));
         }
     }
+    // `+(a::T, b::T) = …`: run by `a + b`, which is no call site.
+    for (id, n) in &graph.callables {
+        if n.language == "julia"
+            && !n.synthetic
+            && n.simple_name.chars().all(|c| c.is_ascii_punctuation())
+        {
+            set.push(
+                graph,
+                *id,
+                RootKind::LifecycleCallback,
+                "julia:operator",
+                format!("runs where the operator `{}` is used", n.simple_name),
+                seen,
+            );
+        }
+    }
+    // `import Base: show`, then `show(io, x::T) = …`; and `(m::T)(x) = …`,
+    // which every call of a value of type `T` runs, most of them on values
+    // whose type is not written.
+    let by_place: HashMap<(cgg_core::FileId, u32), CallableId> = graph
+        .callables
+        .iter()
+        .filter(|(_, n)| n.language == "julia" && !n.synthetic)
+        .map(|(id, n)| ((n.file, n.start_byte), *id))
+        .collect();
+    for f in &jl {
+        let Some(s) = f.julia_scopes.as_deref() else {
+            continue;
+        };
+        for (at, module) in &s.extends {
+            if let Some(id) = by_place.get(&(f.file, *at)) {
+                hits.push((*id, module));
+            }
+        }
+        for m in s.methods.iter().filter(|m| !m.called_type.is_empty()) {
+            if let Some(id) = by_place.get(&(f.file, m.start_byte)) {
+                set.push(
+                    graph,
+                    *id,
+                    RootKind::LifecycleCallback,
+                    "julia:callable-value",
+                    format!("runs when a value of type `{}` is called", m.called_type),
+                    seen,
+                );
+            }
+        }
+    }
     for (id, head) in hits {
         set.push(
             graph,

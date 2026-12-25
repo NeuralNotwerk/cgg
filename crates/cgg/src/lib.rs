@@ -1227,6 +1227,20 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             cgg_lang::plugins::powershell::settle(&mut ps_facts);
         }
     }
+    // Julia: code of an `include`d file is named under the module that
+    // includes it.
+    {
+        let mut julia_facts: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && fr.lang == "julia"
+                && let Some(facts) = fr.facts.as_mut()
+            {
+                julia_facts.push(facts);
+            }
+        }
+        cgg_resolve::julia_modules::settle_names(&mut julia_facts);
+    }
     // The `dune` file above an OCaml file says which modules it sees.
     {
         let mut ocaml_facts: Vec<&mut FileFacts> = Vec::new();

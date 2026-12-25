@@ -15,14 +15,23 @@
 //! function or one an import names, then what the modules it is `using`
 //! export (`@reexport using` included). A name none of them holds is no
 //! function of the tree, unless the module `include`s or is `using`
-//! something the tree does not show. Code in no module keeps the reading by
-//! file.
+//! something the tree does not show. Code in no module reads the functions of
+//! its file and those it `include`s, and keeps the reading by file for the
+//! rest.
+//!
+//! A function's methods are told apart by what a call passes: how many
+//! arguments, and those whose type is certain ([`Shapes::takes`]). A call of
+//! a value of a type of the tree (`m::Model`, then `m(x)`) reaches the
+//! methods `(m::Model)(x) = …`.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use cgg_core::{FileFacts, ImportRecord, JuliaScopes, NsCall, ids::FileId};
+use cgg_core::{
+    FileFacts, ImportRecord, JuliaCall, JuliaMethod, JuliaScopes, JuliaType, NsCall,
+    ids::FileId,
+};
 
 /// How deep a chain of `include`s, or of imports that lead to imports, is
 /// followed.
@@ -70,7 +79,7 @@ enum Bare {
 }
 
 struct Tree<'a> {
-    facts: &'a [FileFacts],
+    facts: Vec<&'a FileFacts>,
     /// The name of every module of the tree.
     names: HashSet<&'a str>,
     /// The Julia files, by path.
@@ -92,6 +101,11 @@ fn scopes(f: &FileFacts) -> &JuliaScopes {
         includes: Vec::new(),
         exports: Vec::new(),
         reexports: Vec::new(),
+        types: Vec::new(),
+        methods: Vec::new(),
+        calls: Vec::new(),
+        deferred: Vec::new(),
+        extends: Vec::new(),
     };
     f.julia_scopes.as_deref().unwrap_or(&NONE)
 }
@@ -127,15 +141,14 @@ fn split_path(path: &str) -> (usize, Vec<&str>) {
 }
 
 impl<'a> Tree<'a> {
-    fn build(facts: &'a [FileFacts]) -> Self {
+    fn build(facts: Vec<&'a FileFacts>) -> Self {
         let files: Vec<usize> = (0..facts.len())
             .filter(|&i| facts[i].language == "julia")
             .collect();
         let mut t = Tree {
-            facts,
             names: files
                 .iter()
-                .flat_map(|&i| &scopes(&facts[i]).modules)
+                .flat_map(|&i| &scopes(facts[i]).modules)
                 .map(|m| m.name.as_str())
                 .collect(),
             by_path: files.iter().map(|&i| (normal(&facts[i].path), i)).collect(),
@@ -144,13 +157,14 @@ impl<'a> Tree<'a> {
             packages: HashMap::new(),
             places_left: files
                 .iter()
-                .map(|&i| (1 + scopes(&facts[i]).modules.len()) * MAX_PLACES_PER_REGION)
+                .map(|&i| (1 + scopes(facts[i]).modules.len()) * MAX_PLACES_PER_REGION)
                 .sum(),
             computed_exports: Cell::new(false),
+            facts,
         };
         let included: HashSet<usize> = files
             .iter()
-            .flat_map(|&i| scopes(&facts[i]).includes.iter().map(move |(p, _)| (i, p)))
+            .flat_map(|&i| scopes(t.facts[i]).includes.iter().map(move |(p, _)| (i, p)))
             .filter_map(|(i, p)| t.included_file(i, p).filter(|&to| to != i))
             .collect();
         // A file nothing includes starts a program (or a package) of its
@@ -189,9 +203,8 @@ impl<'a> Tree<'a> {
         }
         of.push(module);
         self.places_left -= 1;
-        let facts = self.facts;
         let (file, within) = region;
-        let f = &facts[file];
+        let f = self.facts[file];
         let s = scopes(f);
         let m = &mut self.modules[module];
         m.regions.push(region);
@@ -257,7 +270,6 @@ impl<'a> Tree<'a> {
 
     /// `src/Name.jl` declaring `module Name` is the package `Name`.
     fn find_packages(&mut self) {
-        let facts = self.facts;
         for (path, &i) in &self.by_path {
             let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
@@ -265,14 +277,12 @@ impl<'a> Tree<'a> {
             let Some(dir) = path.parent().filter(|d| d.ends_with("src")) else {
                 continue;
             };
-            let Some((mi, m)) =
-                scopes(&facts[i])
-                    .modules
-                    .iter()
-                    .enumerate()
-                    .find(|(mi, m)| {
-                        m.name == name && module_around(&facts[i], *mi).is_none()
-                    })
+            let f = self.facts[i];
+            let Some((mi, m)) = scopes(f)
+                .modules
+                .iter()
+                .enumerate()
+                .find(|(mi, m)| m.name == name && module_around(f, *mi).is_none())
             else {
                 continue;
             };
@@ -329,6 +339,17 @@ impl<'a> Tree<'a> {
             at = self.named(at, n, depth)?;
         }
         Some(at)
+    }
+
+    /// The dotted path of a module, empty for code in none.
+    fn path_of(&self, mut m: usize) -> String {
+        let mut names = Vec::new();
+        while let Some(p) = self.modules[m].parent {
+            names.push(self.modules[m].name);
+            m = p;
+        }
+        names.reverse();
+        names.join(".")
     }
 
     fn root(&self, mut m: usize) -> usize {
@@ -517,7 +538,7 @@ impl<'a> Tree<'a> {
         let mut added: Vec<(usize, String, Def)> = Vec::new();
         for at in 0..self.modules.len() {
             for &(file, within) in &self.modules[at].regions {
-                let f = &self.facts[file];
+                let f = self.facts[file];
                 for (di, d) in f.definitions.iter().enumerate() {
                     let Some((path, name)) = d.simple_name.rsplit_once('.') else {
                         continue;
@@ -614,6 +635,325 @@ fn agreed(mut answers: Vec<Bare>) -> Option<Bare> {
     (first != Bare::Unknown && answers.iter().all(|a| *a == first)).then_some(first)
 }
 
+/// The types a literal has: its own and those above it.
+const LITERAL_TYPES: &[(&str, &[&str])] = &[
+    ("String", &["AbstractString"]),
+    ("Int", &["Int64", "Signed", "Integer", "Real", "Number"]),
+    ("Int64", &["Int", "Signed", "Integer", "Real", "Number"]),
+    ("Float64", &["AbstractFloat", "Real", "Number"]),
+    ("Bool", &["Integer", "Real", "Number"]),
+    ("Char", &["AbstractChar"]),
+    ("Symbol", &[]),
+    ("Nothing", &[]),
+];
+
+/// Types of Julia's own that a value of a literal's type is one of only when
+/// [`LITERAL_TYPES`] says so.
+const JULIA_TYPES: &[&str] = &[
+    "String",
+    "AbstractString",
+    "Int",
+    "Int64",
+    "Signed",
+    "Unsigned",
+    "Integer",
+    "Real",
+    "Number",
+    "Float64",
+    "AbstractFloat",
+    "Bool",
+    "Char",
+    "AbstractChar",
+    "Symbol",
+    "Nothing",
+    "Function",
+    "Type",
+    "Module",
+    "Expr",
+    "Regex",
+    "IO",
+    "Tuple",
+    "NamedTuple",
+    "Dict",
+    "AbstractDict",
+    "Vector",
+    "Matrix",
+    "Array",
+    "AbstractVector",
+    "AbstractMatrix",
+    "AbstractArray",
+];
+
+/// Those of [`JULIA_TYPES`] nothing can be declared a subtype of.
+const FINAL_TYPES: &[&str] = &[
+    "String",
+    "Int",
+    "Int64",
+    "Float64",
+    "Bool",
+    "Char",
+    "Symbol",
+    "Nothing",
+    "Type",
+    "Module",
+    "Expr",
+    "Regex",
+    "Tuple",
+    "NamedTuple",
+    "Dict",
+    "Vector",
+    "Matrix",
+    "Array",
+];
+
+/// The last name of a type as written: `Dense` of `Flux.Dense{T}`.
+fn base(written: &str) -> &str {
+    let t = written.split('{').next().unwrap_or(written).trim();
+    t.rsplit('.').next().unwrap_or(t)
+}
+
+/// What the methods of the tree take, and its types.
+struct Shapes<'a> {
+    methods: HashMap<(usize, u32), &'a JuliaMethod>,
+    starts: Vec<&'a FileFacts>,
+    types: HashMap<&'a str, Vec<&'a JuliaType>>,
+    /// The methods `(m::T)(x) = …`, by `T`.
+    callable: HashMap<&'a str, Vec<Def>>,
+}
+
+impl<'a> Shapes<'a> {
+    fn build(facts: &[&'a FileFacts]) -> Self {
+        let mut s = Shapes {
+            methods: HashMap::new(),
+            starts: facts.to_vec(),
+            types: HashMap::new(),
+            callable: HashMap::new(),
+        };
+        for (fi, f) in facts.iter().enumerate() {
+            let scopes = scopes(f);
+            for t in &scopes.types {
+                s.types.entry(&t.name).or_default().push(t);
+            }
+            for m in &scopes.methods {
+                s.methods.insert((fi, m.start_byte), m);
+            }
+            if scopes.methods.iter().any(|m| !m.called_type.is_empty()) {
+                for (di, d) in f.definitions.iter().enumerate() {
+                    if let Some(m) = s.methods.get(&(fi, d.start_byte))
+                        && !m.called_type.is_empty()
+                    {
+                        s.callable.entry(&m.called_type).or_default().push((fi, di));
+                    }
+                }
+            }
+        }
+        s
+    }
+
+    /// The one type of the tree of a name.
+    fn only(&self, name: &str) -> Option<&'a JuliaType> {
+        match self.types.get(name)?.as_slice() {
+            [one] => Some(one),
+            _ => None,
+        }
+    }
+
+    /// Whether every type of the tree of a name is a `struct`, which has no
+    /// subtypes.
+    fn concrete(&self, name: &str) -> bool {
+        self.types
+            .get(name)
+            .is_some_and(|all| all.iter().all(|t| !t.is_abstract))
+    }
+
+    /// Whether a method can take a call: `false` only when its count of
+    /// arguments or a type that is certain rules it out. A call whose types
+    /// are not known may be to any method that takes its count.
+    fn takes(&self, (file, di): Def, call: &JuliaCall) -> bool {
+        let at = self.starts[file].definitions[di].start_byte;
+        let Some(m) = self.methods.get(&(file, at)) else {
+            return true;
+        };
+        m.braces == call.braces
+            && m.max.is_none_or(|max| call.args <= max)
+            && (call.open || call.args >= m.required)
+            && call
+                .types
+                .iter()
+                .zip(&m.types)
+                .all(|(arg, param)| self.fits(arg, param))
+    }
+
+    /// Whether a value of type `arg` may be one of the declared type
+    /// `param`; either is empty when not known.
+    fn fits(&self, arg: &str, param: &str) -> bool {
+        let (a, p) = (base(arg), base(param));
+        if a.is_empty() || p.is_empty() || p == "Any" {
+            return true;
+        }
+        if a == p {
+            // `Val{401}` and `Val{404}`.
+            let literal = |t: &str| {
+                let inside = t.split_once('{')?.1.strip_suffix('}')?.trim().to_string();
+                inside
+                    .starts_with(|c: char| c.is_ascii_digit() || c == ':')
+                    .then_some(inside)
+            };
+            return a != "Val"
+                || match (literal(arg), literal(param)) {
+                    (Some(x), Some(y)) => x == y,
+                    _ => true,
+                };
+        }
+        let ours = |t: &str| self.types.contains_key(t);
+        if self.concrete(a) {
+            if self.concrete(p) {
+                return false;
+            }
+            if !ours(p) {
+                return !FINAL_TYPES.contains(&p);
+            }
+            // An abstract type of the tree: one of those above `a`.
+            let mut t = self.only(a);
+            for _ in 0..MAX_DEPTH {
+                let Some(of) = t else { return true };
+                if of.parent == p {
+                    return true;
+                }
+                if of.parent.is_empty() || of.parent == "Any" {
+                    return false;
+                }
+                t = self.only(&of.parent);
+            }
+            return true;
+        }
+        if ours(a) {
+            return true;
+        }
+        let Some((_, above)) = LITERAL_TYPES.iter().find(|(t, _)| *t == a) else {
+            return true;
+        };
+        !(ours(p) || JULIA_TYPES.contains(&p) && !above.contains(&p))
+    }
+
+    /// Whether the constructor Julia writes for the type `name` may take a
+    /// call: one argument per field, unless the type declares its own.
+    fn default_constructor(&self, name: &str, call: Option<&JuliaCall>) -> bool {
+        let (Some(t), Some(c)) = (self.only(name), call) else {
+            return true;
+        };
+        if t.is_abstract || t.inner_constructor {
+            return t.keywords && c.args == 0;
+        }
+        t.fields
+            .is_none_or(|n| c.args == n || c.open && c.args <= n)
+            || t.keywords && c.args == 0
+    }
+
+    /// The methods a call of a value of a type of the tree reaches, and
+    /// whether that is in doubt: a value declared by an abstract type may
+    /// have more of them.
+    fn called(&self, call: &JuliaCall) -> (Vec<Def>, bool) {
+        let mut out = Vec::new();
+        let first = self.only(base(&call.callee_type));
+        let mut t = first;
+        for _ in 0..MAX_DEPTH {
+            let Some(of) = t else { break };
+            out.extend(
+                self.callable
+                    .get(of.name.as_str())
+                    .into_iter()
+                    .flatten()
+                    .filter(|d| self.takes(**d, call)),
+            );
+            t = self.only(&of.parent);
+        }
+        out.sort_unstable();
+        out.dedup();
+        (out, first.is_some_and(|t| t.is_abstract))
+    }
+}
+
+/// Names what an `include`d file holds under the module that includes it,
+/// makes the uses of the tree's own macros and operators references, and
+/// marks the methods added to functions of modules outside the tree. Before
+/// the graph takes the names.
+pub fn settle_names(facts: &mut [&mut FileFacts]) {
+    if !facts.iter().any(|f| f.julia_scopes.is_some()) {
+        return;
+    }
+    let mut prefixes: Vec<(usize, String)> = Vec::new();
+    let mut extends: Vec<(usize, u32, String)> = Vec::new();
+    let mut own: HashSet<String> = HashSet::new();
+    {
+        let tree = Tree::build(facts.iter().map(|f| &**f).collect());
+        for (i, f) in tree.facts.iter().enumerate() {
+            let places = tree.of_region.get(&(i, None));
+            let mut paths = places.into_iter().flatten().map(|m| tree.path_of(*m));
+            if let Some(path) = paths.next()
+                && !path.is_empty()
+                && paths.all(|p| p == path)
+            {
+                prefixes.push((i, path));
+            }
+            own.extend(
+                f.definitions
+                    .iter()
+                    .map(|d| d.simple_name.as_str())
+                    .filter(|n| n.starts_with('@') || !n.is_ascii())
+                    .map(str::to_string),
+            );
+        }
+        for (at, m) in tree.modules.iter().enumerate() {
+            for i in &m.imports {
+                if !matches!(i.kind.as_str(), "import" | "import-name") {
+                    continue;
+                }
+                let Some(defs) = m.functions.get(i.alias.as_str()) else {
+                    continue;
+                };
+                let Some((path, _)) = i.path.rsplit_once('.') else {
+                    continue;
+                };
+                if path.is_empty() || path.starts_with('.') || tree.unclear(at, i) {
+                    continue;
+                }
+                if tree.imported_from(at, path, 0).is_none() {
+                    for &(file, di) in defs {
+                        let start = tree.facts[file].definitions[di].start_byte;
+                        extends.push((file, start, path.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    extends.sort_unstable();
+    extends.dedup();
+    for (file, at, module) in extends {
+        if let Some(s) = facts[file].julia_scopes.as_deref_mut() {
+            s.extends.push((at, module));
+        }
+    }
+    for (file, path) in prefixes {
+        for d in &mut facts[file].definitions {
+            d.qualified_name = format!("{path}.{}", d.qualified_name);
+        }
+    }
+    for f in facts.iter_mut() {
+        let Some(s) = f.julia_scopes.as_deref_mut() else {
+            continue;
+        };
+        let used = std::mem::take(&mut s.deferred);
+        f.references.extend(used.into_iter().filter(|r| {
+            let name = match r.name.rfind('@') {
+                Some(at) => &r.name[at..],
+                None => r.name.as_str(),
+            };
+            own.contains(name)
+        }));
+    }
+}
+
 /// Settles the calls written through a module path, and the bare calls in a
 /// module's code, in every Julia file.
 pub fn settle(facts: &mut [FileFacts]) {
@@ -638,16 +978,43 @@ pub fn settle(facts: &mut [FileFacts]) {
             .map(|d| d.simple_name.as_str())
             .collect();
         let builtin = cgg_core::stdlib::stdlib_names("julia");
-        let tree = Tree::build(facts);
+        let tree = Tree::build(facts.iter().collect());
+        let shapes = Shapes::build(&tree.facts);
         let mut known: HashMap<(usize, &str), Bare> = HashMap::new();
         for (fi, f) in julia() {
             let locals = crate::scope::FileLocals::build(f);
+            let calls: HashMap<(u32, bool), &JuliaCall> = scopes(f)
+                .calls
+                .iter()
+                .map(|c| ((c.site_byte, c.computed), c))
+                .collect();
+            let start = |&(file, di): &Def| {
+                (facts[file].file, facts[file].definitions[di].start_byte)
+            };
             for (ri, r) in f.references.iter().enumerate() {
                 let plain = |s: &str| {
                     !s.is_empty()
-                        && s.chars().all(|c| c.is_alphanumeric() || "_!.".contains(c))
+                        && (s.chars().all(|c| c.is_alphanumeric() || "_!.@".contains(c))
+                            // An operator of the tree's own (`⊕`).
+                            || !s.is_ascii() && s.chars().count() == 1)
                 };
-                if !r.receiver_hint.is_empty() || !plain(&r.name) {
+                if !r.receiver_hint.is_empty() {
+                    continue;
+                }
+                let call = calls
+                    .get(&(r.site_byte, r.name.contains('(')))
+                    .copied()
+                    .filter(|_| !r.value_ref);
+                if let Some(c) = call.filter(|c| !c.callee_type.is_empty()) {
+                    let (defs, doubtful) = shapes.called(c);
+                    if !defs.is_empty() {
+                        let defs = defs.iter().map(start).collect();
+                        let qn = c.callee_type.clone();
+                        answers.push((fi, ri, NsCall { qn, defs, doubtful }));
+                        continue;
+                    }
+                }
+                if !plain(&r.name) {
                     continue;
                 }
                 let head = r.name.split('.').next().unwrap_or(&r.name);
@@ -660,18 +1027,34 @@ pub fn settle(facts: &mut [FileFacts]) {
                     if locals.binds(head, r.site_byte) {
                         continue;
                     }
-                    let found = places
+                    let mut found: Vec<Bare> = places
                         .iter()
                         .map(|&m| tree.methods(m, path, name))
                         .filter(|d| !d.is_empty())
                         .map(|d| Bare::Found(d, false))
                         .collect();
+                    // `Base.show(io, x)`: a function of a module outside the
+                    // tree, of which the file has some methods.
+                    if found.is_empty() && defined.contains(r.name.as_str()) {
+                        let added: Vec<Def> = f
+                            .definitions
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, d)| d.simple_name == r.name)
+                            .map(|(di, _)| (fi, di))
+                            .collect();
+                        if !added.is_empty() {
+                            found.push(Bare::Found(added, true));
+                        }
+                    }
                     (name, agreed(found))
                 } else {
                     let name = r.name.as_str();
-                    // Code in no module is a script's.
+                    // Code in no module is a script's: what it does not
+                    // define itself keeps the reading by file.
+                    let script =
+                        !places.iter().any(|&m| tree.modules[m].parent.is_some());
                     if !defined.contains(name)
-                        || !places.iter().any(|&m| tree.modules[m].parent.is_some())
                         || locals.binds(name, r.site_byte)
                         || local_function(f, name, r.site_byte)
                     {
@@ -686,7 +1069,11 @@ pub fn settle(facts: &mut [FileFacts]) {
                                 .clone()
                         })
                         .collect();
-                    (name, agreed(found))
+                    let answer = agreed(found);
+                    if script && !matches!(answer, Some(Bare::Found(..))) {
+                        continue;
+                    }
+                    (name, answer)
                 };
                 let (defs, doubt) = match answer {
                     Some(Bare::Found(defs, doubt)) => (defs, doubt),
@@ -701,7 +1088,8 @@ pub fn settle(facts: &mut [FileFacts]) {
                 let of_type = defs
                     .iter()
                     .any(|(file, _)| facts[*file].type_names.iter().any(|t| t == name));
-                let doubtful = doubt || of_type;
+                let written_by_julia = of_type && shapes.default_constructor(name, call);
+                let mut doubtful = doubt || written_by_julia;
                 // An outer constructor calls that one or another method,
                 // not itself.
                 let itself = |&&(file, di): &&Def| {
@@ -716,12 +1104,18 @@ pub fn settle(facts: &mut [FileFacts]) {
                 if others.is_empty() && !defs.is_empty() {
                     continue;
                 }
-                let defs: Vec<(FileId, u32)> = others
+                let mut taken: Vec<Def> = others
                     .iter()
-                    .map(|&(file, di)| {
-                        (facts[file].file, facts[file].definitions[di].start_byte)
-                    })
+                    .filter(|d| call.is_none_or(|c| shapes.takes(**d, c)))
+                    .copied()
                     .collect();
+                // No method shown takes the call: one the tree does not show
+                // does, or the reading of a signature is wrong.
+                if taken.is_empty() && !others.is_empty() && !doubtful {
+                    taken = others;
+                    doubtful = true;
+                }
+                let defs: Vec<(FileId, u32)> = taken.iter().map(start).collect();
                 let qn = match places {
                     [m, ..] if name == r.name => {
                         format!("{}.{name}", tree.modules[*m].name)
