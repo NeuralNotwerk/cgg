@@ -2460,7 +2460,8 @@ pub fn link_file_in(
         if facts.language == "fsharp" && !fsharp_rec && rref.receiver_hint.is_empty() {
             let site = rref.site_byte;
             candidates.retain(|(_, d)| {
-                !(d.start_byte <= site && site < d.end_byte)
+                let around = d.start_byte <= site && site < d.end_byte;
+                !around
                     || !fsharp_let(&d.signature_hint)
                     || fsharp_let_rec(&d.signature_hint)
             });

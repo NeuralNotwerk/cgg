@@ -205,7 +205,7 @@ fn layout_modules(root: Node, source: &[u8]) -> Layout {
             let Some((list, after)) = attrs.split_once(">]") else {
                 break;
             };
-            auto_open |= list.split(';').any(|a| is_auto_open(a));
+            auto_open |= list.split(';').any(is_auto_open);
             rest = after.trim_start();
         }
         if rest.is_empty() {

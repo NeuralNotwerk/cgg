@@ -576,7 +576,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | OCaml | open, include, `Mod.f` paths, `module X = M` aliases, `dune` libraries | — | let/let rec, modules | `.ml` `.mli` |
 | PowerShell | Import-Module (lists too), `#Requires -Modules`, dot-source (`$PSScriptRoot\x.ps1` too), using, a manifest's `RootModule`/`NestedModules` | `[Foo]$x`, `[Foo]::new()`, `New-Object Foo`, class properties, casts | Cmdlets, classes, filters; names ignore case; `Set-Alias`/`New-Alias` at script level; `Export-ModuleMember`, `.psd1` `FunctionsToExport` | `.ps1` `.psm1` `.psd1` |
 | Solidity | import "./X.sol" | `T x` locals and state variables | Contracts, libraries, modifiers; overloads narrowed by argument count | `.sol` |
-| F# | open | — | let bindings, members, type defs | `.fs` `.fsi` `.fsx` |
+| F# | `open` (scoped, last one wins, `[<AutoOpen>]`), `A.B.f` paths, `module X = A.B` abbreviations | — | let bindings (`let f = fun …` too), members of every kind of type, abstract slots; `x \|> f` is a call | `.fs` `.fsi` `.fsx` |
 | Starlark | load("//path:f.bzl", …) | — | def/call/attribute; Bazel/Buck/Pants | `.bzl` `.star` `.bazel`, `BUILD`, `BUILD.bazel`, `WORKSPACE`, `BUCK` |
 | CMake | include(), add_subdirectory() | — | function()/macro()/normal commands | `.cmake`, `CMakeLists.txt` |
 | Nix | import &lt;path&gt; | — | function-valued bindings, apply expressions | `.nix` |
@@ -2977,7 +2977,7 @@ flight.
 - **Dynamic-dispatch fan-out across remaining languages.** The declaration →
   implementation fan-out (`--dynamic-dispatch`) is wired for Rust traits,
   C++ virtual methods and member-pointer tables, class inheritance in
-  Python, Java, C#, Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP,
+  Python, Java, C#, F#, Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP,
   Ruby, Solidity, Apex and QL, Objective-C superclasses, protocols and
   categories, Go interfaces, and Clojure protocols and multimethods.
   An Objective-C protocol in a header that C or C++ reads too

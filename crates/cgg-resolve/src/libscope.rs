@@ -2706,7 +2706,9 @@ impl<'a> LibIndex<'a> {
             }
             // Its `open`s and nested modules in order, an `open` read whole
             // or relative to what is in scope where it is written.
-            let mut brings: Vec<(u32, Option<(u32, u32)>, Option<&str>, &str)> = f
+            // Where, its span, and the path an `open` writes or a module has.
+            type Brings<'a> = (u32, Option<(u32, u32)>, Option<&'a str>, &'a str);
+            let mut brings: Vec<Brings<'_>> = f
                 .imports
                 .iter()
                 .filter(|i| i.kind == "open")

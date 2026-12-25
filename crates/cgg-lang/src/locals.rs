@@ -3535,7 +3535,7 @@ fn fsharp_offside_end(
             && indent_of(l) <= own
             // Attributes of the declaration itself.
             && !src[start..from].ends_with(b">]")
-            && src[start..from].iter().any(|b| *b == b'=')
+            && src[start..from].contains(&b'=')
             && !fsharp_in_text(node, from)
         {
             let row = node.start_position().row
