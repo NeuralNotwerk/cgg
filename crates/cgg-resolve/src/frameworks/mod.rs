@@ -4885,10 +4885,15 @@ impl BaseTypeIndex {
             add_class_records(facts, language, &expand_in, &with_parts, &mut by_owner);
         }
         for f in facts {
-            if f.language != language {
+            // The C++ members of an `.mm` file are C++ nodes.
+            let members = language == "cpp" && f.language == "objc";
+            if f.language != language && !members {
                 continue;
             }
             for d in &f.definitions {
+                if d.cpp_member != members {
+                    continue;
+                }
                 let full = crate::names::split_last_segment(&d.qualified_name)
                     .map(|(o, _)| o)
                     .unwrap_or_default();

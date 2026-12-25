@@ -426,6 +426,14 @@ fn header_verdict(path: &Path, tree_files: Option<&TreeFiles>) -> DetectResult {
         };
     }
 
+    // Rule 3c: an `@interface` or `@protocol` no C reader is kept from.
+    if crate::plugins::objc::is_objc_header(&read_head(path, HEADER_SNIFF_BYTES)) {
+        return DetectResult {
+            verdict: DetectVerdict::Language("objc"),
+            detected_via: "header-content:objc".into(),
+        };
+    }
+
     DetectResult {
         verdict: DetectVerdict::Language("c"),
         detected_via: "header-heuristic:c".into(),

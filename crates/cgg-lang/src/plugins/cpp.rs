@@ -2784,6 +2784,11 @@ fn strip_template_args(qn: &str) -> String {
 /// arguments removed, so `void add(int a, int b);` and
 /// `int Calc::add(int a, int b)` name one overload.
 fn overload_key(sig: &str) -> Option<String> {
+    // An Objective-C method is its selector: nullability and the like differ
+    // between the `@interface` and the body.
+    if let Some(selector) = cgg_core::objc::selector_of(sig) {
+        return Some(selector);
+    }
     // Definitions often carry the parameter comments the header omits
     // (`BYTE drv, /* Logical drive number */ BYTE sfd`). Those comments
     // are not part of the overload.

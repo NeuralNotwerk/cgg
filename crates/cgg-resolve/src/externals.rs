@@ -642,6 +642,8 @@ fn library_of(lang: &str, module: &str, class: Class) -> String {
                     .strip_suffix(".h")
                     .or_else(|| h.strip_suffix(".hpp"))
                     .or_else(|| h.strip_suffix(".hh"))
+                    // Objective-C `@import Foundation.NSString;`.
+                    .or_else(|| h.split('.').next().filter(|_| lang == "objc"))
                     .unwrap_or(h)
                     .to_string(),
             }

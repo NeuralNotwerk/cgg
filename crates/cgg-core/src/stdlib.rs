@@ -2300,6 +2300,30 @@ pub const OBJC_METHOD_DEFINING_MACROS: &[(&str, usize)] = &[
     ("RCT_EXPORT_SYNCHRONOUS_TYPED_METHOD", 1),
 ];
 
+/// Objective-C macros written as items of an `@implementation` that declare
+/// no function (React Native's module and view-property exports). The
+/// grammar cannot read them, so the parser sees blanks.
+pub const OBJC_ITEM_MACROS: &[&str] = &[
+    "RCT_EXPORT_MODULE",
+    "RCT_EXPORT_MODULE_NO_LOAD",
+    "RCT_EXPORT_PRE_REGISTERED_MODULE",
+    "RCT_EXPORT_VIEW_PROPERTY",
+    "RCT_REMAP_VIEW_PROPERTY",
+    "RCT_EXPORT_SHADOW_PROPERTY",
+    "RCT_REMAP_SHADOW_PROPERTY",
+];
+
+/// Objective-C messages that answer with the receiver, or a new instance of
+/// its class, whatever the class.
+pub const OBJC_SAME_TYPE_SELECTORS: &[&str] = &[
+    "alloc",
+    "allocWithZone:",
+    "new",
+    "self",
+    "retain",
+    "autorelease",
+];
+
 /// Clojure forms whose first argument is a binding vector of
 /// `pattern init` pairs (`(let [x (f)] …)`): each pattern binds a local
 /// over the form, and each init is a value.

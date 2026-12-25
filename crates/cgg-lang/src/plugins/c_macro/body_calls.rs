@@ -382,7 +382,7 @@ impl Index<'_> {
 
 /// The languages whose files share one preprocessor model here.
 fn is_c_or_cpp(language: &str) -> bool {
-    matches!(language, "c" | "cpp")
+    matches!(language, "c" | "cpp" | "objc")
 }
 
 pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {

@@ -499,6 +499,11 @@ pub struct DefRecord {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub class_member: bool,
 
+    /// Objective-C++: a member of a C++ class, read by the C++ plugin. Its
+    /// node is a `cpp` one, so C++ files and headers find it.
+    #[serde(skip)]
+    pub cpp_member: bool,
+
     /// Rust: the generic parameters of the `impl` block the method is
     /// written in, with their bounds and the block's `where` clause
     /// (`B: Backend, T` for `impl<B: Backend, T> S<B, T>`), so a parameter
@@ -1823,6 +1828,10 @@ pub struct FileFacts {
     /// In-memory only.
     #[serde(skip)]
     pub kotlin: Option<Box<crate::kotlin::KtFacts>>,
+    /// Objective-C: members, methods and messages, from an `.m`/`.mm` file
+    /// or a header. In-memory only.
+    #[serde(skip)]
+    pub objc: Option<Box<crate::objc::ObjcFacts>>,
     /// `--module-scope-calls`: the synthetic `<module>` caller of the
     /// file's top-level references. Kept out of
     /// [`FileFacts::definitions`] on purpose: every reader of that list
@@ -3148,6 +3157,7 @@ impl FileFacts {
             renamed_classes: Vec::new(),
             operator_uses: Vec::new(),
             kotlin: None,
+            objc: None,
             local_functions: Default::default(),
             module_scope: None,
             attributed_containers: Vec::new(),

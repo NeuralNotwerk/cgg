@@ -206,8 +206,7 @@ pub(crate) fn objc_superclasses(f: &FileFacts) -> impl Iterator<Item = (&str, &s
 }
 
 /// `(start byte, protocol)` of every Objective-C protocol requirement `f`
-/// records: the requirement's callable has no owner in its qualified
-/// name, so its protocol is read from the view ref.
+/// records.
 pub(crate) fn objc_protocol_members(f: &FileFacts) -> impl Iterator<Item = (u32, &str)> {
     f.view_refs
         .iter()
@@ -216,64 +215,6 @@ pub(crate) fn objc_protocol_members(f: &FileFacts) -> impl Iterator<Item = (u32,
                 && v.kind == cgg_lang::plugins::objc::OBJC_PROTOCOL_MEMBER_KIND
         })
         .map(|v| (v.site_byte, v.name.as_str()))
-}
-
-/// An Objective-C method's selector with its `-`/`+` kind, read from its
-/// signature (`- (id)tableView:(id)t cellAt:(id)p` is
-/// `-tableView:cellAt:`). The plugin names a method by its first keyword,
-/// so two methods of one name may be different selectors.
-fn objc_selector(sig: &str) -> Option<String> {
-    let sig = sig.trim_start();
-    let kind = sig.chars().next().filter(|c| matches!(c, '-' | '+'))?;
-    let b = &sig.as_bytes()[1..];
-    let mut out = String::from(kind);
-    let mut depth = 0i32;
-    let mut i = 0;
-    let mut word = String::new();
-    let mut keywords = 0;
-    let mut first = String::new();
-    while i < b.len() {
-        let c = b[i] as char;
-        match c {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            '{' | ';' if depth == 0 => break,
-            ':' if depth == 0 => {
-                out.push_str(&word);
-                out.push(':');
-                keywords += 1;
-                word.clear();
-            }
-            c if depth == 0 && (c.is_alphanumeric() || c == '_') => word.push(c),
-            _ if depth == 0 => {
-                if first.is_empty() && !word.is_empty() {
-                    first = word.clone();
-                }
-                word.clear();
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    if keywords == 0 {
-        if first.is_empty() {
-            first = word;
-        }
-        if first.is_empty() {
-            return None;
-        }
-        out.push_str(&first);
-    }
-    Some(out)
-}
-
-/// Whether two Objective-C signatures may declare one selector of one kind
-/// (instance or class method); an unreadable signature may.
-pub(crate) fn same_objc_selector(a: &str, b: &str) -> bool {
-    match (objc_selector(a), objc_selector(b)) {
-        (Some(a), Some(b)) => a == b,
-        _ => true,
-    }
 }
 
 /// Languages whose plugin records every class with exactly its own bases
@@ -613,7 +554,7 @@ fn overrides_are_incompatible(
 ) -> bool {
     if language == "objc" {
         // One selector, of one kind (instance or class method).
-        return !same_objc_selector(child, parent);
+        return !cgg_core::objc::same_selector(child, parent);
     }
     if ARITY_OVERRIDE_LANGS.contains(&language) {
         // A member with no parameter list of its own (a Scala paren-less
@@ -819,19 +760,22 @@ mod tests {
 
     #[test]
     fn objc_selectors_read_from_signatures() {
-        assert_eq!(objc_selector("- (void)draw").as_deref(), Some("-draw"));
         assert_eq!(
-            objc_selector(
+            cgg_core::objc::selector_of("- (void)draw").as_deref(),
+            Some("-draw")
+        );
+        assert_eq!(
+            cgg_core::objc::selector_of(
                 "- (id)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p"
             )
             .as_deref(),
             Some("-tableView:cellForRowAtIndexPath:")
         );
         assert_eq!(
-            objc_selector("+ (instancetype)shared").as_deref(),
+            cgg_core::objc::selector_of("+ (instancetype)shared").as_deref(),
             Some("+shared")
         );
-        assert_eq!(objc_selector("void f(void)"), None);
+        assert_eq!(cgg_core::objc::selector_of("void f(void)"), None);
     }
 
     #[test]

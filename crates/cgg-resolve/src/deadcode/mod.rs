@@ -454,8 +454,11 @@ impl<'a> TraitSurfaces<'a> {
                 .same_file_named
                 .get(&(nd.file, nd.simple_name.as_str()))
         {
-            let bodies: Vec<CallableId> =
-                named.iter().copied().filter(|c| *c != nd.id).collect();
+            let bodies: Vec<CallableId> = named
+                .iter()
+                .copied()
+                .filter(|c| *c != nd.id && contracts.same_member(nd, *c))
+                .collect();
             let called_impls =
                 bodies.iter().filter(|c| self.called.contains(c)).count() as u32;
             let unresolved_sites = unresolved.sites_named(&nd.language, &nd.simple_name);
@@ -486,7 +489,8 @@ impl<'a> TraitSurfaces<'a> {
                 return None;
             }
             let owner = owner_stem(&nd.qualified_name)?;
-            let below = contracts.overrides_below(lang, owner, &nd.simple_name);
+            let mut below = contracts.overrides_below(lang, owner, &nd.simple_name);
+            below.retain(|c| contracts.same_member(nd, *c));
             if below.is_empty() {
                 return None;
             }
@@ -723,6 +727,16 @@ impl<'a> Contracts<'a> {
             }),
             None => None,
         }
+    }
+
+    /// Whether `other`, of `nd`'s name, can be `nd`'s override: Objective-C
+    /// methods are named by their first keyword, and only one of the same
+    /// selector is.
+    fn same_member(&self, nd: &CallableNode, other: CallableId) -> bool {
+        nd.language != "objc"
+            || self.graph.callables.get(&other).is_none_or(|o| {
+                cgg_core::objc::same_selector(&nd.signature_hint, &o.signature_hint)
+            })
     }
 
     /// The same-named members of the classes below `owner`, transitively
