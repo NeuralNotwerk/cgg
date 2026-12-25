@@ -506,6 +506,13 @@ pub fn settle(facts: &mut [FileFacts], fanout_cap: usize) {
                 into.entry((key, name)).or_default().extend(all);
             }
         }
+        // Every function's name, and those of the ones no object holds.
+        let defined: HashSet<&str> = facts
+            .iter()
+            .filter(|f| f.language == "r")
+            .flat_map(|f| &f.definitions)
+            .map(|d| d.simple_name.as_str())
+            .collect();
         let in_tree: HashSet<&str> = facts
             .iter()
             .filter(|f| f.language == "r")
@@ -608,7 +615,7 @@ pub fn settle(facts: &mut [FileFacts], fanout_cap: usize) {
                     }
                     if r.value_ref && got.defs.is_empty() {
                         found.push((ri, Answer::Nothing));
-                    } else if !got.defs.is_empty() || in_tree.contains(name) {
+                    } else if !got.defs.is_empty() || defined.contains(name) {
                         found.push((ri, Answer::Names(got.defs, got.doubt)));
                     }
                     continue;
