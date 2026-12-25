@@ -179,7 +179,10 @@ fn an_inherited_member_overridden_below_runs_either_body() {
         .map(String::from)
         .into();
     for (lang, files) in CASES {
-        assert_eq!(edges(files), want, "{lang}");
+        // Kotlin's `: Base()` calls a constructor, which is no `m`.
+        let mut got = edges(files);
+        got.retain(|e| e.contains(".m "));
+        assert_eq!(got, want, "{lang}");
     }
 }
 
