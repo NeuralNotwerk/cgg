@@ -69,8 +69,8 @@ impl LanguagePlugin for FsharpPlugin {
             });
         }
         for m in layout.modules {
-            if m.auto_open {
-                w.record_auto_open(m.path.clone(), m.start, m.end);
+            if m.auto_open || !m.header {
+                w.record_module(m.path.clone(), m.auto_open, (m.start, m.end));
             }
             if m.header && !m.path.is_empty() && !w.facts.packages.contains(&m.path) {
                 w.facts.packages.push(m.path);
@@ -356,15 +356,19 @@ impl<'a> FsharpWalker<'a> {
         }
     }
 
-    /// Records the module `path` as one `[<AutoOpen>]` opens with what
-    /// declares it.
-    fn record_auto_open(&mut self, path: String, start: usize, end: usize) {
+    /// Records where the module `path` is, and whether what declares it
+    /// opens it too (`[<AutoOpen>]`).
+    fn record_module(&mut self, path: String, auto_open: bool, span: (usize, usize)) {
+        let mut attributes = vec![cgg_core::FSHARP_MODULE_ATTR.to_string()];
+        if auto_open {
+            attributes.push(cgg_core::FSHARP_AUTO_OPEN_ATTR.to_string());
+        }
         self.facts
             .attributed_containers
             .push(cgg_core::AttributedContainer {
-                start_byte: start as u32,
-                end_byte: end as u32,
-                attributes: vec![cgg_core::FSHARP_AUTO_OPEN_ATTR.to_string()],
+                start_byte: span.0 as u32,
+                end_byte: span.1 as u32,
+                attributes,
                 owner: path,
             });
     }
@@ -529,23 +533,21 @@ impl<'a> FsharpWalker<'a> {
                 }
                 .map(|n| self.text(n).trim().to_string())
                 .filter(|n| !n.is_empty() && n != "global");
-                let auto_open = self.layout.is_none()
-                    && name.is_some()
-                    && super::attrs::collect(node, self.source)
-                        .iter()
-                        .any(|a| is_auto_open(a));
+                let auto_open = super::attrs::collect(node, self.source)
+                    .iter()
+                    .any(|a| is_auto_open(a));
                 match name {
                     Some(n) => {
-                        if auto_open {
+                        if self.layout.is_none()
+                            && (auto_open || node.kind() == "module_defn")
+                        {
                             let mut path = self.modules.join(".");
                             if !path.is_empty() {
                                 path.push('.');
                             }
-                            self.record_auto_open(
-                                path + &n,
-                                node.start_byte(),
-                                node.end_byte(),
-                            );
+                            path.push_str(&n);
+                            let span = (node.start_byte(), node.end_byte());
+                            self.record_module(path, auto_open, span);
                         }
                         if node.kind() != "module_defn"
                             && !self.facts.packages.contains(&n)

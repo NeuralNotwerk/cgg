@@ -299,9 +299,10 @@ struct FsNamed {
 #[derive(Debug, PartialEq, Eq)]
 struct FsScope {
     path: String,
-    /// The `open` that brings it; `None` for the file's own.
+    /// Where the `open` or nested `module` that brings it is; `None` for
+    /// the file's own namespaces and modules.
     opened: Option<u32>,
-    /// The span the `open` is in effect in (`None`: the rest of the file).
+    /// The span it is in effect in (`None`: the rest of the file).
     scope: Option<(u32, u32)>,
 }
 
@@ -313,6 +314,23 @@ impl FsScope {
             scope: None,
         }
     }
+
+    /// Whether its names are in scope at byte `site`.
+    fn at(&self, site: u32) -> bool {
+        self.opened.is_none_or(|at| at <= site)
+            && self.scope.is_none_or(|(s, e)| s <= site && site < e)
+    }
+}
+
+/// The F# modules `f` records with their spans.
+fn fs_module_containers(
+    f: &FileFacts,
+) -> impl Iterator<Item = &cgg_core::AttributedContainer> {
+    f.attributed_containers.iter().filter(|c| {
+        c.attributes
+            .iter()
+            .any(|a| a == cgg_core::FSHARP_MODULE_ATTR)
+    })
 }
 
 /// Adds an F# module path and every path around it.
@@ -2594,17 +2612,19 @@ impl<'a> LibIndex<'a> {
             for p in &f.packages {
                 add_module_path(&mut self.fs_modules, p);
             }
-            for c in &f.attributed_containers {
-                if c.attributes
+            for c in fs_module_containers(f) {
+                add_module_path(&mut self.fs_modules, &c.owner);
+                if !c
+                    .attributes
                     .iter()
                     .any(|a| a == cgg_core::FSHARP_AUTO_OPEN_ATTR)
                 {
-                    add_module_path(&mut self.fs_modules, &c.owner);
-                    let parent = c.owner.rsplit_once('.').map_or("", |(p, _)| p);
-                    let held = auto.entry(parent).or_default();
-                    if !held.contains(&c.owner.as_str()) {
-                        held.push(&c.owner);
-                    }
+                    continue;
+                }
+                let parent = c.owner.rsplit_once('.').map_or("", |(p, _)| p);
+                let held = auto.entry(parent).or_default();
+                if !held.contains(&c.owner.as_str()) {
+                    held.push(&c.owner);
                 }
             }
         }
@@ -2646,26 +2666,45 @@ impl<'a> LibIndex<'a> {
                     i.path.trim().to_string(),
                 );
             }
-            // Its `open`s in order, each read whole or relative to what is
-            // in scope before it.
-            for i in f.imports.iter().filter(|i| i.kind == "open") {
-                let written = i.path.trim().trim_start_matches("global.");
-                if written.is_empty() {
-                    continue;
-                }
-                let written = self.fs_expand_abbrev(f.file, written);
-                let mut found: Vec<String> = ctx
-                    .iter()
-                    .map(|c| format!("{}.{written}", c.path))
-                    .filter(|p| self.fs_modules.contains(p))
-                    .collect();
-                if self.fs_modules.contains(written.as_ref()) || found.is_empty() {
-                    found.push(written.into_owned());
+            // Its `open`s and nested modules in order, an `open` read whole
+            // or relative to what is in scope where it is written.
+            let mut brings: Vec<(u32, Option<(u32, u32)>, Option<&str>, &str)> = f
+                .imports
+                .iter()
+                .filter(|i| i.kind == "open")
+                .map(|i| {
+                    let written = i.path.trim().trim_start_matches("global.");
+                    (i.site_byte, i.scope, Some(written), "")
+                })
+                .chain(fs_module_containers(f).map(|c| {
+                    let span = (c.start_byte, c.end_byte);
+                    (c.start_byte, Some(span), None, c.owner.as_str())
+                }))
+                .collect();
+            brings.sort_by_key(|b| b.0);
+            for (at, scope, open, module) in brings {
+                let mut found: Vec<String> = Vec::new();
+                match open {
+                    Some("") => continue,
+                    None => found.push(module.to_string()),
+                    Some(written) => {
+                        let written = self.fs_expand_abbrev(f.file, written);
+                        found.extend(
+                            ctx.iter()
+                                .filter(|c| c.at(at))
+                                .map(|c| format!("{}.{written}", c.path))
+                                .filter(|p| self.fs_modules.contains(p)),
+                        );
+                        if self.fs_modules.contains(written.as_ref()) || found.is_empty()
+                        {
+                            found.push(written.into_owned());
+                        }
+                    }
                 }
                 for path in found.iter().flat_map(|p| with_auto(p)) {
                     let scope = FsScope {
-                        opened: Some(i.site_byte),
-                        scope: i.scope,
+                        opened: Some(at),
+                        scope,
                         path,
                     };
                     if !ctx.contains(&scope) {
@@ -2704,10 +2743,7 @@ impl<'a> LibIndex<'a> {
             .into_iter()
             .flatten()
             .rev()
-            .filter(move |c| {
-                c.opened.is_none_or(|at| at <= site)
-                    && c.scope.is_none_or(|(s, e)| s <= site && site < e)
-            })
+            .filter(move |c| c.at(site))
     }
 
     /// F# `Mod.f` / `A.B.f` (WS34): the function `f` the module path names
