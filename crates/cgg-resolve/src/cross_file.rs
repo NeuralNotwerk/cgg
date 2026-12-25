@@ -11712,11 +11712,12 @@ fn with_ancestors(
 ///   Scala the same (WS14), with an object's members also reached through
 ///   `import a.Owner._` / `import a.Owner.m` (its qualified names carry
 ///   no package, so the owner is matched by its name).
+///   Groovy the same outside closures, whose delegate may be any object
+///   (the Gradle DSL), and a script's functions stay in its file.
 /// * Unchanged where the bare-name scope depends on types cgg does not
 ///   have: Kotlin (a lambda with receiver, `apply {}`/`with(x) {}`),
-///   Groovy (closure delegates — the Gradle DSL, Spock), C++
-///   (argument-dependent lookup; namespace
-///   functions are recorded like members); and Swift, Objective-C,
+///   C++ (argument-dependent lookup; namespace functions are recorded
+///   like members); and Swift, Objective-C,
 ///   whose plugins record no base types, so an inherited member cannot be
 ///   told from an unrelated one.
 /// * Dart, Ruby (WS8): a bare name reaches library-level / top-level
@@ -11846,11 +11847,13 @@ fn bare_call_reaches(
         "groovy" if r.loose_self => true,
         // A script's functions are methods of the script's own class: no
         // other file names them bare, and they name no other class's.
+        // (A constructor is one that a reference `T::new` names.)
         "groovy"
-            if !member
-                || caller
-                    .and_then(|c| graph.callables.get(&c))
-                    .is_some_and(|c| c.kind == CallableKind::Function) =>
+            if c.kind != CallableKind::Constructor
+                && (!member
+                    || caller
+                        .and_then(|c| graph.callables.get(&c))
+                        .is_some_and(|c| c.kind == CallableKind::Function)) =>
         {
             statically_imported()
         }
