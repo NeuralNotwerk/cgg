@@ -316,7 +316,7 @@ impl<'a> Tree<'a> {
     ///
     /// The flag is whether the file is in its place: the caller is below the
     /// directory the name is read from, or other modules are read from there.
-    /// `require("brotli")` is more likely a library than `plugins/brotli.lua`.
+    /// `require("zip")` is more likely a library than `plugins/zip.lua`.
     fn module(&self, from: usize, name: &str) -> Result<(usize, bool), bool> {
         let mut copies = self.copies(name);
         if copies.is_empty() {
