@@ -9585,9 +9585,9 @@ impl KotlinExtensions {
 }
 
 /// Whether the Groovy method of the signature `sig` can be called as a
-/// member of a value of type `ty` with `arity` arguments: a `static` one
-/// whose first parameter, the value, is declared a `ty`.
-fn groovy_extends(sig: &str, ty: &str, arity: Option<u32>) -> bool {
+/// member of a `String` with `arity` arguments: a `static` one whose first
+/// parameter, the value, is declared a `String` or a `CharSequence`.
+fn groovy_extends_string(sig: &str, arity: Option<u32>) -> bool {
     let Some((head, params)) = sig.split_once('(') else {
         return false;
     };
@@ -9600,7 +9600,7 @@ fn groovy_extends(sig: &str, ty: &str, arity: Option<u32>) -> bool {
     };
     let declared = declared.split('<').next().unwrap_or(declared);
     let declared = declared.rsplit([' ', '.']).next().unwrap_or(declared);
-    (declared == ty || ty == "String" && declared == "CharSequence")
+    matches!(declared, "String" | "CharSequence")
         && arity.is_none_or(|n| !crate::type_hints::rejects_arity(sig, n + 1))
 }
 
@@ -11744,10 +11744,24 @@ fn bare_call_reaches(
                     .and_then(|c| graph.callables.get(&c))
                     .is_some_and(|c| c.kind == CallableKind::Function) =>
         {
+            // A file whose class the grammar lost names its members under
+            // the package alone.
             statically_imported()
+                || direct_imports.get(&r.name).is_some_and(|v| {
+                    v.iter().any(|path| {
+                        path.rsplit_once('.')
+                            .and_then(|(class, name)| {
+                                let (package, _) = class.rsplit_once('.')?;
+                                c.qualified_name
+                                    .strip_prefix(package)?
+                                    .strip_prefix('.')
+                                    .map(|rest| rest == name)
+                            })
+                            .unwrap_or(false)
+                    })
+                })
         }
-        "java" | "csharp" | "scala" | "apex" | "swift" | "solidity" | "ql"
-        | "groovy" => {
+        "java" | "csharp" | "scala" | "apex" | "swift" | "solidity" | "ql" | "groovy" => {
             // Scala records every `def` as a function; a member is one
             // with an owner in its qualified name (`Owner::m`).
             let member = if lang == "scala" {
@@ -17299,26 +17313,25 @@ fn try_resolve_ref(
             }
         }
 
-        // Step 4d (Groovy): `s.shout()` on a receiver of a type that does
-        // not declare it is an extension or category method: a static one
-        // whose first parameter is written with that type.
+        // Step 4d (Groovy): `s.shout()` on a `String` may be a category's
+        // or an extension class's method: a static one whose first
+        // parameter is a `String`. Only here: a method of the JDK or of
+        // Groovy itself is likelier on other types (`date.clearTime()`).
         if lang == "groovy"
             && !r.paren_less
             && !r.value_ref
-            && rh.starts_with(char::is_uppercase)
+            && rh == "String"
             && !cgg_core::stdlib::stdlib_names(lang)
                 .is_some_and(|std| std.contains(r.name.as_str()))
             && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
         {
-            let ty = crate::dispatch::type_stem(rh);
             let ext: Vec<CallableId> = cids
                 .iter()
                 .copied()
                 .filter(|c| {
-                    graph
-                        .callables
-                        .get(c)
-                        .is_some_and(|n| groovy_extends(&n.signature_hint, ty, r.arity))
+                    graph.callables.get(c).is_some_and(|n| {
+                        groovy_extends_string(&n.signature_hint, r.arity)
+                    })
                 })
                 .collect();
             if !ext.is_empty()
