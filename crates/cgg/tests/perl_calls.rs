@@ -156,6 +156,8 @@ fn everyday_forms_keep_the_rest_of_the_file() {
         "$h->{cb}(1);",
         "my $n = $x->@*; my $v = config->{port};",
         "my $q = { -and => [1] };",
+        "$h{lc $x}{lc $y} = 1;",
+        "sub p { my $f = &{ 'A::b' }($c, 1); return $f }",
         "*{\"main::x\"} = sub { 1 };",
         "sub x { 1 }",
         "if ($a =~ m\\^b/\\) { 1 }",

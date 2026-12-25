@@ -486,6 +486,14 @@ impl Rewriter<'_> {
                 self.put(at, b"$");
                 self.operator(at + 1);
             }
+            // `&{'Pkg::f'}(1)`
+            (b'&', b'{')
+                if matches!(self.byte(skip_space(self.src, at + 2)), b'\'' | b'"') =>
+            {
+                let close = matching(self.src, at + 1).unwrap_or(at);
+                self.fill(at, close + 1, b' ');
+                self.at = close + 1;
+            }
             (_, b'{' | b'$') => self.operator(at + 1),
             (_, b':') => self.operand(name_end(self.src, (at + 3).min(self.src.len()))),
             _ if is_word(next) => {
@@ -685,6 +693,13 @@ impl Rewriter<'_> {
             }
             b"catch" if self.try_feature && self.byte(next) == b'(' => {
                 self.put(at, b"if   ");
+                self.operator(end);
+            }
+            // `$h{lc $x}{$y} = 1`: the key as the variable alone.
+            b"lc" | b"uc" | b"lcfirst" | b"ucfirst"
+                if before.ends_with(b"{") && self.byte(next) == b'$' =>
+            {
+                self.fill(at, end, b' ');
                 self.operator(end);
             }
             b"for" | b"foreach" if self.byte(next) == b'(' => {
