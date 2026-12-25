@@ -5,9 +5,9 @@ Each bullet says only what is left; finished items are deleted, and their
 record is `CHANGELOG.md` and the git history. When an item ships, delete
 its bullet here and describe it in `CHANGELOG.md`.
 
-The last round (0.22.5, 2026-12-25, `integrate/0225`) worked through the
-bugs of Ruby, Objective-C and PowerShell; the ones before it took Swift, Dart
-and Scala (0.22.4), Kotlin, Rust and PHP
+The last round (0.22.6, 2026-12-25, `integrate/0226`) worked through the
+bugs of Bash, SQL and Groovy; the ones before it took Ruby, Objective-C and
+PowerShell (0.22.5), Swift, Dart and Scala (0.22.4), Kotlin, Rust and PHP
 (0.22.3), C#, Go, C and C++ (0.22.2) and Python, JavaScript/TypeScript and
 Java (0.22.1). They closed most, narrowed the rest to what is written below,
 and added the gaps they found on the way. 0.22.0 did the same for every item
@@ -65,6 +65,7 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 | 0.22.3 | Kotlin, Rust, PHP; the nested-type receiver bug in Python and TypeScript (done) |
 | 0.22.4 | Swift, Dart, Scala (done) |
 | 0.22.5 | Ruby, Objective-C, PowerShell (done) |
+| 0.22.6 | Bash, SQL, Groovy; wrong `high` edges in Kotlin (done) |
 | later | the other T3 and T4 languages, two or three at a time |
 
 A shared-code fix that also corrects another language ships with it. An
@@ -86,13 +87,18 @@ found; what is left of the C++ construction item is P1.
 - C#: C# element reads have no edge
 - C++: C++ method results have no type; C++ constructions still without an
   edge
-- Kotlin: A Kotlin property of function type hides nothing; A
-  Kotlin parameter of a built-in type can bind a nested class; Kotlin: a
-  bare call binds a member of a nested class (wrong `high`s)
+- C#: A C# delegate field, property or primary-constructor parameter hides
+  nothing (a wrong `high`)
+- Kotlin: A Kotlin built-in type name binds a top-level class of another
+  package (a wrong `high`)
 
 #### Core resolution, T3 and T4
 
-- Dart: Dart unnamed constructors without a body are not callables
+- Dart: Dart unnamed constructors without a body are not callables; A Dart
+  field of a function type hides nothing (a wrong `high`)
+- Swift: A Swift property of a function type hides nothing (a wrong `high`)
+- Groovy: A Groovy static star import reaches instance methods; A Groovy
+  `Closure` property hides nothing (wrong `high`s)
 
 #### Frameworks and test runners: false dead code and missing entries
 
@@ -930,6 +936,11 @@ Left for later releases:
 - **More Java agent SDKs.** Rows for Semantic Kernel Java
   `@DefineKernelFunction`, Spring AI `@AgentCoreInvocation`, A2A Java
   `AgentExecutor`, Solon AI `@ToolMapping`, Agents-Flex and Tools4AI `@ToolDef`.
+- **A Java `Map.Entry` parameter binds an in-tree class `Entry`**, at
+  `medium`: `void a(Map.Entry<K, V> e) { e.value(); }` with a class `e.Entry`.
+  Groovy now places a nested name by its head (`BaseLinks::place`).
+- **Java chained results are not typed**: `Svc.of().run()`, `u.fld.run()` and
+  `this.make().run()` end with no edge when another class has a `run`.
 
 ### Kotlin
 
@@ -959,25 +970,14 @@ Left for later releases:
 - **P3 Kotlin rows.** Vert.x CoroutineVerticle, Koin annotations, Kobweb,
   http4k, Javalin Kotlin DSL, Kord; the last three need registrar and lambda
   capture.
-- **A Kotlin property of function type hides nothing.** In
-  `class A(val hook: () -> Unit) { fun run() { hook() } }`, `hook()` binds a
-  top-level `fun hook()` of the file at `high`. A wrong edge, older than
-  0.22.3.
-- **A Kotlin parameter of a built-in type can bind a nested class of that
-  name.** With `class TC { inner class Iterator { fun raw() } }` in the tree,
-  `fun f(x: Iterator<Int>) { x.raw() }` in another package reaches
-  `TC.Iterator.raw` at `high` (type propagation, not `kotlin_types`). Older
-  than 0.22.3.
-- **A Kotlin base class built only by `class Mid : Base()` is reported as
-  dead** at `medium`: the superclass constructor call is not recorded.
+- **Two Kotlin superclass constructor calls are not recorded**: one of an
+  `object` inside a class body that runs nothing else (`sealed class State {
+  object Load : State() }`; the object has no callable to call from), and
+  `constructor() : super()` in a class that writes `: Base` without
+  arguments. A base built only so is still reported as dead at `medium`.
 - **Kotlin extension properties do not type a receiver in another file.**
   With `val Context.graph: Graph` imported from another package,
   `graph.inject(this)` fans out by name at `medium`.
-- **Kotlin: a bare call binds a member of a nested class, at `high`.**
-  `class Join(val a: Int) : Plan() { fun doExecute() = metrics(); class Manager
-  { fun metrics() = 2 } }` with `metrics` declared by `Plan` in another file
-  binds `Join.Manager.metrics`. The Scala fix is in `intra_file::MemberReach`
-  (a constructor's span lends no scope to a nested type's members).
 - **Kotlin's implicit `it` has no type.** `all.forEach { it.f() }` with
   `val all: List<T>` binds every in-tree `f` by name at `medium`.
 - **Kotlin smart casts do not type a receiver.** Inside
@@ -997,6 +997,14 @@ Left for later releases:
   Item.ListPreference<*> -> item.internalSet(v) }` binds nothing when two
   subclasses of the declared type have the member
   (`candidates-in-other-files`; app-mihon-android, `PreferenceItem.kt`).
+- **A by-name guess for a Kotlin value whose type is not read can still be a
+  nested class's member**, at `medium`: `(x as Iterator<Int>).raw()`,
+  `map.forEach { e -> e.raw() }`, and `raw()` in `fun Iterator<Int>.ext()`
+  reach `raw` of an in-tree `T.Iterator` or `T.Entry`.
+- **A Kotlin built-in type name binds a top-level class of another package.**
+  `package q; class Result { fun ok() {} }` and, in `package r` without an
+  import, `fun k(r: Result<Int>) { r.ok() }` binds `q.Result.ok` at `high`.
+  Nested classes are handled since 0.22.6.
 
 ### C\#
 
@@ -1050,6 +1058,10 @@ Left for later releases:
   `FileFacts::generic_types` already says which types have parameters.
 - **C# element reads have no edge.** `Foo[] xs; xs[0].Run()` reaches nothing.
   Not a regression of the array fix.
+- **A C# delegate field, property or primary-constructor parameter hides
+  nothing.** `class O { static void Hook() {} class A { Action Hook; void
+  Run() { Hook(); } } }` binds `O.Hook` at `high`; so do `Func<int> Go { get;
+  }` and `class B(Action Hook)`.
 
 ### Go
 
@@ -1337,6 +1349,9 @@ Left for later releases:
   of another file of the module is meant (a caller with no owner keeps every
   member of the file, `intra_file::MemberReach`). Pre-existing; no such site
   was seen in the six Swift repositories read in 0.22.4.
+- **A Swift property of a function type hides nothing.** `class A { var act:
+  () -> Void = {}; func run() { act() } }` binds a top-level `func act()` of
+  the file at `high`. `hook?()` is right.
 
 ### Objective-C
 
@@ -1579,14 +1594,33 @@ Left for later releases:
   ones.
 - **P3 Groovy rows.** AST transformation `visit`, Ratpack `Handler.handle`,
   Spock `IGlobalExtension`/`IAnnotationDrivenExtension`.
-- **Groovy class records could type inherited fields.** The plugin records
-  each class's bases, but type propagation ignores them; on groovy-gradle,
-  reading them adds 2 `high` edges (both right) and drops 9 `medium` ones
-  (not judged). Remove the `groovy` test in `type_hints::class_base_index`
-  and judge the difference.
-- **Groovy static imports and extensions reach too far.**
-  `import static b.B.dup` opens all of `B`'s file, and an extension on
-  another type binds a typed receiver (`s.e1()` on a `String`), at `medium`.
+- **A Groovy static star import reaches instance methods.** With
+  `import static b.B.*`, a bare `inst()` binds the instance method `B.inst` at
+  `high`. Require `static` for Groovy in the star-import step.
+- **A Groovy `Closure` property hides nothing.** `class A { Closure hook; def
+  run2() { hook() } }` binds the script's `def hook()` at `high`, and a
+  static `B.hook` of the file at `medium`.
+- **A bare Groovy call binds a nested class's member at `medium`** where the
+  base in another file declares the name: `class Join extends Plan { def
+  exec() { metrics() } static class Manager { def metrics() } }`.
+- **Groovy field initializers have no caller.** `Dep d = new Dep(1)` and
+  `def cl = { d.go() }` in a class body give no edge; only `static {}` has a
+  `<clinit>`. Java, C# and Swift record `<instance-init>` and `<clinit>`.
+- **Groovy enum with constant bodies loses its name** (grammar).
+  `enum Kind { ONE { double area() { … } }, TWO … }` names its methods
+  `a.area`, not `a.Kind.area`, so `k.calc()` has no edge.
+- **Groovy chained and element types are not read**: `Svc.of().run()` where
+  `of` declares its type, `u.fld.run()`, `this.make().run()`, and the element
+  type of a typed list in `list.each { it.run() }` and `for (x in list)`.
+  The first three are missing in Java too (see below).
+- **Groovy `x.with { run() }`** does not read `x`'s type as the delegate.
+- **Geb page methods called bare in a spec** (`addItem(…)` after `to
+  EditPage`) have no edge: the spec forwards to its current page object.
+  About 15 calls in app-openboxes-grails had a right guess before 0.22.6.
+- **A method pointer or closure in a variable** (`def g = this.&work; g(1)`)
+  has no edge to `work`.
+- **A category method with an untyped first parameter** (`static shout(self)`)
+  no longer binds a `String` receiver by name.
 
 ### Dart
 
@@ -1644,6 +1678,9 @@ Left for later releases:
 - **`(await Store.open()).put()` is unresolved** where the awaited chain starts
   at a type; `final x = await Store.open(); x.put()` is typed. The cascade
   `(await Store.open())..put()` is the same.
+- **A Dart field of a function type hides nothing.** `class A { final void
+  Function() hook; void run() { hook(); } }` binds a top-level `hook` at
+  `high`, in the file or imported; a field typed by a `typedef` too.
 
 ### F\#
 
@@ -1894,6 +1931,11 @@ Left for later releases:
 - **Two PowerShell files that spell one function differently**, called from a
   third in another spelling, bind neither.
 - **PSAI / PSMCP.** Read `Register-Tool F` as a string target.
+- **What a sourced file sources is not followed.** `main.ps1` dot-sources
+  `all.ps1`, which dot-sources `b.ps1`: `main`'s call of `b`'s function has no
+  edge (the same with R `source()`). Bash follows it now
+  (`collect_shell_source`). A PowerShell `foreach` over `Get-ChildItem *.ps1`
+  dot-sourcing each file is not read either.
 
 ### Zig
 
@@ -1976,9 +2018,6 @@ Left for later releases:
 
 ### Bash
 
-- **Affix-built command names.** A Bash dynuse taking the literal affixes of a
-  string assigned to a `$var` command word and screening same-affix functions
-  (bash-acme: 435 of 471 findings are `${root}_add` hooks).
 - **argc, interactive hooks, APKBUILD, ebuild.** `# @cmd` comments as attributes
   (llm-functions); `export -f`, `PROMPT_COMMAND`, `preexec_functions+=`,
   `add-zsh-hook`, `zle -N`; ebuild `src_*`/`pkg_*` phases.
@@ -1988,8 +2027,22 @@ Left for later releases:
   bash_unit, OpenRC and ShellSpec.
 - **mcp-server-bash-sdk.** Add a Bash rule matching `tool_*` functions
   (muthuishere/mcp-server-bash-sdk).
-- **Bats `load helper`** is not read as an include, so a test's calls into
-  the helper file stay unresolved.
+- **A Bash function its includer provides.** `all.sh` sources `log.sh` and
+  `build.sh`, and `build()` calls `log`: no edge unless the name holds `_` or
+  `:`. Needs the reverse of the include closure. Few such calls in the corpus
+  (kythe `error` 3, acme.sh `info` 2).
+- **Bash wrappers in another file.** `retry 3 work` binds `work` only when the
+  same file defines `retry` and `work`.
+- **Two files sourced side by side that define one name** bind both at
+  `medium`; the last sourced wins at run time. Needs to know whether the
+  `source` is conditional.
+- **Bash function names held in a variable.** `cb=work; "$cb"` and `for t in a
+  b; do $t; done` only screen dead findings; no edge.
+- **Bash here-documents.** The grammar (0.25.1) reads no substitution in
+  backticks, and no `$(prog)` when the first one of the body comes after a
+  line of text and an indent (a usage message): no edge to `prog`.
+- **zsh files.** `.zsh` is not read, and an anonymous function `() { f }`
+  loses the function around it.
 
 ### CMake
 
@@ -2123,17 +2176,34 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
 
 - **SQL has only a trigger root rule.** Triggers are roots (`sql:trigger`);
   a tree of procedures without one still reports `no-roots-found`.
-- **SQL `CALL SYSPROC.ADMIN_CMD`.** Only the `f(…)` form sets `admin-command`
-  (`sql.rs` ~537); add a tSQLt rule (test names with spaces are reported
-  dead).
+- **tSQLt test procedures.** Add a tSQLt rule (test names with spaces are
+  reported dead).
 - **Shell callers of SQL.** `db2 -tvf f.sql`, `db2 "CALL p"`, `psql -f` and
-  `sqlcmd -i` are `--externals` sites but name neither the SQL file nor the
-  procedure they run (`db2` has no symbol, `psql`/`sqlcmd` read `SCRIPT`):
-  point them at it, or link them to it.
-- **SQL migration histories trip the fan-out cap.** A call to a function
-  redefined in more than `--fanout-cap` migrations with different signatures
-  binds nothing from a file that does not define it (`hot_rank` in a corpus
-  repo, 12 versions). Migration order would pick the version in force.
+  `sqlcmd -i` name neither the SQL file nor the procedure they run. Looked at
+  for 0.22.6: one corpus script names a literal in-tree file, and an edge
+  needs a file node as its target.
+- **MySQL `'it\'s'` and `# it's` comments.** The token grammar reads `\'` as a
+  closing quote and does not know `#` comments, so an apostrophe there hides
+  the routines after it. Fixture: `CREATE PROCEDURE a() BEGIN SELECT 'it\'s';
+  CALL b(); END; CREATE PROCEDURE b() BEGIN SELECT 1; END;` loses `b`. T-SQL
+  writes `'C:\'` as a whole string, so this needs a dialect test (backticks,
+  `DELIMITER`, `ENGINE=`) before a same-length rewrite in `parse_source`. One
+  corpus file with routines has the escape.
+- **PostgreSQL bodies in plain quotes** (`CREATE FUNCTION h(a int) … AS
+  'SELECT g(a)' LANGUAGE sql`): the calls in the string are not read. One
+  corpus file writes a body so.
+- **Nested block comments** (`/* a /* b */ it's */`, PostgreSQL and T-SQL):
+  the comment ends at the first `*/`, and an apostrophe after it hides the
+  routines that follow.
+- **Oracle packages** (`CREATE PACKAGE BODY pkg AS PROCEDURE p …`): members are
+  not callables, so `pkg.p(1)` binds nothing, and neither does a call without
+  parentheses (`other_p;`). A new dialect, so a feature.
+- **MySQL `CREATE EVENT … DO CALL p()`** has no callable, so `p` has no caller.
+- **SQL `search_path`** (`SET search_path = two` in the file or on the
+  function): a bare call with candidates in two schemas binds nothing.
+- **SQL views, column defaults, checks and generated columns** that call a
+  function have no callable; the call is a script statement, seen only with
+  `--module-scope-calls`.
 
 ### Interface languages (Protobuf, GraphQL, OpenAPI, AsyncAPI, Smithy)
 

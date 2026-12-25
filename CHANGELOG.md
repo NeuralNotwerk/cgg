@@ -8,6 +8,136 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.22.6] - 2026-12-25
+
+Bug fixes for Bash, SQL and Groovy, the sixth of the patch releases that take
+one group of languages at a time, and for wrong `high` edges in Kotlin. Bash
+follows what a script loads, SQL functions used as tables are calls, a Groovy
+bare call is read in its class, and Kotlin superclass constructor calls are
+recorded. **Default graphs change in these languages** (see Compatibility).
+
+### Fixed
+
+- **Bats: `load helper` is read as an include.** A test's calls into
+  `helper.bash` beside it bind, at `high` where the file is found, with
+  `load 'dir/helper'`, `load helper.bash`, `$BATS_TEST_DIRNAME` paths and
+  `bats_load_library name`. In pyenv 1,293 calls that had no edge gain one.
+- **Bash: a `source` in a loop reads every file.** `for f in lib/*.sh; do
+  source "$f"; done` and `for f in a b; do . "lib/$f.sh"; done` had no
+  include at all. What a sourced file sources is followed too.
+- **Bash: a function defined twice in a file.** A call of one had no edge
+  from its own file, and a `high` one to the last definition from a file that
+  sources it, though an `if`/`else` defines either. The last definition now
+  takes the call unless a condition decides, in which case each arm is bound
+  at `medium`. A function defined after a `source` replaces the sourced one,
+  and one written inside another function counts only there.
+- **Bash: functions named like a builtin** (`cd() { … }`) take the file's own
+  calls, and `"work"`, `\work` and `coproc work` call `work`.
+- **Bash: a command handed to a function that runs it.** `retry 3 work`,
+  where `retry` ends in `shift; "$@"`, calls `work`, as do `eval "work x"`
+  and, for an `export -f`ed function, `bash -c 'work {}'`. Functions of the
+  same file only.
+- **Bash dead code: names built at run time.** `"${root}_add"` puts every
+  `*_add` function under the new `built-name` screen, so those findings rank
+  below functions nothing could name.
+- **SQL: table functions are calls.** `SELECT * FROM f(x)`, `JOIN f(x)` and a
+  function in a join condition (`JOIN t ON f(t.a) = 1`) had no edge, in `.sql`
+  files and in SQL text that host code runs. A table with a hint
+  (`FROM t (NOLOCK)`) is still a table. One T-SQL corpus repository gains 193
+  true edges (+6%).
+- **SQL: names in parentheses that call nothing.** A common table expression
+  with columns (`WITH total (x) AS (SELECT …)`), an alias with columns
+  (`unnest(a) t(x, y)`), `COPY t (a, b)`, `CREATE TABLE IF NOT EXISTS t (…)`
+  and `DROP FUNCTION IF EXISTS f(int), g(int)` were `high` calls to a function
+  of the same name.
+- **SQL: a builtin's bare name is not a named schema's function.** `count(*)`
+  beside `CREATE FUNCTION app.count(…)` was a `high` call to `app.count`.
+- **SQL: `ALTER FUNCTION f(int) OWNER TO x`** (also `RENAME TO`, `SET …`)
+  defined a second `f`, which turned `high` calls into `medium` overloads.
+- **T-SQL: a routine runs to the end of its batch.** Its calls after the first
+  `IF … BEGIN … END`, after `BEGIN TRY … END TRY`, or after a
+  `CREATE TABLE #t` were lost.
+- **SQL: triggers with `REFERENCING NEW AS n`**, and functions whose
+  `RETURN SELECT … AS x` names a column, no longer take in the statements that
+  follow them.
+- **SQL: a schema makes a type's name a function's**: `app.date(x)` is a call.
+- **SQL migration histories past the fan-out cap.** A function that more than
+  `--fanout-cap` migrations redefine bound nothing. When numbers in the file or
+  directory names give the order, a call now binds the version of the last
+  migration, at `medium` (`candidates`). `down` migrations do not count, and a
+  script statement sees no later migration than its own.
+- **SQL: `CALL SYSPROC.ADMIN_CMD(…)`** sets the `admin-command` attribute.
+- **SQL called from host code without a schema** (`callproc("two")`) that only
+  finds `sales.two` is `medium` (`name-only`), no longer `high`.
+- **Groovy: a bare call is read in the scope of its class.** `file("x")` in a
+  class that inherits `file` was a `medium` guess among every class with a
+  `file`; it is now the inherited method at `high`, or `medium` inside a
+  closure, whose delegate may answer instead. A call of the class's own method
+  no longer goes missing when a class beside it has one of the same name, and
+  a method of an unrelated class is no candidate. In Gradle's
+  own source, 28,000 edges went from `medium` to `high` and 34,000 by-name
+  guesses are gone.
+- **Groovy: `import static b.B.dup` brings in `dup` alone**, not every member
+  of `B`'s file. `import static Util.f` names a class of the file's package.
+- **Groovy: an extension method binds only a receiver of its type.**
+  `static shout(String self)` still takes `s.shout()` on a `String`, at
+  `medium`; a method on another type no longer does. `Map.Entry` is no longer
+  read as an in-tree class named `Entry`.
+- **Groovy: more variables have the type they are written with**: closure and
+  lambda parameters (`{ Svc s -> s.run() }`), `for (Svc s in list)`, `catch`,
+  `try` resources, `def (Svc a, Other b) = …`, and `def c = o as Svc`.
+- **Groovy: a Jenkins shared-library step is linked.** `notify()` reaches the
+  `call` of `vars/notify.groovy` of the same library, and `echo`, `readYaml`
+  and the like no longer reach methods of test classes.
+- **Groovy: members of a `@Delegate` field and of a trait's `@SelfType`** are
+  reached as the class's own, at `medium`.
+- **Groovy: `super.m()` is `high`** in a class. It stays `medium` in a trait,
+  a closure and an anonymous class.
+- **Kotlin: a bare call no longer binds a member of a nested class.** With
+  `class Join : Plan() { fun exec() = metrics(); class Manager { fun metrics()
+  } }`, `metrics()` bound `Join.Manager.metrics` at `high`; it is now the
+  `metrics` `Plan` declares, in this file or another, or no edge.
+- **Kotlin: a property of a function type hides the functions of its name.**
+  In `class A(val hook: () -> Unit) { fun run() { hook() } }`, `hook()` no
+  longer reaches a `hook` function declared elsewhere. The type may be written
+  with `->`, named by a `typealias`, or come from a lambda. Inherited
+  properties, those an `inner` class sees and, in the class's own body,
+  constructor parameters count too.
+- **Kotlin: a value of a built-in type is no nested class of that name.**
+  `fun f(x: Iterator<Int>) { x.raw() }` reached `raw` of an `Iterator` some
+  other class nests, at `high`. `Result`, `Sequence` and `Map.Entry` are now
+  known as Kotlin's own as well. A class of the name that is in scope keeps
+  its calls, and is told apart from others of its name: 219 calls in 15
+  repositories went from `medium` to `high`.
+- **Kotlin: `class Mid : Base()` and `object : Base() { … }` call the
+  constructor of `Base`.** A base class built only that way was reported as
+  dead. Over 15 repositories this adds about 4,000 edges and, with the fixes
+  above, removes some 830 dead-code findings.
+
+### Performance
+
+PERFORMANCE_TBD
+
+### Compatibility
+
+- The default Bash graph changes: more edges and many `medium` edges
+  now `high`. A call that was bound by name to a function outside the files its
+  own file loads may lose that wrong edge.
+- Default graphs with SQL files change: more edges into table functions, and
+  fewer duplicate callables from `ALTER FUNCTION`. A T-SQL routine's
+  `end_line` can be later and a trigger's earlier. Some host-to-SQL edges move
+  from `high` to `medium`.
+- The default Groovy graph changes. By-name guesses are fewer and `high`
+  edges more: over five repositories with Groovy, about 37,500 edges are
+  dropped, nearly all `medium`, and 23,000 added. Framework calls such as Grails
+  `render(…)` and `redirect(…)`, which used to be guessed onto a method of
+  that name in another controller, now have no edge. No callable is added or
+  removed, and the dead-code findings at `high` are the same.
+- The default Kotlin graph changes: each subclass that writes its superclass
+  with arguments has an edge to that class, and by-name guesses for calls of
+  function-typed properties are gone. No callable is added or removed. An
+  `--externals` report counts a superclass from a library as a call of it.
+
 ## [0.22.5] - 2026-12-25
 
 Bug fixes for Ruby, Objective-C and PowerShell, the fifth of the patch
