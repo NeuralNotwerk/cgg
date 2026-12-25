@@ -179,7 +179,18 @@ impl<'a> PerlWalker<'a> {
         }
     }
 
+    /// `{ package P; … }`: a `package` statement holds to the end of the
+    /// block it is written in.
     fn walk(&mut self, node: Node) {
+        if node.kind() != "block" {
+            return self.walk_node(node);
+        }
+        let outer = self.scope.clone();
+        self.walk_node(node);
+        self.scope = outer;
+    }
+
+    fn walk_node(&mut self, node: Node) {
         // A statement (the grammar has no statement node: an expression
         // directly in the file or a block).
         if node

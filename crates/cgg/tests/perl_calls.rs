@@ -332,3 +332,28 @@ sub text { $_[0] =~ s/(x)/f($1)/g }
     )]);
     assert_eq!(got, set(&["code -> f high"]));
 }
+
+#[test]
+fn a_package_ends_with_the_block_it_is_written_in() {
+    let got = edges(&[(
+        "a.pl",
+        "{ package Loc; sub z { zz() } sub zz { 1 } }
+{
+  package Two;
+  sub z { zz() }
+  sub zz { 2 }
+}
+sub zz { 3 }
+sub after { zz(); Loc::zz(); }
+",
+    )]);
+    assert_eq!(
+        got,
+        set(&[
+            "Loc::z -> Loc::zz high",
+            "Two::z -> Two::zz high",
+            "after -> Loc::zz high",
+            "after -> zz high",
+        ])
+    );
+}
