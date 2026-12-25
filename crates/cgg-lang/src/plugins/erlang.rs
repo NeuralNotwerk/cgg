@@ -2,7 +2,7 @@
 
 use crate::LanguagePlugin;
 use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::path::Path;
 use tree_sitter::{Node, Tree};
 
@@ -83,6 +83,9 @@ struct MacroCall {
     name: String,
     receiver: String,
     arity: Option<u32>,
+    /// Another definition of the macro (`-ifdef(DEBUG)` … `-else`) does
+    /// not make this call.
+    conditional: bool,
 }
 
 impl<'a> ErlangWalker<'a> {
@@ -545,11 +548,26 @@ impl<'a> ErlangWalker<'a> {
                 .or_insert(module);
         }
         for (name, params, body) in defines {
-            let calls = self.calls_in(body);
-            let known = self.call_macros.entry((name, params)).or_default();
-            for call in calls {
-                if !known.contains(&call) {
-                    known.push(call);
+            let mut calls = self.calls_in(body);
+            calls.dedup();
+            match self.call_macros.entry((name, params)) {
+                Entry::Vacant(e) => {
+                    e.insert(calls);
+                }
+                Entry::Occupied(mut e) => {
+                    let same = |a: &MacroCall, b: &MacroCall| {
+                        (&a.name, a.arity) == (&b.name, b.arity)
+                    };
+                    let known = e.get_mut();
+                    for k in known.iter_mut() {
+                        k.conditional |= !calls.iter().any(|c| same(c, k));
+                    }
+                    for mut c in calls {
+                        if !known.iter().any(|k| same(k, &c)) {
+                            c.conditional = true;
+                            known.push(c);
+                        }
+                    }
                 }
             }
         }
@@ -585,6 +603,7 @@ impl<'a> ErlangWalker<'a> {
                     arity: n
                         .child_by_field_name("args")
                         .map(|a| named_items(a).len() as u32),
+                    conditional: false,
                 });
             }
             let mut c = n.walk();
@@ -609,6 +628,11 @@ impl<'a> ErlangWalker<'a> {
         };
         for c in calls {
             self.push_call(node, c.name, c.receiver, c.arity);
+            if c.conditional
+                && let Some(r) = self.facts.references.last_mut()
+            {
+                r.weak_receiver_type = true;
+            }
         }
     }
 }
@@ -1035,11 +1059,21 @@ mod tests {
                 ("step", "", Some(1)),
                 ("b:go", "b", Some(2)),
                 ("worker:start_link", "worker", None),
-                ("c:loop", "c", Some(2)),
-                ("d:h", "d", Some(0)),
-                ("e:tick", "e", Some(1)),
                 ("g:init", "g", Some(1)),
             ]
+        );
+        // `spawn`, `apply` and kin run the function they name.
+        let calls: Vec<(&str, Option<u32>)> = f
+            .references
+            .iter()
+            .filter(|r| {
+                !r.value_ref && matches!(r.receiver_hint.as_str(), "c" | "d" | "e")
+            })
+            .map(|r| (r.name.as_str(), r.arity))
+            .collect();
+        assert_eq!(
+            calls,
+            vec![("c:loop", Some(2)), ("d:h", Some(0)), ("e:tick", Some(1))]
         );
     }
 
