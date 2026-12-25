@@ -482,6 +482,10 @@ type Namespace = HashMap<String, Vec<CallableId>>;
 /// The spans of one Zig file's containers, by path.
 type ZigSpans<'a> = HashMap<&'a str, Vec<(u32, u32)>>;
 
+/// How many subclasses' subs a call to a method the base only asks for may
+/// reach.
+const PERL_DERIVED_CAP: usize = 8;
+
 /// Whole-tree index, built once per run.
 #[derive(Debug, Default)]
 pub(crate) struct LibIndex<'a> {
@@ -558,6 +562,8 @@ pub(crate) struct LibIndex<'a> {
     /// Perl: package → its bases and composed roles, in declaration
     /// order (`use parent`, `@ISA`, `extends`, `with`, …).
     perl_isa: HashMap<String, Vec<String>>,
+    /// Perl: package → the packages naming it as a base or role.
+    perl_derived: HashMap<String, Vec<String>>,
     /// Scala: every class / trait / object / anonymous class (WS14b).
     scala_types: Vec<ScalaType<'a>>,
     /// By type, [`Self::scala_bases`] and [`Self::scala_line`], each read
@@ -3041,6 +3047,7 @@ impl<'a> LibIndex<'a> {
                 .or_default()
                 .push(c.id);
         }
+        self.perl_packages.insert("main".to_string());
         for f in facts.iter().filter(|f| f.language == "perl") {
             for imp in &f.imports {
                 match imp.kind.as_str() {
@@ -3051,6 +3058,10 @@ impl<'a> LibIndex<'a> {
                         let v = self.perl_isa.entry(imp.alias.clone()).or_default();
                         if !v.contains(&imp.path) {
                             v.push(imp.path.clone());
+                            self.perl_derived
+                                .entry(imp.path.clone())
+                                .or_default()
+                                .push(imp.alias.clone());
                         }
                     }
                     _ => {}
@@ -3059,18 +3070,43 @@ impl<'a> LibIndex<'a> {
         }
     }
 
+    /// The subs named `name` of the packages derived from `pkg`: what a
+    /// role or a base class calls on its object without defining it.
+    fn perl_derived_subs(&self, pkg: &str, name: &str) -> Vec<CallableId> {
+        let mut out = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut stack = vec![pkg];
+        while let Some(p) = stack.pop() {
+            for d in self.perl_derived.get(p).into_iter().flatten() {
+                if seen.len() > 256 || !seen.insert(d) {
+                    continue;
+                }
+                match self.perl_subs.get(&(d.clone(), name.to_string())) {
+                    Some(cids) => out.extend(cids),
+                    None => stack.push(d),
+                }
+            }
+        }
+        out
+    }
+
     /// A Perl method call on the caller's invocant (`$self->m()` after
     /// `my $self = shift;`, `$self->SUPER::m()`): the sub `m` of the
     /// caller's package, else of its bases depth-first in declaration
     /// order (Perl's default method resolution). Not found, with a base
     /// outside the tree on the way: external — the method is inherited
-    /// from the dependency. `None` when nothing decides.
+    /// from the dependency; with every base in the tree, the subs its
+    /// subclasses or the classes composing the role define, never certain.
+    /// A class (`Pkg->m()`, `$x->m()` after `my $x = Pkg->new;`) is read the
+    /// same way from its own package. `None` when nothing decides.
     pub(crate) fn resolve_perl(
         &self,
         r: &RefRecord,
         caller_qn: Option<&str>,
     ) -> Option<Scoped> {
-        if !r.invocant {
+        let class = (!r.invocant && self.perl_packages.contains(&r.receiver_hint))
+            .then_some(r.receiver_hint.as_str());
+        if !r.invocant && class.is_none() {
             // `My::Util::helper()`: the sub of that package, wherever the
             // call is written (a `.t` script's top level, another
             // package's sub). A package the tree does not declare is left
@@ -3085,9 +3121,11 @@ impl<'a> LibIndex<'a> {
                 certain: cids.len() == 1,
             });
         }
-        let pkg = caller_qn
-            .and_then(|q| q.rsplit_once("::"))
-            .map_or("main", |(p, _)| p);
+        let pkg = class.unwrap_or_else(|| {
+            caller_qn
+                .and_then(|q| q.rsplit_once("::"))
+                .map_or("main", |(p, _)| p)
+        });
         let mut stack: Vec<String> = if r.receiver_hint == "SUPER" {
             self.perl_isa.get(pkg)?.iter().rev().cloned().collect()
         } else {
@@ -3095,16 +3133,23 @@ impl<'a> LibIndex<'a> {
         };
         let mut seen: HashSet<String> = HashSet::new();
         let mut outside: Option<String> = None;
+        let mut autoload: Option<Vec<CallableId>> = None;
         let mut steps = 0;
         while let Some(p) = stack.pop() {
             steps += 1;
             if steps > 64 || !seen.insert(p.clone()) {
                 continue;
             }
+            if autoload.is_none() {
+                autoload = self
+                    .perl_subs
+                    .get(&(p.clone(), "AUTOLOAD".to_string()))
+                    .cloned();
+            }
             if let Some(cids) = self.perl_subs.get(&(p.clone(), r.name.clone())) {
                 return Some(Scoped::Bound {
                     cids: cids.clone(),
-                    certain: cids.len() == 1,
+                    certain: cids.len() == 1 && !r.weak_receiver_type,
                 });
             }
             let declared = self.perl_packages.contains(&p);
@@ -3113,6 +3158,28 @@ impl<'a> LibIndex<'a> {
             }
             if let Some(bases) = self.perl_isa.get(&p) {
                 stack.extend(bases.iter().rev().cloned());
+            }
+        }
+        // Perl calls `AUTOLOAD` for a method no package of the chain has.
+        if let Some(cids) = autoload.filter(|_| {
+            outside.is_none()
+                && !matches!(r.name.as_str(), "import" | "can" | "isa" | "DOES" | "VERSION")
+        }) {
+            return Some(Scoped::Bound {
+                cids,
+                certain: false,
+            });
+        }
+        if r.weak_receiver_type {
+            return None;
+        }
+        if outside.is_none() && r.invocant && r.receiver_hint != "SUPER" {
+            let cids = self.perl_derived_subs(pkg, &r.name);
+            if !cids.is_empty() && cids.len() <= PERL_DERIVED_CAP {
+                return Some(Scoped::Bound {
+                    cids,
+                    certain: false,
+                });
             }
         }
         outside.map(Scoped::External)

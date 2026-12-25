@@ -2,6 +2,7 @@
 
 use crate::LanguagePlugin;
 use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
+use std::collections::HashMap;
 use std::path::Path;
 use tree_sitter::{Node, Tree};
 
@@ -27,6 +28,14 @@ impl LanguagePlugin for PerlPlugin {
     fn ts_language(&self) -> tree_sitter::Language {
         tree_sitter_perl::LANGUAGE.into()
     }
+    /// Forms the grammar cannot read, replaced byte for byte by ones it can
+    /// (`perl_source`). A cram test transcript is no Perl.
+    fn parse_source(&self, _path: &Path, source: &[u8]) -> Option<Vec<u8>> {
+        if crate::externals::spawn::is_cram(source) {
+            return None;
+        }
+        super::perl_source::parse_rewrite(source)
+    }
 
     fn extract(
         &self,
@@ -42,9 +51,17 @@ impl LanguagePlugin for PerlPlugin {
             source,
             facts: &mut facts,
             scope: Vec::new(),
-            invocants: Vec::new(),
+            frames: vec![Frame::default()],
+            frame: 0,
+            fields: HashMap::new(),
+            receivers: Vec::new(),
+            core_calls: Vec::new(),
+            foreign_calls: Vec::new(),
         };
         w.walk(tree.root_node());
+        w.settle_receivers();
+        w.settle_core_calls();
+        w.settle_foreign_calls();
         stamp_bases(&mut facts);
         facts
     }
@@ -55,8 +72,7 @@ impl LanguagePlugin for PerlPlugin {
 /// its class's. A statement anywhere in the file counts: `@ISA` is often
 /// set below the subs.
 fn stamp_bases(facts: &mut FileFacts) {
-    let mut bases: std::collections::HashMap<&str, Vec<String>> =
-        std::collections::HashMap::new();
+    let mut bases: HashMap<&str, Vec<String>> = HashMap::new();
     for i in facts.imports.iter().filter(|i| i.kind == "perl-isa") {
         let slot = bases.entry(i.alias.as_str()).or_default();
         if !slot.contains(&i.path) {
@@ -83,10 +99,67 @@ struct PerlWalker<'a> {
     ctx: crate::ExtractCtx<'a>,
     facts: &'a mut FileFacts,
     scope: Vec<String>,
-    /// The invocant variable of each sub being walked, innermost last
-    /// (`$self` after `my $self = shift;`); empty when it has none.
-    invocants: Vec<String>,
+    /// The file, its subs and its anonymous subs, with the variables each
+    /// binds. The first is the file.
+    frames: Vec<Frame>,
+    /// The one being walked.
+    frame: usize,
+    /// What a package's subs store in their object's fields: (package,
+    /// `$self->{db}`) → the value.
+    fields: HashMap<(String, String), Value>,
+    /// Method calls on a variable or a field: the reference, the frame and
+    /// the package it is in.
+    receivers: Vec<(usize, usize, String)>,
+    /// Bare calls of a name Perl itself defines.
+    core_calls: Vec<usize>,
+    /// Bare calls in a `sub Pkg::name`, with the package they are written
+    /// in.
+    foreign_calls: Vec<(usize, String)>,
 }
+
+/// A scope variables are bound in.
+#[derive(Default)]
+struct Frame {
+    parent: usize,
+    /// A named sub's name; empty for an anonymous sub and the file.
+    sub: String,
+    anonymous: bool,
+    vars: HashMap<String, Value>,
+}
+
+/// What every binding of a variable gives it.
+#[derive(Clone, Debug, PartialEq)]
+enum Value {
+    /// The object or class the sub was called on, or one it builds of that
+    /// class. `sure` unless only its place says so (`my $node = shift;`).
+    Invocant { sure: bool },
+    /// An object of a named class.
+    Object(String),
+    Unknown,
+}
+
+impl Value {
+    fn merge(&self, other: &Value) -> Value {
+        match (self, other) {
+            (Value::Invocant { sure: a }, Value::Invocant { sure: b }) => {
+                Value::Invocant { sure: *a && *b }
+            }
+            // `$self = $self->parent;` later in the sub.
+            (Value::Invocant { .. }, _) | (_, Value::Invocant { .. }) => {
+                Value::Invocant { sure: false }
+            }
+            (a, b) if a == b => a.clone(),
+            _ => Value::Unknown,
+        }
+    }
+}
+
+/// The names an invocant is given. Another first parameter (`my $node =
+/// shift;`) may be any argument of a plain function.
+const INVOCANT_NAMES: &[&str] = &[
+    "$self", "$class", "$this", "$proto", "$package", "$pkg", "$type", "$me",
+    "$invocant",
+];
 
 impl<'a> PerlWalker<'a> {
     fn text(&self, n: Node) -> &str {
@@ -158,15 +231,54 @@ impl<'a> PerlWalker<'a> {
                         self.record_def(node, &name, DefVariant::FreeFunction);
                     }
                 }
-                let inv = self.invocant_of(node).unwrap_or_default();
-                self.invocants.push(inv);
+                let sub = node
+                    .child_by_field_name("name")
+                    .map(|n| self.text(n).to_string())
+                    .unwrap_or_default();
+                let outer = self.enter(sub, false);
+                self.bind_parameters(node);
+                if let Some(v) = self.invocant_of(node) {
+                    let sure = INVOCANT_NAMES.contains(&v.as_str());
+                    self.frames[self.frame]
+                        .vars
+                        .insert(v, Value::Invocant { sure });
+                }
                 self.walk_children(node);
-                self.invocants.pop();
+                self.frame = outer;
                 return;
             }
+            "anonymous_function" => {
+                let outer = self.enter(String::new(), true);
+                self.bind_parameters(node);
+                self.walk_children(node);
+                self.frame = outer;
+                return;
+            }
+            "for_statement_2" => {
+                let mut c = node.walk();
+                let var = node
+                    .children(&mut c)
+                    .find(|n| n.kind() == "scalar_variable")
+                    .map(|n| self.text(n).to_string());
+                if let Some(v) = var {
+                    self.bind(v, Value::Unknown);
+                }
+            }
+            "bless" => self.bless_statement(node),
+            // `config->{x}`: the grammar was given a variable
+            // (`perl_source`).
+            "scalar_variable" => {
+                let name = self.text(node).to_string();
+                if name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                    && name != "__PACKAGE__"
+                {
+                    self.record_named_call(node, &name, false);
+                }
+            }
+            "substitution_pattern_s" => self.record_replacement(node),
             // `use parent -norequire, 'Base';` (its own node kind).
             "use_parent_statement" => {
-                self.record_bases(node);
+                self.record_listed_bases(node);
                 self.walk_children(node);
                 return;
             }
@@ -184,9 +296,11 @@ impl<'a> PerlWalker<'a> {
                 {
                     self.record_bases(rhs);
                 }
+                self.assignment(node);
                 self.walk_children(node);
                 return;
             }
+            "binary_expression" => self.assignment(node),
             // `use Foo;` parses as `use_no_statement` (the rule covers
             // `use` and `no`). Matching only `use_statement` — a kind
             // this grammar never produces — meant no Perl `use` was
@@ -200,7 +314,7 @@ impl<'a> PerlWalker<'a> {
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
                 if cgg_core::stdlib::PERL_BASE_PRAGMAS.contains(&module.as_str()) {
-                    self.record_bases(node);
+                    self.record_listed_bases(node);
                 }
                 self.walk_children(node);
                 return;
@@ -220,6 +334,10 @@ impl<'a> PerlWalker<'a> {
                     && let Some(args) = node.child_by_field_name("args")
                 {
                     self.record_bases(args);
+                }
+                if let Some(rest) = self.record_indirect_new(node) {
+                    self.walk_children(rest);
+                    return;
                 }
                 self.record_call(node);
                 self.walk_children(node);
@@ -265,8 +383,13 @@ impl<'a> PerlWalker<'a> {
                 .map(|n| self.text(n).to_string());
         }
         let body = def.child_by_field_name("body")?;
+        // Past statements that leave `@_` alone (`return unless $x;`).
         let mut bc = body.walk();
-        let first = body.named_children(&mut bc).next()?;
+        let first = body.named_children(&mut bc).take(6).find(|n| {
+            n.kind() == "binary_expression" && self.text(*n).starts_with("my")
+                || self.text(*n).contains("shift")
+                || self.text(*n).contains("splice")
+        })?;
         if first.kind() != "binary_expression" {
             return None;
         }
@@ -334,21 +457,489 @@ impl<'a> PerlWalker<'a> {
             }
         }
         found.sort_by_key(|(_, b)| *b);
-        // `use Mojo::Base 'Base'` names one base, its first argument.
         for (base, at) in found {
-            self.facts.imports.push(ImportRecord {
-                scope: None,
-                kind: "perl-isa".into(),
-                path: base,
-                alias: pkg.clone(),
-                site_line: (node.start_position().row as u32) + 1,
-                site_byte: at,
-            });
+            self.push_base(node, base, at, &pkg);
         }
     }
 
-    fn record_def(&mut self, node: Node, simple: &str, variant: DefVariant) {
-        let qn = self.qn(simple);
+    fn push_base(&mut self, node: Node, base: String, at: u32, package: &str) {
+        self.facts.imports.push(ImportRecord {
+            scope: None,
+            kind: "perl-isa".into(),
+            path: base,
+            alias: package.to_string(),
+            site_line: (node.start_position().row as u32) + 1,
+            site_byte: at,
+        });
+    }
+
+    /// The bases a `use base …` lists, read from the file: the tree holds
+    /// the first item only (`perl_source`).
+    fn record_listed_bases(&mut self, node: Node) {
+        let mut c = node.walk();
+        let Some(module) = node.child_by_field_name("package_name").or_else(|| {
+            node.children(&mut c)
+                .find(|n| matches!(self.text(*n), "parent" | "base"))
+        }) else {
+            return;
+        };
+        let package = self.package();
+        let list = self.use_list(module).to_string();
+        let names: Vec<String> = list
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')'))
+            .filter(|w| !w.starts_with('-'))
+            .map(|w| {
+                w.trim_start_matches("qw")
+                    .trim_matches(|c: char| !c.is_alphanumeric() && c != '_')
+            })
+            .filter(|w| {
+                w.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                    && w.chars()
+                        .all(|c| c.is_alphanumeric() || c == '_' || c == ':')
+            })
+            .map(str::to_string)
+            .collect();
+        // `use Mojo::Base 'Base'` names one base.
+        let one = self.text(module) == "Mojo::Base";
+        for base in names.into_iter().take(if one { 1 } else { usize::MAX }) {
+            self.push_base(node, base, module.end_byte() as u32, &package);
+        }
+    }
+
+    /// What a `use M` lists, up to its `;`.
+    fn use_list(&self, module: Node) -> &str {
+        let rest = self.source.get(module.end_byte()..).unwrap_or_default();
+        let end = rest.iter().position(|b| *b == b';').unwrap_or(rest.len());
+        std::str::from_utf8(&rest[..end]).unwrap_or("")
+    }
+
+    /// The package in force, `main` for none.
+    fn package(&self) -> String {
+        if self.scope.is_empty() {
+            "main".to_string()
+        } else {
+            self.scope.join("::")
+        }
+    }
+
+    fn enter(&mut self, sub: String, anonymous: bool) -> usize {
+        self.frames.push(Frame {
+            parent: self.frame,
+            sub,
+            anonymous,
+            vars: HashMap::new(),
+        });
+        std::mem::replace(&mut self.frame, self.frames.len() - 1)
+    }
+
+    /// The names of a signature, read from the file: an anonymous sub's is
+    /// not in the tree.
+    fn bind_parameters(&mut self, def: Node) {
+        let Some(body) = def.child_by_field_name("body") else {
+            return;
+        };
+        let head = self
+            .source
+            .get(def.start_byte()..body.start_byte())
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .unwrap_or("");
+        let names: Vec<String> = head
+            .match_indices('$')
+            .map(|(i, _)| {
+                let name: String = head[i + 1..]
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                format!("${name}")
+            })
+            .filter(|n| n.len() > 1)
+            .collect();
+        for n in names {
+            self.bind(n, Value::Unknown);
+        }
+    }
+
+    /// The frame that binds `var` where the walk is.
+    fn binding_frame(&self, from: usize, var: &str) -> Option<usize> {
+        let mut at = from;
+        loop {
+            if self.frames[at].vars.contains_key(var) {
+                return Some(at);
+            }
+            if at == 0 {
+                return None;
+            }
+            at = self.frames[at].parent;
+        }
+    }
+
+    fn value_of(&self, from: usize, var: &str) -> Option<&Value> {
+        self.binding_frame(from, var)
+            .and_then(|f| self.frames[f].vars.get(var))
+    }
+
+    /// Binds `var` in the current frame.
+    fn bind(&mut self, var: String, value: Value) {
+        merge_into(&mut self.frames[self.frame].vars, var, value);
+    }
+
+    /// `my $x = Pkg->new;`, `$self->{db} = DB->new;`: what the variable or
+    /// field holds.
+    fn assignment(&mut self, node: Node) {
+        let op = node
+            .child_by_field_name("operator")
+            .map_or("", |o| self.text(o));
+        if !matches!(op, "=" | "||=" | "//=") {
+            return;
+        }
+        let (Some(lhs), Some(rhs)) = (
+            node.child(0),
+            node.child((node.child_count() as u32).saturating_sub(1)),
+        ) else {
+            return;
+        };
+        let declared = lhs.kind() == "variable_declaration";
+        let target = if declared {
+            let mut c = lhs.walk();
+            lhs.named_children(&mut c)
+                .find(|n| matches!(n.kind(), "scalar_variable" | "array"))
+        } else {
+            Some(lhs)
+        };
+        let Some(target) = target else { return };
+        match target.kind() {
+            "scalar_variable" => {
+                let var = self.text(target).to_string();
+                let Some(value) = self.value(rhs, &var, 0) else {
+                    return;
+                };
+                let frame = if declared {
+                    self.frame
+                } else {
+                    self.binding_frame(self.frame, &var).unwrap_or(self.frame)
+                };
+                merge_into(&mut self.frames[frame].vars, var, value);
+            }
+            "array" => {
+                let mut c = target.walk();
+                let vars: Vec<String> = target
+                    .named_children(&mut c)
+                    .filter(|n| n.kind() == "scalar_variable")
+                    .map(|n| self.text(n).to_string())
+                    .collect();
+                let all = self.text(rhs).trim() == "@_";
+                for v in vars {
+                    // The invocant, bound at the sub's start.
+                    let invocant = all
+                        && matches!(
+                            self.frames[self.frame].vars.get(&v),
+                            Some(Value::Invocant { .. })
+                        );
+                    if !invocant && (declared || self.value_of(self.frame, &v).is_some())
+                    {
+                        self.bind(v, Value::Unknown);
+                    }
+                }
+            }
+            "hash_access_variable" => {
+                let field = self.text(target).to_string();
+                if self.is_invocant_field(self.frame, &field)
+                    && let Some(value) = self.value(rhs, &field, 0)
+                {
+                    let package = self.package();
+                    match self.fields.entry((package, field)) {
+                        std::collections::hash_map::Entry::Occupied(mut e) => {
+                            let merged = e.get().merge(&value);
+                            e.insert(merged);
+                        }
+                        std::collections::hash_map::Entry::Vacant(e) => {
+                            e.insert(value);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether `text` is one field of the invocant: `$self->{db}`.
+    fn is_invocant_field(&self, frame: usize, text: &str) -> bool {
+        text.split_once("->{").is_some_and(|(var, field)| {
+            field.strip_suffix('}').is_some_and(|f| {
+                !f.is_empty() && f.chars().all(|c| c.is_alphanumeric() || c == '_')
+            }) && matches!(
+                self.value_of(frame, var),
+                Some(Value::Invocant { sure: true })
+            )
+        })
+    }
+
+    /// What an assignment gives `var`; `None` when it says nothing of it
+    /// (`{}`, to be blessed later, `undef`, `ref($class) || $class`).
+    fn value(&self, rhs: Node, var: &str, depth: u8) -> Option<Value> {
+        let text = self.text(rhs).trim();
+        match rhs.kind() {
+            "hash_ref" => None,
+            "method_invocation" => {
+                let name = rhs
+                    .child_by_field_name("function_name")
+                    .map_or("", |n| self.text(n));
+                if name != "new" {
+                    return Some(Value::Unknown);
+                }
+                Some(self.class_value(self.receiver_text(rhs)))
+            }
+            "bless" => Some(rhs.child_by_field_name("class").map_or(
+                Value::Invocant { sure: true },
+                |c| match c.kind() {
+                    "binary_expression" => c
+                        .child((c.child_count() as u32).saturating_sub(1))
+                        .map_or(Value::Unknown, |c| self.class_value(self.text(c))),
+                    _ => self.class_value(self.text(c)),
+                },
+            )),
+            // `new Pkg(…)`
+            "call_expression_with_spaced_args" => Some(
+                self.indirect_class(rhs)
+                    .map_or(Value::Unknown, |(c, _)| self.class_value(&c)),
+            ),
+            // `Pkg->new || die`, `ref($class) || $class`
+            "binary_expression" if depth < 4 => {
+                let op = rhs
+                    .child_by_field_name("operator")
+                    .map_or("", |o| self.text(o));
+                let last = rhs.child((rhs.child_count() as u32).saturating_sub(1));
+                if matches!(op, "||" | "//" | "or")
+                    && last.is_some_and(|l| self.text(l) == var)
+                {
+                    return None;
+                }
+                match (op, rhs.child(0)) {
+                    ("||" | "//", Some(first)) => {
+                        let value = self.value(first, var, depth + 1);
+                        let dies = last.is_some_and(|l| {
+                            ["die", "croak", "confess", "return"]
+                                .iter()
+                                .any(|w| self.text(l).starts_with(w))
+                        });
+                        if dies {
+                            value
+                        } else {
+                            Some(Value::Unknown)
+                        }
+                    }
+                    _ => Some(Value::Unknown),
+                }
+            }
+            _ => {
+                // The invocant's own binding.
+                let taken: String =
+                    text.split_whitespace().take(3).collect::<String>();
+                let own = matches!(
+                    taken.as_str(),
+                    "shift" | "shift()" | "shift@_" | "shift(@_)" | "$_[0]"
+                ) && matches!(
+                    self.frames[self.frame].vars.get(var),
+                    Some(Value::Invocant { .. })
+                );
+                (!own && text != "undef").then_some(Value::Unknown)
+            }
+        }
+    }
+
+    /// The object a constructor called on `class` makes.
+    fn class_value(&self, class: &str) -> Value {
+        let class = class.trim();
+        let quoted = class.trim_matches(['\'', '"']);
+        match class {
+            "__PACKAGE__" => Value::Invocant { sure: true },
+            "shift" | "$_[0]" => {
+                let f = &self.frames[self.frame];
+                if f.anonymous || f.sub.is_empty() {
+                    Value::Unknown
+                } else {
+                    Value::Invocant { sure: true }
+                }
+            }
+            _ if class.starts_with('$') => match self.value_of(self.frame, class) {
+                Some(Value::Invocant { sure: true }) => Value::Invocant { sure: true },
+                _ => Value::Unknown,
+            },
+            _ if is_class_name(quoted) => Value::Object(quoted.to_string()),
+            _ => Value::Unknown,
+        }
+    }
+
+    /// `bless $self, $class;` as a statement.
+    fn bless_statement(&mut self, node: Node) {
+        let Some(object) = node.child_by_field_name("self") else {
+            return;
+        };
+        if object.kind() == "scalar_variable"
+            && let Some(value) = self.value(node, "", 0)
+        {
+            let var = self.text(object).to_string();
+            if !matches!(
+                self.value_of(self.frame, &var),
+                Some(Value::Invocant { .. })
+            ) {
+                self.frames[self.frame].vars.insert(var, value);
+            }
+        }
+    }
+
+    /// The text a method call's receiver is written as.
+    fn receiver_text(&self, call: Node) -> &str {
+        ["object_return_value", "object", "package_name", "string"]
+            .iter()
+            .find_map(|f| call.child_by_field_name(f))
+            .map_or("", |n| self.text(n))
+    }
+
+    /// `new Pkg(…)`, `new Pkg`: the class and the node its arguments are
+    /// in.
+    fn indirect_class<'t>(&self, node: Node<'t>) -> Option<(String, Node<'t>)> {
+        if node.kind() != "call_expression_with_spaced_args"
+            || self.text(node.child(0)?) != "new"
+        {
+            return None;
+        }
+        let args = node.child_by_field_name("args")?;
+        let mut c = args.walk();
+        let mut items = args.named_children(&mut c);
+        let first = items.next()?;
+        if items.next().is_some() {
+            return None;
+        }
+        let class = match first.kind() {
+            "call_expression_with_args_with_brackets" => first.child(0)?,
+            "call_expression_with_bareword" => first,
+            _ => return None,
+        };
+        let name = self.text(class);
+        is_class_name(name).then(|| {
+            (
+                name.to_string(),
+                first.child_by_field_name("args").unwrap_or(first),
+            )
+        })
+    }
+
+    /// Records `new Pkg(…)` as the `Pkg->new(…)` it is.
+    fn record_indirect_new<'t>(&mut self, node: Node<'t>) -> Option<Node<'t>> {
+        let (class, args) = self.indirect_class(node)?;
+        self.facts.references.push(RefRecord {
+            name: "new".to_string(),
+            receiver_hint: class,
+            site_line: (node.start_position().row as u32) + 1,
+            site_byte: node.start_byte() as u32,
+            ..Default::default()
+        });
+        // A bareword class has no arguments to walk.
+        Some(args)
+    }
+
+    /// The calls in the replacement of an `s/…/f($1)/e`.
+    fn record_replacement(&mut self, node: Node) {
+        let mut c = node.walk();
+        let kids: Vec<Node> = node.children(&mut c).collect();
+        let evaluated = kids.iter().any(|k| {
+            k.kind().starts_with("regex_option") && self.text(*k).contains('e')
+        });
+        let end = kids.iter().rfind(|k| k.kind() == "end_delimiter");
+        let from = kids.iter().rfind(|k| k.kind() == "separator_delimiter");
+        let (true, Some(from), Some(end)) = (evaluated, from, end) else {
+            return;
+        };
+        let (from, end) = (from.end_byte(), end.start_byte());
+        let Some(text) = self
+            .source
+            .get(from..end)
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .map(str::to_string)
+        else {
+            return;
+        };
+        let word = |c: char| c.is_alphanumeric() || c == '_' || c == ':';
+        for (open, _) in text.match_indices('(') {
+            let head = &text[..open];
+            let start = head
+                .char_indices()
+                .rev()
+                .take_while(|(_, c)| word(*c))
+                .last()
+                .map_or(open, |(i, _)| i);
+            let name = &head[start..];
+            if !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                || head[..start].ends_with(['$', '@', '%', '>', '{', '\'', '"'])
+            {
+                continue;
+            }
+            let line = node.start_position().row
+                + self.source[node.start_byte()..from + start]
+                    .iter()
+                    .filter(|b| **b == b'\n')
+                    .count();
+            let amp = head[..start].ends_with('&');
+            self.push_call(name.to_string(), amp, line as u32 + 1, (from + start) as u32);
+        }
+    }
+
+    /// Reads each `$x->m()` against what the file binds `$x` to.
+    fn settle_receivers(&mut self) {
+        for (at, frame, package) in std::mem::take(&mut self.receivers) {
+            let receiver = self.facts.references[at].receiver_hint.clone();
+            let (value, field) = match self.value_of(frame, &receiver) {
+                Some(v) => (Some(v.clone()), false),
+                None if self.is_invocant_field(frame, &receiver) => {
+                    (self.fields.get(&(package, receiver)).cloned(), true)
+                }
+                None => (None, false),
+            };
+            let r = &mut self.facts.references[at];
+            match value {
+                Some(Value::Invocant { sure }) if !field => {
+                    r.invocant = true;
+                    r.weak_receiver_type = !sure;
+                }
+                Some(Value::Object(class)) => {
+                    r.receiver_hint = class;
+                    r.typed_receiver = true;
+                    // Another file may store something else in the field.
+                    r.weak_receiver_type = field;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `open(…)`, `print …`: the built-in, whatever sub of the package has
+    /// the name, unless the file imports one.
+    fn settle_core_calls(&mut self) {
+        let calls = std::mem::take(&mut self.core_calls);
+        if calls.is_empty() {
+            return;
+        }
+        let imported: std::collections::HashSet<&str> = self
+            .facts
+            .import_lists
+            .iter()
+            .flat_map(|l| l.names.iter().map(String::as_str))
+            .collect();
+        for at in calls {
+            let r = &mut self.facts.references[at];
+            if !imported.contains(r.name.as_str()) {
+                r.receiver_hint = "CORE".to_string();
+            }
+        }
+    }
+
+    fn record_def(&mut self, node: Node, written: &str, variant: DefVariant) {
+        // `sub Pkg::name` is that package's, wherever it is written.
+        let (qn, simple) = match written.rsplit_once("::") {
+            Some((_, last)) => (written.to_string(), last),
+            None => (self.qn(written), written),
+        };
         let (sl, el) = (
             (node.start_position().row as u32) + 1,
             (node.end_position().row as u32) + 1,
@@ -423,11 +1014,7 @@ impl<'a> PerlWalker<'a> {
         // `@EXPORT`.
         if is_use
             && let Some(module) = node.child_by_field_name("package_name")
-            && let Some(names) = self
-                .source
-                .get(module.end_byte()..node.end_byte())
-                .and_then(|b| std::str::from_utf8(b).ok())
-                .and_then(perl_import_list)
+            && let Some(names) = perl_import_list(self.use_list(module))
         {
             self.facts.import_lists.push(cgg_core::ImportList {
                 path: self.text(module).to_string(),
@@ -445,6 +1032,13 @@ impl<'a> PerlWalker<'a> {
     fn record_exporter_list(&mut self, node: Node) {
         let text = self.text(node);
         let t = text.trim_start();
+        // `push @ISA, 'Base';`
+        if t.strip_prefix("push")
+            .is_some_and(|r| r.trim_start_matches([' ', '(']).starts_with("@ISA"))
+        {
+            self.record_bases(node);
+            return;
+        }
         let t = t.strip_prefix("our").map_or(t, str::trim_start);
         let t = t
             .strip_prefix("push")
@@ -516,32 +1110,99 @@ impl<'a> PerlWalker<'a> {
         {
             return;
         }
-        if let Some(func_node) = node.child(0) {
-            let name = self.text(func_node).to_string();
-            if !name.is_empty() {
-                // `&log("x")` calls `log`. A qualified `&Foo::bar(1)` keeps
-                // its sigil and so binds nothing.
-                let called = match name.strip_prefix('&') {
-                    Some(n) if !n.contains("::") => n.trim_start().to_string(),
-                    _ => name.clone(),
-                };
-                self.facts.references.push(RefRecord {
-                    property_read: false,
-                    name: called,
-                    receiver_hint: String::new(),
-                    site_line: (node.start_position().row as u32) + 1,
-                    site_byte: node.start_byte() as u32,
-                    ..Default::default()
-                });
-                // Dancer2 registers with a bare keyword — `get '/x' =>
-                // sub { … }` — so the handler sits in argument position
-                // of a receiver-less call.
-                self.capture_registrar(node, &name);
-                if name == "plugin" {
-                    self.record_plugin_import(node);
-                }
+        // `Foo::bar` alone has its package as first child.
+        let func = if node.kind() == "call_expression_with_bareword" {
+            Some(node)
+        } else {
+            node.child(0)
+        };
+        if let Some(name) = func.map(|f| self.text(f).to_string())
+            && !name.is_empty()
+        {
+            let main = self
+                .source
+                .get(..node.start_byte())
+                .is_some_and(|b| b.ends_with(b"::"));
+            self.record_named_call(node, &name, main);
+            // Dancer2 registers with a bare keyword — `get '/x' =>
+            // sub { … }` — so the handler sits in argument position
+            // of a receiver-less call.
+            self.capture_registrar(node, &name);
+            if name == "plugin" {
+                self.record_plugin_import(node);
             }
         }
+    }
+
+    /// A call written `f(1)`, `&f(1)`, `Foo::f` or, in the main package,
+    /// `::f(1)`.
+    fn record_named_call(&mut self, node: Node, written: &str, main: bool) {
+        let (name, amp) = match written.strip_prefix('&') {
+            Some(n) => (n.trim_start(), true),
+            None => (written, false),
+        };
+        let name = match name.strip_prefix("::") {
+            Some(n) => format!("main::{n}"),
+            None if main => format!("main::{name}"),
+            None => name.to_string(),
+        };
+        self.push_call(
+            name,
+            amp,
+            (node.start_position().row as u32) + 1,
+            node.start_byte() as u32,
+        );
+    }
+
+    /// Inside a `sub Pkg::name` written in another package.
+    fn in_foreign_sub(&self) -> bool {
+        let mut at = self.frame;
+        while at != 0 {
+            if self.frames[at].sub.contains("::") {
+                return true;
+            }
+            at = self.frames[at].parent;
+        }
+        false
+    }
+
+    /// A bare call in a `sub Pkg::name` names a sub of the package the text
+    /// is in, not of `Pkg`.
+    fn settle_foreign_calls(&mut self) {
+        for (at, package) in std::mem::take(&mut self.foreign_calls) {
+            let own = format!("{package}::{}", self.facts.references[at].name);
+            let plain = own.strip_prefix("main::").unwrap_or(&own);
+            if self
+                .facts
+                .definitions
+                .iter()
+                .any(|d| d.qualified_name == own || d.qualified_name == plain)
+            {
+                self.facts.references[at].name = own;
+            }
+        }
+    }
+
+    fn push_call(&mut self, name: String, amp: bool, line: u32, byte: u32) {
+        let core = cgg_core::stdlib::PERL_CORE_FUNCTIONS.contains(&name.as_str());
+        // `&open(1)` is the package's own `open`.
+        let name = if core && amp {
+            format!("{}::{name}", self.package())
+        } else {
+            name
+        };
+        if core && !amp {
+            self.core_calls.push(self.facts.references.len());
+        } else if !name.contains("::") && self.in_foreign_sub() {
+            self.foreign_calls
+                .push((self.facts.references.len(), self.package()));
+        }
+        self.facts.references.push(RefRecord {
+            name,
+            site_line: line,
+            site_byte: byte,
+            ..Default::default()
+        });
     }
 
     fn record_method_call(&mut self, node: Node) {
@@ -552,29 +1213,60 @@ impl<'a> PerlWalker<'a> {
             .child_by_field_name("function_name")
             .or_else(|| node.child_by_field_name("method"))
         {
-            let name = self.text(method_node).to_string();
+            let written = self.text(method_node).to_string();
+            let mut name = written.clone();
             if !name.is_empty() {
                 // `Pkg->m()` names its class in `package_name`; without it
                 // a class-method call read as a bare `m()`.
-                let receiver_hint = node
-                    .child_by_field_name("object_return_value")
-                    .or_else(|| node.child_by_field_name("object"))
-                    .or_else(|| node.child_by_field_name("package_name"))
-                    .map(|n| self.text(n).to_string())
-                    .unwrap_or_default();
-                // `$self->m()` with `my $self = shift;`, `shift->m()`.
-                let invocant = receiver_hint == "shift"
-                    || self
-                        .invocants
-                        .last()
-                        .is_some_and(|v| !v.is_empty() && *v == receiver_hint);
+                let mut receiver_hint = self.receiver_text(node).to_string();
+                let quoted = receiver_hint.trim_matches(['\'', '"']);
+                if quoted.len() + 2 == receiver_hint.len() && is_class_name(quoted) {
+                    receiver_hint = quoted.to_string();
+                } else if receiver_hint == "__PACKAGE__" {
+                    receiver_hint = self.package();
+                }
+                let frame = &self.frames[self.frame];
+                let on_invocant = receiver_hint == "shift" && !frame.anonymous
+                    || matches!(
+                        self.value_of(self.frame, &receiver_hint),
+                        Some(Value::Invocant { .. })
+                    );
                 // `$self->SUPER::m()`: the bases' `m`.
-                let is_super = invocant && {
+                let mut is_super = on_invocant && {
                     let mut c = node.walk();
                     node.children(&mut c).any(|n| n.kind() == "super")
                 };
+                // `$self->next::method(@_)`: the bases' sub of this name.
+                if on_invocant
+                    && matches!(name.as_str(), "next::method" | "maybe::next::method")
+                    && !frame.sub.is_empty()
+                {
+                    is_super = true;
+                    name.clone_from(&frame.sub);
+                }
+                // `$x->Pkg::m()`: that package's `m`.
+                if name.contains("::") {
+                    receiver_hint = String::new();
+                }
+                // `Pkg->new(…)->m()`
+                let made = self
+                    .made_by(node)
+                    .filter(|_| !is_super && !name.contains("::"));
+                let typed = match made {
+                    Some(Value::Object(class)) => {
+                        receiver_hint = class;
+                        true
+                    }
+                    _ => false,
+                };
+                if !is_super && !typed && receiver_hint.starts_with('$') {
+                    self.receivers.push((
+                        self.facts.references.len(),
+                        self.frame,
+                        self.package(),
+                    ));
+                }
                 self.facts.references.push(RefRecord {
-                    property_read: false,
                     name: name.clone(),
                     receiver_hint: if is_super {
                         "SUPER".to_string()
@@ -583,9 +1275,11 @@ impl<'a> PerlWalker<'a> {
                     },
                     site_line: (node.start_position().row as u32) + 1,
                     site_byte: node.start_byte() as u32,
-                    invocant,
+                    invocant: is_super || receiver_hint == "shift" && on_invocant,
+                    typed_receiver: typed,
                     ..Default::default()
                 });
+                let name = written;
                 // Mojolicious routes are method calls on a router
                 // object: `$r->get('/x' => sub { … })`, `$r->get('/x')
                 // ->to('users#list')`. The rule engine matches the last
@@ -603,6 +1297,15 @@ impl<'a> PerlWalker<'a> {
                 }
             }
         }
+    }
+
+    /// The object a method is called on when the receiver is a constructor
+    /// call.
+    fn made_by(&self, call: Node) -> Option<Value> {
+        let receiver = call.child_by_field_name("object_return_value")?;
+        (receiver.kind() == "method_invocation")
+            .then(|| self.value(receiver, "", 0))
+            .flatten()
     }
 
     /// `$app->plugin(Minion => {…})`, `plugin 'Minion';`: Mojolicious
@@ -1112,6 +1815,23 @@ impl<'a> PerlWalker<'a> {
             });
         }
     }
+}
+
+fn merge_into(vars: &mut HashMap<String, Value>, var: String, value: Value) {
+    let merged = match vars.get(&var) {
+        Some(old) => old.merge(&value),
+        None => value,
+    };
+    vars.insert(var, merged);
+}
+
+/// `Foo`, `Foo::Bar`, `foo::Bar`: a package's name, not a sub's.
+fn is_class_name(name: &str) -> bool {
+    (name.starts_with(|c: char| c.is_ascii_uppercase()) || name.contains("::"))
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == ':')
+        && !name.starts_with(':')
 }
 
 /// Whether a receiver is a plain name worth putting in a registrar

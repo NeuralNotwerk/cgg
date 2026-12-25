@@ -1121,7 +1121,7 @@ pub(super) fn in_error(n: Node) -> bool {
 
 /// A cram test transcript (`  $ dune build` command lines between prose)
 /// rather than Perl: it has prompt lines and no `use`/`sub` line.
-pub(super) fn is_cram(src: &[u8]) -> bool {
+pub(crate) fn is_cram(src: &[u8]) -> bool {
     if !super::memmem(src, b"\n  $ ") && !src.starts_with(b"  $ ") {
         return false;
     }

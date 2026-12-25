@@ -59,6 +59,7 @@ mod objc_types;
 pub mod ocaml;
 pub mod openapi;
 pub mod perl;
+pub(crate) mod perl_source;
 mod phoenix_routes;
 pub mod php;
 pub mod powershell;

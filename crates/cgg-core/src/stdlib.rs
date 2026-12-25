@@ -24,6 +24,30 @@ pub use sql_text::{
 /// flags (`-norequire`, `-base`, `-strict`).
 pub const PERL_BASE_PRAGMAS: &[&str] = &["parent", "base", "Mojo::Base"];
 
+/// Perl: built-in functions a bare call always means, whatever sub of the
+/// calling package has the name (`perldoc perlfunc`; only an imported sub or
+/// `&name(…)` takes the call). Not listed: the ones a feature turns on
+/// (`say`, `state`, `fc`) and the weak ones (`dump`, `lock`), which a sub
+/// of the package may be.
+pub const PERL_CORE_FUNCTIONS: &[&str] = &[
+    "abs", "accept", "alarm", "atan2", "bind", "binmode", "bless", "caller", "chdir",
+    "chmod", "chomp", "chop", "chown", "chr", "chroot", "close", "closedir", "connect",
+    "cos", "defined", "delete", "die", "each", "eof", "eval", "exec", "exists", "exit",
+    "exp", "fcntl", "fileno", "flock", "fork", "format", "getc", "glob", "gmtime",
+    "goto", "grep", "hex", "index", "int", "ioctl", "join", "keys", "kill", "last",
+    "lc", "lcfirst", "length", "link", "listen", "local", "localtime", "log", "lstat",
+    "map", "mkdir", "my", "next", "no", "oct", "open", "opendir", "ord", "our", "pack",
+    "pipe", "pop", "pos", "print", "printf", "push", "quotemeta", "rand", "read",
+    "readdir", "readline", "readlink", "recv", "redo", "ref", "rename", "require",
+    "reset", "return", "reverse", "rewinddir", "rindex", "rmdir", "scalar", "seek",
+    "seekdir", "select", "send", "shift", "shutdown", "sin", "sleep", "socket",
+    "socketpair", "sort", "splice", "split", "sprintf", "sqrt", "srand", "stat",
+    "study", "substr", "symlink", "syscall", "sysopen", "sysread", "sysseek", "system",
+    "syswrite", "tell", "telldir", "tie", "tied", "time", "times", "truncate", "uc",
+    "ucfirst", "umask", "undef", "unlink", "unpack", "unshift", "untie", "use", "utime",
+    "values", "vec", "wait", "waitpid", "wantarray", "warn", "write",
+];
+
 /// Perl: OO keywords (Moose / Moo / Mouse) whose string arguments name
 /// where the package's methods come from: `extends 'Base'` its base
 /// classes, `with 'Role'` the roles composed into it.
