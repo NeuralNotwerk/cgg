@@ -17,8 +17,31 @@ const ELIXIR_IMPORT_SCOPE_CALLS: &[&str] = &[
     "defmacrop",
     "defimpl",
     "defprotocol",
+    "using",
     "test",
 ];
+
+/// Kernel's defining macros: a declaration, never a call. (A project's own
+/// `default_opts()` is one, for all it starts with `def`.)
+const ELIXIR_DEFINERS: &[&str] = &[
+    "def",
+    "defp",
+    "defmacro",
+    "defmacrop",
+    "defguard",
+    "defguardp",
+    "defdelegate",
+    "defmodule",
+    "defprotocol",
+    "defimpl",
+    "defstruct",
+    "defexception",
+    "defoverridable",
+];
+
+/// The callbacks of Elixir's `Exception` behaviour, which `defexception`
+/// implements.
+const EXCEPTION_CALLBACKS: &[&str] = &["message", "exception", "blame"];
 
 /// The span an Elixir `alias`/`import`/`require`/`use` at `node` is in
 /// scope in: the `do` block of the nearest enclosing definition
@@ -85,7 +108,7 @@ impl LanguagePlugin for ElixirPlugin {
             suppress_call_at: None,
             pending_impl: false,
             impl_name: None,
-            module_bases: Vec::new(),
+            modules: Vec::new(),
             attr_modules: Vec::new(),
             def_names: Vec::new(),
         };
@@ -422,19 +445,28 @@ pub fn settle_uses(all_facts: &mut [FileFacts]) {
     }
 }
 
+/// What a module's body has written so far. On leaving the module each of
+/// its definitions carries `bases` as its `base_types`, so a framework row
+/// can name the contract (`use Oban.Worker` → `perform`) instead of a bare
+/// name that every module may define.
+#[derive(Default)]
+struct ModuleRecord {
+    /// The modules it `use`s or declares a `@behaviour` of.
+    bases: Vec<String>,
+    /// The definitions written directly in it.
+    defs: Vec<usize>,
+    /// It is a `defexception`.
+    exception: bool,
+}
+
 struct ElixirWalker<'a> {
     source: &'a [u8],
     /// Per-run extraction switches; see `crate::ExtractCtx`.
     ctx: crate::ExtractCtx<'a>,
     facts: &'a mut FileFacts,
     scope: Vec<String>,
-    /// Per entry of `scope`: the modules it `use`s or declares a
-    /// `@behaviour` of, and the definitions written directly in it. On
-    /// leaving the module each of those definitions carries the list as
-    /// its `base_types`, so a framework row can name the contract
-    /// (`use Oban.Worker` → `perform`) instead of a bare name that every
-    /// module may define.
-    module_bases: Vec<(Vec<String>, Vec<usize>)>,
+    /// Per entry of `scope`, what its body has written so far.
+    modules: Vec<ModuleRecord>,
     /// Start offset of the head of the `def` currently being walked, if
     /// any. A `call` node beginning exactly there is the definition's
     /// own head re-read as a call, not a call site.
@@ -781,17 +813,47 @@ impl<'a> ElixirWalker<'a> {
                     self.suppress_call_at = prev;
                     return;
                 }
+                // `using do quote do … end end` of an `ExUnit.CaseTemplate`
+                // is that module's `__using__/1`.
+                "using"
+                    if self.modules.last().is_some_and(|m| {
+                        m.bases.iter().any(|b| b == "ExUnit.CaseTemplate")
+                    }) =>
+                {
+                    self.facts.definitions.push(DefRecord {
+                        simple_name: "__using__".into(),
+                        qualified_name: self.qn("__using__"),
+                        variant: DefVariant::FreeFunction,
+                        start_line: (node.start_position().row as u32) + 1,
+                        end_line: (node.end_position().row as u32) + 1,
+                        start_byte: node.start_byte() as u32,
+                        end_byte: node.end_byte() as u32,
+                        signature_hint: "defmacro __using__(opts)".into(),
+                        ..Default::default()
+                    });
+                    self.walk_children(node);
+                    return;
+                }
+                // The module is an exception: the runtime calls its
+                // `message/1` and `exception/1`.
+                "defexception" => {
+                    if let Some(m) = self.modules.last_mut() {
+                        m.exception = true;
+                    }
+                    self.walk_children(node);
+                    return;
+                }
                 "alias" => {
                     self.record_alias(node);
                     self.walk_children(node);
                     return;
                 }
                 "import" | "use" | "require" => {
-                    if let Some(module) = self.record_import(node, &func_name)
-                        && func_name == "use"
-                    {
-                        self.record_use(node, &module);
-                        self.push_base(module);
+                    for module in self.record_import(node, &func_name) {
+                        if func_name == "use" {
+                            self.record_use(node, &module);
+                            self.push_base(module);
+                        }
                     }
                     if func_name == "require" {
                         self.record_alias(node);
@@ -806,7 +868,7 @@ impl<'a> ElixirWalker<'a> {
                         p.kind() == "unary_operator" && self.text(p).starts_with('@')
                     }) =>
                 {
-                    if let Some(module) = self.record_import(node, "behaviour") {
+                    for module in self.record_import(node, "behaviour") {
                         self.push_base(module);
                     }
                     return;
@@ -832,17 +894,21 @@ impl<'a> ElixirWalker<'a> {
     /// Walk the body of the module just put on `scope`, then give its own
     /// definitions the contracts it wrote.
     fn walk_module(&mut self, node: Node) {
-        self.module_bases.push((Vec::new(), Vec::new()));
+        self.modules.push(ModuleRecord::default());
         let attrs = std::mem::take(&mut self.attr_modules);
         self.walk_children(node);
         self.attr_modules = attrs;
-        if let Some((bases, defs)) = self.module_bases.pop()
-            && !bases.is_empty()
-        {
-            for i in defs {
-                if let Some(d) = self.facts.definitions.get_mut(i) {
-                    d.base_types = bases.clone();
-                }
+        let Some(module) = self.modules.pop() else {
+            return;
+        };
+        for i in module.defs {
+            let Some(d) = self.facts.definitions.get_mut(i) else {
+                continue;
+            };
+            d.base_types = module.bases.clone();
+            if module.exception && EXCEPTION_CALLBACKS.contains(&d.simple_name.as_str()) {
+                d.attributes
+                    .push(format!("{}Exception", cgg_core::CLOJURE_PROTOCOL_ATTR));
             }
         }
     }
@@ -1099,7 +1165,7 @@ impl<'a> ElixirWalker<'a> {
             source: &code,
             facts: &mut found,
             scope: self.scope.clone(),
-            module_bases: Vec::new(),
+            modules: Vec::new(),
             suppress_call_at: None,
             pending_impl: false,
             impl_name: None,
@@ -1198,8 +1264,8 @@ impl<'a> ElixirWalker<'a> {
                 (node.start_position().row as u32) + 1,
                 (node.end_position().row as u32) + 1,
             );
-            if let Some((_, defs)) = self.module_bases.last_mut() {
-                defs.push(self.facts.definitions.len());
+            if let Some(m) = self.modules.last_mut() {
+                m.defs.push(self.facts.definitions.len());
             }
             let signature_hint = self.signature(node, head);
             self.facts.definitions.push(DefRecord {
@@ -1226,13 +1292,33 @@ impl<'a> ElixirWalker<'a> {
         None
     }
 
-    /// The definition's signature. A comment, a character literal (`?,`) or
-    /// a sigil in its head may hold a comma or bracket that is no part of
-    /// the parameter list, so each is written out of it.
+    /// The definition's signature: everything up to its body, guard
+    /// included. A comment, a character literal (`?,`) or a sigil in it may
+    /// hold a comma or bracket that is no part of the parameter list, so
+    /// each is written out of it; keyword parameters (`f(a, from: x, to: y)`),
+    /// which are one list, get its brackets.
     fn signature(&self, node: Node, head: Node) -> String {
-        let text = self.text(node);
+        // `f(a) when a > 0` is the head's parent.
+        let whole = head
+            .parent()
+            .filter(|p| p.kind() == "binary_operator" && p.id() != node.id())
+            .unwrap_or(head);
+        let base = node.start_byte();
+        let text = &self.text(node)[..whole.end_byte() - base];
+        let collapse =
+            |t: &str| -> String { t.split_whitespace().collect::<Vec<_>>().join(" ") };
         let mut cuts: Vec<(usize, usize, &str)> = Vec::new();
-        let mut stack = vec![head];
+        if let Some(params) = arguments(head) {
+            let mut c = params.walk();
+            for k in params
+                .named_children(&mut c)
+                .filter(|n| n.kind() == "keywords")
+            {
+                cuts.push((k.start_byte(), k.start_byte(), "["));
+                cuts.push((k.end_byte(), k.end_byte(), "]"));
+            }
+        }
+        let mut stack = vec![whole];
         while let Some(n) = stack.pop() {
             let with = match n.kind() {
                 "comment" => "",
@@ -1247,10 +1333,9 @@ impl<'a> ElixirWalker<'a> {
             cuts.push((n.start_byte(), n.end_byte(), with));
         }
         if cuts.is_empty() {
-            return super::extract_signature(text);
+            return collapse(text);
         }
         cuts.sort_unstable();
-        let base = node.start_byte();
         let mut out = String::with_capacity(text.len());
         let mut at = base;
         for (start, end, with) in cuts {
@@ -1259,36 +1344,56 @@ impl<'a> ElixirWalker<'a> {
             at = end;
         }
         out.push_str(&text[at - base..]);
-        super::extract_signature(&out)
+        collapse(&out)
     }
 
     /// `import`/`use`/`require Module` (and `@behaviour Module`): the
     /// module named by the first argument, never the options after it
-    /// (`use Oban.Worker, queue: :mail` is `Oban.Worker`). Returns it.
-    fn record_import(&mut self, node: Node, import_type: &str) -> Option<String> {
-        let mut module_node = node.child(1)?;
+    /// (`use Oban.Worker, queue: :mail` is `Oban.Worker`), or each of
+    /// `import A.{B, C}`. Returns them.
+    fn record_import(&mut self, node: Node, import_type: &str) -> Vec<String> {
+        let Some(mut module_node) = node.child(1) else {
+            return Vec::new();
+        };
         if module_node.kind() == "arguments" {
-            module_node = module_node.named_child(0)?;
+            let Some(first) = module_node.named_child(0) else {
+                return Vec::new();
+            };
+            module_node = first;
         }
         let written: String = self.text(module_node).split_whitespace().collect();
+        let written = written.trim_matches(|c| c == '\'' || c == '"');
+        let names: Vec<String> = match written.split_once(".{") {
+            Some((prefix, rest)) => rest
+                .trim_end_matches('}')
+                .split(',')
+                .filter(|m| !m.is_empty())
+                .map(|m| format!("{prefix}.{m}"))
+                .collect(),
+            None => vec![written.to_string()],
+        };
         let site_byte = node.start_byte() as u32;
-        let path =
-            self.full_module(written.trim_matches(|c| c == '\'' || c == '"'), site_byte);
-        if path.is_empty() {
-            return None;
+        let scope = elixir_import_scope(node, self.source);
+        let mut out = Vec::new();
+        for name in names {
+            let path = self.full_module(&name, site_byte);
+            if path.is_empty() {
+                continue;
+            }
+            if import_type == "import" {
+                self.record_import_list(node, &path);
+            }
+            self.facts.imports.push(ImportRecord {
+                scope,
+                kind: import_type.to_string(),
+                path: path.clone(),
+                alias: String::new(),
+                site_line: (node.start_position().row as u32) + 1,
+                site_byte,
+            });
+            out.push(path);
         }
-        if import_type == "import" {
-            self.record_import_list(node, &path);
-        }
-        self.facts.imports.push(ImportRecord {
-            scope: elixir_import_scope(node, self.source),
-            kind: import_type.to_string(),
-            path: path.clone(),
-            alias: String::new(),
-            site_line: (node.start_position().row as u32) + 1,
-            site_byte: node.start_byte() as u32,
-        });
-        Some(path)
+        out
     }
 
     /// `import M, only: [f: 1]` / `except: [f: 1]`: the functions it lets
@@ -1377,10 +1482,10 @@ impl<'a> ElixirWalker<'a> {
 
     /// A contract of the module being walked (`use X`, `@behaviour X`).
     fn push_base(&mut self, module: String) {
-        if let Some((bases, _)) = self.module_bases.last_mut()
-            && !bases.contains(&module)
+        if let Some(m) = self.modules.last_mut()
+            && !m.bases.contains(&module)
         {
-            bases.push(module);
+            m.bases.push(module);
         }
     }
 
@@ -1390,7 +1495,7 @@ impl<'a> ElixirWalker<'a> {
         }
         if let Some(func_node) = node.child(0) {
             let name = self.text(func_node).to_string();
-            if name.is_empty() || name.starts_with("def") {
+            if name.is_empty() || ELIXIR_DEFINERS.contains(&name.as_str()) {
                 return;
             }
             self.record_named_functions(node);

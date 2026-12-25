@@ -2318,7 +2318,7 @@ pub fn link_file_in(
             let imported = |m: &str, d: &DefRecord| {
                 let m = m.replace("::", ".");
                 facts.imports.iter().any(|i| {
-                    if i.path != m || !i.visible_at(site) {
+                    if i.path != m || site < i.site_byte || !i.visible_at(site) {
                         return false;
                     }
                     match i.kind.as_str() {

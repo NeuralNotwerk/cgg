@@ -1339,7 +1339,8 @@ pub(crate) fn discover_with(
                 .attributes
                 .iter()
                 .find_map(|a| a.strip_prefix(cgg_core::CLOJURE_PROTOCOL_ATTR))
-            && !declared_protocols.contains(p)
+            // `__deriving__` is what `@derive P` runs.
+            && (!declared_protocols.contains(p) || node.simple_name == "__deriving__")
         {
             set.push(
                 graph,

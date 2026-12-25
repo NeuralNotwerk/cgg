@@ -313,6 +313,8 @@ impl ExFunc {
 /// An Elixir `import` (or `use`, `used`) of a file.
 #[derive(Debug)]
 struct ExImport {
+    /// It is in effect from here on.
+    from: u32,
     scope: Option<(u32, u32)>,
     module: String,
     list: Option<cgg_core::ImportList>,
@@ -2386,6 +2388,7 @@ impl<'a> LibIndex<'a> {
                             .push((imp.scope, imp.path.clone()));
                     }
                     "import" => brought.push(ExImport {
+                        from: imp.site_byte,
                         scope: imp.scope,
                         module: imp.path.clone(),
                         list: f
@@ -2397,6 +2400,7 @@ impl<'a> LibIndex<'a> {
                     }),
                     "use" => {
                         brought.push(ExImport {
+                            from: imp.site_byte,
                             scope: imp.scope,
                             module: imp.path.clone(),
                             list: None,
@@ -2475,6 +2479,7 @@ impl<'a> LibIndex<'a> {
         for f in named.iter().filter(|f| f.takes(r.arity)) {
             let visible = brought.into_iter().flatten().any(|i| {
                 i.module == f.module
+                    && i.from <= r.site_byte
                     && i.scope
                         .is_none_or(|(s, e)| s <= r.site_byte && r.site_byte < e)
                     && if i.used {
