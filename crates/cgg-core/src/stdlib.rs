@@ -2482,6 +2482,36 @@ pub const ERLANG_MFA_CALLS: &[(&str, usize, usize)] = &[
     ("erpc:cast", 4, 1),
 ];
 
+/// The functions an OTP behaviour calls in a module declaring it, as name
+/// and arity: those whose names say nothing on their own (`stop/1` is an
+/// `application`'s). `handle_call` and kin are framework rows.
+pub const ERLANG_OTP_CALLBACKS: &[(&str, &[(&str, u32)])] = &[
+    (
+        "application",
+        &[
+            ("stop", 1),
+            ("prep_stop", 1),
+            ("start_phase", 3),
+            ("config_change", 3),
+        ],
+    ),
+    ("gen_server", &[("format_status", 1), ("format_status", 2)]),
+    (
+        "gen_statem",
+        &[
+            ("callback_mode", 0),
+            ("format_status", 1),
+            ("format_status", 2),
+        ],
+    ),
+    ("gen_event", &[("format_status", 1), ("format_status", 2)]),
+    ("gen_fsm", &[("format_status", 2)]),
+];
+
+/// Calls whose `?MODULE, name` arguments are data, not a function: `T` in
+/// `is_record(X, T, Size)`.
+pub const ERLANG_DATA_PAIR_CALLS: &[&str] = &["is_record", "erlang:is_record"];
+
 /// The Nix builtin that loads another file (`import ./lib.nix { … }`):
 /// `inherit (import ./f.nix …) x;` is another name for that file's `x`
 /// (WS27).

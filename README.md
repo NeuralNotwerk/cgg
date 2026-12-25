@@ -569,7 +569,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Julia | using, import, `include` inside a module, `Mod.f()` paths | — | Multiple dispatch | `.jl` |
 | Perl | use, require | — | Subs and packages | `.pl` `.pm` `.t` |
 | Elixir | alias, import (with `only:`/`except:`), require, use (read through an in-tree `__using__`'s quoted code) | — | def/defp/defmacro/defdelegate, defprotocol/defimpl; adjacent clauses of one function are one callable; `~H`/`~L` sigils read in place; EEx/HEEx/LEEx templates read as a module `Eex_<stem>` whose `_render_template(assigns)` holds the template's Elixir (`<% %>` tags, HEEx `{…}` and `<.component>` / `<Mod.component>` tags), in the scope of the view module Phoenix's conventions give it (`…PageView` for `templates/page/`, `…UserHTML` for `user_html/`, a LiveView's colocated `.html.heex`; its imports and what its `use` brings in), its calls never above medium; `render "x.html"` linked to the template (`dispatch`, low, `phoenix-render`) | `.ex` `.exs`, templates `.eex` `.heex` `.leex` |
-| Erlang | -include, -import | — | OTP modules | `.erl` `.hrl` |
+| Erlang | -include, -import | — | OTP modules; a function's clauses are one callable, `f/1` and `f/2` two; `apply`/`spawn` of a named function; macros defined in the same file | `.erl` `.hrl` |
 | Fortran | use module | — | Subroutines and functions | `.f90` `.f95` `.f03` `.f08` `.f` `.for` `.f77` `.ftn` `.fpp` |
 | Clojure | (ns :require ...) | — | defn/defmacro/deftype/defprotocol | `.clj` `.cljs` `.cljc` `.edn` |
 | Haskell | import | — | Top-level bindings | `.hs` `.lhs` |
@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(14598 callables, 48082 edges, 12279 cross-file, 2516ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(14634 callables, 48233 edges, 12306 cross-file, 2468ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
