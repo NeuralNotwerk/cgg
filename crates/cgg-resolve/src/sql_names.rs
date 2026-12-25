@@ -122,6 +122,77 @@ impl SqlRoutines {
     }
 }
 
+/// Where a migration stands in its history, by the number that heads its
+/// file or directory name: `2021-03-09-171136_split/up.sql`,
+/// `V1_2__add.sql`, `0003_weather.sql`. `None` when no number heads it.
+fn migration_order(name: &str) -> Option<Vec<u64>> {
+    let digits = name.strip_prefix(['V', 'v']).unwrap_or(name);
+    let mut out = Vec::new();
+    let mut rest = digits;
+    loop {
+        let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if n == 0 {
+            break;
+        }
+        out.push(rest[..n].parse().ok()?);
+        rest = &rest[n..];
+        let Some(next) = rest.strip_prefix(['-', '_', '.']) else {
+            break;
+        };
+        rest = next;
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Whether a file reverts a migration (`down.sql`, `0003_x.down.sql`).
+fn reverts(path: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+    stem.rsplit(['.', '_', '-'])
+        .next()
+        .is_some_and(|w| w.eq_ignore_ascii_case("down"))
+}
+
+/// The versions in force of a routine that a migration history redefines:
+/// those of its last migration. Only when one numbered sequence of files or
+/// directories holds every version, so that the names give the order; a
+/// `down` migration's are never in force. `None` when nothing says which is
+/// last.
+pub(crate) fn in_force<T: Copy>(versions: &[(T, &str)]) -> Option<Vec<T>> {
+    let applied: Vec<(T, Vec<&str>)> = versions
+        .iter()
+        .filter(|(_, p)| !reverts(p))
+        .map(|(v, p)| (*v, p.split('/').collect()))
+        .collect();
+    let first = &applied.first()?.1;
+    let common = (0..first.len())
+        .take_while(|&i| applied.iter().all(|(_, p)| p.get(i) == first.get(i)))
+        .count();
+    let orders: Vec<Vec<u64>> = applied
+        .iter()
+        .map(|(_, p)| migration_order(p.get(common)?))
+        .collect::<Option<_>>()?;
+    let last = orders.iter().max()?;
+    // Two migrations of one number: their order is not written.
+    let mut names = applied
+        .iter()
+        .zip(&orders)
+        .filter(|(_, o)| *o == last)
+        .map(|((_, p), _)| p[common]);
+    let name = names.next()?;
+    if names.any(|n| n != name) {
+        return None;
+    }
+    Some(
+        applied
+            .iter()
+            .zip(&orders)
+            .filter(|(_, o)| *o == last)
+            .map(|((v, _), _)| *v)
+            .collect(),
+    )
+}
+
 /// What a call site names.
 enum Binding<'r> {
     To(Vec<&'r Routine>, Confidence, Option<Uncertainty>),
@@ -213,6 +284,16 @@ fn bind<'r>(
     }
     found.retain(|r| nearest[r.signature.as_str()] == shared(r));
     if found.len() > 1 && found.len() > cap {
+        // More versions than the cap: a migration history names the last.
+        // Never `high`: an earlier signature that no migration drops stays
+        // callable beside it.
+        let versions: Vec<(&Routine, &str)> =
+            found.iter().map(|r| (*r, r.path.as_str())).collect();
+        if let Some(last) = in_force(&versions)
+            && last.len() <= cap
+        {
+            return Binding::To(last, Confidence::Medium, Some(Uncertainty::Candidates));
+        }
         return Binding::Refused(UnresolvedReason::FanoutCapExceeded {
             candidates: found.len() as u32,
         });
@@ -255,10 +336,14 @@ pub(crate) fn resolve_file(
             continue;
         };
         // A builtin's bare name is the database's own unless this file
-        // defines it.
+        // defines it where a bare name is looked up (another dialect's
+        // builtin, filled in). `app.count` is never what `count(*)` means:
+        // the builtins come before every named schema.
         if r.receiver_hint.is_empty()
             && builtins.is_some_and(|b| b.contains(name.as_str()))
-            && !all.iter().any(|c| c.file == facts.file)
+            && !all
+                .iter()
+                .any(|c| c.file == facts.file && is_default(&c.schema))
         {
             continue;
         }
@@ -337,6 +422,37 @@ pub(crate) fn resolve_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_migration_is_in_force() {
+        let last = |paths: &[&str]| {
+            let v: Vec<(usize, &str)> = paths.iter().copied().enumerate().collect();
+            in_force(&v)
+        };
+        // Directories, dated; the `down` of a later one is no version.
+        assert_eq!(
+            last(&[
+                "m/2021-03-09-171136_b/up.sql",
+                "m/2019-12-09-171136_a/up.sql",
+                "m/2022-01-01-000000_c/down.sql",
+            ]),
+            Some(vec![0])
+        );
+        // Numbers compare as numbers; one migration may hold two overloads.
+        assert_eq!(
+            last(&["db/V9__a.sql", "db/V10__b.sql", "db/V10__b.sql"]),
+            Some(vec![1, 2])
+        );
+        assert_eq!(
+            last(&["db/0002_a.up.sql", "db/0003_b.down.sql"]),
+            Some(vec![0])
+        );
+        assert_eq!(last(&["db/V1_2__a.sql", "db/V1_10__b.sql"]), Some(vec![1]));
+        // Nothing orders these: a file without a number, two of one number.
+        assert_eq!(last(&["db/0001_a.sql", "db/schema.sql"]), None);
+        assert_eq!(last(&["db/0001_a.sql", "db/0001_b.sql"]), None);
+        assert_eq!(last(&["db/a.sql", "db/b.sql"]), None);
+    }
 
     #[test]
     fn schemas_compare_ignoring_case_and_database() {

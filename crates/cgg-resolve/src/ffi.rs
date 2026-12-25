@@ -443,14 +443,13 @@ fn link_embedded_sql(
         };
         // The schema the call writes is respected: that schema's routine,
         // else one created without a schema (which one it lands in is the
-        // session's: never `high`), never another schema's.
+        // session's: never `high`), never another schema's. A bare name
+        // means the default schema's; elsewhere it is found by name alone.
         use crate::sql_names::{SchemaMatch, schema_match, schema_of};
         let of = |want: SchemaMatch| -> Vec<CallableId> {
             all.iter()
                 .filter(|(_, qn)| {
-                    schema
-                        .as_ref()
-                        .is_none_or(|s| schema_match(s, schema_of(qn)) == want)
+                    schema_match(schema.as_deref().unwrap_or(""), schema_of(qn)) == want
                 })
                 .map(|(id, _)| *id)
                 .collect()
@@ -484,8 +483,22 @@ fn link_embedded_sql(
             targets.retain(|id| shared(id) == best);
         }
         targets.sort();
+        let versions = targets.len();
+        // More versions than the cap: a migration history names the last.
         if fanout_cap > 0 && targets.len() > fanout_cap {
-            continue;
+            let paths: Vec<(CallableId, String)> = targets
+                .iter()
+                .filter_map(|id| {
+                    let file = graph.files.get(&graph.callables.get(id)?.file)?;
+                    Some((*id, file.path.to_string_lossy().replace('\\', "/")))
+                })
+                .collect();
+            let by_path: Vec<(CallableId, &str)> =
+                paths.iter().map(|(id, p)| (*id, p.as_str())).collect();
+            match crate::sql_names::in_force(&by_path) {
+                Some(last) if last.len() <= fanout_cap => targets = last,
+                _ => continue,
+            }
         }
         let Some(src) = enclosing_callable(by_file_idx, f, v.site_byte) else {
             continue;
@@ -495,7 +508,7 @@ fn link_embedded_sql(
         } else {
             Confidence::Medium
         };
-        let uncertain = crate::cross_file::cause_of(confidence, targets.len());
+        let uncertain = crate::cross_file::cause_of(confidence, versions);
         // SQL text a host-language call hands a database API
         // (`cgg_lang::sql_text`, `host=` in the detail) or an `EXEC SQL`
         // statement of an embedded-SQL host.

@@ -354,8 +354,8 @@ const TABLE_CONTEXT: &[&str] = &[
     "TYPE",
     "MERGE",
     "CONSTRAINT",
-    "FROM",
-    "JOIN",
+    "COPY",
+    "EXISTS",
     "AS",
     "EXEC",
     "EXECUTE",
@@ -368,6 +368,100 @@ const TABLE_CONTEXT: &[&str] = &[
     "CURSOR",
 ];
 
+/// Table hints T-SQL writes in parentheses right after a table's name
+/// (`FROM orders (NOLOCK)`): the name before them is a table.
+const TABLE_HINTS: &[&str] = &[
+    "FORCESEEK",
+    "HOLDLOCK",
+    "INDEX",
+    "NOLOCK",
+    "NOWAIT",
+    "PAGLOCK",
+    "READCOMMITTED",
+    "READPAST",
+    "READUNCOMMITTED",
+    "REPEATABLEREAD",
+    "ROWLOCK",
+    "SERIALIZABLE",
+    "TABLOCK",
+    "TABLOCKX",
+    "UPDLOCK",
+    "XLOCK",
+];
+
+/// Whether the name before the `(` at token `open`, written after `before`,
+/// names a table, an alias or a routine it does not run.
+fn names_no_call(toks: &[Tok<'_>], before: &Tok<'_>, open: usize) -> bool {
+    // `unnest(a) t(x, y)`: an alias with its columns.
+    if before.punct(")") || before.is("ORDINALITY") {
+        return true;
+    }
+    if before.is("FROM") || before.is("JOIN") {
+        return toks
+            .get(open + 1)
+            .is_some_and(|h| TABLE_HINTS.iter().any(|w| h.is(w)));
+    }
+    // `JOIN t ON f(t.x) = 1` calls; `CREATE INDEX i ON t (x)` lists columns.
+    if before.is("ON") {
+        return !after_parens(toks, open)
+            .and_then(|k| toks.get(k))
+            .is_some_and(|n| {
+                ["=", "<", ">", "!", "+", "-", "*", "/", "|"]
+                    .iter()
+                    .any(|p| n.punct(p))
+                    || ["AND", "OR", "IS", "IN", "LIKE", "BETWEEN", "NOT"]
+                        .iter()
+                        .any(|w| n.is(w))
+            });
+    }
+    if TABLE_CONTEXT.iter().any(|w| before.is(w)) {
+        return true;
+    }
+    // `WITH t (x) AS (SELECT …), u (y) AS (…)`: a common table expression.
+    (before.is("WITH") || before.is("RECURSIVE") || before.punct(","))
+        && after_parens(toks, open).is_some_and(|mut k| {
+            if !toks.get(k).is_some_and(|t| t.is("AS")) {
+                return false;
+            }
+            k += 1;
+            while toks
+                .get(k)
+                .is_some_and(|t| t.is("NOT") || t.is("MATERIALIZED"))
+            {
+                k += 1;
+            }
+            toks.get(k).is_some_and(|t| t.punct("("))
+                && toks.get(k + 1).is_some_and(|t| {
+                    t.punct("(")
+                        || [
+                            "SELECT", "WITH", "VALUES", "INSERT", "UPDATE", "DELETE",
+                            "MERGE",
+                        ]
+                        .iter()
+                        .any(|w| t.is(w))
+                })
+        })
+}
+
+/// The token index after the parentheses opening at token `k`; `None` when
+/// a `;` cuts them.
+fn after_parens(toks: &[Tok<'_>], k: usize) -> Option<usize> {
+    let mut depth = 0;
+    for (i, t) in toks.iter().enumerate().skip(k).take(4096) {
+        if t.punct(";") {
+            return None;
+        } else if t.punct("(") {
+            depth += 1;
+        } else if t.punct(")") {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i + 1);
+            }
+        }
+    }
+    None
+}
+
 struct Def {
     rec: DefRecord,
     params: Vec<String>,
@@ -375,10 +469,12 @@ struct Def {
 
 fn extract_tokens(toks: &[Tok<'_>], source: &[u8], facts: &mut FileFacts) {
     let mut defs: Vec<Def> = Vec::new();
+    // T-SQL: a `GO` line ends each batch, and a routine runs to its end.
+    let batches = toks.iter().any(|t| t.line_start && t.is("GO"));
     // Bodies, as token index ranges, so calls are attributed by byte.
     let mut i = 0;
     while i < toks.len() {
-        if let Some((def, next)) = definition(toks, i, source) {
+        if let Some((def, next)) = definition(toks, i, source, batches) {
             defs.push(def);
             i = next;
         } else {
@@ -406,11 +502,17 @@ fn extract_tokens(toks: &[Tok<'_>], source: &[u8], facts: &mut FileFacts) {
         .filter_map(|w| w[1].ident().map(str::to_ascii_uppercase))
         .collect();
     for (k, t) in toks.iter().enumerate() {
-        let in_dollar = owner_of(t.start)
-            .is_some_and(|d| defs[d].rec.attributes.iter().any(|a| a == "plpgsql"));
         // `CALL p(…)`, `PERFORM f(…)`.
         if t.is("CALL") || t.is("PERFORM") {
             if let Some((name, at)) = dotted_name(toks, k + 1) {
+                if t.is("CALL")
+                    && toks[at]
+                        .ident()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("ADMIN_CMD"))
+                    && let Some(o) = owner_of(t.start)
+                {
+                    attrs.push((o, "admin-command".into()));
+                }
                 refs.push(RefRecord {
                     arity: argument_count(toks, at + 1),
                     ..call(&name, t.line, toks[at].start)
@@ -422,6 +524,8 @@ fn extract_tokens(toks: &[Tok<'_>], source: &[u8], facts: &mut FileFacts) {
         if t.is("EXEC") || t.is("EXECUTE") {
             let mut j = k + 1;
             let Some(n) = toks.get(j) else { continue };
+            let in_dollar = owner_of(t.start)
+                .is_some_and(|d| defs[d].rec.attributes.iter().any(|a| a == "plpgsql"));
             let dynamic = |attrs: &mut Vec<(usize, String)>, var: Option<&str>| {
                 if let Some(o) = owner_of(t.start) {
                     attrs.push((o, "dynamic-sql".into()));
@@ -528,16 +632,18 @@ fn extract_tokens(toks: &[Tok<'_>], source: &[u8], facts: &mut FileFacts) {
         if before.is_some_and(|b| b.punct(":")) {
             continue;
         }
-        if before.is_some_and(|b| TABLE_CONTEXT.iter().any(|w| b.is(w))) {
-            continue;
-        }
         let Some(simple) = t.ident() else { continue };
+        // A schema before it makes a type's or keyword's name a routine's
+        // (`app.date(x)`).
         if t.kind == Kind::Word
-            && (not_callee.contains(upper(simple).as_str())
+            && (head == k && not_callee.contains(upper(simple).as_str())
                 || simple.starts_with('@')
                 || simple.starts_with('$')
                 || simple.starts_with('#'))
         {
+            continue;
+        }
+        if before.is_some_and(|b| names_no_call(toks, b, k + 1)) {
             continue;
         }
         let name: Vec<&str> = (head..=k)
@@ -728,7 +834,8 @@ fn call(name: &str, line: u32, byte: u32) -> RefRecord {
     }
 }
 
-/// The start bytes of definition names (`CREATE PROCEDURE p(`).
+/// The start bytes of the names a `CREATE`, `ALTER` or `DROP` writes
+/// (`CREATE PROCEDURE p(`).
 fn def_name_sites(toks: &[Tok<'_>]) -> HashSet<u32> {
     let mut out = HashSet::new();
     for (k, t) in toks.iter().enumerate() {
@@ -739,8 +846,39 @@ fn def_name_sites(toks: &[Tok<'_>]) -> HashSet<u32> {
         {
             out.insert(toks[at].start);
         }
+        // `DROP FUNCTION [IF EXISTS] f(int), g(text)`: every name of the list.
+        if t.is("DROP")
+            && toks.get(k + 1).is_some_and(|n| {
+                ["PROCEDURE", "PROC", "FUNCTION", "ROUTINE", "AGGREGATE"]
+                    .iter()
+                    .any(|w| n.is(w))
+            })
+        {
+            let mut n = k + 2;
+            if toks.get(n).is_some_and(|t| t.is("IF")) {
+                n += 2;
+            }
+            while let Some((_, at)) = dotted_name(toks, n) {
+                out.insert(toks[at].start);
+                let next = after_parens_at(toks, at + 1);
+                if !toks.get(next).is_some_and(|t| t.punct(",")) {
+                    break;
+                }
+                n = next + 1;
+            }
+        }
     }
     out
+}
+
+/// The token index after the parentheses that open at token `k`, or `k`
+/// when none do.
+fn after_parens_at(toks: &[Tok<'_>], k: usize) -> usize {
+    if toks.get(k).is_some_and(|t| t.punct("(")) {
+        after_parens(toks, k).unwrap_or(k)
+    } else {
+        k
+    }
 }
 
 /// Past the `IF NOT EXISTS` (MySQL, SQLite) between a routine's keyword and
@@ -754,7 +892,12 @@ fn routine_name_at(toks: &[Tok<'_>], k: usize) -> usize {
 }
 
 /// A definition starting at token `i`, and the token index after it.
-fn definition(toks: &[Tok<'_>], i: usize, source: &[u8]) -> Option<(Def, usize)> {
+fn definition(
+    toks: &[Tok<'_>],
+    i: usize,
+    source: &[u8],
+    batches: bool,
+) -> Option<(Def, usize)> {
     let t = &toks[i];
     if !(t.is("CREATE") || t.is("ALTER")) {
         return None;
@@ -805,9 +948,17 @@ fn definition(toks: &[Tok<'_>], i: usize, source: &[u8]) -> Option<(Def, usize)>
     let mut k = name_at + 1;
     let mut end = None;
     let mut plpgsql = false;
+    let mut began = false;
     let mut paren = 0i32;
-    // T-SQL `AS` followed by statements: `;` separates them, `GO` ends.
-    let mut tsql_body = false;
+    // T-SQL `AS` followed by statements (the token after it): `;` separates
+    // them, `GO` ends.
+    let mut tsql_body: Option<usize> = None;
+    // The body's own statement began before any `AS`: a later one names a
+    // column.
+    let mut statement = false;
+    // T-SQL itself, by its batches, `[bracketed]` names or `@` variables.
+    let bracketed = |t: &Tok<'_>| t.kind == Kind::Quoted && t.text.starts_with('[');
+    let mut tsql = batches || toks[j..=name_at].iter().any(bracketed);
     while k < toks.len() {
         let u = &toks[k];
         if u.punct("(") {
@@ -815,8 +966,24 @@ fn definition(toks: &[Tok<'_>], i: usize, source: &[u8]) -> Option<(Def, usize)>
         } else if u.punct(")") {
             paren -= 1;
         }
+        tsql |= u.kind == Kind::Word && u.text.starts_with('@');
         if paren == 0 && u.is("BEGIN") && !begin_without_end(toks, k) {
+            began = true;
             end = block_end(toks, k);
+            // One block among a T-SQL body's statements (`AS SET …; IF x
+            // BEGIN … END; EXEC p`, `BEGIN TRY … END TRY BEGIN CATCH`): the
+            // rest of the batch is the routine's too.
+            if tsql
+                && let (Some(first), Some(e)) = (tsql_body, end)
+                && (k != first
+                    || toks
+                        .get(k + 1)
+                        .is_some_and(|n| n.is("TRY") || n.is("CATCH")))
+            {
+                end = None;
+                k = e + 1;
+                continue;
+            }
             break;
         }
         if u.dollar_quote() {
@@ -831,24 +998,44 @@ fn definition(toks: &[Tok<'_>], i: usize, source: &[u8]) -> Option<(Def, usize)>
             && (u.is("GO") && u.line_start
                 || (paren == 0
                     && (u.is("CREATE") || u.is("ALTER"))
-                    && statement_start(toks, k)))
+                    && statement_start(toks, k)
+                    && (!tsql || tsql_body.is_none() || creates_module(toks, k))))
         {
             end = Some(k - 1);
             break;
         }
+        statement |= paren == 0
+            && tsql_body.is_none()
+            && ["SELECT", "RETURN", "VALUES", "CALL"]
+                .iter()
+                .any(|w| u.is(w));
+        // A trigger's `REFERENCING NEW AS n` names a row.
+        let names_row = trigger
+            && ["NEW", "OLD", "ROW", "TABLE", "NEW_TABLE", "OLD_TABLE"]
+                .iter()
+                .any(|w| toks[k - 1].is(w));
         if paren == 0
+            && !statement
+            && !names_row
             && u.is("AS")
             && toks
                 .get(k + 1)
                 .is_some_and(|n| n.kind == Kind::Word && !n.dollar_quote())
         {
-            tsql_body = true;
+            // `WITH EXECUTE AS OWNER AS`: the last one opens the body.
+            if tsql_body.is_none_or(|b| b + 1 == k) {
+                tsql_body = Some(k + 1);
+            }
         }
-        if paren == 0 && (u.punct("@") || (u.punct(";") && !tsql_body)) {
+        if paren == 0 && (u.punct("@") || (u.punct(";") && tsql_body.is_none())) {
             end = Some(k);
             break;
         }
         k += 1;
+    }
+    // `ALTER FUNCTION f(int) OWNER TO x`: a property changes, no body.
+    if t.is("ALTER") && !(plpgsql || began || tsql_body.is_some()) {
+        return None;
     }
     let last = end.unwrap_or(toks.len() - 1).min(toks.len() - 1);
     let end_tok = &toks[last];
@@ -887,6 +1074,21 @@ fn definition(toks: &[Tok<'_>], i: usize, source: &[u8]) -> Option<(Def, usize)>
         ..Default::default()
     };
     Some((Def { rec, params }, last + 1))
+}
+
+/// Whether the `CREATE`/`ALTER` at token `k` makes a T-SQL module, which must
+/// head its own batch, unlike the `CREATE TABLE #t` of a routine's body.
+fn creates_module(toks: &[Tok<'_>], k: usize) -> bool {
+    let at = if toks.get(k + 1).is_some_and(|t| t.is("OR")) {
+        k + 3
+    } else {
+        k + 1
+    };
+    toks.get(at).is_some_and(|t| {
+        ["PROCEDURE", "PROC", "FUNCTION", "TRIGGER", "VIEW", "SCHEMA"]
+            .iter()
+            .any(|w| t.is(w))
+    })
 }
 
 /// `CREATE` heading a statement: first on its line, or after `;`/`@`.
