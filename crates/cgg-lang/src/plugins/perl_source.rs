@@ -924,6 +924,10 @@ impl Rewriter<'_> {
             }
         }
         self.fill(keep, stop, b' ');
+        // `use parent;` is no statement of the grammar's; `use Parent;` is.
+        if keep == from && name == b"parent" {
+            self.put(module, b"P");
+        }
         self.operator(stop);
     }
 
@@ -989,5 +993,69 @@ impl Rewriter<'_> {
             i += 1;
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = "package Föö; use lib 'a', \"b\"; use overload '\"\"' => \\&s;
+sub f($$;@) : lvalue { $h->{cb}(1); $x->@{qw(a)}; $_name; $$; ${^X}; $#{$x} }
+my $c = sub ($x, $y = '(') { try { 1 } catch ($e) { s{a}{b}e } finally { 2 } };
+print <<A . <<~'B', -s $f; $x =~ m\\^é/\\; tr/a/b/; $a // 2; split /=/, 1;
+it's {
+A
+  é
+  B
+=pod
+
+don't
+
+=cut
+for (; $i; ) { $h{s} = <$d/*.c>; __PACKAGE__->m; ::g(1); *{'x'} = 1; '-' x50 }
+format X =
+@<<<
+.
+sub Pkg::late { shift->{x}; map({ $_ } @a) } -and => qq{$$.}
+__END__
+it's
+";
+
+    /// The offsets and the lines of the tree must be the file's, wherever
+    /// the text stops.
+    #[test]
+    fn the_rewrite_keeps_every_offset_and_line() {
+        let src = SAMPLE.as_bytes();
+        assert!(parse_rewrite(src).is_some());
+        for cut in 0..src.len() {
+            for part in [&src[..cut], &src[cut..]] {
+                let Some(out) = parse_rewrite(part) else {
+                    continue;
+                };
+                assert_eq!(out.len(), part.len());
+                let lines = |s: &[u8]| {
+                    (0..s.len()).filter(|i| s[*i] == b'\n').collect::<Vec<_>>()
+                };
+                assert_eq!(lines(&out), lines(part), "cut {cut}");
+            }
+        }
+    }
+
+    #[test]
+    fn plain_source_is_left_alone() {
+        for src in [
+            "use strict;\nmy $x = $y / 2 / 3;\nsub f { return $x % 2 & 1; }\n",
+            "my %h = (a => 1); print $h{a}, $h->{b}, \"a $x b\";\n",
+        ] {
+            let out = parse_rewrite(src.as_bytes());
+            // A division may turn into another operator of its rank.
+            let kept = out.is_none_or(|o| {
+                o.iter()
+                    .zip(src.as_bytes())
+                    .all(|(a, b)| a == b || *b == b'/')
+            });
+            assert!(kept, "{src}");
+        }
     }
 }
