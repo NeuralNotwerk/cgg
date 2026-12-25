@@ -14990,12 +14990,15 @@ fn try_resolve_ref(
         // inherits before any static import (see `member_of_calling_class`).
         // Ruby (WS8): a bare `helper` is `self`'s — the class's, a
         // superclass's or an included module's.
-        // Kotlin, Groovy and Swift: only the call none of the
+        // Groovy too: a script's functions are its own, never another
+        // file's bare names, and a closure's owner answers first.
+        // Kotlin and Swift: only the call none of the
         // calling class's own overloads can take, which an inherited one
         // can (the intra-file linker left it): a bare name there may also
         // be a top-level function, so nothing else is claimed.
         if (matches!(lang, "java" | "apex" | "csharp" | "ruby" | "ql")
-            || matches!(lang, "kotlin" | "groovy" | "swift")
+            || lang == "groovy" && !r.dot_call
+            || matches!(lang, "kotlin" | "swift")
                 && caller_qn.is_some_and(|c| {
                     inherited_overload_only(
                         graph,
@@ -15025,6 +15028,11 @@ fn try_resolve_ref(
                 cs_types,
             )
         {
+            // A delegate may have the member too, and answer before an
+            // ancestor of the class around the closure.
+            if lang == "groovy" && r.loose_self {
+                *module_certain = false;
+            }
             return member;
         }
         // Swift: a member of the calling type, its extensions or its bases
