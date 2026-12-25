@@ -3111,7 +3111,14 @@ impl<'a> LibIndex<'a> {
             // call is written (a `.t` script's top level, another
             // package's sub). A package the tree does not declare is left
             // to the other readings.
-            let (pkg, sub) = r.name.rsplit_once("::")?;
+            let Some((pkg, sub)) = r.name.rsplit_once("::") else {
+                // `Mojo::File->new`: a class no file of the tree declares.
+                let h = r.receiver_hint.as_str();
+                return (h.contains("::")
+                    && h.chars()
+                        .all(|c| c.is_alphanumeric() || c == '_' || c == ':'))
+                .then(|| Scoped::External(h.to_string()));
+            };
             if pkg.is_empty() || sub.is_empty() {
                 return None;
             }
@@ -3165,7 +3172,15 @@ impl<'a> LibIndex<'a> {
             outside.is_none()
                 && !matches!(
                     r.name.as_str(),
-                    "import" | "can" | "isa" | "DOES" | "VERSION"
+                    // `UNIVERSAL`'s, and what an object system gives.
+                    "import"
+                        | "can"
+                        | "isa"
+                        | "DOES"
+                        | "VERSION"
+                        | "new"
+                        | "meta"
+                        | "does"
                 )
         }) {
             return Some(Scoped::Bound {
