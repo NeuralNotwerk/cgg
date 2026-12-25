@@ -290,6 +290,8 @@ const CONTRACT_LIFECYCLE: &[(&str, &[&str])] = &[
             "terminate",
             "code_change",
             "handle_continue",
+            // `gen_statem`'s, in its `handle_event_function` mode.
+            "handle_event",
         ],
     ),
     (

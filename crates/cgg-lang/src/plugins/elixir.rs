@@ -234,7 +234,7 @@ pub fn expand_uses(facts: &mut [&mut FileFacts]) {
         let f = &mut *facts[i];
         let written = std::mem::take(&mut f.imports);
         let mut here = here.into_iter().peekable();
-        let mut bases: Vec<(String, Vec<String>)> = Vec::new();
+        let mut bases: Vec<(String, String, Vec<String>)> = Vec::new();
         let mut imports: Vec<ImportRecord> = Vec::with_capacity(written.len());
         // Each `use`'s lines stand where it does, so a later `alias` of the
         // module still wins.
@@ -269,7 +269,7 @@ pub fn expand_uses(facts: &mut [&mut FileFacts]) {
                 imports.push(r);
             }
             if let Some(owner) = enclosing_module(&written, u) {
-                bases.push((owner, contracts));
+                bases.push((owner, u.path.clone(), contracts));
             }
         }
         f.imports = imports;
@@ -277,7 +277,10 @@ pub fn expand_uses(facts: &mut [&mut FileFacts]) {
             let Some(module) = d.qualified_name.rsplit_once("::").map(|(m, _)| m) else {
                 continue;
             };
-            for (_, add) in bases.iter().filter(|(o, _)| o == module) {
+            for (_, used, add) in bases.iter().filter(|(o, ..)| o == module) {
+                // The contracts read stand for the module that brings them,
+                // which also quotes those of its other forms.
+                d.base_types.retain(|b| b != used);
                 for b in add {
                     if !d.base_types.contains(b) {
                         d.base_types.push(b.clone());
