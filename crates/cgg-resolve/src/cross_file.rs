@@ -15254,38 +15254,38 @@ fn try_resolve_ref(
     if lang == "erlang" && !r.receiver_hint.trim().is_empty() {
         let m = r.receiver_hint.trim();
         let simple = r.name.rsplit(':').next().unwrap_or(&r.name);
-        if m.chars().all(|c| c.is_alphanumeric() || c == '_') {
-            let qn = format!("{m}:{simple}");
-            let exact: Vec<CallableId> = by_simple
-                .get(&(lang.to_string(), simple.to_string()))
-                .map(|v| {
-                    v.iter()
-                        .copied()
-                        .filter(|c| {
-                            graph
-                                .callables
-                                .get(c)
-                                .is_some_and(|n| n.qualified_name == qn)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            if exact.is_empty() {
-                return None;
-            }
-            let found = narrow_copies(
-                graph,
-                &exact,
-                caller_file,
-                &[m.to_ascii_lowercase()],
-                false,
-            )?;
-            // One function per arity: the call's argument count picks it,
-            // and the first clause stands for the function.
-            let found = crate::intra_file::first_clause_per_arity(graph, &found, r.arity);
-            *module_certain = found.len() == 1;
-            return (!found.is_empty()).then_some(found);
+        // A quoted module (`'my.mod':f()`) too; `Mod:f()`, `?M:f()` and
+        // `(expr):f()` name none.
+        let qn = format!("{m}:{simple}");
+        let exact: Vec<CallableId> = by_simple
+            .get(&(lang.to_string(), simple.to_string()))
+            .map(|v| {
+                v.iter()
+                    .copied()
+                    .filter(|c| {
+                        graph
+                            .callables
+                            .get(c)
+                            .is_some_and(|n| n.qualified_name == qn)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if exact.is_empty() {
+            return None;
         }
+        let found = narrow_copies(
+            graph,
+            &exact,
+            caller_file,
+            &[m.trim_matches('\'').to_ascii_lowercase()],
+            false,
+        )?;
+        // One function per arity: the call's argument count picks it,
+        // and the first clause stands for the function.
+        let found = crate::intra_file::first_clause_per_arity(graph, &found, r.arity);
+        *module_certain = found.len() == 1;
+        return (!found.is_empty()).then_some(found);
     }
     // JS/TS qualified names carry no module (`spawnJob`, `Runner.start`):
     // every lookup of one below by exact name is a lookup by bare name,
