@@ -3108,7 +3108,7 @@ pub fn resolve(
         include_by_exact.entry(f.path.as_path()).or_insert(f);
         include_by_last.add(f);
     }
-    let shell_dirs = shell_dirs(facts);
+    include_by_last.shell_dirs = shell_dirs(facts);
     let ql_scope = QlScope::build(facts, &include_by_last);
     // Rust: the crates each file's code can call into.
     let rust_crates = crate::crate_scope::RustCrateScope::build(facts);
@@ -3607,7 +3607,6 @@ pub fn resolve(
                         collect_glob_include(
                             imp,
                             facts,
-                            &shell_dirs,
                             &include_by_exact,
                             &include_by_last,
                             &mut direct_imports,
@@ -8324,13 +8323,61 @@ fn shell_dirs(facts: &[FileFacts]) -> HashMap<&std::path::Path, Vec<&FileFacts>>
     out
 }
 
+/// The files a Bash `source` names, and those they source.
+fn collect_shell_source(
+    imp: &cgg_core::ImportRecord,
+    includer: &FileFacts,
+    include_by_exact: &HashMap<&std::path::Path, &FileFacts>,
+    include_by_last: &IncludeByLast<'_>,
+    direct_imports: &mut HashMap<String, Vec<String>>,
+    depth: u8,
+    closure: &mut IncludeClosure,
+) {
+    let path = imp.path.trim();
+    match imp.kind.as_str() {
+        "source" if !path.is_empty() => collect_include_defs(
+            path,
+            includer,
+            include_by_exact,
+            include_by_last,
+            direct_imports,
+            depth,
+            closure,
+        ),
+        OWN_DIR_KIND => collect_own_dir_include(
+            path,
+            includer,
+            include_by_exact,
+            include_by_last,
+            direct_imports,
+            closure,
+        ),
+        DYNAMIC_DIR_KIND => collect_dynamic_include(
+            path,
+            includer,
+            include_by_exact,
+            include_by_last,
+            direct_imports,
+            closure,
+        ),
+        OWN_DIR_GLOB_KIND | DYNAMIC_DIR_GLOB_KIND => collect_glob_include(
+            imp,
+            includer,
+            include_by_exact,
+            include_by_last,
+            direct_imports,
+            closure,
+        ),
+        _ => {}
+    }
+}
+
 /// `for f in "$DIR"/lib/*.sh; do source "$f"; done`: every file the
 /// pattern matches in the directory. One whose directory is unknown is a
 /// guess, as in [`collect_dynamic_include`].
 fn collect_glob_include(
     imp: &cgg_core::ImportRecord,
     includer: &FileFacts,
-    shell_dirs: &HashMap<&std::path::Path, Vec<&FileFacts>>,
     include_by_exact: &HashMap<&std::path::Path, &FileFacts>,
     include_by_last: &IncludeByLast<'_>,
     direct_imports: &mut HashMap<String, Vec<String>>,
@@ -8338,7 +8385,8 @@ fn collect_glob_include(
 ) {
     let (dir, pattern) = imp.path.rsplit_once('/').unwrap_or((".", &imp.path));
     let matching = |d: &std::path::Path| -> Vec<&FileFacts> {
-        shell_dirs
+        include_by_last
+            .shell_dirs
             .get(normalize_lexically(&d.join(dir)).as_path())
             .into_iter()
             .flatten()
@@ -8969,6 +9017,8 @@ fn ql_import_targets(
 pub(crate) struct IncludeByLast<'a> {
     by_last: HashMap<&'a std::ffi::OsStr, Vec<&'a FileFacts>>,
     program_dirs: std::collections::HashSet<&'a std::path::Path>,
+    /// [`shell_dirs`].
+    shell_dirs: HashMap<&'a std::path::Path, Vec<&'a FileFacts>>,
 }
 
 impl<'a> IncludeByLast<'a> {
@@ -9297,6 +9347,16 @@ fn expand_include(
         {
             collect_include_defs(
                 imp.path.trim(),
+                target,
+                include_by_exact,
+                include_by_last,
+                direct_imports,
+                depth - 1,
+                closure,
+            );
+        } else if target.language == "bash" {
+            collect_shell_source(
+                imp,
                 target,
                 include_by_exact,
                 include_by_last,

@@ -1109,6 +1109,42 @@ mod tests {
     }
 
     #[test]
+    fn names_built_at_run_time_keep_their_literal_text() {
+        for (written, want) in [
+            ("\"${root}_add\"", Some("*_add")),
+            ("cmd_$1", Some("cmd_*")),
+            ("cmd_\"$1\"", Some("cmd_*")),
+            ("hook_${a}_${b:-x}_run", Some("hook_*_run")),
+            ("\"$cmd\"", None),
+            ("${a}_${b}", None),
+            ("\"$DIR/run\"", None),
+            ("${cmd}_", None),
+            ("$(x)_add", None),
+        ] {
+            assert_eq!(affixes(written).as_deref(), want, "{written}");
+        }
+        let mut p = Parser::new();
+        p.set_language(&tree_sitter_bash::LANGUAGE.into()).unwrap();
+        let src = "add=\"${root}_add\"\nif ! $add x; then :; fi\ncmd_$1\n\
+                   for t in t_a t_b; do \"$t\"; done\necho \"${x}_no\"\nbin=/bin/ls\n$bin\n";
+        let tree = p.parse(src, None).unwrap();
+        let path = PathBuf::from("/tmp/__cgg_test__/x.sh");
+        let mut ctx = crate::ExtractCtx::plain();
+        for on in [false, true] {
+            ctx.deadcode_signals = on;
+            let f =
+                BashPlugin.extract(&ctx, FileId::new(0), &path, &tree, src.as_bytes());
+            let names: Vec<&str> = f.dyn_uses.iter().map(|d| d.name.as_str()).collect();
+            let want: &[&str] = if on {
+                &["*_add", "cmd_*", "t_a", "t_b"]
+            } else {
+                &[]
+            };
+            assert_eq!(names, want);
+        }
+    }
+
+    #[test]
     fn builtins_filtered_out() {
         let src = "f() { echo hi; cd /tmp; my_func; }\n";
         let f = extract(src);

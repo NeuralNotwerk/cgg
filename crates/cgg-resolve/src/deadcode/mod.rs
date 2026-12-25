@@ -893,6 +893,8 @@ pub fn analyze(
             }
             let screen = if cgg_core::DYN_MODULE_LOADERS.contains(&d.via.as_str()) {
                 "module-load"
+            } else if d.via == cgg_core::DYN_NAME_PATTERN {
+                "built-name"
             } else {
                 "reflection"
             };
@@ -1233,7 +1235,7 @@ pub fn analyze(
                 && nd.simple_name.ends_with(suffix)
         }) {
             ev.push(Evidence::NameCollidesWithScreenedSite {
-                screen: "reflection".into(),
+                screen: "built-name".into(),
                 sites: 1,
             });
         } else if !dyn_types.is_empty()
