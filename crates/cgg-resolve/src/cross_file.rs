@@ -9584,6 +9584,26 @@ impl KotlinExtensions {
     }
 }
 
+/// Whether the Groovy method of the signature `sig` can be called as a
+/// member of a value of type `ty` with `arity` arguments: a `static` one
+/// whose first parameter, the value, is declared a `ty`.
+fn groovy_extends(sig: &str, ty: &str, arity: Option<u32>) -> bool {
+    let Some((head, params)) = sig.split_once('(') else {
+        return false;
+    };
+    if !head.split_whitespace().any(|w| w == "static") {
+        return false;
+    }
+    let first = params.split([',', ')']).next().unwrap_or("");
+    let Some((declared, _)) = first.trim().rsplit_once(char::is_whitespace) else {
+        return false;
+    };
+    let declared = declared.split('<').next().unwrap_or(declared);
+    let declared = declared.rsplit([' ', '.']).next().unwrap_or(declared);
+    (declared == ty || ty == "String" && declared == "CharSequence")
+        && arity.is_none_or(|n| !crate::type_hints::rejects_arity(sig, n + 1))
+}
+
 /// The type outside the tree a Kotlin call's receiver is known to have
 /// ([`crate::kotlin_types`]).
 fn outside_type(r: &cgg_core::RefRecord) -> Option<&str> {
@@ -11640,6 +11660,13 @@ fn bare_call_reaches(
         c.kind,
         CallableKind::Method | CallableKind::Destructor | CallableKind::Property
     ) || (lang == "rust" && rust_type_owned(&c.qualified_name));
+    let statically_imported = || {
+        direct_imports
+            .get(&r.name)
+            .is_some_and(|v| v.contains(&c.qualified_name))
+            || crate::names::split_last_segment(&c.qualified_name)
+                .is_some_and(|(o, _)| unqualified_prefixes.iter().any(|p| p == o))
+    };
     match lang {
         "python" | "rust" | "javascript" | "typescript" | "php" | "fsharp" | "lua"
         | "powershell" | "objc" => !member,
@@ -11707,7 +11734,20 @@ fn bare_call_reaches(
                 // expands into, which the defining module cannot tell.
                 || r.loose_self
         }
-        "java" | "csharp" | "scala" | "apex" | "swift" | "solidity" | "ql" => {
+        // A closure's delegate may be any object.
+        "groovy" if r.loose_self => true,
+        // A script's functions are methods of the script's own class: no
+        // other file names them bare, and they name no other class's.
+        "groovy"
+            if !member
+                || caller
+                    .and_then(|c| graph.callables.get(&c))
+                    .is_some_and(|c| c.kind == CallableKind::Function) =>
+        {
+            statically_imported()
+        }
+        "java" | "csharp" | "scala" | "apex" | "swift" | "solidity" | "ql"
+        | "groovy" => {
             // Scala records every `def` as a function; a member is one
             // with an owner in its qualified name (`Owner::m`).
             let member = if lang == "scala" {
@@ -11730,13 +11770,7 @@ fn bare_call_reaches(
             // Named by the file's static imports: `import static a.b.C.m;`,
             // `import static a.b.C.*;`, C# `using static A.C;`, a Kotlin
             // import of an object member.
-            if direct_imports
-                .get(&r.name)
-                .is_some_and(|v| v.contains(&c.qualified_name))
-                || crate::names::split_last_segment(&c.qualified_name).is_some_and(
-                    |(owner, _)| unqualified_prefixes.iter().any(|p| p == owner),
-                )
-            {
+            if statically_imported() {
                 return true;
             }
             // Scala: `import a.b.Owner._` / `import a.b.Owner.m` brings an
@@ -15033,7 +15067,23 @@ fn try_resolve_ref(
             if lang == "groovy" && r.loose_self {
                 *module_certain = false;
             }
-            return member;
+            // Groovy: one that cannot take the arguments claims nothing.
+            if lang != "groovy"
+                || member.as_ref().is_none_or(|ids| fit.any_fits(graph, ids))
+            {
+                return member;
+            }
+            *module_certain = false;
+        }
+        // Groovy: a step of the caller's own Jenkins shared library.
+        if lang == "groovy"
+            && !r.dot_call
+            && !direct_imports.contains_key(&r.name)
+            && let Some(file) = graph.files.get(&caller_file)
+            && let Some(steps) = libix.groovy_step(&file.path, &r.name)
+        {
+            *module_certain = steps.len() == 1;
+            return Some(steps.clone());
         }
         // Swift: a member of the calling type, its extensions or its bases
         // hides every function; else a function of the file's module or of
@@ -17246,6 +17296,36 @@ fn try_resolve_ref(
                 {
                     return Some(ext);
                 }
+            }
+        }
+
+        // Step 4d (Groovy): `s.shout()` on a receiver of a type that does
+        // not declare it is an extension or category method: a static one
+        // whose first parameter is written with that type.
+        if lang == "groovy"
+            && !r.paren_less
+            && !r.value_ref
+            && rh.starts_with(char::is_uppercase)
+            && !cgg_core::stdlib::stdlib_names(lang)
+                .is_some_and(|std| std.contains(r.name.as_str()))
+            && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
+        {
+            let ty = crate::dispatch::type_stem(rh);
+            let ext: Vec<CallableId> = cids
+                .iter()
+                .copied()
+                .filter(|c| {
+                    graph
+                        .callables
+                        .get(c)
+                        .is_some_and(|n| groovy_extends(&n.signature_hint, ty, r.arity))
+                })
+                .collect();
+            if !ext.is_empty()
+                && (ext.len() <= fanout_cap || one_method(graph, &ext, fanout_cap))
+            {
+                *by_name = true;
+                return Some(ext);
             }
         }
 

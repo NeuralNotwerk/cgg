@@ -376,6 +376,9 @@ pub(crate) struct LibIndex<'a> {
     /// File → every simple name any callable of it carries.
     dart_any: HashMap<FileId, HashSet<&'a str>>,
     paths: HashMap<FileId, &'a Path>,
+    /// Groovy: a Jenkins shared library's root and the name of a step
+    /// (`vars/build.groovy`) → the step's `call`s.
+    groovy_steps: HashMap<(&'a Path, &'a str), Vec<CallableId>>,
     /// Zig: normalized path → file.
     zig_by_path: HashMap<PathBuf, FileId>,
     /// Zig: each file's top-level `const NAME = @import(…)` /
@@ -490,7 +493,44 @@ impl<'a> LibIndex<'a> {
         ix.build_fsharp(graph, facts);
         ix.build_dart_callables(graph);
         ix.build_dart(facts);
+        ix.build_groovy_steps(graph);
         ix
+    }
+
+    fn build_groovy_steps(&mut self, graph: &'a Graph) {
+        for c in graph.callables.values() {
+            if c.simple_name == "call"
+                && c.qualified_name == "call"
+                && c.language == "groovy"
+                && let Some(path) = graph.files.get(&c.file).map(|f| f.path.as_path())
+                && let Some(step) = path.file_stem().and_then(|s| s.to_str())
+                && let Some(vars) = path.parent()
+                && vars.file_name().is_some_and(|d| d == "vars")
+                && let Some(root) = vars.parent()
+            {
+                self.groovy_steps
+                    .entry((root, step))
+                    .or_default()
+                    .push(c.id);
+            }
+        }
+        for v in self.groovy_steps.values_mut() {
+            v.sort_unstable_by_key(|c| c.as_u64());
+        }
+    }
+
+    /// The `call`s of the step `name` of the shared library whose `vars`
+    /// directory holds the script `caller` (`notify 'x'` runs
+    /// `vars/notify.groovy`).
+    pub(crate) fn groovy_step(
+        &self,
+        caller: &'a Path,
+        name: &'a str,
+    ) -> Option<&Vec<CallableId>> {
+        let vars = caller.parent()?;
+        (vars.file_name()? == "vars")
+            .then(|| self.groovy_steps.get(&(vars.parent()?, name)))
+            .flatten()
     }
 
     /// Only what [`Self::type_outside`] reads.
