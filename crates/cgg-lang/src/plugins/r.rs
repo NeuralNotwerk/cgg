@@ -458,6 +458,9 @@ impl<'a> RWalker<'a> {
             start_byte: start,
             end_byte: node.end_byte() as u32,
             signature_hint: super::extract_signature(self.text(node)),
+            nested_in: (place.inside() && variant == DefVariant::FreeFunction)
+                .then(|| visible_in(node))
+                .flatten(),
             ..Default::default()
         });
         self.facts.definitions.len() - 1
@@ -565,6 +568,10 @@ impl<'a> RWalker<'a> {
         } else if let Some(generic) = self.s7_method(target)
             && let [f] = functions.as_slice()
         {
+            // Registered for good wherever it is written.
+            if place.inside() {
+                place = Place::Conditional;
+            }
             self.define(generic, *f, place, DefVariant::FreeFunction);
             self.publish(*f, published);
         } else if self.constructs
@@ -690,7 +697,12 @@ impl<'a> RWalker<'a> {
                 .collect::<Vec<_>>()
                 .join(",");
         }
-        plain_name(self.text(n)).to_string()
+        // `S7::class_list`, `element_line | element_text`.
+        self.text(n)
+            .split('|')
+            .map(|c| plain_name(c.rsplit("::").next().unwrap_or(c)))
+            .collect::<Vec<_>>()
+            .join("|")
     }
 
     /// The left side of an assignment: `f(x) <- v` calls `f<-`, and what
@@ -1188,6 +1200,19 @@ impl Place {
     fn conditional(self) -> bool {
         matches!(self, Place::Conditional | Place::InsideConditional)
     }
+}
+
+/// What sees a function assigned at `node`: the function around it, or the
+/// call it is an argument of (`test_that("…", { f <- function() … })`).
+fn visible_in(node: Node) -> Option<(u32, u32)> {
+    let mut at = node.parent();
+    while let Some(n) = at {
+        if matches!(n.kind(), "function_definition" | "call") {
+            return Some((n.start_byte() as u32, n.end_byte() as u32));
+        }
+        at = n.parent();
+    }
+    None
 }
 
 fn assigned_at(node: Node) -> Place {

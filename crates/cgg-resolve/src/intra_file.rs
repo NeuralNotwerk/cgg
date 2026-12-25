@@ -53,7 +53,7 @@ pub struct LinkOutcome {
 fn bare_call_is_never_a_method(language: &str) -> bool {
     matches!(
         language,
-        "python" | "rust" | "go" | "javascript" | "typescript" | "php" | "lua"
+        "python" | "rust" | "go" | "javascript" | "typescript" | "php" | "lua" | "r"
     )
 }
 

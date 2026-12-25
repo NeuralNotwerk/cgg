@@ -622,23 +622,16 @@ pub fn settle(facts: &mut [FileFacts], fanout_cap: usize) {
                 let around = nested.get(name).and_then(|all| {
                     let mut inner: Option<(u32, Vec<&DefRecord>)> = None;
                     for d in all {
-                        let Some(scope) = f
-                            .definitions
-                            .iter()
-                            .filter(|o| {
-                                o.start_byte < d.start_byte && d.end_byte <= o.end_byte
-                            })
-                            .max_by_key(|o| o.start_byte)
-                        else {
+                        let Some((from, to)) = d.nested_in else {
                             continue;
                         };
-                        if !holds(scope, r.site_byte) {
+                        if !(from..to).contains(&r.site_byte) {
                             continue;
                         }
                         match &mut inner {
-                            Some((at, _)) if *at > scope.start_byte => {}
-                            Some((at, defs)) if *at == scope.start_byte => defs.push(d),
-                            _ => inner = Some((scope.start_byte, vec![d])),
+                            Some((at, _)) if *at > from => {}
+                            Some((at, defs)) if *at == from => defs.push(d),
+                            _ => inner = Some((from, vec![d])),
                         }
                     }
                     inner.map(|(_, defs)| defs)
@@ -647,7 +640,11 @@ pub fn settle(facts: &mut [FileFacts], fanout_cap: usize) {
                     let param = locals
                         .binding_decl_at(name, r.site_byte)
                         .is_some_and(|b| b.param);
-                    if defs.len() > 1 && !param {
+                    // Another function's or test block's of the name is
+                    // not meant.
+                    let several = nested.get(name).map_or(0, Vec::len)
+                        + usize::from(own.contains_key(name));
+                    if several > 1 && !param {
                         let all: Vec<Assigned> = defs
                             .iter()
                             .map(|d| Assigned {
@@ -689,7 +686,13 @@ pub fn settle(facts: &mut [FileFacts], fanout_cap: usize) {
                 // Only a function some other function keeps to itself has
                 // the name.
                 let hidden = defs.is_empty()
-                    && nested.contains_key(name)
+                    && nested.get(name).is_some_and(|all| {
+                        all.iter().all(|d| {
+                            f.definitions.iter().any(|o| {
+                                o.start_byte < d.start_byte && d.end_byte <= o.end_byte
+                            })
+                        })
+                    })
                     && !global.contains(name);
                 if hidden || !defs.is_empty() {
                     found.push((ri, Answer::Names(defs, doubt)));
