@@ -470,6 +470,9 @@ struct ModuleRecord {
     bases: Vec<String>,
     /// The definitions written directly in it.
     defs: Vec<usize>,
+    /// The function whose clauses are being read (its index, name and
+    /// arity): the next one of that shape is one more of them.
+    open_clauses: Option<(usize, (String, u32))>,
     /// It is a `defexception`.
     exception: bool,
 }
@@ -1279,8 +1282,32 @@ impl<'a> ElixirWalker<'a> {
                 (node.start_position().row as u32) + 1,
                 (node.end_position().row as u32) + 1,
             );
+            // The clauses of one function are one function. One that takes a
+            // literal string first (`handle_event("save", …)`) stays its
+            // own: a template's event names it.
+            let shape = (qn.clone(), call_arity(head));
+            let literal = matches!(head.kind(), "call")
+                && arguments(head)
+                    .and_then(|a| a.named_child(0))
+                    .is_some_and(|a| a.kind() == "string");
+            if !literal
+                && let Some(m) = self.modules.last()
+                && let Some((last, open)) = m.open_clauses.as_ref()
+                && *open == shape
+                && let Some(d) = self.facts.definitions.get_mut(*last)
+                && d.end_byte <= node.start_byte() as u32
+            {
+                d.end_line = el;
+                d.end_byte = node.end_byte() as u32;
+                if impl_marked && d.attributes.is_empty() {
+                    d.attributes.push("override".to_string());
+                }
+                return Some(name);
+            }
             if let Some(m) = self.modules.last_mut() {
                 m.defs.push(self.facts.definitions.len());
+                m.open_clauses =
+                    (!literal).then(|| (self.facts.definitions.len(), shape));
             }
             let signature_hint = self.signature(node, head);
             self.facts.definitions.push(DefRecord {
