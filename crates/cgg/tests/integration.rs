@@ -124,6 +124,7 @@ pub mod language_modules;
 pub mod lib_api;
 pub mod link;
 pub mod long_tail_languages;
+pub mod lua_calls;
 pub mod module_scope;
 pub mod module_scoped_imports;
 pub mod native_extraction_cfam;

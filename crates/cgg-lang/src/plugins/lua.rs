@@ -37,9 +37,15 @@ impl LanguagePlugin for LuaPlugin {
             source,
             facts: &mut facts,
             scope: Vec::new(),
+            depth: 0,
+            module: super::lua_tables::module_name(path),
         };
         w.walk(tree.root_node());
         chunk_bindings(tree.root_node(), source, &mut facts);
+        facts.lua = Some(Box::new(super::lua_tables::collect(
+            tree.root_node(),
+            source,
+        )));
         facts
     }
 }
@@ -162,6 +168,10 @@ struct LuaWalker<'a> {
     source: &'a [u8],
     facts: &'a mut FileFacts,
     scope: Vec<String>,
+    /// How many functions the walk is in.
+    depth: usize,
+    /// The file's stem, the only name the table it returns has.
+    module: String,
 }
 
 impl<'a> LuaWalker<'a> {
@@ -186,7 +196,15 @@ impl<'a> LuaWalker<'a> {
                     self.record_host_global_write(name);
                     self.record_named_def(name, node);
                 }
+                self.depth += 1;
                 self.walk_children(node);
+                self.depth -= 1;
+                return;
+            }
+            "function_definition" => {
+                self.depth += 1;
+                self.walk_children(node);
+                self.depth -= 1;
                 return;
             }
             // `M.f = function(…) … end`, `local f = function(…) … end`: a
@@ -233,18 +251,26 @@ impl<'a> LuaWalker<'a> {
                 return;
             }
             // `local t = { f = function(…) … end }`: a function stored in a
-            // field of a named table is `t.f`.
+            // field of a named table is `t.f`. In the file's own body the
+            // table may also be one the file returns, or be nested in
+            // another, and the key a string (`["/x"] = { GET = … }`).
             "field" => {
                 if let (Some(name), Some(val)) = (
                     node.child_by_field_name("name"),
                     node.child_by_field_name("value"),
-                ) && name.kind() == "identifier"
-                    && val.kind() == "function_definition"
-                    && let Some(table) = self.table_binding(node)
+                ) && val.kind() == "function_definition"
+                    && let Some((simple, written)) = self.table_key(name)
                 {
-                    let simple = self.text(name).to_string();
-                    let qn = format!("{table}.{simple}");
-                    self.push_def(simple, qn, val);
+                    if name.kind() == "identifier"
+                        && let Some(table) = self.table_binding(node)
+                    {
+                        self.push_def(simple, table + &written, val);
+                    } else if self.depth == 0
+                        && !super::lua_tables::computed_key(node)
+                        && let Some(table) = self.table_path(node)
+                    {
+                        self.push_keyed_def(simple, table + &written, val);
+                    }
                 }
                 self.walk_children(node);
                 return;
@@ -399,6 +425,17 @@ impl<'a> LuaWalker<'a> {
                     self.push_def(simple, qn, node);
                 }
             }
+            // `M["get"] = function … end` in the file's own body.
+            "bracket_index_expression" if self.depth == 0 => {
+                if let Some((simple, _)) = name
+                    .child_by_field_name("field")
+                    .filter(|k| k.kind() == "string")
+                    .and_then(|k| self.table_key(k))
+                    && let Some(qn) = self.target_path(name)
+                {
+                    self.push_keyed_def(simple, qn, node);
+                }
+            }
             _ => {}
         }
     }
@@ -422,10 +459,94 @@ impl<'a> LuaWalker<'a> {
             .then(|| self.text(target).split_whitespace().collect())
     }
 
+    /// A table constructor's key as the name a call uses and as a path
+    /// writes it: `GET` is `.GET`, `["/x"]` stays so.
+    fn table_key(&self, key: Node) -> Option<(String, String)> {
+        let name = match key.kind() {
+            "identifier" => self.text(key),
+            _ => super::lua_tables::string_content(key, self.source)?,
+        };
+        let plain = name.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && !name.starts_with(|c: char| c.is_ascii_digit());
+        let written = match plain {
+            true => format!(".{name}"),
+            false => format!("[\"{name}\"]"),
+        };
+        Some((name.to_string(), written))
+    }
+
+    /// The path of the table holding `field`, through the tables around it:
+    /// from the name the outermost is bound to, or from the module's when
+    /// the file returns it. `setmetatable({ … }, mt)` is its first argument.
+    fn table_path(&self, field: Node) -> Option<String> {
+        let mut path = String::new();
+        let mut table = field.parent()?;
+        while let Some(outer) = table.parent().filter(|p| p.kind() == "field") {
+            if super::lua_tables::computed_key(outer) {
+                return None;
+            }
+            let (_, written) = self.table_key(outer.child_by_field_name("name")?)?;
+            path.insert_str(0, &written);
+            table = outer.parent()?;
+        }
+        let mut value = table;
+        if let Some(args) = value.parent().filter(|p| p.kind() == "arguments") {
+            let call = args.parent()?;
+            if self.text(call.child_by_field_name("name")?) != "setmetatable"
+                || args.named_child(0) != Some(value)
+            {
+                return None;
+            }
+            value = call;
+        }
+        let list = value.parent().filter(|p| p.kind() == "expression_list")?;
+        let statement = list.parent()?;
+        let root = match statement.kind() {
+            "return_statement" => (list.named_child(0) == Some(value)
+                && statement.parent().is_some_and(|p| p.kind() == "chunk"))
+            .then(|| self.module.clone())?,
+            "assignment_statement" => {
+                let idx = list
+                    .named_children(&mut list.walk())
+                    .position(|v| v == value)?;
+                let targets = statement
+                    .children(&mut statement.walk())
+                    .find(|c| c.kind() == "variable_list")?;
+                let target = targets
+                    .named_children(&mut targets.walk())
+                    .filter(|t| t.kind() != "attribute")
+                    .nth(idx)?;
+                self.target_path(target)?
+            }
+            _ => return None,
+        };
+        Some(root + &path)
+    }
+
+    /// `t`, `a.b` or `a["x"].b` as a path, whitespace dropped.
+    fn target_path(&self, target: Node) -> Option<String> {
+        let table = || self.target_path(target.child_by_field_name("table")?);
+        match target.kind() {
+            "identifier" => Some(self.text(target).to_string()),
+            "dot_index_expression" => {
+                let field = self.text(target.child_by_field_name("field")?);
+                Some(format!("{}.{field}", table()?))
+            }
+            "bracket_index_expression" => {
+                let key = target
+                    .child_by_field_name("field")
+                    .filter(|k| k.kind() == "string")?;
+                let (_, written) = self.table_key(key)?;
+                Some(table()? + &written)
+            }
+            _ => None,
+        }
+    }
+
     /// The plain name a `require(…)` call's result is assigned to, when
     /// the call is the whole value of the assignment (`local m =
-    /// require("m")`, `m = require "m"`).
-    fn require_binding(&self, call: Node) -> Option<String> {
+    /// require("m")`, `m = require "m"`); `nth` is which of its results.
+    fn require_binding(&self, call: Node, nth: usize) -> Option<String> {
         let values = call.parent().filter(|p| p.kind() == "expression_list")?;
         let assign = values
             .parent()
@@ -436,8 +557,16 @@ impl<'a> LuaWalker<'a> {
         let targets = assign
             .children(&mut assign.walk())
             .find(|c| c.kind() == "variable_list")?;
-        let target = targets.named_children(&mut targets.walk()).nth(idx)?;
+        let target = targets.named_children(&mut targets.walk()).nth(idx + nth)?;
         (target.kind() == "identifier").then(|| self.text(target).to_string())
+    }
+
+    /// One only a call through its table reaches ([`cgg_core::LUA_KEYED_ATTR`]).
+    fn push_keyed_def(&mut self, simple: String, qn: String, node: Node) {
+        self.push_def(simple, qn, node);
+        if let Some(d) = self.facts.definitions.last_mut() {
+            d.attributes.push(cgg_core::LUA_KEYED_ATTR.to_string());
+        }
     }
 
     fn push_def(&mut self, simple: String, qn: String, node: Node) {
@@ -543,6 +672,35 @@ impl<'a> LuaWalker<'a> {
         }
     }
 
+    /// The import a call loading module `path` makes, the module being the
+    /// call's `nth` result.
+    fn record_require(&mut self, call: Node, path: String, nth: usize) {
+        // `local util = require("util")`: the name the module is bound to,
+        // which calls through it are written with.
+        let alias = self.require_binding(call, nth).unwrap_or_default();
+        // `local m = require(…)` in a block (a function body, `do`, `if`,
+        // …) binds `m` there only; a global, or a `local` of the chunk
+        // itself, is the file's.
+        let local = call
+            .parent()
+            .and_then(|v| v.parent())
+            .and_then(|a| a.parent())
+            .is_some_and(|d| d.kind() == "variable_declaration");
+        let scope = if local && !alias.is_empty() {
+            super::import_scope(call, &["block"])
+        } else {
+            None
+        };
+        self.facts.imports.push(ImportRecord {
+            scope,
+            kind: "require".into(),
+            path,
+            alias,
+            site_line: (call.start_position().row as u32) + 1,
+            site_byte: call.start_byte() as u32,
+        });
+    }
+
     fn record_call(&mut self, node: Node) {
         let Some(callee) = node.child_by_field_name("name") else {
             return;
@@ -571,6 +729,23 @@ impl<'a> LuaWalker<'a> {
                 return;
             }
         }
+        // `M["get"]()` is `M.get()`.
+        if callee.kind() == "bracket_index_expression"
+            && let (Some(table), Some(key)) = (
+                callee.child_by_field_name("table"),
+                callee.child_by_field_name("field"),
+            )
+            && let Some(name) = super::lua_tables::string_content(key, self.source)
+        {
+            self.facts.references.push(RefRecord {
+                name: name.to_string(),
+                receiver_hint: self.text(table).split_whitespace().collect(),
+                site_line: (node.start_position().row as u32) + 1,
+                site_byte: node.start_byte() as u32,
+                ..Default::default()
+            });
+            return;
+        }
         let func = self.text(callee).to_string();
         if func.is_empty() {
             return;
@@ -590,33 +765,19 @@ impl<'a> LuaWalker<'a> {
                     .trim_matches('"')
                     .to_string();
                 if !path.is_empty() {
-                    // `local util = require("util")`: the name the module
-                    // is bound to, which calls through it are written with.
-                    let alias = self.require_binding(node).unwrap_or_default();
-                    // `local m = require(…)` in a block (a function body,
-                    // `do`, `if`, …) binds `m` there only; a global, or a
-                    // `local` of the chunk itself, is the file's.
-                    let local = node
-                        .parent()
-                        .and_then(|v| v.parent())
-                        .and_then(|a| a.parent())
-                        .is_some_and(|d| d.kind() == "variable_declaration");
-                    let scope = if local && !alias.is_empty() {
-                        super::import_scope(node, &["block"])
-                    } else {
-                        None
-                    };
-                    self.facts.imports.push(ImportRecord {
-                        scope,
-                        kind: "require".into(),
-                        path,
-                        alias,
-                        site_line: (node.start_position().row as u32) + 1,
-                        site_byte: node.start_byte() as u32,
-                    });
+                    self.record_require(node, path, 0);
                     return;
                 }
             }
+        }
+        // `local ok, m = pcall(require, "m")` loads `m` too; the module is
+        // the second result.
+        if let Some(module) = node
+            .child_by_field_name("arguments")
+            .and_then(|a| super::lua_tables::protected_require(&func, a, self.source))
+            .and_then(|m| super::lua_tables::string_content(m, self.source))
+        {
+            self.record_require(node, module.to_string(), 1);
         }
 
         self.facts.references.push(RefRecord {
@@ -757,6 +918,19 @@ mod tests {
         assert!(calls.contains(&("helper", "")), "{calls:?}");
         let req = f.imports.iter().find(|i| i.kind == "require").unwrap();
         assert_eq!((req.path.as_str(), req.alias.as_str()), ("util", "util"));
+    }
+
+    #[test]
+    fn functions_under_string_keys_and_in_returned_tables_are_callables() {
+        let src = "M[\"a/b\"] = function() end\nM[k] = function() end\nreturn { [\"GET\"] = function() end, on = { hit = function() end }, [k] = function() end }\n";
+        let f = extract_spec(src);
+        let named: Vec<&str> = f
+            .definitions
+            .iter()
+            .filter(|d| d.attributes.iter().any(|a| a == cgg_core::LUA_KEYED_ATTR))
+            .map(|d| d.qualified_name.as_str())
+            .collect();
+        assert_eq!(named, ["M[\"a/b\"]", "x_spec.GET", "x_spec.on.hit"]);
     }
 
     #[test]

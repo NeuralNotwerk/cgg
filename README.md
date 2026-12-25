@@ -560,7 +560,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Objective-C | #import, `@import` | typed locals, params, instance variables, properties, `[Foo shared]`, `[[Foo alloc] init]`; `id<P>` | Messages bind by receiver class and whole selector, inherited and category methods included; a protocol in a header has a callable per requirement; members of a C++ class in an `.mm` file are callables of language `cpp`; superclass, protocol and category fan-out with `--dynamic-dispatch` (`@interface` relations read from `.h` headers too) | `.m` `.mm`, Objective-C `.h` |
 | R | library(), source(), `tar_source()`, the files beside a `DESCRIPTION` as one namespace, `pkg::f` | — | `<-` and `=` assignment; only the R chunks of `.Rmd`/`.qmd` are read | `.r` `.R` `.Rmd` `.rmd` `.qmd` |
 | Swift | import Module; the module's other files need none | params, fields, globals and locals, by annotation or value (`T(…)`, `make()`, `T.shared`) | init → Constructor | `.swift` |
-| Lua | require('mod') | — | Colon method syntax | `.lua` |
+| Lua | require('mod'), pcall(require, 'mod') | locals, globals, table fields and `self`, by the table or function they hold (`require`, `setmetatable`, `T.new()`) | Colon method syntax; functions under string keys and in returned tables | `.lua` |
 | Dart | import 'file.dart', `as`, `show`/`hide`, exports | params, fields and locals, by annotation or value (`T()`, `make()`, `T.open()`) | cascades are calls; `@pragma('vm:entry-point')` is a dead-code root | `.dart` |
 | Scala | import pkg.Class, wildcards | params, fields and locals, by annotation or value (`new T`, `T(…)`, `make()`) | Object declarations; a class body calls from its constructor, an object body from `<clinit>` | `.scala` `.sc` |
 | HCL | — | — | Block labels as definitions | `.tf` `.hcl` `.tfvars` |
@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(14438 callables, 47539 edges, 12190 cross-file, 2488ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(14538 callables, 47867 edges, 12239 cross-file, 3082ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -755,68 +755,69 @@ flowchart LR
   N148["cgg_resolve::kotlin_operators::withdraw"]
   N149["cgg_resolve::kotlin_scope::settle_kotlin_names"]
   N150["cgg_resolve::kotlin_types::settle"]
-  N151["cgg_resolve::member_types::settle_type_members"]
-  N152["cgg_resolve::member_types::open_value_chains"]
-  N153["cgg_resolve::member_types::settle_value_chains"]
-  N154["cgg_resolve::member_types::settle_scala_patterns"]
-  N155["cgg_resolve::member_types::settle_scala_applies"]
-  N156["cgg_resolve::member_types::extension_members"]
-  N157["cgg_resolve::member_types::share_swift_globals"]
-  N158["cgg_resolve::names::owner_from_qn"]
-  N159["cgg_resolve::objc_calls::settle"]
-  N160["cgg_resolve::ocaml_modules::settle"]
-  N161["cgg_resolve::property_edges::emit"]
-  N162["cgg_resolve::py_objects::KeyedIndex::build"]
-  N163["cgg_resolve::py_objects::type_receivers"]
-  N164["cgg_resolve::py_objects::emit"]
-  N165["cgg_resolve::r_packages::settle"]
-  N166["cgg_resolve::renames::settle_renamed_classes"]
-  N167["cgg_resolve::ruby_types::settle"]
-  N168["cgg_resolve::rust_modules::settle_renamed_crates"]
-  N169["cgg_resolve::scope::local_receiver_heads"]
-  N170["cgg_resolve::swift_modules::settle_bases"]
-  N171["cgg_resolve::swift_modules::settled_types"]
-  N172["cgg_resolve::ts_namespaces::settle"]
-  N173["cgg_resolve::ts_namespaces::settle_typed"]
-  N174["cgg_resolve::type_hints::ts_class_index"]
-  N175["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_ts_classes"]
-  N176["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_rust_methods"]
-  N177["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_outside_types"]
-  N178["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_owners"]
-  N179["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_bases"]
-  N180["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_extension_members"]
-  N181["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_swift_settled"]
-  N182["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_groovy_scripts"]
-  N183["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
-  N184["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
-  N185["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
-  N186["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_types"]
-  N187["cgg_resolve::type_hints::field_index"]
-  N188["cgg_resolve::type_hints::settle_rust_variant_bindings"]
-  N189["cgg_resolve::type_hints::settle_python_member_refs"]
-  N190["cgg_resolve::type_hints::type_alias_index"]
-  N191["cgg_resolve::type_hints::swift_type_alias_index"]
-  N192["cgg_resolve::type_hints::macro_index"]
-  N193["cgg_resolve::type_hints::resolve_macro_types"]
-  N194["cgg_resolve::type_hints::build_return_type_map"]
-  N195["cgg_resolve::type_hints::member_owner_index"]
-  N196["cgg_resolve::type_hints::groovy_script_functions"]
-  N197["cgg_resolve::type_hints::class_base_index"]
-  N198["cgg_resolve::type_hints::inherit_member_fields"]
-  N199["cgg_resolve::type_hints::propagate_types_with_fields"]
-  N200["cgg_resolve::type_hints::settle_assoc_call_locals"]
-  N201["cgg_resolve::type_hints::share_go_package_types"]
-  N202["cgg_resolve::type_hints::settle_closure_args"]
-  N203["cgg_resolve::type_hints::settle_implicit_receivers"]
-  N204["cgg_resolve::type_hints::rust_method_index"]
-  N205["cgg_resolve::type_hints::go_result_functions"]
-  N206["cgg_resolve::type_hints::kotlin_scoped_counts"]
-  N207["cgg_resolve::unreachable::cap_unreachable_edges"]
-  N208["cgg_resolve::value_refs::prune"]
-  N209["cgg_resolve::value_refs::prune_paren_less"]
-  N210["cgg_resolve::value_refs::tag_reference_edges"]
-  N211["cgg_walk::walk"]
-  N212["cgg_walk::gitignored_manifests"]
+  N151["cgg_resolve::lua_tables::settle"]
+  N152["cgg_resolve::member_types::settle_type_members"]
+  N153["cgg_resolve::member_types::open_value_chains"]
+  N154["cgg_resolve::member_types::settle_value_chains"]
+  N155["cgg_resolve::member_types::settle_scala_patterns"]
+  N156["cgg_resolve::member_types::settle_scala_applies"]
+  N157["cgg_resolve::member_types::extension_members"]
+  N158["cgg_resolve::member_types::share_swift_globals"]
+  N159["cgg_resolve::names::owner_from_qn"]
+  N160["cgg_resolve::objc_calls::settle"]
+  N161["cgg_resolve::ocaml_modules::settle"]
+  N162["cgg_resolve::property_edges::emit"]
+  N163["cgg_resolve::py_objects::KeyedIndex::build"]
+  N164["cgg_resolve::py_objects::type_receivers"]
+  N165["cgg_resolve::py_objects::emit"]
+  N166["cgg_resolve::r_packages::settle"]
+  N167["cgg_resolve::renames::settle_renamed_classes"]
+  N168["cgg_resolve::ruby_types::settle"]
+  N169["cgg_resolve::rust_modules::settle_renamed_crates"]
+  N170["cgg_resolve::scope::local_receiver_heads"]
+  N171["cgg_resolve::swift_modules::settle_bases"]
+  N172["cgg_resolve::swift_modules::settled_types"]
+  N173["cgg_resolve::ts_namespaces::settle"]
+  N174["cgg_resolve::ts_namespaces::settle_typed"]
+  N175["cgg_resolve::type_hints::ts_class_index"]
+  N176["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_ts_classes"]
+  N177["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_rust_methods"]
+  N178["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_outside_types"]
+  N179["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_owners"]
+  N180["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_bases"]
+  N181["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_extension_members"]
+  N182["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_swift_settled"]
+  N183["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_groovy_scripts"]
+  N184["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
+  N185["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
+  N186["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
+  N187["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_types"]
+  N188["cgg_resolve::type_hints::field_index"]
+  N189["cgg_resolve::type_hints::settle_rust_variant_bindings"]
+  N190["cgg_resolve::type_hints::settle_python_member_refs"]
+  N191["cgg_resolve::type_hints::type_alias_index"]
+  N192["cgg_resolve::type_hints::swift_type_alias_index"]
+  N193["cgg_resolve::type_hints::macro_index"]
+  N194["cgg_resolve::type_hints::resolve_macro_types"]
+  N195["cgg_resolve::type_hints::build_return_type_map"]
+  N196["cgg_resolve::type_hints::member_owner_index"]
+  N197["cgg_resolve::type_hints::groovy_script_functions"]
+  N198["cgg_resolve::type_hints::class_base_index"]
+  N199["cgg_resolve::type_hints::inherit_member_fields"]
+  N200["cgg_resolve::type_hints::propagate_types_with_fields"]
+  N201["cgg_resolve::type_hints::settle_assoc_call_locals"]
+  N202["cgg_resolve::type_hints::share_go_package_types"]
+  N203["cgg_resolve::type_hints::settle_closure_args"]
+  N204["cgg_resolve::type_hints::settle_implicit_receivers"]
+  N205["cgg_resolve::type_hints::rust_method_index"]
+  N206["cgg_resolve::type_hints::go_result_functions"]
+  N207["cgg_resolve::type_hints::kotlin_scoped_counts"]
+  N208["cgg_resolve::unreachable::cap_unreachable_edges"]
+  N209["cgg_resolve::value_refs::prune"]
+  N210["cgg_resolve::value_refs::prune_paren_less"]
+  N211["cgg_resolve::value_refs::tag_reference_edges"]
+  N212["cgg_walk::walk"]
+  N213["cgg_walk::gitignored_manifests"]
   N3 --> N2
   N5 --> N6
   N6 --> N27
@@ -858,8 +859,8 @@ flowchart LR
   N37 --> N36
   N54 --> N52
   N60 --> N59
-  N151 --> N156
-  N153 --> N156
+  N152 --> N157
+  N154 --> N157
   N1 --> N73
   N13 --> N87
   N13 --> N45
@@ -897,8 +898,8 @@ flowchart LR
   N6 --> N83
   N6 --> N81
   N6 --> N71
-  N6 --> N211
   N6 --> N212
+  N6 --> N213
   N6 --> N102
   N6 --> N86
   N6 --> N87
@@ -912,7 +913,7 @@ flowchart LR
   N8 -->|12x| N72
   N8 --> N73
   N8 --> N54
-  N6 -->|37x| N72
+  N6 -->|38x| N72
   N6 --> N93
   N6 --> N59
   N6 --> N60
@@ -940,88 +941,89 @@ flowchart LR
   N6 -->|3x| N53
   N6 --> N73
   N6 --> N68
-  N6 --> N158
+  N6 --> N159
   N6 --> N58
   N6 --> N66
   N6 --> N104
-  N6 --> N208
-  N6 --> N147
   N6 --> N209
-  N6 --> N168
-  N6 --> N166
+  N6 --> N147
+  N6 --> N210
+  N6 --> N169
+  N6 --> N167
   N6 --> N149
   N6 --> N150
-  N6 --> N170
-  N6 --> N191
-  N6 --> N151
+  N6 --> N171
+  N6 --> N192
+  N6 --> N152
+  N6 --> N156
   N6 --> N155
-  N6 --> N154
-  N6 --> N157
-  N6 --> N194
+  N6 --> N158
+  N6 --> N195
   N6 --> N94
-  N6 --> N197
+  N6 --> N198
+  N6 -->|?| N178
   N6 -->|?| N177
-  N6 -->|?| N176
-  N6 -->|?| N181
   N6 -->|?| N182
+  N6 -->|?| N183
+  N6 -->|?| N181
   N6 -->|?| N180
   N6 -->|?| N179
-  N6 -->|?| N178
-  N6 -->|?| N175
-  N6 -->|?| N184
-  N6 -->|?| N186
-  N6 --> N185
-  N6 --> N183
-  N6 --> N205
-  N6 --> N140
+  N6 -->|?| N176
+  N6 -->|?| N185
+  N6 -->|?| N187
+  N6 --> N186
+  N6 --> N184
   N6 --> N206
-  N6 --> N174
-  N6 --> N195
-  N6 --> N156
+  N6 --> N140
+  N6 --> N207
+  N6 --> N175
   N6 --> N196
-  N6 --> N171
-  N6 --> N204
-  N6 --> N142
-  N6 --> N198
-  N6 --> N109
-  N6 --> N187
-  N6 --> N192
-  N6 --> N193
-  N6 --> N190
-  N6 --> N202
-  N6 --> N200
-  N6 --> N201
-  N6 --> N188
+  N6 --> N157
+  N6 --> N197
   N6 --> N172
-  N6 --> N165
-  N6 --> N145
-  N6 --> N160
-  N6 --> N167
-  N6 --> N152
+  N6 --> N205
+  N6 --> N142
   N6 --> N199
-  N6 --> N153
+  N6 --> N109
+  N6 --> N188
+  N6 --> N193
+  N6 --> N194
+  N6 --> N191
   N6 --> N203
-  N6 --> N173
-  N6 --> N162
+  N6 --> N201
+  N6 --> N202
   N6 --> N189
+  N6 --> N173
+  N6 --> N166
+  N6 --> N145
+  N6 --> N161
+  N6 --> N168
+  N6 --> N151
+  N6 --> N153
+  N6 --> N200
+  N6 --> N154
+  N6 --> N204
+  N6 --> N174
   N6 --> N163
+  N6 --> N190
+  N6 --> N164
   N6 --> N148
   N6 --> N107
   N6 --> N108
   N6 --> N143
   N6 --> N62
-  N6 --> N169
+  N6 --> N170
   N6 --> N63
   N6 --> N111
   N6 --> N106
   N6 --> N110
-  N6 --> N159
+  N6 --> N160
   N6 --> N144
-  N6 --> N164
+  N6 --> N165
   N6 --> N116
   N6 --> N117
   N6 --> N118
-  N6 --> N161
+  N6 --> N162
   N6 -->|?| N105
   N6 --> N101
   N6 --> N119
@@ -1040,13 +1042,13 @@ flowchart LR
   N6 --> N121
   N6 --> N125
   N6 --> N112
-  N6 --> N210
+  N6 --> N211
   N6 --> N138
   N6 --> N103
   N10 --> N103
   N6 --> N127
   N6 --> N126
-  N6 --> N207
+  N6 --> N208
   N6 --> N141
   N6 --> N114
   N6 --> N80
@@ -1083,28 +1085,28 @@ flowchart LR
   N46 --> N65
   N92 -->|3x| N70
   N110 -->|3x| N72
-  N110 -->|5x| N158
+  N110 -->|5x| N159
   N110 --> N107
   N110 -->|2x| N70
   N110 --> N108
   N111 --> N70
-  N112 -->|4x| N158
+  N112 -->|4x| N159
   N114 -->|4x| N72
   N119 --> N70
-  N123 --> N158
-  N131 --> N158
+  N123 --> N159
+  N131 --> N159
   N135 -->|20x| N72
-  N139 -->|2x| N158
+  N139 -->|2x| N159
   N141 --> N72
-  N141 --> N208
+  N141 --> N209
   N141 --> N110
-  N143 -->|11x| N158
+  N143 -->|11x| N159
   N143 --> N70
-  N151 --> N72
-  N153 --> N72
-  N200 --> N158
-  N203 --> N158
-  N204 --> N158
+  N152 --> N72
+  N154 --> N72
+  N201 --> N159
+  N204 --> N159
+  N205 --> N159
 ```
 <!-- cgg:end:self -->
 

@@ -87,6 +87,11 @@ pub const CLOJURE_LETFN_ATTR: &str = "letfn";
 /// a bare call inside the function around it reaches it.
 pub const NESTED_FN_ATTR: &str = "nested-fn";
 
+/// The attribute of a Lua function written under a string key, in a table
+/// nested in another or in the one the file returns: only a call through that
+/// table (`FileFacts::ns_calls`) reaches it, never one by its bare name.
+pub const LUA_KEYED_ATTR: &str = "table-key";
+
 /// The attribute of a Haskell type class instance's method or a class's
 /// default method: which body a call runs is chosen by the argument's
 /// type, which cgg does not infer, so an edge to one is never `high`.
@@ -1640,7 +1645,8 @@ pub struct FileFacts {
     /// R: the package function a call names (`r_packages`). Julia: the
     /// function `M.f()` names (`julia_modules`). OCaml: what a bare or
     /// qualified name leads to (`ocaml_modules`). Ruby: the method of the
-    /// class a receiver is built with (`ruby_types`).
+    /// class a receiver is built with (`ruby_types`). Lua: the function a
+    /// local, a field or a method name holds (`lua_tables`).
     /// In-memory only.
     #[serde(skip)]
     pub ns_calls: HashMap<usize, NsCall>,
@@ -1667,6 +1673,10 @@ pub struct FileFacts {
     /// values its names hold (`cgg_resolve::ruby_types`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ruby: Option<Box<RubyFacts>>,
+    /// Lua: what the file's names and tables hold
+    /// (`cgg_resolve::lua_tables`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lua: Option<Box<crate::LuaFacts>>,
     /// R: the package the file belongs to, read by the driver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r_package: Option<RPackage>,
@@ -3134,6 +3144,7 @@ impl FileFacts {
             ocaml_interface: None,
             ocaml_unit: None,
             ruby: None,
+            lua: None,
             r_package: None,
             dep_receivers: HashMap::new(),
             field_values: Vec::new(),

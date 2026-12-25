@@ -433,9 +433,9 @@ fn a_lone_nested_function_is_medium_outside_its_parent() {
         let other = outer.replace("outer", "other");
         assert_eq!(conf(&edges, outer, helper), high(), "{file}: {edges:#?}");
         // Kotlin, Rust, OCaml: a function of another block is none the name can
-        // mean in code that compiles.
+        // mean in code that compiles. Lua's is a global of the name.
         let elsewhere = match file.rsplit('.').next() {
-            Some("kt" | "rs" | "ml") => Vec::new(),
+            Some("kt" | "rs" | "ml" | "lua") => Vec::new(),
             _ => medium(),
         };
         assert_eq!(

@@ -2139,7 +2139,9 @@ pub fn resolve(
         // linking settles, never by its enclosing type or its bare name.
         if local_fns.contains(&(c.file, c.start_byte))
             || replaced_shell_fns.contains(&(c.file, c.start_byte))
-            || c.attributes.iter().any(|a| a == cgg_core::NESTED_FN_ATTR)
+            || c.attributes
+                .iter()
+                .any(|a| a == cgg_core::NESTED_FN_ATTR || a == cgg_core::LUA_KEYED_ATTR)
         {
             continue;
         }
@@ -4790,7 +4792,9 @@ pub fn resolve(
                             })
                         },
                     );
-                if locals.shadows_bare_call(r) && !names_a_macro {
+                // What a Lua local holds may be known (`lua_tables`).
+                let local_known = lang == "lua" && facts.ns_calls.contains_key(&ri);
+                if locals.shadows_bare_call(r) && !names_a_macro && !local_known {
                     // A local whose type is known is an instance: calling
                     // it enters its type's call operator (step 7's
                     // `agent("x")` → `Agent.__call__`), the one reading a
@@ -5246,7 +5250,9 @@ pub fn resolve(
                         module_certain = cids.len() == 1;
                         if cids.is_empty() {
                             let path = ns.qn.rsplit_once('.').map_or("", |(p, _)| p);
-                            refused_module = Some(path.to_string());
+                            // A bare Lua name is no module's.
+                            refused_module = (lang != "lua" || !path.is_empty())
+                                .then(|| path.to_string());
                             None
                         } else if cids.len() > 1
                             && cids.len() > fanout_cap
@@ -5918,7 +5924,8 @@ pub fn resolve(
                 // caller holds (`local sort = require("topo")`, a module
                 // returning its `local function topo_sort`), not by name,
                 // so it stays.
-                let bare = r.receiver_hint.is_empty() && !r.dot_call;
+                // What a Lua name holds was read in its scope.
+                let bare = r.receiver_hint.is_empty() && !r.dot_call && !local_known;
                 let resolved = if bare {
                     resolved
                         .map(|cids| {
@@ -12407,6 +12414,11 @@ fn unique_owner_names_with(
             continue;
         };
         let lang = c.language.as_str();
+        // `lsp.on_open` of `config = { lsp = { on_open = … } }` makes no
+        // second `lsp` of a module of that name.
+        if c.attributes.iter().any(|a| a == cgg_core::LUA_KEYED_ATTR) {
+            continue;
+        }
         owned_in_file.insert((c.file, owner));
         let path =
             crate::names::split_last_segment(&c.qualified_name).map_or("", |(p, _)| p);

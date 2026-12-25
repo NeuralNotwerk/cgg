@@ -276,7 +276,8 @@ pub enum Evidence {
     MacroGenerated { macro_name: String },
     /// A function of a JavaScript/TypeScript object literal that the file
     /// also uses as a value (`register(api)`, `api[key]()`, `export default
-    /// messages`): an options object, a table of handlers or messages. What
+    /// messages`), or of a Lua table that is keyed by a string, nested or
+    /// returned: an options object, a table of handlers or messages. What
     /// holds the object calls its functions by key, at no site that names
     /// them.
     HeldByPassedObject { object: String },
