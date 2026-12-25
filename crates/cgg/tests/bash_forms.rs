@@ -69,6 +69,20 @@ fn a_bats_test_loads_its_helper() {
         let got = from(&[helper, extra, other, (path, &test)], "setup");
         assert_eq!(got, set(&["check high", "more high"]), "{path}: {load}");
     }
+    // What a sourced file sources is in scope too, a cycle included.
+    let chain = [
+        (
+            "main.sh",
+            "source \"$(dirname \"$0\")/lib/all.sh\"\nmain() { log; build; }\n",
+        ),
+        (
+            "lib/all.sh",
+            ". ./log.sh\nfor m in ./mods/*.sh; do . \"$m\"; done\n",
+        ),
+        ("lib/log.sh", ". ./all.sh\nlog() { :; }\n"),
+        ("lib/mods/b.sh", "build() { :; }\n"),
+    ];
+    assert_eq!(from(&chain, "main"), set(&["log high", "build medium"]));
     let library = (
         "libs/bats-x/load.bash",
         "source \"$(dirname \"${BASH_SOURCE[0]}\")/src/a.bash\"\n",
@@ -108,6 +122,24 @@ fn a_redefined_function_is_the_one_in_force() {
     }
     // The first `q` is replaced before anything can call it.
     assert!(dead(&files).contains_key("q"));
+    // Beside a definition of its own branch, a caller has that one.
+    let beside = "f() { :; }\nif x; then\n  f() { h1; }\n  h() { f; }\nfi\ng() { f; }\n";
+    assert_eq!(from(&[("a.sh", beside)], "h"), set(&["f high"]));
+    assert_eq!(from(&[("a.sh", beside)], "g"), set(&["f medium"]));
+    // A file's function replaces that of a file it sourced before it.
+    let base = ("base.sh", "log() { :; }\nkeep() { :; }\n");
+    for (mid, want) in [
+        (". ./base.sh\nlog() { keep; }\n", "log high"),
+        ("log() { :; }\n. ./base.sh\n", "log medium"),
+        (". ./base.sh\nif x; then log() { :; }; fi\n", "log medium"),
+    ] {
+        let files = [
+            base,
+            ("mid.sh", mid),
+            ("a.sh", ". ./mid.sh\na() { log; }\n"),
+        ];
+        assert_eq!(from(&files, "a"), set(&[want]), "{mid}");
+    }
     // A test's own stand-in, not the file's or another test's.
     let mocks = "git() { real; }\nreal() { :; }\nm1() { :; }\nm2() { :; }\n\
                  t1() { git() { m1; }; git; }\nt2() { git() { m2; }; git; }\n\
@@ -147,6 +179,7 @@ fn a_command_runs_the_function_its_arguments_name() {
         ("eval work", true),
         ("eval \"work $x\"", true),
         ("eval \"echo 'a; work b'\"", false),
+        ("eval \"$(other work)\"", false),
         ("ls | xargs -I{} bash -c 'work {}'", true),
         ("coproc work", true),
         ("\"work\" x", true),

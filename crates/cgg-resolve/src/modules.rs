@@ -2208,6 +2208,9 @@ pub(crate) struct FileModules {
     /// include root and lands here unless that pick was the only match
     /// or a sole best ancestor root.
     pub(crate) uncertain_includes: HashSet<cgg_core::FileId>,
+    /// Bash: a function name, a file of `includes` that defines it after
+    /// sourcing the files listed, and those files.
+    pub(crate) sourced_overrides: Vec<(String, cgg_core::FileId, Vec<cgg_core::FileId>)>,
     /// C family: the declarations the calling file or its `#include`
     /// closure holds that were merged into bodies elsewhere
     /// (`FileFacts::unified_decls`), by qualified name, in file order.

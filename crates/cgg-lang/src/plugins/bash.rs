@@ -515,12 +515,13 @@ impl<'a> BashWalker<'a> {
         let inner = ['"', '\'']
             .iter()
             .find_map(|q| t.strip_prefix(*q)?.strip_suffix(*q));
-        // A quote inside the string may hold a `;`: only its first word is
-        // then sure to be a command.
+        // A quote inside the string may hold a `;`, and a substitution is
+        // read as code of its own: only the first word is then sure to be
+        // a command.
         let words = match inner {
             Some(i) => {
                 let mut words = command_words(i);
-                if i.contains(['"', '\'']) {
+                if i.contains(['"', '\'', '`']) || i.contains("$(") {
                     words.truncate(usize::from(
                         words.first().is_some_and(|w| i.trim_start().starts_with(w)),
                     ));

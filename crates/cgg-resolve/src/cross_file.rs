@@ -4273,6 +4273,7 @@ pub fn resolve(
             let mut file_mods = crate::modules::FileModules::build(&modix, facts, &vocab);
             file_mods.includes = std::mem::take(&mut include_visited.visited);
             file_mods.uncertain_includes = include_visited.take_uncertain();
+            file_mods.sourced_overrides = include_visited.take_overrides();
             if cgg_core::same_family(&lang, "c") && !declared_by_file.is_empty() {
                 let mut seen: Vec<FileId> = file_mods.includes.keys().copied().collect();
                 seen.push(facts.file);
@@ -8684,12 +8685,28 @@ struct IncludeClosure {
     /// first set minus the second uncertain.
     guessed: std::collections::HashSet<FileId>,
     certain: std::collections::HashSet<FileId>,
+    /// Bash: the files in the order they were first reached, those reached
+    /// again, and the functions a file defines after sourcing files that may
+    /// define them too, with those files.
+    reached: Vec<FileId>,
+    again: std::collections::HashSet<FileId>,
+    overrides: Vec<(String, FileId, Vec<FileId>)>,
     /// Only the files are wanted ([`c_include_closures`]): no definition
     /// is collected.
     files_only: bool,
 }
 
 impl IncludeClosure {
+    /// Bash: per function name, a file whose definition replaces those of
+    /// the files listed. One sourced a second time may define its own anew.
+    fn take_overrides(&mut self) -> Vec<(String, FileId, Vec<FileId>)> {
+        let mut out = std::mem::take(&mut self.overrides);
+        for (_, _, losers) in &mut out {
+            losers.retain(|f| !self.again.contains(f));
+        }
+        out
+    }
+
     /// The files a binding into is a guess: those [`Self::uncertain`]
     /// names, and those reached only through an uncertain C-family pick.
     fn take_uncertain(&mut self) -> std::collections::HashSet<FileId> {
@@ -9289,8 +9306,20 @@ fn expand_include(
         closure.guessed.insert(target.file);
     }
     match closure.visited.get(&target.file) {
-        Some(&best) if best >= depth && !promoted => return,
-        _ => {
+        Some(&best) if best >= depth && !promoted => {
+            if target.language == "bash" {
+                closure.again.insert(target.file);
+            }
+            return;
+        }
+        seen => {
+            if target.language == "bash" {
+                if seen.is_none() {
+                    closure.reached.push(target.file);
+                } else {
+                    closure.again.insert(target.file);
+                }
+            }
             closure.visited.insert(target.file, depth);
         }
     }
@@ -9341,6 +9370,9 @@ fn expand_include(
             .push(d.qualified_name.clone());
     }
     // Transitively follow includes in the target.
+    let sourced_from = closure.reached.len();
+    // Bash: how many files were reached after each `source`.
+    let mut sourced: Vec<(u32, usize)> = Vec::new();
     for imp in &target.imports {
         if imp.kind == "include"
             || (imp.kind == "system-include" && !is_platform_header(imp.path.trim()))
@@ -9364,6 +9396,28 @@ fn expand_include(
                 depth - 1,
                 closure,
             );
+            sourced.push((imp.site_byte, closure.reached.len()));
+        }
+    }
+    // A function defined after a `source` replaces the sourced one.
+    if closure.reached.len() > sourced_from {
+        for d in defs {
+            let upto = sourced
+                .iter()
+                .rfind(|(at, _)| *at < d.start_byte)
+                .map_or(sourced_from, |(_, n)| *n);
+            if upto > sourced_from
+                && d.preproc_branches.is_empty()
+                && direct_imports
+                    .get(&d.simple_name)
+                    .is_some_and(|q| q.len() > 1)
+            {
+                closure.overrides.push((
+                    d.simple_name.clone(),
+                    target.file,
+                    closure.reached[sourced_from..upto].to_vec(),
+                ));
+            }
         }
     }
 }
@@ -18919,6 +18973,15 @@ fn included_copies(
             Some(slot) if n.start_byte >= slot.2 => *slot = (n.file, n.id, n.start_byte),
             Some(_) => {}
             None => per_file.push((n.file, n.id, n.start_byte)),
+        }
+    }
+    for (_, winner, losers) in file_mods
+        .sourced_overrides
+        .iter()
+        .filter(|(n, _, _)| n == name)
+    {
+        if per_file.iter().any(|(f, _, _)| f == winner) {
+            per_file.retain(|(f, _, _)| !losers.contains(f));
         }
     }
     (!per_file.is_empty()).then(|| per_file.into_iter().map(|(_, c, _)| c).collect())

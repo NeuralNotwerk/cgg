@@ -59,7 +59,11 @@ pub(crate) fn reached(
             e.start_byte > d.start_byte
                 && e.preproc_branches
                     .iter()
-                    .all(|b| d.preproc_branches.contains(b))
+                    // A condition around the caller held if it runs.
+                    .all(|b| {
+                        d.preproc_branches.contains(b)
+                            || caller.is_some_and(|c| c.preproc_branches.contains(b))
+                    })
         })
     };
     let live: Vec<&(u32, &DefRecord)> =
