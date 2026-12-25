@@ -734,17 +734,26 @@ pub(crate) struct FileHeads {
     /// in [`Self::py_external_params`]: which function a parameter
     /// binding belongs to.
     py_def_spans: Vec<(u32, u32)>,
-    /// Python: bare names the file calls and never binds
-    /// ([`cgg_core::PyFacts::unbound_calls`]).
-    py_unbound: HashSet<String>,
+    /// Bare names no definition is in scope under: Python, what the file
+    /// calls and never binds ([`cgg_core::PyFacts::unbound_calls`]); Perl,
+    /// the built-in functions it does not import a sub over.
+    unbound: HashSet<String>,
+}
+
+/// Whether an import of the file lists `name` (Perl `use M qw(open)`).
+pub(crate) fn imports_name(facts: &FileFacts, name: &str) -> bool {
+    facts
+        .import_lists
+        .iter()
+        .any(|l| l.names.iter().any(|n| n == name))
 }
 
 impl FileHeads {
-    /// Whether `r` calls by a bare name one the Python file never binds:
-    /// a builtin, or one put there at run time. No definition of another
+    /// Whether `r` calls by a bare name one the file never binds: a builtin,
+    /// or one put there at run time. No definition of another
     /// file is in scope under it.
     pub(crate) fn never_bound(&self, r: &cgg_core::RefRecord) -> bool {
-        r.receiver_hint.is_empty() && !r.dot_call && self.py_unbound.contains(&r.name)
+        r.receiver_hint.is_empty() && !r.dot_call && self.unbound.contains(&r.name)
     }
 
     pub(crate) fn build(facts: &FileFacts, vocab: &WorkspaceVocab) -> Self {
@@ -774,11 +783,19 @@ impl FileHeads {
                 .map(str::to_string)
                 .collect(),
             harness_globals: facts.harness_globals.iter().cloned().collect(),
-            py_unbound: facts
-                .py
-                .iter()
-                .flat_map(|p| p.unbound_calls.iter().cloned())
-                .collect(),
+            unbound: if facts.language == "perl" {
+                cgg_core::stdlib::PERL_CORE_FUNCTIONS
+                    .iter()
+                    .filter(|f| !imports_name(facts, f))
+                    .map(|f| f.to_string())
+                    .collect()
+            } else {
+                facts
+                    .py
+                    .iter()
+                    .flat_map(|p| p.unbound_calls.iter().cloned())
+                    .collect()
+            },
             ..FileHeads::default()
         };
         let lang = facts.language.as_str();

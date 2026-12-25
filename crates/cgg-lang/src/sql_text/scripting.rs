@@ -1681,6 +1681,71 @@ fn perl_string(cx: &Cx, n: Node, site: usize) -> Built {
     with_holes(cx, n, from, to, &["interpolation"], site)
 }
 
+/// The body of the heredoc opened at `at`, its `$name`, `${name}` and
+/// `$name->{…}` parts read as holes.
+fn perl_heredoc(cx: &Cx, at: usize, site: usize) -> Option<Built> {
+    let (from, to, interpolates) = crate::plugins::perl_source::heredoc_text(cx.src, at)?;
+    let body = String::from_utf8_lossy(&cx.src[from..to]);
+    if !interpolates {
+        return Some(Built {
+            text: body.into_owned(),
+            ..Default::default()
+        });
+    }
+    let mut out = Built::default();
+    let mut rest = &*body;
+    while let Some(i) = rest.find(['$', '@', '\\']) {
+        out.text.push_str(&rest[..i]);
+        let (sigil, after) = rest[i..].split_at(1);
+        if sigil == "\\" {
+            let n = after.chars().next().map_or(0, char::len_utf8);
+            out.text.push_str(&after[..n]);
+            rest = &after[n..];
+            continue;
+        }
+        let braced = after.starts_with('{');
+        let name_from = usize::from(braced);
+        let word = |c: char| c.is_alphanumeric() || c == '_' || c == ':';
+        let mut end = name_from
+            + after[name_from..]
+                .find(|c| !word(c))
+                .unwrap_or(after.len() - name_from);
+        let name = after[name_from..end].to_string();
+        if !braced && name.is_empty() {
+            out.text.push_str(sigil);
+            rest = after;
+            continue;
+        }
+        if braced {
+            end = after.find('}').map_or(after.len(), |n| n + 1);
+        }
+        // `$h->{x}[0]`
+        loop {
+            let tail = &after[end..];
+            let open = if tail.starts_with("->{") || tail.starts_with("->[") {
+                2
+            } else if tail.starts_with('{') || tail.starts_with('[') {
+                0
+            } else {
+                break;
+            };
+            let close = if tail[open..].starts_with('{') {
+                '}'
+            } else {
+                ']'
+            };
+            let Some(n) = tail.find(close) else { break };
+            end += n + 1;
+        }
+        out.text.push(HOLE);
+        out.holes = true;
+        out.param |= is_param(cx, &name, site);
+        rest = &after[end..];
+    }
+    out.text.push_str(rest);
+    Some(out)
+}
+
 fn eval_perl(cx: &Cx, n: Node, site: usize, depth: u8) -> Option<Built> {
     let src = cx.src;
     match n.kind() {
@@ -1688,28 +1753,14 @@ fn eval_perl(cx: &Cx, n: Node, site: usize, depth: u8) -> Option<Built> {
         | "string_double_quoted"
         | "string_q_quoted"
         | "string_qq_quoted"
-        | "interpolated_string_literal" => Some(perl_string(cx, n, site)),
-        // `<<"SQL"`: the body after the statement.
-        "heredoc_initializer" => {
-            let start = named(n)
-                .into_iter()
-                .find(|c| c.kind() == "heredoc_start_identifier")?;
-            let id = text(start, src).trim_matches(['"', '\'', '~']).to_string();
-            let body = descendants(cx.root, 200_000).into_iter().find(|b| {
-                b.kind() == "heredoc_body_statement"
-                    && b.start_byte() >= n.end_byte()
-                    && named(*b).last().is_some_and(|e| text(*e, src).trim() == id)
-            })?;
-            let end = named(body)
-                .last()
-                .map_or(body.end_byte(), |e| e.start_byte());
-            let mut b =
-                with_holes(cx, body, body.start_byte(), end, &["interpolation"], site);
-            if text(start, src).starts_with('\'') {
-                b.holes = false;
-                b.param = false;
+        | "interpolated_string_literal" => {
+            // `<<"SQL"`, which the grammar is given as a string.
+            let at = n.start_byte();
+            if src[at..].starts_with(b"<<") {
+                perl_heredoc(cx, at, site)
+            } else {
+                Some(perl_string(cx, n, site))
             }
-            Some(b)
         }
         "binary_expression" => {
             let (l, op, r) = binary_parts(n, src)?;

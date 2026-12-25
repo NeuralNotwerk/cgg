@@ -13141,17 +13141,20 @@ impl ExportLists {
                 .import_lists
                 .iter()
                 .find(|l| l.site_byte == imp.site_byte && same(&l.path, module));
-            let admitted = match (list, perl) {
-                // Perl: a `:tag` may take any exportable name.
-                (Some(l), Some((ex, ok))) => {
-                    l.admits(name, false)
+            let admitted =
+                match (list, perl) {
+                    // Perl: a `:tag` may take any exportable name.
+                    (Some(l), Some((ex, ok))) => l.admits(name, false)
                         || (l.names.iter().any(|t| t.starts_with(':'))
-                            && ex.iter().chain(ok).any(|e| e == name))
-                }
-                (Some(l), None) => l.admits(name, fold),
-                (None, Some((ex, _))) => ex.iter().any(|e| e == name),
-                (None, None) => true,
-            };
+                            && ex.iter().chain(ok).any(|e| {
+                                e == name || e == cgg_lang::plugins::perl::PERL_EXPORT_ANY
+                            })),
+                    (Some(l), None) => l.admits(name, fold),
+                    (None, Some((ex, _))) => ex.iter().any(|e| {
+                        e == name || e == cgg_lang::plugins::perl::PERL_EXPORT_ANY
+                    }),
+                    (None, None) => true,
+                };
             if admitted {
                 return None;
             }
@@ -15046,8 +15049,26 @@ fn try_resolve_ref(
         && let Some(scoped) = libix.resolve_perl(r, caller_qn)
     {
         match scoped {
-            crate::modules::Scoped::Bound { cids, certain }
-            | crate::modules::Scoped::Instance { cids, certain } => {
+            crate::modules::Scoped::Bound {
+                mut cids,
+                mut certain,
+            }
+            | crate::modules::Scoped::Instance {
+                mut cids,
+                mut certain,
+            } => {
+                // Every script is a `main` of its own: the file's sub, not
+                // another script's.
+                let own = |c: &CallableId| {
+                    graph
+                        .callables
+                        .get(c)
+                        .is_some_and(|n| n.file == caller_file)
+                };
+                if cids.len() > 1 && cids.iter().any(own) {
+                    cids.retain(own);
+                    certain = !r.weak_receiver_type;
+                }
                 *module_certain = certain && cids.len() == 1;
                 return Some(cids);
             }

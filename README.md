@@ -567,7 +567,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 | Zig | @import("std") | params, `x: T` locals, `@This()`, values of a generic's instance (`List(u8){}`) | — | `.zig` |
 | Groovy | import (`as`, `.*`, static) | params, closure params, `for (T x in …)`, `catch`, `try` resources, `x as T` | Closures, methods; a bare call is read in the scope of its class (an inherited method `high`, `medium` inside a closure); `@Delegate` and `@SelfType` members (`medium`); Jenkins shared-library steps (`vars/<step>.groovy`) | `.groovy` `.gradle` |
 | Julia | using, import, `include` inside a module, `Mod.f()` paths | `x::T` parameters, `m = T(…)` locals | Multiple dispatch, methods narrowed by argument count and certain types; `(m::T)(x)` callable values, macros, `\|>`, `∘`, `f.(xs)` | `.jl` |
-| Perl | use, require | — | Subs and packages | `.pl` `.pm` `.t` |
+| Perl | use (import lists, `@EXPORT`), require, `Pkg::f` and `Pkg->m` paths, `@ISA`/`parent`/`base`/`extends`/`with` chains, `SUPER::`, `next::method` | the invocant, `Pkg->new` locals and fields | Subs and packages; a call the tree sends to `AUTOLOAD` is `medium` | `.pl` `.pm` `.t` |
 | Elixir | alias, import (with `only:`/`except:`), require, use (read through an in-tree `__using__`'s quoted code) | — | def/defp/defmacro/defdelegate, defprotocol/defimpl; adjacent clauses of one function are one callable; `~H`/`~L` sigils read in place; EEx/HEEx/LEEx templates read as a module `Eex_<stem>` whose `_render_template(assigns)` holds the template's Elixir (`<% %>` tags, HEEx `{…}` and `<.component>` / `<Mod.component>` tags), in the scope of the view module Phoenix's conventions give it (`…PageView` for `templates/page/`, `…UserHTML` for `user_html/`, a LiveView's colocated `.html.heex`; its imports and what its `use` brings in), its calls never above medium; `render "x.html"` linked to the template (`dispatch`, low, `phoenix-render`) | `.ex` `.exs`, templates `.eex` `.heex` `.leex` |
 | Erlang | -include, -import | — | OTP modules; a function's clauses are one callable, `f/1` and `f/2` two; `apply`/`spawn` of a named function; macros defined in the same file | `.erl` `.hrl` |
 | Fortran | use module | — | Subroutines and functions | `.f90` `.f95` `.f03` `.f08` `.f` `.for` `.f77` `.ftn` `.fpp` |
@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(14953 callables, 49379 edges, 12433 cross-file, 3717ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(15046 callables, 49795 edges, 12447 cross-file, 3098ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
