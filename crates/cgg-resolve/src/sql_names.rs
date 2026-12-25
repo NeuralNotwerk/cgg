@@ -156,9 +156,13 @@ fn reverts(path: &str) -> bool {
 /// The versions in force of a routine that a migration history redefines:
 /// those of its last migration. Only when one numbered sequence of files or
 /// directories holds every version, so that the names give the order; a
-/// `down` migration's are never in force. `None` when nothing says which is
-/// last.
-pub(crate) fn in_force<T: Copy>(versions: &[(T, &str)]) -> Option<Vec<T>> {
+/// `down` migration's are never in force. A script statement (`at`, its
+/// file) runs with its own migration, so later ones do not count for it.
+/// `None` when nothing says which is last.
+pub(crate) fn in_force<T: Copy>(
+    versions: &[(T, &str)],
+    at: Option<&str>,
+) -> Option<Vec<T>> {
     let applied: Vec<(T, Vec<&str>)> = versions
         .iter()
         .filter(|(_, p)| !reverts(p))
@@ -168,11 +172,24 @@ pub(crate) fn in_force<T: Copy>(versions: &[(T, &str)]) -> Option<Vec<T>> {
     let common = (0..first.len())
         .take_while(|&i| applied.iter().all(|(_, p)| p.get(i) == first.get(i)))
         .count();
+    // One file holds them all.
+    if common == first.len() {
+        return Some(applied.iter().map(|(v, _)| *v).collect());
+    }
     let orders: Vec<Vec<u64>> = applied
         .iter()
         .map(|(_, p)| migration_order(p.get(common)?))
         .collect::<Option<_>>()?;
-    let last = orders.iter().max()?;
+    // The statement's own place, when it is part of the same sequence.
+    let now = at.and_then(|a| {
+        let a: Vec<&str> = a.split('/').collect();
+        (a.get(..common)? == &first[..common]).then_some(())?;
+        migration_order(a.get(common)?)
+    });
+    let last = orders
+        .iter()
+        .filter(|o| now.as_ref().is_none_or(|n| *o <= n))
+        .max()?;
     // Two migrations of one number: their order is not written.
     let mut names = applied
         .iter()
@@ -202,6 +219,7 @@ enum Binding<'r> {
     None,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn bind<'r>(
     all: &'r [Routine],
     call_schema: &str,
@@ -209,6 +227,7 @@ fn bind<'r>(
     arity: Option<u32>,
     here: FileId,
     here_path: &str,
+    script: bool,
     cap: usize,
 ) -> Binding<'r> {
     let of = |want: SchemaMatch, schema: &str| -> Vec<&Routine> {
@@ -289,7 +308,7 @@ fn bind<'r>(
         // callable beside it.
         let versions: Vec<(&Routine, &str)> =
             found.iter().map(|r| (*r, r.path.as_str())).collect();
-        if let Some(last) = in_force(&versions)
+        if let Some(last) = in_force(&versions, script.then_some(here_path))
             && last.len() <= cap
         {
             return Binding::To(last, Confidence::Medium, Some(Uncertainty::Candidates));
@@ -369,6 +388,7 @@ pub(crate) fn resolve_file(
             r.arity,
             facts.file,
             &here_path,
+            src.is_none(),
             fanout_cap,
         ) {
             // Every routine of the name is in another schema.
@@ -427,7 +447,7 @@ mod tests {
     fn the_last_migration_is_in_force() {
         let last = |paths: &[&str]| {
             let v: Vec<(usize, &str)> = paths.iter().copied().enumerate().collect();
-            in_force(&v)
+            in_force(&v, None)
         };
         // Directories, dated; the `down` of a later one is no version.
         assert_eq!(
@@ -448,6 +468,10 @@ mod tests {
             Some(vec![0])
         );
         assert_eq!(last(&["db/V1_2__a.sql", "db/V1_10__b.sql"]), Some(vec![1]));
+        // A statement of the second migration runs before the third.
+        let v = [(1, "m/01_a.sql"), (2, "m/02_b.sql"), (3, "m/03_c.sql")];
+        assert_eq!(in_force(&v, Some("m/02_x.sql")), Some(vec![2]));
+        assert_eq!(in_force(&v, Some("app/q.sql")), Some(vec![3]));
         // Nothing orders these: a file without a number, two of one number.
         assert_eq!(last(&["db/0001_a.sql", "db/schema.sql"]), None);
         assert_eq!(last(&["db/0001_a.sql", "db/0001_b.sql"]), None);

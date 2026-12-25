@@ -1745,6 +1745,91 @@ EXEC DataLoadSimulation.Deactivate;\n";
         );
     }
 
+    fn spans(f: &FileFacts) -> Vec<(&str, u32, u32)> {
+        f.definitions
+            .iter()
+            .map(|d| (d.qualified_name.as_str(), d.start_line, d.end_line))
+            .collect()
+    }
+
+    #[test]
+    fn table_functions_are_calls_and_table_names_are_not() {
+        let names = |body: &str| -> Vec<String> {
+            let f = extract(&format!("{body};"), "q.sql");
+            f.references.into_iter().map(|r| r.name).collect()
+        };
+        for body in [
+            "SELECT * FROM app.f(1)",
+            "SELECT * FROM t JOIN f(1) x",
+            "SELECT * FROM t JOIN u ON f(t.a) = u.a",
+            "SELECT * FROM t, LATERAL f(1)",
+            "SELECT * FROM t CROSS APPLY dbo.f(t.a)",
+            "SELECT app.f(1)",
+        ] {
+            assert_eq!(names(body), ["f"], "{body}");
+        }
+        // A type's name with a schema is a routine's; without one, a type.
+        assert_eq!(names("SELECT app.date(1), date(1)"), ["date"]);
+        for body in [
+            "SELECT * FROM f (NOLOCK) JOIN f WITH (NOLOCK) ON 1 = 1",
+            "CREATE INDEX i ON f (a) WHERE a > 1",
+            "COPY f (a, b) FROM stdin",
+            "CREATE TABLE IF NOT EXISTS f (a int)",
+            "WITH RECURSIVE f(a) AS (SELECT 1), f (b) AS MATERIALIZED (SELECT 2) SELECT 1",
+            "SELECT * FROM (SELECT 1) f(a)",
+            "DROP FUNCTION IF EXISTS f(int), app.f(text)",
+            "ALTER FUNCTION f(int) OWNER TO x",
+        ] {
+            assert_eq!(names(body), Vec::<String>::new(), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_changed_property_defines_nothing() {
+        let f = extract(
+            "CREATE FUNCTION f(a int) RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql;\n\
+ALTER FUNCTION f(int) OWNER TO x;\nALTER FUNCTION public.f(a int) SET search_path = public;\n",
+            "a.sql",
+        );
+        assert_eq!(spans(&f), [("f", 1, 1)]);
+        let f = extract("ALTER PROCEDURE dbo.p AS SELECT 1\nGO\n", "b.sql");
+        assert_eq!(spans(&f), [("dbo.p", 1, 1)]);
+    }
+
+    #[test]
+    fn a_tsql_body_runs_to_the_end_of_its_batch() {
+        let src = "CREATE PROCEDURE dbo.a @x int AS\nCREATE TABLE #t (id int)\n\
+IF @x = 1 BEGIN EXEC dbo.b END\nEXEC dbo.c\nGO\n\
+CREATE PROCEDURE dbo.t AS BEGIN TRY\n EXEC dbo.b\nEND TRY\nBEGIN CATCH\n EXEC dbo.c\nEND CATCH\nGO\n\
+CREATE PROCEDURE dbo.z AS BEGIN\n EXEC dbo.b\nEND\nEXEC dbo.z\nGO\n";
+        assert_eq!(
+            spans(&extract(src, "a.sql")),
+            [("dbo.a", 1, 4), ("dbo.t", 6, 11), ("dbo.z", 13, 15)]
+        );
+        // Without `GO`, a bracketed name or a variable tells T-SQL.
+        let src =
+            "CREATE PROCEDURE [dbo].[a] AS\nIF 1 = 1 BEGIN SELECT 1 END\nEXEC dbo.c\n";
+        assert_eq!(spans(&extract(src, "a.sql")), [("dbo.a", 1, 3)]);
+        // Oracle declarations end with the block.
+        let src =
+            "CREATE PROCEDURE a AS v NUMBER; BEGIN NULL; END;\n/\nBEGIN a(); END;\n";
+        assert_eq!(spans(&extract(src, "a.sql")), [("a", 1, 1)]);
+        // An `AS` that names a row or a column opens no body.
+        let src = "CREATE TRIGGER t AFTER INSERT ON x REFERENCING NEW TABLE AS n EXECUTE FUNCTION f();\n\
+SELECT f();\n\
+CREATE FUNCTION g(a INT) RETURNS INT RETURN SELECT 1 AS x;\nSELECT f();\n";
+        assert_eq!(spans(&extract(src, "a.sql")), [("t", 1, 1), ("g", 3, 3)]);
+    }
+
+    #[test]
+    fn a_called_admin_cmd_is_an_admin_command() {
+        for call in ["CALL SYSPROC.ADMIN_CMD('x')", "CALL admin_cmd('x')"] {
+            let src = format!("CREATE PROCEDURE p ()\nBEGIN\n  {call};\nEND@\n");
+            let f = extract(&src, "a.db2");
+            assert_eq!(f.definitions[0].attributes, ["admin-command"], "{call}");
+        }
+    }
+
     #[test]
     fn plpgsql_dollar_bodies() {
         let src = "CREATE OR REPLACE FUNCTION app.refresh(p_id int) RETURNS void AS $$\nBEGIN\n  PERFORM app.audit(p_id);\n  EXECUTE format('DELETE FROM %I', p_id);\n  INSERT INTO log (id) VALUES (p_id);\nEND;\n$$ LANGUAGE plpgsql;\n\

@@ -495,7 +495,7 @@ fn link_embedded_sql(
                 .collect();
             let by_path: Vec<(CallableId, &str)> =
                 paths.iter().map(|(id, p)| (*id, p.as_str())).collect();
-            match crate::sql_names::in_force(&by_path) {
+            match crate::sql_names::in_force(&by_path, None) {
                 Some(last) if last.len() <= fanout_cap => targets = last,
                 _ => continue,
             }
