@@ -214,7 +214,22 @@ impl TreeNames {
         let mut t = TreeNames::default();
         for f in facts {
             let lang = f.language.as_str();
-            for d in &f.definitions {
+            // An Elixir `defimpl Jason.Encoder, for: T` is named by its
+            // protocol, which makes neither the tree's.
+            let impls: Vec<&str> = f
+                .imports
+                .iter()
+                .filter(|i| i.kind == "elixir-impl")
+                .map(|i| i.alias.as_str())
+                .collect();
+            let in_impl = |d: &cgg_core::DefRecord| {
+                impls.iter().any(|m| {
+                    d.qualified_name
+                        .strip_prefix(m)
+                        .is_some_and(|r| r.starts_with("::"))
+                })
+            };
+            for d in f.definitions.iter().filter(|d| !in_impl(d)) {
                 let head = d
                     .qualified_name
                     .split([':', '.', '/', '\\', '#'])
@@ -251,7 +266,7 @@ impl TreeNames {
                         .insert(n.to_string());
                 }
             };
-            for d in &f.definitions {
+            for d in f.definitions.iter().filter(|d| !in_impl(d)) {
                 let head = d
                     .qualified_name
                     .split([':', '.', '/', '\\', '#'])
@@ -304,21 +319,6 @@ impl TreeNames {
             for c in &f.classes {
                 add(c.class_qn.rsplit(['.', ':', '\\']).next().unwrap_or(""));
             }
-            // An Elixir `defimpl Jason.Encoder, for: T` is named by its
-            // protocol, which makes neither the tree's.
-            let impls: Vec<&str> = f
-                .imports
-                .iter()
-                .filter(|i| i.kind == "elixir-impl")
-                .map(|i| i.alias.as_str())
-                .collect();
-            let in_impl = |d: &cgg_core::DefRecord| {
-                impls.iter().any(|m| {
-                    d.qualified_name
-                        .strip_prefix(m)
-                        .is_some_and(|r| r.starts_with("::"))
-                })
-            };
             for d in f.definitions.iter().filter(|d| !in_impl(d)) {
                 // Every type segment of a qualified name: `Node` in
                 // `crate::ast::Node::kind`.
@@ -1245,8 +1245,14 @@ impl Pass {
                 ctx.members.insert(local.to_string(), exported.to_string());
             }
         };
+        // What an in-tree Elixir `use` expands to is written in another file:
+        // its aliases name modules here, and it is no import site.
+        let brought: Vec<bool> = cgg_lang::plugins::elixir::expansions(facts)
+            .map(|(_, brought)| brought)
+            .collect();
         let records = order
             .iter()
+            .filter(|&&n| !brought[n] || facts.imports[n].kind == "alias")
             .map(|&n| {
                 let i = &facts.imports[n];
                 let kind = if lang == "dart"
@@ -1261,7 +1267,7 @@ impl Pass {
                     kind,
                     i.path.as_str(),
                     i.alias.as_str(),
-                    i.site_line,
+                    if brought[n] { 0 } else { i.site_line },
                     i.scope.map(|_| n),
                 )
             })
@@ -3218,8 +3224,11 @@ pub fn inventory(
         });
         cov.0.files += 1;
         // A project's `global using` is an import site of the file writing
-        // it only (`ImportRecord::is_ambient`, line 0 elsewhere).
-        let written = |i: &&ClassifiedImport| lang != "csharp" || i.line != 0;
+        // it only (`ImportRecord::is_ambient`, line 0 elsewhere), and so is
+        // an Elixir `use`'s line.
+        let written = |i: &&ClassifiedImport| {
+            !matches!(lang.as_str(), "csharp" | "elixir") || i.line != 0
+        };
         cov.0.imports += ctx.imports.iter().filter(written).count() as u64;
         for i in &f.imports {
             if !is_identity_kind(&lang, &i.kind) {

@@ -376,3 +376,39 @@ fn an_exceptions_message_is_the_runtimes_to_call() {
     let dead: Vec<String> = dead(&files).into_keys().collect();
     assert_eq!(dead, ["App.E.other"]);
 }
+
+/// `--externals`: an implementation of a library's protocol does not make
+/// the library the tree's, and what a `use` expands to is no import site of
+/// the using file.
+#[test]
+fn implementing_a_protocol_leaves_its_library_outside() {
+    let files = [
+        (
+            "lib/a.ex",
+            "defimpl Jason.Encoder, for: App.G do\n  \
+             def encode(a, o), do: Jason.Encode.map(a, o)\nend\n\
+             defmodule App.H do\n  def b(x), do: Jason.decode!(x)\nend\n",
+        ),
+        ("lib/web.ex", WEB),
+        (
+            "lib/c.ex",
+            "defmodule AppWeb.C do\n  use AppWeb, :controller\n  \
+             def index(c, _), do: if(c, do: c)\nend\n",
+        ),
+    ];
+    let doc = run(
+        &files,
+        &["--externals", "--no-graph", "--externals-format", "json"],
+    );
+    let libraries = doc["libraries"].as_array().unwrap();
+    let of = |name: &str| {
+        libraries
+            .iter()
+            .find(|l| l["name"] == name)
+            .unwrap_or_else(|| panic!("{name}: {doc:#}"))
+    };
+    assert_eq!(of("Jason")["sites"].as_array().unwrap().len(), 2);
+    for import in of("Phoenix")["imports"].as_array().unwrap() {
+        assert!(import["path"].as_str().unwrap().ends_with("web.ex"));
+    }
+}
