@@ -261,3 +261,14 @@ fn entry_points_and_tests_are_entered() {
     let other = "module T\nopen Foo.Bar\n[<Property>]\nlet t () = ()\n";
     assert_eq!(entered(other, "fsharp-nunit"), set(&[]));
 }
+
+#[test]
+fn a_function_passed_by_name_or_assigned_is_not_dead() {
+    let src = "module P\nlet used = fun x -> x\n[<EntryPoint>]\nlet main argv =\n    \
+               let one = fun x -> used x\n    let two = fun x -> x\n    let three = fun x -> x\n    \
+               let four = fun x -> x\n    run (onMatch = one)\n    \
+               Box.Box<int>(1, onChange = two, z = 3)\n    el.onclick <- three\n    0\n";
+    let d = dead(&[("P.fs", src)]);
+    let d: Vec<&str> = d.keys().map(String::as_str).collect();
+    assert_eq!(d, ["P.four"]);
+}

@@ -1128,14 +1128,20 @@ impl FsharpWalker<'_> {
                 values.extend(node.named_children(&mut c).skip(1));
             }
             "infix_expression" => {
-                // Only an operator that takes a function: `=` is also a
-                // named argument (`Foo(key = v)`), and arithmetic and
-                // comparison operands are data.
-                let applies = node
+                // Only an operator that takes a function: arithmetic and
+                // comparison operands are data, but `Foo(key = v)` passes
+                // `v` as a named argument.
+                let op = node
                     .named_children(&mut node.walk())
                     .find(|k| k.kind() == "infix_op")
-                    .is_some_and(|op| FUNCTION_OPERATORS.contains(&self.text(op)));
-                if !applies {
+                    .map_or("", |op| self.text(op));
+                if op == "=" && named_argument(node) {
+                    values.extend(last_named(node));
+                }
+                if !FUNCTION_OPERATORS.contains(&op) {
+                    for v in values {
+                        self.value_ref_in(v, 0);
+                    }
                     return;
                 }
                 let mut c = node.walk();
@@ -1159,7 +1165,10 @@ impl FsharpWalker<'_> {
                 }
                 values.extend(operands);
             }
-            "field_initializer" => values.extend(node.child_by_field_name("value")),
+            // `{ F = f }`, `x.OnClick <- f`.
+            "field_initializer" | "mutate_expression" => {
+                values.extend(node.child_by_field_name("value"))
+            }
             "list_expression" | "array_expression" | "tuple_expression" => {
                 let mut c = node.walk();
                 values.extend(node.named_children(&mut c));
@@ -1254,6 +1263,19 @@ const FUNCTION_OPERATORS: &[&str] = &[
     "|>", "||>", "|||>", "<|", "<||", "<|||", ">>", "<<", ">>=", "=<<", ">=>", "<=<",
     "<!>", "<*>", "<&>", "<^>",
 ];
+
+/// Whether an `a = b` is an argument of its own in `f(a = b, …)`.
+fn named_argument(infix: Node) -> bool {
+    let mut at = infix.parent();
+    while let Some(tuple) = at.filter(|n| n.kind() == "tuple_expression") {
+        at = tuple.parent();
+    }
+    // `F<int>(…)` has its parentheses, or a lone argument, in the call itself.
+    if let Some(paren) = at.filter(|n| n.kind() == "paren_expression") {
+        at = paren.parent();
+    }
+    at.is_some_and(|n| n.kind() == "application_expression")
+}
 
 /// The operand a pipe operator applies: the right one of `x |> f`, the
 /// left one of `f <| x`. `None` for another operator, and where the
