@@ -5,13 +5,14 @@ Each bullet says only what is left; finished items are deleted, and their
 record is `CHANGELOG.md` and the git history. When an item ships, delete
 its bullet here and describe it in `CHANGELOG.md`.
 
-The last round (0.22.6, 2026-12-25, `integrate/0226`) worked through the
-bugs of Bash, SQL and Groovy; the ones before it took Ruby, Objective-C and
-PowerShell (0.22.5), Swift, Dart and Scala (0.22.4), Kotlin, Rust and PHP
-(0.22.3), C#, Go, C and C++ (0.22.2) and Python, JavaScript/TypeScript and
-Java (0.22.1). They closed most, narrowed the rest to what is written below,
-and added the gaps they found on the way. 0.22.0 did the same for every item
-then listed as P0 or P1. Bullets none of them touched rest on the audit of
+The last round (0.22.7, 2026-12-25, `integrate/0227`) worked through the
+bugs of Elixir, Lua and Erlang; the ones before it took Bash, SQL and Groovy
+(0.22.6), Ruby, Objective-C and PowerShell (0.22.5), Swift, Dart and Scala
+(0.22.4), Kotlin, Rust and PHP (0.22.3), C#, Go, C and C++ (0.22.2) and
+Python, JavaScript/TypeScript and Java (0.22.1). They closed most, narrowed
+the rest to what is written below, and added the gaps they found on the way.
+0.22.0 did the same for every item then listed as P0 or P1.
+Bullets none of them touched rest on the audit of
 2026-12-21 against 0.20.2 (`330d1204`): code at HEAD plus a pinning test or
 a fixture run for each. "The P0 round" in a bullet means the one released in
 0.21.0.
@@ -66,6 +67,7 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 | 0.22.4 | Swift, Dart, Scala (done) |
 | 0.22.5 | Ruby, Objective-C, PowerShell (done) |
 | 0.22.6 | Bash, SQL, Groovy; wrong `high` edges in Kotlin (done) |
+| 0.22.7 | Elixir, Lua, Erlang (done) |
 | later | the other T3 and T4 languages, two or three at a time |
 
 A shared-code fix that also corrects another language ships with it. An
@@ -1497,26 +1499,16 @@ Left for later releases:
 
 ### Elixir
 
-- **Elixir `use MyAppWeb, :live_view`.** Expand through `MyAppWeb.live_view/0`'s
-  quoted `use`/`import`s for ordinary modules (only templates do, `eex.rs`
-  `settle_views`), so Phoenix rows match by evidence, not by name tree-wide.
 - **Missing callbacks.** Add `render/1`, LiveComponent
-  `update/2`/`update_many/1`, `on_mount/4`, Socket `id/1` (with arity), and read
-  `plug :name` as a value ref to the module's own `name/2`.
-- **`defimpl` bodies of outside protocols are dead.** Scope `defimpl` defs as
-  `<Protocol>.<For>` and root defs of protocols the tree does not declare, like
-  `clojure:external-contract`.
-- **HEEx components in `.ex`.** Scan `~H` sigils for `<.name`/`<Mod.name`
-  component calls, and add a detect-only `use Phoenix.Component` row.
+  `update/2`/`update_many/1`, `on_mount/4` and Socket `id/1` (with arity).
+- **Phoenix.Component row.** Add a detect-only `use Phoenix.Component` row.
 - **gen_statem/GenStateMachine.** Row with arity for `handle_event/4`, kept
   apart from LiveView `handle_event/3` (teslamate).
-- **Absinthe, WebSock, elixir-grpc.** Accept `resolve &M.f/3` past the
-  leading-string gate (glific: 444 lines), root callbacks of the module passed
+- **Absinthe, WebSock, elixir-grpc.** Add an Absinthe `resolve` row (its
+  targets are value refs, not entries), root callbacks of the module passed
   to `WebSockAdapter.upgrade`, and public defs of a `use GRPC.Server` module.
 - **Anubis/Hermes MCP, Jido.** Add rows for `execute/2`, `read/2`, `run/2` and
   `on_*`.
-- **MFA tuples.** Record a `{Mod, :fun}` atom pair (ReqLLM `callback:`) as a
-  value ref of `Mod.fun`; only `&f/N` captures are value refs today.
 - **APPS claims.** Claim `plug-router` from a real app (Phineas/lanyard).
 - **PromEx, WebSockex.** Rows for PromEx
   `event_metrics`/`polling_metrics`/`manual_metrics`/dashboards (realtime) and
@@ -1526,20 +1518,29 @@ Left for later releases:
 - **Elixir LangChain.** Add an entry-only row for closures in
   `Function.new!(%{function: …})` (brainlid/langchain); Ash AI stays out of
   reach.
-- **Elixir `use M, live: opts`.** The keyword-list form credits no function
-  of `M` beyond `__using__`.
+- **Module held in a variable or config.** `mod = App.X; mod.f()`,
+  `Application.get_env(:app, :m, App.X).f()` and
+  `@m Application.compile_env(:app, :m, App.X)` give no edge; behaviour
+  callbacks reached only that way are reported dead (`impl(bucket).list(…)`).
+- **Child specs.** `{Mod, arg}` and `Mod` in a supervisor's child list do not
+  reach `Mod.start_link/1`.
+- **GenServer client to callback.** `GenServer.call(pid, {:get, k})` does not
+  reach `handle_call({:get, k}, …)`.
+- **Clauses by literal.** Only a leading string literal keeps a clause its own
+  node; a message atom or tuple (`handle_call(:get, …)`) does not.
+- **In-tree `@callback` behaviours.** `@behaviour B` with `B` in the tree
+  does not root the functions `B` declares by `@callback`. Fixture: `b.ex`
+  `defmodule B do @callback go(integer) :: integer end`, `a.ex` with
+  `@behaviour B` and `def go(x)`: `A::go` is a `medium` finding. Erlang has
+  the rule (`deadcode/roots.rs::behaviour_callbacks`, `FileFacts::erlang`).
 
 ### Erlang
 
-- **Module/function argument pairs.** Read `?MODULE, fun_atom` argument pairs
-  naming a local exported function (ejabberd: 168 of 189 `ejabberd_hooks:add`,
-  34 of 35 IQ handlers dead).
-- **Common Test.** Add `group/1` and `ct_hooks` callbacks, and read the literal
-  lists of `all/0`/`groups/0` (skipping `{group, G}`) as value refs to local
-  `Name/1`.
-- **State functions and in-tree behaviours.** Record `{next_state, S, …}` atoms
-  as value refs in `state_functions` modules; root same name/arity functions of
-  modules declaring an in-tree `-callback` behaviour (Elixir `@callback` too).
+- **Common Test hooks.** The callbacks of a `ct_hooks` module (`init/2`,
+  `pre_init_per_suite/3`, …) are reported unused: such a module declares no
+  behaviour, and is named in a suite's `suite/0` or in a spec file. It needs
+  a row, or a rule reading `{ct_hooks, [Mod]}`. Test-case lists built by a
+  call are not read either.
 - **Missing rows.** `logger_handler`/`logger_formatter` callbacks (per module),
   PropEr `prop_*` in modules including `proper.hrl`, a node-false cowboy row
   (`cowboy_rest` names, `websocket_*`, `webtransport_*`).
@@ -1554,10 +1555,31 @@ Left for later releases:
   `common-test` plus the two OTP rules on app-rebar3-eunit.
 - **P3 Erlang rows.** `trails_handler`, nova, yaws appmods, webmachine, zotonic
   observers, OTP `cli`.
-- **Dynamic OTP callback modules.** Since 0.19.1 OTP callbacks are roots
-  only in behaviour modules or modules that start themselves
-  (`rules::OTP_BEHAVIOUR_STARTERS`); a callback module named only at run
-  time (passed as a variable) is not found.
+- **Dynamic OTP callback modules.** OTP callbacks are roots only in
+  behaviour modules or modules that start themselves
+  (`rules::OTP_BEHAVIOUR_STARTERS`). A module passed as a variable is not
+  found and has no certain rule. One named literally by another module
+  (`gen_server:start_link(w, [], [])`, where `w` declares no behaviour) has
+  one, not built: rebar3 and vernemq hold no such start (their 12 and 70
+  `start_link`s all name `?MODULE`).
+- **Macros of included headers, and macros using macros.** The calls of a
+  `-define` are recorded only for a macro of the same file, one level deep.
+  Fixtures: `u.hrl` `-define(LOG(X), util:log(X)).` used as `?LOG(X)` in
+  `a.erl`; `-define(IN(X), util:log(X)). -define(OUT(X), ?IN(X)).` with
+  `?OUT(X)`. Neither has an edge to `util:log`.
+- **A header function calling its includer's function.** `util.hrl`
+  `hf(X) -> g(X).`, included by an `a.erl` that defines `g/1`: the call of
+  `g` is unresolved.
+- **An `-import` written in a header.** `h.hrl` `-import(b, [hi/1]).`,
+  included by `a.erl` that calls `hi(X)`: no edge to `b:hi`.
+- **`fun f/1` of an imported function.** `-import(b, [imp/1]).` and
+  `lists:map(fun imp/1, L)`: `b:imp` is reported unused, since a bare
+  function value is looked up in its own file only.
+- **A module held in a variable.** `M = b, M:f(X)` with `M` bound once to an
+  atom is unresolved; it could be read as `b:f(X)`.
+- **Two copies of a module, neither near the caller.** `app1/m.erl` and
+  `app2/m.erl`, called from `app3/v.erl`: `m:f(X)` stays unresolved, since
+  nothing says which copy is loaded.
 
 ### Groovy
 
@@ -1750,6 +1772,11 @@ Left for later releases:
 - **Niche Haskell.** Detect-only rows for Happstack, Spock, Snap, HUnit,
   criterion/gauge/tasty-bench; GHC plugins; Template Haskell `'f` quotes
   (distributed-process `remotable`).
+- **Clauses of one function are separate callables.** `f 1 = g 1` and
+  `f 2 = h 2` are two nodes and a caller is linked to the first only, so `h`
+  looks unreached and the second equation is reported dead. Erlang and Elixir
+  merge them (`erlang.rs::record_function`). Instance methods of one name
+  share a qualified name, so grouping needs the instance.
 
 ### Clojure
 
@@ -1971,13 +1998,14 @@ Left for later releases:
 
 ### Lua
 
-- **Lua copies narrow by distance only.** As for PHP: no package is read for
-  Lua, so copies of a module are settled by directory distance.
-- **String-keyed and returned table fields are not callables.** Mint them for
-  `["/x"] = { GET = function … }` and returned-table fields (Kong Admin API,
-  Lapis `respond_to`), then a path-gated kong row.
-- **`pcall(require, "mod")` is not an import.** Treat `pcall`/`xpcall(require,
-  "lit")` as a `require` (42 files in apisix and lua-kong).
+- **Lua copies narrow by distance only.** Lua code states nothing that tells
+  two copies of a module apart: the search path is set by the host or by
+  `package.path` at run time. A call through a `require` reads the nearest
+  copy and no copy on a tie; by-name lookups still narrow by distance.
+- **Kong Admin API and Lapis route rows.** The functions of
+  `["/x"] = { GET = function … }` and of returned tables are callables
+  since 0.22.7; add a path-gated kong row (`api.lua`) and Lapis
+  `respond_to` that make them entries.
 - **mpv, Garry's Mod, Factorio, WoW Ace3 rows.** mpv
   `register_event`/`add_key_binding`; GMod `hook.Add`/`net.Receive`; Factorio
   `script.on_event`/`commands.add_command`; Ace3 `OnInitialize`/`RegisterEvent`.
@@ -1989,6 +2017,18 @@ Left for later releases:
 - **pandoc filters, Lapis.** Rows for pandoc filter functions and Lapis
   `app:match`/`get`/`post` and `respond_to{GET=}`.
 - **mcphub.nvim.** Read its native-server API and decide on a row.
+- **A Lua module that returns an anonymous function has no callable.**
+  `return function(x) … end` and calls of `require("m")(x)` make no edge.
+- **Lua class libraries.** `Player()` through `__call`, and
+  `local Player = Object:extend()` with `Player.super`, give no typed object;
+  method calls on the result stay by name (`medium`).
+- **`package.path` in Lua is not read.** A spec that adds a plugin directory
+  to it and `require`s a bare name binds at `medium`, or not at all when
+  several directories hold the name.
+- **A Lua table filled by a computed key is named by the key's variable.**
+  `{ [k] = function }` is the callable `t.k`, and `t.k()` binds it at `high`.
+- **A Lua local given more functions than the fan-out cap** (test stubs) has
+  no edge.
 
 ### Solidity
 

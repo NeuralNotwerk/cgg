@@ -8,6 +8,143 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.22.7] - 2026-12-25
+
+Bug fixes for Elixir, Lua and Erlang, the seventh of the patch releases that
+take one group of languages at a time. Elixir names follow `import`, `alias`,
+`use` and arity, Lua calls are followed through the modules, classes and
+tables they are made on, and an Elixir or Erlang function is one callable
+instead of one per clause. **Default graphs change in these languages, and so
+do the node ids of functions with several clauses** (see Compatibility).
+
+### Fixed
+
+- **Elixir: names follow Elixir's scoping.** An `import` brings in only the
+  functions its `only:`/`except:` allow, for the arity the call writes, and
+  only from where it stands; `import A.{B, C}` is read. A private function
+  binds only inside its module. `Enum.map` no longer binds an in-tree
+  `App.Enum.map`, nor `String.downcase` a module's own `downcase`. Aliases of
+  aliases, `require M, as: N`, `Elixir.M` and `@attr.f()` resolve.
+- **Elixir: `use MyAppWeb, :live_view` is read through.** The `import`s,
+  `alias`es, `use`s and `@behaviour`s that the named function quotes
+  (`unquote(helpers())` and `use M, live: opts` included) apply to the using
+  module, as does `ExUnit.CaseTemplate`'s `using do`. Functions a `use` writes
+  into a module are reached through it, and by `super(…)`.
+- **Elixir: `~H` and `~L` templates in `.ex` files** are read: `<.button>`,
+  `<Layouts.app>` and `{expr}` link to what they call.
+- **Elixir: more calls and references.** `defdelegate` calls its target,
+  `x |> f` calls `f/1`, `apply(M, :f, [a])` calls `M.f/1`, and
+  `default_opts()` is no longer taken for a definition. `{M, :f}`,
+  `M, :f, [args]`, `plug :name` and `setup :name` are value references.
+- **Elixir: `defimpl` functions** are named `<Protocol>.<For>` instead of
+  mixing with the enclosing module's, and those of a protocol the tree does
+  not declare are dead-code roots, as are an exception's `message/1`,
+  `exception/1` and `blame/2`.
+- **Elixir: the later clauses of a live function are no longer reported
+  dead.** Clauses of one name and arity are one finding.
+- **Elixir and Erlang: `f([])` and `f({})` take one argument.** They were read
+  as `f/0`.
+- **Elixir: Phoenix channel, socket and LiveView rows** need the module's own
+  contract. A telemetry `handle_event/4` or a `join/2` elsewhere is no entry;
+  a raw `Phoenix.Socket.Transport` enters by `connect` and `handle_in`.
+- **`--externals`, Elixir:** a call through an alias a `use` brings in
+  (`Repo.get`) is no longer listed as a library.
+- **Lua: a bare name no longer binds a required module's member.** `print(x)`,
+  `pcall(f)`, `error(e)` or `setup(f)` in a file that `require`s a module with
+  a function of that name had a `high` edge to it. A name no scope and no
+  global of the tree has now has no edge (164 such calls in lua-neovim,
+  lua-kong, koreader and oil.nvim).
+- **Lua: calls are followed through the tables they are made on.** A local, a
+  global, a field and `self` are read as the table or function they hold:
+  `require("m").f()`, `m.sub.f()` through a module that hands others on,
+  `local f = M.f; f()`, `M.f = impl`, `return build`, `self:other()` where two
+  tables of the file have the method, `Class.new():run()`, and methods
+  inherited through `setmetatable(T, { __index = Base })`. These calls had no
+  edge, or `medium` ones to every function of the name. Over eleven
+  repositories 12,208 `high` edges are new, 4,235 go from `medium` to `high`,
+  and 8,661 `medium` ones, mostly to namesakes, go.
+- **Lua: `pcall(require, "m")`** and `xpcall(require, handler, "m")` load the
+  module, in `local ok, m = …` too.
+- **Lua: functions of other blocks and tables.** A `local function` inside a
+  `do` block or another function is no longer called from outside it, and
+  `M.setup()` on a local `M = {}` with no `setup` no longer binds another
+  file's `M.setup`.
+- **Lua: a member another file replaces** (`T.f = function … end` over an
+  existing `T.f`) binds both functions at `medium`, not one at `high`, and
+  `local old = T.f` in the replacement calls the original.
+- **Lua: a member written onto a module from outside the tree**
+  (`local s = require("socket"); s.connect = function … end`) is that function
+  in the file that writes it, and for a caller that `require`s that file to
+  get the module; from any other file it is a `medium` guess. The module's
+  own members no longer bind namesakes in the tree.
+- **Erlang: a function is one callable.** Each clause of a function was a
+  callable of its own; only the first was linked to its callers, so the
+  calls of the others hung off nodes nothing reached, and those clauses
+  were reported dead. Adjacent clauses of one name and arity are now one
+  callable whose calls are those of every clause.
+- **Erlang: wrong arities.** A comment between two arguments counted as an
+  argument, so a call could bind a function of another arity, or nothing.
+- **Erlang: a bare call binds only what the file can see.** In a file with
+  an `-import`, `round(X)` or `map_get(K, M)` could bind a function of that
+  name in the imported module or anywhere in the tree. A bare call is now a
+  function of the file, one its `-import` lists name at the call's arity
+  (`high`, and the nearest copy when the module exists twice), a function of
+  an included header, or a built-in. Only an `-import` whose list holds a
+  macro can still lend a name it does not list, at `medium`.
+- **Erlang: header functions by arity.** `h(X)` could bind `h/2` of an
+  included `.hrl` at `high`; the call's arity now picks the function, and a
+  header the file does not include is no candidate.
+- **Erlang: quoted names.** `'f'(X)` and `f(X)` are one function, and a call
+  into a quoted module (`'my.mod':f(X)`) binds.
+- **Erlang: calls by module, function and arguments.** `apply(m, f, [X])`,
+  `spawn(m, f, [X])`, `spawn_link`, `rpc:call(Node, m, f, [X])` and the like
+  are calls of `m:f` of that arity. They had no edge.
+- **Erlang: calls made by a macro.** A use of a macro the same file defines
+  makes the calls its `-define` holds (`medium` when a definition in another
+  `-ifdef` branch does not make them). Macros of included headers are not
+  read.
+- **Erlang dead code: functions a behaviour calls.** The callbacks of a
+  behaviour declared in the tree (`-callback`, `behaviour_info/1`), the
+  optional callbacks of the OTP behaviours (`stop/1` of an `application`,
+  `callback_mode/0`, `format_status`), the state functions named by
+  `{next_state, State, …}`, the test cases in the literal lists of a Common
+  Test suite's `all/0` and `groups/0`, a suite's `group/1`, and an exported
+  function handed over as `?MODULE, f` are no longer reported unused.
+
+### Changed
+
+- **Elixir: the adjacent clauses of a function are one node** spanning them
+  all. A clause whose first parameter is a literal string
+  (`handle_event("save", …)`) keeps its own, since a template's event names
+  it.
+
+### Added
+
+- **Lua: functions under string keys, in nested tables and in returned table
+  literals are callables**: `["/x"] = function`, `M["get"] = function`,
+  `return { run = function … end }` (`<file>.run`), at file level. Only a call
+  through their table reaches them, and dead code reports them at `low`.
+
+### Performance
+
+PERFORMANCE_TBD
+
+### Compatibility
+
+- Default Elixir graphs change: 5–23% fewer nodes on five Phoenix codebases,
+  up to a third more edges, and different node ids for functions with several
+  clauses. `defimpl` functions have new qualified names.
+- The default Lua graph changes as above. No callable is renamed or removed.
+  Lua files take about 10–20% more instructions at one thread, under 1 s on
+  each repository measured.
+- Erlang graphs change: one node per function in place of one per clause, so
+  fewer nodes, more edges, and new node ids for functions whose signature
+  held a comment. A node's signature is the head of its first clause.
+- With clauses merged, more of an Erlang tree is reached from its entry
+  points, so the dead-code report can now include the findings reachable
+  only from dead code, which it withheld on many Erlang trees before. The
+  total is much lower.
+
 ## [0.22.6] - 2026-12-25
 
 Bug fixes for Bash, SQL and Groovy, the sixth of the patch releases that take
