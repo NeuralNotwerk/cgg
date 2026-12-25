@@ -5,18 +5,18 @@ Each bullet says only what is left; finished items are deleted, and their
 record is `CHANGELOG.md` and the git history. When an item ships, delete
 its bullet here and describe it in `CHANGELOG.md`.
 
-The last round (0.22.8, 2026-12-25, `integrate/0228`) worked through the bugs of
-Haskell, F# and OCaml; the ones before it took Elixir, Lua and Erlang
-(0.22.7), Bash, SQL and Groovy (0.22.6), Ruby, Objective-C and PowerShell
-(0.22.5), Swift, Dart and Scala (0.22.4), Kotlin, Rust and PHP (0.22.3), C#,
-Go, C and C++ (0.22.2) and Python, JavaScript/TypeScript and Java (0.22.1).
-They closed most, narrowed the rest to what is written below, and added the
-gaps they found on the way. 0.22.0 did the same for every item then listed as
-P0 or P1. Bullets none of them touched rest on the audit of 2026-12-21 against
-0.20.2 (`330d1204`): code at HEAD plus a pinning test or a fixture run for
-each. "The P0 round" in a bullet means the one released in 0.21.0. Within each
-section the older bullets come first, most impactful first; the additions of
-the 0.22 rounds follow them.
+The last round (0.22.9, 2026-12-26, `integrate/0229`) worked through the bugs
+of Perl, R and Julia; the ones before it took Haskell, F# and OCaml (0.22.8),
+Elixir, Lua and Erlang (0.22.7), Bash, SQL and Groovy (0.22.6), Ruby,
+Objective-C and PowerShell (0.22.5), Swift, Dart and Scala (0.22.4), Kotlin,
+Rust and PHP (0.22.3), C#, Go, C and C++ (0.22.2) and Python,
+JavaScript/TypeScript and Java (0.22.1). They closed most, narrowed the rest
+to what is written below, and added the gaps they found on the way. 0.22.0 did
+the same for every item then listed as P0 or P1. Bullets none of them touched
+rest on the audit of 2026-12-21 against 0.20.2 (`330d1204`): code at HEAD plus
+a pinning test or a fixture run for each. "The P0 round" in a bullet means the
+one released in 0.21.0. Within each section the older bullets come first, most
+impactful first; the additions of the 0.22 rounds follow them.
 
 Versioning: a new grammar, parse mechanism or language is a minor release
 (`0.x.0`); a fix to an existing parser or resolver is a patch.
@@ -68,6 +68,8 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 | 0.22.6 | Bash, SQL, Groovy; wrong `high` edges in Kotlin (done) |
 | 0.22.7 | Elixir, Lua, Erlang (done) |
 | 0.22.8 | Haskell, F#, OCaml (done) |
+| 0.22.9 | Perl, R, Julia (done) |
+| 0.22.10 | Clojure, Zig, Solidity |
 | later | the other T3 and T4 languages, two or three at a time |
 
 A shared-code fix that also corrects another language ships with it. An
@@ -328,8 +330,8 @@ first touch.
 
 - **Gaps the 0.15.1 matrix re-check found.** Build-output directories
   (`_build`, `.lake`, `zig-cache`, …) are not in the walker's deny list;
-  Apex externals are 0% attributed (`System.debug` is `unattributed`); F# and
-  Julia are not in `OVERLOAD_ARITY_LANGS`; Perl, Fortran, R,
+  Apex externals are 0% attributed (`System.debug` is `unattributed`); F# is
+  not in `OVERLOAD_ARITY_LANGS`; Fortran,
   Bash, PowerShell, Solidity, Nix and CMake record no value references
   outside registrar arguments.
 - **Class records are not extended for the new `super` walk.** The
@@ -1864,15 +1866,16 @@ Left for later releases:
 
 ### Perl
 
-- **Parse errors swallow routes.** Blank `-flag` import words and anonymous-sub
-  signatures in `parse_source`; rescan route lines on parse error (perlmaven 6
-  of 23 routes; Ravada fails 78 of 237 files).
+- **Perl files the grammar still gives up on.** `plugins/perl_source.rs`
+  rewrites what broke most files; 65 of 13,618 subs of eight corpus repos
+  are still missing (46 in app-scriptsirssi-irssi, most in
+  `adv_windowlist.pl`, which breaks at `$t{ (sprintf "x", $c) } =`). Left:
+  `f $a, $b, 0 for @x` (a list operator without parentheses before a
+  modifier), `push @{$c ? \@a : \@b}, $x`, `%{f $x}`, `(() != f())`,
+  `${$x}{k}`, `given`/`when`, `Foo::->m`.
 - **Catalyst sub attributes.** Parse `:Local`, `:Path(...)`, `:Chained(...)`
   from `signature_hint` (also in files that fail to parse); add attribute rows
   with tree-wide detection (app-metacpan-catalyst: 116 of 128 subs).
-- **Perl locals collector.** Add `locals::collect_perl` (`my`/`our`/`local`,
-  signature and `@_` parameters) so Perl locals shadow function names; WS27 left
-  Perl out.
 - **Route shapes (Perl).** Add `del` to both DSLs (drop mojolicious `route`),
   mint routes with 3+ arguments (named Dancer2 routes), accept `qr{}`,
   `['/a','/b']`, `any [methods] => path` (Ravada `rvd_front`, perlmaven).
@@ -1892,49 +1895,44 @@ Left for later releases:
   Irssi).
 - **CPAN `MCP` (mojo-mcp).** Add a row with registrar slot `tool:code` and the
   route from `name`.
-- **Perl `&Foo::bar(1)` binds nothing.** The name keeps its `&`. `&log(1)`
-  is stripped; stripping the qualified form adds edges, so A/B it.
-  `Foo::bar;` with no arguments is recorded as a call of `Foo`.
+- **Perl lexical subs.** `my sub foo { … }` and a package's `foo` in one file
+  leave `foo()` ambiguous; the lexical one should win in its block.
+- **Perl `require './a.pl'` then a bare call.** `require './a.pl'; f();` with
+  `f` in `a.pl` stays unresolved: both files are `main`, but only the
+  `require` says they share it.
+- **Perl list assignment of objects.** `my ($a, $b) = (P->new, 1); $a->m` and
+  `my ($n) = P->new` leave the variable untyped.
+- **Perl calls by a computed name.** `$self->$name()` with `my $name = 'vv'`,
+  `$self->can('ww')->($self)` and `$self->$_ for qw(a b)` have no edge.
 
 ### R
 
-- **R definitions missed or misnamed.** Strip quotes/backticks from names, mint
-  `Type.m` for R6Class/setRefClass methods, mint `handler_at_<line>` for
-  top-level anonymous functions (plumber handlers, `server.R`).
-- **`r-package-hooks` gated on 15 packages.** Empty `detect` so the fixed-symbol
-  branch fires on the definition; drop defunct `.First.lib`. Same for Julia
-  `julia-module-init` (`__init__`).
 - **R detection forms.** Imports from `requireNamespace`, `p_load`,
   `box::use(x[...])`, bare `pkg::fn()`, roxygen `@import(From)`; `detect_calls`
   `shinyApp`, `moduleServer`, `pr`, `plumb`, `test_that`; `plumber2`.
-- **shiny and S3 dispatch enumerate nothing.** shiny `server`/`app_server` row;
-  S3 patterns `print.*`, `format.*`, `summary.*`, `as.data.frame.*`,
-  `as.list.*`, `widthDetails.*` (not `is.*`); `UseMethod("g")` → `g.*` fan-out.
-- **R value references.** Record function arguments of `lapply`,
-  `purrr::map`/`partial`, `do.call`, `future_lapply`, `later::later` as value
-  refs (CDC `save_figure` via `purrr::partial`).
-- **R package exports.** Read roxygen `#' @export` (shared with plumber `#*`)
-  and NAMESPACE `export()` as public roots; also covers OpenCPU.
-- **R value refs (ellmer / mcptools).** r.rs records no value refs; add them so
-  `tool(impl)` keeps `impl` live (side: 9 of 9 dead). No rule needed.
+- **shiny enumerates nothing.** shiny `server`/`app_server` row. (S3 generics
+  reach their methods since 0.22.9.)
+- **R `NAMESPACE` is not read.** roxygen `#' @export` and plumber `#*`
+  functions are roots since 0.22.9; `export()`, `exportPattern()` and
+  `S3method()` of a package without roxygen comments are not (12 of the 21
+  findings in Spark's R package). Also covers OpenCPU.
 - **APPS claims (R).** Add a golem or rhino shiny app (e.g. ashbaldry/designer)
   and a plumber2 app.
 - **Niche R rows.** RUnit (`inst/unitTests/runit*.R` as tests), tinytest (needs
   the top-level fix), `box` modules, RestRserve, ambiorix, fiery, httpuv.
-- **R's magrittr pipe gives no edge.** `x %>% f` has none to `f`; the native
-  `x |> f()` has one.
+- **R calls still without an edge.** `h <- memoise(f)` and `Vectorize(f)` then
+  `h()`; the result of `match.fun("f")`; a generator called as a function
+  (`Acc(…)`, `x <- Acc(…)`); `NextMethod()` past `g.default`; S4
+  `callNextMethod()`; functions in `@` slots; an S7 `new_generic("g", "x")`
+  with no function, which makes no callable.
+- **R methods of another package's generic, unexported, read as dead** at
+  `low` (`roxy_tag_parse.foo`): only R's own generics are known
+  (`stdlib::R_S3_GENERICS`).
+- **R code inside `quote()`, `bquote()` and `expr()` is read as calls**, at
+  `high` (`quote(helper(1))`).
 
 ### Julia
 
-- **Julia `include("x.jl")` drops the module prefix.** Calls between a
-  module and its included files resolve, but the included functions are
-  named `g`, not `M.g`.
-- **Callable-struct methods (`flux`).** Record `function (m::T)(x)` and
-  `(m::T)(x) = …` as methods of `T` with a call-operator marker so step 7 binds
-  `model(x)`.
-- **`julia-base-dispatch` sees few Base methods.** Name `function Base.:(==)(a,
-  b)` from its head node; root bare `function show(…)` in a file doing `import
-  Base: show`; optionally allow `Base.*`.
 - **Julia detection prefixes.** `GenieFramework`, `Stipple`, `StippleUI` for
   genie, `SafeTestsets` for julia-test; remove the stdlib-only gate on
   module-init/base-dispatch.
@@ -1944,21 +1942,27 @@ Left for later releases:
 - **APPS claims (Julia).** Claim `genie` on app-alphapem-genie and `flux` on
   app-crnn-flux if they detect; find a Bukdu app or list Bukdu as unverified.
 - **Comonicon and `(@main)`.** Record a wrapping `@main`/`@cast` (and Oxygen
-  `@get "/p" function h`) as an attribute; name `function (@main)(args)` `main`
-  (AirspeedVelocity: 3).
+  `@get "/p" function h`) as an attribute (AirspeedVelocity: 3).
 - **Niche Julia rows.** Gtk4.jl `signal_connect`, BenchmarkTools suites,
   JSONRPC.jl dispatch.
 - **PromptingTools.jl.** Julia value refs and capture exist; verify its tool
   functions stay live, or add a row if they need entries.
 - **ModelContextProtocol.jl.** Add a plain row for `MCPTool(handler = f)`; Julia
   value refs and capture exist.
-- **Julia calls are not narrowed by arity or argument type.** A settled call
-  reaches every method of its function at `medium`: Genie's
-  `error(resource, response_mime(), Val(401))` reaches the `Val{500}` and
-  `Val{404}` methods too. Argument count alone would cut many of these
-  edges, given default and keyword arguments and varargs.
-- **Julia pipes and composition give no edge.** `g(x) = x |> f |> f` and
-  `h(x) = (f ∘ f)(x)`: no edge to `f`, which is then reported dead.
+- **Julia values called through a field or a container.** `s.layer(x)`,
+  `c.f(1)` and a layer run from a `Chain` have no edge to `(::T)`: field types
+  are not read.
+- **Julia methods are not ranked by specificity.** `f(x::S)` and `f(x)` are
+  both reached, at `medium`, by a call whose argument is an `S`; Julia runs
+  the first.
+- **Julia parameters typed with a container or a `where` bound do not
+  narrow.** `j(x::Vector{Int}) = f(x)` still reaches `f(x::S)`; `f(x::T)
+  where T<:Real` is kept for a string.
+- **Julia aliases of a function** (`const K = use`, then `K(1)`) have no edge.
+- **Julia files included in a loop give no edges to their functions.** `for f in
+  ["a.jl", "b.jl"] include(f) end` and `include.(["a.jl"])` are not read, so
+  the functions of those files are unresolved for the module and its other
+  files. `include("a.jl")` and `include(joinpath(@__DIR__, "a.jl"))` are.
 
 ### PowerShell
 

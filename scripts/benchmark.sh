@@ -359,7 +359,7 @@ APPS=(
     "app-dexed-juce|https://github.com/asb2m10/dexed.git|juce,juce-plugin,~cpp-runtime"
     "app-tfserving-grpc|https://github.com/tensorflow/serving.git|grpc-cpp,gtest,gtest-fixture,~bazel,~cpp-runtime,~py-argparse,~py-atexit,~py-setuptools-entrypoints,~py-threading"
     "app-meshtastic-arduino|https://github.com/meshtastic/firmware.git|arduino,c-callbacks,cmsis-vectors,cpp-callbacks,esp-idf,freertos,libfuzzer,py-argparse,unity,~c-runtime,~cpp-runtime,~py-threading"
-    "app-geany-glib|https://github.com/geany/geany.git|c-callbacks,glib-signals,uikit-lifecycle,~c-runtime,~cocoa-delegate,~cpp-runtime,~csharp-disposable,~csharp-runtime,~django,~go-runtime,~java-closeable,~java-runtime,~jsr250-lifecycle,~julia-base-dispatch,~julia-module-init,~objc-main,~py-argparse,~rust-runtime,~rust-std-traits,~uikit-appdelegate,~vhdl-toplevel"
+    "app-geany-glib|https://github.com/geany/geany.git|c-callbacks,glib-signals,uikit-lifecycle,~c-runtime,~cocoa-delegate,~cpp-runtime,~csharp-disposable,~csharp-runtime,~django,~go-runtime,~java-closeable,~java-runtime,~jsr250-lifecycle,~julia-base-dispatch,~objc-main,~py-argparse,~rust-runtime,~rust-std-traits,~uikit-appdelegate,~vhdl-toplevel"
     "app-zmk-zephyr|https://github.com/zmkfirmware/zmk.git|c-callbacks,zephyr,~c-runtime,~react,~react-hooks"
     "app-redisbloom-redismodule|https://github.com/RedisBloom/RedisBloom.git|c-callbacks,py-unittest,redis-module,~bash-dispatch,~c-runtime,~py-argparse,~py-context-manager,~py-signal"
     "app-sqlitevec-sqlite|https://github.com/asg017/sqlite-vec.git|c-callbacks,cargo-test,libfuzzer,pytest,sqlite-ext,~c-runtime,~criterion,~go-runtime,~py-argparse,~py-context-manager,~py-unittest,~vue"

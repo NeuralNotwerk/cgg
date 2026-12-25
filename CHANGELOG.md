@@ -8,6 +8,143 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.22.9] - 2026-12-26
+
+Bug fixes for Perl, R and Julia, the ninth of the patch releases that take one
+group of languages at a time. Perl files are read past the forms that made the
+grammar drop the rest of them, R functions are found however they are defined,
+Julia calls reach only the methods that can take them, and calls written
+through pipes, operators and qualified names have edges in the languages that
+have them. **Default graphs change in these languages, and so do some node
+ids** (see Compatibility).
+
+### Fixed
+
+- **Perl subs after a parse error are no longer lost.** The grammar dropped
+  the rest of a file after many ordinary forms: prototypes and attributes on
+  a `sub`, signatures on an anonymous one, `try`/`catch ($e)`, hash keys like
+  `{s}` or `y =>`, many regexes, heredocs, POD, `use lib 'a', 'b'`,
+  `$h->{cb}(1)`, `$x->@*`. On eight Perl repositories 65 of 13,618 subs are
+  now missing, where 1,734 were.
+- **Perl qualified calls bind.** `&Foo::bar(1)` bound nothing, and
+  `Foo::bar;`, `\&Foo::bar` and `goto &Foo::bar` were calls of `Foo`; all
+  reach `Foo::bar`. `::f(1)` is `main::f`.
+- **A Perl `package` ends with the block it is written in.** After
+  `{ package Foo; … }` the file's own subs were named `Foo::…`, and calls
+  among them reached `Foo`'s.
+- **A Perl built-in is never a sub of the same name.** `open(…)`, `log 2` or
+  `join …` in a package that defines such a sub bound it at `high`. Only
+  `&open(1)`, `$self->open`, `K::open(1)` or an imported `open` reach it.
+- **Perl method calls follow the object.** `$x->m` after `my $x = Pkg->new`,
+  `Pkg->new->m`, `new Pkg(1)`, `'Pkg'->m`, `__PACKAGE__->m` and `$self->m`
+  after `my $self = bless {}, $class` or `$class->SUPER::new` reach the
+  package's method or the one it inherits; so does `$self->{f}->m` after
+  `$self->{f} = Pkg->new`, at `medium`. `$self->next::method(…)`,
+  `$self->Pkg::m(…)`, `push @ISA, 'Base'` and a sub written
+  `sub Pkg::name` are read too.
+- **A Perl call on another object is no longer a certain call of the own
+  package.** `$self->m` in an anonymous sub that takes its own `$self`, and
+  `$node->m` after `my $node = shift`, were `high`; they are `medium`.
+- A Perl method the package only calls (a role's `requires`, an abstract
+  method) reaches what its subclasses define, and one that only `AUTOLOAD`
+  can answer reaches that, both at `medium`. A method of a class the tree
+  does not declare (`Mojo::File->new`) no longer binds a same-named one.
+- Perl calls inside `"@{[ f() ]}"`, `${\ f() }` and an `s///e` replacement
+  have edges.
+- A Perl `@EXPORT` list holding a variable (`qw(f $VERSION)`), a comment or an
+  expression no longer makes calls of its functions unresolved.
+- `--externals` no longer lists a Perl script's own `main::f` as a library
+  called `main`.
+- **R functions are found however they are defined.** Only `name <- function`
+  was read. Now `"name" <-`, `` `name` <- `` (the name loses its quotes),
+  `(function(x) …) -> name`, `assign("name", …)`, a function under an `if`, a
+  function in a file-level list or environment (`handlers.on`), and the methods
+  of R6, reference and `ggproto` classes (`Queue.push`), of `setGeneric`,
+  `setMethod` and S7 `method()` (`area,Circle`) are callables too. An
+  anonymous plumber or `server.R` function is `handler_at_<line>`.
+- **R calls written without `f(…)` have edges**: `x %>% f`, `%<>%`, `%T>%`, a
+  tree's own `%op%`, `f(x) <- v` (a call of `f<-`), `do.call(f, …)`,
+  `do.call("f", …)` and `Recall()`. `x %$% f` names a column, and gives none.
+- **An R call through `$` reaches a method, never a free function.**
+  `x$is_discrete()` bound any function called `is_discrete`. `self`,
+  `private`, `super`, `.self`, `callSuper()`, `ggproto_parent()`, `C$new()`, a
+  local or field assigned `C$new()` once, and an object of the file lead to
+  the member the class has or inherits. Any other receiver reaches the
+  members of that name, at `medium`.
+- **A bare R name is what the calling code sees.** A function inside another,
+  or inside one `test_that()` block, is not called from outside it; of two
+  definitions in one file the later one is; `g <- f` at the file's level makes
+  `g()` a call of `f`.
+- **An R generic reaches its methods.** `UseMethod("area")` and
+  `standardGeneric("area")` have an edge to each method of the generic,
+  in its own package or written for it in another, at `medium`, none over
+  `--fanout-cap`; `NextMethod()` has one to the default method.
+- **Far fewer live R functions are reported dead.** `--dead-code` counts as a
+  use: a function passed as a value (`lapply(x, f)`, `partial(f)`, `tool(f)`),
+  a method of a generic from outside the tree (`print.foo`), `.onLoad` and the
+  other package hooks whatever the package imports, a member the class system
+  calls, a roxygen `@export` and a plumber `#*`. `.First.lib`, which R no
+  longer runs, is no longer a hook. ggplot2 goes from 208 findings to 24 and
+  Spark's R package from 82 to 21.
+- **Julia functions of an `include`d file carry their module's name.** With
+  `include("x.jl")` in `module M`, `g` of `x.jl` is `M.g`, and a module of
+  that file is `M.Y`. A file that different modules include keeps bare names.
+- **Julia pipes, composition and broadcast are calls.** `x |> f`,
+  `xs .|> f`, `f.(xs)`, `(f ∘ g)(x)`, `invoke(f, …)` and
+  `Base.invokelatest(f, x)` have an edge to `f`. `map(f, xs)` still hands
+  `f` on as a value.
+- **Julia calls reach only the methods that can take them.** Methods are told
+  apart by the number of positional arguments (defaults, varargs, splats and
+  `do` blocks counted; keyword arguments choose no method) and by argument
+  types that are certain: literals, `Val(401)`, `MIME"text/html"`, `T(…)`,
+  and variables declared `x::T` or set once to `T(…)`. One method left is
+  `high`; several stay `medium`.
+- **Julia callable structs.** `(m::Model)(x) = …` is a callable named
+  `(::Model)`, and `m(x)` reaches it where `m` is known to be a `Model`.
+- **Julia constructors.** `T{X}(…)` and `T(…)` are told apart, `new(…)` is no
+  call, and the constructor Julia writes for a type is taken into account only
+  for a call that passes one argument per field.
+- **Julia operators, macros and named closures are callables.**
+  `Base.:(==)(a, b)` is `Base.==`, `a ⊗ b = …` is `⊗`, `macro m(x)` is `@m`
+  with an edge from each use (`path"…"` for `@path_str`), and `h = x -> …`
+  outside a function is `h`. Calls in a short-form method's default values
+  are recorded too.
+- **Julia `__init__` is an entry in every module**, not only in a file that
+  imports a standard library; methods added to `Base` or another outside
+  module by a bare name (`import Base: show`), operators and callable-struct
+  methods are no longer reported dead.
+- **Julia functions declared without a method** (`function f end`) are linked
+  to the methods other modules add.
+- A Julia script's `using Other: f` no longer binds `f()` to a same-named
+  function of an unrelated file, and a call of `Base.f(x)` is `medium`, not
+  `high`, when the tree only adds methods to it.
+
+### Changed
+
+- `--reference-edges` covers R.
+
+### Performance
+
+PERFORMANCE_TBD
+
+### Compatibility
+
+- Perl graphs change: more callables and edges (scripts.irssi.org: 6,632 to
+  8,767 edges; openQA: 2,970 to 3,841), and wrong by-name `medium` edges go
+  (Ravada: 4,666 to 3,026). A sub written `sub Pkg::name` in another package
+  is named `Pkg::name`.
+- Default graphs of R trees change. A function whose name was quoted or in
+  backticks has a new name and node id; the other ids stay. Methods are new
+  nodes, and calls in a method start at it. An anonymous function in an
+  argument (`fun %||% function(df) …`) is no longer a node of the name beside
+  it; its calls start at the function around it. ggplot2 goes from 1,093
+  callables and 1,898 edges to 1,776 and 4,554, and Spark's R package gains
+  1,864 edges.
+- Julia graphs change: node ids and names of functions in `include`d files,
+  inner constructors (`Q{T}` is now `Q`) and operators. On six Julia
+  repositories `high` edges rise and wrong `medium` ones go (Genie.jl: 605 to
+  821 `high`, 1,285 to 786 `medium`).
+
 ## [0.22.8] - 2026-12-25
 
 Bug fixes for Haskell, F# and OCaml, the eighth of the patch releases that

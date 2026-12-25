@@ -593,7 +593,7 @@ OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(15046 callables, 49795 edges, 12447 cross-file, 3098ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(15046 callables, 49795 edges, 12447 cross-file, 3647ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real function call, most of them across crates,
 and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
@@ -2452,7 +2452,7 @@ therefore exercise nothing:
 | [crates.io](https://github.com/rust-lang/crates.io) | Axum | 70 `network` |
 | [Ultralytics](https://github.com/ultralytics/ultralytics) | PyTorch | 159 `lifecycle` (root-marked, no nodes) |
 
-Measured before 0.19.0; these are not 0.22.8 figures. 0.19.0 changed
+Measured before 0.19.0; these are not 0.22.9 figures. 0.19.0 changed
 entry matching for several rules: Django's `register` verb takes only DRF
 `router.register`, and a registered call is entered as a factory only
 when it returns a function (NetBox's `get_model_urls` is no longer an
@@ -2483,6 +2483,9 @@ for raw `Phoenix.Socket.Transport` modules, entered by `connect` and
 for F#: an `[<EntryPoint>]` function of any name is entered, and so are
 xUnit, FsCheck and MSTest tests. It also gives an IHP or Yesod handler
 written as several equations one entry in place of one per equation.
+0.22.9 changed it for Perl routes that a parse error had hidden, for the
+`__init__` of every Julia module, and for the `.onLoad` family of every R
+package.
 The table has not been regenerated.
 
 Those numbers are what cgg could see, not what exists. crates.io
@@ -2731,8 +2734,9 @@ for 0.22.4, which changes them in Swift, Dart and Scala, and in Java,
 Kotlin and Groovy trees that call Scala or mix JVM languages, for
 0.22.5, which changes them in Ruby, Objective-C and PowerShell, for
 0.22.6, which changes them in Bash, SQL, Groovy and Kotlin, for
-0.22.7, which changes them in Elixir, Lua and Erlang, or for
-0.22.8, which changes them in Haskell, F# and OCaml**:
+0.22.7, which changes them in Elixir, Lua and Erlang, for
+0.22.8, which changes them in Haskell, F# and OCaml, or for
+0.22.9, which changes them in Perl, R and Julia**:
 with 0.22.0, edges on the whole
 UVVM repository (VHDL) go from 896 to 41,138, and on Alamofire from 9,700
 to 7,517.
