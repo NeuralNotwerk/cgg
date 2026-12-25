@@ -713,8 +713,8 @@ impl<'a> Index<'a> {
     }
 }
 
-fn is_stdlib(module: &str) -> bool {
-    cgg_core::stdlib::stdlib_names("ocaml").is_some_and(|names| names.contains(module))
+fn is_stdlib(name: &str) -> bool {
+    cgg_core::stdlib::stdlib_names("ocaml").is_some_and(|names| names.contains(name))
 }
 
 /// A value name, or a module path with one at its end, as written with no
@@ -788,6 +788,7 @@ impl Holes {
             for fill in &f.ocaml_fills {
                 let at = fill.site_byte;
                 let to: Vec<(usize, u32)> = match &fill.to {
+                    OcamlFillTo::Value => Vec::new(),
                     OcamlFillTo::Hole(h) => vec![(fi, *h)],
                     OcamlFillTo::Functor(path, arg) => {
                         let names: Vec<&str> = path.split('.').collect();
@@ -882,9 +883,46 @@ impl Holes {
         out
     }
 
-    /// The definitions `path.name` reaches where a module on the way is a
-    /// hole, and whether it may be another. `None` when there is no such
-    /// module, or nothing is found.
+    /// The definitions a module holds, those it includes too, in source
+    /// order.
+    fn values_of(&self, tree: &Tree<'_>, place: Place) -> Vec<(usize, u32)> {
+        let mut out = Vec::new();
+        let mut seen: HashSet<Place> = HashSet::new();
+        let mut left = self.behind(place, false, &mut false);
+        while let Some((place, _)) = left.pop() {
+            let Place::In(file, structure) = place else {
+                continue;
+            };
+            if !seen.insert(place) {
+                continue;
+            }
+            for (i, b) in tree.facts[file].ocaml_bindings.iter().enumerate() {
+                if b.structure != structure || b.local {
+                    continue;
+                }
+                match b.what {
+                    OcamlBound::Value(Some(def)) => out.push((file, def)),
+                    OcamlBound::Include(_) => {
+                        if let Answer::Found {
+                            target: Target::Module(m),
+                            ..
+                        } = tree.bound(file, i, 0)
+                        {
+                            left.extend(self.behind(m.place, false, &mut false));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// The definitions `path.name` reaches where [`Tree::value`] finds none
+    /// for a hole on the way, and whether it may be another. `None` when
+    /// nothing is found.
     fn value(
         &self,
         tree: &Tree<'_>,
@@ -892,37 +930,37 @@ impl Holes {
         path: &[&str],
         name: &str,
     ) -> Option<(Vec<(usize, u32)>, bool)> {
-        let head = tree.path(file, path.get(..1)?, at, 0);
         let mut open = false;
-        let mut through = matches!(head.place, Place::Hole(..));
-        let mut places = self.behind(head.place, head.doubt, &mut open);
-        for name in &path[1..] {
-            let mut next = Vec::new();
-            for (place, doubt) in places {
-                match tree.member(place, Kind::Module, name, 0) {
-                    Answer::Found {
-                        target: Target::Module(m),
-                        doubt: more,
-                    } => {
-                        through |= matches!(m.place, Place::Hole(..));
-                        next.extend(self.behind(m.place, doubt || more, &mut open));
+        let mut found = Vec::new();
+        if let Some((head, rest)) = path.split_first() {
+            let head = tree.path(file, &[*head], at, 0);
+            let mut places = self.behind(head.place, head.doubt, &mut open);
+            for name in rest {
+                let mut next = Vec::new();
+                for (place, doubt) in places {
+                    for (t, more) in
+                        self.member(tree, place, (Kind::Module, name), &mut open, 0)
+                    {
+                        if let Target::Module(m) = t {
+                            next.extend(self.behind(m.place, doubt || more, &mut open));
+                        }
                     }
-                    _ => open = true,
                 }
+                places = next;
             }
-            places = next;
-        }
-        if !through {
-            return None;
+            for (place, doubt) in places {
+                let values = self.member(tree, place, (Kind::Value, name), &mut open, 0);
+                found.extend(values.into_iter().map(|(t, more)| (t, doubt || more)));
+            }
+        } else {
+            let spreads = tree.spreads_at(file, at);
+            found = self.spread(tree, file, spreads, (Kind::Value, name), &mut open, 0);
         }
         let mut defs: Vec<(usize, u32)> = Vec::new();
-        for (place, doubt) in places {
-            match tree.member(place, Kind::Value, name, 0) {
-                Answer::Found {
-                    target: Target::Value(file, Some(def)),
-                    doubt: more,
-                } => {
-                    open |= doubt || more;
+        for (target, doubt) in found {
+            open |= doubt;
+            match target {
+                Target::Value(file, Some(def)) => {
                     if !defs.contains(&(file, def)) {
                         defs.push((file, def));
                     }
@@ -933,9 +971,74 @@ impl Holes {
         open |= defs.len() > 1;
         (!defs.is_empty()).then_some((defs, open))
     }
+
+    /// The member `name` of a module, looked for in the holes it includes
+    /// too. Sets `open` when it may be another.
+    fn member(
+        &self,
+        tree: &Tree<'_>,
+        place: Place,
+        (kind, name): (Kind, &str),
+        open: &mut bool,
+        depth: u8,
+    ) -> Vec<(Target, bool)> {
+        match tree.member(place, kind, name, 0) {
+            Answer::Found { target, doubt } => return vec![(target, doubt)],
+            Answer::Missing { opaque: true, .. } if depth < 8 => {
+                if let Place::In(file, structure) = place {
+                    let includes = tree.index[&file].includes.get(&structure);
+                    let includes = includes.into_iter().flatten().rev().copied();
+                    let includes = includes.collect();
+                    return self.spread(tree, file, includes, (kind, name), open, depth);
+                }
+            }
+            Answer::Missing { .. } => {}
+        }
+        *open = true;
+        Vec::new()
+    }
+
+    /// The member `name` the first of the `open`s and `include`s of a hole,
+    /// latest first, brings.
+    fn spread(
+        &self,
+        tree: &Tree<'_>,
+        file: usize,
+        spreads: Vec<usize>,
+        named: (Kind, &str),
+        open: &mut bool,
+        depth: u8,
+    ) -> Vec<(Target, bool)> {
+        *open = true;
+        for b in spreads {
+            let Answer::Found {
+                target: Target::Module(m),
+                ..
+            } = tree.bound(file, b, 0)
+            else {
+                continue;
+            };
+            let mut found = Vec::new();
+            for (place, _) in self.behind(m.place, true, open) {
+                found.extend(self.member(tree, place, named, open, depth + 1));
+            }
+            if !found.is_empty() {
+                return found;
+            }
+        }
+        Vec::new()
+    }
 }
 
 impl Tree<'_> {
+    /// The `open`s and `include`s in scope at a byte of a file, latest first.
+    fn spreads_at(&self, file: usize, at: u32) -> Vec<usize> {
+        let bindings = &self.facts[file].ocaml_bindings;
+        let sees = |b: &usize| bindings[*b].from <= at && at < bindings[*b].to;
+        let all = self.index.get(&file).map_or(&[][..], |ix| &ix.spreads);
+        all.iter().rev().copied().filter(sees).collect()
+    }
+
     /// Whether only the tree's own files can apply the functor `b` binds:
     /// one of a function, of a `dune` executable, or one the file's `.mli`
     /// does not show.
@@ -976,6 +1079,11 @@ impl Tree<'_> {
         let found = self.member(module.place, Kind::Value, name, 0);
         Some(found.in_doubt(module.doubt))
     }
+}
+
+/// The modules of `A.B`.
+fn segments(path: &str) -> Vec<&str> {
+    path.split('.').filter(|s| !s.is_empty()).collect()
 }
 
 /// Settles the calls and function values of every OCaml file that lead to
@@ -1021,22 +1129,23 @@ pub fn settle(facts: &mut [FileFacts]) {
                         def.map(|at| (facts[file].file, at)).into_iter().collect(),
                         doubt,
                     ),
-                    // Nothing the tree shows binds it: the standard
-                    // library's, or an opened module's.
-                    Answer::Missing { opaque: false, .. } if path.is_empty() => {
-                        (Vec::new(), false)
-                    }
-                    Answer::Missing { opaque: true, .. } if !path.is_empty() => {
-                        let path: Vec<&str> = path.split('.').collect();
+                    Answer::Missing { opaque, .. } => {
                         let site = (fi, r.site_byte);
-                        let Some((defs, open)) = holes.value(&tree, site, &path, name)
-                        else {
-                            continue;
-                        };
-                        let defs = defs.into_iter().map(|(f, at)| (facts[f].file, at));
-                        (defs.collect(), open)
+                        let found = (opaque && !is_stdlib(&r.name))
+                            .then(|| holes.value(&tree, site, &segments(path), name))
+                            .flatten();
+                        match found {
+                            Some((defs, open)) => {
+                                let at = |(f, at): (usize, u32)| (facts[f].file, at);
+                                (defs.into_iter().map(at).collect(), open)
+                            }
+                            // Nothing the tree shows binds it: the standard
+                            // library's, or an opened module's.
+                            None if path.is_empty() => (Vec::new(), false),
+                            None => continue,
+                        }
                     }
-                    _ => continue,
+                    Answer::Found { .. } => continue,
                 };
                 let qn = if path.is_empty() {
                     format!("{}.{name}", unit_name(f).unwrap_or_default())
@@ -1067,9 +1176,9 @@ pub fn settle(facts: &mut [FileFacts]) {
                     }) if !known.contains(&(r.site_byte, r.name.as_str())) => {
                         reads.push((fi, i, vec![(facts[file].file, def, doubt)]));
                     }
-                    Some(Answer::Missing { opaque: true, .. }) => {
-                        let mut path: Vec<&str> = r.name.split('.').collect();
-                        path.pop();
+                    Some(Answer::Missing { opaque: true, .. }) if !is_stdlib(&r.name) => {
+                        let path =
+                            segments(r.name.rsplit_once('.').map_or("", |(p, _)| p));
                         let found = holes.value(&tree, (fi, r.site_byte), &path, name);
                         let defs = found.into_iter().flat_map(|(defs, _)| defs);
                         let defs = defs.map(|(f, at)| (facts[f].file, at, true));
@@ -1083,26 +1192,15 @@ pub fn settle(facts: &mut [FileFacts]) {
         // its values may be used.
         if facts.iter().any(|f| !f.ocaml_reads.is_empty()) {
             for (fi, (at, line), place) in &holes.handed_out {
-                let Place::In(of, structure) = *place else {
-                    continue;
-                };
-                let mut defs: Vec<(FileId, u32, bool)> = facts[of]
-                    .ocaml_bindings
-                    .iter()
-                    .filter(|b| b.structure == structure && !b.local)
-                    .filter_map(|b| match b.what {
-                        OcamlBound::Value(def) => Some((facts[of].file, def?, true)),
-                        _ => None,
-                    })
-                    .collect();
-                defs.dedup();
+                let defs = holes.values_of(&tree, *place);
+                let defs = defs.into_iter().map(|(f, at)| (facts[f].file, at, true));
                 handed_out.push((
                     *fi,
                     OcamlRead {
                         name: String::new(),
                         site_line: *line,
                         site_byte: *at,
-                        defs,
+                        defs: defs.collect(),
                     },
                 ));
             }

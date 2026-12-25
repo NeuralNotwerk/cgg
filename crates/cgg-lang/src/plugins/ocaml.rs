@@ -189,6 +189,13 @@ impl<'a> OcamlWalker<'a> {
                 self.record_application(node);
                 self.walk_children(node);
             }
+            "package_expression" => {
+                if self.dead_code {
+                    let module = self.module_expr(node.child_by_field_name("module"));
+                    self.fill(OcamlFillTo::Value, module, node);
+                }
+                self.walk_children(node);
+            }
             "infix_expression" => {
                 if let Some(f) = applied_operand(node, self.source) {
                     let name = self.text(f).to_string();

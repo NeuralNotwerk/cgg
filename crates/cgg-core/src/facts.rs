@@ -998,6 +998,9 @@ pub enum OcamlFillTo {
     Functor(String, OcamlArg),
     /// `f (module A)`.
     Function(String, OcamlArg),
+    /// `(module A)` as a value, which whatever holds it unpacks. Recorded on
+    /// a `--dead-code` run only.
+    Value,
 }
 
 /// A value an OCaml file reads by name ([`FileFacts::ocaml_reads`]).
