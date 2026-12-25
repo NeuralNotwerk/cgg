@@ -3163,7 +3163,10 @@ impl<'a> LibIndex<'a> {
         // Perl calls `AUTOLOAD` for a method no package of the chain has.
         if let Some(cids) = autoload.filter(|_| {
             outside.is_none()
-                && !matches!(r.name.as_str(), "import" | "can" | "isa" | "DOES" | "VERSION")
+                && !matches!(
+                    r.name.as_str(),
+                    "import" | "can" | "isa" | "DOES" | "VERSION"
+                )
         }) {
             return Some(Scoped::Bound {
                 cids,

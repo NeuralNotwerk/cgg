@@ -10,34 +10,17 @@
 //! replaced byte is never seen in a graph.
 
 /// Operators spelled like names, which a hash key or `=>` word may be.
-const QUOTE_LIKE: &[&[u8]] =
-    &[b"s", b"y", b"m", b"q", b"tr", b"qq", b"qw", b"qr", b"qx"];
+const QUOTE_LIKE: &[&[u8]] = &[b"s", b"y", b"m", b"q", b"tr", b"qq", b"qw", b"qr", b"qx"];
 
 /// Other words the grammar reads as an operator where a hash key stands.
-const KEY_WORDS: &[&[u8]] =
-    &[b"and", b"not", b"my", b"our", b"local", b"goto", b"bless", b"x"];
+const KEY_WORDS: &[&[u8]] = &[
+    b"and", b"not", b"my", b"our", b"local", b"goto", b"bless", b"x",
+];
 
 /// Operator words the grammar refuses as a sub's name (`sub or { … }`).
 const SUB_WORDS: &[&[u8]] = &[
-    b"and",
-    b"cmp",
-    b"eq",
-    b"for",
-    b"foreach",
-    b"ge",
-    b"gt",
-    b"if",
-    b"isa",
-    b"le",
-    b"lt",
-    b"ne",
-    b"or",
-    b"unless",
-    b"until",
-    b"when",
-    b"while",
-    b"x",
-    b"xor",
+    b"and", b"cmp", b"eq", b"for", b"foreach", b"ge", b"gt", b"if", b"isa", b"le", b"lt",
+    b"ne", b"or", b"unless", b"until", b"when", b"while", b"x", b"xor",
 ];
 
 /// Words an operand follows: a `/` after them starts a match, a `<` a
@@ -147,14 +130,8 @@ fn heredoc_start(src: &[u8], at: usize) -> Option<(Vec<u8>, bool, usize, u8)> {
         q @ (b'"' | b'\'') => {
             let from = i + 1;
             let len = src[from..].iter().position(|b| *b == q || *b == b'\n')?;
-            (src[from + len] == q).then(|| {
-                (
-                    src[from..from + len].to_vec(),
-                    indented,
-                    from + len + 1,
-                    q,
-                )
-            })
+            (src[from + len] == q)
+                .then(|| (src[from..from + len].to_vec(), indented, from + len + 1, q))
         }
         b if i == word && (b.is_ascii_alphabetic() || b == b'_') => {
             let end = word_end(src, i);
@@ -253,8 +230,9 @@ fn quoted_end(src: &[u8], at: usize, close: u8) -> Option<usize> {
     let mut i = at;
     while i < src.len() {
         match src[i] {
-            b'\\' => i += 1,
+            // First: `m\…\` is a match too.
             b if b == close => return Some(i),
+            b'\\' => i += 1,
             _ => {}
         }
         i += 1;
@@ -307,8 +285,7 @@ impl Rewriter<'_> {
                     }
                     self.binds_match = binds_match;
                     for (word, indented) in std::mem::take(&mut self.heredocs) {
-                        let (_, end) =
-                            heredoc_end(self.src, self.at, &word, indented)?;
+                        let (_, end) = heredoc_end(self.src, self.at, &word, indented)?;
                         self.fill(self.at, end, b' ');
                         self.at = (end + 1).min(self.src.len());
                     }
@@ -537,6 +514,20 @@ impl Rewriter<'_> {
                         self.fill(at, after + 3, b' ');
                         self.operand(after + 3);
                     }
+                    // `$x->{cb}(1)`: a call of the element, which the
+                    // grammar takes only with an arrow; read as one of `$x`.
+                    (b'{', _)
+                        if matching(self.src, after).is_some_and(|c| {
+                            self.byte(skip_space(self.src, c + 1)) == b'('
+                                && self.src[after..c]
+                                    .iter()
+                                    .all(|b| is_word(*b) || *b == b'{')
+                        }) =>
+                    {
+                        let close = matching(self.src, after).unwrap_or(after);
+                        self.fill(after, close + 1, b' ');
+                        self.operand(close + 1);
+                    }
                     // `$x->@{qw(a b)}`: a slice, read as a subscript.
                     (b'@' | b'%', b'{' | b'[') => {
                         self.put(at, b" ->");
@@ -661,7 +652,8 @@ impl Rewriter<'_> {
         let w = &src[at..end];
         let next = skip_space(src, end);
         let before = src[..at].trim_ascii_end();
-        // `{s}`, `y => 1`
+        // `{s}`, `{-and}`, `y => 1`
+        let before = before.strip_suffix(b"-").unwrap_or(before);
         if src[next..].starts_with(b"=>")
             || self.byte(next) == b'}' && before.ends_with(b"{")
         {
@@ -828,10 +820,7 @@ impl Rewriter<'_> {
             p.first().is_some_and(sigil) && !p.get(1).is_some_and(|b| is_word(*b))
         });
         if nameless {
-            let first = text
-                .iter()
-                .position(|b| *b == b',')
-                .unwrap_or(text.len());
+            let first = text.iter().position(|b| *b == b',').unwrap_or(text.len());
             if text[..first].trim_ascii().len() > 1 {
                 self.fill(open + 1 + first, close, b' ');
             } else {
@@ -903,7 +892,8 @@ impl Rewriter<'_> {
         if name == b"constant" {
             return;
         }
-        let Some(stop) = src[end..].iter().position(|b| *b == b';').map(|n| end + n) else {
+        let Some(stop) = src[end..].iter().position(|b| *b == b';').map(|n| end + n)
+        else {
             return;
         };
         let tail = &src[end..stop];

@@ -132,7 +132,9 @@ struct Frame {
 enum Value {
     /// The object or class the sub was called on, or one it builds of that
     /// class. `sure` unless only its place says so (`my $node = shift;`).
-    Invocant { sure: bool },
+    Invocant {
+        sure: bool,
+    },
     /// An object of a named class.
     Object(String),
     Unknown,
@@ -157,7 +159,14 @@ impl Value {
 /// The names an invocant is given. Another first parameter (`my $node =
 /// shift;`) may be any argument of a plain function.
 const INVOCANT_NAMES: &[&str] = &[
-    "$self", "$class", "$this", "$proto", "$package", "$pkg", "$type", "$me",
+    "$self",
+    "$class",
+    "$this",
+    "$proto",
+    "$package",
+    "$pkg",
+    "$type",
+    "$me",
     "$invocant",
 ];
 
@@ -250,6 +259,13 @@ impl<'a> PerlWalker<'a> {
             "anonymous_function" => {
                 let outer = self.enter(String::new(), true);
                 self.bind_parameters(node);
+                // An anonymous sub's `$self` is whatever its caller passes,
+                // most often an object of the class it is written in.
+                if self.invocant_of(node).as_deref() == Some("$self") {
+                    self.frames[self.frame]
+                        .vars
+                        .insert("$self".to_string(), Value::Invocant { sure: false });
+                }
                 self.walk_children(node);
                 self.frame = outer;
                 return;
@@ -274,6 +290,10 @@ impl<'a> PerlWalker<'a> {
                 {
                     self.record_named_call(node, &name, false);
                 }
+            }
+            "string_double_quoted" | "string_qq_quoted" => self.record_interpolated(node),
+            "string_single_quoted" if self.text(node).starts_with("<<") => {
+                self.record_interpolated(node);
             }
             "substitution_pattern_s" => self.record_replacement(node),
             // `use parent -norequire, 'Base';` (its own node kind).
@@ -691,11 +711,13 @@ impl<'a> PerlWalker<'a> {
             }
             "bless" => Some(rhs.child_by_field_name("class").map_or(
                 Value::Invocant { sure: true },
-                |c| match c.kind() {
-                    "binary_expression" => c
-                        .child((c.child_count() as u32).saturating_sub(1))
-                        .map_or(Value::Unknown, |c| self.class_value(self.text(c))),
-                    _ => self.class_value(self.text(c)),
+                |c| {
+                    match c.kind() {
+                        "binary_expression" => c
+                            .child((c.child_count() as u32).saturating_sub(1))
+                            .map_or(Value::Unknown, |c| self.class_value(self.text(c))),
+                        _ => self.class_value(self.text(c)),
+                    }
                 },
             )),
             // `new Pkg(…)`
@@ -722,19 +744,14 @@ impl<'a> PerlWalker<'a> {
                                 .iter()
                                 .any(|w| self.text(l).starts_with(w))
                         });
-                        if dies {
-                            value
-                        } else {
-                            Some(Value::Unknown)
-                        }
+                        if dies { value } else { Some(Value::Unknown) }
                     }
                     _ => Some(Value::Unknown),
                 }
             }
             _ => {
                 // The invocant's own binding.
-                let taken: String =
-                    text.split_whitespace().take(3).collect::<String>();
+                let taken: String = text.split_whitespace().take(3).collect::<String>();
                 let own = matches!(
                     taken.as_str(),
                     "shift" | "shift()" | "shift@_" | "shift(@_)" | "$_[0]"
@@ -843,9 +860,9 @@ impl<'a> PerlWalker<'a> {
     fn record_replacement(&mut self, node: Node) {
         let mut c = node.walk();
         let kids: Vec<Node> = node.children(&mut c).collect();
-        let evaluated = kids.iter().any(|k| {
-            k.kind().starts_with("regex_option") && self.text(*k).contains('e')
-        });
+        let evaluated = kids
+            .iter()
+            .any(|k| k.kind().starts_with("regex_option") && self.text(*k).contains('e'));
         let end = kids.iter().rfind(|k| k.kind() == "end_delimiter");
         let from = kids.iter().rfind(|k| k.kind() == "separator_delimiter");
         let (true, Some(from), Some(end)) = (evaluated, from, end) else {
@@ -860,28 +877,93 @@ impl<'a> PerlWalker<'a> {
         else {
             return;
         };
+        self.record_text_calls(&text, from);
+    }
+
+    /// The calls in the `@{[ … ]}` and `${\ … }` of a string, which the
+    /// tree leaves as text.
+    fn record_interpolated(&mut self, node: Node) {
+        let range = if self.text(node).starts_with("<<") {
+            match super::perl_source::heredoc_text(self.source, node.start_byte()) {
+                Some((from, to, true)) => (from, to),
+                _ => return,
+            }
+        } else {
+            (node.start_byte(), node.end_byte())
+        };
+        let Some(text) = self
+            .source
+            .get(range.0..range.1)
+            .and_then(|b| std::str::from_utf8(b).ok())
+        else {
+            return;
+        };
+        let mut found = Vec::new();
+        for (open, close) in [("@{[", "]}"), ("${\\", "}")] {
+            for (i, _) in text.match_indices(open) {
+                let body = &text[i + open.len()..];
+                if let Some(n) = body.find(close) {
+                    found.push((body[..n].to_string(), range.0 + i + open.len()));
+                }
+            }
+        }
+        for (body, from) in found {
+            self.record_text_calls(&body, from);
+        }
+    }
+
+    /// The calls `f(…)`, `$x->m` and `Pkg->m` of code the tree holds as
+    /// text, at byte `from` of the file.
+    fn record_text_calls(&mut self, text: &str, from: usize) {
+        const NOT_CALLS: &[&str] = &[
+            "if", "unless", "while", "until", "for", "foreach", "and", "or", "not",
+            "xor", "x", "eq", "ne", "lt", "gt", "le", "ge", "cmp", "qw", "q", "qq",
+        ];
         let word = |c: char| c.is_alphanumeric() || c == '_' || c == ':';
-        for (open, _) in text.match_indices('(') {
-            let head = &text[..open];
-            let start = head
-                .char_indices()
-                .rev()
-                .take_while(|(_, c)| word(*c))
-                .last()
-                .map_or(open, |(i, _)| i);
-            let name = &head[start..];
-            if !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
-                || head[..start].ends_with(['$', '@', '%', '>', '{', '\'', '"'])
-            {
+        let line = 1 + self.source[..from].iter().filter(|b| **b == b'\n').count();
+        let mut at = 0;
+        while let Some(i) = text[at..].find(word).map(|i| at + i) {
+            let end = text[i..].find(|c| !word(c)).map_or(text.len(), |n| i + n);
+            at = end;
+            let (head, name) = (&text[..i], &text[i..end]);
+            if name.starts_with(|c: char| !c.is_alphabetic() && c != '_') {
                 continue;
             }
-            let line = node.start_position().row
-                + self.source[node.start_byte()..from + start]
-                    .iter()
-                    .filter(|b| **b == b'\n')
-                    .count();
-            let amp = head[..start].ends_with('&');
-            self.push_call(name.to_string(), amp, line as u32 + 1, (from + start) as u32);
+            let line = (line + head.bytes().filter(|b| *b == b'\n').count()) as u32;
+            let byte = (from + i) as u32;
+            if let Some(receiver) = head.strip_suffix("->") {
+                let start = receiver.rfind(|c| !word(c)).map_or(0, |n| {
+                    if receiver[n..].starts_with('$') {
+                        n
+                    } else {
+                        n + 1
+                    }
+                });
+                let receiver = receiver.get(start..).unwrap_or("").to_string();
+                let object = receiver.starts_with('$') && receiver.len() > 1;
+                if name.contains("::") || !object && !is_class_name(&receiver) {
+                    continue;
+                }
+                if object {
+                    self.receivers.push((
+                        self.facts.references.len(),
+                        self.frame,
+                        self.package(),
+                    ));
+                }
+                self.facts.references.push(RefRecord {
+                    name: name.to_string(),
+                    receiver_hint: receiver,
+                    site_line: line,
+                    site_byte: byte,
+                    ..Default::default()
+                });
+            } else if text[end..].starts_with('(')
+                && !NOT_CALLS.contains(&name)
+                && !head.ends_with(['$', '@', '%', '>', '{', '\'', '"'])
+            {
+                self.push_call(name.to_string(), head.ends_with('&'), line, byte);
+            }
         }
     }
 
@@ -1057,12 +1139,12 @@ impl<'a> PerlWalker<'a> {
         let Some(rest) = rest.strip_prefix('=').or_else(|| rest.strip_prefix(',')) else {
             return;
         };
-        let package = self.scope.join("::");
-        let package = if package.is_empty() {
-            "main".to_string()
-        } else {
-            package
-        };
+        // `our @EXPORT = ## no critic` and the list on the next line.
+        let mut rest = rest.trim_start();
+        while rest.starts_with('#') {
+            rest = rest.split_once('\n').map_or("", |(_, r)| r.trim_start());
+        }
+        let package = self.package();
         for name in perl_word_list(rest).unwrap_or_default() {
             if self
                 .facts

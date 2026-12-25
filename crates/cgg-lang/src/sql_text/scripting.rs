@@ -1684,8 +1684,7 @@ fn perl_string(cx: &Cx, n: Node, site: usize) -> Built {
 /// The body of the heredoc opened at `at`, its `$name`, `${name}` and
 /// `$name->{…}` parts read as holes.
 fn perl_heredoc(cx: &Cx, at: usize, site: usize) -> Option<Built> {
-    let (from, to, interpolates) =
-        crate::plugins::perl_source::heredoc_text(cx.src, at)?;
+    let (from, to, interpolates) = crate::plugins::perl_source::heredoc_text(cx.src, at)?;
     let body = String::from_utf8_lossy(&cx.src[from..to]);
     if !interpolates {
         return Some(Built {
@@ -1730,7 +1729,11 @@ fn perl_heredoc(cx: &Cx, at: usize, site: usize) -> Option<Built> {
             } else {
                 break;
             };
-            let close = if tail[open..].starts_with('{') { '}' } else { ']' };
+            let close = if tail[open..].starts_with('{') {
+                '}'
+            } else {
+                ']'
+            };
             let Some(n) = tail.find(close) else { break };
             end += n + 1;
         }
