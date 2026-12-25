@@ -35,9 +35,6 @@ pub(crate) struct Adj {
 /// Erlang and Elixir write one function as several clauses, each its own
 /// callable, and an edge names the first: the clauses of one file, name
 /// and arity run, and die, together. Empty when nothing is grouped.
-///
-/// Haskell's equations are left alone: two instances' methods of one name
-/// share a qualified name, so nothing recorded tells them from equations.
 fn clause_heads(graph: &Graph) -> Vec<u32> {
     let mut first: HashMap<(FileId, &str, Option<u32>), u32> = HashMap::new();
     let mut heads: Vec<u32> = Vec::new();

@@ -327,6 +327,22 @@ pub fn prune(all_facts: &mut [FileFacts]) {
     }
 }
 
+/// Languages whose argument-less bindings (`routes = …`) are callables, and
+/// in a value position are read rather than passed as a function.
+const DATA_BINDING_LANGS: &[&str] = &["haskell"];
+
+/// A dead-code run counts reading a binding as a use of it: without the
+/// names [`prune`] takes for data, a value naming one keeps its record, and
+/// so a reference edge. Only that run asks for it; `--reference-edges`
+/// alone lists functions passed as values.
+pub fn keep_data_reads(all_facts: &mut [FileFacts]) {
+    for f in all_facts {
+        if DATA_BINDING_LANGS.contains(&f.language.as_str()) {
+            f.data_members.clear();
+        }
+    }
+}
+
 /// Drop the C-family registrar captures (`pthread_create(&t, 0, func,
 /// arg)`) of a parameter or a local: what it holds is not the function
 /// that shares its name.
