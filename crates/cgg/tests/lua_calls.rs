@@ -62,6 +62,101 @@ fn edges(files: &[(&str, &str)], want: &[&str]) {
     assert_eq!(got, want);
 }
 
+/// A value read from an outside member is the library's function, though the
+/// file replaces the member; only a call of the member reaches the function
+/// written there. In a table of the tree the original is known.
+#[test]
+fn a_wrapped_library_function_is_the_librarys() {
+    edges(
+        &[
+            (
+                "w.lua",
+                "local http = require(\"resty.http\")
+local request_uri = http.request_uri
+local function wrap(self, uri) return request_uri(self, uri) end
+http.request_uri = wrap
+local sock = require(\"socket\")
+local real = sock.tcp
+sock.tcp = function() return real() end
+local fmt = string.format
+string.format = function(...) return fmt(...) end
+local function use() sock.tcp() http.request_uri({}, \"x\") string.format(\"a\") end
+use()
+local T = {}
+function T.f() end
+local old = T.f
+T.f = function() old() end
+",
+            ),
+            (
+                "more.lua",
+                "local s = require(\"sock\")
+local old = s.k
+function s.k() return old() end
+local T = { orig = s.k }
+T.keep = s.k
+local function get() return s.k end
+local function use() T.orig(); T.keep(); get()(); s.k(); s:k() end
+s.r = function() return s.r() end
+",
+            ),
+            (
+                "host.lua",
+                "local fmt = string.format
+string.format = function(...) return fmt(...) end
+local note = vim.notify
+vim.notify = function(...) return note(...) end
+local log = ngx.log
+function ngx.log(...) return log(...) end
+local real = require(\"http\").get
+local function wrap(...) return real(...) end
+require(\"http\").get = wrap
+",
+            ),
+        ],
+        &[
+            "more.lua:7 -> more.lua:3 s.k high",
+            "more.lua:7 -> more.lua:3 s.k high",
+            "more.lua:7 -> more.lua:6 get high",
+            "more.lua:8 -> more.lua:8 s.r high",
+            "w.lua:10 -> w.lua:3 wrap high",
+            "w.lua:10 -> w.lua:7 sock.tcp high",
+            "w.lua:10 -> w.lua:9 string.format high",
+            "w.lua:15 -> w.lua:13 T.f high",
+        ],
+    );
+}
+
+/// The caller `require`s the file that adds the member and returns the
+/// table.
+#[test]
+fn a_module_that_returns_an_extended_library() {
+    edges(
+        &[
+            ("s.lua", "function string.trim(s) return s end
+table.copy = function(t) return t end
+local M = require(\"ext\")
+function M.extra() end
+local function same() string.trim(\"a\") table.copy({}) string.format(\"x\") (\"a\"):trim() M.extra() end
+same()
+return M
+"),
+            ("t.lua", "local S = require(\"s\")
+local function other() string.trim(\"b\") table.insert({}, 1) S.extra() S.gone() end
+other()
+"),
+        ],
+        &[
+            "s.lua:5 -> s.lua:1 string.trim high",
+            "s.lua:5 -> s.lua:1 string.trim medium",
+            "s.lua:5 -> s.lua:2 table.copy high",
+            "s.lua:5 -> s.lua:4 M.extra high",
+            "t.lua:2 -> s.lua:1 string.trim high",
+            "t.lua:2 -> s.lua:4 M.extra high",
+        ],
+    );
+}
+
 /// What a file writes onto a module from outside the tree is that member in
 /// the file, and a guess in another; the module's own members have no edge.
 #[test]
@@ -146,12 +241,11 @@ local function use() M.stub() end
             ),
         ],
         &[
-            "more.lua:10 -> more.lua:2 M.extra high",
             "more.lua:8 -> more.lua:2 M.extra high",
             "more.lua:8 -> more.lua:3 M.dup medium",
             "more.lua:8 -> more.lua:4 M.dup medium",
             "more.lua:8 -> more.lua:6 M.log medium",
-            "via.lua:2 -> more.lua:2 M.extra medium",
+            "via.lua:2 -> more.lua:2 M.extra high",
         ],
     );
 }

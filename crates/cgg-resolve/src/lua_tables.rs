@@ -426,17 +426,7 @@ impl<'a> Tree<'a> {
                 })
                 .unwrap_or(Value::Unknown),
             LuaExpr::Require(module) => match self.module(fi, module) {
-                Ok((file, _)) => {
-                    let returns = &lua(&facts[file]).expect("a Lua module").returns;
-                    if returns.is_empty() {
-                        return Value::Unknown;
-                    }
-                    let given: Vec<_> = returns.iter().map(|e| (file, e)).collect();
-                    self.ask(Ask::Module(file), depth, None, |t| {
-                        t.eval_all(&given, depth)
-                    })
-                    .unwrap_or(Value::Unknown)
-                }
+                Ok((file, _)) => self.module_value(file, depth),
                 Err(true) => Value::Outside(module.clone(), module.clone()),
                 Err(false) => Value::Unknown,
             },
@@ -456,6 +446,20 @@ impl<'a> Tree<'a> {
                 _ => Value::Table((fi, *at)),
             },
         }
+    }
+
+    /// What a file returns.
+    fn module_value(&mut self, file: usize, depth: usize) -> Value {
+        let facts = self.facts;
+        let returns = &lua(&facts[file]).expect("a Lua module").returns;
+        if returns.is_empty() {
+            return Value::Unknown;
+        }
+        let given: Vec<_> = returns.iter().map(|e| (file, e)).collect();
+        self.ask(Ask::Module(file), depth, None, |t| {
+            t.eval_all(&given, depth)
+        })
+        .unwrap_or(Value::Unknown)
     }
 
     /// A global: what the file itself gives it, else what the one other file
@@ -695,8 +699,9 @@ impl<'a> Tree<'a> {
         (funcs, others)
     }
 
-    /// `key` of the outside value at `path`: what the file itself writes
-    /// there, else the module's own.
+    /// `key` read from the outside value at `path`: the module's own. A
+    /// function the file itself writes there may come later (`local real =
+    /// s.k; s.k = function() real() end`), so with one it is not known.
     fn outside_member(
         &mut self,
         from: usize,
@@ -705,9 +710,9 @@ impl<'a> Tree<'a> {
         key: &str,
         depth: usize,
     ) -> Value {
-        let (funcs, mut others) = self.patches(path, key, depth, |f| f == from);
+        let (funcs, others) = self.patches(path, key, depth, |f| f == from);
         if !funcs.is_empty() {
-            others.push(Value::Funcs(funcs));
+            return Value::Unknown;
         }
         if !others.is_empty() {
             return match others.contains(&Value::Itself) {
@@ -722,20 +727,34 @@ impl<'a> Tree<'a> {
         Value::Outside(module, path)
     }
 
-    /// The functions the tree writes over the outside value at `path`, where
-    /// which one a call of file `from` reaches is not certain: beside the
-    /// module's own that is put back, or from another file. A test's are its
-    /// own.
-    fn doubtful_patches(&mut self, from: usize, on: &Value, key: &str) -> Vec<Func> {
+    /// The functions a call of `key` on the outside value reaches: what the
+    /// calling file writes there, else what another does, and whether that is
+    /// doubtful: beside the module's own put back, or from a file other than
+    /// one the caller `require`s for the value. A test's are its own.
+    fn patched_call(
+        &mut self,
+        from: usize,
+        on: &Value,
+        key: &str,
+    ) -> Option<(Vec<Func>, bool)> {
         let Value::Outside(_, path) = on else {
-            return Vec::new();
+            return None;
         };
-        let (own, _) = self.patches(path, key, 0, |f| f == from);
+        self.members.get(key)?;
+        let (own, others) = self.patches(path, key, 0, |f| f == from);
         if !own.is_empty() {
-            return own;
+            return Some((own, !others.is_empty()));
         }
         let test = self.test.clone();
-        self.patches(path, key, 0, |f| !test[f]).0
+        let (funcs, others) = self.patches(path, key, 0, |f| !test[f]);
+        if funcs.is_empty() {
+            return None;
+        }
+        let known = funcs.len() == 1
+            && others.is_empty()
+            && self.loads(from, funcs[0].0) == Some(true)
+            && self.module_value(funcs[0].0, 0) == *on;
+        Some((funcs, !known))
     }
 
     /// `o.key = value` where the file makes `o` an object of table `id`.
@@ -819,17 +838,16 @@ impl<'a> Tree<'a> {
                 };
                 let on_self = matches!(root(callee), LuaExpr::Var(v)
                     if l.selves.contains(v));
-                let mut patched = false;
+                let mut doubt = false;
                 let found = self.read(|t| match callee {
                     LuaExpr::Member(on, key) => match t.eval(fi, on, 0) {
                         Value::Table(id) => t.member(fi, id, key, 0),
-                        on @ Value::Outside(..) => match t.eval(fi, callee, 0) {
-                            v @ (Value::Unknown | Value::Outside(..)) => {
-                                let funcs = t.doubtful_patches(fi, &on, key);
-                                patched = !funcs.is_empty();
-                                Some(if patched { Value::Funcs(funcs) } else { v })
+                        on @ Value::Outside(..) => match t.patched_call(fi, &on, key) {
+                            Some((funcs, doubtful)) => {
+                                doubt = doubtful;
+                                Some(Value::Funcs(funcs))
                             }
-                            v => Some(v),
+                            None => Some(t.eval(fi, callee, 0)),
                         },
                         _ => Some(Value::Unknown),
                     },
@@ -860,7 +878,7 @@ impl<'a> Tree<'a> {
                         // Another file's global may be another program's,
                         // unless this file loads that one.
                         let global = matches!(callee, LuaExpr::Global(_));
-                        let doubtful = patched
+                        let doubtful = doubt
                             || funcs.iter().any(|(file, _)| {
                                 *file != fi && !self.loads(fi, *file).unwrap_or(!global)
                             });
