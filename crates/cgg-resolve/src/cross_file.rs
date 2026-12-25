@@ -5050,6 +5050,26 @@ pub fn resolve(
                             &mut zig_certain,
                         )
                     })
+                    .or_else(|| {
+                        // Several ancestors share a name: the bases as the
+                        // files' imports place them tell which is meant.
+                        if lang != "groovy"
+                            || capped > 0
+                            || r.dot_call
+                            || !r.receiver_hint.is_empty()
+                        {
+                            return None;
+                        }
+                        module_certain = false;
+                        groovy_inherited(
+                            graph,
+                            base_links.as_ref()?,
+                            graph.callables.get(&enclosing?)?,
+                            &r.name,
+                            &jvm_members,
+                            &OverloadFit::new(&lang, r.arity, &signatures),
+                        )
+                    })
                     .and_then(|cids| match &class_call {
                         Some(c) if !settled => {
                             c.without_namesakes(cids, &mut module_certain)
@@ -9582,6 +9602,28 @@ impl KotlinExtensions {
         }
         None
     }
+}
+
+/// The members named `name` that the class around `caller` inherits from its
+/// nearest ancestor declaring one that takes the call.
+fn groovy_inherited(
+    graph: &Graph,
+    links: &BaseLinks,
+    caller: &cgg_core::CallableNode,
+    name: &str,
+    members: &JvmMembers<'_>,
+    fit: &OverloadFit<'_>,
+) -> Option<Vec<CallableId>> {
+    let own = links.def_key(caller.file, caller.start_byte)?;
+    let mut found = None;
+    links.climb("groovy", own, |up, _| {
+        found = members
+            .get(&("groovy", format!("{up}.{name}").as_str()))
+            .filter(|ids| fit.any_fits(graph, ids))
+            .cloned();
+        found.is_some()
+    });
+    found
 }
 
 /// Whether Groovy's `import static <path>` names the member `qn` whose path
