@@ -116,6 +116,7 @@ pub mod js_route_owners;
 pub mod js_server_shapes;
 pub mod jsp;
 pub mod jsx_components;
+pub mod julia_calls;
 pub mod jvm_construct;
 pub mod jvm_locals;
 pub mod jvm_scopes;

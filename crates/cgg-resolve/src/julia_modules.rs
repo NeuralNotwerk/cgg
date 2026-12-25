@@ -944,8 +944,14 @@ impl<'a> Shapes<'a> {
         };
         let mut owner = home.and_then(|m| tree.owner_of_type(m, name, 0));
         let mut doubt = false;
-        if owner.is_none() && path.is_none() && !tree.whole(at) {
-            // Something the tree does not show may bring the type in.
+        let of = &tree.modules[at];
+        if owner.is_none()
+            && path.is_none()
+            && !of.imports.iter().any(|i| i.alias == name)
+            && (of.parent.is_none() || !tree.whole(at))
+        {
+            // A script, or something the tree does not show, may bring the
+            // type in.
             owner = tree.only_owner_of_type(name);
             doubt = true;
         }
