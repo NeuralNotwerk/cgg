@@ -112,6 +112,29 @@ sub full { K::open(1) }
     assert_eq!(got, want);
 }
 
+#[test]
+fn an_export_list_may_hold_variables() {
+    let got = edges(&[
+        (
+            "M.pm",
+            "package M; our @EXPORT = qw(a1 $v @w); our @EXPORT_OK = ('b1');
+sub a1 { 1 } sub b1 { 1 }
+",
+        ),
+        (
+            "N.pm",
+            "package N; our @EXPORT = (@SUBS, 'c1'); our @EXPORT_OK = ('d1');
+sub c1 { 1 } sub d1 { 1 } sub e1 { 1 }
+",
+        ),
+        ("x.pl", "use M; sub t1 { a1(); b1() }\n"),
+        ("y.pl", "use N; sub t2 { e1() }\n"),
+        ("z.pl", "use M qw($v b1); sub t3 { a1(); b1() }\n"),
+    ]);
+    let want = set(&["t1 -> M::a1 high", "t2 -> N::e1 high", "t3 -> M::b1 high"]);
+    assert_eq!(got, want);
+}
+
 /// Each of these made the grammar drop the subs after it.
 #[test]
 fn everyday_forms_keep_the_rest_of_the_file() {
@@ -155,6 +178,9 @@ fn the_invocant_is_the_object_the_sub_was_called_on() {
 sub render { 1 }
 sub first { my $self = shift; $self->render }
 sub list { my ($class, %o) = @_; $class->render }
+sub late { my %o; return if $o{x}; my $self = shift; $self->render }
+sub alt { my $self = shift || P->new2; my $class = ref($self) || $self; $class->render }
+sub taken { my $x = shift; my $self = shift; $self->render }
 sub direct { shift->render }
 sub node { my $node = shift; $node->render }
 sub closure { my $self = shift; return sub { $self->render } }
@@ -168,6 +194,8 @@ sub text { my $self = shift; return \"a @{[ $self->render ]} render(1)\" }
     let want = set(&[
         "P::first -> P::render high",
         "P::list -> P::render high",
+        "P::late -> P::render high",
+        "P::alt -> P::render high",
         "P::direct -> P::render high",
         "P::node -> P::render medium",
         "P::closure -> P::render high",

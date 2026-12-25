@@ -13138,17 +13138,20 @@ impl ExportLists {
                 .import_lists
                 .iter()
                 .find(|l| l.site_byte == imp.site_byte && same(&l.path, module));
-            let admitted = match (list, perl) {
-                // Perl: a `:tag` may take any exportable name.
-                (Some(l), Some((ex, ok))) => {
-                    l.admits(name, false)
+            let admitted =
+                match (list, perl) {
+                    // Perl: a `:tag` may take any exportable name.
+                    (Some(l), Some((ex, ok))) => l.admits(name, false)
                         || (l.names.iter().any(|t| t.starts_with(':'))
-                            && ex.iter().chain(ok).any(|e| e == name))
-                }
-                (Some(l), None) => l.admits(name, fold),
-                (None, Some((ex, _))) => ex.iter().any(|e| e == name),
-                (None, None) => true,
-            };
+                            && ex.iter().chain(ok).any(|e| {
+                                e == name || e == cgg_lang::plugins::perl::PERL_EXPORT_ANY
+                            })),
+                    (Some(l), None) => l.admits(name, fold),
+                    (None, Some((ex, _))) => ex.iter().any(|e| {
+                        e == name || e == cgg_lang::plugins::perl::PERL_EXPORT_ANY
+                    }),
+                    (None, None) => true,
+                };
             if admitted {
                 return None;
             }

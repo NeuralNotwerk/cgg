@@ -402,9 +402,10 @@ impl<'a> PerlWalker<'a> {
         // Past statements that leave `@_` alone (`return unless $x;`).
         let mut bc = body.walk();
         let first = body.named_children(&mut bc).take(6).find(|n| {
-            n.kind() == "binary_expression" && self.text(*n).starts_with("my")
-                || self.text(*n).contains("shift")
-                || self.text(*n).contains("splice")
+            let text = self.text(*n);
+            ["shift", "@_", "splice", "$_["]
+                .iter()
+                .any(|w| text.contains(w))
         })?;
         if first.kind() != "binary_expression" {
             return None;
@@ -432,10 +433,15 @@ impl<'a> PerlWalker<'a> {
         let rhs_text: String = self.text(rhs).split_whitespace().collect();
         let takes_first = match list {
             Some(_) => rhs_text == "@_",
-            None => matches!(
+            None => {
+                matches!(
                 rhs_text.as_str(),
                 "shift" | "shift()" | "shift@_" | "shift(@_)" | "$_[0]"
-            ),
+            )
+            // `my $self = shift || Pkg->new;`
+            || rhs_text.starts_with("shift||")
+            || rhs_text.starts_with("shift//")
+            }
         };
         takes_first.then(|| self.text(var).to_string())
     }
@@ -731,6 +737,25 @@ impl<'a> PerlWalker<'a> {
                     && last.is_some_and(|l| self.text(l) == var)
                 {
                     return None;
+                }
+                // `my $self = shift || …`: the invocant's own binding.
+                if matches!(op, "||" | "//")
+                    && rhs.child(0).is_some_and(|f| self.text(f) == "shift")
+                    && matches!(
+                        self.frames[self.frame].vars.get(var),
+                        Some(Value::Invocant { .. })
+                    )
+                {
+                    return None;
+                }
+                // `ref($self) || $self`: the invocant's class.
+                if matches!(op, "||" | "//")
+                    && rhs
+                        .child(0)
+                        .is_some_and(|f| self.text(f).starts_with("ref"))
+                    && let Some(l) = last
+                {
+                    return Some(self.class_value(self.text(l)));
                 }
                 match (op, rhs.child(0)) {
                     ("||" | "//", Some(first)) => {
@@ -1120,7 +1145,10 @@ impl<'a> PerlWalker<'a> {
             rest = rest.split_once('\n').map_or("", |(_, r)| r.trim_start());
         }
         let package = self.package();
-        for name in perl_word_list(rest).unwrap_or_default() {
+        // `@EXPORT = (@SUBS, 'f')`: any name may be among them.
+        for name in
+            perl_word_list(rest).unwrap_or_else(|| vec![PERL_EXPORT_ANY.to_string()])
+        {
             if self
                 .facts
                 .exports
@@ -1904,9 +1932,12 @@ fn is_simple_receiver(recv: &str) -> bool {
 pub const PERL_EXPORT_KIND: &str = "perl-export";
 /// An `@EXPORT_OK` name: exported when a `use M qw(…)` asks for it.
 pub const PERL_EXPORT_OK_KIND: &str = "perl-export-ok";
+/// The name standing for a list that cannot be read: any may be in it.
+pub const PERL_EXPORT_ANY: &str = "*";
 
 /// The names a Perl list holds: `qw(a b)` (any delimiter), quoted
-/// strings, a parenthesized list of those; `&f` is `f`. `None` when an
+/// strings, a parenthesized list of those; `&f` is `f`, and a variable's
+/// name (`$VERSION`) is left out, being no sub. `None` when an
 /// item is anything else (a variable, an expression), whose names cannot
 /// be read.
 fn perl_word_list(text: &str) -> Option<Vec<String>> {
@@ -1949,6 +1980,7 @@ fn perl_word_list(text: &str) -> Option<Vec<String>> {
     }
     let out: Vec<String> = out
         .into_iter()
+        .filter(|n| !n.starts_with(['$', '@', '%', '*']))
         .map(|n| n.trim_start_matches('&').to_string())
         .collect();
     out.iter()
