@@ -86,6 +86,8 @@ impl LanguagePlugin for ElixirPlugin {
             pending_impl: false,
             impl_name: None,
             module_bases: Vec::new(),
+            attr_modules: Vec::new(),
+            def_names: Vec::new(),
         };
         w.walk(tree.root_node());
         mark_quoted_calls(&mut facts, tree.root_node(), source);
@@ -144,6 +146,207 @@ const ELIXIR_TYPE_ATTRIBUTES: &[&str] = &[
 /// [`RefRecord::context`] of a call `use M` stands for, until
 /// [`settle_uses`] clears it.
 const USE_CONTEXT: &str = "elixir-use";
+
+/// [`RefRecord::context`] of a `super(…)` call, which carries the name of
+/// the function it is written in.
+pub const SUPER_CONTEXT: &str = "elixir-super";
+
+/// What a `use` brings into the module writing it: the `import`, `alias`,
+/// `use` and `@behaviour` lines of the quoted code it expands to.
+type Expansion = Vec<(ImportRecord, Option<cgg_core::ImportList>)>;
+
+/// Where each module of the tree is declared: full name → (file index,
+/// scope as qualified names spell it).
+type Modules = std::collections::HashMap<String, (usize, String)>;
+
+/// Expand every `use M` / `use M, :atom` / `use M, key: opts` of a module
+/// of the tree: the lines `M.__using__` and `M.atom` quote, and those of the
+/// helpers of `M` they `unquote`, become imports of the module that writes
+/// the `use`, in the `use`'s scope, and the contracts among them bases of
+/// its definitions. `use MyAppWeb, :live_view` thus makes the module a
+/// `Phoenix.LiveView` and imports its components.
+pub fn expand_uses(facts: &mut [&mut FileFacts]) {
+    let mut modules: Modules = Default::default();
+    for (i, f) in facts.iter().enumerate() {
+        for m in f.imports.iter().filter(|m| m.kind == "elixir-module") {
+            modules
+                .entry(m.path.clone())
+                .or_insert_with(|| (i, m.alias.clone()));
+        }
+    }
+    let mut memo: std::collections::HashMap<(String, String), Expansion> =
+        Default::default();
+    let mut adds: Vec<(usize, Vec<(usize, Expansion)>)> = Vec::new();
+    for (i, f) in facts.iter().enumerate() {
+        let mut here = Vec::new();
+        for (n, u) in f
+            .imports
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| u.kind == "use")
+        {
+            if !modules.contains_key(&u.path) {
+                continue;
+            }
+            let mut out = Expansion::new();
+            for name in used_names(f, u) {
+                let key = (u.path.clone(), name);
+                if !memo.contains_key(&key) {
+                    let mut seen = vec![key.clone()];
+                    let mut found = Expansion::new();
+                    expand_quoted(facts, &modules, &key, &mut seen, &mut found);
+                    memo.insert(key.clone(), found);
+                }
+                out.extend(memo[&key].iter().cloned());
+            }
+            if !out.is_empty() {
+                here.push((n, out));
+            }
+        }
+        if !here.is_empty() {
+            adds.push((i, here));
+        }
+    }
+    for (i, here) in adds {
+        let f = &mut *facts[i];
+        let written = std::mem::take(&mut f.imports);
+        let mut here = here.into_iter().peekable();
+        let mut bases: Vec<(String, Vec<String>)> = Vec::new();
+        let mut imports: Vec<ImportRecord> = Vec::with_capacity(written.len());
+        // Each `use`'s lines stand where it does, so a later `alias` of the
+        // module still wins.
+        for (n, u) in written.iter().enumerate() {
+            imports.push(u.clone());
+            let Some((_, lines)) = here.next_if(|(at, _)| *at == n) else {
+                continue;
+            };
+            let mut contracts = Vec::new();
+            for (mut r, list) in lines {
+                r.scope = u.scope;
+                r.site_line = u.site_line;
+                r.site_byte = u.site_byte;
+                if matches!(r.kind.as_str(), "use" | "behaviour")
+                    && !contracts.contains(&r.path)
+                {
+                    contracts.push(r.path.clone());
+                }
+                let same = |x: &ImportRecord| {
+                    x.kind == r.kind
+                        && x.path == r.path
+                        && x.alias == r.alias
+                        && x.scope == r.scope
+                };
+                if imports.iter().any(same) {
+                    continue;
+                }
+                if let Some(mut l) = list {
+                    l.site_byte = u.site_byte;
+                    f.import_lists.push(l);
+                }
+                imports.push(r);
+            }
+            if let Some(owner) = enclosing_module(&written, u) {
+                bases.push((owner, contracts));
+            }
+        }
+        f.imports = imports;
+        for d in &mut f.definitions {
+            let Some(module) = d.qualified_name.rsplit_once("::").map(|(m, _)| m) else {
+                continue;
+            };
+            for (_, add) in bases.iter().filter(|(o, _)| o == module) {
+                for b in add {
+                    if !d.base_types.contains(b) {
+                        d.base_types.push(b.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The functions of the used module a `use` runs: `__using__`, and the one
+/// its option names.
+fn used_names(f: &FileFacts, u: &ImportRecord) -> Vec<String> {
+    f.references
+        .iter()
+        .filter(|r| r.context == USE_CONTEXT && r.site_byte == u.site_byte)
+        .map(|r| r.name.clone())
+        .collect()
+}
+
+/// The module (as qualified names spell it) an import record written at
+/// module level stands in.
+pub fn enclosing_module(imports: &[ImportRecord], u: &ImportRecord) -> Option<String> {
+    let (start, _) = u.scope?;
+    imports
+        .iter()
+        .filter(|m| m.kind == "elixir-module" && m.site_byte < start)
+        .max_by_key(|m| m.site_byte)
+        .map(|m| m.alias.clone())
+}
+
+/// The import lines the function `key` (module, name) of the tree quotes.
+fn expand_quoted(
+    facts: &[&mut FileFacts],
+    modules: &Modules,
+    key: &(String, String),
+    seen: &mut Vec<(String, String)>,
+    out: &mut Expansion,
+) {
+    let Some((file, scope)) = modules.get(&key.0) else {
+        return;
+    };
+    let f = &*facts[*file];
+    let qn = format!("{scope}::{}", key.1);
+    for d in f.definitions.iter().filter(|d| d.qualified_name == qn) {
+        // Not what a function written inside the quote imports for itself.
+        let own = |at: u32| {
+            d.start_byte <= at
+                && at < d.end_byte
+                && !f.definitions.iter().any(|n| {
+                    n.start_byte > d.start_byte
+                        && n.end_byte <= d.end_byte
+                        && n.start_byte <= at
+                        && at < n.end_byte
+                })
+        };
+        for i in f.imports.iter().filter(|i| own(i.site_byte)) {
+            if !matches!(i.kind.as_str(), "import" | "alias" | "use" | "behaviour") {
+                continue;
+            }
+            let list = f
+                .import_lists
+                .iter()
+                .find(|l| l.site_byte == i.site_byte && l.path == i.path);
+            out.push((i.clone(), list.cloned()));
+            if i.kind == "use" {
+                for name in used_names(f, i) {
+                    follow(facts, modules, (i.path.clone(), name), seen, out);
+                }
+            }
+        }
+        // `unquote(html_helpers())`.
+        for r in f.references.iter().filter(|r| {
+            r.receiver_hint.is_empty() && r.arity == Some(0) && own(r.site_byte)
+        }) {
+            follow(facts, modules, (key.0.clone(), r.name.clone()), seen, out);
+        }
+    }
+}
+
+fn follow(
+    facts: &[&mut FileFacts],
+    modules: &Modules,
+    key: (String, String),
+    seen: &mut Vec<(String, String)>,
+    out: &mut Expansion,
+) {
+    if !seen.contains(&key) {
+        seen.push(key.clone());
+        expand_quoted(facts, modules, &key, seen, out);
+    }
+}
 
 /// Keep the calls `use M` stands for only where the tree declares them:
 /// most uses name a library, whose macro is no missing call. The atom form
@@ -242,6 +445,11 @@ struct ElixirWalker<'a> {
     /// The name of the last definition `@impl` marked: its later clauses
     /// are the same callback.
     impl_name: Option<String>,
+    /// Module attributes holding a module as written (`@store MyApp.Store`),
+    /// by name; the last one written before a use is the one it reads.
+    attr_modules: Vec<(String, String)>,
+    /// The names of the definitions being walked, innermost last.
+    def_names: Vec<String>,
 }
 
 impl<'a> ElixirWalker<'a> {
@@ -262,14 +470,96 @@ impl<'a> ElixirWalker<'a> {
         self.scope.join(".")
     }
 
-    /// `__MODULE__` / `__MODULE__.Sub` written as a module, expanded.
+    /// `__MODULE__` / `__MODULE__.Sub` written as a module, expanded, the
+    /// `unquote(__MODULE__)` of a quote included; `Elixir.A` is `A`.
     fn expand_module(&self, written: &str) -> String {
+        let written = written
+            .strip_prefix("unquote(")
+            .and_then(|w| w.strip_suffix(')'))
+            .filter(|w| w.starts_with("__MODULE__"))
+            .unwrap_or(written);
+        let written = written.strip_prefix("Elixir.").unwrap_or(written);
         match written.strip_prefix("__MODULE__") {
             Some(rest) if !self.scope.is_empty() => {
                 format!("{}{rest}", self.module_full())
             }
             _ => written.to_string(),
         }
+    }
+
+    /// The full name of the module `written` names at byte `site`: its
+    /// first segment an `alias` in scope there (`alias A.B` then
+    /// `import B.C`), or a module nested in the one being walked.
+    fn full_module(&self, written: &str, site: u32) -> String {
+        let written = self.expand_module(written);
+        let (head, rest) = match written.find('.') {
+            Some(dot) => written.split_at(dot),
+            None => (written.as_str(), ""),
+        };
+        let visible = self
+            .facts
+            .imports
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.kind == "alias" && i.alias == head && i.visible_at(site))
+            .min_by_key(|(n, i)| {
+                (
+                    i.scope.map_or(u32::MAX, |(s, e)| e - s),
+                    std::cmp::Reverse(*n),
+                )
+            });
+        if let Some((_, i)) = visible {
+            return format!("{}{rest}", i.path);
+        }
+        for n in (1..=self.scope.len()).rev() {
+            let nested = format!("{}::{head}", self.scope[..n].join("::"));
+            if self
+                .facts
+                .imports
+                .iter()
+                .any(|i| i.kind == "elixir-module" && i.alias == nested)
+            {
+                return format!("{}.{written}", self.scope[..n].join("."));
+            }
+        }
+        written
+    }
+
+    /// The module a node spells: `A.B` or `__MODULE__`, as written but for
+    /// the latter, which is expanded.
+    fn module_node(&self, n: Node) -> Option<String> {
+        match n.kind() {
+            "alias" => Some(self.text(n).split_whitespace().collect()),
+            "identifier" if self.text(n) == "__MODULE__" && !self.scope.is_empty() => {
+                Some(self.module_full())
+            }
+            _ => None,
+        }
+    }
+
+    /// The function an atom node may name (`:run`).
+    fn atom_function(&self, n: Node) -> Option<String> {
+        if n.kind() != "atom" {
+            return None;
+        }
+        let name = self.text(n).trim_start_matches(':');
+        is_function_name(name).then(|| name.to_string())
+    }
+
+    /// The value of `key:` among a call's keyword arguments.
+    fn keyword<'t>(&self, call: Node<'t>, key: &str) -> Option<Node<'t>> {
+        let args = arguments(call)?;
+        let mut c = args.walk();
+        let keywords = args
+            .named_children(&mut c)
+            .find(|n| n.kind() == "keywords")?;
+        let mut c = keywords.walk();
+        keywords.named_children(&mut c).find_map(|pair| {
+            let k = pair.child_by_field_name("key")?;
+            (self.text(k).trim().trim_end_matches(':') == key)
+                .then(|| pair.child_by_field_name("value"))
+                .flatten()
+        })
     }
 
     /// The module and function a remote call or capture operand names:
@@ -303,6 +593,13 @@ impl<'a> ElixirWalker<'a> {
                 }
                 self.expand_module(&written)
             }
+            // `@store.get(k)` after `@store MyApp.Store`.
+            "unary_operator" => {
+                let attr = written.strip_prefix('@')?;
+                let (_, module) =
+                    self.attr_modules.iter().rev().find(|(n, _)| n == attr)?;
+                module.clone()
+            }
             _ => return None,
         };
         (!module.is_empty() && !fun.is_empty()).then_some((module, fun))
@@ -324,7 +621,7 @@ impl<'a> ElixirWalker<'a> {
         };
         let mut out: Vec<(String, String)> = Vec::new();
         if let Some((prefix, rest)) = text.split_once(".{") {
-            let prefix = self.expand_module(prefix.trim());
+            let prefix = self.full_module(prefix.trim(), site_byte);
             let inner = rest.split('}').next().unwrap_or("");
             for item in inner.split(',') {
                 let item: String = item.split_whitespace().collect();
@@ -335,7 +632,7 @@ impl<'a> ElixirWalker<'a> {
             }
         } else {
             let mut parts = text.splitn(2, ',');
-            let module = self.expand_module(parts.next().unwrap_or("").trim());
+            let module = self.full_module(parts.next().unwrap_or("").trim(), site_byte);
             if !is_module(&module) {
                 return;
             }
@@ -343,10 +640,14 @@ impl<'a> ElixirWalker<'a> {
                 .next()
                 .and_then(|opts| opts.split_once("as:"))
                 .map(|(_, a)| a.split(',').next().unwrap_or("").trim().to_string())
-                .filter(|a| is_module(a))
-                .unwrap_or_else(|| {
-                    module.rsplit('.').next().unwrap_or(&module).to_string()
-                });
+                .filter(|a| is_module(a));
+            // `require M` names no alias; `require M, as: N` does.
+            if alias.is_none() && self.text(node).starts_with("require") {
+                return;
+            }
+            let alias = alias.unwrap_or_else(|| {
+                module.rsplit('.').next().unwrap_or(&module).to_string()
+            });
             out.push((alias, module));
         }
         // `alias`, `import`, `require` and `use` are lexical: in scope in
@@ -414,6 +715,8 @@ impl<'a> ElixirWalker<'a> {
                 return;
             }
             if head != "behaviour" && head != "behavior" {
+                let head = head.to_string();
+                self.record_attribute(operand, head);
                 if let Some(args) = operand.child(1) {
                     self.walk(args);
                 }
@@ -443,26 +746,20 @@ impl<'a> ElixirWalker<'a> {
                             site_line: (node.start_position().row as u32) + 1,
                             site_byte: node.start_byte() as u32,
                         });
-                        self.module_bases.push((Vec::new(), Vec::new()));
-                        self.walk_children(node);
-                        if let Some((bases, defs)) = self.module_bases.pop()
-                            && !bases.is_empty()
-                        {
-                            for i in defs {
-                                if let Some(d) = self.facts.definitions.get_mut(i) {
-                                    d.base_types = bases.clone();
-                                }
-                            }
-                        }
+                        self.walk_module(node);
                         self.scope.pop();
                     } else {
                         self.walk_children(node);
                     }
                     return;
                 }
+                "defprotocol" | "defimpl" if self.walk_protocol(node) => return,
                 "def" | "defp" | "defmacro" | "defmacrop" | "defdelegate"
                 | "defguard" | "defguardp" => {
-                    self.record_function(node);
+                    let named = self.record_function(node);
+                    if func_name == "defdelegate" {
+                        self.record_delegate(node, named.as_deref());
+                    }
                     // `def run(x) do … end` parses its head, `run(x)`,
                     // as a nested `call` node. Walking it like any
                     // other call made every parenthesised definition
@@ -478,7 +775,9 @@ impl<'a> ElixirWalker<'a> {
                     // call sites that start later than the head does.
                     let prev = self.suppress_call_at;
                     self.suppress_call_at = node.child(1).map(|h| h.start_byte());
+                    self.def_names.push(named.unwrap_or_default());
                     self.walk_children(node);
+                    self.def_names.pop();
                     self.suppress_call_at = prev;
                     return;
                 }
@@ -493,6 +792,9 @@ impl<'a> ElixirWalker<'a> {
                     {
                         self.record_use(node, &module);
                         self.push_base(module);
+                    }
+                    if func_name == "require" {
+                        self.record_alias(node);
                     }
                     self.walk_children(node);
                     return;
@@ -516,7 +818,318 @@ impl<'a> ElixirWalker<'a> {
                 }
             }
         }
+        match node.kind() {
+            // `x |> f` calls `f/1`: the one place a bare name with no
+            // arguments is always a call.
+            "identifier" if is_piped(node) => self.push_piped_name(node),
+            "tuple" => self.record_mfa_tuple(node),
+            "sigil" => self.record_template_sigil(node),
+            _ => {}
+        }
         self.walk_children(node);
+    }
+
+    /// Walk the body of the module just put on `scope`, then give its own
+    /// definitions the contracts it wrote.
+    fn walk_module(&mut self, node: Node) {
+        self.module_bases.push((Vec::new(), Vec::new()));
+        let attrs = std::mem::take(&mut self.attr_modules);
+        self.walk_children(node);
+        self.attr_modules = attrs;
+        if let Some((bases, defs)) = self.module_bases.pop()
+            && !bases.is_empty()
+        {
+            for i in defs {
+                if let Some(d) = self.facts.definitions.get_mut(i) {
+                    d.base_types = bases.clone();
+                }
+            }
+        }
+    }
+
+    /// `defprotocol P do … end` and `defimpl P, for: T do … end` are modules
+    /// of their own: `P`, declaring its functions, and `P.T`, whatever
+    /// module they are written in (`for:` defaults to that one). Each
+    /// public function carries `protocol:P`, the declarations `abstract`,
+    /// which links the two (`dispatch::fanout`). `false` when the name is
+    /// computed.
+    fn walk_protocol(&mut self, node: Node) -> bool {
+        let Some(name) = arguments(node).and_then(|a| a.named_child(0)) else {
+            return false;
+        };
+        if name.kind() != "alias" {
+            return false;
+        }
+        let written: String = self.text(name).split_whitespace().collect();
+        let site = node.start_byte() as u32;
+        let declares = node.child(0).is_some_and(|c| self.text(c) == "defprotocol");
+        let (scope, protocol) = if declares {
+            let mut scope = self.scope.clone();
+            scope.push(self.expand_module(&written));
+            let full = scope.join(".");
+            (scope, full)
+        } else {
+            let protocol = self.full_module(&written, site);
+            let target = self.keyword(node, "for").and_then(|v| match v.kind() {
+                "list" => v.named_child(0),
+                _ => Some(v),
+            });
+            let target = match target {
+                Some(t) => self.module_node(t).map(|m| self.full_module(&m, site)),
+                None => Some(self.module_full()).filter(|m| !m.is_empty()),
+            };
+            let Some(target) = target else {
+                return false;
+            };
+            (vec![format!("{protocol}.{target}")], protocol)
+        };
+        self.facts.imports.push(ImportRecord {
+            scope: None,
+            kind: if declares {
+                "elixir-module"
+            } else {
+                "elixir-impl"
+            }
+            .into(),
+            path: protocol.clone(),
+            alias: scope.join("::"),
+            site_line: (node.start_position().row as u32) + 1,
+            site_byte: site,
+        });
+        let outer = std::mem::replace(&mut self.scope, scope);
+        let first = self.facts.definitions.len();
+        self.walk_module(node);
+        let owner = self.scope.join("::");
+        self.scope = outer;
+        for d in &mut self.facts.definitions[first..] {
+            let own = d
+                .qualified_name
+                .strip_suffix(d.simple_name.as_str())
+                .and_then(|m| m.strip_suffix("::"))
+                == Some(owner.as_str());
+            if own && !is_private(&d.signature_hint) {
+                d.attributes
+                    .push(format!("{}{protocol}", cgg_core::CLOJURE_PROTOCOL_ATTR));
+                if declares {
+                    d.attributes.push("abstract".into());
+                }
+            }
+        }
+        true
+    }
+
+    /// `@name Some.Module`: what `@name.f()` below it calls into.
+    fn record_attribute(&mut self, operand: Node, name: String) {
+        let Some(args) = arguments(operand) else {
+            return;
+        };
+        let module = args
+            .named_child(0)
+            .filter(|_| args.named_child_count() == 1)
+            .and_then(|v| self.module_node(v));
+        match module {
+            Some(m) => self.attr_modules.push((name, m)),
+            // Set to something else from here on.
+            None => self.attr_modules.retain(|(n, _)| *n != name),
+        }
+    }
+
+    /// `defdelegate f(a, b), to: M, as: :g`: its body is the call `M.g(a, b)`.
+    fn record_delegate(&mut self, node: Node, name: Option<&str>) {
+        let (Some(name), Some(to)) = (name, self.keyword(node, "to")) else {
+            return;
+        };
+        let written: String = self.text(to).split_whitespace().collect();
+        let module = match to.kind() {
+            "atom" => Some(written),
+            _ => self.module_node(to),
+        };
+        let Some(module) = module else {
+            return;
+        };
+        let name = self
+            .keyword(node, "as")
+            .and_then(|a| self.atom_function(a))
+            .unwrap_or_else(|| name.to_string());
+        let arity = arguments(node)
+            .and_then(|a| a.named_child(0))
+            .filter(|h| h.kind() == "call")
+            .map_or(0, call_arity);
+        self.push_module_ref(to, module, name, Some(arity), false);
+    }
+
+    /// A reference to `module.name` written at `at`: a call, or a value
+    /// naming the function.
+    fn push_module_ref(
+        &mut self,
+        at: Node,
+        module: String,
+        name: String,
+        arity: Option<u32>,
+        value_ref: bool,
+    ) {
+        if value_ref && !self.ctx.reference_sites {
+            return;
+        }
+        self.facts.references.push(RefRecord {
+            name,
+            path_receiver: !module.is_empty(),
+            receiver_hint: module,
+            site_line: (at.start_position().row as u32) + 1,
+            site_byte: at.start_byte() as u32,
+            arity,
+            value_ref,
+            ..Default::default()
+        });
+    }
+
+    /// `x |> f`.
+    fn push_piped_name(&mut self, node: Node) {
+        let name = self.text(node).to_string();
+        self.push_module_ref(node, String::new(), name, Some(1), false);
+    }
+
+    /// `{Mod, :fun}` / `{Mod, :fun, args}`: the function by module and name,
+    /// as a value. Whoever holds the tuple may add arguments, so it names
+    /// no arity.
+    fn record_mfa_tuple(&mut self, node: Node) {
+        if !(2..=3).contains(&node.named_child_count()) {
+            return;
+        }
+        let (Some(m), Some(f)) = (node.named_child(0), node.named_child(1)) else {
+            return;
+        };
+        if let (Some(module), Some(name)) = (self.module_node(m), self.atom_function(f)) {
+            self.push_module_ref(f, module, name, None, true);
+        }
+    }
+
+    /// The functions a call's arguments name by atom: `apply(M, :f, [a])`
+    /// calls `M.f/1`; any other call given `M, :f, [a]` in a row
+    /// (`Task.start`, `:rpc.call`) holds `M.f`; a module's `plug :name` and
+    /// ExUnit's `setup :name` / `setup [:a, :b]` hold its own `name/2` and
+    /// `name/1`.
+    fn record_named_functions(&mut self, node: Node) {
+        let Some(args) = arguments(node) else {
+            return;
+        };
+        let callee = node.child(0).map_or("", |c| self.text(c));
+        let mut c = args.walk();
+        let list: Vec<Node> = args
+            .named_children(&mut c)
+            .filter(|n| n.kind() != "comment")
+            .collect();
+        let applies = matches!(callee, "apply" | "Kernel.apply") && list.len() == 3;
+        let hook = match callee {
+            "plug" => Some(2),
+            "setup" | "setup_all" => Some(1),
+            _ => None,
+        };
+        let mut found: Vec<(Node, String, String, Option<u32>, bool)> = Vec::new();
+        for w in list.windows(3) {
+            if w[2].kind() != "list" && !applies {
+                continue;
+            }
+            if let (Some(m), Some(f)) = (self.module_node(w[0]), self.atom_function(w[1]))
+            {
+                let arity = (applies && w[2].kind() == "list")
+                    .then(|| list_length(w[2]))
+                    .flatten();
+                found.push((w[1], m, f, arity, !applies));
+            }
+        }
+        if let (Some(arity), Some(first)) = (hook, list.first()) {
+            // `plug :name when action in [:index]`.
+            let first = match first.kind() {
+                "binary_operator" => first.child_by_field_name("left"),
+                _ => Some(*first),
+            };
+            let atoms: Vec<Node> = match first {
+                Some(f) if f.kind() == "list" => {
+                    let mut c = f.walk();
+                    f.named_children(&mut c).collect()
+                }
+                Some(f) => vec![f],
+                None => Vec::new(),
+            };
+            for a in atoms {
+                if let Some(f) = self.atom_function(a) {
+                    found.push((a, String::new(), f, Some(arity), true));
+                }
+            }
+        }
+        for (at, module, name, arity, value) in found {
+            self.push_module_ref(at, module, name, arity, value);
+        }
+    }
+
+    /// The calls of a `~H` (or `~L`) template written in the module: its
+    /// interpolations and its `<.name>` / `<Mod.name>` component tags, read
+    /// as a template file's are ([`crate::eex`]), each on its own line.
+    fn record_template_sigil(&mut self, node: Node) {
+        let mut c = node.walk();
+        let kids: Vec<Node> = node.named_children(&mut c).collect();
+        let heex = match kids.iter().find(|n| n.kind() == "sigil_name") {
+            Some(n) if self.text(*n) == "H" => true,
+            Some(n) if self.text(*n) == "L" => false,
+            _ => return,
+        };
+        let Some(content) = kids.iter().find(|n| n.kind() == "quoted_content") else {
+            return;
+        };
+        let raw = &self.source[content.byte_range()];
+        let code = crate::eex::sigil_elixir(raw, heex);
+        if code.iter().all(u8::is_ascii_whitespace) {
+            return;
+        }
+        let mut parser = tree_sitter::Parser::new();
+        if parser
+            .set_language(&tree_sitter_elixir::LANGUAGE.into())
+            .is_err()
+        {
+            return;
+        }
+        let Some(tree) = parser.parse(&code, None) else {
+            return;
+        };
+        let mut found =
+            FileFacts::new(self.facts.file, self.facts.path.clone(), "elixir");
+        let mut w = ElixirWalker {
+            ctx: self.ctx,
+            source: &code,
+            facts: &mut found,
+            scope: self.scope.clone(),
+            module_bases: Vec::new(),
+            suppress_call_at: None,
+            pending_impl: false,
+            impl_name: None,
+            attr_modules: self.attr_modules.clone(),
+            def_names: Vec::new(),
+        };
+        w.walk(tree.root_node());
+        // The rewrite keeps lines, not columns.
+        let starts = |text: &[u8]| -> Vec<usize> {
+            std::iter::once(0)
+                .chain(
+                    text.iter()
+                        .enumerate()
+                        .filter(|(_, b)| **b == b'\n')
+                        .map(|(i, _)| i + 1),
+                )
+                .collect()
+        };
+        let (from, to) = (starts(&code), starts(raw));
+        let row = content.start_position().row as u32;
+        for mut r in found.references {
+            let written = r.site_line as usize - 1;
+            let line = written.min(to.len() - 1);
+            let col = r.site_byte as usize - from[written];
+            let end = to.get(line + 1).map_or(raw.len(), |n| n - 1);
+            let at = (to[line] + col).min(end.saturating_sub(1).max(to[line]));
+            r.site_byte = (content.start_byte() + at) as u32;
+            r.site_line = row + line as u32 + 1;
+            self.facts.references.push(r);
+        }
     }
 
     fn walk_children(&mut self, node: Node) {
@@ -539,7 +1152,8 @@ impl<'a> ElixirWalker<'a> {
             .filter(|s| !s.is_empty())
     }
 
-    fn record_function(&mut self, node: Node) {
+    /// Record the definition and return its name.
+    fn record_function(&mut self, node: Node) -> Option<String> {
         // def name(...) do ... end
         // The name is typically the second child (after "def")
         if let Some(name_node) = node.child(1) {
@@ -567,7 +1181,7 @@ impl<'a> ElixirWalker<'a> {
             // `def unquote(name)(…)` inside a `quote`: a template whose
             // name the macro computes, not a function of this module.
             if name.is_empty() || name == "unquote" || name == "unquote_splicing" {
-                return;
+                return None;
             }
 
             let impl_marked = if std::mem::take(&mut self.pending_impl) {
@@ -587,15 +1201,16 @@ impl<'a> ElixirWalker<'a> {
             if let Some((_, defs)) = self.module_bases.last_mut() {
                 defs.push(self.facts.definitions.len());
             }
+            let signature_hint = self.signature(node, head);
             self.facts.definitions.push(DefRecord {
-                simple_name: name,
+                simple_name: name.clone(),
                 qualified_name: qn,
                 variant: DefVariant::FreeFunction,
                 start_line: sl,
                 end_line: el,
                 start_byte: node.start_byte() as u32,
                 end_byte: node.end_byte() as u32,
-                signature_hint: super::extract_signature(self.text(node)),
+                signature_hint,
                 visibility: String::new(),
                 // `@impl true` / `@impl Mod`: the override marker, so the
                 // dead-code pass reads it as implementing a contract.
@@ -606,7 +1221,45 @@ impl<'a> ElixirWalker<'a> {
                 },
                 ..Default::default()
             });
+            return Some(name);
         }
+        None
+    }
+
+    /// The definition's signature. A comment, a character literal (`?,`) or
+    /// a sigil in its head may hold a comma or bracket that is no part of
+    /// the parameter list, so each is written out of it.
+    fn signature(&self, node: Node, head: Node) -> String {
+        let text = self.text(node);
+        let mut cuts: Vec<(usize, usize, &str)> = Vec::new();
+        let mut stack = vec![head];
+        while let Some(n) = stack.pop() {
+            let with = match n.kind() {
+                "comment" => "",
+                "char" => "0",
+                "sigil" => "\"\"",
+                _ => {
+                    let mut c = n.walk();
+                    stack.extend(n.named_children(&mut c));
+                    continue;
+                }
+            };
+            cuts.push((n.start_byte(), n.end_byte(), with));
+        }
+        if cuts.is_empty() {
+            return super::extract_signature(text);
+        }
+        cuts.sort_unstable();
+        let base = node.start_byte();
+        let mut out = String::with_capacity(text.len());
+        let mut at = base;
+        for (start, end, with) in cuts {
+            out.push_str(&text[at - base..start - base]);
+            out.push_str(with);
+            at = end;
+        }
+        out.push_str(&text[at - base..]);
+        super::extract_signature(&out)
     }
 
     /// `import`/`use`/`require Module` (and `@behaviour Module`): the
@@ -618,11 +1271,14 @@ impl<'a> ElixirWalker<'a> {
             module_node = module_node.named_child(0)?;
         }
         let written: String = self.text(module_node).split_whitespace().collect();
-        let path = self
-            .expand_module(written.trim_matches(|c| c == '\'' || c == '"'))
-            .to_string();
+        let site_byte = node.start_byte() as u32;
+        let path =
+            self.full_module(written.trim_matches(|c| c == '\'' || c == '"'), site_byte);
         if path.is_empty() {
             return None;
+        }
+        if import_type == "import" {
+            self.record_import_list(node, &path);
         }
         self.facts.imports.push(ImportRecord {
             scope: elixir_import_scope(node, self.source),
@@ -633,6 +1289,47 @@ impl<'a> ElixirWalker<'a> {
             site_byte: node.start_byte() as u32,
         });
         Some(path)
+    }
+
+    /// `import M, only: [f: 1]` / `except: [f: 1]`: the functions it lets
+    /// through, each as `f/1` and as the bare `f`. `only: :macros` and a
+    /// computed list say nothing cgg reads.
+    fn record_import_list(&mut self, node: Node, path: &str) {
+        let (list, hiding) =
+            match (self.keyword(node, "only"), self.keyword(node, "except")) {
+                (Some(l), _) => (l, false),
+                (None, Some(l)) => (l, true),
+                _ => return,
+            };
+        if list.kind() != "list" {
+            return;
+        }
+        let mut names = Vec::new();
+        let mut c = list.walk();
+        for keywords in list.named_children(&mut c) {
+            if keywords.kind() != "keywords" {
+                continue;
+            }
+            let mut c = keywords.walk();
+            for pair in keywords.named_children(&mut c) {
+                if let (Some(k), Some(v)) = (
+                    pair.child_by_field_name("key"),
+                    pair.child_by_field_name("value"),
+                ) {
+                    let name = self.text(k).trim().trim_end_matches(':').to_string();
+                    names.push(format!("{name}/{}", self.text(v)));
+                    if !hiding {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        self.facts.import_lists.push(cgg_core::ImportList {
+            path: path.to_string(),
+            site_byte: node.start_byte() as u32,
+            hiding,
+            names,
+        });
     }
 
     /// `use M` expands `M.__using__/1`, and `use M, :atom` conventionally
@@ -651,6 +1348,18 @@ impl<'a> ElixirWalker<'a> {
         {
             let atom = self.text(which).trim_start_matches(':').to_string();
             names.push((atom, 0));
+        }
+        // `use M, live: opts`: `M.live(opts)` by the same convention.
+        if let Some(options) = args.and_then(|a| a.named_child(1))
+            && options.kind() == "keywords"
+        {
+            let mut c = options.walk();
+            let keys: Vec<(String, u32)> = options
+                .named_children(&mut c)
+                .filter_map(|p| p.child_by_field_name("key"))
+                .map(|k| (self.text(k).trim().trim_end_matches(':').to_string(), 1))
+                .collect();
+            names.extend(keys);
         }
         for (name, arity) in names {
             self.facts.references.push(RefRecord {
@@ -682,6 +1391,24 @@ impl<'a> ElixirWalker<'a> {
         if let Some(func_node) = node.child(0) {
             let name = self.text(func_node).to_string();
             if name.is_empty() || name.starts_with("def") {
+                return;
+            }
+            self.record_named_functions(node);
+            // `super(x)`: the function of this name and arity that a
+            // `use`d module's macro wrote here.
+            if name == "super"
+                && let Some(own) = self.def_names.last().filter(|n| !n.is_empty())
+            {
+                let own = own.clone();
+                self.facts.references.push(RefRecord {
+                    name: own,
+                    receiver_hint: "super".into(),
+                    context: SUPER_CONTEXT.into(),
+                    site_line: (node.start_position().row as u32) + 1,
+                    site_byte: node.start_byte() as u32,
+                    arity: Some(call_arity(node)),
+                    ..Default::default()
+                });
                 return;
             }
 
@@ -752,7 +1479,7 @@ impl<'a> ElixirWalker<'a> {
         // argument, so its leading string is its second: `params |>
         // Map.put("url", u)` and a test's `conn |> get("/x")` are no route
         // declarations, which are never piped.
-        if is_piped_call(node) {
+        if is_piped(node) {
             return;
         }
         let Some(args) = super::registrar::arguments_of(node) else {
@@ -1089,30 +1816,67 @@ fn call_arity(call: Node) -> u32 {
     let mut c = call.walk();
     for child in call.named_children(&mut c) {
         match child.kind() {
-            "arguments" => n += child.named_child_count() as u32,
+            "arguments" => {
+                let mut c = child.walk();
+                n += child
+                    .named_children(&mut c)
+                    .filter(|a| a.kind() != "comment")
+                    .count() as u32;
+            }
             // `lock key do … end` passes the block as a last keyword
             // argument: `lock/2`.
             "do_block" => n += 1,
             _ => {}
         }
     }
-    let piped = call.parent().is_some_and(|p| {
-        p.kind() == "binary_operator"
-            && p.child_by_field_name("operator")
-                .is_some_and(|o| o.kind() == "|>")
-            && p.child_by_field_name("right").map(|r| r.id()) == Some(call.id())
-    });
-    n + u32::from(piped)
+    n + u32::from(is_piped(call))
 }
 
-/// A call written right of `|>`, which receives the piped value as its
-/// first argument.
-fn is_piped_call(call: Node) -> bool {
-    call.parent().is_some_and(|p| {
+/// Whether a node is written right of `|>`, so that it receives the piped
+/// value as its first argument.
+fn is_piped(node: Node) -> bool {
+    node.parent().is_some_and(|p| {
         p.kind() == "binary_operator"
             && p.child_by_field_name("operator")
                 .is_some_and(|o| o.kind() == "|>")
-            && p.child_by_field_name("right").map(|r| r.id()) == Some(call.id())
+            && p.child_by_field_name("right").map(|r| r.id()) == Some(node.id())
+    })
+}
+
+/// A call's argument list.
+fn arguments(call: Node) -> Option<Node> {
+    let mut c = call.walk();
+    call.named_children(&mut c)
+        .find(|n| n.kind() == "arguments")
+}
+
+/// How many elements a list literal has; `None` with a `| tail`.
+fn list_length(list: Node) -> Option<u32> {
+    let mut n = 0;
+    let mut c = list.walk();
+    for e in list.named_children(&mut c) {
+        match e.kind() {
+            "comment" => {}
+            "binary_operator"
+                if e.child_by_field_name("operator")
+                    .is_some_and(|o| o.kind() == "|") =>
+            {
+                return None;
+            }
+            // `[a, b: 1, c: 2]`: each pair is an element.
+            "keywords" => n += e.named_child_count() as u32,
+            _ => n += 1,
+        }
+    }
+    Some(n)
+}
+
+/// Whether a signature declares a function only its own module can call.
+pub fn is_private(signature: &str) -> bool {
+    ["defp", "defmacrop", "defguardp"].iter().any(|k| {
+        signature
+            .strip_prefix(k)
+            .is_some_and(|r| r.starts_with([' ', '(']))
     })
 }
 

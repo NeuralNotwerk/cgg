@@ -44,16 +44,15 @@ fn clause_heads(graph: &Graph) -> Vec<u32> {
     let mut grouped = false;
     for (i, c) in graph.callables.values().enumerate() {
         let i = i as u32;
-        let head =
-            if matches!(c.language.as_str(), "erlang" | "elixir") && !c.synthetic {
-                let arity =
-                    crate::intra_file::clause_arity(&c.signature_hint, &c.simple_name);
-                *first
-                    .entry((c.file, c.qualified_name.as_str(), arity))
-                    .or_insert(i)
-            } else {
-                i
-            };
+        let head = if matches!(c.language.as_str(), "erlang" | "elixir") && !c.synthetic {
+            let arity =
+                crate::intra_file::clause_arity(&c.signature_hint, &c.simple_name);
+            *first
+                .entry((c.file, c.qualified_name.as_str(), arity))
+                .or_insert(i)
+        } else {
+            i
+        };
         grouped |= head != i;
         heads.push(head);
     }

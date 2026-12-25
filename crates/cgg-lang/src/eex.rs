@@ -53,12 +53,11 @@ fn raw(code: &str) -> bool {
     code.contains("raw(") || code.contains("raw ") || code.contains("{:safe")
 }
 
-/// The template's Elixir (see the module docs), and the lines (1-based)
-/// that write unescaped output.
-pub fn convert(path: &Path, src: &[u8]) -> (Vec<u8>, Vec<u32>) {
-    let src = src.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(src);
+/// The template's code, in order: its tags and, in HEEx, its
+/// interpolations and component tags.
+fn template_pieces(src: &[u8], heex: bool) -> Vec<Piece> {
     let mut pieces = tag_pieces(src, raw);
-    if is_heex(path) {
+    if heex {
         let tags: Vec<(usize, usize)> = pieces.iter().map(|p| (p.start, p.end)).collect();
         pieces.extend(heex_pieces(src, &tags));
         pieces.sort_by_key(|p| p.start);
@@ -80,6 +79,20 @@ pub fn convert(path: &Path, src: &[u8]) -> (Vec<u8>, Vec<u32>) {
             pieces[k].code.extend_from_slice(b" nil");
         }
     }
+    pieces
+}
+
+/// The Elixir of a template written in a sigil (`~H`), line for line: the
+/// statements a template file's function would hold.
+pub(crate) fn sigil_elixir(src: &[u8], heex: bool) -> Vec<u8> {
+    assemble(src, &template_pieces(src, heex), true).0
+}
+
+/// The template's Elixir (see the module docs), and the lines (1-based)
+/// that write unescaped output.
+pub fn convert(path: &Path, src: &[u8]) -> (Vec<u8>, Vec<u32>) {
+    let src = src.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(src);
+    let pieces = template_pieces(src, is_heex(path));
     let (body, unescaped) = assemble(src, &pieces, true);
     let mut out = format!(
         "defmodule {} do def {VIEW_METHOD}(assigns) do ",
@@ -463,7 +476,12 @@ pub fn settle_views(facts: &mut [&mut cgg_core::FileFacts]) {
                 continue;
             };
             let own = scope_of(of);
-            for u in own.iter().filter(|r| r.kind == "use") {
+            // A `use` that `elixir::expand_uses` read has its lines beside it.
+            let expanded = |u: &ImportRecord| {
+                own.iter()
+                    .any(|r| r.site_byte == u.site_byte && r.kind != "use")
+            };
+            for u in own.iter().filter(|r| r.kind == "use" && !expanded(r)) {
                 if let Some(&uf) = file_of.get(u.path.trim()) {
                     add.extend(scope_of(uf).into_iter().filter(|r| r.kind != "use"));
                 }

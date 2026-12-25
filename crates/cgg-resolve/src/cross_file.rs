@@ -15185,14 +15185,16 @@ fn try_resolve_ref(
     // name module `Mod` through the file's aliases: its `f` of the call's
     // arity, never another module's `f`.
     if lang == "elixir"
-        && let Some(scoped) = libix.resolve_elixir(caller_file, caller_qn, r)
+        && let Some(scoped) = libix
+            .resolve_elixir(caller_file, caller_qn, r)
+            .or_else(|| libix.resolve_elixir_bare(caller_file, caller_qn, r))
     {
         match scoped {
-            crate::modules::Scoped::Bound { cids, .. }
-            | crate::modules::Scoped::Instance { cids, .. } => {
+            crate::modules::Scoped::Bound { cids, certain }
+            | crate::modules::Scoped::Instance { cids, certain } => {
                 let found =
                     crate::intra_file::first_clause_per_arity(graph, &cids, r.arity);
-                *module_certain = found.len() == 1;
+                *module_certain = certain && found.len() == 1;
                 // No function of the module takes the call's arity.
                 return (!found.is_empty()).then_some(found);
             }

@@ -304,7 +304,17 @@ impl TreeNames {
             for c in &f.classes {
                 add(c.class_qn.rsplit(['.', ':', '\\']).next().unwrap_or(""));
             }
-            for d in &f.definitions {
+            // An Elixir `defimpl Jason.Encoder, for: T` is named by its
+            // protocol, which makes neither the tree's.
+            let in_impl = |d: &cgg_core::DefRecord| {
+                f.imports.iter().any(|i| {
+                    i.kind == "elixir-impl"
+                        && d.qualified_name
+                            .strip_prefix(&i.alias)
+                            .is_some_and(|r| r.starts_with("::"))
+                })
+            };
+            for d in f.definitions.iter().filter(|d| !in_impl(d)) {
                 // Every type segment of a qualified name: `Node` in
                 // `crate::ast::Node::kind`.
                 for seg in d.qualified_name.split([':', '.', '/', '\\', '#']) {
@@ -348,7 +358,7 @@ impl TreeNames {
                             .to_string(),
                     );
                 }
-                for def in &f.definitions {
+                for def in f.definitions.iter().filter(|d| !in_impl(d)) {
                     for seg in def.qualified_name.split([':', '.', '/', '\\', '#']) {
                         if seg.starts_with(char::is_uppercase) {
                             d.insert(seg.split('<').next().unwrap_or(seg).to_string());
@@ -709,6 +719,7 @@ fn is_identity_kind(lang: &str, kind: &str) -> bool {
             | "scala-package"
             | "perl-package"
             | "elixir-module"
+            | "elixir-impl"
             | "perl-isa"
             | "behaviour"
             | "re-export"

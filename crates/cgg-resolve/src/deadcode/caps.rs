@@ -183,10 +183,12 @@ pub(crate) fn measure(
         }
         // An `override` or `abstract` marker is recorded by plugins that
         // do not capture attributes; it is not evidence that they do.
-        if n.attributes
-            .iter()
-            .any(|a| !KEYWORD_MARKERS.contains(&a.as_str()))
-        {
+        if n.attributes.iter().any(|a| {
+            !KEYWORD_MARKERS.contains(&a.as_str())
+                    // An Elixir function's protocol is its module's.
+                    && !(n.language == "elixir"
+                        && a.starts_with(cgg_core::CLOJURE_PROTOCOL_ATTR))
+        }) {
             attrs.insert(n.language.clone(), true);
         }
         if n.trait_impl_target.is_some() {
