@@ -2888,6 +2888,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let mut dead_code_marked = 0usize;
 
     if dead_mode {
+        // OCaml: a value read by its name is used; no call says so.
+        let (edges, read_at_top) =
+            cgg_resolve::ocaml_modules::read_edges(&graph, &all_facts);
+        graph.edges.extend(edges);
+        top_level.extend(read_at_top);
         // `--why-live` replaces the output: its answer is a proof, not a
         // graph. The early return is load-bearing — the query, run
         // summary, coverage table and `--lang` hints below never ran for

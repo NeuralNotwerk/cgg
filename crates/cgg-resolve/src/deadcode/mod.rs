@@ -147,7 +147,9 @@ fn held_by_table(c: &CallableNode) -> bool {
 /// object the file uses as a value, which whatever holds it calls by key, and
 /// those written as a property's value (`{ render: () => draw() }`). They
 /// stay findings of their own; that `draw` runs is not theirs to take away.
-/// Lua's keyed functions ([`held_by_table`]) are the same.
+/// Lua's keyed functions ([`held_by_table`]) are the same, and so is a
+/// definition whose body runs when its file is loaded, read by anything or
+/// not ([`FileFacts::run_at_load`]).
 fn table_functions(graph: &Graph, facts: &[FileFacts]) -> Vec<u32> {
     let by_path: std::collections::HashSet<(cgg_core::FileId, u32)> = facts
         .iter()
@@ -156,6 +158,11 @@ fn table_functions(graph: &Graph, facts: &[FileFacts]) -> Vec<u32> {
                 .filter(|(_, by_path)| *by_path)
                 .map(|(start, _)| (f.file, start))
         })
+        .chain(
+            facts
+                .iter()
+                .flat_map(|f| f.run_at_load.iter().map(|at| (f.file, *at))),
+        )
         .collect();
     graph
         .callables

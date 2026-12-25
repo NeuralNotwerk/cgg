@@ -2,8 +2,9 @@
 
 use crate::LanguagePlugin;
 use cgg_core::{
-    DefRecord, DefVariant, FileFacts, ImportRecord, OcamlBinding, OcamlBound,
-    OcamlInterface, OcamlLibrary, OcamlModuleExpr, OcamlUnit, RefRecord, ids::FileId,
+    DefRecord, DefVariant, FileFacts, ImportRecord, OcamlArg, OcamlBinding, OcamlBound,
+    OcamlFill, OcamlFillTo, OcamlInterface, OcamlLibrary, OcamlModuleExpr, OcamlRead,
+    OcamlSlot, OcamlUnit, RefRecord, ids::FileId,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -49,6 +50,7 @@ impl LanguagePlugin for OcamlPlugin {
             module: String::new(),
             lets: Vec::new(),
             reference_sites: ctx.reference_sites,
+            dead_code: ctx.deadcode_signals,
             place: Place {
                 structure: None,
                 end: tree.root_node().end_byte() as u32,
@@ -74,6 +76,8 @@ struct OcamlWalker<'a> {
     /// Record functions used as values (`value_ref`):
     /// `crate::ExtractCtx::reference_sites`.
     reference_sites: bool,
+    /// Record what only `--dead-code` reads.
+    dead_code: bool,
     /// Where a binding met now belongs.
     place: Place,
     /// Inside a `sig … end`, which binds nothing.
@@ -175,6 +179,27 @@ impl<'a> OcamlWalker<'a> {
                 self.bind(String::new(), what, node.end_byte() as u32);
             }
             "package_pattern" => self.bind_package(node),
+            "packed_module" => {
+                if let Some(v) = node.child_by_field_name("value") {
+                    self.fill_with_values(node.start_byte() as u32, v);
+                }
+                self.walk_children(node);
+            }
+            "module_application" => {
+                self.record_application(node);
+                self.walk_children(node);
+            }
+            "infix_expression" => {
+                if let Some(f) = applied_operand(node, self.source) {
+                    let name = self.text(f).to_string();
+                    self.push_call(name, f);
+                }
+                self.walk_children(node);
+            }
+            "labeled_argument" | "field_expression" => {
+                self.record_punned_read(node);
+                self.walk_children(node);
+            }
             // `Alcotest.run`, `Dream.get`, `Cmdliner.Cmd.v`: OCaml reaches a
             // library through a qualified name, no `open` needed, so the
             // top module of every qualified path is recorded (once per file)
@@ -186,6 +211,9 @@ impl<'a> OcamlWalker<'a> {
             | "type_constructor_path"
             | "module_path" => {
                 self.record_module_use(node);
+                if node.kind() == "value_path" {
+                    self.push_read(node);
+                }
                 self.walk_children(node);
             }
             "open_statement" | "open_module" => {
@@ -235,13 +263,19 @@ impl<'a> OcamlWalker<'a> {
             }
             "let_binding" => {
                 let defined = self.facts.definitions.len();
-                self.extract_function(node);
+                let test = test_extension(node, self.source);
+                match test {
+                    Some(kind) => self.extract_test(node, kind),
+                    None => self.extract_function(node),
+                }
                 let rec = node.parent().is_some_and(|p| has_token(p, "rec"));
-                self.bind_values(
-                    node,
-                    self.facts.definitions.len() > defined,
-                    declared_from(node, rec),
-                );
+                if test.is_none() {
+                    self.bind_values(
+                        node,
+                        self.facts.definitions.len() > defined,
+                        declared_from(node, rec),
+                    );
+                }
                 let name = node
                     .child_by_field_name("pattern")
                     .map(|n| self.text(n).to_string())
@@ -327,8 +361,12 @@ impl<'a> OcamlWalker<'a> {
                 "package_pattern" => {
                     if let Some(m) = named_child_of(n, "module_name") {
                         let name = self.text(m).to_string();
-                        let what = OcamlBound::Module(OcamlModuleExpr::Opaque);
+                        let hole = n.start_byte() as u32;
+                        let what = OcamlBound::Module(OcamlModuleExpr::Hole(hole));
                         self.bind(name, what, from);
+                        if let Some(v) = binding.child_by_field_name("body") {
+                            self.fill_with_values(hole, v);
+                        }
                     }
                 }
                 _ => {
@@ -343,6 +381,7 @@ impl<'a> OcamlWalker<'a> {
     /// module only the caller knows. A `let`'s own is [`Self::bind_values`]'s.
     fn bind_package(&mut self, node: Node) {
         let mut inner = node;
+        let hole = node.start_byte() as u32;
         let holder = loop {
             let Some(p) = inner.parent() else { return };
             match p.kind() {
@@ -362,7 +401,13 @@ impl<'a> OcamlWalker<'a> {
         };
         if let Some(m) = named_child_of(node, "module_name") {
             let name = self.text(m).to_string();
-            self.bind_within(holder, name, node.end_byte() as u32);
+            self.bind_within(holder, name, hole, node.end_byte() as u32);
+            if inner.kind() == "parameter"
+                && let Some(arg) = argument_of(holder, inner, self.source)
+            {
+                let owner = holder.start_byte() as u32;
+                self.facts.ocaml_slots.push(OcamlSlot { owner, arg, hole });
+            }
         }
     }
 
@@ -373,29 +418,66 @@ impl<'a> OcamlWalker<'a> {
             .named_children(&mut c)
             .filter(|p| p.kind() == "module_parameter")
             .collect();
-        for p in params {
+        if params.is_empty() {
+            return;
+        }
+        // `module F (A : S) = functor (B : S) -> struct … end`.
+        let mut first = 0;
+        let mut around = functor;
+        while around.kind() == "functor"
+            && let Some(p) = around.parent()
+        {
+            let mut c = p.walk();
+            first += p
+                .named_children(&mut c)
+                .filter(|p| p.kind() == "module_parameter")
+                .count();
+            around = p;
+        }
+        let owner = match self.module_expr(functor.child_by_field_name("body")) {
+            OcamlModuleExpr::Structure(at) => Some(at),
+            _ => None,
+        };
+        for (i, p) in params.into_iter().enumerate() {
             if let Some(m) = named_child_of(p, "module_name") {
                 let name = self.text(m).to_string();
-                self.bind_within(functor, name, p.end_byte() as u32);
+                let hole = p.start_byte() as u32;
+                self.bind_within(functor, name, hole, p.end_byte() as u32);
+                if let Some(owner) = owner {
+                    let arg = OcamlArg::At((first + i) as u32);
+                    self.facts.ocaml_slots.push(OcamlSlot { owner, arg, hole });
+                }
             }
         }
     }
 
-    fn bind_within(&mut self, holder: Node, name: String, from: u32) {
+    fn bind_within(&mut self, holder: Node, name: String, hole: u32, from: u32) {
         let outer = self.place;
         self.place.end = holder.end_byte() as u32;
         self.place.local = true;
-        self.bind(name, OcamlBound::Module(OcamlModuleExpr::Opaque), from);
+        self.bind(name, OcamlBound::Module(OcamlModuleExpr::Hole(hole)), from);
         self.place = outer;
     }
 
     fn module_expr(&self, node: Option<Node>) -> OcamlModuleExpr {
         let mut at = node;
+        // A functor's parameters are those of the body written out only.
+        let mut applied = node.and_then(|n| n.parent()).is_some_and(|p| {
+            p.kind() == "module_binding"
+                && named_child_of(p, "module_parameter").is_some()
+        });
         while let Some(n) = at {
+            applied |= matches!(n.kind(), "functor" | "module_application");
             at = match n.kind() {
                 "module_path" | "module_name" => {
                     let text: String = self.text(n).split_whitespace().collect();
-                    return OcamlModuleExpr::Path(text);
+                    return match applied {
+                        true => OcamlModuleExpr::Applied(text),
+                        false => OcamlModuleExpr::Path(text),
+                    };
+                }
+                "packed_module" => {
+                    return OcamlModuleExpr::Hole(n.start_byte() as u32);
                 }
                 "structure" => {
                     return OcamlModuleExpr::Structure(n.start_byte() as u32);
@@ -508,6 +590,9 @@ impl<'a> OcamlWalker<'a> {
             if is_local_let(node) {
                 return;
             }
+            if self.dead_code {
+                self.facts.run_at_load.push(node.start_byte() as u32);
+            }
         }
         let qn = self.qn(&name);
         let (sl, el) = (
@@ -537,26 +622,197 @@ impl<'a> OcamlWalker<'a> {
                 || func_node.kind() == "identifier")
         {
             let name = self.text(func_node).to_string();
-            if !name.is_empty() {
-                // `let f x = f (x + 1)` without `rec`: the innermost
-                // binding of that name around the call does not see
-                // itself (WS14b).
-                let not_def = self
-                    .lets
-                    .iter()
-                    .rev()
-                    .find(|(n, _, _)| *n == name)
-                    .filter(|(_, _, rec)| !rec)
-                    .map(|(_, b, _)| *b);
-                self.facts.references.push(RefRecord {
-                    name,
-                    receiver_hint: String::new(),
-                    site_line: (node.start_position().row as u32) + 1,
-                    site_byte: node.start_byte() as u32,
-                    not_def,
-                    ..Default::default()
-                });
+            self.record_modules_passed(&name, node);
+            self.push_call(name, node);
+        }
+    }
+
+    /// Records a call of `name`, written at `at`.
+    fn push_call(&mut self, name: String, at: Node) {
+        if name.is_empty() {
+            return;
+        }
+        let not_def = self.outer_of(&name);
+        self.facts.references.push(RefRecord {
+            name,
+            receiver_hint: String::new(),
+            site_line: (at.start_position().row as u32) + 1,
+            site_byte: at.start_byte() as u32,
+            not_def,
+            ..Default::default()
+        });
+    }
+
+    /// `let f x = f (x + 1)` without `rec`: the innermost binding of that
+    /// name around the site does not see itself (WS14b).
+    fn outer_of(&self, name: &str) -> Option<u32> {
+        self.lets
+            .iter()
+            .rev()
+            .find(|(n, _, _)| *n == name)
+            .filter(|(_, _, rec)| !rec)
+            .map(|(_, b, _)| *b)
+    }
+
+    /// `let%test "name" = …`: a callable named by its line, since the name
+    /// is a string or `_`.
+    fn extract_test(&mut self, node: Node, kind: &str) {
+        let line = (node.start_position().row as u32) + 1;
+        let name = format!("{kind}_at_{line}");
+        self.facts.definitions.push(DefRecord {
+            qualified_name: self.qn(&name),
+            simple_name: name,
+            variant: DefVariant::FreeFunction,
+            start_line: line,
+            end_line: (node.end_position().row as u32) + 1,
+            start_byte: node.start_byte() as u32,
+            end_byte: node.end_byte() as u32,
+            signature_hint: super::extract_signature(self.text(node)),
+            attributes: vec!["test".to_string()],
+            ..Default::default()
+        });
+    }
+
+    fn fill(&mut self, to: OcamlFillTo, module: OcamlModuleExpr, at: Node) {
+        if !self.in_signature {
+            self.facts.ocaml_fills.push(OcamlFill {
+                to,
+                module,
+                site_line: (at.start_position().row as u32) + 1,
+                site_byte: at.start_byte() as u32,
+            });
+        }
+    }
+
+    /// `F (A) (B)`, once for the whole chain.
+    fn record_application(&mut self, node: Node) {
+        if node.parent().is_some_and(|p| {
+            p.kind() == "module_application"
+                && p.child_by_field_name("functor").map(|f| f.id()) == Some(node.id())
+        }) {
+            return;
+        }
+        let mut arguments = Vec::new();
+        let mut functor = node;
+        while functor.kind() == "module_application" {
+            arguments.push(functor.child_by_field_name("argument"));
+            let Some(f) = functor.child_by_field_name("functor") else {
+                return;
+            };
+            functor = f;
+        }
+        let OcamlModuleExpr::Path(path) = self.module_expr(Some(functor)) else {
+            return;
+        };
+        for (i, a) in arguments.into_iter().rev().enumerate() {
+            if let Some(a) = a {
+                let to = OcamlFillTo::Functor(path.clone(), OcamlArg::At(i as u32));
+                self.fill(to, self.module_expr(Some(a)), node);
             }
+        }
+    }
+
+    /// The `(module A)` arguments of a call.
+    fn record_modules_passed(&mut self, function: &str, call: Node) {
+        let mut c = call.walk();
+        let mut at = 0;
+        let mut passed = Vec::new();
+        for a in call.children_by_field_name("argument", &mut c) {
+            let (arg, value) = if a.kind() == "labeled_argument" {
+                let label = named_child_of(a, "label_name").map(|l| self.text(l));
+                let label = label.unwrap_or_default().to_string();
+                (
+                    OcamlArg::Labeled(label),
+                    a.child_by_field_name("expression"),
+                )
+            } else {
+                at += 1;
+                (OcamlArg::At(at - 1), Some(a))
+            };
+            if let Some(v) = value.filter(|v| v.kind() == "package_expression") {
+                passed.push((arg, self.module_expr(v.child_by_field_name("module"))));
+            }
+        }
+        for (arg, module) in passed {
+            let to = OcamlFillTo::Function(function.to_string(), arg);
+            self.fill(to, module, call);
+        }
+    }
+
+    /// The modules the value `v`, unpacked at `hole`, may be.
+    fn fill_with_values(&mut self, hole: u32, v: Node) {
+        let mut left = vec![v];
+        while let Some(n) = left.pop() {
+            let inner = match n.kind() {
+                "parenthesized_expression" => n.child_by_field_name("expression"),
+                "typed_expression" => n.named_child(0),
+                "let_expression" => n.child_by_field_name("body"),
+                "if_expression" => {
+                    let mut c = n.walk();
+                    for k in n.named_children(&mut c) {
+                        if matches!(k.kind(), "then_clause" | "else_clause") {
+                            left.extend(k.child_by_field_name("expression"));
+                        }
+                    }
+                    continue;
+                }
+                "match_expression" => {
+                    let mut c = n.walk();
+                    for k in n.named_children(&mut c) {
+                        if k.kind() == "match_case" {
+                            left.extend(k.child_by_field_name("body"));
+                        }
+                    }
+                    continue;
+                }
+                "package_expression" => {
+                    let module = self.module_expr(n.child_by_field_name("module"));
+                    self.fill(OcamlFillTo::Hole(hole), module, n);
+                    continue;
+                }
+                "value_path" => {
+                    if let Some((owner, arg)) = parameter_named(n, self.source) {
+                        self.facts.ocaml_slots.push(OcamlSlot { owner, arg, hole });
+                    }
+                    None
+                }
+                _ => None,
+            };
+            match inner {
+                Some(i) => left.push(i),
+                None => self.fill(OcamlFillTo::Hole(hole), OcamlModuleExpr::Opaque, n),
+            }
+        }
+    }
+
+    fn push_read(&mut self, at: Node) {
+        if self.dead_code && !self.in_signature {
+            let read = OcamlRead {
+                name: self.text(at).to_string(),
+                site_line: (at.start_position().row as u32) + 1,
+                site_byte: at.start_byte() as u32,
+                defs: Vec::new(),
+            };
+            self.facts.ocaml_reads.push(read);
+        }
+    }
+
+    /// `~routes` and `{ routes }` read the value `routes`.
+    fn record_punned_read(&mut self, node: Node) {
+        let name = if node.kind() == "labeled_argument" {
+            if node.child_by_field_name("expression").is_some() {
+                return;
+            }
+            named_child_of(node, "label_name")
+        } else {
+            if node.child_by_field_name("body").is_some() {
+                return;
+            }
+            named_child_of(node, "field_path")
+                .and_then(|p| named_child_of(p, "field_name"))
+        };
+        if let Some(n) = name {
+            self.push_read(n);
         }
     }
 }
@@ -599,8 +855,19 @@ impl OcamlWalker<'_> {
                 values.extend(node.children_by_field_name("argument", &mut c));
             }
             "infix_expression" => {
-                values.extend(node.child_by_field_name("left"));
-                values.extend(node.child_by_field_name("right"));
+                // `x |> f` calls `f` (`walk`); it hands it to nothing.
+                let called = applied_operand(node, self.source).map(|n| n.id());
+                let operands = [
+                    node.child_by_field_name("left"),
+                    node.child_by_field_name("right"),
+                ];
+                let passed = |n: &Node| inside_parentheses(*n).id();
+                values.extend(
+                    operands
+                        .into_iter()
+                        .flatten()
+                        .filter(|n| Some(passed(n)) != called),
+                );
             }
             "field_expression" | "let_binding" => {
                 match node.child_by_field_name("body") {
@@ -663,15 +930,7 @@ impl OcamlWalker<'_> {
         if name.is_empty() || name.contains(['(', ' ']) {
             return;
         }
-        // `let f = f` without `rec` names the outer `f`, as a call does
-        // (`record_call`).
-        let not_def = self
-            .lets
-            .iter()
-            .rev()
-            .find(|(n, _, _)| *n == name)
-            .filter(|(_, _, rec)| !rec)
-            .map(|(_, b, _)| *b);
+        let not_def = self.outer_of(&name);
         self.facts.references.push(RefRecord {
             name,
             receiver_hint: String::new(),
@@ -682,6 +941,125 @@ impl OcamlWalker<'_> {
             ..Default::default()
         });
     }
+}
+
+/// `x` of `((x))`.
+fn inside_parentheses(mut n: Node) -> Node {
+    while n.kind() == "parenthesized_expression"
+        && let Some(e) = n.child_by_field_name("expression")
+    {
+        n = e;
+    }
+    n
+}
+
+/// The function `x |> f` and `f @@ x` call by its name. One with arguments
+/// of its own (`x |> f a`) is an application already.
+fn applied_operand<'t>(infix: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
+    let operator = infix.child_by_field_name("operator")?;
+    let function = match operator.utf8_text(source).ok()? {
+        "|>" => infix.child_by_field_name("right")?,
+        "@@" => infix.child_by_field_name("left")?,
+        _ => return None,
+    };
+    let name = inside_parentheses(function);
+    // `( + )` is no function of the tree.
+    (name.kind() == "value_path"
+        && named_child_of(name, "parenthesized_operator").is_none())
+    .then_some(name)
+}
+
+/// `test` of `let%test "name" = …`, for the bindings of ppx_inline_test and
+/// ppx_expect that are a test.
+fn test_extension(binding: Node, source: &[u8]) -> Option<&'static str> {
+    let id = named_child_of(binding.parent()?, "attribute_id")?;
+    let written = id.utf8_text(source).ok()?;
+    ["test", "test_unit", "expect_test"]
+        .into_iter()
+        .find(|k| *k == written)
+}
+
+/// Which argument the `parameter` of a function takes.
+fn argument_of(function: Node, parameter: Node, source: &[u8]) -> Option<OcamlArg> {
+    let label = |p: Node| {
+        let labeled = p.child(0).is_some_and(|c| matches!(c.kind(), "~" | "?"));
+        labeled.then(|| {
+            let name = named_child_of(p, "label_name")
+                .or_else(|| p.child_by_field_name("pattern"));
+            name.and_then(|n| n.utf8_text(source).ok())
+                .unwrap_or_default()
+                .to_string()
+        })
+    };
+    let mut c = function.walk();
+    let mut at = 0;
+    for p in function.named_children(&mut c) {
+        if p.kind() != "parameter" {
+            continue;
+        }
+        let label = label(p);
+        if p.id() == parameter.id() {
+            return Some(label.map_or(OcamlArg::At(at), OcamlArg::Labeled));
+        }
+        at += u32::from(label.is_none());
+    }
+    None
+}
+
+/// The parameter a bare name is, of the innermost `let` around it, and where
+/// that `let` starts. `None` when something between them may bind the name.
+fn parameter_named(name: Node, source: &[u8]) -> Option<(u32, OcamlArg)> {
+    let wanted = name.utf8_text(source).ok()?;
+    let binds = |n: Node| {
+        let mut left = vec![n];
+        while let Some(n) = left.pop() {
+            if matches!(n.kind(), "value_name" | "value_pattern" | "field_name")
+                && n.utf8_text(source).is_ok_and(|t| t == wanted)
+            {
+                return true;
+            }
+            let mut c = n.walk();
+            left.extend(n.named_children(&mut c));
+        }
+        false
+    };
+    let mut at = name;
+    while let Some(p) = at.parent() {
+        let mut c = p.walk();
+        match p.kind() {
+            "match_case" if p.child_by_field_name("pattern").is_some_and(binds) => {
+                return None;
+            }
+            "let_expression" => {
+                let hidden = p
+                    .named_children(&mut c)
+                    .filter(|k| k.kind() == "value_definition")
+                    .flat_map(|d| {
+                        let mut c = d.walk();
+                        d.named_children(&mut c).collect::<Vec<_>>()
+                    })
+                    .filter_map(|b| b.child_by_field_name("pattern"))
+                    .any(binds);
+                if hidden {
+                    return None;
+                }
+            }
+            "let_binding" | "fun_expression" | "method_definition" => {
+                let found = p
+                    .named_children(&mut c)
+                    .filter(|k| k.kind() == "parameter")
+                    .find(|k| binds(*k));
+                if let Some(found) = found {
+                    let own = p.kind() == "let_binding";
+                    let arg = own.then(|| argument_of(p, found, source)).flatten()?;
+                    return Some((p.start_byte() as u32, arg));
+                }
+            }
+            _ => {}
+        }
+        at = p;
+    }
+    None
 }
 
 fn is_interface(path: &Path) -> bool {

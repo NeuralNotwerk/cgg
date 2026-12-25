@@ -1230,6 +1230,20 @@ pub(crate) fn discover_with(
             continue;
         }
 
+        // OCaml `let _ = start ()`: it runs when the module is loaded, and
+        // binds no name to read.
+        if lang == "ocaml" && node.simple_name == "_" {
+            set.push(
+                graph,
+                *id,
+                RootKind::TopLevelInvocation,
+                "toplevel:invocation",
+                "a module-level `let _`, run when the module is loaded".into(),
+                &mut seen,
+            );
+            continue;
+        }
+
         // FFI exports: callers are outside this tree by definition.
         // Uses the shared classifier so the export/import distinction is
         // decided in exactly one place.
