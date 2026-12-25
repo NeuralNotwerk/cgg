@@ -5,19 +5,18 @@ Each bullet says only what is left; finished items are deleted, and their
 record is `CHANGELOG.md` and the git history. When an item ships, delete
 its bullet here and describe it in `CHANGELOG.md`.
 
-The last round (0.22.7, 2026-12-25, `integrate/0227`) worked through the
-bugs of Elixir, Lua and Erlang; the ones before it took Bash, SQL and Groovy
-(0.22.6), Ruby, Objective-C and PowerShell (0.22.5), Swift, Dart and Scala
-(0.22.4), Kotlin, Rust and PHP (0.22.3), C#, Go, C and C++ (0.22.2) and
-Python, JavaScript/TypeScript and Java (0.22.1). They closed most, narrowed
-the rest to what is written below, and added the gaps they found on the way.
-0.22.0 did the same for every item then listed as P0 or P1.
-Bullets none of them touched rest on the audit of
-2026-12-21 against 0.20.2 (`330d1204`): code at HEAD plus a pinning test or
-a fixture run for each. "The P0 round" in a bullet means the one released in
-0.21.0.
-Within each section the older bullets come first, most impactful first;
-the additions of the 0.22 rounds follow them.
+The last round (0.22.8, 2026-12-25, `integrate/0228`) worked through the bugs of
+Haskell, F# and OCaml; the ones before it took Elixir, Lua and Erlang
+(0.22.7), Bash, SQL and Groovy (0.22.6), Ruby, Objective-C and PowerShell
+(0.22.5), Swift, Dart and Scala (0.22.4), Kotlin, Rust and PHP (0.22.3), C#,
+Go, C and C++ (0.22.2) and Python, JavaScript/TypeScript and Java (0.22.1).
+They closed most, narrowed the rest to what is written below, and added the
+gaps they found on the way. 0.22.0 did the same for every item then listed as
+P0 or P1. Bullets none of them touched rest on the audit of 2026-12-21 against
+0.20.2 (`330d1204`): code at HEAD plus a pinning test or a fixture run for
+each. "The P0 round" in a bullet means the one released in 0.21.0. Within each
+section the older bullets come first, most impactful first; the additions of
+the 0.22 rounds follow them.
 
 Versioning: a new grammar, parse mechanism or language is a minor release
 (`0.x.0`); a fix to an existing parser or resolver is a patch.
@@ -68,6 +67,7 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 | 0.22.5 | Ruby, Objective-C, PowerShell (done) |
 | 0.22.6 | Bash, SQL, Groovy; wrong `high` edges in Kotlin (done) |
 | 0.22.7 | Elixir, Lua, Erlang (done) |
+| 0.22.8 | Haskell, F#, OCaml (done) |
 | later | the other T3 and T4 languages, two or three at a time |
 
 A shared-code fix that also corrects another language ships with it. An
@@ -1713,70 +1713,79 @@ Left for later releases:
   Fixture: `[<ServiceContract>] type ICalc = [<OperationContract>] abstract
   Add : int * int -> int` with `type Calc() = interface ICalc with member
   this.Add(a, b) = a + b`; wanted: an entry on `Calc.Add`.
-- **F# xUnit and FsCheck tests never entered.** Add `fsharp-xunit` (`Fact`,
-  `Theory`, `Property`), drop `Fact`/`Theory` from `fsharp-nunit`, add
-  `TestCaseSource`/`MemberData`/`ClassData` to `member_sources_for`.
-- **F# module header after a parse error.** When an F# file fails to parse, its
-  `module X.Y` header should still enclose the later declarations; today they
-  keep bare names and module-qualified calls fall back to by-name
-  (app-grace-orleans lost 22 `high` edges to this in the 0.17.1 A/B).
-- **F# dotted module abbreviations and `open` scope.** Resolve `module U =
-  A.B.C` with a dotted target, and limit bare calls after `open` to the modules
-  actually opened plus the file's own.
-- **Type attributes land on the primary constructor.** Record attributes above
-  an F# type as container attributes; needed before any F# `Route`/`aspnet-mvc`
-  row.
-- **`fsharp-entrypoint` and expecto.** `[<EntryPoint>]` functions are
-  dead-code roots, but the rule mints no entry for them: add
-  `attributes = ["EntryPoint"]` and narrow detect. Root attributed expecto
-  value bindings (`Tests`, `FTests`, `PTests`).
+- **F# test data and test classes.** Add `TestCaseSource`/`MemberData`/
+  `ClassData` for F# to `member_sources_for`, and keep the constructor of a
+  class holding tests out of the dead report
+  (`frameworks/dotnet.rs` does it for C# only).
+- **expecto (F#).** Root attributed value bindings (`[<Tests>]`,
+  `[<FTests>]`, `[<PTests>]`): `let tests = testList …` is a value and has no
+  callable.
 - **Avalonia FuncUI and SignalR (F#).** Add F# rows for FuncUI
   `HostWindow`/`HostControl` (Rocksmith2014.NET) and SignalR `inherit Hub<T>()`.
-- **FsCheck and Hedgehog properties.** An F# test row (and C# twin) for
-  `[<Property>]`/`[<Properties>]`, FsCheck.NUnit and Hedgehog.Xunit.
+- **FsCheck and Hedgehog properties.** `[<Properties>]` and Hedgehog.Xunit in
+  F#, and a C# twin for `[Property]`; F# `[<Property>]` is done.
 - **Bolero and WebSharper.** Network rows for
   `ProgramComponent`/`RemoteHandler`/`Component` bases plus `Rpc` and
   `SPAEntryPoint` (shader-minifier detects 4 files, 0 entries).
-- **APPS claims (F#).** Claim `fsharp-nunit` on fsharp-paket if it fires; find
-  an F# Azure Functions app and a non-example Giraffe app; `fsharp-entrypoint`
-  has no real claimant.
+- **APPS claims (F#).** Find an F# Azure Functions app and a non-example
+  Giraffe app.
 - **Falco, Oxpecker, Elmish, aspnet-minimal (F#).** Detect-only rows now;
   enumerating needs curried registrar capture and lambda callables for
   `.MapGet(p, Func<_>(fun …))` (akka-dotnet-bank: 75 calls).
 - **Niche F# rows.** TickSpec, Fabulous, Fable.Remoting, FAKE, and F# twins of
   Quartz and MassTransit.
+- **F# active patterns and operators have no callable.** `let (|Even|Odd|) n =
+  helper n` and `let (>>!) a b = helper a`: neither is a node, so `helper` has
+  no caller there, and a use of the pattern or operator has no edge.
+- **F# calls on an expression have no edge.** `T.Make().A()`, `Sq(3).B()`,
+  `(Sq(2) :> I).Area()`: the constructor or `Make` is linked, the member not.
+- **F# `open type T`.** `open type A.M` then `F(1)` has no edge to `M.F`.
+- **F# object expression members are named bare.** The `Run` of `{ new I with
+  member _.Run() = 1 }` is a node `Run`, not tied to `I.Run`.
+- **F# property reads have no edge.** `t.P` for `member _.P = helper 1`; `P` is
+  reported dead.
+- **F# code the grammar swallows after an error has no callable.** A `let` lost
+  in an ERROR node leaves its calls without a caller (app-grace-orleans
+  `getAzureBlobClientForFileVersion`); reading `let` and
+  `member` lines off the text, as the modules are now, would restore them.
+  Members too: in fsharp-paket `SolutionFile.fs` nothing after line 50's
+  `addPaketFiles` is extracted, and that function runs on to line 96.
 
 ### Haskell
 
-- **Argument-less bindings read as values are dead.** Credit them without a
-  `Via::Reference` edge: scotty `routes`, servant `server = a :<|> b`, tasty
-  `unitTests` (app-realworld-scotty); check OCaml too.
 - **tasty and hspec.** tasty-discover prefixes (`unit_*`, `prop_*`, `test_*`,
   `spec_*`); match a top-level signature's result type (`Spec`, `TestTree`,
   `Application`, `Server API`, `ScottyM ()`) (concordium-gotham).
-- **Instance methods carry no class.** 0.19.2 marks them
-  `typeclass-member` (never `high`) but records no class; record `instance C
-  T where`'s class on its methods; give yesod `base_types` (`approot`/`makeLogger`,
-  app-stackage-yesod) so `ToJSON`/`Show` methods get the external-contract cap.
 - **servant handler sets.** Tag `:<|>` chain operands (already value refs) with
   context `:<|>` and enter them as handlers; depends on the
   argument-less-binding fix.
-- **Quasi-quote splices.** Record calls inside `[hsx|{f x}|]` and hamlet
-  `#{}`/`^{}` splices (predimarkt: 329 of 661 findings); `.hamlet` files are
-  minor.
+- **`.hamlet` files.** Read `#{f x}`/`^{…}`/`@{…}` in a `.hamlet`, `.julius`
+  or `.lucius` file named by `$(widgetFile "x")`/`$(hamletFile …)`, and the
+  `$if`/`$forall`/`$maybe` lines of a quote (app-stackage-yesod
+  `Handler.Package`: `$if isModule && hasDoc` is no use of `hasDoc`).
 - **sydtest and Servant generic records.** Add a sydtest row (`spec`, smos 142)
   and enter field values of Servant `NamedRoutes` records (share-api: 14 of 134
   handlers dead).
 - **APPS claims (Haskell).** Find a real scotty application to replace the
   RealWorld demo as scotty evidence.
 - **Niche Haskell.** Detect-only rows for Happstack, Spock, Snap, HUnit,
-  criterion/gauge/tasty-bench; GHC plugins; Template Haskell `'f` quotes
-  (distributed-process `remotable`).
-- **Clauses of one function are separate callables.** `f 1 = g 1` and
-  `f 2 = h 2` are two nodes and a caller is linked to the first only, so `h`
-  looks unreached and the second equation is reported dead. Erlang and Elixir
-  merge them (`erlang.rs::record_function`). Instance methods of one name
-  share a qualified name, so grouping needs the instance.
+  criterion/gauge/tasty-bench; GHC plugins.
+- **Symbolic Haskell operators are no callables.** `x <+> y = comb x y`
+  defines nothing, so `comb` has no caller there and `a <+> b` no edge.
+- **Haskell class signatures are no nodes.** `class C a where op :: …` has no
+  declaration to call, so a call of a method with more bodies than the
+  fan-out cap has no edge (concordium `refLoad` 399 sites, `storeUpdate` 159).
+  With a declaration node, as for Clojure protocols, the call would be a
+  certain edge to it and `--dynamic-dispatch` would lead to the instances.
+- **`#else` branches of Haskell files are not read.** The grammar's `cpp`
+  token swallows from `#else` to `#endif`: blank the lines as
+  `plugins/conditionals.rs` does for C#, Swift and F#.
+- **Haskell parse errors lose definitions.** 18 of 980 files in four corpus
+  repositories have an ERROR node (pandoc 16). In pandoc's
+  `Readers/Markdown.hs` the `where` functions of `inBalancedBrackets` (line
+  221) are read as arguments and get no node. Cause in the grammar not found.
+- **`when c action`, `map f xs`, `f <$> x` are uses, not calls** (Haskell):
+  the function handed over is a reference only.
 
 ### Clojure
 
@@ -1813,9 +1822,10 @@ Left for later releases:
 
 ### OCaml
 
-- **ppx_inline_test and ppx_expect.** Tag
-  `let%test`/`let%test_unit`/`let%expect_test` bindings as callables (not `_`)
-  and add a test rule (ocaml-dune: 119 files).
+- **ppx_inline_test and ppx_expect.** `let%test`, `let%test_unit` and
+  `let%expect_test` are callables marked `test`; no framework row names the
+  library, so the coverage table does not list it. `let%bench` bodies give
+  no callable.
 - **cohttp, `Callback.register`, QCheck, OUnit2.** `Server.make ~callback` row
   (learn-ocaml); link C `caml_named_value("n")` to `Callback.register`
   (unison: 47); QCheck `Test.make`; OUnit2 `"n" >:: f` (0install ~80).
@@ -1825,10 +1835,32 @@ Left for later releases:
   them; find an Opium app registering `App.get` routes (click-and-collect).
 - **Niche OCaml.** Crowbar; lablgtk3 `#connect#clicked ~callback:f` (unison
   `uigtk3.ml`, 653 findings); js_of_ocaml `Js.export`; `.eliom` files.
-- **OCaml calls through a functor's parameter bind nothing.** `X.g ()` in
-  the body of `Make (X : S)` has no edge to the `g` of the modules `Make` is
-  applied to, nor has a call through `(val m : S)`. A functor's result
-  (`module S = Make (A)`, `S.f ()`) does resolve.
+- **OCaml modules known only at run time.** `(val m : S)` where `m` is a
+  variable, a record field, a reference or a function's result gives no
+  edge; only a module written out (`(module A)`) or passed as one is
+  followed. Where a functor is itself an argument (`module Ap (F : …) =
+  struct module R = F (A) end`, `Ap (Make)`), `R.run ()` reaches
+  `Make::run`, but `A` is not handed to `Make`'s own parameter.
+- **OCaml operators have no callables.** `let ( >>= ) m f = …`,
+  `let ( let* ) = …` and `let ( |> ) x f = …` define nothing, and
+  `m >>= f`, `let* x = m in` give no edge to the operator or to `f`. dune has
+  about 4,200 `let*` sites.
+- **OCaml classes and objects have no method callables.** `class c = object
+  method m = helper () end`: neither `o#m` nor the call of `helper` has an
+  edge. Rare in the corpus.
+- **OCaml calls of a function kept in a record.** `let ops = { read = rd }`,
+  `ops.read 1` has no edge to `rd`.
+- **OCaml function aliases stop at the alias.** `let mine = A.real`,
+  `mine 1` ends at `mine`.
+- **OCaml files a dune rule picks.** `OpamStubs.f ()` where the tree holds
+  `opamStubs.unix.ml` and `opamStubs.win32.ml` binds nothing: the unit is
+  read as `OpamStubs.unix`. About ten opam call sites lost a `medium`
+  by-name edge to such a file in 0.22.8.
+- **An OCaml parameter's default does not see the outer name.**
+  `let width = 3`, `let f ?(width = width) () = width` reports the outer
+  `width` dead at `medium`: the parameter's scope starts before its default
+  (`locals.rs`, `OCAML_SPEC`; other languages use the same collector and
+  should be checked).
 
 ### Perl
 
@@ -1889,6 +1921,8 @@ Left for later releases:
   and a plumber2 app.
 - **Niche R rows.** RUnit (`inst/unitTests/runit*.R` as tests), tinytest (needs
   the top-level fix), `box` modules, RestRserve, ambiorix, fiery, httpuv.
+- **R's magrittr pipe gives no edge.** `x %>% f` has none to `f`; the native
+  `x |> f()` has one.
 
 ### Julia
 
@@ -1923,6 +1957,8 @@ Left for later releases:
   `error(resource, response_mime(), Val(401))` reaches the `Val{500}` and
   `Val{404}` methods too. Argument count alone would cut many of these
   edges, given default and keyword arguments and varargs.
+- **Julia pipes and composition give no edge.** `g(x) = x |> f |> f` and
+  `h(x) = (f ∘ f)(x)`: no edge to `f`, which is then reported dead.
 
 ### PowerShell
 
@@ -2520,6 +2556,4 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
 
 - **Stale rule gap text.** Re-check the `gap:` strings of the
   Phoenix, Swift, Dart, C/C++ test, PHP and Rust framework rows: the 0.22.0
-  round edited them after the others were re-checked. `fsharp-entrypoint`
-  still says an `[<EntryPoint>]` function not named `main` reads as dead; it
-  no longer does.
+  round edited them after the others were re-checked.

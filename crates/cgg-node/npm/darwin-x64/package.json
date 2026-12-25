@@ -1,6 +1,6 @@
 {
   "name": "cgg-callgraphgenerator-darwin-x64",
-  "version": "0.22.7",
+  "version": "0.22.8",
   "cpu": [
     "x64"
   ],

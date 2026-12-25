@@ -8,6 +8,138 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.22.8] - 2026-12-25
+
+Bug fixes for Haskell, F# and OCaml, the eighth of the patch releases that
+take one group of languages at a time. A name in these languages now means what
+the module has in scope, calls written with pipes and other operators have
+edges, a Haskell function's equations are one callable, and OCaml calls through
+a functor's parameter reach the modules handed in. **Default graphs change in
+these languages, and so do some node ids** (see Compatibility).
+
+### Fixed
+
+- **The equations of a Haskell function are one callable.** `f 0 = a 0` and
+  `f n = b n` were two nodes and a caller was linked to the first only, so
+  what the second called looked unreached. They are now one callable that
+  spans them and makes the calls of each; comments, pragmas and CPP lines may
+  stand between. The methods of two instances stay apart, as do two
+  equations' own `where go`. A function defined infix (``x `op` y = …``) is a
+  callable too.
+- **Haskell calls written without an argument beside the name have edges.**
+  `f $ x`, `f . g`, `x & f`, `act >>= f`, `a >> b`, ``x `f` y``, a `do`
+  statement (`setup`), `x <- readIt`, `main = run` and the branches of an
+  `if` or `case` in those places are calls. A name passed as an argument
+  stays a value.
+- **A Haskell name is what its module has in scope.** Import lists, `hiding`,
+  `qualified`, `as`, export lists and re-exported modules are followed, so a
+  call through a re-export is `high`, and a call of an outside library's
+  `lookup`, `show` or `strong` no longer binds an in-tree function that
+  happens to share the name. Where several files declare one module, the
+  nearest is read, at `medium` if another copy has its own function of that
+  name.
+- **A Haskell class method call reaches every instance.** It binds the body
+  of each instance and the default at `medium`, and none over `--fanout-cap`;
+  before, it bound one of them.
+- **Calls inside Haskell template quasi-quotes have edges**: the `{f x}` of
+  IHP's `[hsx|…|]`, the `${x}` of `typedSql`, and the `#{…}`, `^{…}` and
+  `@{…}` of Yesod's `hamlet`, `whamlet`, `cassius`, `lucius` and `julius`.
+- **Far fewer live Haskell functions are reported dead.** `--dead-code` counts
+  as a use: reading an argument-less binding (`limit`, `routes`), filling a
+  record from the bindings around it (`C {..}`, `C { run }`), a Template
+  Haskell name (`'getX`), a `foreign export`, and a call of a class method
+  with more instances than the fan-out cap. An instance of a class declared
+  outside the tree (`Show`, `ToJSON`) is a root. Over ten repositories the
+  Haskell findings went from 27,238 to 2,659.
+- **F# pipes are calls.** `x |> f`, `(a, b) ||> f`, `|||>`, `f <| x`, `<||` and
+  `<|||` had no edge to `f`.
+- **An F# `open` brings in its module and no other.** A bare call binds the
+  function of the module opened last before it, `[<AutoOpen>]` modules opened
+  with what holds them; an `open` in a nested module ends with it. When every
+  function of the name is in a module not opened there, the call has no edge
+  instead of a guess. A value of the same name (`let f = List.head []`) hides
+  the opened function, and `let f = M.f` leads to `M.f`.
+- **An F# module two projects each declare is the caller's own.** `open Common`
+  then `go 1` was linked to every project's `Common.go`; it is now the copy
+  nearest the caller, at `medium`. With no nearer copy all stay candidates.
+- **F# module abbreviations with a dotted target** (`module U = A.B.C`, then
+  `U.f`) are followed.
+- **An F# file that does not parse keeps its modules.** Its `module X.Y` header
+  and nested modules hold the declarations after the error, and a `let` ends
+  where the next declaration starts, so calls below it are no longer credited
+  to it.
+- **An F# `let` without `rec` does not call itself.** `let f x = f x` calls the
+  `f` before it, or an opened one; it was a self-call at `high`.
+- **F# members carry their type for every kind of type**: records, unions,
+  enums, interfaces, generic types and `type T with …`. A member an extension
+  adds to a type of another file is linked at `medium` when called through the
+  type.
+- **`let f = fun …` and `let f = function …` are F# functions**, and an
+  `abstract M : a -> b` slot is a declaration that `--dynamic-dispatch` and
+  `--dead-code` link to its implementations.
+- **`x.f()` through an F# value never reaches a `let` function `f`.**
+- **F# type attributes belong to the type**, not to its primary constructor.
+- **F# `[<EntryPoint>]` functions of any name have an entry**, and so do xUnit,
+  FsCheck (`[<Property>]`) and MSTest tests written in F#; FsCheck properties
+  were reported dead.
+- **An F# function passed as a named argument (`run(onMatch = f)`) or assigned
+  (`x.OnClick <- f`) is no longer reported dead.**
+- **OCaml calls written with `|>` and `@@` have edges.** `x |> f`,
+  `x |> M.f`, `x |> f 1` and `f @@ x` are calls of `f`. They were recorded as
+  function values, which the default graph leaves out.
+- **OCaml calls through a functor's parameter have edges.** In the body of
+  `Make (X : S)`, `X.g ()` reaches the `g` of the modules `Make` is applied
+  to, and so does a bare `g` after `open X` or `include X`. The edge is
+  `high` when the tree shows that nothing else can be handed in: one
+  application, of a functor that is local, in a `dune` executable or left
+  out of its `.mli`. Otherwise it is `medium`, one edge per module, and none
+  over `--fanout-cap`. What an application gives (`module M = Make (A)`)
+  reads its own argument, not those of other applications.
+- **OCaml calls through a first-class module have edges** when the module is
+  written out: `(val (module A) : S)`, an `if` or `match` between such
+  modules, and a parameter `(module M : S)` that a call in the tree fills
+  with `(module A)`. A module that comes from a variable, a record field or a
+  function's result still gives none.
+- **Calls inside `let%test`, `let%test_unit` and `let%expect_test` belong to
+  a test.** Each is now a callable named by its line (`test_at_12`,
+  `test_unit_at_20`, `expect_test_at_30`). A test with a name string was not
+  in the graph at all, and one written `let%test _` was a node called `_`, so
+  the functions they call were reported dead.
+- **A bare OCaml name past `open X` of a parameter no longer binds a function
+  that is out of scope.** In `module Make (X : S) = struct open X … helper n
+  end`, `helper` was linked at `high` to the `helper` of another module of the
+  file that was never opened.
+- **Far fewer live OCaml bindings are reported dead.** `--dead-code` counts
+  reading a value (`let routes = […]`, `let limit = 3`, a punned `~label` or
+  `{ field }`) as a use, treats what a module runs when it is loaded
+  (`let _ = start ()`, `let server = make ()`) as live, and does the same for
+  the functions of a module handed to an outside functor
+  (`Map.Make (Key)`). In six repositories the findings fell from 14,613 to
+  3,300. A value nothing reads is still reported.
+
+### Performance
+
+PERFORMANCE_TBD
+
+### Compatibility
+
+- Default graphs of Haskell trees change. A function of several equations is
+  one node instead of several and keeps the id its first equation had; the ids
+  of the others are gone. Haskell trees have more `high` edges and fewer
+  `medium` ones, and more entries in the unresolved list, since a name from an
+  outside library is no longer guessed. A Haskell call no longer binds another
+  file's function by its name alone.
+- Default graphs of F# trees change. Members and declarations below a syntax
+  error have longer qualified names, so their node ids change; `let f = fun …`
+  functions and abstract slots are new nodes, and calls in the body of such a
+  function now start at it instead of at the function around it. Over nine
+  repositories F# `high` edges went from 47,861 to 61,173 and `medium` ones
+  from 19,631 to 12,962.
+- The default graph of OCaml code gains edges, most of them from `|>` and
+  `@@`: in dune 43,268 became 49,328. The nodes named `_` for `let%test _`
+  are replaced by `test_at_<line>` and the like, with new ids. Adding a line
+  above such a test renames it. No other OCaml node changes its name or id.
+
 ## [0.22.7] - 2026-12-25
 
 Bug fixes for Elixir, Lua and Erlang, the seventh of the patch releases that
