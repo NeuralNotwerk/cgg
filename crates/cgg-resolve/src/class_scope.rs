@@ -1604,6 +1604,19 @@ impl BaseLinks {
             Res::External => Placed::Elsewhere,
             // Java's rules leave a simple name nowhere else to come from.
             Res::Unresolved if language == "java" && !w.contains('.') => Placed::Elsewhere,
+            // Groovy's `Map.Entry`: no class of the tree is a `Map`.
+            Res::Unresolved
+                if language == "groovy"
+                    && w.split_once('.').is_some_and(|(head, _)| {
+                        head.starts_with(char::is_uppercase)
+                            && !self
+                                .langs
+                                .values()
+                                .any(|t| t.by_stem.contains_key(head))
+                    }) =>
+            {
+                Placed::Elsewhere
+            }
             Res::Unresolved => Placed::Unknown,
         }
     }

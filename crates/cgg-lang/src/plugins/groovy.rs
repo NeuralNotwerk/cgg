@@ -43,6 +43,7 @@ impl LanguagePlugin for GroovyPlugin {
             source,
             facts: &mut facts,
             scope: Vec::new(),
+            in_closure: false,
             reference_sites: ctx.reference_sites,
         };
         w.walk(tree.root_node());
@@ -178,6 +179,10 @@ struct GroovyWalker<'a> {
     scope: Vec<String>,
     /// Supertypes of the enclosing class, innermost last.
     bases: Vec<Vec<String>>,
+    /// The walk is in a closure or an anonymous class body, whose bare
+    /// calls another object may answer (a closure's delegate, the
+    /// anonymous class's supertype): `RefRecord::loose_self`.
+    in_closure: bool,
     /// Record method pointers as value references (WS26); see
     /// `crate::ExtractCtx`.
     reference_sites: bool,
@@ -252,6 +257,61 @@ impl<'a> GroovyWalker<'a> {
         super::record_member_fields(self.facts, first_def, &owner, ".", "this.", &fields);
     }
 
+    /// The types whose members the type `node` has beside those it
+    /// declares and inherits ([`super::GROOVY_LENT_KIND`]).
+    fn record_lent_members(&mut self, node: Node) {
+        let mut types: Vec<String> = Vec::new();
+        for a in self.annotations(node, "SelfType") {
+            let Some(args) = a.child_by_field_name("arguments") else {
+                continue;
+            };
+            for arg in args.named_children(&mut args.walk()) {
+                if arg.kind() == "list_literal" {
+                    let mut c = arg.walk();
+                    types.extend(
+                        arg.named_children(&mut c)
+                            .filter_map(|t| self.local_class(t)),
+                    );
+                } else {
+                    types.extend(self.local_class(arg));
+                }
+            }
+        }
+        if let Some(body) = node.child_by_field_name("body") {
+            for f in body.named_children(&mut body.walk()) {
+                if f.kind() == "field_declaration"
+                    && !self.annotations(f, "Delegate").is_empty()
+                {
+                    types.extend(
+                        f.child_by_field_name("type")
+                            .and_then(|t| self.local_class(t)),
+                    );
+                }
+            }
+        }
+        if !types.is_empty() {
+            self.facts.view_refs.push(cgg_core::ViewRef {
+                kind: super::GROOVY_LENT_KIND.into(),
+                name: self.scope.join("."),
+                site_line: node.start_position().row as u32 + 1,
+                site_byte: node.start_byte() as u32,
+                detail: types.join("\n"),
+            });
+        }
+    }
+
+    /// The annotations of the declaration `node` named `name`, by simple
+    /// name.
+    fn annotations<'t>(&self, node: Node<'t>, name: &str) -> Vec<Node<'t>> {
+        node.children(&mut node.walk())
+            .filter(|a| {
+                a.kind() == "annotation"
+                    && a.child_by_field_name("name")
+                        .is_some_and(|n| self.text(n).rsplit('.').next() == Some(name))
+            })
+            .collect()
+    }
+
     fn walk(&mut self, node: Node) {
         match node.kind() {
             "package_declaration" => {
@@ -288,9 +348,12 @@ impl<'a> GroovyWalker<'a> {
                 }
                 self.bases.push(class_bases);
                 let first_def = self.facts.definitions.len();
+                let outer = std::mem::replace(&mut self.in_closure, false);
                 self.walk_children(node);
+                self.in_closure = outer;
                 if named {
                     self.record_member_fields(node, first_def);
+                    self.record_lent_members(node);
                 }
                 self.bases.pop();
                 if named {
@@ -360,9 +423,71 @@ impl<'a> GroovyWalker<'a> {
                     self.push_pointer(recv, name);
                 }
             }
+            "closure" | "class_body" => {
+                if let Some(params) = node
+                    .children(&mut node.walk())
+                    .find(|n| n.kind() == "closure_parameters")
+                {
+                    self.record_parameter_types(params, node);
+                }
+                // A `class_body` met inside a construction is an anonymous
+                // class's; a type declaration's has its own scope.
+                if node.kind() == "closure"
+                    || node
+                        .parent()
+                        .is_some_and(|p| p.kind() == "object_creation_expression")
+                {
+                    let outer = std::mem::replace(&mut self.in_closure, true);
+                    self.walk_children(node);
+                    self.in_closure = outer;
+                    return;
+                }
+            }
+            "lambda_expression" => {
+                if let Some(params) = node.child_by_field_name("parameters") {
+                    self.record_parameter_types(params, node);
+                }
+            }
+            // `for (Svc s in xs)`, `catch (Failure e)`, `try (Svc s =
+            // open())`: the variable's written type, from where
+            // `locals::collect_groovy` starts its declaration.
+            "for_in_statement" => self.record_typed_name(node, "variable", node),
+            "resource" => self.record_typed_name(node, "name", node),
+            "catch_formal_parameter" => {
+                if let Some(clause) = node.parent() {
+                    self.record_typed_name(node, "name", clause);
+                }
+            }
+            "multi_assignment_declaration" => {
+                for d in node.named_children(&mut node.walk()) {
+                    self.record_typed_name(d, "name", node);
+                }
+            }
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    /// The written types of the parameters of the closure or lambda
+    /// `owner` (`{ Svc s -> … }`).
+    fn record_parameter_types(&mut self, params: Node, owner: Node) {
+        for p in params.named_children(&mut params.walk()) {
+            self.record_typed_name(p, "name", owner);
+        }
+    }
+
+    /// The local `node` names in its `field`, typed by the `type` it
+    /// writes (several of a `catch (A | B e)` give none), its declaration
+    /// starting where `decl` does.
+    fn record_typed_name(&mut self, node: Node, field: &str, decl: Node) {
+        if let Some(name) = node.child_by_field_name(field)
+            && let Some(ty) = node
+                .child_by_field_name("type")
+                .filter(|t| t.kind() != "multi_type")
+                .and_then(|t| self.local_class(t))
+        {
+            self.push_local(decl, name, ty);
+        }
     }
 
     fn walk_children(&mut self, node: Node) {
@@ -615,6 +740,19 @@ impl<'a> GroovyWalker<'a> {
         // `module('a') tries('1')`: Groovy calls `tries` on the result of
         // `module('a')`, a method call, never a bare one.
         let dot_call = recv.is_none() && continues_a_command_chain(node, self.source);
+        // A bare call another object may answer, and a `super` of a class
+        // the qualified names do not show: an anonymous one, or the one a
+        // trait is mixed into.
+        let loose_self = match recv {
+            None => !dot_call && self.in_closure,
+            Some(_) if receiver_hint == "super" => {
+                self.in_closure
+                    || std::iter::successors(node.parent(), |n| n.parent())
+                        .find(|n| TYPE_DECLARATIONS.contains(&n.kind()))
+                        .is_some_and(|n| n.kind() == "trait_declaration")
+            }
+            Some(_) => false,
+        };
         self.facts.references.push(RefRecord {
             name,
             receiver_hint,
@@ -623,6 +761,7 @@ impl<'a> GroovyWalker<'a> {
             typed_receiver,
             arity,
             dot_call,
+            loose_self,
             ..Default::default()
         });
     }
@@ -681,7 +820,8 @@ impl<'a> GroovyWalker<'a> {
         })
     }
 
-    /// `Foo t = …` and `def t = new Foo()`: the local `t` typed `Foo`.
+    /// `Foo t = …`, `def t = new Foo()` and `def t = o as Foo`: the local
+    /// `t` typed `Foo`.
     /// `def t = make()` (a local, or an untyped field): `t` typed as the
     /// result of the bare call `make()`. A declaration holding an ERROR is
     /// not read.
@@ -733,7 +873,13 @@ impl<'a> GroovyWalker<'a> {
                 let ty = format!("{}()", self.text(callee));
                 self.push_local(node, name, ty);
             } else if node.kind() == "local_variable_declaration"
-                && value.kind() == "object_creation_expression"
+                && matches!(
+                    value.kind(),
+                    // `new Svc()`, `o as Svc`, `(Svc) o`.
+                    "object_creation_expression"
+                        | "cast_expression"
+                        | "parenthesized_type_cast"
+                )
                 && let Some(ty) = value
                     .child_by_field_name("type")
                     .and_then(|t| self.local_class(t))

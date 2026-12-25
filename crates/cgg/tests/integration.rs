@@ -94,6 +94,7 @@ pub mod frameworks_scripting;
 pub mod go_entries;
 pub mod go_types;
 pub mod go_values;
+pub mod groovy_calls;
 pub mod haml;
 pub mod handler_factories;
 pub mod harness_coverage;

@@ -2195,8 +2195,11 @@ pub fn link_file_in(
                     // scope reaches is the callee. A Ruby block or
                     // reopened class (`loose_self`) keeps the other only
                     // when the calling scope reaches nothing of the name.
+                    // Outside every closure Groovy has no delegate: the
+                    // name is the calling object's.
                     if (facts.language == "cpp"
                         || in_cpp
+                        || facts.language == "groovy" && !rref.loose_self
                         || rref.loose_self && scope != MemberScope::Delegating)
                         && !typeless
                     {
