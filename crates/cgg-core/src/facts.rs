@@ -928,6 +928,10 @@ pub struct JuliaScopes {
     /// The `struct`s and `abstract type`s of the file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<JuliaType>,
+    /// The functions declared without a method (`function f end`), and
+    /// where: other modules add the methods.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generics: Vec<(String, u32)>,
     /// What each definition of the file takes, in source order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub methods: Vec<JuliaMethod>,

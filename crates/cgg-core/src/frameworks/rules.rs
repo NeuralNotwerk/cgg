@@ -18109,7 +18109,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "A Flux layer's forward pass is a CALLABLE-STRUCT method — `function (m::Dense)(x)` — whose signature text begins with `(`, so cgg's Julia extractor (which takes the name as everything before the first paren) records NO definition for it at all. Every layer forward pass is therefore absent from the graph, not merely unreferenced. Same for `@layer`/`@functor`-generated methods and `@non_differentiable` rules. Read src/layers/*.jl for `function (m::T)(` definitions.",
+        gap: "A Flux layer's forward pass is a CALLABLE-STRUCT method — `function (m::Dense)(x)`, named `(::Dense)` in the graph. A call `m(x)` reaches it only where the type of `m` is written (`m::Dense`, `m = Dense(…)`); a layer called through a `Chain` or an untyped argument has no edge. `@layer`/`@functor`-generated methods and `@non_differentiable` rules are not in the graph. Look for the callables named `(::T)`.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },

@@ -322,3 +322,19 @@ end
     }
     assert!(d.contains("M.unused") && d.contains("M.show_"), "{d:?}");
 }
+
+#[test]
+fn a_function_declared_without_methods_gets_those_added_elsewhere() {
+    let e = edges(&[
+        (
+            "P/src/P.jl",
+            "module P\nmodule Api\nfunction size_of end\nuse(b) = size_of(b)\nend\nend\n",
+        ),
+        (
+            "P/ext/Ext.jl",
+            "module Ext\nusing P: Api\nApi.size_of(b::Int) = 1\ncall() = Api.size_of(1)\nend\n",
+        ),
+    ]);
+    assert_eq!(of(&e, "P.Api.use"), ["Ext.Api.size_of:3 high"]);
+    assert_eq!(of(&e, "Ext.call"), ["Ext.Api.size_of:3 high"]);
+}

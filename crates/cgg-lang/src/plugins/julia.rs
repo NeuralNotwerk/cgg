@@ -204,6 +204,12 @@ impl<'a> JuliaWalker<'a> {
                         .named_child(0)
                         .map(short_form_head)
                         .filter(|h| h.kind() == "call_expression");
+                    if let Some(n) =
+                        sig.named_child(0).filter(|n| n.kind() == "identifier")
+                    {
+                        let name = self.text(n).to_string();
+                        self.scopes.generics.push((name, node.start_byte() as u32));
+                    }
                     match head.and_then(|h| self.head(h)) {
                         Some(h) => self.record_method(node, sig, h),
                         // A name computed by a macro (`function $f(x)`).

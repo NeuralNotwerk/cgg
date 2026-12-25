@@ -104,6 +104,7 @@ fn scopes(f: &FileFacts) -> &JuliaScopes {
         exports: Vec::new(),
         reexports: Vec::new(),
         types: Vec::new(),
+        generics: Vec::new(),
         methods: Vec::new(),
         calls: Vec::new(),
         deferred: Vec::new(),
@@ -230,6 +231,11 @@ impl<'a> Tree<'a> {
         for t in &s.types {
             if module_at(f, t.start_byte) == within {
                 m.types.entry(&t.name).or_insert(t);
+            }
+        }
+        for (name, at) in &s.generics {
+            if module_at(f, *at) == within {
+                m.functions.entry(name).or_default();
             }
         }
         // The definitions come in source order, an outer one first.
@@ -1084,6 +1090,11 @@ pub fn settle(facts: &mut [FileFacts]) {
         let defined: HashSet<&str> = julia()
             .flat_map(|(_, f)| &f.definitions)
             .map(|d| d.simple_name.as_str())
+            .chain(
+                julia()
+                    .flat_map(|(_, f)| &scopes(f).generics)
+                    .map(|(name, _)| name.as_str()),
+            )
             .collect();
         let builtin = cgg_core::stdlib::stdlib_names("julia");
         let tree = Tree::build(facts.iter().collect());
