@@ -951,10 +951,70 @@ pub enum OcamlBound {
 pub enum OcamlModuleExpr {
     /// `A.B`.
     Path(String),
+    /// `A.B`, for the result of applying it: `A.B (C)`, or a functor whose
+    /// body is not written out; and where that starts.
+    Applied(String, u32),
     /// The `struct … end` that starts there.
     Structure(u32),
-    /// A functor's parameter, a first-class module.
+    /// A functor's parameter or a first-class module, by where it is
+    /// written: one of the modules handed to it ([`OcamlFill`]).
+    Hole(u32),
     Opaque,
+}
+
+/// The parameter of a functor or a function that a hole is
+/// ([`FileFacts::ocaml_slots`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OcamlSlot {
+    /// Where the functor's `struct … end` (or the application its body is),
+    /// or the function's `let`, starts.
+    pub owner: u32,
+    pub arg: OcamlArg,
+    pub hole: u32,
+}
+
+/// Which argument: a functor's by position, a function's by position among
+/// those with no label, or by label.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OcamlArg {
+    At(u32),
+    Labeled(String),
+}
+
+/// A module written where a hole takes it ([`FileFacts::ocaml_fills`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OcamlFill {
+    pub to: OcamlFillTo,
+    /// `Opaque` for a value that is not a module written out.
+    pub module: OcamlModuleExpr,
+    pub site_line: u32,
+    pub site_byte: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OcamlFillTo {
+    /// `(val if c then (module A) else (module B))`: that hole of the file.
+    Hole(u32),
+    /// `F (A)`.
+    Functor(String, OcamlArg),
+    /// `f (module A)`.
+    Function(String, OcamlArg),
+    /// `(module A)` as a value, which whatever holds it unpacks. Recorded on
+    /// a `--dead-code` run only.
+    Value,
+}
+
+/// A value an OCaml file reads by name ([`FileFacts::ocaml_reads`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OcamlRead {
+    pub name: String,
+    pub site_line: u32,
+    pub site_byte: u32,
+    /// The definitions it may name that no call or function value recorded
+    /// there is linked to, as `(file, start byte)`, and whether each is a
+    /// guess (`cgg_resolve::ocaml_modules`).
+    #[serde(skip)]
+    pub defs: Vec<(FileId, u32, bool)>,
 }
 
 /// What an `.mli` shows of the `.ml` beside it
@@ -1663,6 +1723,20 @@ pub struct FileFacts {
     /// source order (`cgg_resolve::ocaml_modules`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ocaml_bindings: Vec<OcamlBinding>,
+    /// OCaml: the functor and function parameters that are modules, and the
+    /// modules handed to such.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ocaml_slots: Vec<OcamlSlot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ocaml_fills: Vec<OcamlFill>,
+    /// OCaml: the values read by name, on a `--dead-code` run only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ocaml_reads: Vec<OcamlRead>,
+    /// The start bytes of the definitions whose body runs when the file is
+    /// loaded, whether or not anything reads them (OCaml `let routes =
+    /// make ()` in a module). Recorded on a `--dead-code` run only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_at_load: Vec<u32>,
     /// OCaml: what an `.mli` file declares.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocaml_interface: Option<OcamlInterface>,
@@ -3222,6 +3296,10 @@ impl FileFacts {
             module_level_defs: Vec::new(),
             julia_scopes: None,
             ocaml_bindings: Vec::new(),
+            ocaml_slots: Vec::new(),
+            ocaml_fills: Vec::new(),
+            ocaml_reads: Vec::new(),
+            run_at_load: Vec::new(),
             ocaml_interface: None,
             ocaml_unit: None,
             ruby: None,
