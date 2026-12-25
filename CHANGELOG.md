@@ -8,6 +8,166 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.22.5] - 2026-12-25
+
+Bug fixes for Ruby, Objective-C and PowerShell, the fifth of the patch
+releases that take one group of languages at a time. Ruby and Objective-C
+calls go by the class the receiver has and the order each language looks
+methods up in, Rails entries follow the routes, and PowerShell reads calls
+after `param(...)` and names in any case. **Default graphs change in these
+languages**, and the audit of every language counts bound top-level calls
+apart (see Compatibility).
+
+### Added
+
+- **Objective-C: `@import UIKit;` is an import**, so framework rules that ask
+  for one see it.
+- **Objective-C++: the members of C++ classes in `.mm` files are callables**
+  of the language `cpp`, under their class (`Engine::run`). Headers and `.cc`
+  files that declare or call them reach the body.
+- **Objective-C protocols declared in a header** have a callable for each
+  requirement (`Drawable::draw`), with edges to their implementations.
+- **`metrics.module_level_calls`** (JSON audit, `cgg-py`, `cgg-node`) counts
+  the calls written outside every function that bind. They have no caller to
+  draw an edge from without `--module-scope-calls`.
+
+### Changed
+
+- **Ruby: `X = Struct.new(…) do … end` is a class.** So are `Class.new`,
+  `Module.new` and `Data.define` with a block. Their methods are named
+  `X::m`; they were named after the class or module around them.
+- **A header with an unguarded `@interface` or `@protocol` and no C++ is read
+  as Objective-C**, not C. Its methods that no file implements (a binary
+  framework's) are callables, and `--dead-code` lists the uncalled ones at
+  `medium`, as it does C and C++ prototypes.
+- **A module-level call that binds is no longer listed as unresolved**, in
+  any language. It is counted in `metrics.module_level_calls` instead. A
+  top-level call that binds nothing, or more than one candidate, stays in the
+  list. One Elixir application goes from 28,750 to 21,745 unresolved records.
+- `tree-sitter-powershell` 0.26.4 to 0.26.6 in `Cargo.lock`. It reads unquoted
+  lists (`-Function A, B`), which used to lose the statements after them.
+
+### Fixed
+
+- **Ruby: a member of a nested class no longer passes for its owner's.**
+  `Sel.new.look` and `Sel.make` bound `Sel::Null`'s methods at `high`.
+  Blocks that add methods to another class are read as that class's first:
+  `included do`, `class_methods do`, a concern's `ClassMethods`,
+  `base.extend(X)` in `self.included`, `extension do`, `concerning`,
+  `class_eval do`.
+- **Ruby: a call through an empty subclass is certain.** With
+  `class Mid < Base; end`, `Mid.new.run` and `Mid.build` bind `Base`'s
+  methods at `high` (was `medium`), and `Mid.new` the inherited
+  `initialize`, also from a base in another namespace.
+- **Ruby: `include` inside a `module` counts.** A helper reached only
+  through `module A; include B; end` gets its edge.
+- **Ruby: receivers are typed by what they are built with.** Locals,
+  instance variables, constants, attribute readers and method results that
+  hold a `Foo.new` lead to `Foo`'s methods (`@store.log.put`,
+  `Lib::DEFAULT.check`, `make&.run`). A value that two assignments, returns
+  or a subclass's override give different classes stays unknown.
+- **Ruby: methods are looked up in Ruby's order.** Prepended modules come
+  before the class, included modules before the superclass, `super` goes on
+  from the caller's class, and a class method is not taken for an instance
+  method of the same name. `delegate … to:` and `alias_method` lead to the
+  method meant, and a bare `new(…)` or `self.class.new(…)` to `initialize`.
+- **Ruby: Grape endpoints without a path are entered.** `get do` and
+  `post do` inside a `resource` block made no handler and no entry, which
+  was 51 of the 115 endpoints of one application. Routes also carry the
+  path of the `resource`, `namespace`, `group`, `segment` and
+  `route_param` blocks around them: `post("/users/role")`, not
+  `post("/role")`.
+- **Rails: route paths follow Rails' order.** A `namespace` inside a
+  `resources` block (or its `member` and `collection`) comes after the
+  resource's path (`/profile/oidc/id_tokens`, not `/oidc/profile/id_tokens`),
+  and the `path:` of an `api_version` block is joined in front. Requests
+  matched against the old paths no longer link to the wrong action.
+- **Rails: `to:` on a `scope` or `with_options` block** names the action of
+  the routes in it.
+- **Rails: actions nothing serves are not entered.** A private or protected
+  method, or a class method, is no action, even where a route names it;
+  one that a subclass or concern makes public (`public :edit`) still is.
+  `resources :posts, only: :index` in a file that `draw` loads, and
+  `module:`, no longer enter the actions they leave out. An action with a
+  REST name that no route reaches has no entry either, where cgg reads all
+  of the application's routes; one computed route keeps every entry.
+- **Ruby: routes and callbacks written in a module count where it is mixed
+  in.** A module's `get "/x" do` or `before_save :x` is an entry with the
+  evidence of the file that includes, extends or prepends it, and a class
+  deriving an in-tree `Sinatra::Base` or `Grape::API` subclass is one too.
+- **Rails: `UserMailer.with(…).welcome` calls the mailer's action.** It had
+  no edge.
+- **Rails dead code:** a method named by the `if:`, `unless:`, `after_add:`,
+  `before_add:`, `after_remove:` or `before_remove:` of a class macro
+  (`validates :a, if: :b?`), or by `layout :name`, is used. The `:create` of
+  `after_commit :ping, on: :create` is no callback.
+- **Objective-C: a message binds by its receiver's class and its whole
+  selector, across files.** `[self m]` and `[super m]` reach the superclass's
+  method, or a category's, wherever it is declared. Typed locals, parameters,
+  instance variables, properties, `[Foo shared]`, `[[Foo alloc] init]` and
+  `[x.store log]` reach their class at `high`. `id<P>` reaches the requirement
+  at `high` and its adopters at `medium`. `setObject:` no longer binds
+  `setObject:forKey:`, nor a class method an instance method.
+- **Objective-C: `[self init]` in a class that declares no `init`** no longer
+  binds another class's `init` in the same file. Messages to AppKit, UIKit and
+  Foundation classes no longer bind tree methods of the same name.
+- **Objective-C: classes below a macro line are read.**
+  `NS_ASSUME_NONNULL_BEGIN` or `API_AVAILABLE(...)` above an `@interface` lost
+  the types it declares, and a class with a parse error in its body lost its
+  methods' owner.
+- **Objective-C: function-defining macros** (`MKFN(one)`) define their function
+  as in C, and a file with `RCT_EXPORT_METHOD` or `RCT_REMAP_METHOD` no longer
+  records a parse error for it.
+- **Dead code compares Objective-C overrides by the whole selector.**
+- **PowerShell: a call on the line of a `param(…)` block is read**
+  (`function A { param($x) Get-B $x }`). It was lost, so its target read as
+  dead. A backtick before a closing bracket and a generic method call
+  (`$n.GetValue[string]()`) no longer lose the code after them either.
+- **PowerShell: names ignore case**, for functions, methods and classes. A
+  call spelled in another case than its function had no edge.
+- **PowerShell imports.** `Import-Module` records every module of a list,
+  quoted or not, in any case, and `#Requires -Modules` the ones it names.
+  A manifest's `RootModule` and `NestedModules` lead to their file, and
+  `Export-ModuleMember -Function A, B` exports both.
+- **PowerShell: `& 'Get-X'`, `Mod\Get-X` of a module in the tree, and the
+  names of a script-level `Set-Alias` or `New-Alias`** call their function.
+- **PowerShell: receivers have the type the script writes** (`[Foo]$x`,
+  `[Foo]::new()`, `New-Object Foo`, class properties, casts), and overloaded
+  methods narrow by argument count.
+- **PowerShell: a method call never reaches a function.** `(Get-P).Save()` had
+  a `high` edge to a function `Save`.
+- **PowerShell: a nested function belongs to the function around it.** Two
+  functions with an inner function of one name made its calls ambiguous.
+
+### Performance
+
+PERFORMANCE_TBD
+
+### Compatibility
+
+- The default graph changes for Ruby. Over 15 Ruby repositories 866 edges
+  were dropped or renamed, 2,879 added, and 2,454 rose from `medium`
+  to `high`. Methods in a `Struct.new … do` block have new names and ids. A
+  method of such a struct nested in a Thor class is no longer a command
+  entry.
+- Entry nodes of Grape endpoints, and of Rails routes under an
+  `api_version` path or a `namespace` in a resource, change names. Over 17
+  repositories with Ruby, three Rails entries that no route reaches are
+  gone and 64 endpoints gain an entry; 32 `medium` dead-code findings are
+  gone and none are new.
+- The default graph changes for trees with Objective-C. In seven
+  of eight repositories `high` edges rise and `medium` guesses fall; one AppKit
+  application goes from 14,458 `high` and 11,181 `medium` edges to 19,017 and
+  5,157. Methods that had lost their class have new names and ids.
+- C++ files in such trees change too. A call that bound a header's prototype
+  binds the body in the `.mm` file. A member with one body in a `.cc` file and
+  another in an `.mm` file binds both at `medium`; it was `high` to the `.cc`
+  one. Four C and C++ repositories without Objective-C are unchanged.
+- `unresolved` and `metrics.unresolved_calls` shrink in every language with
+  top-level code; that alone changes no edge.
+- The default graph changes for PowerShell: calls that were lost gain edges,
+  and method calls lose the ones to functions of their name.
+
 ## [0.22.4] - 2026-12-24
 
 Bug fixes for Swift, Dart and Scala, the fourth of the patch releases that

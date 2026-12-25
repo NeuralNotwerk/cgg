@@ -5,8 +5,9 @@ Each bullet says only what is left; finished items are deleted, and their
 record is `CHANGELOG.md` and the git history. When an item ships, delete
 its bullet here and describe it in `CHANGELOG.md`.
 
-The last round (0.22.4, 2026-12-24, `integrate/0224`) worked through the
-bugs of Swift, Dart and Scala; the ones before it took Kotlin, Rust and PHP
+The last round (0.22.5, 2026-12-25, `integrate/0225`) worked through the
+bugs of Ruby, Objective-C and PowerShell; the ones before it took Swift, Dart
+and Scala (0.22.4), Kotlin, Rust and PHP
 (0.22.3), C#, Go, C and C++ (0.22.2) and Python, JavaScript/TypeScript and
 Java (0.22.1). They closed most, narrowed the rest to what is written below,
 and added the gaps they found on the way. 0.22.0 did the same for every item
@@ -63,7 +64,7 @@ output, P1 or P2. New framework rows, new readers and other features wait.
 | 0.22.2 | C#, Go, C and C++ (done) |
 | 0.22.3 | Kotlin, Rust, PHP; the nested-type receiver bug in Python and TypeScript (done) |
 | 0.22.4 | Swift, Dart, Scala (done) |
-| 0.22.5 | Ruby, Objective-C, PowerShell |
+| 0.22.5 | Ruby, Objective-C, PowerShell (done) |
 | later | the other T3 and T4 languages, two or three at a time |
 
 A shared-code fix that also corrects another language ships with it. An
@@ -91,11 +92,7 @@ found; what is left of the C++ construction item is P1.
 
 #### Core resolution, T3 and T4
 
-- Ruby: An enclosing type or module passes for the receiver (a wrong `high`)
 - Dart: Dart unnamed constructors without a body are not callables
-- Objective-C: Inherited Objective-C `[self m]` in another file
-- PowerShell: A PowerShell call on the same line after `param(...)` is lost
-- Ruby: Ruby `include` inside a `module` records no bases
 
 #### Frameworks and test runners: false dead code and missing entries
 
@@ -143,27 +140,11 @@ In this order:
 - **Cypress command calls leave no audit bucket entry.** A `cy.x()` the
   `cypress-command` pass links has no unresolved-audit record of the pass
   that bound it.
-- **An enclosing type or module passes for the receiver (Ruby).** With
-  `class Sel; class Null; def look; end; def self.make; end; end; end`,
-  `Sel.new.look` and `Sel.make` bind `Sel::Null`'s members at `high`: the
-  loose owner match in `intra_file.rs`. Adding `ruby` to `owner_as_written`
-  was measured on five Ruby repositories: it removes the wrong edges and
-  turns the six `Account.*_map` calls of app-rails-mastodon's
-  `account/mappings.rb` from `high` to `medium`, but it loses true edges
-  where a class adds methods to its owner (`extension do … end` of
-  app-rubyevents-rubyllm: `user.reversed_name_duplicates`,
-  `user.same_name_duplicates`), and a small fixture calling
-  `Account.following_map` from another class loses its edge. Read such
-  blocks as the owner's first.
-- **Per-file gating left (Scala, C, Ruby lib mixins).** Ruby, PHP, Dart,
-  Elixir, Perl, Erlang, Haskell and C# are gated. Scala needs in-tree value
-  imports (`import profile.api._` of a self-type) and package objects; C
-  rules' verbs are library-prefixed and their headers arrive through SDK
-  headers, so C may stay tree-scoped. Ruby still loses callbacks and routes
-  written in a module or block that a class mixes in or extends
-  (`included do … end` in `lib/` of a non-Rails layout, Padrino's
-  `App.controllers do`, grape-swagger's `DocMethods`): a class-chain unit
-  would recover them.
+- **Per-file gating left (Scala, C).** Ruby, PHP, Dart, Elixir, Perl,
+  Erlang, Haskell and C# are gated. Scala needs in-tree value imports
+  (`import profile.api._` of a self-type) and package objects; C rules'
+  verbs are library-prefixed and their headers arrive through SDK headers,
+  so C may stay tree-scoped.
 - **Durable Objects without `extends`.** JS worker rules enter only the
   default export since 0.19.2; a Durable Object class that does not
   extend `DurableObject` is not entered.
@@ -186,9 +167,6 @@ In this order:
   not cap a dead finding as `implements-external-contract`.
 - **Mojolicious test callbacks.** 0.19.2 lost 3 `high` edges into Mojo
   test callbacks (`$t->get_ok` handlers); check whether they were right.
-- **Empty-subclass lookup in Ruby.** With `class Mid < Base; end`,
-  `Mid.new.run` binds only `Base.run`, the right method, but at `medium`
-  (`name-only`). PHP's fix is in `PhpIndex`, which Ruby does not use.
 
 ### Found in the 0.15.1 matrix re-check (2026-12-04)
 
@@ -342,18 +320,16 @@ first touch.
 
 - **Gaps the 0.15.1 matrix re-check found.** Build-output directories
   (`_build`, `.lake`, `zig-cache`, …) are not in the walker's deny list;
-  Apex externals are 0% attributed (`System.debug` is `unattributed`); F#,
-  Julia and PowerShell are not in `OVERLOAD_ARITY_LANGS`; Perl, Fortran, R,
+  Apex externals are 0% attributed (`System.debug` is `unattributed`); F# and
+  Julia are not in `OVERLOAD_ARITY_LANGS`; Perl, Fortran, R,
   Bash, PowerShell, Solidity, Nix and CMake record no value references
   outside registrar arguments.
 - **Class records are not extended for the new `super` walk.** The
   `class-bases` view refs that 0.19.1 reads for `super` in TS/JS, Dart
   and Swift do not feed `ClassDecl`, so `--dynamic-dispatch` fan-out for
   those languages is unchanged.
-- **A module-level call that binds is still listed as unresolved.** It roots
-  its target for dead code but gives no edge, so the audit keeps the site
-  (seen in Elixir and PowerShell). Elixir `use M` adds about 650 such
-  records on app-plausible-phoenix.
+- **A module-level value reference that binds is still listed** as
+  `value-ref-no-enclosing`. Calls are counted apart since 0.22.5.
 - **Swift and Scala member chains: what stops the reading.** A trailing closure
   or type arguments in the middle of a chain, and members of several in-tree
   types of one name that disagree, leave the chain untyped (`LibIndex` could
@@ -615,11 +591,13 @@ Left for later releases:
 
 ### Follow-ups from 0.20.2 (2026-12-21)
 
-- **Objective-C protocols declared only in a `.h`** have no callable, so
-  no protocol→implementation edge; and the dead-code `overrides_below`
-  evidence still matches Objective-C methods by first keyword only.
-- **C++ classes inside `.mm` files are not extracted** (the ObjC grammar
-  yields no node for `class A { … }`).
+- **Objective-C protocols in a header C or C++ reads too** (`#ifdef __OBJC__`,
+  or C++ beside it) have no callable, so no protocol→implementation edge.
+- **C++ calls and free functions in `.mm` files.** Class members are read.
+  `e.run()` and `p->run()` in an `.mm` file are not recorded as C++ member
+  calls, a namespace's free function keeps its bare name, and a few members
+  lose their namespace where the blanked text does not parse (12 of 141 in the
+  files checked).
 - **Node: a non-object `options` is accepted.** `analyze(dir, 7)` and
   `analyzeSync(dir, 7)` run with defaults instead of failing.
 
@@ -1170,19 +1148,51 @@ Left for later releases:
 - **P3 Ruby rows.** Liquid tags, maintenance_tasks, Avo, RuboCop cops,
   discordrb, Lita, Gosu, AASM, GLI.
 - **Raix.** Add a node-only row.
-- **Ruby `include` inside a `module` records no bases.** A helper reached
-  only through `module A; include B; end` gets no edge (Rails view helpers,
-  app-rails-mastodon).
-- **Unrouted Rails actions.** The base-typed row still enters a REST-named
-  action no route reaches, unless a `resources` leaves it out by
-  `only:`/`except:`; a private one too.
-- **Rails routes: two paths.** A gem macro's `api_version path:` prefix is
-  not joined, and a `namespace` inside `resources … do` joins in the wrong
-  order.
-- **Ruby methods only tests used to name.** Names written in a spec at top
-  level credited every method so called. Ten `Stream::*` findings appeared
-  in diaspora (`title`) and one in html2rss (`InFlight#wait`, which is
-  called as `in_flight[key].wait`). They need typed receivers.
+- **Unrouted Rails actions: what keeps an entry.** An action no route reaches
+  keeps its entry when a macro of the routes file is defined in a module of
+  the tree, even one that only wraps its block (`def authenticate(role, &)`;
+  app-rubyevents-rubyllm `Events::UpcomingController#index`), or when the
+  controller mixes in a gem's module directly. A method in `class << self`
+  of a controller (`class << self; def index; end; end`) still reads as an
+  action: the Ruby plugin records it as an instance method.
+- **Ruby values cgg does not type.** `ruby_types` types locals, instance
+  variables, constants, attributes and results by what they are built
+  with. Not read: an element of a hash or array (html2rss-web's
+  `in_flight[key].wait`, so `InFlight#wait` stays a finding), a class
+  passed as an argument and constructed there (diaspora's
+  `stream_responder(Stream::Public)` with `stream_klass.new`, so ten
+  `Stream::*#title` findings stay), a block parameter
+  (`items.each { |i| i.go }`), a keyword's default (`def f(a: Foo.new)`),
+  and a controller's instance variable read in its view.
+- **A Ruby ternary of one class is unknown.** After
+  `x = f ? A.new : A.new`, `x.run` has no edge when two classes have a
+  `run`, though both sides agree; the `if`/`else` form is read.
+- **`self.helper` in a Ruby module is `medium`.** With
+  `module A; include B; def go; self.helper; end; end`, `helper` binds
+  `B::helper` at `high` and `self.helper` at `medium`.
+- **`rescue Lib::Error => e; e.code` is `medium` in Ruby.** PHP's `catch`
+  variable is typed; Ruby's rescue variable is not.
+- **An engine's routes block sets the engine for the rest of the file.**
+  After `Avo::Engine.routes.draw do … end`, later routes of the same file
+  look their controller up in `Avo::` first (app-canine-mcpruby); with an
+  `Avo::PostsController` that has methods, `resources :posts` binds to it.
+  `rails_routes.rs` `call()` never restores `self.engine`.
+- **`public :x` is matched by name.** Any class publishing an inherited `edit`
+  keeps every private `edit` a route names. Tie it to the class's bases.
+- **Grape mount prefixes.** `mount Admin::Base => '/admin'`, `prefix :api` and
+  `version 'v2', using: :path` are not joined: app-barong-grape's
+  `post("/users/role")` is served at `/api/v2/admin/users/role`.
+- **Rails routes with a computed path.** `PATHS.each { |p| get p, to:
+  'home#index' }` draws no entry though the action is known
+  (app-rails-mastodon `config/routes/web_app.rb`).
+- **A Ruby callback symbol credits every method of its name.** In a dead-code
+  run `before_action :set_post` in one controller marks an unused private
+  `set_post` of another as called from the top level, and so do the values
+  of `only:`, `except:` and `on:` (`after_commit :ping, on: :create` keeps
+  any class's `create`). Unrouted actions thus lose their entry but are
+  seldom reported. The symbol names a method of its own class.
+- **Sinatra `route :get, "/x" do`** (sinatra-contrib's MultiRoute) is no
+  entry.
 
 ### PHP
 
@@ -1337,18 +1347,13 @@ Left for later releases:
   `XCTestCase` base and short delegate keywords need a `:`. A class wired to
   its delegate in a nib adopts no protocol (app-sequelace-appkit
   `SPTableInfo`), so gating the delegate row on one makes false dead code.
-- **ObjC function-defining macros.** `c_macro` recording and expansion run for C
-  and C++ only (`lib.rs` ~881); extend to ObjC so a file-scope `MKFN(one)`
-  neither breaks the parse nor loses the function.
-- **ObjC `RCT_EXPORT_METHOD` files record a parse error.** Methods and calls
-  in the macro body are recovered, but the audit still marks the file as
-  parsed with an error; rewrite the macro head in `parse_source` so it parses
-  clean.
+- **ObjC React Native macros that still record a parse error.**
+  `RCT_CUSTOM_VIEW_PROPERTY(…) { … }`, `RCT_EXTERN_MODULE` and
+  `RCT_EXTERN_METHOD`. Some `.mm` modules (`RCTBootSplash.mm`,
+  `ReactNativeBackgroundTask.mm` in app-rn-expensify) still do, too.
 - **NSObject runtime methods.** Foundation row: `+load` (class method only),
   `description`, `debugDescription`, `hash`, `isEqual:`, KVO hooks; move
   `dealloc` there (Hammerspoon: load 37, description 22).
-- **`@import UIKit;` records no import.** Record `@import X;` module paths as
-  imports.
 - **AppKit apps miss two rules.** Add `<AppKit`/`AppKit`, `<Cocoa`/`Cocoa` and
   `WebKit` to `objc-selector`, and AppKit/WebKit to `objc-main`.
 - **Cordova and Flutter plugins.** Cordova `-(void)x:(CDVInvokedUrlCommand*)`
@@ -1359,12 +1364,18 @@ Left for later releases:
 - **CallKit and Foundation subclass hooks.** CallKit `providerDidReset`
   (`provider:` after bases; Monal 7), NSURLProtocol, NSOperation
   `isExecuting`/`isFinished`, NSValueTransformer rows.
+- **Swift and Objective-C calls in one tree have no edge.** `@objc class Bar {
+  func swiftGo() { Foo().run() } }` beside `@implementation Foo - (void)run {
+  [[Bar new] swiftGo]; }`: neither direction binds.
+- **Objective-C `id v = [Store new]; [v log];`** is not typed by its
+  initializer: every class's `log` binds at `medium`.
+- **Objective-C dot syntax runs accessors.** `obj.name = x` and `obj.name` have
+  no edge to a hand-written `setName:` or `name`, with or without
+  `--property-edges`.
+- **Objective-C messages to an unknown receiver** with more same-first-keyword
+  candidates than `--fanout-cap` are refused before the whole selector narrows
+  them.
 - **P3 ObjC rows.** Metal/SpriteKit, Mantle/YYModel/MJExtension/JSONModel hooks.
-- **Inherited Objective-C `[self m]` in another file.** The method of a
-  superclass declared elsewhere stays unresolved
-  (`candidates-in-other-files`).
-- **Objective-C `[self init]`** in a class declaring no `init` binds an
-  unrelated class's `init` of the same file, at `medium`.
 
 ### C++
 
@@ -1441,6 +1452,14 @@ Left for later releases:
   definitions; those written with `BPF_KPROBE` and the like carry their own
   macro's text). C++ does not record it. Read an ALL-CAPS macro's argument
   as a value when its `#define` puts it in an initializer (zmk).
+- **C++: a member with bodies in two directories binds nothing.** `loop.h` and
+  `loop.cc` in `fml/`, a second `Loop::Create` in `fml/darwin/loop.cc`:
+  `Loop::Create()` from `fml/` is `candidates-in-other-files`, because the two
+  tie as nearest (`qn_copies_near`). With the second body in an `.mm` file both
+  bind at `medium`; plain C++ needs a corpus check first.
+- **C++: `x.TakePath()` binds unrelated classes by name.** 33 sites on a
+  `DlPathBuilder` in one repository bind three anonymous-namespace classes of
+  other files and not `DlPathBuilder::TakePath`.
 - **PHP, Ruby, MicroPython extensions.** ffi rows reading
   `PHP_FE`/`ZEND_FE`/`PHP_ME`, `PHP_MINIT`/`PHP_MINFO` (phpredis),
   `rb_define_method*` (puma) and `MP_DEFINE_CONST_FUN_OBJ_*` arguments.
@@ -1845,15 +1864,11 @@ Left for later releases:
 
 - **PowerShell native commands under `--externals`.** Give a native command
   a non-empty symbol (not `git::`).
-- **PowerShell import extraction.** Record quoted `Import-Module 'X'`, each of
-  `Import-Module A, B`, `#Requires -Modules X`; match imports case-insensitively
-  (app-importexcel-pester, 15 files).
 - **Detection by the DSL.** `detect_calls` `Describe`/`Invoke-Pester`,
   `Import-DscResource`, `Export-ModuleMember`; Pode/InvokeBuild/psake via
   `Start-PodeServer`/`Invoke-Build`/`Invoke-psake`, `*.build.ps1`.
 - **DSC resources.** DscResource.Base hook row; class `[DscResource()]`
-  `Get`/`Set`/`Test`; fix `parse_source` for a backtick before `)` in `@( … )`
-  (NetworkingDsc); disclose `Configuration X { }`.
+  `Get`/`Set`/`Test`; disclose `Configuration X { }`.
 - **Pode, InvokeBuild, psake.** Rows for Pode routes/schedules/timers
   (`-ScriptBlock { }`, OpenGSMGateway) and `task Name deps { }` (PSReadLine),
   with ScriptBlock callables.
@@ -1863,9 +1878,22 @@ Left for later releases:
   Azure Functions and with class-based `[DscResource()]` resources.
 - **Niche PowerShell rows.** `IArgumentCompleter.CompleteArgument`,
   `IValidateSetValuesGenerator.GetValidValues`, PoshBot, PowerShell Universal.
+- **PowerShell aliases across files.** An alias a module exports, and
+  `[Alias('x')]` on a function, are no names of the function in other files.
+- **PowerShell receiver types not read.** A method's declared return type
+  (`[Foo]::Stat().Run()`) and the element type of `foreach ($q in [Foo[]]$xs)`:
+  the call fans out at `medium`.
+- **PowerShell constructions without an edge.** `New-Object Foo` and a
+  constructor's `: base(…)` reach no constructor.
+- **PowerShell lists the grammar still cannot read** (0.26.6): a list mixing
+  literals or variables with bare words (`-A "c", d`, `1,2,b`, `$x, d`) is a
+  parse error and can take the next statements with it. A command named
+  after a keyword (`Begin-Rename`) is one too.
+- **`param($x)Foo` with no blank after the bracket** loses `Foo`. The
+  same-length rewrite has no byte for a separator. None in the corpus.
+- **Two PowerShell files that spell one function differently**, called from a
+  third in another spelling, bind neither.
 - **PSAI / PSMCP.** Read `Register-Tool F` as a string target.
-- **A PowerShell call on the same line after `param(...)` is lost**, so its
-  target reads as dead.
 
 ### Zig
 
@@ -2380,7 +2408,7 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
 
 ## Docs
 
-- **Stale rule gap text.** Re-check the `gap:` strings of the Rails,
+- **Stale rule gap text.** Re-check the `gap:` strings of the
   Phoenix, Swift, Dart, C/C++ test, PHP and Rust framework rows: the 0.22.0
   round edited them after the others were re-checked. `fsharp-entrypoint`
   still says an `[<EntryPoint>]` function not named `main` reads as dead; it
